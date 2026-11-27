@@ -343,7 +343,9 @@ describe("task 5: the declarative crypto signature is signed", () => {
       secretResolver: { resolveSecret: () => "signing-secret" },
       cryptoProfileResolver: async (id) => (id === "cp-1" ? profile : null),
       fetch: (async (_url: string, init: RequestInit) => {
-        signature = (init.headers as Record<string, string>)["X-Signature"] ?? "";
+        // Header names are case-insensitive and the executor normalises them to lower case.
+        const headers = init.headers as Record<string, string>;
+        signature = headers["x-signature"] ?? headers["X-Signature"] ?? "";
         return jsonResponse({ ok: true });
       }) as unknown as typeof fetch,
     });
