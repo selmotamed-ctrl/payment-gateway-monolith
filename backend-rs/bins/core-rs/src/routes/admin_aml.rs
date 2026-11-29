@@ -66,6 +66,17 @@ use view::{
     ScreeningDb,
 };
 
+/// `read_internal_object` for the write-side schema template renderer (same ACTIVE/status gates).
+///
+/// # Errors
+/// The same errors the confidential template download returns.
+pub(crate) async fn read_schema_template_bytes(
+    pool: &PgPool,
+    object_id: Uuid,
+) -> Result<Vec<u8>, ApiError> {
+    view::read_internal_object(pool, object_id).await
+}
+
 /// Reporting authority list of `assertReportingAuthority`.
 const REPORTING_AUTHORITIES: [&str; 6] = [
     "report:approve",

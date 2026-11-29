@@ -320,13 +320,12 @@ modules.
 Still open (unchanged by this wave):
 
 - The regulatory **authoring routes** are mostly wired: `/report-schemas/validate` (XML),
-  `POST /report-schemas/:id/compile`, `POST /report-schemas/:id/simulate` (XML/DOCX/XLSX generated
-  mode), `POST /report-schemas/:id/workbook/preview` and body-supplied
-  `POST /report-schemas/:id/template/analyze`. Still 501: `/validate` with a `context`, the stored
-  template lifecycle (`/template/analyze` without a body, `/template/upload`, `/template`,
-  template-backed XLSX simulation/preview), `/generate-output` and derived `/sample-context`
-  (`REPORT_SCHEMA_RENDERER_NOT_PORTED`, `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`,
-  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`, `REPORT_CONTEXT_BUILDER_NOT_PORTED`).
+  `/compile`, `/simulate` (XML/DOCX/XLSX, generated and template-backed), `/workbook/preview` and
+  `/template/analyze` (body or stored template). Still 501: `/validate` with a `context`, the
+  template **staging** writes (`/template/upload`, `PUT /template`), `/generate-output` and derived
+  `/sample-context` (`REPORT_SCHEMA_RENDERER_NOT_PORTED`,
+  `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`, `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`,
+  `REPORT_CONTEXT_BUILDER_NOT_PORTED`).
 - Filing dispatch checks the endpoint and refuses non-public addresses but does not pin the
   connection to the checked address (residual SSRF window) until `pg-egress` is wired.
 - `pg-gov-exec` executes only `AML_CASE` from the reporting approval family.
@@ -531,6 +530,6 @@ coordinator. Use `[dependencies] name = { workspace = true }` only for crates al
   (regenerated), golden, seed-snapshot and report-transcript `--check`. Follow-ups wired the XSD
   compiler/blueprint validator into `/report-schemas/validate` (XML) and
   `POST /report-schemas/:id/compile`, XML/DOCX/XLSX `/simulate`, `/workbook/preview`,
-  body-supplied `/template/analyze`, and fixed a flaky PKI serial assertion. Remaining: context
-  `/validate`, stored-template/output 501s, filing address pinning, reporting approval execution,
-  parity replay, labs, cutover.
+  `/template/analyze` (body or stored template), and fixed a flaky PKI serial assertion.
+  Remaining: context `/validate`, template staging writes, output generation, filing address
+  pinning, reporting approval execution, parity replay, labs, cutover.

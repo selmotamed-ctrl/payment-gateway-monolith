@@ -22,14 +22,14 @@
 //! an error log.
 //!
 //! **Deferred pieces (hand-off notes; `bin/core-rs` ownership is outside this module).**
-//! The XSD compiler/blueprint validator, XML/DOCX/XLSX simulation, workbook preview and
-//! body-supplied XLSX template analysis are wired (`/report-schemas/validate` for XML, `/compile`,
-//! `/simulate`, `/workbook/preview`, `/template/analyze` with a base64 body). The rest are not:
+//! The XSD compiler/blueprint validator, XML/DOCX/XLSX simulation (generated or template-backed),
+//! workbook preview, and template analysis/download (`/template/analyze` with a body or the stored
+//! object) are wired. The rest are not:
 //!
-//! - `/validate` with a `context` and the stored-template paths (`/template/analyze` without a
-//!   body, `/template/upload`, `/template`, template-backed XLSX simulation/preview) still need
-//!   the object-store template reader; they answer `REPORT_SCHEMA_RENDERER_NOT_PORTED` /
-//!   `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`.
+//! - `/validate` with a `context` still answers `REPORT_SCHEMA_RENDERER_NOT_PORTED`, and the
+//!   staging writes `/template/upload` + `PUT /template` answer
+//!   `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED` until the object-store stage/bind helper is
+//!   wired.
 //! - `/generate-output` answers `501 REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`.
 //! - `/report-schemas/:id/sample-context` supports the stored `SCHEMA` source; the derived context
 //!   builder (`buildCanonicalReportContext`) is not ported (`REPORT_CONTEXT_BUILDER_NOT_PORTED`).
@@ -4195,33 +4195,7 @@ async fn schema_simulate_impl(
             }))
         }
         _ => {
-            if opt_get::<Uuid>(&row, "template_object_id")?.is_some() {
-                return Err(not_ported(
-                    "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-                    "Template-backed XLSX simulation needs the object-store template reader, which is not ported",
-                ));
-            }
-            let schema: pg_office::WorkbookSchema =
-                serde_json::from_value(compiled).map_err(|_| {
-                    ApiError::new(
-                        409,
-                        "REPORT_SCHEMA_NOT_COMPILED",
-                        "The XLSX schema has not been compiled yet",
-                    )
-                })?;
-            let render_context = workbook_render_context(&schema, &context);
-            let (buffer, issues) = pg_office::render_generated_workbook(&schema, &render_context)
-                .map_err(|_| ApiError::server_error())?;
-            let issues: Vec<Value> = issues
-                .into_iter()
-                .map(|issue| {
-                    json!({
-                        "severity": "error",
-                        "path": issue.path,
-                        "message": issue.message,
-                    })
-                })
-                .collect();
+            let (buffer, issues) = render_xlsx_schema(state, &row, &context).await?;
             ok(json!({
                 "format": "XLSX",
                 "contentBase64": pg_crypto::encode_output(&buffer, pg_crypto::OutputEncoding::Base64),
@@ -4316,6 +4290,75 @@ fn workbook_render_context(
     }
     render
 }
+/// Reads the stored XLSX template for a schema row (`schemaTemplateBytes`).
+async fn schema_template_bytes(state: &AppState, row: &PgRow) -> Result<Option<Vec<u8>>, ApiError> {
+    let Some(object_id) = opt_get::<Uuid>(row, "template_object_id")? else {
+        return Ok(None);
+    };
+    let bytes =
+        crate::routes::admin_aml::read_schema_template_bytes(&state.pools.main, object_id).await?;
+    Ok(Some(bytes))
+}
+
+/// Renders a compiled XLSX schema, using its stored template when one is bound.
+async fn render_xlsx_schema(
+    state: &AppState,
+    row: &PgRow,
+    context: &Value,
+) -> Result<(Vec<u8>, Vec<Value>), ApiError> {
+    let compiled: Value = get(row, "compiled_definition_json")?;
+    let schema: pg_office::WorkbookSchema = serde_json::from_value(compiled).map_err(|_| {
+        ApiError::new(
+            409,
+            "REPORT_SCHEMA_NOT_COMPILED",
+            "The XLSX schema has not been compiled yet",
+        )
+    })?;
+    let render_context = workbook_render_context(&schema, context);
+    let (buffer, issues) = if let Some(bytes) = schema_template_bytes(state, row).await? {
+        let template = pg_office::WorkbookTemplate::parse(&bytes).map_err(|_| {
+            ApiError::new(
+                409,
+                "REPORT_SCHEMA_TEMPLATE_UNREADABLE",
+                "The workbook template cannot be read",
+            )
+        })?;
+        let binding_value = opt_get::<Value>(row, "template_binding_json")?.unwrap_or(Value::Null);
+        let binding: Option<pg_office::XlsxTemplateBinding> = if binding_value.is_null() {
+            None
+        } else {
+            Some(serde_json::from_value(binding_value).map_err(|_| {
+                ApiError::new(
+                    409,
+                    "REPORT_SCHEMA_TEMPLATE_BINDING_INVALID",
+                    "The workbook template binding is invalid",
+                )
+            })?)
+        };
+        pg_office::render_regulatory_workbook(
+            &schema,
+            &render_context,
+            Some(&template),
+            binding.as_ref(),
+        )
+    } else {
+        pg_office::render_generated_workbook(&schema, &render_context)
+    }
+    .map_err(|_| ApiError::server_error())?;
+    let issues = issues
+        .into_iter()
+        .map(|issue| {
+            json!({
+                "severity": "error",
+                "path": issue.path,
+                "message": issue.message,
+            })
+        })
+        .collect();
+    Ok((buffer, issues))
+}
+
+/// Builds [`pg_office::DocxRenderContext`] from the raw report context (`documentXml` in TS).
 fn docx_render_context(
     schema: &pg_office::DocxNarrativeSchema,
     context: &Value,
@@ -4422,32 +4465,7 @@ async fn schema_workbook_preview_impl(
             "validation": { "valid": issues.is_empty(), "issues": issues },
         }));
     }
-    if opt_get::<Uuid>(&row, "template_object_id")?.is_some() {
-        return Err(not_ported(
-            "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-            "Template-backed workbook previews need the object-store template reader, which is not ported",
-        ));
-    }
-    let schema: pg_office::WorkbookSchema = serde_json::from_value(compiled).map_err(|_| {
-        ApiError::new(
-            409,
-            "REPORT_SCHEMA_NOT_COMPILED",
-            "The XLSX schema has not been compiled yet",
-        )
-    })?;
-    let render_context = workbook_render_context(&schema, &context);
-    let (buffer, issues) = pg_office::render_generated_workbook(&schema, &render_context)
-        .map_err(|_| ApiError::server_error())?;
-    let issues: Vec<Value> = issues
-        .into_iter()
-        .map(|issue| {
-            json!({
-                "severity": "error",
-                "path": issue.path,
-                "message": issue.message,
-            })
-        })
-        .collect();
+    let (buffer, issues) = render_xlsx_schema(state, &row, &context).await?;
     ok(json!({
         "contentBase64": pg_crypto::encode_output(&buffer, pg_crypto::OutputEncoding::Base64),
         "validation": { "valid": issues.is_empty(), "issues": issues },
@@ -4474,21 +4492,23 @@ async fn schema_template_analyze_impl(
             "Only an XLSX schema can hold a workbook template",
         ));
     }
-    let Some(template) = template else {
-        return Err(not_ported(
-            "REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED",
-            "Reading a stored template needs the object-store adapter, which is not ported",
-        ));
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(template.as_bytes())
-        .map_err(|_| {
-            ApiError::new(
-                400,
-                "REPORT_SCHEMA_TEMPLATE_INVALID_BASE64",
-                "templateBase64 is not valid base64",
+    let bytes = match template {
+        Some(template) => base64::engine::general_purpose::STANDARD
+            .decode(template.as_bytes())
+            .map_err(|_| {
+                ApiError::new(
+                    400,
+                    "REPORT_SCHEMA_TEMPLATE_INVALID_BASE64",
+                    "templateBase64 is not valid base64",
+                )
+            })?,
+        None => schema_template_bytes(state, &row).await?.ok_or_else(|| {
+            not_found(
+                "REPORT_SCHEMA_TEMPLATE_NOT_FOUND",
+                "This schema has no workbook template",
             )
-        })?;
+        })?,
+    };
     let analysis =
         pg_office::analyze_workbook_template(&bytes).map_err(|_| ApiError::server_error())?;
     ok(json!({ "analysis": analysis }))

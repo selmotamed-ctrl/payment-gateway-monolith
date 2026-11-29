@@ -156,15 +156,14 @@ nine release binaries build, and the codegen/route-inventory/golden/seed-snapsho
   (`tools/report-transcripts/gen.ts --check`, `tests/report_transcripts.rs`).
   `pg-compliance` also carries the generic XSD→XML generator/blueprint validator and the seven
   provisional CBL schemas; `pg-office` carries the XLSX template analyzer, workbook renderer and
-  DOCX renderer. The XSD compiler/blueprint validator, XML/DOCX/XLSX simulation, workbook preview,
-  and body-supplied XLSX `template/analyze` are wired. The remaining AML **authoring** legs still
-  answer 501: `/validate` with a `context`, the stored-template lifecycle (`template/analyze`
-  without a body, `template/upload`, `template`, template-backed XLSX simulation/preview) and
-  `generate-output` (`REPORT_SCHEMA_RENDERER_NOT_PORTED`,
-  `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`, `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`) plus
-  derived `sample-context` (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). Filing dispatch refuses
-  non-public addresses but does not pin the connection to the checked address until `pg-egress` is
-  wired.
+  DOCX renderer. The XSD compiler/blueprint validator, XML/DOCX/XLSX simulation (generated or
+  template-backed), workbook preview and template analysis (body or stored object) are wired. The
+  remaining AML **authoring** legs still answer 501: `/validate` with a `context`, the template
+  staging writes (`template/upload`, `PUT template`), `generate-output`
+  (`REPORT_SCHEMA_RENDERER_NOT_PORTED`, `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`,
+  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`) and derived `sample-context`
+  (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). Filing dispatch refuses non-public addresses but does not
+  pin the connection to the checked address until `pg-egress` is wired.
 - **P9/P10 seeds and migrator.** Base seeders with committed snapshots + idempotent DB test,
   synthetic seeder vertical slice (89 tests + DB audit), the 51-entry Prisma-compatible migrator
   (50 imported Prisma migrations plus the Rust-only `20261129160000_retention_role_and_purge`)
