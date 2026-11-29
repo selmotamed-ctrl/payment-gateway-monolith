@@ -165,6 +165,35 @@ describe("communication auth flows", () => {
     expect(typeof verified.body.token).toBe("string");
   });
 
+  test("password reset and e-mail verification answer an unknown address and a wrong code identically", async () => {
+    const forgot = await post("/internal/merchant/auth/password/forgot", { email: EMAIL });
+    expect(forgot.status).toBe(202);
+    const known = await post("/internal/merchant/auth/password/reset", {
+      email: EMAIL,
+      code: "000000",
+      newPassword: NEW_PASSWORD,
+    });
+    const unknown = await post("/internal/merchant/auth/password/reset", {
+      email: `nobody-${randomUUID()}@example.test`,
+      code: "000000",
+      newPassword: NEW_PASSWORD,
+    });
+    expect(known.status).toBe(401);
+    expect(unknown.status).toBe(401);
+    expect(known.body.code).toBe("PASSWORD_RESET_INVALID");
+    expect(unknown.body.code).toBe("PASSWORD_RESET_INVALID");
+    expect(known.body.message).toBe(unknown.body.message);
+
+    const verifyKnown = await post("/internal/merchant/auth/email/verify", { email: EMAIL, code: "000000" });
+    const verifyUnknown = await post("/internal/merchant/auth/email/verify", {
+      email: `nobody-${randomUUID()}@example.test`,
+      code: "000000",
+    });
+    expect(verifyKnown.status).toBe(401);
+    expect(verifyKnown.body.code).toBe("EMAIL_VERIFICATION_INVALID");
+    expect(verifyUnknown.body.code).toBe("EMAIL_VERIFICATION_INVALID");
+  });
+
   test("password reset uses the same e-mail + SMS code and invalidates old sessions", async () => {
     const forgot = await post("/internal/merchant/auth/password/forgot", { email: EMAIL });
     expect(forgot.status).toBe(202);

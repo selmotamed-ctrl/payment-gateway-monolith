@@ -275,7 +275,17 @@ const mergedEmail = (row: SettingsRow | undefined, secret: string): EmailConfigu
   const securityValue = text(field(value, "smtpSecurity", "security"), env.SMTP_SECURITY).toUpperCase();
   const smtpSecurity: SmtpSecurity = securityValue === "TLS" || securityValue === "NONE" ? securityValue : "STARTTLS";
   const smtpUsername = text(field(value, "smtpUsername", "user", "username"), env.SMTP_USER);
-  const smtpPassword = secret || text(env.SMTP_PASSWORD);
+  const smtpPort = number(env.SMTP_PORT, field(value, "smtpPort", "port"), env.SMTP_PORT);
+  const allowInsecure = bool(env.SMTP_ALLOW_INSECURE, field(value, "allowInsecure"));
+  // The environment password belongs to the environment's server. It is never sent to a host, port or security mode
+  // an administrator chose in Platform Settings; that configuration must carry its own password.
+  const envSecurity = text(env.SMTP_SECURITY).toUpperCase();
+  const envDestination =
+    host.toLowerCase() === text(env.SMTP_HOST).toLowerCase() &&
+    smtpPort === env.SMTP_PORT &&
+    smtpSecurity === (envSecurity === "TLS" || envSecurity === "NONE" ? envSecurity : "STARTTLS") &&
+    allowInsecure === Boolean(env.SMTP_ALLOW_INSECURE);
+  const smtpPassword = secret || (envDestination ? text(env.SMTP_PASSWORD) : "");
   const missing: string[] = [];
   if (!host) missing.push("smtpHost");
   if (!EMAIL_RE.test(fromEmail)) missing.push("fromEmail");
@@ -287,12 +297,12 @@ const mergedEmail = (row: SettingsRow | undefined, secret: string): EmailConfigu
     fromName: text(field(value, "fromName"), env.SMTP_FROM_NAME),
     replyTo: text(field(value, "replyTo"), env.SMTP_REPLY_TO),
     smtpHost: host,
-    smtpPort: number(env.SMTP_PORT, field(value, "smtpPort", "port"), env.SMTP_PORT),
+    smtpPort,
     smtpSecurity,
     smtpUsername,
     smtpPassword,
     timeoutMs: number(env.SMTP_TIMEOUT_MS, field(value, "timeoutMs"), env.SMTP_TIMEOUT_MS),
-    allowInsecure: bool(env.SMTP_ALLOW_INSECURE, field(value, "allowInsecure")),
+    allowInsecure,
     source: sourceOf(row, envHasEmail()),
     configured: !adminDisabled && missing.length === 0 && bool(env.COMMUNICATION_EMAIL_ENABLED, field(value, "enabled")),
     missingFields: missing,
@@ -303,7 +313,8 @@ const mergedSms = (row: SettingsRow | undefined, secret: string): SmsConfigurati
   const value = asObject(row?.valueJson);
   const adminDisabled = explicitDisabled(row);
   const webhookUrl = text(field(value, "webhookUrl", "url"), env.SMS_WEBHOOK_URL);
-  const webhookSecret = secret || text(env.SMS_WEBHOOK_SECRET);
+  // As for SMTP: the environment signing secret only signs requests to the environment's own webhook URL.
+  const webhookSecret = secret || (webhookUrl === text(env.SMS_WEBHOOK_URL) ? text(env.SMS_WEBHOOK_SECRET) : "");
   const missing: string[] = [];
   if (!webhookUrl) missing.push("webhookUrl");
   if (!webhookSecret) missing.push("webhookSecret");

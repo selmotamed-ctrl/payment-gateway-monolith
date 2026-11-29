@@ -4,6 +4,7 @@ import { issueMfaChallenge, verifyMfaChallenge, MFA_TTL_MS } from "./mfaChalleng
 import { getCommunicationConfiguration, hasRealEmail } from "../communication/settings";
 import { resolveOtpDelivery } from "../communication/policy";
 import { ensureCommunicationTemplates } from "../communication/templates";
+import { assertMfaAllowed, recordMfaFailure } from "./throttle";
 
 export type AuthChannel = "ADMIN" | "MERCHANT";
 
@@ -115,20 +116,31 @@ export const issueEmailVerification = async (
   });
 };
 
+const verificationInvalid = () =>
+  new ApiError(401, "EMAIL_VERIFICATION_INVALID", "The verification code is invalid or expired");
+
 export const verifyEmailAddress = async (
   db: PrismaLike,
-  input: { email: string; code: string; channel: AuthChannel },
+  input: { email: string; code: string; channel: AuthChannel; ip?: string | null },
 ): Promise<AuthUserRecord> => {
+  const ip = input.ip ?? null;
+  await assertMfaAllowed(ip);
   const user = await findAuthUserByEmail(db, input.email, input.channel);
-  if (!user) {
-    throw new ApiError(401, "EMAIL_VERIFICATION_INVALID", "The verification code is invalid or expired");
+  // One answer for an unknown address, a missing challenge, a wrong code and a locked challenge, so the endpoint
+  // cannot be used to learn which addresses have accounts.
+  try {
+    if (!user) throw verificationInvalid();
+    await verifyMfaChallenge(db as never, {
+      challengeId: await latestChallengeId(db, user.id, "EMAIL_VERIFICATION", input.channel),
+      code: input.code,
+      channel: input.channel,
+      purpose: "EMAIL_VERIFICATION",
+    });
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    await recordMfaFailure(ip);
+    throw verificationInvalid();
   }
-  await verifyMfaChallenge(db as never, {
-    challengeId: await latestChallengeId(db, user.id, "EMAIL_VERIFICATION", input.channel),
-    code: input.code,
-    channel: input.channel,
-    purpose: "EMAIL_VERIFICATION",
-  });
   await markEmailVerified(db, user.id, user.email);
   return user;
 };

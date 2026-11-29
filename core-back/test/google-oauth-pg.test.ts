@@ -89,6 +89,115 @@ describe("Google OAuth", () => {
     await expect(exchangeGoogleLoginTicket(client as never, { ticket: ticket! })).rejects.toThrow("GOOGLE_TICKET_INVALID");
   });
 
+  test("Google sign-in to an account registered under an unproven address removes the registrant's password", async () => {
+    // Someone registers a password account under the victim's address and never verifies it.
+    const victimEmail = `pre-hijack-${randomUUID()}@example.test`;
+    const merchant = await client.merchant.create({
+      data: {
+        legalName: "Squatter",
+        tradeName: "Squatter",
+        status: "PENDING",
+        kybStatus: "UNVERIFIED",
+        riskTier: "STANDARD",
+        onboardingChannel: "SELF_SERVICE",
+        country: "LY",
+        contactEmail: victimEmail,
+      },
+    });
+    const squatter = await client.user.create({
+      data: {
+        merchantId: merchant.id,
+        email: victimEmail,
+        passwordHash: "squatter-password-hash",
+        role: "MERCHANT_ADMIN",
+        authoritiesMap: ["merchant:read"],
+        mfaRequired: true,
+        status: "ACTIVE",
+      },
+    });
+    await client.userIdentity.create({
+      data: { userId: squatter.id, kind: "EMAIL", identifierNormalized: victimEmail, isPrimary: true },
+    });
+
+    // The owner of the mailbox then signs in with Google.
+    const start = await startGoogleOAuth(client as never, { mode: "login", returnPath: "/login", ip: "127.0.0.1" });
+    const state = new URL(start.authorizationUrl).searchParams.get("state")!;
+    const result = await handleGoogleCallback(client as never, {
+      code: "authorization-code",
+      state,
+      ip: "127.0.0.1",
+      fetchImpl: (async () => new Response(JSON.stringify({ id_token: "fake-id-token" }), { status: 200 })) as unknown as typeof fetch,
+      verifier: {
+        verify: async () => ({
+          sub: `google-sub-${victimEmail}`,
+          email: victimEmail,
+          emailVerified: true,
+          hostedDomain: null,
+          name: "Mailbox Owner",
+        }),
+      },
+    });
+    expect(result.userId).toBe(squatter.id);
+    const after = await client.user.findUnique({
+      where: { id: squatter.id },
+      select: { passwordHash: true, sessionsInvalidBefore: true },
+    });
+    expect(after?.passwordHash).toBeNull();
+    expect(after?.sessionsInvalidBefore).not.toBeNull();
+    const identity = await client.userIdentity.findFirst({ where: { userId: squatter.id, kind: "EMAIL" } });
+    expect(identity?.verifiedAt).not.toBeNull();
+  });
+
+  test("Google sign-in to a verified account keeps its password", async () => {
+    const ownerEmail = `verified-${randomUUID()}@example.test`;
+    const merchant = await client.merchant.create({
+      data: {
+        legalName: "Owner",
+        tradeName: "Owner",
+        status: "PENDING",
+        kybStatus: "UNVERIFIED",
+        riskTier: "STANDARD",
+        onboardingChannel: "SELF_SERVICE",
+        country: "LY",
+        contactEmail: ownerEmail,
+      },
+    });
+    const owner = await client.user.create({
+      data: {
+        merchantId: merchant.id,
+        email: ownerEmail,
+        passwordHash: "owner-password-hash",
+        role: "MERCHANT_ADMIN",
+        authoritiesMap: ["merchant:read"],
+        mfaRequired: true,
+        status: "ACTIVE",
+      },
+    });
+    await client.userIdentity.create({
+      data: { userId: owner.id, kind: "EMAIL", identifierNormalized: ownerEmail, isPrimary: true, verifiedAt: new Date() },
+    });
+    const start = await startGoogleOAuth(client as never, { mode: "login", returnPath: "/login", ip: "127.0.0.1" });
+    const state = new URL(start.authorizationUrl).searchParams.get("state")!;
+    const result = await handleGoogleCallback(client as never, {
+      code: "authorization-code",
+      state,
+      ip: "127.0.0.1",
+      fetchImpl: (async () => new Response(JSON.stringify({ id_token: "fake-id-token" }), { status: 200 })) as unknown as typeof fetch,
+      verifier: {
+        verify: async () => ({
+          sub: `google-sub-${ownerEmail}`,
+          email: ownerEmail,
+          emailVerified: true,
+          hostedDomain: null,
+          name: "Owner",
+        }),
+      },
+    });
+    expect(result.userId).toBe(owner.id);
+    const after = await client.user.findUnique({ where: { id: owner.id }, select: { passwordHash: true } });
+    expect(after?.passwordHash).toBe("owner-password-hash");
+  });
+
   test("the state is single-use", async () => {
     const start = await startGoogleOAuth(client as never, {
       mode: "login",

@@ -650,3 +650,17 @@ provisioning. `tests/unit/i18n-catalogue.test.ts` guards the new EN/AR keys and
 `tests/e2e/merchant/auth.spec.ts` covers the no-phone registration, email MFA
 copy and maintenance screen. Deploy config tests cover the SMTP/SMS/Google
 validation.
+
+Hardening (2026-11-29): `communication-settings-secrets.test.ts` also proves a
+stored SMTP password or SMS signing secret is not carried to a new
+host/port/security mode/certificate check or webhook URL
+(`SETTING_SECRET_REENTRY_REQUIRED`), that a re-typed secret is accepted, and that
+the environment secrets are only used for the environment's own destination;
+`communication-auth-pg.test.ts` proves `/auth/password/reset` and
+`/auth/email/verify` answer an unknown address and a wrong code identically;
+`google-oauth-pg.test.ts` proves Google sign-in removes the password of an
+account registered under an unverified address and keeps it for a verified one;
+`security-regressions/join-request-withdraw-race.test.ts` drives the merchant
+withdraw route on PostgreSQL (approved approval → 409 with the request
+untouched; pending approval → DRAFT and approval closed; stale rejected link and
+no approval → DRAFT; audit row carries the merchant in `afterJson`).

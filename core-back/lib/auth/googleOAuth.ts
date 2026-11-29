@@ -4,6 +4,7 @@ import type { PrismaLike } from "../../engine/db/ports";
 import { Vault } from "../../engine/crypto/Vault";
 import { env } from "../env";
 import { getCommunicationConfiguration } from "../communication/settings";
+import { isEmailVerificationRequired } from "./emailVerification";
 
 /**
  * Server-side Google OAuth 2.0 authorization-code flow with PKCE.
@@ -178,6 +179,29 @@ const ensureGoogleIdentity = async (db: PrismaLike, userId: string, claims: Goog
   }
 };
 
+/**
+ * Pre-account-takeover guard. Anyone can register a password account under an address they do not own; it stays
+ * unusable until the mailbox is verified. When the real owner later proves the address through Google, the account
+ * becomes theirs, so the password chosen by the unproven registrant is removed and any session it holds is ended.
+ * The owner can set a password through the reset flow.
+ */
+const releaseUnprovenAccount = async (db: PrismaLike, user: Record<string, any>, email: string): Promise<void> => {
+  const unproven = await isEmailVerificationRequired(db, {
+    id: String(user.id),
+    email: String(user.email ?? email),
+    phone: user.phone ?? null,
+    status: String(user.status),
+    role: String(user.role),
+    merchantId: user.merchantId ?? null,
+  });
+  if (!unproven) return;
+  await db.user.update({
+    where: { id: String(user.id) },
+    data: { passwordHash: null, sessionsInvalidBefore: new Date() },
+  });
+  user.passwordHash = null;
+};
+
 const provisionGoogleMerchant = async (
   db: PrismaLike,
   claims: GoogleIdentityClaims,
@@ -315,6 +339,10 @@ export const handleGoogleCallback = async (
         if (user.merchantId === null || !String(user.role).startsWith("MERCHANT_")) {
           return { errorPath: "/login?error=GOOGLE_STAFF_ACCOUNT", errorCode: "GOOGLE_STAFF_ACCOUNT" };
         }
+        if (user.status !== "ACTIVE") {
+          return { errorPath: "/login?error=GOOGLE_ACCOUNT_NOT_ACTIVE", errorCode: "GOOGLE_ACCOUNT_NOT_ACTIVE" };
+        }
+        await releaseUnprovenAccount(db, user, claims.email);
         await ensureGoogleIdentity(db, String(user.id), claims);
       }
     }

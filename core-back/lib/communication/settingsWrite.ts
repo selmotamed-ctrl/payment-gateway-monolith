@@ -1,5 +1,6 @@
 import type { PrismaLike } from "../../engine/db/ports";
 import { Vault } from "../../engine/crypto/Vault";
+import { ApiError } from "../error";
 import { COMMUNICATION_SETTING_KEYS } from "./settings";
 
 /**
@@ -18,6 +19,35 @@ export const SECRET_FIELDS: Record<string, readonly string[]> = {
   [COMMUNICATION_SETTING_KEYS.sms]: ["webhookSecret"],
   [COMMUNICATION_SETTING_KEYS.google]: ["clientSecret"],
 };
+
+/**
+ * The fields that decide where a secret is sent. A stored secret is only carried into a new version while every one
+ * of these is unchanged; otherwise whoever edits the setting must type the secret again. Without this, anyone with
+ * `settings:write` could point the SMTP host at their own server, press "send test email" and receive the stored
+ * SMTP password in the AUTH exchange, or downgrade the connection to plain text, without ever being shown it.
+ * Each inner list holds the aliases one field is read under (see `mergedEmail` / `mergedSms`).
+ */
+export const SECRET_DESTINATION_FIELDS: Record<string, readonly (readonly string[])[]> = {
+  [COMMUNICATION_SETTING_KEYS.email]: [["smtpHost", "host"], ["smtpPort", "port"], ["smtpSecurity", "security"], ["allowInsecure"]],
+  [COMMUNICATION_SETTING_KEYS.sms]: [["webhookUrl", "url"]],
+};
+
+const destinationValue = (value: unknown, aliases: readonly string[]): string => {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  for (const alias of aliases) {
+    if (Object.prototype.hasOwnProperty.call(source, alias)) {
+      const entry = source[alias];
+      return entry === null || entry === undefined ? "" : String(entry).trim().toLowerCase();
+    }
+  }
+  return "";
+};
+
+/** The destination fields that differ between two versions of a setting. */
+export const changedSecretDestinations = (key: string, previous: unknown, next: unknown): string[] =>
+  (SECRET_DESTINATION_FIELDS[key] ?? [])
+    .filter((aliases) => destinationValue(previous, aliases) !== destinationValue(next, aliases))
+    .map((aliases) => aliases[0]!);
 
 export interface ExtractedSecrets {
   valueJson: Record<string, unknown>;
@@ -92,9 +122,25 @@ export const persistSettingSecrets = async (
     const previous = await tx.platformSettingSecret.findMany({
       where: { key, scope, version: previousVersion },
     });
-    for (const secret of previous) {
-      if (extracted.clear.includes(secret.field)) continue;
-      if (extracted.set[secret.field]) continue;
+    const inherited = previous.filter(
+      (secret: { field: string }) => !extracted.clear.includes(secret.field) && !extracted.set[secret.field],
+    );
+    if (inherited.length > 0 && SECRET_DESTINATION_FIELDS[key]) {
+      const previousRow = await tx.platformSetting.findFirst({
+        where: { key, scope, version: previousVersion },
+        select: { valueJson: true },
+      });
+      const changed = changedSecretDestinations(key, previousRow?.valueJson, extracted.valueJson);
+      if (changed.length > 0) {
+        throw new ApiError(
+          422,
+          "SETTING_SECRET_REENTRY_REQUIRED",
+          `Changing ${changed.join(", ")} requires entering ${inherited.map((secret: { field: string }) => secret.field).join(", ")} again`,
+          { key, changedFields: changed, secretFields: inherited.map((secret: { field: string }) => secret.field) },
+        );
+      }
+    }
+    for (const secret of inherited) {
       await tx.platformSettingSecret.create({
         data: {
           key,

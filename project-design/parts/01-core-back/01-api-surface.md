@@ -811,3 +811,36 @@ Login response codes: `EMAIL_NOT_VERIFIED` (403), `EMAIL_VERIFICATION_INVALID`
 (`smtpPassword`, `webhookSecret`, `clientSecret`) and expose `has<Field>` flags;
 exports redact them and restore keeps the previous ciphertext when a secret is
 not supplied.
+
+Hardening (2026-11-29):
+
+- `/auth/password/reset` (merchant and admin) and merchant `/auth/email/verify`
+  answer every failure (unknown address, no open challenge, wrong code, locked
+  challenge) with the same `PASSWORD_RESET_INVALID` or
+  `EMAIL_VERIFICATION_INVALID` 401, so they cannot be used to learn which
+  addresses have accounts. Both apply the per-address MFA throttle
+  (`assertMfaAllowed`/`recordMfaFailure`, 20 failures per 15 minutes) on top
+  of the per-challenge attempt counter.
+- A stored secret is carried into a new settings version (save or restore)
+  only while its destination is unchanged: `smtpPassword` is bound to the SMTP
+  host, port, security mode and `allowInsecure`; `webhookSecret` to the
+  webhook URL. Changing a destination without typing the secret again returns
+  `422 SETTING_SECRET_REENTRY_REQUIRED` (`details.changedFields`,
+  `details.secretFields`). The environment `SMTP_PASSWORD` and
+  `SMS_WEBHOOK_SECRET` are used only for the environment's own host/port/mode
+  and URL. Without this, a `settings:write` holder could redirect SMTP to a
+  server they control and receive the stored password through "send test
+  email" without ever being shown it.
+- Google sign-in that links to an existing merchant account whose email was
+  never verified removes that account's password and sets
+  `sessions_invalid_before`: whoever registered the address without proving
+  it loses access, and the mailbox owner can set a password through the reset
+  flow. Accounts with a verified email keep their password.
+- Merchant `POST /onboarding/join-request/withdraw` is compare-and-set: it
+  reopens the request to DRAFT only if its status and approval link are still
+  the ones it read, and refuses with `409 JOIN_REQUEST_NOT_WITHDRAWABLE` when
+  the linked approval is already `APPROVED`/`EXECUTED` (a link to a rejected or
+  expired approval does not block). Its audit row
+  (`JOIN_REQUEST_WITHDRAWN_BY_MERCHANT`) carries the merchant in `afterJson`;
+  before, it passed `merchantId` as an audit column that does not exist, so
+  every withdraw failed with a 500 and rolled back.

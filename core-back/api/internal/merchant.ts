@@ -1220,6 +1220,7 @@ router.post("/auth/email/verify", async (request: Request, response: Response) =
       email: body.email,
       code: body.code,
       channel: "MERCHANT",
+      ip: clientIp(request),
     });
     await writeAudit(client, {
       data: {
@@ -1272,6 +1273,7 @@ router.post("/auth/password/reset", async (request: Request, response: Response)
     code: body.code,
     newPassword: body.newPassword,
     channel: "MERCHANT",
+    ip: clientIp(request),
   });
   await writeAudit(client, {
     data: {
@@ -1928,17 +1930,31 @@ router.post("/onboarding/join-request/withdraw", async (request: Request, respon
     throw new ApiError(409, "JOIN_REQUEST_NOT_WITHDRAWABLE", "The join request is no longer open");
   }
   const actor = actorFromRequest(request);
+  const notWithdrawable = () =>
+    new ApiError(409, "JOIN_REQUEST_NOT_WITHDRAWABLE", "The join request is no longer open");
   await client.$transaction(async (tx) => {
+    // Compare-and-set: a checker may decide the request between the read above and this write. Without the guards
+    // an approval landing in that gap was overwritten back to DRAFT (with the approval link dropped), leaving an
+    // active merchant whose profile could be edited and resubmitted after the decision.
     if (joinRequest.approvalRequestId) {
-      await tx.approvalRequest.updateMany({
+      const cancelled = await tx.approvalRequest.updateMany({
         where: { id: joinRequest.approvalRequestId, state: { in: ["PENDING_REVIEW", "DRAFT"] } },
         data: { state: "REJECTED", rejectionReason: "WITHDRAWN_BY_MERCHANT" },
       });
+      if (cancelled.count !== 1) {
+        // A link to an approval that was rejected or expired is stale and does not block; an approved one does.
+        const approval = await tx.approvalRequest.findUnique({
+          where: { id: joinRequest.approvalRequestId },
+          select: { state: true },
+        });
+        if (approval && (approval.state === "APPROVED" || approval.state === "EXECUTED")) throw notWithdrawable();
+      }
     }
-    await tx.joinRequest.update({
-      where: { id: joinRequest.id },
+    const reopened = await tx.joinRequest.updateMany({
+      where: { id: joinRequest.id, status: joinRequest.status, approvalRequestId: joinRequest.approvalRequestId },
       data: { status: "DRAFT", approvalRequestId: null },
     });
+    if (reopened.count !== 1) throw notWithdrawable();
     await writeAudit(tx, {
       data: {
         actorId: actor.userId,
@@ -1947,8 +1963,9 @@ router.post("/onboarding/join-request/withdraw", async (request: Request, respon
         entityType: "JOIN_REQUEST",
         entityId: joinRequest.id,
         beforeJson: { status: joinRequest.status },
-        afterJson: { status: "DRAFT", reason: body.reason ?? null },
-        merchantId,
+        // `audit_logs` has no merchant column; the merchant goes in the payload. Passing it as a column made every
+        // withdraw fail with a 500 and roll back.
+        afterJson: { status: "DRAFT", reason: body.reason ?? null, merchantId },
       },
     });
   });

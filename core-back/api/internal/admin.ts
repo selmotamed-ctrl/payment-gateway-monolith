@@ -1086,6 +1086,7 @@ router.post("/auth/password/reset", async (request: Request, response: Response)
     code: body.code,
     newPassword: body.newPassword,
     channel: "ADMIN",
+    ip: clientIp(request),
   });
   await writeAudit(client, {
     data: {
