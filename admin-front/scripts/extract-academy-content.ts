@@ -10,8 +10,15 @@
  * Two outputs, because answer keys must never reach the browser (spec Part 0 rule 3):
  *   1. admin-front/src/content/academy/generated/   learner content. Lesson checks and labs
  *      are PRACTICE and carry their keys on purpose; exam-pool questions are NOT here.
- *   2. core-back/content/academy/exam-bank.json     exam-pool questions WITH keys and the
- *      exam blueprints. Never served to a client.
+ *   2. backend-rs/content/academy/exam-bank.json    exam-pool questions WITH keys and the
+ *      exam blueprints. Never served to a client. This is the canonical copy read by the
+ *      Rust core (`core-rs` embeds it at build time).
+ *
+ * Coexistence (P9-T08): while the TypeScript core still runs, the default run also mirrors the
+ * server-side pair to core-back/content/academy/ so `core-back/engine/academy` and the existing
+ * tests keep working. The mirror is skipped when ACADEMY_EXAM_BANK_PATH/ACADEMY_CATALOG_PATH
+ * point at explicit files (the Companion snapshot and the content test) or when
+ * ACADEMY_SKIP_COMPAT_MIRROR=1.
  *
  * Deterministic: stable ordering, no wall-clock time (generatedAt = SOURCE_DATE_EPOCH or the
  * Unix epoch), so two runs produce byte-identical files.
@@ -24,15 +31,20 @@ import MarkdownIt from "markdown-it";
 const SCRIPT_DIR = import.meta.dir;
 const ADMIN_FRONT_DIR = path.resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = path.resolve(ADMIN_FRONT_DIR, "..");
+const CANONICAL_ACADEMY_DIR = path.join(REPO_ROOT, "backend-rs", "content", "academy");
+/** Legacy TypeScript-core copy; kept byte-identical until every consumer reads the canonical one. */
+const LEGACY_ACADEMY_DIR = path.join(REPO_ROOT, "core-back", "content", "academy");
+const EXAM_BANK_OVERRIDE = process.env.ACADEMY_EXAM_BANK_PATH?.trim() || "";
+const CATALOG_OVERRIDE = process.env.ACADEMY_CATALOG_PATH?.trim() || "";
 const OUTPUT_DIR =
     process.env.ACADEMY_OUTPUT_DIR?.trim() ||
     path.join(ADMIN_FRONT_DIR, "src", "content", "academy", "generated");
-const EXAM_BANK_PATH =
-    process.env.ACADEMY_EXAM_BANK_PATH?.trim() ||
-    path.join(REPO_ROOT, "core-back", "content", "academy", "exam-bank.json");
-const CATALOG_PATH =
-    process.env.ACADEMY_CATALOG_PATH?.trim() ||
-    path.join(REPO_ROOT, "core-back", "content", "academy", "catalog.json");
+const EXAM_BANK_PATH = EXAM_BANK_OVERRIDE || path.join(CANONICAL_ACADEMY_DIR, "exam-bank.json");
+const CATALOG_PATH = CATALOG_OVERRIDE || path.join(CANONICAL_ACADEMY_DIR, "catalog.json");
+const COMPAT_MIRROR =
+    !EXAM_BANK_OVERRIDE &&
+    !CATALOG_OVERRIDE &&
+    process.env.ACADEMY_SKIP_COMPAT_MIRROR !== "1";
 const SOURCE_PATH =
     process.env.ACADEMY_SOURCE_FILE?.trim() ||
     path.join(REPO_ROOT, "design", "07-guides-and-academy", "academy_system_design_and_content.md");
@@ -881,7 +893,7 @@ const main = (): void => {
     );
 
     // Server-side catalog: what each track requires (eligibility, team view). No question content.
-    stableWrite(CATALOG_PATH, {
+    const catalog = {
         contentVersion: CONTENT_VERSION,
         recertifyFrom: RECERTIFY_FROM,
         contentHash,
@@ -897,9 +909,10 @@ const main = (): void => {
         modules: moduleOut.map((m) => ({ id: m.id, title: m.title, lessonIds: m.lessonIds, labIds: m.labIds })),
         lessons: sortedLessons.map((l) => ({ id: l.id, module: l.module, title: l.title })),
         labs: labs.map((lab) => ({ id: lab.id, module: lab.module, title: String(lab.title), passPercent: lab.passPercent })),
-    });
+    };
+    stableWrite(CATALOG_PATH, catalog);
 
-    stableWrite(EXAM_BANK_PATH, {
+    const examBank = {
         contentVersion: CONTENT_VERSION,
         contentHash,
         blueprints: exams,
@@ -917,12 +930,26 @@ const main = (): void => {
             ...(q.tolerance !== undefined ? { tolerance: q.tolerance } : {}),
             why: q.why,
         })),
-    });
+    };
+    stableWrite(EXAM_BANK_PATH, examBank);
+
+    // Compatibility mirror for the TypeScript core (`core-back/engine/academy` reads this pair).
+    // Removed at cutover (P10-T09), together with core-back/content/academy.
+    if (COMPAT_MIRROR) {
+        stableWrite(path.join(LEGACY_ACADEMY_DIR, "catalog.json"), catalog);
+        stableWrite(path.join(LEGACY_ACADEMY_DIR, "exam-bank.json"), examBank);
+    }
 
     console.log(
         `extract-academy-content: ${counts.tracks} tracks, ${counts.modules} modules, ${counts.lessons} lessons, ` +
             `${counts.lessonChecks} checks, ${counts.examPoolQuestions} exam-pool questions (${counts.criticalExamPoolQuestions} critical), ` +
             `${counts.labs} labs / ${counts.labTasks} tasks, ${counts.exams} exams, ${counts.drills} drills, ${counts.pages} pages`,
+    );
+    console.log(
+        `extract-academy-content: canonical server content → ${path.relative(REPO_ROOT, CANONICAL_ACADEMY_DIR)}` +
+            (COMPAT_MIRROR
+                ? ` (mirrored to ${path.relative(REPO_ROOT, LEGACY_ACADEMY_DIR)} for the TypeScript core)`
+                : " (compatibility mirror skipped)"),
     );
     const mismatches = (Object.keys(EXPECTED_COUNTS) as Array<keyof typeof EXPECTED_COUNTS>).filter(
         (key) => counts[key] !== EXPECTED_COUNTS[key],

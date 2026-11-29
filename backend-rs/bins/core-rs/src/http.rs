@@ -63,11 +63,18 @@ pub fn attach_request_id(request: &HttpRequest, request_id: &RequestId) {
 }
 
 /// Build the JSON error response, attaching the request id as `reference`.
+///
+/// S-SEC-07: the message and the structured `details` are passed through the PAN redactor so an
+/// error never echoes card data into a log or an API response.
 #[must_use]
 pub fn error_response(request: &HttpRequest, error: ApiError) -> HttpResponse {
     let mut error = error;
     if error.reference.is_none() {
         error.reference = request_id(request);
+    }
+    error.message = crate::security::pan::redact_text(&error.message);
+    if let Some(details) = error.details.take() {
+        error.details = Some(crate::security::pan::redact_json(&details));
     }
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     HttpResponse::builder(status)
@@ -217,6 +224,20 @@ pub fn parse_json_body(body: &[u8]) -> Result<serde_json::Value, ApiError> {
     serde_json::from_slice(body).map_err(|_| ApiError::malformed_json())
 }
 
+/// Parse a JSON body and apply the S-SEC-07 PAN/CVV guard for the request path.
+///
+/// This is the helper payer and merchant handlers should call after
+/// [`read_payload`]. The plain [`parse_json_body`] stays for admin/read-only parsing; the report
+/// lists every handler that still calls it directly.
+///
+/// # Errors
+/// `400 SERVER_ERROR` for malformed JSON and `400 PAN_NOT_ACCEPTED` for card data.
+pub fn parse_json_body_for_path(path: &str, body: &[u8]) -> Result<serde_json::Value, ApiError> {
+    let value = parse_json_body(body)?;
+    crate::security::pan::assert_no_pan_json(path, &value)?;
+    Ok(value)
+}
+
 /// `clientIp(request)`: `x-real-client-ip` first, then the socket address.
 #[must_use]
 pub fn client_ip(request: &HttpRequest) -> Option<String> {
@@ -256,19 +277,42 @@ pub struct RequestMeta {
     pub method: String,
     pub path: String,
     pub peer: Option<String>,
+    /// S-OPS-01 `actorId`: set by the dispatcher once the principal is resolved.
+    pub actor_id: Option<uuid::Uuid>,
+    /// S-OPS-01 `dbQueries`: set by a handler/driver that counts SQL statements.
+    pub db_queries: i32,
+    /// S-OPS-01 `dbDurationMs`.
+    pub db_duration_ms: i32,
 }
 
 impl RequestMeta {
     #[must_use]
     pub fn new(request_id: RequestId, started: Started, method: &str, path: &str) -> Self {
         Self {
+            // One request id: the console short id is derived from the id the header and the
+            // access-log row use, instead of a second random value.
+            short: crate::security::ops::short_request_id(&request_id.0),
             request_id,
             started,
-            short: logging::short_id(),
             method: method.to_owned(),
             path: path.to_owned(),
             peer: None,
+            actor_id: None,
+            db_queries: 0,
+            db_duration_ms: 0,
         }
+    }
+
+    /// Record the authenticated actor and optional SQL counters before [`finish`].
+    pub fn set_actor(&mut self, principal: Option<&pg_domain_auth::Principal>) {
+        self.actor_id = crate::security::ops::actor_id(principal)
+            .and_then(|value| value.parse::<uuid::Uuid>().ok());
+    }
+
+    /// Record the SQL counters of the request.
+    pub fn set_db_stats(&mut self, queries: i32, duration_ms: i32) {
+        self.db_queries = queries.max(0);
+        self.db_duration_ms = duration_ms.max(0);
     }
 }
 
@@ -286,11 +330,13 @@ pub fn finish(
     }
     let status = response.status().as_u16();
     let duration_ms = meta.started.elapsed_ms();
+    // S-SEC-07: a PAN-shaped query value must not reach the console or the access log.
+    let logged_path = crate::security::pan::redact_text(&meta.path);
     let line = logging::format_request_line(&RequestLine {
         started_at: meta.started.at,
         short: &meta.short,
         method: &meta.method,
-        path: &meta.path,
+        path: &logged_path,
         status,
         duration_ms,
         content_length: response_length(&response),
@@ -298,14 +344,18 @@ pub fn finish(
         colour: false,
     });
     logging::emit_request_line(status, &line);
+    crate::security::metrics::record_request(status, duration_ms);
     if let Some(sink) = sink {
         sink.write(AccessLogRecord {
             request_id: meta.request_id.0.clone(),
             channel: logging::access_log_channel(&meta.path),
             method: meta.method.clone(),
-            route_pattern: meta.path.clone(),
+            route_pattern: logged_path,
             status_code: i32::from(status),
             duration_ms,
+            db_queries: meta.db_queries,
+            db_duration_ms: meta.db_duration_ms,
+            actor_id: meta.actor_id,
             client_ip: meta.peer.clone(),
             created_at: meta.started.at,
         });
@@ -460,6 +510,55 @@ mod tests {
             parse_json_body(br#"{"a":1}"#).expect("json"),
             serde_json::json!({"a": 1})
         );
+    }
+
+    #[test]
+    fn payer_json_bodies_reject_card_data() {
+        let error = parse_json_body_for_path(
+            "/internal/checkout/pay/LINK/initiate",
+            br#"{"customerFields":{"card_number":"4111111111111111"}}"#,
+        )
+        .expect_err("pan");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "PAN_NOT_ACCEPTED");
+        // The same body for an admin route is parsed (the guard is scoped to payer/merchant).
+        assert!(parse_json_body_for_path(
+            "/internal/admin/merchants",
+            br#"{"customerFields":{"card_number":"4111111111111111"}}"#,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn one_request_id_drives_the_console_and_the_access_log() {
+        let request_id = RequestId::from_incoming(Some("0123abcd-4567-4000-8000-000000000000"));
+        let meta = RequestMeta::new(
+            request_id.clone(),
+            Started::now(),
+            "GET",
+            "/internal/admin/merchants",
+        );
+        assert_eq!(meta.request_id.0, request_id.0);
+        assert_eq!(meta.short, "0123ab");
+        assert_eq!(meta.db_queries, 0);
+        assert_eq!(meta.db_duration_ms, 0);
+        assert_eq!(meta.actor_id, None);
+    }
+
+    #[tokio::test]
+    async fn error_envelopes_never_echo_card_data() {
+        let request = ntex::web::test::TestRequest::default()
+            .uri("/internal/checkout/pay")
+            .to_http_request();
+        let error = ApiError::new(400, "INVALID_BODY", "card 4111111111111111 was refused")
+            .with_details(serde_json::json!({"cvv": "123", "note": "4111 1111 1111 1111"}));
+        let response = error_response(&request, error);
+        let body = ntex::web::test::read_body(response).await;
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert!(!body.contains("4111111111111111"));
+        assert!(!body.contains("4111 1111 1111 1111"));
+        assert!(body.contains("[REDACTED_PAN]"));
+        assert!(body.contains("[REDACTED]"));
     }
 
     #[test]

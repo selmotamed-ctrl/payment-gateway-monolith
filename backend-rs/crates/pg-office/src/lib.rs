@@ -21,6 +21,9 @@ pub mod disposition;
 pub mod docx;
 pub mod error;
 pub mod names;
+pub mod regulatory_docx;
+pub mod regulatory_workbook;
+pub mod template;
 pub mod xlsx;
 
 pub use disposition::{
@@ -31,6 +34,24 @@ pub use error::OfficeError;
 pub use names::{
     regulatory_disposition, regulatory_filename, OfficeFormat, CONTENT_TYPE_DOCX,
     CONTENT_TYPE_XLSX, CONTENT_TYPE_XML, REGULATORY_FILENAME_PREFIX, X_CONTENT_SHA256,
+};
+pub use regulatory_docx::{
+    render_regulatory_docx, render_regulatory_docx_parts, DocxNarrativeColumn, DocxNarrativeSchema,
+    DocxNarrativeSection, DocxNarrativeTable, DocxParts, DocxRenderContext, DOCUMENT_RELS_XML,
+    STYLES_XML,
+};
+pub use regulatory_workbook::{
+    excel_serial, render_generated_workbook, render_regulatory_workbook, render_template_workbook,
+    safe_text, template_binding_required, CellInput, ValidationValue, WorkbookColumn,
+    WorkbookNarrativeSection, WorkbookRenderContext, WorkbookRows, WorkbookSchema, WorkbookSheet,
+    WorkbookTotal, WorkbookValidation, XlsxTemplateBinding, XlsxTemplateColumnBinding,
+    XlsxTemplateNarrativeBinding, XlsxTemplateSheetBinding, XlsxTemplateTotalBinding,
+};
+pub use template::{
+    analyze_workbook_template, parse_xlsx_range, rewrite_zip,
+    template_binding_required as xlsx_template_binding_required, ParsedRange, TemplateIssue,
+    TemplateNamedRange, TemplateSecurity, TemplateSheetSummary, WorkbookTemplate,
+    XlsxTemplateAnalysis, MAX_CELLS, MAX_COMPRESSED_BYTES, MAX_SHEETS, MAX_UNCOMPRESSED_BYTES,
 };
 pub use xlsx::{
     render_workbook, validate_workbook, TotalFunction, XlsxCell, XlsxCellKind, XlsxColumn,

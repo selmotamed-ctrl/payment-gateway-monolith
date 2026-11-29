@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auditlog;
 pub mod checksum;
 pub mod deploy;
 pub mod history;
@@ -43,6 +44,12 @@ pub use lint::{LintBaseline, LintFinding, LintReport};
 pub use rehearse::{RehearseOptions, RehearseReport, RehearseTarget};
 pub use schema::SchemaVersionReport;
 pub use status::{ModifiedMigration, PendingMigration, StatusReport};
+
+pub use auditlog::{
+    ProvisioningApplied, ProvisioningArgs, ProvisioningCommand, ProvisioningDatabase,
+    ProvisioningDeployArgs, ProvisioningDeployReport, ProvisioningMigrator, ProvisioningStatusArgs,
+    ProvisioningStatusReport,
+};
 
 /// Errors from the migrator. `Display` never contains a database URL or password; call
 /// [`MigrateError::redact`] with the connection URL before printing an error produced by
@@ -197,6 +204,10 @@ pub enum MigrateCommand {
     Lint(LintArgs),
     /// Scaffold a new Prisma-shaped migration directory.
     New(NewArgs),
+    /// Audit-database migrations (`db/audit/migrations`).
+    Audit(auditlog::ProvisioningArgs),
+    /// Log-database migrations (`db/log/migrations`).
+    Log(auditlog::ProvisioningArgs),
 }
 
 /// `migrate deploy`.
@@ -375,7 +386,7 @@ pub fn resolve_database_url(env: &Env, explicit: Option<&str>) -> Result<String,
     Ok(url)
 }
 
-fn validate_postgres_url(url: &str) -> Result<(), MigrateError> {
+pub(crate) fn validate_postgres_url(url: &str) -> Result<(), MigrateError> {
     pg_db::parse_database_url(url, ApplicationName::Custom)
         .map(|_| ())
         .map_err(|error| {
@@ -433,6 +444,12 @@ pub async fn run(pool: &PgPool, command: MigrateCommand) -> Result<(), MigrateEr
         MigrateCommand::Status(args) => run_status(pool, &args, None).await,
         MigrateCommand::Lint(args) => run_lint(&args),
         MigrateCommand::New(args) => run_new(&args),
+        MigrateCommand::Audit(args) => {
+            auditlog::run(pool, auditlog::ProvisioningDatabase::Audit, args).await
+        }
+        MigrateCommand::Log(args) => {
+            auditlog::run(pool, auditlog::ProvisioningDatabase::Log, args).await
+        }
         MigrateCommand::Rehearse(_) => Err(MigrateError::Usage(
             "migrate rehearse needs a connection URL; call migrate::run_url".to_owned(),
         )),
@@ -447,6 +464,14 @@ pub async fn run_env(env: &Env, command: MigrateCommand) -> Result<(), MigrateEr
     match command {
         MigrateCommand::Lint(args) => run_lint(&args),
         MigrateCommand::New(args) => run_new(&args),
+        // Audit/log histories resolve their own URL (`AUDIT_DATABASE_URL`/`LOG_DATABASE_URL`); the
+        // core `DATABASE_URL` is never used for them.
+        MigrateCommand::Audit(args) => {
+            auditlog::run_env(env, auditlog::ProvisioningDatabase::Audit, args).await
+        }
+        MigrateCommand::Log(args) => {
+            auditlog::run_env(env, auditlog::ProvisioningDatabase::Log, args).await
+        }
         other => {
             let url = resolve_database_url(env, None)?;
             run_url(&url, other).await
@@ -467,6 +492,12 @@ async fn run_url_inner(database_url: &str, command: MigrateCommand) -> Result<()
     match command {
         MigrateCommand::Lint(args) => run_lint(&args),
         MigrateCommand::New(args) => run_new(&args),
+        MigrateCommand::Audit(args) => {
+            auditlog::run_url(auditlog::ProvisioningDatabase::Audit, database_url, args).await
+        }
+        MigrateCommand::Log(args) => {
+            auditlog::run_url(auditlog::ProvisioningDatabase::Log, database_url, args).await
+        }
         MigrateCommand::Rehearse(args) => {
             validate_postgres_url(database_url)?;
             let history = load_history(args.dir.as_deref())?;

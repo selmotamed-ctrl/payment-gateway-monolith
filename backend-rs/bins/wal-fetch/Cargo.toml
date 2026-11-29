@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
 tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 sha2.workspace = true
-mimalloc.workspace = true
+mimalloc = { workspace = true, optional = true }

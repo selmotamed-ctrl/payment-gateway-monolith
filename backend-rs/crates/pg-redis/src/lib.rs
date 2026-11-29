@@ -1,5 +1,6 @@
 //! Redis contracts: endpoint resolution, key builders, the invalidation/realtime bus envelopes,
-//! the velocity Lua script, auth throttles and the session revoke list.
+//! the realtime pub/sub transport, the velocity Lua script, auth throttles and the session
+//! revoke list.
 //!
 //! Port of:
 //! - `core-back/lib/storageEngine/redisCacheAndVelocityAdapter.ts`
@@ -9,17 +10,17 @@
 //! - `core-back/lib/invalidationBus/index.ts`
 //! - `core-back/lib/realtimeBus.ts`
 //!
-//! This crate never opens a connection. Redis access is expressed through [`RedisCommands`] so the
-//! wire values, key names and failure decisions can be tested without a server; the real client
-//! adapter belongs to a binary (chapter 3 §3 keeps I/O out of the contract crates). `redis` stays a
-//! declared dependency for that adapter.
-//!
-//! Rust and the TypeScript services must interoperate on the same Redis while both run, so every
-//! key, channel and JSON field here is byte-compatible with the TS sources above.
+//! Most of this crate defines wire values, key names and failure decisions so they can be tested
+//! without a server. [`bus::RealtimeBus`] is the exception: it owns the realtime fan-out transport
+//! (one multiplexed publisher, one RESP3 subscription supervisor with capped reconnect backoff,
+//! bounded per-stream channels and a local-only fallback when Redis is absent). Every key, channel
+//! and JSON field here is byte-compatible with the TS sources above, because Rust and the
+//! TypeScript services interoperate on the same Redis while both run.
 
 #![forbid(unsafe_code)]
 
 pub mod auth_state;
+pub mod bus;
 pub mod cache;
 pub mod commands;
 pub mod endpoint;
@@ -35,6 +36,12 @@ pub use auth_state::{
     pair_value, retry_after_seconds, MemoryAuthState, ThrottlePolicy, INCR_WINDOW_LUA,
     LOGIN_IDENTIFIER_POLICY, LOGIN_IP_POLICY, LOGIN_PAIR_POLICY, MEMORY_MAX_ENTRIES, MFA_IP_POLICY,
     SCOPE_LOGIN_ID, SCOPE_LOGIN_IP, SCOPE_LOGIN_PAIR, SCOPE_MFA_IP, THROTTLE_WINDOW_MS,
+};
+pub use bus::{
+    attempt_event_from_payload, attempt_transition_envelope, next_backoff, pos_event_from_payload,
+    redacted_endpoint, resp3_url, BusStatus, RealtimeBus, RealtimeSubscription, CONNECT_TIMEOUT,
+    DEFAULT_SUBSCRIBER_CAPACITY, PUBLISH_TIMEOUT, PUSH_BUFFER_CAPACITY, RECONNECT_BASE,
+    RECONNECT_MAX, SUBSCRIPTION_PATTERN,
 };
 pub use cache::{
     l1_ttl_ms, normalize_ttl_seconds, CACHE_L1_TTL_SECONDS, SETTINGS_CACHE_TTL,

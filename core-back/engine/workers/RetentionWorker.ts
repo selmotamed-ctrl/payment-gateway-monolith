@@ -300,15 +300,19 @@ export class RetentionWorker extends BaseWorker {
           const total = await this.countRows(tx, countSql, table.params);
           return { purged: total, drained: true };
         }
+        if (table.table === "audit_log") {
+          // `audit_log` is append-only (GAP-013) and the application role no longer holds DELETE
+          // on it (S-DB-02). The one sanctioned purge is the SECURITY DEFINER function
+          // `pgw_retention_purge`: it checks the table against `retention_allowlist`, deletes the
+          // bounded batch as the `pgw_retention` role the trigger accepts, and writes a
+          // `retention_runs` summary row. A missing function (the S-DB-02 migration has not been
+          // applied) fails the tick loudly instead of silently skipping retention.
+          const deleted = await this.purgeAuditLog(tx, table);
+          return { purged: deleted, drained: deleted < this.batchSize };
+        }
         const ids = await this.selectIds(tx, selectSql, [...table.params, this.batchSize]);
         if (ids.length === 0) {
           return { purged: 0, drained: true };
-        }
-        if (table.table === "audit_log") {
-          // audit_log is append-only (GAP-013). The retention purge is the one
-          // sanctioned DELETE: the trigger accepts it only inside a
-          // transaction that declares it (transaction-local, never session).
-          await tx.$queryRawUnsafe("SELECT set_config('pgw.audit_retention', 'on', true)");
         }
         const affected = Number(
           await tx.$executeRawUnsafe(
@@ -334,6 +338,24 @@ export class RetentionWorker extends BaseWorker {
     this.logger.warn("RetentionWorker: the batch bound of the tick is reached", {
       table: table.table,
     });
+  }
+
+  /**
+   * Purges one bounded batch of `audit_log` through the definer function (S-DB-02).
+   *
+   * The function is the only DELETE path the append-only trigger accepts (`current_user =
+   * 'pgw_retention'`); the application role has no DELETE privilege on the table and the
+   * `pgw.audit_retention` transaction setting no longer bypasses the guard. The cutoff is the first
+   * parameter of the table definition (`created_at < $1`).
+   */
+  private async purgeAuditLog(tx: Tx, table: RetentionTable): Promise<number> {
+    const rows = await tx.$queryRawUnsafe(
+      "SELECT pgw_retention_purge($1::regclass, $2::timestamptz, $3::int) AS deleted",
+      table.table,
+      table.params[0],
+      this.batchSize,
+    );
+    return Number((rows as Array<{ deleted?: unknown }>)[0]?.deleted ?? 0);
   }
 
   /**

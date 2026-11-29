@@ -25,6 +25,7 @@ pub mod codes {
     pub const SESSION_AUTHORITIES_EMPTY: &str = "SESSION_AUTHORITIES_EMPTY";
     pub const STAFF_PRINCIPAL_REQUIRED: &str = "STAFF_PRINCIPAL_REQUIRED";
     pub const MERCHANT_PRINCIPAL_REQUIRED: &str = "MERCHANT_PRINCIPAL_REQUIRED";
+    pub const MERCHANT_SCOPE_REQUIRED: &str = "MERCHANT_SCOPE_REQUIRED";
     pub const MERCHANT_SCOPE_VIOLATION: &str = "MERCHANT_SCOPE_VIOLATION";
     pub const AUTHORITY_REQUIRED: &str = "AUTHORITY_REQUIRED";
     pub const UNKNOWN_AUTHORITY: &str = "UNKNOWN_AUTHORITY";
@@ -184,6 +185,19 @@ impl AuthError {
             403,
             codes::MERCHANT_PRINCIPAL_REQUIRED,
             "This channel is reserved for merchant principals",
+        )
+    }
+
+    /// `403 MERCHANT_SCOPE_REQUIRED`: a merchant principal exists but is not bound to a merchant.
+    ///
+    /// Fail closed (S-SEC-02): the TS `requireMerchantScope` used to return the principal
+    /// unchecked when the merchant id was missing.
+    #[must_use]
+    pub fn merchant_scope_required() -> Self {
+        Self::new(
+            403,
+            codes::MERCHANT_SCOPE_REQUIRED,
+            "A merchant principal must be bound to a merchant",
         )
     }
 

@@ -10,12 +10,14 @@
 //! - [`incidents`] — the incident state machine, postmortem rules and responders (`incidents.ts`).
 //! - [`context`] — the canonical report context with camelCase serde names and the
 //!   gateway/environment/currency totals.
+//! - [`generator`] — the generic XSD → XML generator, blueprint validation and cross-field
+//!   assertions (`XsdXmlGenerator.ts`, `XsdXmlValidator.ts`).
+//! - [`baseline_schemas`] — the seven provisional CBL schemas the worker and admin generator seed.
 //! - [`baseline`] — the four provisional CBL baseline returns: context construction and the
 //!   STR/LTR goAML XML writer (the PSP-M/AML-Q/AML-A workbooks are rendered by `pg-office`).
 //!
-//! Deliberately not here yet: the generic XSD→XML generator (bindings/blueprints), the XLSX/DOCX
-//! writers (structures and renderer live in `pg-office`), filing adapters and the rule evaluator
-//! (P8-T03 follow-ups).
+//! Deliberately not here yet: the XLSX/DOCX writers (structures and renderer live in `pg-office`),
+//! filing adapters and the rule evaluator (P8-T03 follow-ups).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -24,8 +26,10 @@
 )]
 
 pub mod baseline;
+pub mod baseline_schemas;
 pub mod context;
 pub mod gate;
+pub mod generator;
 pub mod incidents;
 pub mod periods;
 pub mod xml;
@@ -34,16 +38,25 @@ pub use baseline::{
     build_context, context_json, funds_code, payload_transactions, render_xml, transaction_rows,
     BaselineError, BaselineKind, LTR_NAMESPACE, STR_NAMESPACE,
 };
+pub use baseline_schemas::{
+    common_xsd, mapping as baseline_mapping, seeds as baseline_seeds, BaselineSchemaSeed,
+};
 pub use context::{
-    money4, Aggregates, AmlCaseContext, CanonicalReportContext, CurrencyTotals, GatewayTotals,
-    InstitutionContext, MerchantContext, ReportContextReport, SummaryRow, TransactionContext,
-    WalletContext, PROVISIONAL_LOCAL_CURRENCY_CODE, PROVISIONAL_RENTITY_BRANCH,
-    PROVISIONAL_RENTITY_ID, PROVISIONAL_REPORTING_PERSON_EMAIL, PROVISIONAL_REPORTING_PERSON_NAME,
+    build_canonical_value, iso_string, money4, setting_string, Aggregates, AmlCaseContext,
+    CanonicalReportContext, CurrencyTotals, GatewayTotals, InstitutionContext, MerchantContext,
+    ReportContextReport, SummaryRow, TransactionContext, WalletContext,
+    PROVISIONAL_LOCAL_CURRENCY_CODE, PROVISIONAL_RENTITY_BRANCH, PROVISIONAL_RENTITY_ID,
+    PROVISIONAL_REPORTING_PERSON_EMAIL, PROVISIONAL_REPORTING_PERSON_NAME,
     PROVISIONAL_SUBMISSION_CODE,
 };
 pub use gate::{
     codes as filing_codes, validate_filing, FilingCheck, FilingError, FilingOutput, OutputProblem,
     OutputValidationStatus, ReportOutputFormat, ReportStatus, ReportingGate, SchemaStatus,
+};
+pub use generator::{
+    apply_transform, generate, resolve_path, validate_blueprint, validate_xml_with_blueprint,
+    Blueprint, CodeMap, ConditionOperator, CrossFieldAssertion, FieldBinding, FieldCondition,
+    GeneratorError, RepeatingNodeBinding, SourceKind, TransformPipe, SUPPORTED_TRANSFORMS,
 };
 pub use incidents::{
     allowed_transitions, can_transition_incident, incident_postmortem_due_at,

@@ -119,6 +119,25 @@ pub async fn find_other_completed_seed_run(
     Ok(None)
 }
 
+/// `clearCompletedSeedRun`: deletes the marker for one seed key.
+///
+/// Only the registry row is removed; generated rows are untouched. A caller uses it to retry a
+/// seed after an operator manually cleaned the data, or to prove the idempotency gate in a test.
+pub async fn reset_completed_seed_run(
+    pool: &PgPool,
+    seed_key: &str,
+) -> Result<bool, SyntheticSeedError> {
+    let result = sqlx::query(
+        r#"DELETE FROM platform_settings
+           WHERE key = $1 AND scope = $2"#,
+    )
+    .bind(seed_run_key(seed_key))
+    .bind(SYNTHETIC_SEED_SCOPE)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// `recordCompletedSeedRun`: upsert version 1 of the marker.
 pub async fn record_completed_seed_run(
     pool: &PgPool,

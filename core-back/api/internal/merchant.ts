@@ -72,6 +72,7 @@ import {
   revokePrincipalSession,
   requireMerchantPrincipal,
   requireMerchantScope,
+  requireSensitiveMfa,
 } from "../middleware/authDoubleCheck";
 import { actorFromRequest } from "../middleware/makerCheckerGuard";
 import { publishRealtimePos, subscribeRealtimeAttempt, subscribeRealtimePos } from "../../lib/realtimeBus";
@@ -664,12 +665,8 @@ const mfaSchema = z
 
 const mfaResendSchema = z.object({ challengeId: z.string().uuid() }).strict();
 
-const requireMerchantId = (principal: { merchantId: string | null }): string => {
-  if (!principal.merchantId) {
-    throw new ApiError(403, "MERCHANT_CONTEXT_REQUIRED", "The principal is not bound to a merchant");
-  }
-  return principal.merchantId;
-};
+const requireMerchantId = (request: Request): string =>
+  requireMerchantScope(request, null).merchantId as string;
 
 /**
  * Columns a merchant list may return for a payment attempt. Lists never load
@@ -718,13 +715,10 @@ const monthRangeUtc = (month: string): { from: Date; to: Date } => {
   };
 };
 
-const merchantIdOf = (request: Request): string => {
-  const principal = principalOf(request);
-  if (!principal.merchantId) {
-    throw new ApiError(403, "MERCHANT_CONTEXT_REQUIRED", "The principal is not bound to a merchant");
-  }
-  return principal.merchantId;
-};
+const merchantIdOf = (request: Request): string =>
+  // S-SEC-02: the single tenant-scope helper; a merchant principal without a binding answers
+  // `403 MERCHANT_SCOPE_REQUIRED` instead of leaking through as an unscoped query.
+  requireMerchantScope(request, null).merchantId as string;
 
 /** Audit helper for merchant-session actions (these routes are never reachable with an API token). */
 const auditMerchantAction = async (
@@ -1381,6 +1375,10 @@ router.use(requireAuthentication);
 // Principal-type separation: staff never reach a merchant route, and an API token only
 // reaches the external API (it can never manage users, tokens or its own IP allowlist).
 router.use(requireMerchantPrincipal);
+// S-SEC-04: cash-out, tokens, webhooks, payout/onboarding and user management need a session that
+// completed MFA when the user requires it. The admin router applies `requireMfa` to every staff
+// route in `admin.ts` (reported for the coordinator; that file is outside this agent's ownership).
+router.use(requireSensitiveMfa);
 
 /** Server-side logout (GAP-019): puts the presented session on the revoke list. */
 router.post("/auth/logout", async (request: Request, response: Response) => {
@@ -4124,7 +4122,7 @@ router.post("/external/links", async (request: Request, response: Response) => {
 router.get("/external/links/:key", async (request: Request, response: Response) => {
   const principal = principalOf(request);
   assertMerchantAuthority(principal, ["link:read","link:write"]);
-  const merchantId = requireMerchantId(principal);
+  const merchantId = requireMerchantId(request);
   const key = String(request.params.key ?? "");
   // Narrowed to the token's application: another application's link does not exist for this token.
   const link = await client.paymentLink.findFirst({
@@ -4146,7 +4144,7 @@ router.get("/external/links/:key", async (request: Request, response: Response) 
 router.post("/external/links/:key/cancel", async (request: Request, response: Response) => {
   const principal = principalOf(request);
   assertMerchantAuthority(principal, ["link:write"]);
-  const merchantId = requireMerchantId(principal);
+  const merchantId = requireMerchantId(request);
   const key = String(request.params.key ?? "");
   // Narrowed to the token's application: another application's link does not exist for this token.
   const link = await client.paymentLink.findFirst({
@@ -4162,7 +4160,7 @@ router.post("/external/links/:key/cancel", async (request: Request, response: Re
 router.get("/external/payments/:reference", async (request: Request, response: Response) => {
   const principal = principalOf(request);
   assertMerchantAuthority(principal, ["payment:read"]);
-  const merchantId = requireMerchantId(principal);
+  const merchantId = requireMerchantId(request);
   const reference = String(request.params.reference ?? "");
   const attempt = await client.paymentAttempt.findFirst({
     where: withAppScope(request, { reference, merchantId }),

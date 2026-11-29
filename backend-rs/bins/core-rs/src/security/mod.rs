@@ -1,0 +1,21 @@
+//! The security hardening modules of the core shell (track S).
+//!
+//! | Module | Plan item | TypeScript source |
+//! | :--- | :--- | :--- |
+//! | [`schema_gate`] | S-DB-01 | `core-back/lib/security/schemaVersion.ts` |
+//! | [`mfa`] | S-SEC-04 | `authDoubleCheck.ts` `resolveSessionPrincipal` + route guard |
+//! | [`pan`] | S-SEC-07 | `core-back/lib/security/panGuard.ts` (new in both trees) |
+//! | [`ops`] | S-OPS-01/04/05 | `lib/requestLogger/index.ts`, `lib/env/index.ts` |
+//! | [`metrics`] | S-OPS-02 | Rust only (additive) |
+//!
+//! The module is registered from `src/lib.rs` as `pub mod security;`. Route modules are owned by
+//! other agents; the exact wiring each one needs is documented on the helper it must call.
+
+#![forbid(unsafe_code)]
+
+pub mod authz;
+pub mod metrics;
+pub mod mfa;
+pub mod ops;
+pub mod pan;
+pub mod schema_gate;

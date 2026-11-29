@@ -21,8 +21,10 @@
 //! - Certificate verification issues the certificate row like the TS route
 //!   (`ensureAcademyCertificateForBadge`) but writes no `ACADEMY_CERTIFICATE_LINK_CREATED` audit
 //!   row for the same reason.
-//! - The catalogue and exam bank are embedded from `core-back/content/academy/` until P9-T08 moves
-//!   them; the scoring/badge rules used here come from `pg-domain-academy`.
+//! - The catalogue and exam bank are embedded from `backend-rs/content/academy/` (the canonical
+//!   copy the P9-T08 extractor writes; the TypeScript core keeps a mirrored copy under
+//!   `core-back/content/academy/` until the P10 cutover); the scoring/badge rules used here come
+//!   from `pg-domain-academy`.
 //! - Nothing logs a progress record, an email address or a certificate identifier.
 
 #![forbid(unsafe_code)]

@@ -30,6 +30,16 @@ export interface Principal {
    * user is not scoped and sees the whole merchant. API tokens are bound by `applicationId` instead.
    */
   appScopeIds?: string[];
+  /**
+   * S-SEC-04: whether this login completed the second factor (`claims.mfa`). Optional so existing
+   * principal literals in tests keep compiling; every real resolver sets it.
+   */
+  mfa?: boolean;
+  /**
+   * S-SEC-04: whether the user row requires MFA (`users.mfa_required`). With `mfa !== true`, staff
+   * routes and merchant-sensitive routes answer `403 MFA_REQUIRED`.
+   */
+  mfaRequired?: boolean;
 }
 
 declare global {
@@ -153,6 +163,10 @@ const resolveApiTokenPrincipal = async (token: string, request: Request): Promis
     scopes,
     tokenId: record.id,
     sessionId: null,
+    // API tokens have no interactive second factor and cannot reach staff or token-management
+    // routes (only `/external/*` accepts them).
+    mfa: false,
+    mfaRequired: false,
   };
 };
 
@@ -334,6 +348,9 @@ const resolveSessionPrincipal = async (token: string): Promise<Principal> => {
     sessionExp: claims.exp,
     sessionChannel: claims.channel,
     appScopeIds: Array.isArray(user.appScopeIds) ? user.appScopeIds.map(String) : [],
+    // S-SEC-04: `resolveSessionPrincipal` now carries the MFA state; the route guard decides.
+    mfa: claims.mfa === true,
+    mfaRequired: (user as { mfaRequired?: boolean | null }).mfaRequired === true,
   };
 };
 
@@ -395,6 +412,16 @@ export const isMerchantPrincipal = (principal: Principal): boolean =>
   && (principal.kind === "apiToken"
     || (typeof principal.role === "string" && principal.role.startsWith("MERCHANT_")));
 
+/**
+ * S-SEC-02: a principal that claims the merchant channel but may carry no `merchantId`.
+ * `isMerchantPrincipal` requires the id, so an unbound merchant session/token would otherwise be
+ * classified as "not merchant" and answered with the wrong error.
+ */
+export const isMerchantShapedPrincipal = (principal: Principal): boolean =>
+  principal.kind === "apiToken"
+  || principal.merchantId !== null
+  || (typeof principal.role === "string" && principal.role.startsWith("MERCHANT_"));
+
 /** Admin channel guard: refuses merchant users and API tokens even when their authority strings overlap. */
 export const requireStaffPrincipal = (request: Request, _response: Response, next: NextFunction): void => {
   try {
@@ -416,6 +443,11 @@ export const requireMerchantPrincipal = (request: Request, _response: Response, 
   try {
     const principal = principalOf(request);
     if (!isMerchantPrincipal(principal)) {
+      // S-SEC-02: fail closed with the scope code when the principal is merchant-shaped but has
+      // no merchant binding, instead of reporting it as "not a merchant principal".
+      if (isMerchantShapedPrincipal(principal)) {
+        throw new ApiError(403, "MERCHANT_SCOPE_REQUIRED", "A merchant principal must be bound to a merchant");
+      }
       throw new ApiError(403, "MERCHANT_PRINCIPAL_REQUIRED", "This channel is reserved for merchant principals");
     }
     if (principal.kind === "session" && principal.sessionChannel !== "merchant") {
@@ -447,6 +479,13 @@ export const requireAuthorities = (request: Request, required: readonly string[]
 
 export const requireMerchantScope = (request: Request, merchantId: string | null | undefined): Principal => {
   const principal = principalOf(request);
+  // S-SEC-02: a merchant principal must carry its merchant binding even when the caller passes no
+  // resource id. The old helper returned it unchecked, which made every "scope(undefined)" call
+  // fail open.
+  const shaped = isMerchantShapedPrincipal(principal);
+  if (shaped && !principal.merchantId) {
+    throw new ApiError(403, "MERCHANT_SCOPE_REQUIRED", "A merchant principal must be bound to a merchant");
+  }
   if (!merchantId) {
     return principal;
   }
@@ -457,6 +496,56 @@ export const requireMerchantScope = (request: Request, merchantId: string | null
     throw new ApiError(403, "MERCHANT_SCOPE_VIOLATION", "The principal is not bound to this merchant");
   }
   return principal;
+};
+
+/** Merchant route families that require a session which completed MFA (S-SEC-04). */
+export const MERCHANT_SENSITIVE_PREFIXES: readonly string[] = [
+  "/internal/merchant/cashouts",
+  "/internal/merchant/tokens",
+  "/internal/merchant/webhooks",
+  "/internal/merchant/users",
+  "/internal/merchant/onboarding",
+];
+
+export const isMerchantSensitivePath = (path: string): boolean =>
+  MERCHANT_SENSITIVE_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+
+/**
+ * S-SEC-04: refuse a session that says MFA is required but did not complete it.
+ *
+ * `mfaRequired` comes from `users.mfa_required` and `mfa` from the signed `claims.mfa`; because
+ * they are part of the resolved principal, a token minted before the user enabled MFA (or a
+ * pre-MFA session) is refused without another database read.
+ */
+export const requireMfa = (request: Request, _response: Response, next: NextFunction): void => {
+  try {
+    const principal = principalOf(request);
+    if (principal.kind === "apiToken") {
+      next();
+      return;
+    }
+    if (principal.mfaRequired === true && principal.mfa !== true) {
+      throw new ApiError(
+        403,
+        "MFA_REQUIRED",
+        "This action requires a session that completed multi-factor authentication",
+      );
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Merchant middleware: only the sensitive families are MFA-gated. */
+export const requireSensitiveMfa = (request: Request, response: Response, next: NextFunction): void => {
+  if (!isMerchantSensitivePath(request.path)) {
+    next();
+    return;
+  }
+  requireMfa(request, response, next);
 };
 
 export const fingerprint = (parts: readonly (string | null | undefined)[]): string =>

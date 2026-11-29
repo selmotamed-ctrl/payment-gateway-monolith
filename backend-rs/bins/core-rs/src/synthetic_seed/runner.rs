@@ -26,13 +26,14 @@ use rust_decimal::Decimal;
 use sqlx::{PgPool, Row as SqlRow};
 
 use crate::synthetic_seed::audit::{audit_in_memory, post_seed_audit};
-use crate::synthetic_seed::config::{SyntheticProfile, SyntheticSeedOptions};
+use crate::synthetic_seed::config::{volume_summary, SyntheticProfile, SyntheticSeedOptions};
 use crate::synthetic_seed::context::{truncate_millis, SeederContext};
 use crate::synthetic_seed::enrich::{self, KybEnrichmentReport};
 use crate::synthetic_seed::error::SyntheticSeedError;
 use crate::synthetic_seed::generators;
 use crate::synthetic_seed::registry::{
     find_completed_seed_run, find_other_completed_seed_run, record_completed_seed_run,
+    reset_completed_seed_run,
 };
 use crate::synthetic_seed::safety;
 use crate::synthetic_seed::sync;
@@ -71,6 +72,67 @@ pub struct SyntheticSeedSummary {
 }
 
 impl SyntheticSeedSummary {
+    /// A stable, secret-free multi-line report of what the run wrote and proved.
+    ///
+    /// The CLI prints it verbatim; the deploy step greps the same `drift`/`attempts` numbers. Table
+    /// counts are only included when `verbose` (the per-table report can be long).
+    #[must_use]
+    pub fn report_lines(&self, verbose: bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "profile={} seed={} namespace={} skipped={}",
+            self.profile, self.seed_key, self.namespace, self.skipped
+        ));
+        if let Some(reason) = &self.skip_reason {
+            lines.push(format!("skipReason={reason}"));
+        }
+        lines.push(format!(
+            "rowsWritten={} tables={} attempts={} merchants={}",
+            self.rows_written,
+            self.tables.len(),
+            self.attempts,
+            self.merchants
+        ));
+        lines.push(format!(
+            "journalEntries={} journalLines={} drift={} unbalancedEntries={}",
+            self.journal_entries, self.journal_lines, self.ledger_drift, self.unbalanced_entries
+        ));
+        lines.push(format!(
+            "invariantViolations={} databaseViolations={}",
+            self.invariant_violations, self.database_violations
+        ));
+        lines.push(format!(
+            "sensitiveColumns={} readModelRows={} reconciliationStatements={}",
+            self.encrypted_secrets, self.read_model_rows, self.reconciliation_statements
+        ));
+        lines.push(format!(
+            "kybDocuments={} kybOwnerDocuments={} kybRevalidations={} kybReviewDates={}",
+            self.kyb_enrichment.documents,
+            self.kyb_enrichment.owner_documents,
+            self.kyb_enrichment.revalidations,
+            self.kyb_enrichment.merchants_scheduled
+        ));
+        lines.push(format!(
+            "fakeRailsTransactions={} fakeRailsEvents={}",
+            self.fake_rails_transactions, self.fake_rails_events
+        ));
+        if !self.counts.is_empty() {
+            let counts = self
+                .counts
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            lines.push(format!("counts: {counts}"));
+        }
+        if verbose {
+            for table in &self.tables {
+                lines.push(format!("table {} rows={}", table.model, table.rows));
+            }
+        }
+        lines
+    }
+
     fn skipped(
         options: &SyntheticSeedOptions,
         reason: String,
@@ -126,6 +188,139 @@ async fn assert_schema_version(pool: &PgPool) -> Result<(), SyntheticSeedError> 
     Ok(())
 }
 
+async fn schema_version(pool: &PgPool) -> Result<i32, SyntheticSeedError> {
+    let version: Option<i32> =
+        sqlx::query_scalar("SELECT version FROM schema_versions WHERE id = 1")
+            .fetch_optional(pool)
+            .await?;
+    version.ok_or_else(|| {
+        SyntheticSeedError::InvalidOptions(
+            "the schema_versions row is missing; run the migrations before the synthetic seeder"
+                .to_string(),
+        )
+    })
+}
+
+/// Refuses a plaintext run on a production build, whatever the safety declaration says.
+fn assert_plaintext_allowed(options: &SyntheticSeedOptions) -> Result<(), SyntheticSeedError> {
+    if options.plaintext && options.safety.node_env_production {
+        return Err(SyntheticSeedError::Blocked(
+            "SEEDER_BLOCKED_PLAINTEXT_IN_PRODUCTION: --plaintext stores sensitive columns in clear \
+             text and is refused when NODE_ENV=production."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// The non-destructive result of a `--dry-run`.
+///
+/// It answers the questions the deploy step and an operator ask before a long seed: which profile
+/// and volumes would run, whether the marker would skip it, whether the target passes layers 1-4,
+/// and which schema version was found. Nothing is written.
+#[derive(Debug, Clone)]
+pub struct SyntheticSeedPlan {
+    pub profile: SyntheticProfile,
+    pub seed_key: String,
+    pub namespace: String,
+    pub years_span: f64,
+    pub volumes: BTreeMap<String, u64>,
+    pub schema_version: i32,
+    pub required_schema_version: u32,
+    pub skipped: bool,
+    pub skip_reason: Option<String>,
+    /// `--reset-marker` was requested; the plan reports it but does not delete anything.
+    pub marker_would_be_reset: bool,
+    pub marker_present: bool,
+    /// Layer 1-4 evaluation happened (`false` when the marker skips the run, like [`run`]).
+    pub safety_evaluated: bool,
+    pub safety_ok: bool,
+    /// `None` when the Fake Rails handshake was not attempted (skip flag or dry run).
+    pub fake_rails_transactions: Option<u64>,
+    pub fake_rails_handshake: bool,
+    pub skip_fake_rails_sync: bool,
+    pub plaintext: bool,
+    pub verbose: bool,
+}
+
+impl SyntheticSeedPlan {
+    /// True when [`run`] would generate rows (not skipped, safety passed).
+    #[must_use]
+    pub fn would_seed(&self) -> bool {
+        !self.skipped && self.safety_ok
+    }
+}
+
+/// Validates a run without writing anything (`--dry-run`).
+///
+/// The order mirrors [`run`]: options, schema version, marker, layers 1-4. The live Fake Rails
+/// handshake is deliberately not attempted (a dry run must not touch the emulator); the plan says
+/// so. A database that would be refused by layer 4 is still refused here.
+pub async fn dry_run(
+    pool: &PgPool,
+    options: &SyntheticSeedOptions,
+) -> Result<SyntheticSeedPlan, SyntheticSeedError> {
+    let now = options
+        .now
+        .unwrap_or_else(|| truncate_millis(Utc::now().naive_utc()));
+    let config = options.clone().into_config(now)?;
+    assert_schema_version(pool).await?;
+    let schema_version = schema_version(pool).await?;
+    assert_plaintext_allowed(options)?;
+
+    let mut marker_present = false;
+    let mut skip_reason = None;
+    let completed = find_completed_seed_run(pool, &config.seed_key).await?;
+    if let Some(completed) = completed {
+        marker_present = true;
+        if !options.reset_marker {
+            skip_reason = Some(format!(
+                "seed key '{}' was already seeded successfully at {}",
+                config.seed_key, completed.completed_at
+            ));
+        }
+    }
+    if skip_reason.is_none() {
+        if let Some(other) =
+            find_other_completed_seed_run(pool, &config.seed_key, &config.namespace).await?
+        {
+            skip_reason = Some(format!(
+                "synthetic history already present under seed key '{}' (profile {}, completed {})",
+                other.seed_key, other.profile, other.completed_at
+            ));
+        }
+    }
+
+    // Layers 1-4 only. The handshake is the side-effecting layer and belongs to the real run.
+    // A marker skip returns before the gate in [`run`], so it is not evaluated here either.
+    let safety_evaluated = skip_reason.is_none();
+    if safety_evaluated {
+        safety::assert_declared_test_server(&options.safety)?;
+        safety::assert_gateway_hosts(pool, &options.safety).await?;
+    }
+
+    Ok(SyntheticSeedPlan {
+        profile: config.profile,
+        seed_key: config.seed_key,
+        namespace: config.namespace,
+        years_span: config.volumes.years_span,
+        volumes: volume_summary(&config.volumes),
+        schema_version,
+        required_schema_version: REQUIRED_SCHEMA_VERSION,
+        skipped: skip_reason.is_some(),
+        skip_reason,
+        marker_would_be_reset: options.reset_marker,
+        marker_present,
+        safety_evaluated,
+        safety_ok: true,
+        fake_rails_transactions: None,
+        fake_rails_handshake: false,
+        skip_fake_rails_sync: options.skip_fake_rails_sync,
+        plaintext: options.plaintext,
+        verbose: options.verbose,
+    })
+}
+
 /// Runs the synthetic seeder.
 ///
 /// `options.safety` must declare a test server; production callers build it with
@@ -139,6 +334,16 @@ pub async fn run(
         .unwrap_or_else(|| truncate_millis(Utc::now().naive_utc()));
     let config = options.clone().into_config(now)?;
     assert_schema_version(pool).await?;
+    assert_plaintext_allowed(options)?;
+
+    if options.reset_marker {
+        let removed = reset_completed_seed_run(pool, &config.seed_key).await?;
+        tracing::warn!(
+            seed = %config.seed_key,
+            removed,
+            "synthetic seeder: completed-run marker reset on request"
+        );
+    }
 
     if let Some(completed) = find_completed_seed_run(pool, &config.seed_key).await? {
         return Ok(SyntheticSeedSummary::skipped(
@@ -231,10 +436,18 @@ pub async fn run(
         "synthetic seeder: in-memory invariants OK"
     );
 
-    let encrypted_secrets = sync::encrypt_pending_secrets(&mut ctx)?;
+    let encrypted_secrets = if options.plaintext {
+        tracing::warn!(
+            "synthetic seeder: --plaintext stores sensitive columns in clear text (development only)"
+        );
+        sync::apply_pending_secrets_plaintext(&mut ctx)?
+    } else {
+        sync::encrypt_pending_secrets(&mut ctx)?
+    };
     tracing::info!(
         secrets = encrypted_secrets,
-        "synthetic seeder: encrypted sensitive columns with the Vault"
+        plaintext = options.plaintext,
+        "synthetic seeder: filled the sensitive columns"
     );
 
     let tables = bulk_write(pool, &ctx, options.verbose).await?;

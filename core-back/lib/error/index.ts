@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { redactPanText, redactPanValue } from "../security/redact";
 
 export const apiErrorSymbol = Symbol("api-error");
 
@@ -61,16 +62,17 @@ export const errorCodePrefixer = (prefix: string) => {
 
 export const toErrorEnvelope = (error: unknown, reference?: string): ErrorEnvelope => {
   if (isApiError(error)) {
+    // S-SEC-07: an error message or details must never echo card data into a response/log.
     const envelope: ErrorEnvelope = {
       code: error.code,
-      message: error.message,
+      message: redactPanText(error.message),
     };
     const errorReference = error.reference ?? reference;
     if (errorReference) {
       envelope.reference = errorReference;
     }
     if (error.details !== undefined) {
-      envelope.details = error.details;
+      envelope.details = redactPanValue(error.details);
     }
     return envelope;
   }

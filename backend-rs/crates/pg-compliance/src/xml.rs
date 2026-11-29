@@ -420,20 +420,35 @@ pub fn child_text<'a>(node: &'a XmlNode, local: &str) -> Option<&'a str> {
 }
 
 /// The primitive types the XSD compiler supports.
+///
+/// Serialised as the TypeScript wire value (`xs:string`, `xs:decimal`, …) so a compiled
+/// schema stored by the TypeScript service deserialises here and vice versa; the bare local
+/// name is accepted as an alias for older stored rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub enum XsdPrimitiveType {
+    #[serde(rename = "xs:string", alias = "string")]
     String,
+    #[serde(rename = "xs:token", alias = "token")]
     Token,
+    #[serde(rename = "xs:normalizedString", alias = "normalizedString")]
     NormalizedString,
+    #[serde(rename = "xs:int", alias = "int")]
     Int,
+    #[serde(rename = "xs:integer", alias = "integer")]
     Integer,
+    #[serde(rename = "xs:long", alias = "long")]
     Long,
+    #[serde(rename = "xs:positiveInteger", alias = "positiveInteger")]
     PositiveInteger,
+    #[serde(rename = "xs:nonNegativeInteger", alias = "nonNegativeInteger")]
     NonNegativeInteger,
+    #[serde(rename = "xs:decimal", alias = "decimal")]
     Decimal,
+    #[serde(rename = "xs:boolean", alias = "boolean")]
     Boolean,
+    #[serde(rename = "xs:date", alias = "date")]
     Date,
+    #[serde(rename = "xs:dateTime", alias = "dateTime")]
     DateTime,
 }
 
@@ -559,6 +574,8 @@ impl AttributeUse {
 #[serde(rename_all = "camelCase")]
 pub struct XsdAttributeNode {
     pub name: String,
+    /// `use`; `use_` on the Rust side.
+    #[serde(rename = "use")]
     pub use_: AttributeUse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
@@ -567,12 +584,60 @@ pub struct XsdAttributeNode {
     pub facets: XsdTypeFacets,
 }
 
-/// `maxOccurs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// `maxOccurs`: a number or the literal `"unbounded"` on the TypeScript wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaxOccurs {
+    /// A finite maximum.
     Bounded(usize),
+    /// `unbounded` (capped at [`MAX_REPEAT`] while validating).
     Unbounded,
+}
+
+impl Serialize for MaxOccurs {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Bounded(value) => {
+                serializer.serialize_u64(u64::try_from(*value).unwrap_or(u64::MAX))
+            }
+            Self::Unbounded => serializer.serialize_str("unbounded"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MaxOccurs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = MaxOccurs;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a positive integer or \"unbounded\"")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                usize::try_from(value)
+                    .map(MaxOccurs::Bounded)
+                    .map_err(E::custom)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                u64::try_from(value)
+                    .map_err(E::custom)
+                    .and_then(|value| self.visit_u64(value))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value.eq_ignore_ascii_case("unbounded") {
+                    return Ok(MaxOccurs::Unbounded);
+                }
+                value
+                    .parse::<usize>()
+                    .map(MaxOccurs::Bounded)
+                    .map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 impl MaxOccurs {

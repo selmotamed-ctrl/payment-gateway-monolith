@@ -7,22 +7,26 @@
 //! - `verifyExtractedAssetsAgainstSpec`: declared assets present, MIME magic bytes, SVG sanitizer
 //!   hand-off, JSON comparison arrays and CSV parseability;
 //! - `storeAssets` (`api/internal/adminReportEngine.ts`) and `storeMerchantAssets`
-//!   (`api/internal/merchantReportEngine.ts`): content-addressed bundle rows, the archive staged in
-//!   the shared vault (`REPORT_STUDIO_ASSETS`, pgos1), a `REPORT_ASSET_ENTRY` lock, and the
+//!   (`api/internal/merchantReportEngine.ts`): content-addressed bundle rows (staff hash = uploaded
+//!   archive, merchant hash = concatenated file bytes in archive order, exactly like TS), the
+//!   archive re-packed and staged in the shared vault (`REPORT_STUDIO_ASSETS`, pgos1) before the
+//!   row, a `REPORT_ASSET_ENTRY` lock bound with the bundle row, and the
 //!   `report_asset_bundle_entries` manifest;
-//! - `ObjectStorageReportAssetStorage.getAssetBuffer`: the archive is read back, decrypted and
-//!   unzipped in memory.
+//! - `ObjectStorageReportAssetStorage.getAssetBuffer`: the archive is read back from the vault,
+//!   decrypted, unzipped in memory and access-logged; a staff bundle is found first, then the
+//!   merchant-scoped bundle.
 //!
 //! Deviations from TS (documented in `DEVIATIONS.md`): a bundle whose archive exceeds the
 //! namespace cap (10 MiB) answers `413 REPORT_ASSET_ZIP_TOO_LARGE` before staging instead of a
-//! storage-layer 500; pre-v36 local-directory bundles are not readable (the vault is required).
+//! storage-layer 500; pre-v36 local-directory bundles are not readable (the vault is required);
+//! `report_asset_bundle_entries` skips zero-byte files (the table has `byte_size > 0`).
 
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -71,6 +75,9 @@ pub struct VerifiedAsset {
 pub struct Extraction {
     /// Flat base name → bytes (exact first, case-insensitive lookup happens later).
     pub files: BTreeMap<String, Vec<u8>>,
+    /// The base names in archive order (the `JSZip` `filesByName` insertion order the TS
+    /// bundle hash, manifest and stored archive follow). `files` stays sorted for lookups.
+    pub order: Vec<String>,
     /// Diagnostics, in the TS order.
     pub diagnostics: Vec<ReportDiagnostic>,
 }
@@ -232,6 +239,7 @@ pub fn extract_zip_asset_files(
             ));
             continue;
         }
+        extraction.order.push(base_name.clone());
         extraction.files.insert(base_name, buffer);
     }
     extraction
@@ -246,6 +254,27 @@ pub fn find_file<'a>(files: &'a BTreeMap<String, Vec<u8>>, file_name: &str) -> O
         .iter()
         .find(|(name, _)| name.to_lowercase() == lower)
         .map(|(_, buffer)| buffer)
+}
+
+/// `findExtractedAsset`: exact name first, then a case-insensitive match that must be unique.
+fn find_file_unique<'a>(
+    files: &'a BTreeMap<String, Vec<u8>>,
+    file_name: &str,
+) -> Result<Option<&'a Vec<u8>>, ()> {
+    if let Some(buffer) = files.get(file_name) {
+        return Ok(Some(buffer));
+    }
+    let lower = file_name.to_lowercase();
+    let mut matches = files
+        .iter()
+        .filter(|(name, _)| name.to_lowercase() == lower)
+        .map(|(_, buffer)| buffer);
+    let first = matches.next();
+    match (first, matches.next()) {
+        (Some(buffer), None) => Ok(Some(buffer)),
+        (None, _) => Ok(None),
+        (Some(_), Some(_)) => Err(()),
+    }
 }
 
 /// `matchesMagicBytes`.
@@ -297,9 +326,24 @@ pub fn verify_extracted_assets(
             );
             continue;
         }
-        let buffer = match find_file(files, file_name) {
-            Some(buffer) => buffer,
-            None => {
+        let buffer = match find_file_unique(files, file_name) {
+            Err(()) => {
+                diagnostics.push(
+                    zip_diagnostic(
+                        &path,
+                        "ASSET_AMBIGUOUS_FILE_NAME",
+                        format!(
+                            "Required asset \"{file_name}\" matches more than one archive file by case-insensitive name."
+                        ),
+                    )
+                    .with_hint(
+                        "Use one exact file name in the archive, or rename the duplicate files.",
+                    ),
+                );
+                continue;
+            }
+            Ok(Some(buffer)) => buffer,
+            Ok(None) => {
                 let mut available: Vec<&String> = files.keys().collect();
                 available.sort();
                 diagnostics.push(
@@ -434,11 +478,64 @@ pub fn assets_by_key(
     assets
 }
 
-/// The manifest row `{assetKey, fileName, mimeType, sha256, bytes}`.
-#[must_use]
-pub fn manifest_rows(
+/// The archive files in the TS `filesByName` order (archive insertion order), with a sorted
+/// fallback for an `Extraction` built before `order` existed.
+fn ordered_files<'a>(
+    files: &'a BTreeMap<String, Vec<u8>>,
+    order: &'a [String],
+) -> Vec<(&'a str, &'a Vec<u8>)> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut ordered: Vec<(&str, &Vec<u8>)> = Vec::with_capacity(files.len());
+    for name in order {
+        if !seen.insert(name.as_str()) {
+            continue;
+        }
+        if let Some(buffer) = files.get(name) {
+            ordered.push((name.as_str(), buffer));
+        }
+    }
+    for (name, buffer) in files {
+        if seen.insert(name.as_str()) {
+            ordered.push((name.as_str(), buffer));
+        }
+    }
+    ordered
+}
+
+fn manifest_row(
+    required: Option<&RequiredAsset>,
+    relative_path: &str,
+    buffer: &[u8],
+    include_asset_key: bool,
+) -> Value {
+    let file_name = required
+        .and_then(|asset| asset.file_name.clone())
+        .unwrap_or_else(|| relative_path.to_owned());
+    let mime_type = required
+        .and_then(|asset| asset.mime_type.clone())
+        .unwrap_or_else(|| connector_mime(relative_path).to_owned());
+    let mut row = Map::new();
+    if include_asset_key {
+        row.insert(
+            "assetKey".to_owned(),
+            required.map_or(Value::Null, |asset| Value::String(asset.asset_key.clone())),
+        );
+    }
+    row.insert("fileName".to_owned(), Value::String(file_name));
+    row.insert("mimeType".to_owned(), Value::String(mime_type));
+    row.insert(
+        "sha256".to_owned(),
+        Value::String(pg_report_engine::sha256::digest_hex(buffer)),
+    );
+    row.insert("bytes".to_owned(), Value::from(buffer.len()));
+    Value::Object(row)
+}
+
+fn manifest_rows_in_order(
     required_assets: &[RequiredAsset],
     files: &BTreeMap<String, Vec<u8>>,
+    order: &[String],
+    include_asset_key: bool,
 ) -> Vec<Value> {
     let by_lower: BTreeMap<String, &RequiredAsset> = required_assets
         .iter()
@@ -449,33 +546,53 @@ pub fn manifest_rows(
                 .map(|name| (name.to_lowercase(), asset))
         })
         .collect();
-    files
-        .iter()
+    ordered_files(files, order)
+        .into_iter()
         .map(|(relative_path, buffer)| {
-            let required = by_lower.get(&relative_path.to_lowercase());
-            let file_name = required
-                .and_then(|asset| asset.file_name.clone())
-                .unwrap_or_else(|| relative_path.clone());
-            let mime_type = required
-                .and_then(|asset| asset.mime_type.clone())
-                .unwrap_or_else(|| connector_mime(relative_path).to_owned());
-            json!({
-                "assetKey": required.map_or(Value::Null, |asset| Value::String(asset.asset_key.clone())),
-                "fileName": file_name,
-                "mimeType": mime_type,
-                "sha256": pg_report_engine::sha256::digest_hex(buffer),
-                "bytes": buffer.len(),
-            })
+            let required = by_lower.get(&relative_path.to_lowercase()).copied();
+            manifest_row(required, relative_path, buffer, include_asset_key)
         })
         .collect()
 }
 
-/// Re-packs flat files into the archive the vault stores (the TS driver does the same).
-fn repack_zip(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, ()> {
+/// The staff manifest row `{assetKey, fileName, mimeType, sha256, bytes}` (archive order).
+#[must_use]
+pub fn manifest_rows(
+    required_assets: &[RequiredAsset],
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Vec<Value> {
+    manifest_rows_in_order(required_assets, files, &[], true)
+}
+
+/// The merchant manifest row `{fileName, mimeType, sha256, bytes}` (`storeMerchantAssets`).
+#[must_use]
+pub fn merchant_manifest_rows(
+    required_assets: &[RequiredAsset],
+    files: &BTreeMap<String, Vec<u8>>,
+    order: &[String],
+) -> Vec<Value> {
+    manifest_rows_in_order(required_assets, files, order, false)
+}
+
+/// `storeMerchantAssets`' `bundleSha256`: sha256 over the concatenated file bytes in archive
+/// order (the staff line hashes the uploaded archive instead).
+#[must_use]
+pub fn merchant_bundle_sha256(files: &BTreeMap<String, Vec<u8>>, order: &[String]) -> String {
+    let ordered = ordered_files(files, order);
+    let mut concatenated = Vec::with_capacity(ordered.iter().map(|(_, buffer)| buffer.len()).sum());
+    for (_, buffer) in ordered {
+        concatenated.extend_from_slice(buffer);
+    }
+    pg_report_engine::sha256::digest_hex(&concatenated)
+}
+
+/// Re-packs flat files into the archive the vault stores (the TS driver does the same). The
+/// archive order follows the extraction order so a re-read keeps the TS manifest order.
+fn repack_zip(files: &BTreeMap<String, Vec<u8>>, order: &[String]) -> Result<Vec<u8>, ()> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for (name, bytes) in files {
-        if writer.start_file(name.as_str(), options).is_err() {
+    for (name, bytes) in ordered_files(files, order) {
+        if writer.start_file(name, options).is_err() {
             return Err(());
         }
         if writer.write_all(bytes).is_err() {
@@ -589,7 +706,7 @@ fn bundle_store_error() -> ApiError {
 pub struct StagedBundle {
     /// The persisted bundle id (`assetBundleId`).
     pub asset_bundle_id: Option<Uuid>,
-    /// `sha256` of the uploaded archive.
+    /// `sha256` of the uploaded archive (staff) or of the concatenated files (merchant).
     pub bundle_sha256: Option<String>,
     /// `fileCount`.
     pub file_count: i32,
@@ -601,6 +718,28 @@ pub struct StagedBundle {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+/// The merchant tier cap (`MERCHANT_TIER_LIMITS.maxZipBytes`).
+const MERCHANT_MAX_ZIP_BYTES: u64 = 2 * 1024 * 1024;
+/// The merchant host `maxSingleAssetBytes`.
+const MERCHANT_MAX_SINGLE_ASSET_BYTES: u64 = 1024 * 1024;
+
+type VaultRef<'a> = (&'a BlobAccess, &'a KekKeyring);
+
+/// A vault borrowed by a caller or opened from the environment for this request.
+enum VaultHolder<'a> {
+    Borrowed(VaultRef<'a>),
+    Owned(Box<BlobAccess>, KekKeyring),
+}
+
+impl VaultHolder<'_> {
+    fn parts(&self) -> (&BlobAccess, &KekKeyring) {
+        match self {
+            Self::Borrowed((access, keyring)) => (access, keyring),
+            Self::Owned(access, keyring) => (access.as_ref(), keyring),
+        }
+    }
+}
+
 /// `storeAssets` (staff line). Returns `None` ids when no archive was attached.
 pub async fn stage_staff_assets(
     state: &AppState,
@@ -608,7 +747,7 @@ pub async fn stage_staff_assets(
     archive: Option<&[u8]>,
     required_assets: &[RequiredAsset],
 ) -> Result<StagedBundle, ApiError> {
-    stage_assets(state, None, actor_id, archive, required_assets).await
+    stage_assets(state, None, actor_id, archive, required_assets, None).await
 }
 
 /// `storeMerchantAssets` (merchant line): bundles are scoped to the merchant.
@@ -619,36 +758,107 @@ pub async fn stage_merchant_assets(
     archive: Option<&[u8]>,
     required_assets: &[RequiredAsset],
 ) -> Result<StagedBundle, ApiError> {
-    stage_assets(state, Some(merchant_id), actor_id, archive, required_assets).await
+    stage_assets(
+        state,
+        Some(merchant_id),
+        actor_id,
+        archive,
+        required_assets,
+        None,
+    )
+    .await
 }
 
-#[allow(clippy::too_many_lines)]
+/// Staff staging with an explicit vault (DB tests and injected workers; no environment reads).
+#[cfg(test)]
+pub(crate) async fn stage_staff_assets_with(
+    state: &AppState,
+    actor_id: Uuid,
+    archive: Option<&[u8]>,
+    required_assets: &[RequiredAsset],
+    access: &BlobAccess,
+    keyring: &KekKeyring,
+) -> Result<StagedBundle, ApiError> {
+    stage_assets(
+        state,
+        None,
+        actor_id,
+        archive,
+        required_assets,
+        Some((access, keyring)),
+    )
+    .await
+}
+
+/// Merchant staging with an explicit vault (DB tests and injected workers).
+#[cfg(test)]
+#[allow(dead_code)] // Reserved for merchant asset-isolation tests; staff staging covers the shared path.
+pub(crate) async fn stage_merchant_assets_with(
+    state: &AppState,
+    merchant_id: Uuid,
+    actor_id: Uuid,
+    archive: Option<&[u8]>,
+    required_assets: &[RequiredAsset],
+    access: &BlobAccess,
+    keyring: &KekKeyring,
+) -> Result<StagedBundle, ApiError> {
+    stage_assets(
+        state,
+        Some(merchant_id),
+        actor_id,
+        archive,
+        required_assets,
+        Some((access, keyring)),
+    )
+    .await
+}
+
 async fn stage_assets(
     state: &AppState,
     merchant_id: Option<Uuid>,
     actor_id: Uuid,
     archive: Option<&[u8]>,
     required_assets: &[RequiredAsset],
+    vault: Option<VaultRef<'_>>,
 ) -> Result<StagedBundle, ApiError> {
     let Some(archive) = archive else {
         return Ok(StagedBundle::default());
     };
-    let max_zip = if merchant_id.is_some() {
-        2 * 1024 * 1024
-    } else {
-        15 * 1024 * 1024
+    // `storeMerchantAssets` returns null before touching storage when the spec/chrome declares no
+    // assets; the staff line stores any attached archive.
+    if merchant_id.is_some() && required_assets.is_empty() {
+        return Ok(StagedBundle::default());
+    }
+    let (max_zip, max_single) = match merchant_id {
+        Some(_) => (MERCHANT_MAX_ZIP_BYTES, MERCHANT_MAX_SINGLE_ASSET_BYTES),
+        None => (
+            super::host_snapshot().host.limits.max_asset_zip_bytes,
+            super::host_snapshot().host.limits.max_single_asset_bytes,
+        ),
     };
-    let extraction = extract_zip_asset_files(archive, max_zip, max_zip);
+    let extraction = extract_zip_asset_files(archive, max_zip, max_single);
     if extraction.has_errors() {
         return Err(ApiError::new(
             400,
             "REPORT_ASSET_BUNDLE_INVALID",
             "The asset archive is invalid",
         )
-        .with_details(json!({ "diagnostics": extraction.diagnostics })));
+        .with_details(json!({ "diagnostics": diagnostics_json(&extraction.diagnostics) })));
     }
-    let bundle_sha256 = pg_report_engine::sha256::digest_hex(archive);
-    let manifest = manifest_rows(required_assets, &extraction.files);
+    if merchant_id.is_some() && extraction.files.is_empty() {
+        return Ok(StagedBundle {
+            files: extraction.files,
+            ..StagedBundle::default()
+        });
+    }
+    let bundle_sha256 = match merchant_id {
+        Some(_) => merchant_bundle_sha256(&extraction.files, &extraction.order),
+        None => pg_report_engine::sha256::digest_hex(archive),
+    };
+    let manifest = match merchant_id {
+        Some(_) => merchant_manifest_rows(required_assets, &extraction.files, &extraction.order),
+        None => manifest_rows_in_order(required_assets, &extraction.files, &extraction.order, true),
+    };
     let total_bytes: i64 = extraction
         .files
         .values()
@@ -675,14 +885,18 @@ async fn stage_assets(
         return Ok(StagedBundle {
             asset_bundle_id: Some(row.try_get("id").map_err(|_| ApiError::server_error())?),
             bundle_sha256: Some(bundle_sha256),
-            file_count: row.try_get("file_count").unwrap_or(file_count),
-            total_bytes: row.try_get("total_bytes").unwrap_or(total_bytes),
+            file_count: row.try_get::<i32, _>("file_count").unwrap_or(file_count),
+            total_bytes: row
+                .try_get::<i32, _>("total_bytes")
+                .map(i64::from)
+                .unwrap_or(total_bytes),
             manifest,
             files: extraction.files,
         });
     }
 
-    let archived = repack_zip(&extraction.files).map_err(|()| bundle_store_error())?;
+    let archived =
+        repack_zip(&extraction.files, &extraction.order).map_err(|()| bundle_store_error())?;
     if archived.len() as u64 > VAULT_MAX_BYTES {
         return Err(ApiError::new(
             413,
@@ -696,7 +910,10 @@ async fn stage_assets(
         namespace,
         "application/zip",
         archived.len() as u64,
-        &["report_engine:author".to_owned()],
+        &[
+            "report_engine:author".to_owned(),
+            "report:review".to_owned(),
+        ],
     )
     .map_err(|_| {
         ApiError::new(
@@ -711,49 +928,128 @@ async fn stage_assets(
     let object_id = Uuid::new_v4();
     let now = Utc::now();
     let storage_key = build_storage_key(namespace, merchant_id, object_id, now);
-    let (sealed, crypto) =
-        seal_pgos1(object_id, &archived, &keyring()?, None).map_err(|error| {
-            tracing::error!(error = %error, "pgos1 sealing failed");
+    let policy = namespace.policy();
+    let holder = match vault {
+        Some(vault) => VaultHolder::Borrowed(vault),
+        None => VaultHolder::Owned(
+            Box::new(BlobAccess::open().await.map_err(|error| {
+                tracing::error!(error = %error, "object-storage store could not be opened");
+                storage_unavailable()
+            })?),
+            keyring()?,
+        ),
+    };
+    let (access, keyring) = holder.parts();
+    let (sealed, crypto) = seal_pgos1(object_id, &archived, keyring, None).map_err(|error| {
+        tracing::error!(error = %error, "pgos1 sealing failed");
+        storage_unavailable()
+    })?;
+    // Stage the blob before the row (the TS `stageSystemGenerated` order). A database failure
+    // trashes the staged blob again so no ACTIVE row can point at missing bytes.
+    access
+        .put(policy.default_bucket, &storage_key, &sealed)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "object-storage write failed");
             storage_unavailable()
         })?;
-    let policy = namespace.policy();
-    let original_filename = format!("{bundle_id}.zip");
+    let persisted = persist_bundle(
+        state,
+        merchant_id,
+        actor_id,
+        bundle_id,
+        &bundle_sha256,
+        &storage_key,
+        object_id,
+        total_bytes,
+        file_count,
+        &manifest,
+        namespace,
+        now,
+        &crypto,
+        policy,
+    )
+    .await;
+    let winner = match persisted {
+        Ok(winner) => winner,
+        Err(error) => {
+            if let Err(trash_error) = access.trash(policy.default_bucket, &storage_key).await {
+                tracing::warn!(error = %trash_error, "staged report asset blob could not be trashed");
+            }
+            return Err(error);
+        }
+    };
+    if winner != Some(bundle_id) {
+        // A concurrent upload won the content-addressed row: its archive is byte-identical, so
+        // the staged copy is not referenced by any row.
+        if let Err(error) = access.trash(policy.default_bucket, &storage_key).await {
+            tracing::warn!(error = %error, "losing report asset blob could not be trashed");
+        }
+    }
+    Ok(StagedBundle {
+        asset_bundle_id: winner.or(Some(bundle_id)),
+        bundle_sha256: Some(bundle_sha256),
+        file_count,
+        total_bytes,
+        manifest,
+        files: extraction.files,
+    })
+}
+
+/// Inserts the `storage_objects` row, the `REPORT_ASSET_ENTRY` lock, the bundle row and the staff
+/// manifest entries in one transaction. `None` means a concurrent writer already owns the
+/// content-addressed bundle (its row is used and this object is dropped).
+#[allow(clippy::too_many_arguments)]
+async fn persist_bundle(
+    state: &AppState,
+    merchant_id: Option<Uuid>,
+    actor_id: Uuid,
+    bundle_id: Uuid,
+    bundle_sha256: &str,
+    storage_key: &str,
+    object_id: Uuid,
+    total_bytes: i64,
+    file_count: i32,
+    manifest: &[Value],
+    namespace: StorageNamespace,
+    now: DateTime<Utc>,
+    crypto: &pg_objstore::ObjectCryptoMetadata,
+    policy: &pg_objstore::sdk::NamespacePolicy,
+) -> Result<Option<Uuid>, ApiError> {
     let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let staging_expires_at = now + Duration::hours(24);
+    let retain_until = now + Duration::days(policy.default_retention_days);
     sqlx::query(
         "INSERT INTO storage_objects \
             (id, bucket, namespace, storage_key, status, sha256_hex, byte_size, chunk_size_bytes, \
              chunk_count, detected_mime_type, original_filename, kek_key_version, wrapped_dek, \
              dek_nonce, stream_nonce_prefix, owner_merchant_id, uploaded_by_actor_type, \
-             uploaded_by_actor_id, required_authority, confidentiality_tier, av_scan_status, \
-             metadata, activated_at, created_at, updated_at) \
+             uploaded_by_actor_id, required_authority, confidentiality_tier, retain_until, \
+             av_scan_status, metadata, staging_expires_at, activated_at, created_at, updated_at) \
          VALUES ($1, $2::\"StorageBucketTier\", $3::\"StorageNamespace\", $4, \
                  'ACTIVE'::\"StorageObjectStatus\", $5, $6, $7, $8, 'application/zip', $9, $10, \
                  decode($11, 'base64'), decode($12, 'base64'), decode($13, 'base64'), $14::uuid, \
-                 $15, $16, $17, 'INTERNAL', 'NOT_REQUIRED'::\"StorageAvScanStatus\", $18::jsonb, \
-                 $19, $19, $19)",
+                 'SYSTEM_WORKER', 'report-studio-asset-store', $15, 'INTERNAL', $16, \
+                 'NOT_REQUIRED'::\"StorageAvScanStatus\", $17::jsonb, $18, $19, $19, $19)",
     )
     .bind(object_id)
     .bind(policy.default_bucket.as_str())
     .bind(namespace.as_str())
-    .bind(storage_key.as_str())
+    .bind(storage_key)
     .bind(crypto.plaintext_sha256.as_str())
     .bind(i64::try_from(crypto.plaintext_size).unwrap_or(i64::MAX))
     .bind(i32::try_from(crypto.chunk_size).unwrap_or_default())
     .bind(i32::try_from(crypto.chunk_count).unwrap_or_default())
-    .bind(original_filename.as_str())
+    .bind(format!("{bundle_id}.zip"))
     .bind(i32::try_from(crypto.kek_version).unwrap_or(1))
     .bind(crypto.wrapped_dek.as_str())
     .bind(crypto.dek_nonce.as_str())
     .bind(crypto.stream_prefix.as_str())
     .bind(merchant_id)
-    .bind(if merchant_id.is_some() {
-        "MERCHANT"
-    } else {
-        "ADMIN"
-    })
-    .bind(actor_id)
     .bind(policy.required_authority)
+    .bind(retain_until)
     .bind(json!({ "bundleId": bundle_id, "archive": true }))
+    .bind(staging_expires_at)
     .bind(now)
     .execute(&mut *tx)
     .await
@@ -780,12 +1076,12 @@ async fn stage_assets(
         )
         .bind(bundle_id)
         .bind(merchant_id)
-        .bind(bundle_sha256.as_str())
-        .bind(storage_key.as_str())
+        .bind(bundle_sha256)
+        .bind(storage_key)
         .bind(object_id)
-        .bind(total_bytes)
+        .bind(i32::try_from(total_bytes).unwrap_or(i32::MAX))
         .bind(file_count)
-        .bind(Value::Array(manifest.clone()))
+        .bind(Value::Array(manifest.to_vec()))
         .bind(actor_id)
         .bind(now)
     } else {
@@ -797,12 +1093,12 @@ async fn stage_assets(
              ON CONFLICT (bundle_sha256) DO NOTHING RETURNING id",
         )
         .bind(bundle_id)
-        .bind(bundle_sha256.as_str())
-        .bind(storage_key.as_str())
+        .bind(bundle_sha256)
+        .bind(storage_key)
         .bind(object_id)
-        .bind(total_bytes)
+        .bind(i32::try_from(total_bytes).unwrap_or(i32::MAX))
         .bind(file_count)
-        .bind(Value::Array(manifest.clone()))
+        .bind(Value::Array(manifest.to_vec()))
         .bind(actor_id)
         .bind(now)
     };
@@ -810,9 +1106,8 @@ async fn stage_assets(
         .fetch_optional(&mut *tx)
         .await
         .map_err(database_error)?;
-    let created_some = created.is_some();
-    let winner: Uuid = match created {
-        Some(row) => row.try_get("id").map_err(|_| ApiError::server_error())?,
+    let winner: Option<Uuid> = match created {
+        Some(row) => Some(row.try_get("id").map_err(|_| ApiError::server_error())?),
         None => {
             // A concurrent upload won the content-addressed insert: use its row and drop ours.
             let existing_sql = if merchant_id.is_some() {
@@ -825,7 +1120,7 @@ async fn stage_assets(
                 query = query.bind(merchant_id);
             }
             let row = query
-                .bind(bundle_sha256.as_str())
+                .bind(bundle_sha256)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(database_error)?;
@@ -840,68 +1135,119 @@ async fn stage_assets(
                 .execute(&mut *tx)
                 .await
                 .map_err(database_error)?;
-            winner
+            Some(winner)
         }
     };
-    if created_some {
-        // The per-file manifest rows (staff bundles only; merchant bundles have one table).
-        if merchant_id.is_none() {
-            for entry in &manifest {
-                let file_name = entry
-                    .get("fileName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let mime_type = entry
-                    .get("mimeType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("application/octet-stream");
-                let sha256 = entry
-                    .get("sha256")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let bytes = entry.get("bytes").and_then(Value::as_i64).unwrap_or(0);
-                sqlx::query(
-                    "INSERT INTO report_asset_bundle_entries \
-                        (id, bundle_id, relative_path, mime_type, sha256, byte_size, storage_object_id, created_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-                     ON CONFLICT (bundle_id, relative_path) DO NOTHING",
-                )
-                .bind(Uuid::new_v4())
-                .bind(bundle_id)
-                .bind(file_name)
-                .bind(mime_type)
-                .bind(sha256)
-                .bind(i32::try_from(bytes).unwrap_or(i32::MAX))
-                .bind(object_id)
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
+    if winner == Some(bundle_id) && merchant_id.is_none() {
+        // The per-file manifest rows (staff bundles only; merchant bundles keep the JSON manifest).
+        for entry in manifest {
+            let file_name = entry
+                .get("fileName")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mime_type = entry
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream");
+            let sha256 = entry
+                .get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let bytes = entry.get("bytes").and_then(Value::as_i64).unwrap_or(0);
+            if bytes <= 0 {
+                // `report_asset_bundle_entries` has CHECK (byte_size > 0); an empty file stays in
+                // the archive and JSON manifest but has no row.
+                continue;
             }
-        }
-        tx.commit().await.map_err(database_error)?;
-        let store = BlobAccess::open().await.map_err(|error| {
-            tracing::error!(error = %error, "object-storage store could not be opened");
-            storage_unavailable()
-        })?;
-        store
-            .put(policy.default_bucket, &storage_key, &sealed)
+            sqlx::query(
+                "INSERT INTO report_asset_bundle_entries \
+                    (id, bundle_id, relative_path, mime_type, sha256, byte_size, storage_object_id, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 ON CONFLICT (bundle_id, relative_path) DO NOTHING",
+            )
+            .bind(Uuid::new_v4())
+            .bind(bundle_id)
+            .bind(file_name)
+            .bind(mime_type)
+            .bind(sha256)
+            .bind(i32::try_from(bytes).unwrap_or(i32::MAX))
+            .bind(object_id)
+            .bind(now)
+            .execute(&mut *tx)
             .await
-            .map_err(|error| {
-                tracing::error!(error = %error, "object-storage write failed");
-                storage_unavailable()
-            })?;
-    } else {
-        tx.commit().await.map_err(database_error)?;
+            .map_err(database_error)?;
+        }
     }
-    Ok(StagedBundle {
-        asset_bundle_id: Some(winner),
-        bundle_sha256: Some(bundle_sha256),
-        file_count,
-        total_bytes,
-        manifest,
-        files: extraction.files,
+    tx.commit().await.map_err(database_error)?;
+    Ok(winner)
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    pg_crypto::encode_output(bytes, pg_crypto::OutputEncoding::Base64)
+}
+
+fn object_crypto_metadata(
+    row: &sqlx::postgres::PgRow,
+) -> Result<pg_objstore::ObjectCryptoMetadata, ApiError> {
+    let wrapped_dek: Vec<u8> = row
+        .try_get("wrapped_dek")
+        .map_err(|_| storage_unavailable())?;
+    let dek_nonce: Vec<u8> = row
+        .try_get("dek_nonce")
+        .map_err(|_| storage_unavailable())?;
+    let stream_prefix: Vec<u8> = row
+        .try_get("stream_nonce_prefix")
+        .map_err(|_| storage_unavailable())?;
+    Ok(pg_objstore::ObjectCryptoMetadata {
+        kek_version: u32::try_from(row.try_get::<i32, _>("kek_key_version").unwrap_or(1))
+            .unwrap_or(1),
+        wrapped_dek: base64_of(&wrapped_dek),
+        dek_nonce: base64_of(&dek_nonce),
+        stream_prefix: base64_of(&stream_prefix),
+        chunk_size: u64::try_from(row.try_get::<i32, _>("chunk_size_bytes").unwrap_or(1))
+            .unwrap_or(1),
+        chunk_count: u64::try_from(row.try_get::<i32, _>("chunk_count").unwrap_or(1)).unwrap_or(1),
+        plaintext_sha256: row.try_get("sha256_hex").unwrap_or_default(),
+        plaintext_size: u64::try_from(row.try_get::<i64, _>("byte_size").unwrap_or(0)).unwrap_or(0),
     })
+}
+
+fn asset_read_failed() -> ApiError {
+    ApiError::new(
+        500,
+        "REPORT_ASSET_READ_FAILED",
+        "The stored report asset bundle could not be read",
+    )
+}
+
+/// The bundle row's object pointer. A staff bundle is found by id first, then the merchant line is
+/// scoped by `merchant_id` (the TS `getAssetBuffer` reads both tables; the FK keeps them apart).
+async fn bundle_object_id(
+    state: &AppState,
+    bundle_id: Uuid,
+    merchant_id: Option<Uuid>,
+) -> Result<Option<Uuid>, ApiError> {
+    let staff = sqlx::query("SELECT storage_object_id FROM report_asset_bundles WHERE id = $1")
+        .bind(bundle_id)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(database_error)?;
+    if let Some(row) = staff {
+        return Ok(row.try_get("storage_object_id").unwrap_or(None));
+    }
+    let Some(merchant_id) = merchant_id else {
+        return Ok(None);
+    };
+    let merchant = sqlx::query(
+        "SELECT storage_object_id FROM merchant_report_asset_bundles \
+          WHERE id = $1 AND merchant_id = $2",
+    )
+    .bind(bundle_id)
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    Ok(merchant.and_then(|row| row.try_get("storage_object_id").unwrap_or(None)))
 }
 
 /// Loads the flat files of a stored bundle (`getAssetBuffer` over the whole archive).
@@ -912,33 +1258,13 @@ pub async fn load_bundle_files(
     bundle_id: Uuid,
     merchant_id: Option<Uuid>,
 ) -> Result<BTreeMap<String, Vec<u8>>, ApiError> {
-    let row = if let Some(merchant_id) = merchant_id {
-        sqlx::query(
-            "SELECT storage_object_id FROM merchant_report_asset_bundles \
-              WHERE id = $1 AND merchant_id = $2",
-        )
-        .bind(bundle_id)
-        .bind(merchant_id)
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(database_error)?
-    } else {
-        sqlx::query("SELECT storage_object_id FROM report_asset_bundles WHERE id = $1")
-            .bind(bundle_id)
-            .fetch_optional(&state.pools.main)
-            .await
-            .map_err(database_error)?
-    };
-    let Some(row) = row else {
-        return Ok(BTreeMap::new());
-    };
-    let object_id: Option<Uuid> = row.try_get("storage_object_id").unwrap_or(None);
-    let Some(object_id) = object_id else {
+    let Some(object_id) = bundle_object_id(state, bundle_id, merchant_id).await? else {
         return Ok(BTreeMap::new());
     };
     let object = sqlx::query(
-        "SELECT bucket::text AS bucket, storage_key, kek_key_version, wrapped_dek, dek_nonce, \
-                stream_nonce_prefix, chunk_size_bytes, chunk_count, sha256_hex, byte_size \
+        "SELECT bucket::text AS bucket, storage_key, status::text AS status, kek_key_version, \
+                wrapped_dek, dek_nonce, stream_nonce_prefix, chunk_size_bytes, chunk_count, \
+                sha256_hex, byte_size \
            FROM storage_objects WHERE id = $1",
     )
     .bind(object_id)
@@ -948,46 +1274,87 @@ pub async fn load_bundle_files(
     let Some(object) = object else {
         return Ok(BTreeMap::new());
     };
+    if object.try_get::<String, _>("status").unwrap_or_default() != "ACTIVE" {
+        // PURGED/QUARANTINE/STAGING objects are not renderable (TS `readInternal`).
+        return Err(asset_read_failed());
+    }
+    let store = BlobAccess::open().await.map_err(|error| {
+        tracing::error!(error = %error, "object-storage store could not be opened");
+        storage_unavailable()
+    })?;
+    load_object_files(state, bundle_id, object_id, &object, &store, &keyring()?).await
+}
+
+/// Injected-vault variant (DB tests): no environment reads.
+#[cfg(test)]
+pub(crate) async fn load_bundle_files_with(
+    state: &AppState,
+    bundle_id: Uuid,
+    merchant_id: Option<Uuid>,
+    access: &BlobAccess,
+    keyring: &KekKeyring,
+) -> Result<BTreeMap<String, Vec<u8>>, ApiError> {
+    let Some(object_id) = bundle_object_id(state, bundle_id, merchant_id).await? else {
+        return Ok(BTreeMap::new());
+    };
+    let object = sqlx::query(
+        "SELECT bucket::text AS bucket, storage_key, status::text AS status, kek_key_version, \
+                wrapped_dek, dek_nonce, stream_nonce_prefix, chunk_size_bytes, chunk_count, \
+                sha256_hex, byte_size \
+           FROM storage_objects WHERE id = $1",
+    )
+    .bind(object_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    let Some(object) = object else {
+        return Ok(BTreeMap::new());
+    };
+    if object.try_get::<String, _>("status").unwrap_or_default() != "ACTIVE" {
+        return Err(asset_read_failed());
+    }
+    load_object_files(state, bundle_id, object_id, &object, access, keyring).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn load_object_files(
+    state: &AppState,
+    bundle_id: Uuid,
+    object_id: Uuid,
+    object: &sqlx::postgres::PgRow,
+    access: &BlobAccess,
+    keyring: &KekKeyring,
+) -> Result<BTreeMap<String, Vec<u8>>, ApiError> {
     let bucket: String = object
         .try_get("bucket")
         .unwrap_or_else(|_| "HOT".to_owned());
     let bucket = BucketTier::parse(&bucket).unwrap_or(BucketTier::Hot);
     let storage_key: String = object.try_get("storage_key").unwrap_or_default();
-    let store = BlobAccess::open().await.map_err(|error| {
-        tracing::error!(error = %error, "object-storage store could not be opened");
-        storage_unavailable()
-    })?;
-    let ciphertext = store.read(bucket, &storage_key).await.map_err(|error| {
+    let metadata = object_crypto_metadata(object)?;
+    let ciphertext = access.read(bucket, &storage_key).await.map_err(|error| {
         tracing::error!(error = %error, "object-storage read failed");
-        ApiError::new(
-            500,
-            "REPORT_ASSET_READ_FAILED",
-            "The stored report asset bundle could not be read",
-        )
+        asset_read_failed()
     })?;
-    let metadata = pg_objstore::ObjectCryptoMetadata {
-        kek_version: u32::try_from(object.try_get::<i32, _>("kek_key_version").unwrap_or(1))
-            .unwrap_or(1),
-        wrapped_dek: object.try_get("wrapped_dek").unwrap_or_default(),
-        dek_nonce: object.try_get("dek_nonce").unwrap_or_default(),
-        stream_prefix: object.try_get("stream_nonce_prefix").unwrap_or_default(),
-        chunk_size: u64::try_from(object.try_get::<i32, _>("chunk_size_bytes").unwrap_or(1))
-            .unwrap_or(1),
-        chunk_count: u64::try_from(object.try_get::<i32, _>("chunk_count").unwrap_or(1))
-            .unwrap_or(1),
-        plaintext_sha256: object.try_get("sha256_hex").unwrap_or_default(),
-        plaintext_size: u64::try_from(object.try_get::<i64, _>("byte_size").unwrap_or(0))
-            .unwrap_or(0),
-    };
-    let plaintext = pg_objstore::decrypt_pgos1(object_id, &ciphertext, &keyring()?, &metadata)
+    let plaintext = pg_objstore::decrypt_pgos1(object_id, &ciphertext, keyring, &metadata)
         .map_err(|error| {
             tracing::error!(error = %error, "object-storage decrypt failed");
-            ApiError::new(
-                500,
-                "REPORT_ASSET_READ_FAILED",
-                "The stored report asset bundle could not be read",
-            )
+            asset_read_failed()
         })?;
+    // Best-effort access log (no key, DEK or ciphertext is ever logged).
+    if let Err(error) = sqlx::query(
+        "INSERT INTO storage_object_access_logs \
+            (object_id, actor_type, actor_id, action, allowed, holder_type, holder_id, bytes_served) \
+         VALUES ($1, 'SYSTEM_WORKER', 'report-studio-renderer', 'READ', true, \
+                 'REPORT_ASSET_ENTRY', $2, $3)",
+    )
+    .bind(object_id)
+    .bind(bundle_id.to_string())
+    .bind(i64::try_from(plaintext.len()).unwrap_or(i64::MAX))
+    .execute(&state.pools.main)
+    .await
+    {
+        tracing::warn!(error = %error, "report asset access log could not be written");
+    }
     let extraction = extract_zip_asset_files(&plaintext, VAULT_MAX_BYTES, 15 * 1024 * 1024);
     Ok(extraction.files)
 }
@@ -1093,13 +1460,6 @@ pub fn payload_is_svg(mime_type: &str, buffer: &[u8]) -> bool {
     mime_type == "image/svg+xml" || is_svg(buffer)
 }
 
-/// Keeps `Utc`/`Duration` imports meaningful for the staging TTL constant used by tests.
-#[allow(dead_code)]
-fn staging_ttl() -> (chrono::DateTime<Utc>, chrono::DateTime<Utc>) {
-    let now = Utc::now();
-    (now, now + Duration::minutes(30))
-}
-
 /// Reads a `storage_object` row's decrypted bytes (used by the admin object browser).
 pub async fn read_object_bytes(state: &AppState, object_id: Uuid) -> Result<Vec<u8>, ApiError> {
     let object = sqlx::query(
@@ -1124,20 +1484,7 @@ pub async fn read_object_bytes(state: &AppState, object_id: Uuid) -> Result<Vec<
         tracing::error!(error = %error, "object-storage read failed");
         storage_unavailable()
     })?;
-    let metadata = pg_objstore::ObjectCryptoMetadata {
-        kek_version: u32::try_from(object.try_get::<i32, _>("kek_key_version").unwrap_or(1))
-            .unwrap_or(1),
-        wrapped_dek: object.try_get("wrapped_dek").unwrap_or_default(),
-        dek_nonce: object.try_get("dek_nonce").unwrap_or_default(),
-        stream_prefix: object.try_get("stream_nonce_prefix").unwrap_or_default(),
-        chunk_size: u64::try_from(object.try_get::<i32, _>("chunk_size_bytes").unwrap_or(1))
-            .unwrap_or(1),
-        chunk_count: u64::try_from(object.try_get::<i32, _>("chunk_count").unwrap_or(1))
-            .unwrap_or(1),
-        plaintext_sha256: object.try_get("sha256_hex").unwrap_or_default(),
-        plaintext_size: u64::try_from(object.try_get::<i64, _>("byte_size").unwrap_or(0))
-            .unwrap_or(0),
-    };
+    let metadata = object_crypto_metadata(&object)?;
     pg_objstore::decrypt_pgos1(object_id, &ciphertext, &keyring()?, &metadata)
         .map_err(|_| storage_unavailable())
 }
@@ -1317,8 +1664,111 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("logo.png".to_owned(), vec![1, 2, 3]);
         files.insert("baseline.csv".to_owned(), b"a,b\n1,2\n".to_vec());
-        let archive = repack_zip(&files).expect("zip");
+        let archive = repack_zip(&files, &[]).expect("zip");
         let extraction = extract_zip_asset_files(&archive, 15 * 1024 * 1024, 5 * 1024 * 1024);
         assert_eq!(extraction.files, files);
+    }
+
+    #[test]
+    fn extraction_keeps_archive_order_for_the_ts_manifest_and_hash() {
+        let archive = zip_of(&[("z-last.png", b"z"), ("a-first.png", b"a")]);
+        let extraction = extract_zip_asset_files(&archive, 15 * 1024 * 1024, 5 * 1024 * 1024);
+        assert_eq!(extraction.order, vec!["z-last.png", "a-first.png"]);
+        let ordered = manifest_rows_in_order(&[], &extraction.files, &extraction.order, true);
+        assert_eq!(ordered[0]["fileName"], "z-last.png");
+        assert_eq!(ordered[1]["fileName"], "a-first.png");
+        let repacked = repack_zip(&extraction.files, &extraction.order).expect("zip");
+        let reread = extract_zip_asset_files(&repacked, 15 * 1024 * 1024, 5 * 1024 * 1024);
+        assert_eq!(reread.order, extraction.order);
+    }
+
+    #[test]
+    fn merchant_bundle_hash_hashes_concatenated_files_in_archive_order() {
+        let mut files = BTreeMap::new();
+        files.insert("a.png".to_owned(), b"first".to_vec());
+        files.insert("b.csv".to_owned(), b"second".to_vec());
+        let order = vec!["b.csv".to_owned(), "a.png".to_owned()];
+        let hash = merchant_bundle_sha256(&files, &order);
+        let expected = pg_report_engine::sha256::digest_hex(b"secondfirst");
+        assert_eq!(hash, expected);
+        // Order matters: the TS Map follows the archive, and a different order is a different key.
+        let sorted_hash = merchant_bundle_sha256(&files, &[]);
+        assert_ne!(hash, sorted_hash);
+        let staff = pg_report_engine::sha256::digest_hex(b"the archive bytes");
+        assert_ne!(hash, staff);
+    }
+
+    #[test]
+    fn merchant_manifest_row_has_no_asset_key_and_uses_the_required_mime() {
+        let mut files = BTreeMap::new();
+        files.insert("Logo.PNG".to_owned(), vec![0x89, 0x50, 0x4e, 0x47]);
+        files.insert("notes.txt".to_owned(), b"notes".to_vec());
+        let required_assets = vec![required("brand", "logo.png", "image/png")];
+        let manifest = merchant_manifest_rows(
+            &required_assets,
+            &files,
+            &["notes.txt".to_owned(), "Logo.PNG".to_owned()],
+        );
+        assert_eq!(manifest.len(), 2);
+        assert_eq!(manifest[0]["fileName"], "notes.txt");
+        assert!(manifest[0].get("assetKey").is_none());
+        assert_eq!(manifest[1]["fileName"], "logo.png");
+        assert_eq!(manifest[1]["mimeType"], "image/png");
+        assert_eq!(manifest[1]["bytes"], 4);
+        let staff =
+            manifest_rows_in_order(&required_assets, &files, &["Logo.PNG".to_owned()], true);
+        assert_eq!(staff[0]["assetKey"], "brand");
+    }
+
+    #[test]
+    fn case_insensitive_duplicate_asset_names_are_ambiguous() {
+        let mut files = BTreeMap::new();
+        files.insert("Logo.png".to_owned(), vec![0x89, 0x50, 0x4e, 0x47]);
+        files.insert("logo.png".to_owned(), vec![0x89, 0x50, 0x4e, 0x47]);
+        let required_assets = vec![required("brand", "LOGO.PNG", "image/png")];
+        let (verified, diagnostics) =
+            verify_extracted_assets(&required_assets, &files, 5 * 1024 * 1024, &no_sanitizer);
+        assert!(verified.is_empty());
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "ASSET_AMBIGUOUS_FILE_NAME"));
+    }
+
+    #[test]
+    fn supplied_files_win_over_a_stored_bundle_entry() {
+        // The executor's `preload_assets` merges stored assets with `entry().or_insert(stored)`,
+        // so a caller-supplied archive keeps its buffer on a key collision. This pins that rule.
+        let required_assets = vec![required("logo", "logo.png", "image/png")];
+        let mut stored_files = BTreeMap::new();
+        stored_files.insert("logo.png".to_owned(), vec![1, 1, 1]);
+        let mut provided_files = BTreeMap::new();
+        provided_files.insert("logo.png".to_owned(), vec![2, 2, 2]);
+        let mut merged = assets_by_key(&required_assets, &provided_files);
+        for (key, asset) in assets_by_key(&required_assets, &stored_files) {
+            merged.entry(key).or_insert(asset);
+        }
+        assert_eq!(merged["logo"].bytes, vec![2, 2, 2]);
+        let url =
+            pg_report_engine::assets::data_url(&merged["logo"].mime_type, &merged["logo"].bytes);
+        assert!(url.starts_with("data:image/png;base64,"), "{url}");
+    }
+
+    #[test]
+    fn archive_size_caps_follow_the_line() {
+        // 2 MiB merchant archive cap, 1 MiB merchant single asset.
+        let big = zip_of(&[("logo.png", &[0u8; 64])]);
+        let extraction = extract_zip_asset_files(
+            &big,
+            MERCHANT_MAX_ZIP_BYTES,
+            MERCHANT_MAX_SINGLE_ASSET_BYTES,
+        );
+        assert!(!extraction.has_errors());
+        let oversized = extract_zip_asset_files(&big, 30, 10);
+        assert!(oversized
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "ASSET_ZIP_TOO_LARGE"));
+        assert_eq!(MERCHANT_MAX_ZIP_BYTES, 2 * 1024 * 1024);
+        assert_eq!(MERCHANT_MAX_SINGLE_ASSET_BYTES, 1024 * 1024);
     }
 }

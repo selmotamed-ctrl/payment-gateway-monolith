@@ -239,7 +239,10 @@
 | `core-back/test/security-regressions/m10-ssrf.test.ts` | 61 | 9 |
 | `core-back/test/security-regressions/m4-idempotency.test.ts` | 67 | 4 |
 | `core-back/test/security-regressions/m9-m12-upload-kyb.test.ts` | 121 | 7 |
+| `core-back/test/security-regressions/merchant-scope-mfa-pan.test.ts` | 265 | 14 |
+| `core-back/test/security-regressions/ops-logging.test.ts` | 64 | 5 |
 | `core-back/test/security-regressions/review-2026-11-16.test.ts` | 195 | 16 |
+| `core-back/test/security-regressions/schema-version-gate.test.ts` | 86 | 6 |
 | `core-back/test/session-revocation-durability.test.ts` | 64 | 4 |
 | `core-back/test/setup.ts` | 45 | 0 |
 | `core-back/test/spec-importer.test.ts` | 268 | 25 |
@@ -471,5 +474,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **466**
-- Total literal test declarations: **4569**
+- Total files: **469**
+- Total literal test declarations: **4594**

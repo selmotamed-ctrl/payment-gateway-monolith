@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+
 [lib]
 name = "merchant_edge"
 path = "src/lib.rs"
@@ -44,7 +48,7 @@ pg-mtls.workspace = true
 pg-edge.workspace = true
 pg-upstream.workspace = true
 
-mimalloc.workspace = true
+mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

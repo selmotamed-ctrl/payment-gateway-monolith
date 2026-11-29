@@ -5,9 +5,9 @@
 //! - terminal line `<ISO> #<6chars> <METHOD padded to 6><path> <status> <duration> [<len>b] [← ip]`;
 //! - ANSI colour only on a TTY, 5xx to stderr, 4xx to stderr as warning-equivalent (TS uses
 //!   `console.warn`, which is stderr);
-//! - the access-log record `{requestId, channel, method, routePattern, statusCode, durationMs,
-//!   dbQueries: 0, dbDurationMs: 0, actorId: null, clientIp, createdAt}` batched into the log
-//!   database (`http_access_logs`) with a bounded buffer (`STORAGE_LOG_BUFFER_MAX`, flush 250 ms).
+//! - the access-log record `{request_id, channel, method, route_pattern, status_code, duration_ms,
+//!   db_queries, db_duration_ms, actor_id, client_ip, created_at}` batched into the log database
+//!   (`http_access_logs`) with a bounded buffer (`STORAGE_LOG_BUFFER_MAX`, flush 250 ms).
 //!
 //! The logger never fails a request: a closed sink or a database error only drops rows.
 
@@ -34,6 +34,12 @@ pub struct AccessLogRecord {
     pub route_pattern: String,
     pub status_code: i32,
     pub duration_ms: f64,
+    /// `dbQueries` (S-OPS-01): SQL statements executed while serving the request, when counted.
+    pub db_queries: i32,
+    /// `dbDurationMs` (S-OPS-01): time spent in SQL, when measured.
+    pub db_duration_ms: i32,
+    /// `actorId` (S-OPS-01): the authenticated user id, never a merchant or token id.
+    pub actor_id: Option<uuid::Uuid>,
     pub client_ip: Option<String>,
     pub created_at: DateTime<Utc>,
 }
@@ -278,9 +284,9 @@ async fn flush(pool: &sqlx::PgPool, batch: &mut Vec<AccessLogRecord>) {
             .push_bind(&row.route_pattern)
             .push_bind(i16::try_from(row.status_code).unwrap_or(0))
             .push_bind(i32::try_from(row.duration_ms.round() as i64).unwrap_or(i32::MAX))
-            .push_bind(0_i16)
-            .push_bind(0_i32)
-            .push_bind(Option::<uuid::Uuid>::None)
+            .push_bind(i16::try_from(row.db_queries).unwrap_or(0))
+            .push_bind(row.db_duration_ms)
+            .push_bind(row.actor_id)
             .push_bind(row.client_ip.as_deref())
             .push_bind(row.created_at);
     });

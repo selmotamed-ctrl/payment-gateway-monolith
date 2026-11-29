@@ -226,11 +226,23 @@ impl SafetyConfig {
     /// Reads the TypeScript environment variables.
     #[must_use]
     pub fn from_env() -> Self {
-        let env = |key: &str| std::env::var(key).ok();
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Reads the same variables through an explicit lookup.
+    ///
+    /// The CLI resolves every flag and environment fallback through one map, so a test can prove
+    /// the safety gate refuses an undeclared host without mutating the process environment.
+    #[must_use]
+    pub fn from_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let env = |key: &str| lookup(key).filter(|value| !value.is_empty());
         Self {
             is_test_server: env("IS_TEST_SERVER").as_deref() == Some("true"),
             fake_rails_enabled: env("FAKE_RAILS_ENABLED").as_deref() == Some("true"),
-            fake_rails_public_base_url: env("FAKE_RAILS_PUBLIC_BASE_URL").filter(|v| !v.is_empty()),
+            fake_rails_public_base_url: env("FAKE_RAILS_PUBLIC_BASE_URL"),
             node_env_production: env("NODE_ENV").as_deref() == Some("production"),
             fake_rails_allow_in_production: env("FAKE_RAILS_ALLOW_IN_PRODUCTION").as_deref()
                 == Some("true"),
@@ -262,6 +274,18 @@ pub struct SyntheticSeedOptions {
     pub skip_fake_rails_sync: bool,
     /// Print per-table progress through `tracing` (`SYNTHETIC_SEED_VERBOSE`).
     pub verbose: bool,
+    /// Store the derived sensitive columns as plain text instead of Vault ciphertext.
+    ///
+    /// Development/test only: the CLI refuses it when `NODE_ENV=production`, and the safety gate
+    /// still requires `IS_TEST_SERVER=true`. The TypeScript seeder has no such switch; it exists so
+    /// a lab run without a Vault key can still populate the ledger and exercise the audit.
+    pub plaintext: bool,
+    /// Delete the completed-run marker for `seed_key` before the skip check.
+    ///
+    /// This never touches generated rows: the marker records a completed run, so removing it makes
+    /// the seeder try again (useful after an operator manually removed the rows). It is the
+    /// documented "reset" counterpart of the idempotent "skip" marker.
+    pub reset_marker: bool,
 }
 
 impl SyntheticSeedOptions {
@@ -278,6 +302,8 @@ impl SyntheticSeedOptions {
             safety: SafetyConfig::default(),
             skip_fake_rails_sync: false,
             verbose: false,
+            plaintext: false,
+            reset_marker: false,
         }
     }
 
@@ -306,6 +332,13 @@ impl SyntheticSeedOptions {
             .or_else(|| env("SYNTHETIC_YEARS_SPAN"))
             .or_else(|| env("SYNTHETIC_DATA_YEARS"));
         let years_span = raw_years.and_then(|raw| raw.trim().parse::<f64>().ok());
+        let plaintext = matches!(
+            env("SYNTHETIC_SEED_PLAINTEXT")
+                .or_else(|| env("SEED_PLAINTEXT_SECRETS"))
+                .map(|value| value.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1" | "true" | "yes" | "on")
+        );
         Ok(Self {
             profile,
             seed_key,
@@ -316,6 +349,8 @@ impl SyntheticSeedOptions {
             safety: SafetyConfig::from_env(),
             skip_fake_rails_sync: false,
             verbose: env("SYNTHETIC_SEED_VERBOSE").as_deref() == Some("true"),
+            plaintext,
+            reset_marker: false,
         })
     }
 

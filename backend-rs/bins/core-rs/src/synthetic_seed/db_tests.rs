@@ -136,7 +136,7 @@ async fn cleanup(pool: &PgPool, prefix: &str) -> Result<(), sqlx::Error> {
     tx.commit().await
 }
 
-async fn ensure_fixture(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub(crate) async fn ensure_fixture(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO users
              (id, created_at, updated_at, merchant_id, email, phone, password_hash, role,
@@ -298,6 +298,8 @@ fn options(namespace: &str, seed_key: &str) -> SyntheticSeedOptions {
         },
         skip_fake_rails_sync: true,
         verbose: false,
+        plaintext: false,
+        reset_marker: false,
     }
 }
 

@@ -1,19 +1,22 @@
-//! Process state: pools, leader election, authenticator, worker snapshot and the access-log sink.
+//! Process state: pools, leader election, authenticator, realtime bus, worker snapshot and the
+//! access-log sink.
 //!
 //! Port of the storage/worker wiring of `core-back/index.ts:294-390` (`start`) restricted to what
 //! the P3 shell owns: no plane-fence check (the Fake Rails trigger is checked by the deploy), no
-//! communication bootstrap (P8), no Redis invalidation transport (P5/P6) and no workers (P6).
+//! communication bootstrap (P8) and no workers (P6).
 //!
 //! Boot order kept:
 //! 1. open the pools (main, audit, log, leader);
 //! 2. prove the leader-election endpoint preserves a session when workers are enabled
 //!    (`verifySessionSafety`);
-//! 3. connect Redis for session revocation (a failure only disables the fast path);
-//! 4. start the access-log flusher.
+//! 3. connect Redis for session revocation and the realtime bus (a failure only disables the
+//!    fast paths);
+//! 4. install the process realtime bus and bridge the engine's `attempt:transition` sink to it;
+//! 5. start the access-log flusher.
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -21,15 +24,33 @@ use parking_lot::RwLock;
 use redis::aio::ConnectionManager;
 use sqlx::PgPool;
 use thiserror::Error;
+use tokio::sync::broadcast::error::RecvError;
 use tracing::{info, warn};
 
 use pg_db::{connect_pool, DbError, PgLeaderElection, PoolKind, PoolSpec};
+use pg_redis::{AttemptTransitionEvent, RealtimeBus};
 
 use crate::auth::{AuthService, REDIS_CONNECT_TIMEOUT};
 use crate::config::CoreConfig;
 use crate::health::HealthPayload;
 use crate::logging::AccessLogSink;
 use crate::workers::WorkerRegistry;
+
+/// The process-wide realtime bus.
+///
+/// It is a module singleton like the TS `invalidationBus`: install once from
+/// [`AppState::connect`], read from any handler with [`realtime_bus`]. Until it is installed (unit
+/// tests that build `AppState` by hand) the accessor returns a local-only bus, so a handler never
+/// fails because Redis was not configured.
+static REALTIME_BUS: OnceLock<Arc<RealtimeBus>> = OnceLock::new();
+
+/// The realtime fan-out bus of this process.
+#[must_use]
+pub fn realtime_bus() -> &'static RealtimeBus {
+    REALTIME_BUS
+        .get_or_init(|| Arc::new(RealtimeBus::local()))
+        .as_ref()
+}
 
 #[derive(Debug, Error)]
 pub enum StartupError {
@@ -39,6 +60,8 @@ pub enum StartupError {
     Database(#[from] DbError),
     #[error("leader election: {0}")]
     Leader(String),
+    #[error("{0}")]
+    SchemaGate(#[from] pg_db::SchemaGateError),
     #[error("KMS_MASTER_KEY is required to verify sessions")]
     MasterKeyMissing,
     #[error("Redis: {0}")]
@@ -105,6 +128,9 @@ impl AppState {
             .clone()
             .ok_or(StartupError::MasterKeyMissing)?;
         let main = connect_pool(&config.database.primary).await?;
+        // S-DB-01: refuse to serve a database outside the release window (`[N-1, N]`) before any
+        // other pool, worker or listener exists.
+        pg_db::assert_schema_compatible(&main).await?;
         let audit = match &config.database.audit {
             Some(spec) => Some(connect_pool(spec).await?),
             None => None,
@@ -160,6 +186,15 @@ impl AppState {
             None => None,
         };
 
+        // The realtime bus reuses the revocation connection for `PUBLISH` and opens its own RESP3
+        // connection for the subscription. A Redis failure only disables the fast path; the SSE
+        // handlers keep their database-poll fallback.
+        let candidate = Arc::new(RealtimeBus::with_publisher(
+            config.redis_url.as_deref(),
+            redis.clone(),
+        ));
+        let realtime = REALTIME_BUS.get_or_init(|| candidate.clone()).clone();
+
         let log_sink = log.as_ref().map(|pool| {
             AccessLogSink::spawn(
                 pool.clone(),
@@ -170,6 +205,7 @@ impl AppState {
 
         let auth = AuthService::new(main.clone(), master_key, config.execution_plane, redis);
         let checkout = crate::routes::checkout::service::CheckoutPorts::new(main.clone());
+        spawn_transition_bridge(checkout.transitions.clone(), realtime);
 
         Ok(Arc::new(Self {
             config: Arc::new(config),
@@ -202,6 +238,7 @@ impl AppState {
 
     /// Release every resource. Called once from the shutdown path.
     pub async fn close(&self) {
+        realtime_bus().close().await;
         if let Some(sink) = &self.log_sink {
             info!(dropped = sink.dropped(), "access-log sink stopping");
         }
@@ -221,6 +258,40 @@ impl AppState {
         }
         self.pools.main.close().await;
     }
+}
+
+/// Bridge the flow engine's in-process `attempt:transition` sink to the realtime bus.
+///
+/// `PgTransitionSink` is the process fan-out the engine uses (the TS engine publishes to the
+/// Redis-backed invalidation bus directly). The sink is deliberately storage-agnostic, so this is
+/// where a transition processed by any route or worker becomes a Redis event for every core node
+/// and the checkout/POS SSE streams.
+fn spawn_transition_bridge(
+    sink: Arc<pg_flow_engine::adapters::PgTransitionSink>,
+    bus: Arc<RealtimeBus>,
+) {
+    tokio::spawn(async move {
+        let mut transitions = sink.subscribe();
+        loop {
+            tokio::select! {
+                () = bus.closed() => break,
+                event = transitions.recv() => match event {
+                    Ok(event) => {
+                        bus.publish_attempt_transition(AttemptTransitionEvent {
+                            attempt_id: event.attempt_id,
+                            status: event.status.as_str().to_owned(),
+                            substatus: event.substatus,
+                            merchant_id: event.merchant_id,
+                        })
+                        .await;
+                    }
+                    // A slow bridge drops the oldest broadcasts; the database poll covers them.
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                },
+            }
+        }
+    });
 }
 
 /// Force a leader pool of one connection on the configured URL.

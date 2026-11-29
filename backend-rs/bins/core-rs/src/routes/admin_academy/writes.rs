@@ -81,11 +81,10 @@ const PROGRESS_MAX_BYTES: usize = 64 * 1024;
 /// `MAX_WRITE_ATTEMPTS`.
 const MAX_WRITE_ATTEMPTS: usize = 4;
 
-/// `core-back/content/academy/exam-bank.json` (the same generated file the read slice embeds).
-const EXAM_BANK_JSON: &str =
-    include_str!("../../../../../../core-back/content/academy/exam-bank.json");
-/// `core-back/content/academy/catalog.json` (only `tracks[].badge` is read here).
-const CATALOG_JSON: &str = include_str!("../../../../../../core-back/content/academy/catalog.json");
+/// `backend-rs/content/academy/exam-bank.json` (the same generated file the read slice embeds).
+const EXAM_BANK_JSON: &str = include_str!("../../../../../content/academy/exam-bank.json");
+/// `backend-rs/content/academy/catalog.json` (only `tracks[].badge` is read here).
+const CATALOG_JSON: &str = include_str!("../../../../../content/academy/catalog.json");
 
 /// Routes owned by this module.
 #[must_use]

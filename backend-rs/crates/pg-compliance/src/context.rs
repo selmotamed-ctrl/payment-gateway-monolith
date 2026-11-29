@@ -379,6 +379,384 @@ impl CanonicalReportContext {
     }
 }
 
+/* ------------------------------------------- full canonical context builder */
+
+fn value_at<'a>(row: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
+    row.get(camel).or_else(|| row.get(snake))
+}
+
+fn text_at(row: &Value, camel: &str, snake: &str) -> Option<String> {
+    value_at(row, camel, snake)
+        .filter(|value| !value.is_null())
+        .map(|value| match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+}
+
+fn money_at(row: &Value, camel: &str, snake: &str) -> String {
+    match value_at(row, camel, snake) {
+        None | Some(Value::Null) => "0.0000".to_owned(),
+        Some(Value::String(text)) => money4(Some(text)),
+        Some(Value::Number(number)) => money4(Some(&number.to_string())),
+        Some(_) => "0.0000".to_owned(),
+    }
+}
+
+/// `iso()`: `new Date(String(value)).toISOString()` for the values a payload can carry.
+#[must_use]
+pub fn iso_string(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    if value.is_null() {
+        return None;
+    }
+    let text = match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let parsed = chrono::DateTime::parse_from_rfc3339(text.trim())
+        .map(|date| date.with_timezone(&chrono::Utc))
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%dT%H:%M:%S")
+                .ok()
+                .map(|naive| naive.and_utc())
+        })
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
+                .ok()
+                .and_then(|date| date.and_hms_opt(0, 0, 0))
+                .map(|naive| naive.and_utc())
+        })?;
+    Some(parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// `settingString(settings, key, fallback)`: a plain string or `{ value: "..." }`.
+#[must_use]
+pub fn setting_string(
+    settings: &serde_json::Map<String, Value>,
+    key: &str,
+    fallback: &str,
+) -> String {
+    match settings.get(key) {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Object(object)) => object
+            .get("value")
+            .and_then(Value::as_str)
+            .map_or_else(|| fallback.to_owned(), str::to_owned),
+        _ => fallback.to_owned(),
+    }
+}
+
+fn attempt_context(attempt: &Value) -> Value {
+    serde_json::json!({
+        "id": text_at(attempt, "id", "id").unwrap_or_default(),
+        "reference": text_at(attempt, "reference", "reference"),
+        "providerReference": text_at(attempt, "providerReference", "provider_reference"),
+        "gatewayReference": text_at(attempt, "gatewayReference", "gateway_reference"),
+        "networkReference": text_at(attempt, "networkReference", "network_reference"),
+        "createdAt": iso_string(value_at(attempt, "createdAt", "created_at")),
+        "date": iso_string(value_at(attempt, "createdAt", "created_at")),
+        "status": text_at(attempt, "status", "status"),
+        "substatus": text_at(attempt, "substatus", "substatus"),
+        "amount": money_at(attempt, "requestedAmount", "requested_amount"),
+        "totalChargedAmount": money_at(attempt, "totalChargedAmount", "total_charged_amount"),
+        "settledAmount": money_at(attempt, "settledAmount", "settled_amount"),
+        "currency": text_at(attempt, "currency", "currency"),
+        "railCode": text_at(attempt, "railCode", "rail_code"),
+        "railName": text_at(attempt, "railName", "rail_name"),
+        "gatewayCode": text_at(attempt, "gatewayCode", "gateway_code"),
+        "gatewayName": text_at(attempt, "gatewayName", "gateway_name"),
+        "collectionMode": text_at(attempt, "collectionMode", "collection_mode"),
+        "payerPhone": text_at(attempt, "payerPhone", "payer_phone"),
+        "payerName": text_at(attempt, "payerName", "payer_name"),
+    })
+}
+
+fn merchant_context_value(merchant: &Value) -> Value {
+    serde_json::json!({
+        "id": text_at(merchant, "id", "id").unwrap_or_default(),
+        "legalName": text_at(merchant, "legalName", "legal_name"),
+        "tradeName": text_at(merchant, "tradeName", "trade_name"),
+        "registrationNo": text_at(merchant, "registrationNo", "registration_no"),
+        "taxId": text_at(merchant, "taxId", "tax_id"),
+        "businessCategory": text_at(merchant, "businessCategory", "business_category"),
+        "country": text_at(merchant, "country", "country"),
+        "status": text_at(merchant, "status", "status")
+            .or_else(|| text_at(merchant, "merchantStatus", "merchant_status")),
+        "kybStatus": text_at(merchant, "kybStatus", "kyb_status"),
+        "riskTier": text_at(merchant, "riskTier", "risk_tier"),
+        "contactPhone": text_at(merchant, "contactPhone", "contact_phone"),
+        "contactEmail": text_at(merchant, "contactEmail", "contact_email"),
+        "payoutBankDetails": value_at(merchant, "payoutBankDetailsJson", "payout_bank_details_json")
+            .or_else(|| value_at(merchant, "payoutBankDetails", "payout_bank_details"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    })
+}
+
+fn js_number(value: Option<&Value>) -> f64 {
+    match value {
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(0.0),
+        Some(Value::String(text)) => text.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+fn js_count(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() < 9.0e15 {
+        Value::from(value as i64)
+    } else {
+        Value::from(value)
+    }
+}
+
+fn row_objects(value: Option<&Value>) -> Vec<Value> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    if item.is_object() {
+                        item.clone()
+                    } else {
+                        Value::Object(serde_json::Map::new())
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `mapRows(value)`: `{ "KEY::currency": { count, amount } }` to sorted-free row objects.
+fn map_rows(value: Option<&Value>) -> Vec<Value> {
+    let Some(entries) = value.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .map(|(key, entry)| {
+            let (raw_key, key_currency) = match key.split_once("::") {
+                Some((raw, currency)) => (raw, Some(currency)),
+                None => (key.as_str(), None),
+            };
+            serde_json::json!({
+                "key": raw_key,
+                "currency": entry.get("currency").cloned()
+                    .unwrap_or_else(|| key_currency.map_or(Value::Null, |currency| Value::String(currency.to_owned()))),
+                "count": entry.get("count").cloned().unwrap_or_else(|| Value::from(0)),
+                "amount": match entry.get("amount") {
+                    None | Some(Value::Null) => Value::Null,
+                    Some(Value::String(text)) => Value::String(money4(Some(text))),
+                    Some(Value::Number(number)) => Value::String(money4(Some(&number.to_string()))),
+                    Some(_) => Value::Null,
+                },
+            })
+        })
+        .collect()
+}
+
+fn map_section<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
+    payload
+        .get("sections")
+        .and_then(|sections| sections.get(key))
+}
+
+/// `buildCanonicalReportContext` with the database rows the caller loaded.
+///
+/// `attempt` is the joined `payment_attempts` row (camelCase or snake_case keys); `merchant` is
+/// either the attempt's merchant or the payload merchant; `wallet` and `aml_case` are optional.
+/// The returned value is the exact TypeScript object (camelCase, money as four-place strings).
+#[must_use]
+pub fn build_canonical_value(
+    report: &ReportContextReport,
+    payload: &Value,
+    settings: &serde_json::Map<String, Value>,
+    attempt: Option<&Value>,
+    merchant: Option<&Value>,
+    wallet: Option<&Value>,
+    aml_case: Option<&Value>,
+) -> Value {
+    let institution = serde_json::json!({
+        "rentityId": setting_string(settings, "goaml.rentity_id", PROVISIONAL_RENTITY_ID),
+        "rentityBranch": setting_string(settings, "goaml.rentity_branch", PROVISIONAL_RENTITY_BRANCH),
+        "submissionCode": setting_string(settings, "goaml.submission_code", PROVISIONAL_SUBMISSION_CODE),
+        "localCurrencyCode": setting_string(settings, "goaml.local_currency_code", PROVISIONAL_LOCAL_CURRENCY_CODE),
+        "reportingPersonName": setting_string(settings, "goaml.reporting_person_name", PROVISIONAL_REPORTING_PERSON_NAME),
+        "reportingPersonEmail": setting_string(settings, "goaml.reporting_person_email", PROVISIONAL_REPORTING_PERSON_EMAIL),
+    });
+    let report_value = serde_json::json!({
+        "id": report.id,
+        "reportType": report.report_type,
+        "reportCode": report.report_code,
+        "authority": report.authority,
+        "periodStart": report.period_start,
+        "periodEnd": report.period_end,
+        "periodKey": report.period_key,
+        "dueAt": report.due_at,
+        "requiredOutputFormats": report.required_output_formats,
+    });
+    let transactions: Vec<Value> = match attempt {
+        Some(attempt) => vec![attempt_context(attempt)],
+        None => row_objects(map_section(payload, "transactions"))
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "id": row.get("id").cloned().unwrap_or(Value::Null),
+                    "reference": row.get("reference").cloned().unwrap_or(Value::Null),
+                    "date": row.get("date").cloned().or_else(|| row.get("createdAt").cloned()).unwrap_or(Value::Null),
+                    "amount": money_value(row.get("amount").or_else(|| row.get("requestedAmount"))),
+                    "totalChargedAmount": money_value(row.get("totalChargedAmount").or_else(|| row.get("amount"))),
+                    "settledAmount": money_value(row.get("settledAmount").or_else(|| row.get("amount"))),
+                    "currency": row.get("currency").cloned().unwrap_or(Value::Null),
+                    "railCode": row.get("railCode").cloned().or_else(|| row.get("rail").cloned()).unwrap_or(Value::Null),
+                    "gatewayCode": row.get("gatewayCode").cloned().unwrap_or(Value::Null),
+                    "status": row.get("status").cloned().unwrap_or(Value::Null),
+                    "merchantId": row.get("merchantId").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect(),
+    };
+    let payment_rails = row_objects(map_section(payload, "paymentsByRail"));
+    let rail_sum = |key: &str| -> f64 {
+        payment_rails
+            .iter()
+            .map(|row| js_number(row.get(key)))
+            .sum()
+    };
+    let summary_rows: Vec<Value> = vec![
+        serde_json::json!({ "metric": "Payment rails", "value": js_count(payment_rails.len() as f64) }),
+        serde_json::json!({ "metric": "Attempts", "value": js_count(rail_sum("attempts")) }),
+        serde_json::json!({ "metric": "Succeeded", "value": js_count(rail_sum("succeeded")) }),
+        serde_json::json!({ "metric": "Failed", "value": js_count(rail_sum("failed")) }),
+        serde_json::json!({ "metric": "Unknown", "value": js_count(rail_sum("unknown")) }),
+    ];
+    let aggregates = {
+        let mut object = map_section(payload, "sections")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        object.insert("paymentRails".to_owned(), Value::Array(payment_rails));
+        object.insert("summaryRows".to_owned(), Value::Array(summary_rows));
+        object.insert(
+            "refundsRows".to_owned(),
+            Value::Array(map_rows(map_section(payload, "refunds"))),
+        );
+        object.insert(
+            "disputesOpenedRows".to_owned(),
+            Value::Array(map_rows(map_section(payload, "disputesOpened"))),
+        );
+        object.insert(
+            "disputesDecidedRows".to_owned(),
+            Value::Array(map_rows(map_section(payload, "disputesDecided"))),
+        );
+        object.insert(
+            "cashoutsRows".to_owned(),
+            Value::Array(map_rows(map_section(payload, "cashouts"))),
+        );
+        object.insert(
+            "merchantStatusRows".to_owned(),
+            Value::Array(map_rows(
+                map_section(payload, "merchants")
+                    .and_then(|value| value.get("byStatusAtGeneration")),
+            )),
+        );
+        object.insert(
+            "fundsRows".to_owned(),
+            Value::Array(row_objects(map_section(
+                payload,
+                "fundsPositionAtGeneration",
+            ))),
+        );
+        object.insert(
+            "screeningRows".to_owned(),
+            Value::Array(map_rows(map_section(payload, "screenings"))),
+        );
+        object.insert(
+            "amlCaseRows".to_owned(),
+            Value::Array(map_rows(map_section(
+                payload,
+                "amlCasesOpenedByCurrentStatus",
+            ))),
+        );
+        object.insert(
+            "kybRows".to_owned(),
+            Value::Array(map_rows(map_section(
+                payload,
+                "kybStatusDistributionAtGeneration",
+            ))),
+        );
+        object.insert(
+            "riskTierRows".to_owned(),
+            Value::Array(map_rows(map_section(
+                payload,
+                "merchantRiskTiersAtGeneration",
+            ))),
+        );
+        Value::Object(object)
+    };
+    let merchant_value = merchant.map(merchant_context_value);
+    let wallet_value = wallet.map(|wallet| {
+        serde_json::json!({
+            "id": text_at(wallet, "id", "id").unwrap_or_default(),
+            "currency": text_at(wallet, "currency", "currency").unwrap_or_default(),
+            "status": text_at(wallet, "status", "status"),
+        })
+    });
+    let aml_case_value = aml_case.map(|case| {
+        serde_json::json!({
+            "id": text_at(case, "id", "id").unwrap_or_default(),
+            "subjectType": text_at(case, "subjectType", "subject_type"),
+            "subjectId": text_at(case, "subjectId", "subject_id"),
+            "triggerReason": text_at(case, "triggerReason", "trigger_reason"),
+            "severity": text_at(case, "severity", "severity"),
+            "status": text_at(case, "status", "status"),
+            "resolutionNotes": text_at(case, "resolutionNotes", "resolution_notes"),
+        })
+    });
+    let indicators = row_objects(payload.get("indicators"));
+    let narrative = payload
+        .get("narrative")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let pending: Vec<String> = payload
+        .get("pending")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| match item {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "institution": institution,
+        "report": report_value,
+        "merchant": merchant_value,
+        "wallet": wallet_value,
+        "transactions": transactions,
+        "amlCase": aml_case_value,
+        "indicators": indicators,
+        "aggregates": aggregates,
+        "narrative": narrative,
+        "pending": pending,
+    })
+}
+
+fn money_value(value: Option<&Value>) -> Value {
+    match value {
+        None | Some(Value::Null) => Value::String(money4(None)),
+        Some(Value::String(text)) => Value::String(money4(Some(text))),
+        Some(Value::Number(number)) => Value::String(money4(Some(&number.to_string()))),
+        Some(_) => Value::String(money4(None)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

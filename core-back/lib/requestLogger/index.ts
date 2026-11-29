@@ -1,5 +1,8 @@
 import type { Request, Response, NextFunction } from "express";
 import type { HttpAccessLogRecord, LogSinkPort } from "../storageEngine/ports";
+import { accessLogDbStats } from "../storageEngine/telemetry";
+import { configuredLogLevel, requestLogLevel, shouldLog } from "../security/logLevel";
+import { redactPanText } from "../security/redact";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -87,6 +90,16 @@ const formatDuration = (ms: number) =>
 
 const shortId = () => Math.random().toString(36).slice(2, 8);
 
+/**
+ * S-OPS-01: one request id. The console shows the first six alphanumeric characters of the
+ * `x-request-id` the access-log row stores, so a line and a row always map to each other.
+ */
+const shortIdFromRequest = (request: Request): string => {
+  const requestId = (request as Request & { requestId?: string }).requestId ?? "";
+  const cleaned = requestId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toLowerCase();
+  return cleaned.length === 6 ? cleaned : shortId();
+};
+
 // ---------------------------------------------------------------------------
 // Logger factory
 // ---------------------------------------------------------------------------
@@ -94,7 +107,7 @@ const shortId = () => Math.random().toString(36).slice(2, 8);
 const createRequestLogger = (request: Request, response: Response): RequestLogger => {
     const startedAt = new Date();
     const startNs = process.hrtime.bigint();
-    const id = shortId();
+    const id = shortIdFromRequest(request);
 
     const entries: LogEntry[] = [];
 
@@ -113,12 +126,20 @@ const createRequestLogger = (request: Request, response: Response): RequestLogge
     const end = () => {
         const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
         const { method, ip } = request;
-        const requestPath = request.path.replace(/\/academy\/certificates\/[^/]+/, "/academy/certificates/[REDACTED]");
+        const requestPath = redactPanText(
+            request.path.replace(/\/academy\/certificates\/[^/]+/, "/academy/certificates/[REDACTED]"),
+        );
         const { statusCode } = response;
         const contentLength = response.getHeader("content-length");
 
         const hasErrors = entries.some((e) => e.type === "error");
         const hasWarnings = entries.some((e) => e.type === "warn");
+
+        // S-OPS-04: `LOG_LEVEL` decides whether this line is printed (the access-log sink still
+        // receives the row: filtering console output must not lose the audit/operational record).
+        if (!shouldLog(configuredLogLevel(), requestLogLevel(statusCode, hasErrors, hasWarnings))) {
+            return;
+        }
 
         // Header line: timestamp, method, path, status, duration
         const header =
@@ -186,17 +207,18 @@ export const requestLoggerMiddleware = (req: Request, res: Response, next: NextF
         if (!accessLogSink) return;
         const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
         const forwardedIp = req.header("x-real-client-ip");
+        const dbStats = accessLogDbStats();
         try {
             accessLogSink.writeAccessLog({
                 requestId: req.requestId ?? shortId(),
                 channel: accessLogChannel(req.path ?? req.url ?? "/"),
                 method: req.method,
-                routePattern: req.route?.path ?? req.path ?? req.url ?? "/",
+                routePattern: redactPanText(req.route?.path ?? req.path ?? req.url ?? "/"),
                 statusCode: res.statusCode,
                 durationMs: Math.max(0, Math.round(durationMs * 1000) / 1000),
-                dbQueries: 0,
-                dbDurationMs: 0,
-                actorId: null,
+                dbQueries: dbStats.dbQueries,
+                dbDurationMs: dbStats.dbDurationMs,
+                actorId: req.principal?.userId ?? null,
                 clientIp: forwardedIp ?? req.ip ?? null,
                 createdAt: new Date(),
             });

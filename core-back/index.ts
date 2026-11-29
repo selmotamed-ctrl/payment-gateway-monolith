@@ -23,6 +23,9 @@ import { bootstrapCommunicationSettingsFromEnv } from "./lib/communication/boots
 export const REPORT_ENGINE_BODY_PATH = /^\/internal\/(admin|merchant)\/report-engine(\/|$)/;
 import { requestLoggerMiddleware, setAccessLogSink } from "./lib/requestLogger";
 import { rawBodyMiddleware } from "./lib/rawBody";
+import { panGuardMiddleware } from "./lib/security/panGuard";
+import { assertSchemaCompatible, SchemaVersionIncompatibleError } from "./lib/security/schemaVersion";
+import { requireAuthentication } from "./api/middleware/authDoubleCheck";
 import { client } from "./prisma/client";
 import { getStorageEngine, getStorageEngineIfConfigured, shutdownStorageEngine } from "./lib/storageEngine";
 import { setPlatformStorage } from "./engine/runtime";
@@ -57,7 +60,7 @@ const readSecretFile = (label: string, filePath: string): Buffer => {
     return fs.readFileSync(filePath);
   } catch {
     throw new Error(
-      `Unable to read ${label} from '${filePath}'. Run 'bun run generate-mtls-certs' before starting core-back.`,
+      `Unable to read ${label} from '${filePath}'. Run 'pgctl pki dev' (Rust deploy engine) or 'bun run generate-mtls-certs' before starting core-back.`,
     );
   }
 };
@@ -104,6 +107,10 @@ export const createApp = (options: CreateAppOptions = {}) => {
     });
   });
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
+  // S-SEC-07: no inbound payer or merchant request may carry a PAN/CVV, whatever the rail asks
+  // for. The scanner runs after the parsers (so JSON, urlencoded and raw callback bodies are all
+  // visible) and before the routers; a match answers `400 PAN_NOT_ACCEPTED`.
+  app.use(panGuardMiddleware);
 
   const healthDb = options.db ?? (client as unknown as QueueHealthDatabase);
   const healthClock = options.now ?? (() => new Date());
@@ -152,6 +159,10 @@ export const createApp = (options: CreateAppOptions = {}) => {
     });
   });
 
+  // S-SEC-03: the admin capability document is authenticated. The route itself is defined in
+  // `api/internal/admin.ts` before that router's `requireAuthentication`; this mount enforces the
+  // session on the full-app path without moving the handler (mTLS still applies inside the router).
+  app.use("/internal/admin/auth/me", requireAuthentication);
   app.use("/internal", internalRouter);
   app.use("/api", apiRouter);
 
@@ -292,6 +303,18 @@ const configureRedisInvalidation = async (): Promise<(() => Promise<void>)> => {
 };
 
 export const start = async () => {
+  // S-DB-01: never serve a database outside the release window (`[N-1, N]`). This runs before the
+  // plane fence, the workers and the listener; an older/newer schema exits 1 with the exact
+  // `SCHEMA_VERSION_INCOMPATIBLE have=X need=[A,B]` line the Rust core prints.
+  try {
+    await assertSchemaCompatible();
+  } catch (error) {
+    if (error instanceof SchemaVersionIncompatibleError) {
+      console.error(error.message);
+      process.exit(1);
+    }
+    throw error;
+  }
   // The execution plane is a property of the process and its database. Prove
   // they match before Express listens or a worker ticks (v38).
   await verifyExecutionPlaneFenceOnBoot();
@@ -351,7 +374,6 @@ export const start = async () => {
         backgroundJobsLeaseSeconds: env.WORKER_BACKGROUND_JOBS_LEASE_SECONDS,
       })
     : undefined;
-  workers?.start();
   // Best-effort: a major engine deploy revokes incompatible defaults without
   // requiring an operator to open the migration page first.
   void reconcileReportChromeDefaults().catch((error: unknown) => {
@@ -360,15 +382,26 @@ export const start = async () => {
     );
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.on("error", reject);
-    server.listen(env.PORT, env.HOST, () => {
-      console.log(
-        `Core mTLS server listening on ${env.HOST}:${env.PORT} (TLS 1.3, client certificates required)`,
-      );
-      resolve();
+  // S-OPS-05: workers start only after the listener bound. If `listen` fails, no worker has
+  // drained a queue or taken a leader lock, and the transport is closed before the error escapes.
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.on("error", reject);
+      server.listen(env.PORT, env.HOST, () => {
+        console.log(
+          `Core mTLS server listening on ${env.HOST}:${env.PORT} (TLS 1.3, client certificates required)`,
+        );
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    workers?.stop();
+    setAccessLogSink(undefined);
+    setPlatformStorage(undefined);
+    await closeInvalidationTransport();
+    throw error;
+  }
+  workers?.start();
 
   const stop = async (): Promise<void> => {
     workers?.stop();

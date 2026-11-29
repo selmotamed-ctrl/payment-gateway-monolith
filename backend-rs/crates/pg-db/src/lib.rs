@@ -29,6 +29,7 @@ pub mod meta;
 pub mod pool;
 pub mod replica;
 pub mod repo;
+pub mod schema_gate;
 pub mod sqlstate;
 pub mod uow;
 pub mod url;
@@ -61,6 +62,10 @@ pub use repo::{
     read_background_job_queue, touch_access_token, upsert_session_revocation, AccessTokenRow,
     QueueCounts, UserRow,
 };
+pub use schema_gate::{
+    assert_schema_compatible, check_schema_version, read_schema_version, SchemaGateError,
+    SchemaVersionIncompatible, REQUIRED_SCHEMA_MAX, REQUIRED_SCHEMA_MIN,
+};
 pub use sqlstate::{classified_error, is_transient, prisma_code, ClassifiedError};
 pub use uow::{
     boxed, AuditEnvelope, Buffers, Isolation, OutboxEnvelope, UowFuture, UowOptions, UowResult,
@@ -72,8 +77,8 @@ pub use url::{
 };
 
 /// The schema version the running binaries require. Kept in lockstep with
-/// `core-back/prisma/schemaVersion.ts`; parity note: TS core performs **no** boot check today,
-/// so Rust also only exposes the value until S-DB-01 lands on both sides.
+/// `core-back/prisma/schemaVersion.ts`. The release window is N-1 (`[version - 1, version]`) and
+/// enforced at boot by [`schema_gate::assert_schema_compatible`] (S-DB-01).
 pub const REQUIRED_SCHEMA_VERSION: u32 = 46;
 
 pub const APP_NAME_CORE: &str = "pg-core-back";

@@ -36,6 +36,10 @@
 //! * the completed-run registry, the five-layer safety gate (layers 1-4 plus the Fake Rails
 //!   handshake for plain-HTTP test servers) and the read-model projection.
 //!
+//! The binary wires `core-rs seed synthetic` through [`cli`], which ports the TypeScript
+//! environment surface to flags (with the environment as the default) and adds `--dry-run`,
+//! `--reset-marker` and volume overrides for labs.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -63,6 +67,7 @@
 pub mod audit;
 pub mod builders;
 pub mod catalog;
+pub mod cli;
 pub mod config;
 pub mod context;
 pub mod dataset;
@@ -94,6 +99,6 @@ pub use config::{
 pub use context::{AttemptKind, AttemptMeta, GatewayTruth, MerchantInfo, OwnershipMode};
 pub use dataset::{Dataset, Field, Row};
 pub use error::SyntheticSeedError;
-pub use registry::{CompletedSeedRun, SYNTHETIC_SEED_SCOPE};
-pub use runner::{run, SyntheticSeedSummary};
+pub use registry::{reset_completed_seed_run, CompletedSeedRun, SYNTHETIC_SEED_SCOPE};
+pub use runner::{dry_run, run, SyntheticSeedPlan, SyntheticSeedSummary};
 pub use writer::TableWriteReport;

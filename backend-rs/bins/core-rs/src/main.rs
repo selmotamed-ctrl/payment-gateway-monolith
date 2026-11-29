@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -62,8 +63,16 @@ enum Command {
         #[command(subcommand)]
         command: cli::admin::AdminCommand,
     },
-    Ledger,
-    Comms,
+    /// Ledger maintenance operations (P6-T06).
+    Ledger {
+        #[command(subcommand)]
+        command: cli::ledger::LedgerCommand,
+    },
+    /// Communication bootstrap and test delivery (P8-T07).
+    Comms {
+        #[command(subcommand)]
+        command: cli::comms::CommsCommand,
+    },
     /// Type-aware operator-case tools.
     Cases {
         #[command(subcommand)]
@@ -103,6 +112,8 @@ enum SeedCommand {
     /// Seed the Fake Rails bridge (`prisma/seedFakeRails.ts`).
     #[command(name = "fake-rails")]
     FakeRails,
+    /// Seed the multi-year synthetic operational history (`prisma/syntheticSeeder/index.ts`).
+    Synthetic(Box<core_rs::synthetic_seed::cli::SyntheticArgs>),
 }
 
 #[ntex::main(name = "core-rs", signals = false)]
@@ -131,10 +142,8 @@ async fn main() -> std::io::Result<()> {
         Command::Audit { command } => audit_command(command).await,
         Command::Seed { command } => seed_command(command).await,
         Command::Migrate { command } => migrate_command(command).await,
-        Command::Ledger | Command::Comms => {
-            eprintln!("NOT_IMPLEMENTED: this CLI surface is ported in P6/P7/P9");
-            std::process::exit(3);
-        }
+        Command::Ledger { command } => ledger_command(command).await,
+        Command::Comms { command } => comms_command(command).await,
     };
     match result {
         Ok(()) => Ok(()),
@@ -245,6 +254,9 @@ async fn seed_command(command: SeedCommand) -> std::io::Result<()> {
                 println!("{}", summary.summary_line());
                 Ok(())
             }
+            SeedCommand::Synthetic(args) => core_rs::synthetic_seed::cli::execute(&pool, *args)
+                .await
+                .map_err(|error| error.to_string()),
         }
     }
     .await;
@@ -268,6 +280,34 @@ async fn audit_command(command: cli::audit::AuditCommand) -> std::io::Result<()>
         .await
         .map_err(io_err)?;
     let result = cli::audit::run(&pool, command).await;
+    pool.close().await;
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => std::process::exit(1),
+        Err(error) => Err(io_err(error)),
+    }
+}
+
+async fn ledger_command(command: cli::ledger::LedgerCommand) -> std::io::Result<()> {
+    let config = load_config()?;
+    let pool = pg_db::connect_pool(&config.database.primary)
+        .await
+        .map_err(io_err)?;
+    let result = cli::ledger::run(&pool, command).await;
+    pool.close().await;
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => std::process::exit(1),
+        Err(error) => Err(io_err(error)),
+    }
+}
+
+async fn comms_command(command: cli::comms::CommsCommand) -> std::io::Result<()> {
+    let config = load_config()?;
+    let pool = pg_db::connect_pool(&config.database.primary)
+        .await
+        .map_err(io_err)?;
+    let result = cli::comms::run(&pool, command).await;
     pool.close().await;
     match result {
         Ok(true) => Ok(()),

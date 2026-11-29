@@ -436,8 +436,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            50,
-            "50 Prisma migrations imported"
+            51,
+            "51 migrations imported (50 Prisma + the Rust-only retention purge)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -445,7 +445,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261126100000_communication_channels")
+            Some("20261129160000_retention_role_and_purge")
         );
         let mut names = history.names();
         let sorted = {
@@ -477,6 +477,10 @@ mod tests {
         }
         for migration in &history.migrations {
             let ts_path = ts_dir.join(&migration.name).join(MIGRATION_SCRIPT_FILENAME);
+            // The retention purge is a Rust-only migration (S-DB-02); it has no TS counterpart.
+            if !ts_path.exists() {
+                continue;
+            }
             let ts_sql = std::fs::read_to_string(&ts_path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", ts_path.display()));
             assert_eq!(

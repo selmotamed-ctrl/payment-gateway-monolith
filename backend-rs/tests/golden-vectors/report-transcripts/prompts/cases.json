@@ -1,0 +1,391 @@
+{
+  "generated_at": "1970-01-01T00:00:00.000Z",
+  "engine_version": "1.0.0",
+  "report_spec_version": "1.0",
+  "chrome_spec_version": "1.0",
+  "transcript_version": "1.1",
+  "cases": [
+    {
+      "name": "report",
+      "code": "legacy-settlement-report",
+      "version": 3,
+      "old_spec": {
+        "spec_kind": "REPORT_DESCRIPTOR",
+        "spec_version": "0.9",
+        "report": {
+          "code": "legacy-settlement-report",
+          "version": 3,
+          "category": "MERCHANT_SETTLEMENT",
+          "audience_scope": "BACKOFFICE_INTERNAL",
+          "classification": "INTERNAL"
+        },
+        "inputs": [
+          {
+            "key": "periodRange",
+            "label_i18n_key": "input.period",
+            "type": "daterange",
+            "required": true
+          }
+        ],
+        "datasets": [
+          {
+            "dataset_id": "rows",
+            "description": "Legacy rows",
+            "from_model": "payment_attempts",
+            "from_alias": "t0",
+            "select": [
+              {
+                "alias": "count",
+                "column": "id",
+                "aggregate": "COUNT"
+              }
+            ],
+            "limit": 10
+          }
+        ],
+        "sections": []
+      },
+      "compatibility": {
+        "status": "NEEDS_MIGRATION",
+        "reasonCode": "ENGINE_MAJOR_VERSION_MISMATCH",
+        "message": "The report was authored for engine major 2; this engine is 1.0.0",
+        "storedEngineVersion": "2.0.0",
+        "storedSpecVersion": "0.9",
+        "currentEngineVersion": "1.0.0",
+        "currentSpecVersion": "1.0",
+        "declaredSpecVersion": "0.9",
+        "issues": [
+          {
+            "path": "spec_version",
+            "code": "invalid_literal",
+            "message": "Expected \"1.0\""
+          },
+          {
+            "path": "sections",
+            "code": "too_small",
+            "message": "Array must contain at least 1 element(s)"
+          }
+        ],
+        "promptAvailable": true
+      },
+      "target_transcript": "## Target transcript (placeholder)\n\nBody line.\n",
+      "target_transcript_version": "1.1",
+      "merchant_mode": false,
+      "subject": "REPORT",
+      "prompt_file": "report.md",
+      "prompt_sha256": "7e29ba495c67bdbb268f4aa51f9b77d43a4ea210e675c24c12d6a92bb75742c8"
+    },
+    {
+      "name": "report-merchant",
+      "code": "legacy-merchant-summary",
+      "version": 7,
+      "old_spec": {
+        "spec_kind": "REPORT_DESCRIPTOR",
+        "spec_version": "0.9",
+        "report": {
+          "code": "legacy-settlement-report",
+          "version": 3,
+          "category": "MERCHANT_SETTLEMENT",
+          "audience_scope": "BACKOFFICE_INTERNAL",
+          "classification": "INTERNAL"
+        },
+        "inputs": [
+          {
+            "key": "periodRange",
+            "label_i18n_key": "input.period",
+            "type": "daterange",
+            "required": true
+          }
+        ],
+        "datasets": [
+          {
+            "dataset_id": "rows",
+            "description": "Legacy rows",
+            "from_model": "payment_attempts",
+            "from_alias": "t0",
+            "select": [
+              {
+                "alias": "count",
+                "column": "id",
+                "aggregate": "COUNT"
+              }
+            ],
+            "limit": 10
+          }
+        ],
+        "sections": []
+      },
+      "compatibility": {
+        "status": "NEEDS_MIGRATION",
+        "reasonCode": "ENGINE_MAJOR_VERSION_MISMATCH",
+        "message": "The report was authored for engine major 2; this engine is 1.0.0",
+        "storedEngineVersion": "2.0.0",
+        "storedSpecVersion": "0.9",
+        "currentEngineVersion": "1.0.0",
+        "currentSpecVersion": "1.0",
+        "declaredSpecVersion": "0.9",
+        "issues": [
+          {
+            "path": "spec_version",
+            "code": "invalid_literal",
+            "message": "Expected \"1.0\""
+          },
+          {
+            "path": "sections",
+            "code": "too_small",
+            "message": "Array must contain at least 1 element(s)"
+          }
+        ],
+        "promptAvailable": true
+      },
+      "target_transcript": "## Target transcript (placeholder)\n\nBody line.\n",
+      "target_transcript_version": "1.1",
+      "merchant_mode": true,
+      "subject": "REPORT",
+      "prompt_file": "report-merchant.md",
+      "prompt_sha256": "c21809be96e40982c30b685ac8baeef661acf2589f844614ed5a3ba7803c66fe"
+    },
+    {
+      "name": "chrome",
+      "code": "legacy-header",
+      "version": 2,
+      "old_spec": {
+        "spec_kind": "REPORT_CHROME",
+        "spec_version": "0.9",
+        "chrome": {
+          "code": "legacy-header",
+          "name": "Legacy Header",
+          "chrome_type": "HEADER",
+          "height_mm": 20,
+          "show_on_first_page": true,
+          "border_style": "THIN_RULE"
+        },
+        "required_assets": [],
+        "i18n": {
+          "default_locale": "en",
+          "locales": {
+            "en": {
+              "chrome.page": "Page"
+            },
+            "ar": {
+              "chrome.page": "صفحة"
+            }
+          }
+        },
+        "template": {
+          "html": "<div>{{institutionName}} — {{$t.chrome.page}}</div>",
+          "scoped_css": "",
+          "used_variables": [
+            "institutionName",
+            "pageNumber"
+          ]
+        }
+      },
+      "compatibility": {
+        "status": "NEEDS_MIGRATION",
+        "reasonCode": "CHROME_ENGINE_VERSION_MISMATCH",
+        "message": "The header/footer was authored for engine major 2; this engine is 1.0.0",
+        "storedEngineVersion": "2.0.0",
+        "storedSpecVersion": "0.9",
+        "currentEngineVersion": "1.0.0",
+        "currentSpecVersion": "1.0",
+        "declaredSpecVersion": "0.9",
+        "issues": [
+          {
+            "path": "chrome.height_mm",
+            "code": "invalid_type",
+            "message": "Expected number, received string"
+          }
+        ],
+        "promptAvailable": true
+      },
+      "target_transcript": "## Target transcript (placeholder)\n\nBody line.\n",
+      "target_transcript_version": "1.1",
+      "merchant_mode": false,
+      "subject": "CHROME",
+      "prompt_file": "chrome.md",
+      "prompt_sha256": "76b9d278c69e537d3bb8c515c16227dec7ccbe66c94be25aa905cba96a2c7d23"
+    },
+    {
+      "name": "report-empty-target-version",
+      "code": "legacy-settlement-report",
+      "version": 3,
+      "old_spec": {
+        "spec_kind": "REPORT_DESCRIPTOR",
+        "spec_version": "0.9",
+        "report": {
+          "code": "legacy-settlement-report",
+          "version": 3,
+          "category": "MERCHANT_SETTLEMENT",
+          "audience_scope": "BACKOFFICE_INTERNAL",
+          "classification": "INTERNAL"
+        },
+        "inputs": [
+          {
+            "key": "periodRange",
+            "label_i18n_key": "input.period",
+            "type": "daterange",
+            "required": true
+          }
+        ],
+        "datasets": [
+          {
+            "dataset_id": "rows",
+            "description": "Legacy rows",
+            "from_model": "payment_attempts",
+            "from_alias": "t0",
+            "select": [
+              {
+                "alias": "count",
+                "column": "id",
+                "aggregate": "COUNT"
+              }
+            ],
+            "limit": 10
+          }
+        ],
+        "sections": []
+      },
+      "compatibility": {
+        "status": "INVALID",
+        "reasonCode": null,
+        "message": "Unreadable",
+        "storedEngineVersion": "2.0.0",
+        "storedSpecVersion": "0.9",
+        "currentEngineVersion": "1.0.0",
+        "currentSpecVersion": "1.0",
+        "declaredSpecVersion": "0.9",
+        "issues": [],
+        "promptAvailable": true
+      },
+      "target_transcript": "## Target transcript (placeholder)\n\nBody line.\n",
+      "target_transcript_version": "",
+      "merchant_mode": false,
+      "subject": "REPORT",
+      "prompt_file": "report-empty-target-version.md",
+      "prompt_sha256": "c6fca18f8b99079f97bebd2d485fb791ff7b9b2abdc11049a9a2d98bf1e956dc"
+    },
+    {
+      "name": "chrome-no-issues",
+      "code": "legacy-footer",
+      "version": 1,
+      "old_spec": {
+        "spec_kind": "REPORT_CHROME",
+        "spec_version": "0.9",
+        "chrome": {
+          "code": "legacy-header",
+          "name": "Legacy Header",
+          "chrome_type": "HEADER",
+          "height_mm": 20,
+          "show_on_first_page": true,
+          "border_style": "THIN_RULE"
+        },
+        "required_assets": [],
+        "i18n": {
+          "default_locale": "en",
+          "locales": {
+            "en": {
+              "chrome.page": "Page"
+            },
+            "ar": {
+              "chrome.page": "صفحة"
+            }
+          }
+        },
+        "template": {
+          "html": "<div>{{institutionName}} — {{$t.chrome.page}}</div>",
+          "scoped_css": "",
+          "used_variables": [
+            "institutionName",
+            "pageNumber"
+          ]
+        }
+      },
+      "compatibility": {
+        "status": "INVALID",
+        "reasonCode": null,
+        "message": "Missing version metadata",
+        "storedEngineVersion": null,
+        "storedSpecVersion": null,
+        "currentEngineVersion": "1.0.0",
+        "currentSpecVersion": "1.0",
+        "declaredSpecVersion": "0.9",
+        "issues": [],
+        "promptAvailable": true
+      },
+      "target_transcript": "## Target transcript (placeholder)\n\nBody line.\n",
+      "target_transcript_version": "1.1",
+      "merchant_mode": false,
+      "subject": "CHROME",
+      "prompt_file": "chrome-no-issues.md",
+      "prompt_sha256": "3cf2544f86457f86ecbfe37b387a2ade35e1139c8b41405a048f997453f333af"
+    }
+  ],
+  "full_transcript": {
+    "name": "report-full-transcript",
+    "subject": "REPORT",
+    "code": "legacy-settlement-report",
+    "version": 3,
+    "old_spec": {
+      "spec_kind": "REPORT_DESCRIPTOR",
+      "spec_version": "0.9",
+      "report": {
+        "code": "legacy-settlement-report",
+        "version": 3,
+        "category": "MERCHANT_SETTLEMENT",
+        "audience_scope": "BACKOFFICE_INTERNAL",
+        "classification": "INTERNAL"
+      },
+      "inputs": [
+        {
+          "key": "periodRange",
+          "label_i18n_key": "input.period",
+          "type": "daterange",
+          "required": true
+        }
+      ],
+      "datasets": [
+        {
+          "dataset_id": "rows",
+          "description": "Legacy rows",
+          "from_model": "payment_attempts",
+          "from_alias": "t0",
+          "select": [
+            {
+              "alias": "count",
+              "column": "id",
+              "aggregate": "COUNT"
+            }
+          ],
+          "limit": 10
+        }
+      ],
+      "sections": []
+    },
+    "compatibility": {
+      "status": "NEEDS_MIGRATION",
+      "reasonCode": "ENGINE_MAJOR_VERSION_MISMATCH",
+      "message": "The report was authored for engine major 2; this engine is 1.0.0",
+      "storedEngineVersion": "2.0.0",
+      "storedSpecVersion": "0.9",
+      "currentEngineVersion": "1.0.0",
+      "currentSpecVersion": "1.0",
+      "declaredSpecVersion": "0.9",
+      "issues": [
+        {
+          "path": "spec_version",
+          "code": "invalid_literal",
+          "message": "Expected \"1.0\""
+        },
+        {
+          "path": "sections",
+          "code": "too_small",
+          "message": "Array must contain at least 1 element(s)"
+        }
+      ],
+      "promptAvailable": true
+    },
+    "target_transcript_version": "1.1",
+    "prompt_file": "report-full-transcript.md"
+  }
+}

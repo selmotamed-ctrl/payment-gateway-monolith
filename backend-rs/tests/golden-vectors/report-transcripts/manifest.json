@@ -1,0 +1,203 @@
+{
+  "generated_at": "1970-01-01T00:00:00.000Z",
+  "transcript_version": "1.1",
+  "chrome_transcript_version": "1.1",
+  "engine_version": "1.0.0",
+  "spec_version": "1.0",
+  "chrome_spec_version": "1.0",
+  "source": "core-back/engine/reportStudio/schemaCatalog.ts `buildSchemaCatalog()` via backend-rs/tools/report-transcripts/gen.ts",
+  "cases": [
+    {
+      "name": "report-full",
+      "kind": null,
+      "domains": null,
+      "models": null,
+      "brief": null,
+      "markdown_file": "report-full.md",
+      "markdown_sha256": "9357615104530749d2c3aacfefddf8b21f928312371b2f614a8bf7f91ccbc3d9",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-kind-lowercase",
+      "kind": "report",
+      "domains": null,
+      "models": null,
+      "brief": null,
+      "markdown_file": "report-kind-lowercase.md",
+      "markdown_sha256": "9357615104530749d2c3aacfefddf8b21f928312371b2f614a8bf7f91ccbc3d9",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-domains-two",
+      "kind": null,
+      "domains": "PAYMENTS,MERCHANTS",
+      "models": null,
+      "brief": null,
+      "markdown_file": "report-domains-two.md",
+      "markdown_sha256": "3181697e2f896108925f14afb756cc6b5525ad9b451be303c785fc355131eaae",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-domains-lowercase-and-spaces",
+      "kind": null,
+      "domains": " ledger , merchants ",
+      "models": null,
+      "brief": null,
+      "markdown_file": "report-domains-lowercase-and-spaces.md",
+      "markdown_sha256": "bb6fd29d9dcc80447bc516b0b08a59cf47580316a6636b525acc99e8a28f2f75",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-domains-all-invalid",
+      "kind": null,
+      "domains": "nope,ledgerX",
+      "models": null,
+      "brief": null,
+      "markdown_file": "report-domains-all-invalid.md",
+      "markdown_sha256": "9357615104530749d2c3aacfefddf8b21f928312371b2f614a8bf7f91ccbc3d9",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-models-two",
+      "kind": null,
+      "domains": null,
+      "models": "payment_attempts, merchants",
+      "brief": null,
+      "markdown_file": "report-models-two.md",
+      "markdown_sha256": "995ca4feb0c143a84b0ffc84f75a36de55650eff0f913372f0b3cee948b15475",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-models-empty-entries",
+      "kind": null,
+      "domains": null,
+      "models": " , ,payment_attempts, ",
+      "brief": null,
+      "markdown_file": "report-models-empty-entries.md",
+      "markdown_sha256": "1c96d262b639f9515f5db8857ac95e65a4868ed7627b7288172d1b92c7f0f401",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-models-unknown",
+      "kind": null,
+      "domains": null,
+      "models": "not_a_model",
+      "brief": null,
+      "markdown_file": "report-models-unknown.md",
+      "markdown_sha256": "03f8961d577da3fefe2de606843659105edba7b48febf6472a3236739596dff8",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-brief-only",
+      "kind": null,
+      "domains": null,
+      "models": null,
+      "brief": "Top 10 merchants by settled volume last month.",
+      "markdown_file": "report-brief-only.md",
+      "markdown_sha256": "9357615104530749d2c3aacfefddf8b21f928312371b2f614a8bf7f91ccbc3d9",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "report-combined",
+      "kind": null,
+      "domains": "LEDGER,PAYMENTS",
+      "models": "journal_lines,payment_attempts,merchants",
+      "brief": "Ledger movement and payment attempts for the selected merchants.",
+      "markdown_file": "report-combined.md",
+      "markdown_sha256": "dccccf574448157cdffa793862c7dd28e35cdefabdaee02abe496fdf91dd31a7",
+      "expected": {
+        "filename": "report-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "chrome-full",
+      "kind": "CHROME",
+      "domains": null,
+      "models": null,
+      "brief": null,
+      "markdown_file": "chrome-full.md",
+      "markdown_sha256": "0b50a7864614cdcab7ce8822a15256622ca54f616932cdd3d00002aa0c6ddeff",
+      "expected": {
+        "filename": "chrome-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    },
+    {
+      "name": "chrome-filters-ignored",
+      "kind": "chrome",
+      "domains": "PAYMENTS",
+      "models": "payment_attempts",
+      "brief": "ignored",
+      "markdown_file": "chrome-filters-ignored.md",
+      "markdown_sha256": "0b50a7864614cdcab7ce8822a15256622ca54f616932cdd3d00002aa0c6ddeff",
+      "expected": {
+        "filename": "chrome-engine-ai-transcript-v1.1.md",
+        "contentType": "text/markdown",
+        "specVersion": "1.0",
+        "engineVersion": "1.0.0",
+        "transcriptVersion": "1.1"
+      }
+    }
+  ]
+}

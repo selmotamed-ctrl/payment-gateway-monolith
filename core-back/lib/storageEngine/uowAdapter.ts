@@ -1,5 +1,6 @@
 import { transactionMaxWaitMs } from "../db/waitBudgets";
 import { Prisma, type PrismaClient } from "../../generated/prisma/client";
+import { recordDbQueries } from "./telemetry";
 import type {
   AuditEnvelope,
   OutboxEnvelope,
@@ -21,7 +22,12 @@ export class PostgresUnitOfWorkAdapter implements UnitOfWorkPort {
     options?: UnitOfWorkOptions,
   ): Promise<UnitOfWorkResult<T>> {
     const startMs = performance.now();
+    const dbStartMs = startMs;
     const timeoutMs = options?.timeoutMs ?? 5_000;
+    // S-OPS-01: count the statements this unit of work issues (SET LOCAL + outbox + audit + the
+    // two WAL watermark reads). The counter feeds the request access-log row when the caller is
+    // inside a request context.
+    let dbQueries = 1;
 
     const result = await this.primaryDb.$transaction(
       async (prismaTx) => {
@@ -102,6 +108,7 @@ export class PostgresUnitOfWorkAdapter implements UnitOfWorkPort {
 
         if (pendingOutbox.length > 0) {
           const now = new Date();
+          dbQueries += 1;
           await prismaTx.outboxEvent.createMany({
             data: pendingOutbox.map((event) => ({
               topic: event.topic,
@@ -116,6 +123,7 @@ export class PostgresUnitOfWorkAdapter implements UnitOfWorkPort {
 
         if (pendingAudit.length > 0) {
           const now = new Date();
+          dbQueries += 1;
           await prismaTx.auditOutbox.createMany({
             data: pendingAudit.map((entry) => ({
               id: entry.id,
@@ -140,6 +148,7 @@ export class PostgresUnitOfWorkAdapter implements UnitOfWorkPort {
         const lsnRows = await prismaTx.$queryRaw<Array<{ lsn: string }>>(
           Prisma.sql`SELECT pg_current_wal_lsn()::text AS lsn`,
         );
+        dbQueries += 1;
         const commitLsn = lsnRows[0]?.lsn ?? "0/0";
 
         return { data, commitLsn };
@@ -167,10 +176,13 @@ export class PostgresUnitOfWorkAdapter implements UnitOfWorkPort {
       const flushed = await this.primaryDb.$queryRaw<Array<{ lsn: string }>>(
         Prisma.sql`SELECT pg_current_wal_flush_lsn()::text AS lsn`,
       );
+      dbQueries += 1;
       commitLsn = flushed[0]?.lsn ?? commitLsn;
     } catch {
       // The write already committed; keep the in-transaction watermark.
     }
+
+    recordDbQueries(dbQueries, performance.now() - dbStartMs);
 
     return {
       data: result.data,

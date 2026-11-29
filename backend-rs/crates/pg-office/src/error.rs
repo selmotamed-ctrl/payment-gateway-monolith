@@ -105,6 +105,12 @@ pub enum OfficeError {
     /// The workbook writer refused the document.
     #[error("The XLSX workbook could not be rendered: {0}")]
     XlsxRender(String),
+    /// The DOCX writer refused the document.
+    #[error("The DOCX document could not be rendered: {0}")]
+    DocxRender(String),
+    /// A workbook archive that cannot be opened.
+    #[error("The workbook archive could not be read: {0}")]
+    XlsxTemplateUnreadable(String),
 }
 
 impl OfficeError {
@@ -130,6 +136,8 @@ impl OfficeError {
             Self::UnknownTotalColumn { .. } => "OFFICE_TOTAL_COLUMN_UNKNOWN",
             Self::NonNumericTotal { .. } => "OFFICE_TOTAL_NON_NUMERIC",
             Self::XlsxRender(_) => "OFFICE_XLSX_RENDER_FAILED",
+            Self::DocxRender(_) => "OFFICE_DOCX_RENDER_FAILED",
+            Self::XlsxTemplateUnreadable(_) => "OFFICE_XLSX_TEMPLATE_UNREADABLE",
         }
     }
 }

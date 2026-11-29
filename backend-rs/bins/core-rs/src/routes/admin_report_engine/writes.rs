@@ -22,37 +22,34 @@
 //! | [`chrome_set_default`] | `:2623` | complete |
 //! | [`merchant_reports_suspend`] | `:2760` | complete |
 //! | [`merchant_reports_resume`] | `:2792` | complete |
-//! | [`transcript`] | `:847` | mounted; 501 until the released transcript artefact is committed |
+//! | [`transcript`] | `:847` | complete (dynamic builder, `kind`/`domains`/`models`/`brief`) |
 //! | [`spec_verify`] | `:884` | body/zip limit ported; verification pipeline deferred |
 //! | [`spec_preview`] | `:926` | body shape ported; verification + preview bundle deferred |
 //! | [`spec_save`] | `:1072` | body shape + JSON syntax ported; verification + asset bundle deferred |
 //!
 //! # Deferred steps (never faked)
 //!
-//! Three released/server-side capabilities of the TS engine are not in the Rust tree yet. The
+//! Two released/server-side capabilities of the TS engine are not in the Rust tree yet. The
 //! routes above validate their bodies and run every gate that does not need them, then answer the
 //! shell's `501 NOT_IMPLEMENTED_ROUTE` from one adapter helper (`verification_unavailable` /
 //! `execute_report_adapter`) so the coordinator can swap the implementation in one place:
 //!
-//! 1. **Authoring transcripts** (`ReportTranscriptBuilder` / `ChromeTranscriptBuilder`,
-//!    `lib/reportEngineSdk/transcript/**`) are released artefacts generated from the live host
-//!    catalog. Only the merchant snapshot is committed (`routes/merchant/transcript_*.md`); the
-//!    admin catalogue snapshot does not exist in `backend-rs`, and the TS builder stamps
-//!    `generatedAt` at request time. Never regenerating a different transcript is the parity rule
-//!    (`project-design/parts/01-core-back/12-report-engine-sdk.md` §18.6), so [`transcript`]
-//!    answers 501 with the missing artefact in `details`.
-//! 2. **Verification** (`verifyDescriptor` / `verifyChrome`: schema, five layers, diagnostics,
+//! 1. **Verification** (`verifyDescriptor` / `verifyChrome`: schema, five layers, diagnostics,
 //!    repair prompt, authority inference) needs the payment-gateway host catalog
 //!    (`engine/reportStudio/schemaCatalog.ts`) plus the zod-equivalent report/chrome schemas. Only
 //!    Layers 1-3 *rules* exist in `pg-report-engine`, and they require that catalog. [`spec_verify`],
 //!    [`spec_preview`], [`spec_save`], [`spec_publish`] and [`chrome_save`] therefore stop before
 //!    the verification call.
-//! 3. **Read-only execution** (`PostgresReadOnlyReportExecutor` + `MockReportBundleBuilder` +
+//! 2. **Read-only execution** (`PostgresReadOnlyReportExecutor` + `MockReportBundleBuilder` +
 //!    asset-bundle zip extraction) is a parallel agent's `pg_report_engine::executor`/`query`
 //!    module. It is not exported by the crate yet, and no zip/deflate crate is a workspace
 //!    dependency (a base64 asset archive cannot be expanded in this file). [`catalog_execute`]
 //!    calls [`execute_report_adapter`]; it never fabricates a bundle. [`spec_preview`] stops at
 //!    verification, which needs the same missing host catalog.
+//!
+//! The authoring transcripts are **not** deferred any more: [`transcript`] renders them from the
+//! committed host catalogue plus the released metadata in
+//! `pg_report_engine::transcript::TranscriptCatalog` (see `routes/report_host.rs`).
 //!
 //! # Parity notes and deviations (DEV-076 pattern)
 //!
@@ -1035,14 +1032,13 @@ async fn reconcile_defaults(state: &AppState) -> Result<Vec<RevokedDefault>, Api
 
 /// `GET /report-engine/transcript`.
 ///
-/// The two admin transcripts are released artefacts generated from the staff host catalogue and
-/// committed beside this module (`transcript_admin.md`, `transcript_chrome_admin.md`) with the
-/// `generatedAt` placeholder `1970-01-01T00:00:00.000Z`, exactly like the merchant artefacts. The
-/// route stamps the request time; it never regenerates a different text.
-///
-/// The TS builder also accepts `domains`, `models` and `brief` filters. A filtered transcript would
-/// have to be rebuilt from the live catalogue, so a filtered request is refused rather than answered
-/// with an unfiltered document (`400 REPORT_TRANSCRIPT_FILTER_UNSUPPORTED`, DEV-093).
+/// `core-back/api/internal/adminReportEngine.ts:847-905`: `kind=REPORT|CHROME` (default `REPORT`),
+/// comma-separated `domains` (trimmed, upper-cased, only the eight catalogue domains) and `models`
+/// (trimmed, empty entries dropped, case preserved), and `brief` sliced to 2000 UTF-16 units. The
+/// body is rendered by `pg_report_engine::transcript`, which reproduces
+/// `ReportTranscriptBuilder.ts` / `ChromeTranscriptBuilder.ts` byte for byte (the unfiltered body is
+/// the committed `admin_report_engine/transcript_admin.md` snapshot). `brief` is accepted for wire
+/// parity and unused by the released builder, exactly like the TS option.
 pub fn transcript<'a>(
     _state: &'a AppState,
     request: &'a HttpRequest,
@@ -1053,40 +1049,19 @@ pub fn transcript<'a>(
         let principal = super::staff(principal)?;
         super::require(principal, TRANSCRIPT_AUTHORITIES)?;
         let query = Query::parse(request.query_string());
-        let kind = query.get("kind").unwrap_or("REPORT").to_ascii_uppercase();
-        let filtered = ["domains", "models", "brief"]
-            .iter()
-            .any(|key| query.get(key).is_some_and(|value| !value.trim().is_empty()));
-        if filtered {
-            return Err(ApiError::new(
-                400,
-                "REPORT_TRANSCRIPT_FILTER_UNSUPPORTED",
-                "Filtered authoring transcripts are not available in the Rust port; request the full transcript",
-            )
-            .with_details(json!({
-                "supported": ["kind=REPORT", "kind=CHROME"],
-                "missing": "the live catalogue transcript builder",
-            })));
-        }
-        if kind == "CHROME" {
-            Ok(json!({
-                "filename": format!("chrome-engine-ai-transcript-v{}.md", report_host::REPORT_CHROME_TRANSCRIPT_VERSION),
-                "contentType": "text/markdown",
-                "markdown": report_host::chrome_transcript_markdown(),
-                "specVersion": pg_report_engine::REPORT_CHROME_SPEC_VERSION,
-                "engineVersion": pg_report_engine::REPORT_ENGINE_VERSION,
-                "transcriptVersion": pg_report_engine::REPORT_CHROME_TRANSCRIPT_VERSION,
-            }))
-        } else {
-            Ok(json!({
-                "filename": format!("report-engine-ai-transcript-v{}.md", report_host::REPORT_TRANSCRIPT_VERSION),
-                "contentType": "text/markdown",
-                "markdown": report_host::transcript_markdown(),
-                "specVersion": pg_report_engine::REPORT_SPEC_VERSION,
-                "engineVersion": pg_report_engine::REPORT_ENGINE_VERSION,
-                "transcriptVersion": report_host::REPORT_TRANSCRIPT_VERSION,
-            }))
-        }
+        let transcript = pg_report_engine::transcript::build_admin_transcript(
+            &report_host::host_snapshot().host,
+            &report_host::host_snapshot().catalog,
+            pg_report_engine::transcript::TranscriptCatalog::released(),
+            &pg_report_engine::transcript::TranscriptRequest {
+                kind: query.get("kind"),
+                domains: query.get("domains"),
+                models: query.get("models"),
+                brief: query.get("brief"),
+                generated_at: None,
+            },
+        );
+        Ok(transcript.to_json())
     })
 }
 

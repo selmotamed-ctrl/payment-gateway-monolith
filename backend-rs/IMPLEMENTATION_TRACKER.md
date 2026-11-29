@@ -3,7 +3,7 @@
 > Live work log for the Rust/ntex port. Any agent can resume from here.
 > Plan: `design/14-rust-port/porting_to_ntex_rust.md` and chapters 1-9.
 > Canonical tracking part: `project-design/parts/09-future-and-unimplemented/05-rust-ntex-port.md`.
-> Last updated: 2026-11-28 (session 2, waves 3/4 integration).
+> Last updated: 2026-11-29 (session 4, P8/P9/P10/S wave).
 
 ## 1. How to resume
 
@@ -236,6 +236,105 @@ The four missing ports are now concrete and wired in `bins/core-rs/src/worker_ru
 lifecycle workers the binary can register all 28. `WORKER_DISABLED` still filters the base plan and
 the appended families. The four `coordinator: register …` comments are gone.
 
+### 5f. Session 4 (2026-11-29) — verification repair + next wave
+
+The session-3 tree did not actually compile (three worker/report files) and the fresh-schema seed
+gate failed on flow children (the `LIKE` clone has no FKs). Repaired and verified before the next
+wave:
+
+- `worker_ports/kyb.rs` generic row decoder + `AssertSqlSafe`; `EnvironmentKeyResolver: Clone`;
+  report-host test `Debug`/temporary catalog; missing test import; asset-manifest test fixture.
+- Seed: explicit `step_outputs`/`step_parameters`/`flow_steps` delete before `flows` so the
+  FK-less fresh-schema gate is idempotent (real schemas still cascade).
+- Body limits: the report-engine raw guard is 24 **MiB** (25,165,824), not decimal 24,000,000; the
+  shell test now uses the binary limit.
+- Clippy: `pg-report-engine` collapsible-if, `pg-spec-importer` bool comparisons, dead code from
+  the report/merchant write modules, unused imports/deps, explicit auto-deref.
+
+Verified: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings` clean;
+`cargo test --workspace --no-fail-fast` **142 test binaries / 3,693 tests, 0 failures**; release
+workspace builds; project-design and diff gates pass. A repair commit (`d7f5aa4`) is pushed.
+
+Next wave (launched, disjoint ownership):
+
+| Agent | Scope |
+| :--- | :--- |
+| report-transcripts | `pg-report-engine` transcript builder; admin transcript filters; three admin migration prompts |
+| regulatory-authoring | XSD XML generator, XLSX template analyzer, DOCX writer, canonical context and output generation; admin AML 501s |
+| report-assets | merchant/admin report asset bundle persistence (object vault + ZIP validation) and execution asset URLs |
+| gateway-probes | in-process mock gateway, credential-set verify, route-health probe; admin gateway test routes |
+| realtime-sse | Redis pub/sub fan-out for checkout status and merchant POS SSE with polling fallback |
+| seed-cli-content | `core-rs seed synthetic` library/CLI wiring and P9-T08 academy content move |
+| db-migrations-cli | P10-T02 audit/log migrations, S-DB-02 retention role, `ledger`/`comms` CLI modules |
+| security-hardening | S-DB-01 boot gate, S-SEC-02/03/04/07, S-OPS-01..05 (Rust + TS where the plan says both) |
+| parity-harness | P5-T09 dual-DB/parity replay harness and fake-rail journey matrix |
+
+Rules: no agent edits `routes/mod.rs`, `app.rs`, `state.rs`, `main.rs`, `Cargo.toml`, the tracker or
+`project-design/**`; the coordinator integrates registrations and documentation. New dependencies
+must be requested first (only workspace-pinned crates). Each agent runs focused tests and reports.
+
+### 5g. Session 5 (2026-11-29) — stopped wave-5 integration
+
+The second wave above was stopped mid-flight on request. Its working tree did not build as a
+whole; the coordinator integrated it manually and repaired the defects the interruption left
+behind. Nothing in this section was taken from an agent report without a compile/test run.
+
+Integrated:
+
+- **Report transcripts.** `pg-report-engine::transcript` (admin, merchant and chrome transcripts,
+  the three admin migration prompts), `tools/report-transcripts/gen.ts` + 31 committed golden
+  artefacts and `bins/core-rs/tests/report_transcripts.rs`. Parity repair: the back-office blank
+  rules line and the merchant `sections` key order (remove with `IndexMap::shift_remove`, not the
+  swap-remove `Map::remove`) reproduce the TypeScript bytes exactly.
+- **Regulatory authoring crates.** `pg-compliance::{generator,baseline_schemas}` (generic XSD→XML
+  generator, blueprint validation and the seven provisional CBL schemas) and
+  `pg-office::{template,regulatory_workbook,regulatory_docx}` (XLSX template analyzer with
+  zip-bomb/forbidden-entry gates, relationship targets resolved under `xl/`, workbook renderer and
+  DOCX renderer). These are libraries with tests; the admin AML authoring routes are not wired to
+  them yet (see the remaining list).
+- **Security (track S).** `bins/core-rs/src/security/{authz,mfa,metrics,ops,pan,schema_gate}` and
+  the `pg-db` schema gate. Wired into the live path: PAN/CVV rejection and error redaction in
+  `http.rs`, request id/level logging and metrics, the schema boot gate in `State::connect`, the
+  MFA re-check in the central `routes::authorize`, and the authenticated
+  `GET /internal/admin/auth/me` policy. The matching TypeScript patches (`core-back/lib/security/**`,
+  `authDoubleCheck.ts`, `requestLogger`, `telemetry`, `uowAdapter`, `RetentionWorker`, `index.ts`)
+  type-check and their 25 targeted tests pass; the DB-backed schema-gate test skips without a
+  database.
+- **Mock gateway and probes.** `bins/core-rs/src/mock_gateway.rs` (15 deterministic scenarios, 26
+  adapter calls) and the admin gateway test/probe routes in `routes/admin_writes/catalog.rs`.
+- **Realtime.** `pg-redis::bus`, the checkout SSE duplicate-initial-frame fix and the merchant POS
+  stream wiring; the database-poll fallback remains for a Redis failure.
+- **Migrations and CLIs.** `20261129160000_retention_role_and_purge` (Rust-only 51st migration),
+  `migrate/auditlog.rs` with separate audit/log histories and their `migrations.sha256` files,
+  `cli/{ledger,comms}.rs`, the `seed synthetic` CLI and the P9-T08 academy content under
+  `backend-rs/content/academy`.
+- **Report assets.** Bundle persistence and execution asset URLs in
+  `routes/report_host/assets.rs` plus the merchant/admin report writes; the injected-vault helpers
+  are `#[cfg(test)]`.
+
+Repairs made while integrating: transcript blank-line/key-order parity, XLSX template relationship
+targets (row counts were 0), the invalid-zip issue list order, the DOCX paragraph-count assertion,
+`SeedCommand` boxing for `large_enum_variant`, and import/dead-code/lint cleanup across the new
+modules.
+
+Still open (unchanged by this wave):
+
+- The regulatory **authoring routes** answer the documented 501s: XML `validate`, `compile`,
+  `simulate`, `workbook/preview`, `template/*` analysis and `generate-output`
+  (`REPORT_SCHEMA_RENDERER_NOT_PORTED`, `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`,
+  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`), and `/sample-context` for derived contexts
+  (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). The crates they need now exist; the handlers still need
+  the schema/payload reads and response mapping.
+- Filing dispatch checks the endpoint and refuses non-public addresses but does not pin the
+  connection to the checked address (residual SSRF window) until `pg-egress` is wired.
+- `pg-gov-exec` executes only `AML_CASE` from the reporting approval family.
+- P5-T09 parity exists as `tools/parity` but no dual-DB replay has run; no live cutover, two-host
+  lab or Playwright run was performed.
+- **Blaze:** installed at `~/.cargo/bin/blaze` (`0.20261027.0`). It cannot build this workspace end
+  to end (`ring`/`libmimalloc-sys` build scripts use spawn features it does not support) and
+  `blaze test` fails on std/tokio internals, so it is used only for pure-library checks (for
+  example `blaze check -p pg-report-engine`). Cargo remains the verification source of truth.
+
 ## 6. Verification window
 
 CLOSED GREEN for the session-3 wave (2026-11-29). Every crate compiles; the full workspace test
@@ -254,6 +353,27 @@ bun tools/golden/check.ts
 bun tools/seed-snapshot/gen.ts --check
 ```
 Plus existing repo gates: `bun scripts/project-design/build.ts --check`, `git diff --check`.
+
+### Session-5 wave verification (2026-11-29)
+
+The stopped wave-5 tree plus the repairs above was re-verified from a clean build:
+
+```
+cd backend-rs
+cargo fmt --all --check                       # clean
+cargo clippy --workspace --all-targets -- -D warnings   # 0 warnings
+cargo test --workspace --no-fail-fast         # 144 targets, 3,856 tests, 0 failures
+cargo build --release --workspace             # 9m15s, all nine binaries
+bun tools/codegen/gen.ts --check              # 123 models / 131 enums / schema 46
+bun tools/route-inventory/index.ts --check    # regenerated: 611 routes, +MFA_REQUIRED/+MERCHANT_SCOPE_REQUIRED
+bun tools/golden/check.ts                     # 148 vectors
+bun tools/seed-snapshot/gen.ts --check        # 10 snapshots
+bun tools/report-transcripts/gen.ts --check   # 31 artefacts
+```
+The focused report-transcript, `pg-office`, `pg-compliance`, `pg-redis`, security and mock-gateway
+suites are included in that run. `core-back` (TypeScript) `bun run typecheck` and the 25 targeted
+security-regression tests pass; the DB-backed schema-gate test prints `SKIP` when no database is
+reachable. `project-design` build/check and `git diff --check` pass.
 
 ### P9-T06 verification (2026-11-29)
 
@@ -348,6 +468,15 @@ is not wired yet (main.rs is owned by another active agent); the library entry p
 | fake-rails | `bins/fake-rails-rs/**` | fake-rails-back TS |
 | backup-daemon | `bins/backup-daemon-rs/**` | deploy/backup-daemon TS |
 | deploy-d1d2 | `crates/pg-deploy-*/**`, `bins/pgctl/**`, `bins/wal-fetch/**` | design chapter 7 |
+| report-transcripts | `crates/pg-report-engine/src/transcript*`, `bins/core-rs/src/routes/admin_report_engine*`, `routes/report_host.rs` transcript helpers | TS transcript builders |
+| regulatory-authoring | `crates/pg-compliance/**`, `crates/pg-office/**`, `routes/admin_writes/aml.rs` | TS reporting/office |
+| report-assets | `routes/merchant/report_writes.rs`, `routes/report_host/assets.rs`, `routes/admin_report_engine/writes.rs` asset sections | TS asset bundles |
+| gateway-probes | `routes/admin_writes/catalog.rs`, `bins/core-rs/src/mock_gateway/**` | TS mock gateway/probe |
+| realtime-sse | `crates/pg-redis/**`, `routes/checkout/sse.rs`, `routes/merchant/pos_stream.rs`, `state.rs` | TS realtime bus |
+| seed-cli-content | `bins/core-rs/src/seed/**`, `content/academy/**`, `admin-front/scripts/extract-academy-content.ts` | TS seeder/content |
+| db-migrations-cli | `backend-rs/db/{audit,log}/**`, `bins/core-rs/src/migrate/**`, `cli/{ledger,comms}.rs` | TS provisioners |
+| security-hardening | `bins/core-rs/src/{http,auth}.rs`, `lib/security/**`, `crates/pg-db/**`, `core-back/**` S patches | design chapter 5 |
+| parity-harness | `tools/parity/**`, `tests/parity/**` | chapter 8 |
 
 No agent may edit `backend-rs/Cargo.toml`; if a new dependency is required, report it to the
 coordinator. Use `[dependencies] name = { workspace = true }` only for crates already in
@@ -390,3 +519,12 @@ coordinator. Use `[dependencies] name = { workspace = true }` only for crates al
   `routes-policy.json` (610 routes) and closed the verification window: fmt, clippy `-D warnings`,
   136 test binaries and the release build pass. Remaining: precise 501 authoring legs, four worker
   ports, parity/shadow harness, labs and cutover.
+- 2026-11-29 (session 5): the second wave was stopped on request and its tree was unverified.
+  Integrated report transcripts (+31 golden artefacts and parity fixes), `pg-compliance` generator/
+  baseline schemas, `pg-office` template/workbook/DOCX renderers, track-S security modules wired
+  into the request path and boot, the mock gateway + gateway probes, Redis realtime bus, the 51st
+  retention migration and audit/log histories, `ledger`/`comms`/`seed synthetic` CLIs and the
+  academy content move. Repaired the defects found on integration and re-ran the full gate:
+  fmt/clippy clean, 144 targets / 3,856 tests / 0 failures, release build, codegen, route inventory
+  (regenerated), golden, seed-snapshot and report-transcript `--check`. Remaining: AML authoring
+  route 501s, filing address pinning, reporting approval execution, parity replay, labs, cutover.

@@ -153,7 +153,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 127,
+        "line": 137,
         "message": "The supplied access token has expired"
       }
     ]
@@ -165,12 +165,12 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 107,
+        "line": 117,
         "message": "The supplied access token is not recognised"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 136,
+        "line": 146,
         "message": "The token's merchant no longer exists"
       }
     ]
@@ -182,7 +182,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 123,
+        "line": 133,
         "message": "The request origin is not allowed for this access token"
       }
     ]
@@ -199,12 +199,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3239,
+        "line": 3237,
         "message": "The access token does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3271,
+        "line": 3269,
         "message": "The access token does not exist"
       }
     ]
@@ -216,7 +216,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 117,
+        "line": 127,
         "message": "The supplied access token has been revoked"
       }
     ]
@@ -238,12 +238,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1103,
+        "line": 1097,
         "message": "The account is not active"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1312,
+        "line": 1306,
         "message": "The account is not active"
       },
       {
@@ -720,7 +720,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4102,
+        "line": 4100,
         "message": "An API access token is required for the external API"
       }
     ]
@@ -732,7 +732,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1393,
+        "line": 1391,
         "message": "API access tokens can only call the external API"
       }
     ]
@@ -744,7 +744,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3923,
+        "line": 3921,
         "message": "The merchant overview is not available to a user restricted to specific applications"
       },
       {
@@ -761,17 +761,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 782,
+        "line": 776,
         "message": "The principal is restricted to specific applications and this one is not among them"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2412,
+        "line": 2410,
         "message": "The principal is restricted to specific applications and this one is not among them"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3632,
+        "line": 3630,
         "message": null
       }
     ]
@@ -873,12 +873,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2267,
+        "line": 2265,
         "message": "The application does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3745,
+        "line": 3743,
         "message": "The application does not exist"
       },
       {
@@ -900,12 +900,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2425,
+        "line": 2423,
         "message": "A merchant application is required before creating links"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3190,
+        "line": 3188,
         "message": "An application is required to issue an access token"
       }
     ]
@@ -939,7 +939,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2307,
+        "line": 2305,
         "message": "An application status is changed by the platform review flow on Live"
       }
     ]
@@ -1531,7 +1531,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 846,
+        "line": 840,
         "message": "Merchant registration and sign-in are unavailable until email delivery is configured in Platform Settings"
       }
     ]
@@ -1568,12 +1568,12 @@
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 343,
+        "line": 360,
         "message": "A bearer token is required for this endpoint"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 380,
+        "line": 397,
         "message": "A bearer token is required for this endpoint"
       },
       {
@@ -1639,7 +1639,7 @@
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 441,
+        "line": 473,
         "message": "The principal lacks the required authority"
       },
       {
@@ -1815,7 +1815,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1907,
+        "line": 1905,
         "message": "The beneficial owner does not exist"
       }
     ]
@@ -1897,7 +1897,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2985,
+        "line": 2983,
         "message": "The cash-out amount must be greater than zero"
       },
       {
@@ -1914,7 +1914,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3097,
+        "line": 3095,
         "message": "The cash-out could not be created"
       }
     ]
@@ -1926,7 +1926,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2999,
+        "line": 2997,
         "message": "The cash-out currency must match the wallet currency"
       }
     ]
@@ -1938,7 +1938,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3024,
+        "line": 3022,
         "message": "The destination account does not match the payout account verified during onboarding"
       }
     ]
@@ -1984,7 +1984,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3016,
+        "line": 3014,
         "message": "No KYB-verified payout account is on record for this merchant, so a cash-out cannot be requested"
       }
     ]
@@ -2481,17 +2481,17 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3414,
+        "line": 3412,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3451,
+        "line": 3449,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3484,
+        "line": 3482,
         "message": "The credential set does not exist"
       },
       {
@@ -2542,7 +2542,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3497,
+        "line": 3495,
         "message": null
       },
       {
@@ -2639,12 +2639,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2864,
+        "line": 2862,
         "message": "The dispute attachment does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2896,
+        "line": 2894,
         "message": "The dispute attachment does not exist"
       }
     ]
@@ -2668,12 +2668,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2726,
+        "line": 2724,
         "message": "The dispute is not accepting evidence"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2738,
+        "line": 2736,
         "message": "The dispute is not accepting evidence"
       }
     ]
@@ -2717,22 +2717,22 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2702,
+        "line": 2700,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2720,
+        "line": 2718,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2753,
+        "line": 2751,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2792,
+        "line": 2790,
         "message": "The dispute does not exist"
       },
       {
@@ -2785,12 +2785,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1113,
+        "line": 1107,
         "message": "Verify your email address before signing in"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1205,
+        "line": 1199,
         "message": "Verify your email address before signing in"
       }
     ]
@@ -2802,7 +2802,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1238,
+        "line": 1232,
         "message": "The verification code is invalid or expired"
       },
       {
@@ -3340,7 +3340,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3339,
+        "line": 3337,
         "message": "The gateway does not exist"
       },
       {
@@ -3525,12 +3525,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1143,
+        "line": 1137,
         "message": "Google sign-in is not configured in Platform Settings"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1159,
+        "line": 1153,
         "message": "Google sign-in is not configured in Platform Settings"
       }
     ]
@@ -3542,7 +3542,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1210,
+        "line": 1204,
         "message": "The Google sign-in ticket is invalid or expired"
       }
     ]
@@ -3566,7 +3566,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2982,
+        "line": 2980,
         "message": "An idempotency key (8 to 128 characters) is required to request a cash-out"
       }
     ]
@@ -3578,7 +3578,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3034,
+        "line": 3032,
         "message": "The idempotency key was already used for a different cash-out"
       }
     ]
@@ -3605,7 +3605,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 861,
+        "line": 855,
         "message": "The email address is already linked to an account"
       }
     ]
@@ -3617,7 +3617,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 981,
+        "line": 975,
         "message": "Phone-only identity verification is no longer available. Sign in with your password and verification code"
       }
     ]
@@ -3919,7 +3919,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3063,
+        "line": 3061,
         "message": "The available balance does not cover this cash-out"
       }
     ]
@@ -3977,7 +3977,7 @@
       },
       {
         "file": "core-back/lib/error/index.ts",
-        "line": 100,
+        "line": 102,
         "message": "Invalid request data"
       },
       {
@@ -3999,7 +3999,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1100,
+        "line": 1094,
         "message": "The supplied credentials are not valid"
       },
       {
@@ -4215,7 +4215,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1006,
+        "line": 1000,
         "message": "The invitation is invalid or has expired"
       }
     ]
@@ -4457,12 +4457,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1925,
+        "line": 1923,
         "message": "No join request exists for this merchant"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1970,
+        "line": 1968,
         "message": "No join request exists for this merchant"
       },
       {
@@ -4501,7 +4501,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1973,
+        "line": 1971,
         "message": "The join request is not in a submittable state"
       }
     ]
@@ -4518,7 +4518,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1928,
+        "line": 1926,
         "message": "The join request is no longer open"
       }
     ]
@@ -4607,7 +4607,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1567,
+        "line": 1565,
         "message": "The join request is under review; withdraw it before editing the profile"
       }
     ]
@@ -4677,7 +4677,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1977,
+        "line": 1975,
         "message": "At least one KYB document is required before submission"
       }
     ]
@@ -4858,7 +4858,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1642,
+        "line": 1640,
         "message": "The open revalidation request does not exist"
       }
     ]
@@ -4894,7 +4894,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2440,
+        "line": 2438,
         "message": "The payment link currency must match its settlement wallet currency"
       }
     ]
@@ -4906,7 +4906,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2428,
+        "line": 2426,
         "message": "A payment link settles to the wallet assigned to its application"
       }
     ]
@@ -5037,18 +5037,8 @@
   {
     "code": "MERCHANT_CONTEXT_REQUIRED",
     "status": 403,
-    "count": 6,
+    "count": 4,
     "callSites": [
-      {
-        "file": "core-back/api/internal/merchant.ts",
-        "line": 669,
-        "message": "The principal is not bound to a merchant"
-      },
-      {
-        "file": "core-back/api/internal/merchant.ts",
-        "line": 724,
-        "message": "The principal is not bound to a merchant"
-      },
       {
         "file": "core-back/api/internal/merchantReportEngine.ts",
         "line": 162,
@@ -5129,7 +5119,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 139,
+        "line": 149,
         "message": "The merchant is not active"
       }
     ]
@@ -5141,7 +5131,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2989,
+        "line": 2987,
         "message": "Cash-outs are only available to active merchants"
       },
       {
@@ -5270,17 +5260,17 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 201,
+        "line": 202,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1555,
+        "line": 1553,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2449,
+        "line": 2447,
         "message": "The merchant does not exist"
       },
       {
@@ -5423,7 +5413,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 419,
+        "line": 451,
         "message": "This channel is reserved for merchant principals"
       }
     ]
@@ -5435,7 +5425,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1560,
+        "line": 1558,
         "message": "Legal, registration and tax fields of an active merchant must be changed through an approved profile update"
       }
     ]
@@ -5707,6 +5697,23 @@
     ]
   },
   {
+    "code": "MERCHANT_SCOPE_REQUIRED",
+    "status": 403,
+    "count": 2,
+    "callSites": [
+      {
+        "file": "core-back/api/middleware/authDoubleCheck.ts",
+        "line": 449,
+        "message": "A merchant principal must be bound to a merchant"
+      },
+      {
+        "file": "core-back/api/middleware/authDoubleCheck.ts",
+        "line": 487,
+        "message": "A merchant principal must be bound to a merchant"
+      }
+    ]
+  },
+  {
     "code": "MERCHANT_SCOPE_VIOLATION",
     "status": 403,
     "count": 3,
@@ -5718,12 +5725,12 @@
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 454,
+        "line": 493,
         "message": "The token is not bound to this merchant"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 457,
+        "line": 496,
         "message": "The principal is not bound to this merchant"
       }
     ]
@@ -5805,12 +5812,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1333,
+        "line": 1327,
         "message": "The verification challenge is no longer valid. Sign in again"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1340,
+        "line": 1334,
         "message": "The verification challenge is no longer valid. Sign in again"
       }
     ]
@@ -5839,7 +5846,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1293,
+        "line": 1287,
         "message": "An MFA challenge identifier is required"
       }
     ]
@@ -5887,6 +5894,18 @@
         "file": "core-back/lib/auth/mfaChallenges.ts",
         "line": 118,
         "message": "Too many verification codes were requested. Try again later"
+      }
+    ]
+  },
+  {
+    "code": "MFA_REQUIRED",
+    "status": 403,
+    "count": 1,
+    "callSites": [
+      {
+        "file": "core-back/api/middleware/authDoubleCheck.ts",
+        "line": 530,
+        "message": "This action requires a session that completed multi-factor authentication"
       }
     ]
   },
@@ -6030,7 +6049,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 469,
+        "line": 558,
         "message": "Only an interactive session can be logged out"
       }
     ]
@@ -6102,7 +6121,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1997,
+        "line": 1995,
         "message": "The onboarding request cannot be submitted at this time; the compliance team will follow up"
       }
     ]
@@ -6368,7 +6387,7 @@
     "callSites": [
       {
         "file": "core-back/index.ts",
-        "line": 98,
+        "line": 101,
         "message": "The request body exceeds the report-engine size limit"
       }
     ]
@@ -6400,7 +6419,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4171,
+        "line": 4169,
         "message": "The payment attempt does not exist"
       },
       {
@@ -6437,7 +6456,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2601,
+        "line": 2599,
         "message": "A completed payment link cannot be cancelled"
       }
     ]
@@ -6550,27 +6569,27 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2585,
+        "line": 2583,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2597,
+        "line": 2595,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2613,
+        "line": 2611,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4134,
+        "line": 4132,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4156,
+        "line": 4154,
         "message": "The payment link does not exist"
       },
       {
@@ -6633,7 +6652,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3835,
+        "line": 3833,
         "message": "The POS screen does not exist"
       }
     ]
@@ -6669,7 +6688,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3792,
+        "line": 3790,
         "message": "A blocked terminal can only be reactivated by the platform"
       }
     ]
@@ -6720,12 +6739,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3706,
+        "line": 3704,
         "message": "The POS terminal does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3768,
+        "line": 3766,
         "message": "The POS terminal does not exist"
       },
       {
@@ -6960,7 +6979,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2474,
+        "line": 2472,
         "message": "The redirect URL host is not on the application redirect allowlist"
       }
     ]
@@ -8429,7 +8448,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3626,
+        "line": 3624,
         "message": "Only a merchant administrator can change an administrator"
       },
       {
@@ -8833,7 +8852,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1986,
+        "line": 1984,
         "message": "The AML screening provider is unavailable; the onboarding request cannot be submitted"
       }
     ]
@@ -8874,7 +8893,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3623,
+        "line": 3621,
         "message": "You cannot change your own account"
       }
     ]
@@ -8903,12 +8922,12 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 406,
+        "line": 433,
         "message": "The session token was not issued for the admin channel"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 422,
+        "line": 454,
         "message": "The session token was not issued for the merchant channel"
       }
     ]
@@ -8920,7 +8939,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 321,
+        "line": 335,
         "message": "The session principal has no granted authorities"
       }
     ]
@@ -8932,7 +8951,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 297,
+        "line": 311,
         "message": "The session token is invalid or expired"
       }
     ]
@@ -8961,12 +8980,12 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 300,
+        "line": 314,
         "message": "The session has been revoked"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 317,
+        "line": 331,
         "message": "The session was invalidated by a security action"
       }
     ]
@@ -8978,7 +8997,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 309,
+        "line": 323,
         "message": "The session principal is not active"
       }
     ]
@@ -8990,7 +9009,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 306,
+        "line": 320,
         "message": "The session principal no longer exists"
       }
     ]
@@ -9135,7 +9154,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 403,
+        "line": 430,
         "message": "This channel is reserved for platform staff"
       }
     ]
@@ -9183,7 +9202,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2155,
+        "line": 2153,
         "message": "The statement month must be formatted as YYYY-MM"
       }
     ]
@@ -9422,7 +9441,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3174,
+        "line": 3172,
         "message": "The expiry must be in the future and within two years"
       }
     ]
@@ -9526,7 +9545,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1455,
+        "line": 1453,
         "message": "Unknown option kind"
       }
     ]
@@ -9640,7 +9659,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 139,
+        "line": 140,
         "message": "The uploaded document type is not accepted"
       },
       {
@@ -9716,7 +9735,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2801,
+        "line": 2799,
         "message": "The upload metadata is not valid JSON"
       }
     ]
@@ -9773,12 +9792,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1622,
+        "line": 1620,
         "message": "A KYB document payload is required"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2794,
+        "line": 2792,
         "message": "An evidence file is required"
       },
       {
@@ -9815,12 +9834,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 146,
+        "line": 147,
         "message": "The uploaded document is not a valid PNG, JPEG or PDF file"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 153,
+        "line": 154,
         "message": "The uploaded document content does not match its declared type"
       },
       {
@@ -9916,7 +9935,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3559,
+        "line": 3557,
         "message": "A user with this email already exists"
       }
     ]
@@ -9967,7 +9986,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3620,
+        "line": 3618,
         "message": "The user does not exist"
       },
       {
@@ -10147,7 +10166,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2996,
+        "line": 2994,
         "message": "Cash-outs are only available from an active wallet"
       },
       {
@@ -10199,42 +10218,42 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2091,
+        "line": 2089,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2105,
+        "line": 2103,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2126,
+        "line": 2124,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2159,
+        "line": 2157,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2240,
+        "line": 2238,
         "message": "The assigned wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2302,
+        "line": 2300,
         "message": "The assigned wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2437,
+        "line": 2435,
         "message": "The settlement wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2993,
+        "line": 2991,
         "message": "The wallet does not exist"
       },
       {
@@ -10285,7 +10304,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4308,
+        "line": 4306,
         "message": "The delivery does not exist"
       },
       {
@@ -10343,7 +10362,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4205,
+        "line": 4203,
         "message": "The webhook endpoint does not exist"
       },
       {

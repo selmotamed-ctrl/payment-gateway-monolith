@@ -4,7 +4,7 @@ title: Backend Port to Rust on ntex (Future)
 status: partial
 confidence: high
 last_verified: 2026-11-29
-verified_against: ca78a666+working-tree
+verified_against: d7f5aa4+working-tree
 code:
   - backend-rs/Cargo.toml
   - backend-rs/crates/pg-config
@@ -86,6 +86,11 @@ tests:
   - backend-rs/bins/core-rs/src/worker_transports.rs
   - backend-rs/db/migrations
   - backend-rs/tools/seed-snapshot
+  - backend-rs/tools/report-transcripts
+  - backend-rs/bins/core-rs/src/security
+  - backend-rs/bins/core-rs/src/mock_gateway.rs
+  - backend-rs/db/audit
+  - backend-rs/db/log
   - backend-rs/crates/pg-ledger/tests/live_pg.rs
   - backend-rs/crates/pg-flow-engine/tests/**
   - backend-rs/crates/pg-workers/tests/**
@@ -94,10 +99,10 @@ gaps:
   - P5 money-path HTTP routes are mounted and wire `pg-guard`/`pg-flow-engine`/`pg-ledger`; full fake-rail journey parity, the Redis realtime SSE bus, shadow replay and exact confirm/inbound vectors are still verification work.
   - P6 registers 24 of the 28 TS workers (12 earlier, 6 compliance, 5 lifecycle, 4 platform minus duplicates); KYB scan content, regulatory report cipher/generator, audit anchor signer and AuditShipper ports remain.
   - P7 `pg-gov-exec` executes commerce + finance subjects; regulatory report/filing adapter/reporting rule/backup policy/gateway version/legal hold approval branches return 501 until their route owners land them.
-  - P8 has the report executor/compiler/transforms and Studio writes; chrome resolution, asset ZIPs, transcripts and `SERVER_PDF` remain. P9 has base + synthetic seeder slices and the business CLIs/migrator, but generators 06-09 and object-storage enrichment remain.
+  - P8 has the report executor/compiler/transforms, Studio writes, the byte-exact authoring/migration transcripts and asset bundles; chrome resolution and `SERVER_PDF` remain. The `pg-compliance`/`pg-office` authoring crates exist but the AML authoring routes are not wired to them (501 codes recorded above). P9 has base + synthetic seeder slices and the business CLIs/migrator, but generators 06-09 and object-storage enrichment remain.
   - P10 cutover, the parity/shadow harness, the two-machine/object-storage labs and `cargo deny`/`cargo sqlx prepare` CI gates are not done.
   - D5 provisioner execution is refused until D1 converges; D5-T06 HA, D5-T07 observability, D6 and the deploy stress/lab runs remain.
-  - Urgent compatible fixes identified by the plan are open, notably S-DB-02 (app role can delete audit_log rows) and S-SEC-02 (`requireMerchantScope` unused and fail-open).
+  - S-DB-01/S-SEC-03/S-SEC-04/S-SEC-07/S-OPS-01/04/05 are ported and wired in Rust and patched in TS. S-DB-02 (retention role/purge) is a Rust-only 51st migration; the TS deploy does not apply it yet. S-SEC-02 (fail-closed merchant scope) is implemented by the Rust `require_merchant_scope` contract but route adoption should be re-audited.
 ---
 
 # Backend Port to Rust on ntex (Future)
@@ -109,9 +114,10 @@ gaps:
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-29): **the full workspace test suite passes (136 test binaries)**,
+Current Rust tree (verified 2026-11-29): **144 test targets / 3,856 tests pass with 0 failures**,
 `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean, all
-nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot `--check` gates pass.
+nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot/report-transcript
+`--check` gates pass.
 
 - **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 605 error
   groups, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131 enums / metadata /
@@ -145,9 +151,30 @@ nine release binaries build, and the codegen/route-inventory/golden/seed-snapsho
   approval subjects (approve/reject/extend routes).
 - **P8 report executor.** `pg-report-engine` read-only executor, query compiler, transforms,
   mock preview and the admin/merchant Studio verify/save/publish/archive/clone/chrome routes.
+  The admin, merchant and chrome authoring transcripts, the three admin migration prompts and the
+  31 committed transcript artefacts reproduce the TypeScript bytes byte for byte
+  (`tools/report-transcripts/gen.ts --check`, `tests/report_transcripts.rs`).
+  `pg-compliance` also carries the generic XSD→XML generator/blueprint validator and the seven
+  provisional CBL schemas; `pg-office` carries the XLSX template analyzer, workbook renderer and
+  DOCX renderer. The AML **authoring routes** are not wired to these crates yet: XML `validate`,
+  `compile`, `simulate`, `workbook/preview`, `template/*` analysis, `generate-output` and derived
+  `sample-context` still answer 501 (`REPORT_SCHEMA_RENDERER_NOT_PORTED`,
+  `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`, `REPORT_CONTEXT_BUILDER_NOT_PORTED`,
+  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`). Filing dispatch refuses non-public addresses but does
+  not pin the connection to the checked address until `pg-egress` is wired.
 - **P9/P10 seeds and migrator.** Base seeders with committed snapshots + idempotent DB test,
-  synthetic seeder vertical slice (89 tests + DB audit), 50 Migration Prisma-compatible migrator
-  verified against Prisma 7.10, and the `migrate`/`schema`/`seed`/`admin`/`cases`/`audit` CLI wiring.
+  synthetic seeder vertical slice (89 tests + DB audit), the 51-entry Prisma-compatible migrator
+  (50 imported Prisma migrations plus the Rust-only `20261129160000_retention_role_and_purge`)
+  verified against Prisma 7.10, separate audit/log migration histories with checksums, and the
+  `migrate`/`schema`/`seed`/`admin`/`cases`/`audit`/`ledger`/`comms` CLI wiring.
+- **Track S hardening ported and wired.** `security::pan` rejects PAN/CVV on inbound bodies and
+  redacts error/log values; `security::ops`/`metrics` provide one request id, level filtering and
+  HTTP metrics; `security::schema_gate` refuses a database outside `[N-1, N]` at boot before any
+  worker or listener; `security::mfa` re-checks `users.mfaRequired` in the central authoriser for
+  staff and sensitive merchant routes (API tokens exempt); `/internal/admin/auth/me` is an
+  authenticated policy; `security::authz` is a tested contract. The matching TypeScript S patches
+  type-check and pass their 25 targeted security tests (the DB-backed schema-gate test skips when
+  the database is unreachable).
 - **P9 daemons complete.** Fake Rails and the backup daemon as before.
 - **D0-D5 complete as libraries.** `pgctl` config/plan/release/SSH/install/route table/workers push/
   rollback/watch, PKI and storage provisioners as deterministic plans; execution, D5-T06/T07 and

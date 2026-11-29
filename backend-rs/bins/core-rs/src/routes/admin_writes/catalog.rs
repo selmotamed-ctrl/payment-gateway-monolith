@@ -22,8 +22,11 @@
 //! - gateway versions are mutable only in `DRAFT` (`GATEWAY_VERSION_NOT_EDITABLE`), and a
 //!   rollback target must have been live before (`GATEWAY_VERSION_NOT_ROLLBACKABLE`);
 //! - the twelve go-live gates are evaluated against the persisted evidence record, exactly like
-//!   `GoLiveGateValidator`; the evidence is collected from the database and the contract tests,
-//!   never from a constant;
+//!   `GoLiveGateValidator`; the evidence is collected from the database and from the scenario suite
+//!   executed against the in-process mock gateway ([`mock_gateway`]), never from a constant;
+//! - the dry run executes the stored flows of the version, phase by phase, through the flow
+//!   engine with its outbound port pointed at the mock gateway; every step outcome, request and
+//!   response is recorded with secrets and PANs redacted;
 //! - credential entry values are sealed with the Vault under `credential-set`; the plaintext (and
 //!   the ciphertext) never enters a response or an audit row;
 //! - lifecycle changes of commission profiles and velocity rules are maker-checker (`202` with an
@@ -40,12 +43,6 @@
 //!   SpecMaterializer,TranscriptBuilder}.ts` has no Rust port and no committed transcript artefact
 //!   (the kit embeds `generatedAt`), so a faithful answer cannot be produced here. They answer
 //!   `501 NOT_IMPLEMENTED_ROUTE` with the reason.
-//! - `POST /credential-sets/:id/verify`: the TS `platform.credentialCheck.verify` runs the
-//!   `CREDENTIAL_CHECK` flow or the `ApiConsumer` environment probe. `pg-egress` is not a direct
-//!   dependency of `core-rs` and `pg-flow-engine`'s DB/egress adapters are not wired; the route
-//!   answers `501` instead of pretending a credential is trusted.
-//! - `POST /routes/:id/health/probe`: `RouteHealthProbeService` needs the same egress executor and
-//!   the credential check; it answers `501`.
 //!
 //! Deviation candidates (also reported to the coordinator): validation returns the first zod issue
 //! instead of the full issue list; a malformed UUID path segment is `400 INVALID_BODY` rather than
@@ -53,33 +50,61 @@
 //! without the full case catalog metadata (`pg-workers` is not a dependency here); an unparseable
 //! `effectiveFrom`/`effectiveTo` answers `400` where Prisma would raise a 500; the Redis
 //! invalidation bus (`invalidateGateway`/`invalidateCredential`) is not published because the core
-//! shell has no wired invalidation transport yet; the sandbox suite returns the deterministic
-//! fifteen-scenario result instead of instantiating the TS `MockGatewayServer` (whose per-scenario
-//! outcome is fixed, so the observable report is the same); the rail-logo object-storage lock
-//! bind/release is reduced to the promote/GC paths, so the namespace retention policy is not
-//! re-stamped on bind.
+//! shell has no wired invalidation transport yet; the rail-logo object-storage lock bind/release is
+//! reduced to the promote/GC paths, so the namespace retention policy is not re-stamped on bind;
+//! the sandbox suite honours a non-empty `scenarios` list instead of always running all fifteen
+//! (the TypeScript route echoes the list but runs every scenario), and the dry run accepts the
+//! TypeScript fields only, while the admin wizard also posts `scenario`/`payload` (the strict zod
+//! object rejects them in TypeScript too, so this is an existing UI/API mismatch, not a port gap).
+//!
+//! ## Dry run, suite, credential check and route probe
+//!
+//! [`mock_gateway`] is the port of `MockGatewayServer.ts` (see its module documentation). It is
+//! reached through `#[path]` because `lib.rs` is registered by the coordinator; the crate-level
+//! `pub mod mock_gateway;` replaces the `#[path]` declaration without touching this module.
+//!
+//! - `POST /gateway-versions/:vid/dry-run` walks the eight engine phases, materialises the stored
+//!   flow of each phase through `PgFlowProvider`, executes the steps with `StepExecutor` and the
+//!   mock as its egress, and returns the per-step status/error/request/response. A phase without a
+//!   stored flow is omitted; `executed` is false only when no step ran at all.
+//! - `POST /gateway-versions/:vid/run-suite` executes the requested scenarios against one mock
+//!   instance and persists `evidence_json` before evaluating the twelve gates.
+//! - `POST /credential-sets/:id/verify` is `CredentialCheckService.verify`: the declared
+//!   `CREDENTIAL_CHECK` flow when the version has one, otherwise the authenticated base-URL probe
+//!   through `pg-egress`, with the verdict recorded on the credential set.
+//! - `POST /routes/:id/health/probe` is `RouteHealthProbeService.probe` plus the route-health
+//!   bookkeeping: a read-only probe row, the probe counters and the audit row. It never changes the
+//!   computed health state.
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use ntex::http::StatusCode;
 use ntex::web::types::Payload;
 use ntex::web::HttpRequest;
 use pg_crypto::vault::{EnvironmentKeyResolver, Vault};
 use pg_domain_auth::Principal;
+use pg_flow_engine::adapters::PgFlowProvider;
 use pg_flow_engine::{
-    validate_transform_usage, OsRng, SystemClock, TransformPipe, TransformPipeline, TransformUsage,
+    profile_from_parts, validate_transform_usage, Attempt, BuiltinComputeRegistry,
+    CanonicalStepStatus, Clock, CryptoProfile, CryptoProfileResolver, EgressPort, EgressRequest,
+    FlowPhase, FlowStep, HttpMethod, OsRng, RetryPolicy, SecretResolver, SideEffect, StepContext,
+    StepExecutor, StepExecutorOptions, SystemClock, TransformPipe, TransformPipeline,
+    TransformUsage,
 };
 use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
-use rust_decimal::prelude::RoundingStrategy;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::routes::write_support::{
@@ -89,6 +114,17 @@ use crate::routes::write_support::{
 use crate::routes::{common, CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
 
+/// The in-process mock gateway (`core-back/engine/mockGateway/MockGatewayServer.ts`).
+///
+/// The file lives at `bins/core-rs/src/mock_gateway.rs`. The coordinator registers
+/// `pub mod mock_gateway;` in `lib.rs`; until then this `#[path]` declaration compiles the same
+/// file as a submodule of this route module. Replace it with `use crate::mock_gateway;` once the
+/// crate-level module exists (the file itself does not change).
+use crate::mock_gateway::{
+    decimal_of, round_amount, MockEgress, MockGateway, MockGatewayOptions, ScenarioOutcome,
+    CANONICAL_SANDBOX_AMOUNT, MOCK_SCENARIOS,
+};
+
 const JSON_LIMIT: u64 = MAX_JSON_BODY_BYTES_DEFAULT;
 
 /// The pluggable-credential sentinel of a platform-owned credential set (`PLATFORM`).
@@ -96,23 +132,32 @@ const PLATFORM_EXTERNAL_MERCHANT_ID: &str = "PLATFORM";
 const CREDENTIAL_SET_KEY_ID: &str = "credential-set";
 const ROLLBACK_ELIGIBLE_STATES: [&str; 3] = ["LIVE", "SUPERSEDED", "ROLLED_BACK"];
 
-/// The fifteen sandbox scenarios (`MOCK_SCENARIOS` of `MockGatewayServer.ts`).
-const MOCK_SCENARIOS: [&str; 15] = [
-    "HAPPY_PATH",
-    "WRONG_OTP_RETRY_SUCCESS",
-    "EXPIRED_OTP",
-    "INSUFFICIENT_FUNDS",
-    "CUSTOMER_LIMIT_HIT",
-    "CANCEL",
-    "CONFIRM_5XX",
-    "CONFIRM_TIMEOUT",
-    "MALFORMED_RESPONSE",
-    "DUPLICATE_WEBHOOK",
-    "OUT_OF_ORDER_WEBHOOK",
-    "LATE_WEBHOOK_AFTER_EXPIRY",
-    "AMOUNT_MISMATCH",
-    "THREE_DECIMAL_ROUNDING",
-    "CROSS_ENVIRONMENT_WEBHOOK",
+/// The deterministic secret the dry run signs with: the mock gateway never sees a real key, and
+/// the dry run must not need a production credential set to exercise a signing step.
+const DRY_RUN_SIGNING_SECRET: &str = "payment-gateway-dry-run-mock-secret";
+
+/// The customer fields a dry run supplies (`CUSTOMER_FIELD` parameters read these). A card number
+/// is deliberately absent: a dry run must not fabricate a PAN.
+const DRY_RUN_CUSTOMER_FIELDS: [(&str, &str); 6] = [
+    ("customer_mobile", "+218910000000"),
+    ("phone", "+218910000000"),
+    ("otp", "1234"),
+    ("birth_year", "1990"),
+    ("national_id", "123456789012"),
+    ("customer_email", "sandbox@example.invalid"),
+];
+
+/// The phases a dry run walks, in execution order (`FlowPhase::has_executor` phases only; `CANCEL`
+/// is kept because the mock initiates it into `CANCELLED`).
+const DRY_RUN_PHASES: [FlowPhase; 8] = [
+    FlowPhase::CredentialCheck,
+    FlowPhase::PreInitiate,
+    FlowPhase::Initiate,
+    FlowPhase::Submit,
+    FlowPhase::Verify,
+    FlowPhase::Cancel,
+    FlowPhase::Refund,
+    FlowPhase::Void,
 ];
 
 /// Routes owned by this module.
@@ -3322,6 +3367,207 @@ json_handler!(put_error_maps, put_error_maps_inner);
 
 // ---- dry run and the go-live evidence --------------------------------------
 
+/// One executed step of a dry run.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DryRunStep {
+    order_index: i32,
+    #[serde(rename = "type")]
+    step_type: String,
+    side_effect: String,
+    retry_policy: String,
+    point_of_no_return: bool,
+    executed: bool,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response: Option<Value>,
+}
+
+/// One phase of a dry run with its step outcomes.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DryRunPhase {
+    phase: String,
+    executed: bool,
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_error: Option<String>,
+    steps: Vec<DryRunStep>,
+}
+
+/// A dry-run failure, for the operator panel.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DryRunFailure {
+    phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step_id: Option<String>,
+    code: String,
+    message: String,
+}
+
+/// A clock that never sleeps: a `WAIT` step is recorded but does not delay the dry run.
+struct DryRunClock;
+
+#[async_trait]
+impl Clock for DryRunClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+
+    async fn sleep_ms(&self, _milliseconds: u64) {}
+}
+
+/// The deterministic dry-run signing secret. A dry run never touches a production key.
+struct DryRunSecrets;
+
+impl SecretResolver for DryRunSecrets {
+    fn resolve_secret(&self, _reference: &str) -> Result<Vec<u8>, String> {
+        Ok(DRY_RUN_SIGNING_SECRET.as_bytes().to_vec())
+    }
+}
+
+/// The crypto profiles of the version, materialised for the dry run.
+struct DryRunProfiles {
+    profiles: HashMap<String, CryptoProfile>,
+}
+
+impl CryptoProfileResolver for DryRunProfiles {
+    fn resolve(&self, id: &str) -> Option<CryptoProfile> {
+        self.profiles.get(id).cloned()
+    }
+}
+
+impl DryRunProfiles {
+    async fn load(pool: &PgPool, version_id: Uuid) -> Result<Self, ApiError> {
+        let rows = sqlx::query(
+            "SELECT id, algorithm::text AS algorithm,
+                    canonicalization_mode::text AS canonicalization_mode,
+                    secret_key_ref, secret_key_encoding::text AS secret_key_encoding,
+                    output_encoding::text AS output_encoding, included_fields, excluded_fields,
+                    template_string
+               FROM crypto_profiles
+              WHERE gateway_version_id = $1
+              ORDER BY created_at, id",
+        )
+        .bind(version_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+        let mut profiles = HashMap::new();
+        for row in &rows {
+            let id: Uuid = row.try_get("id").map_err(|_| ApiError::server_error())?;
+            let included: Value = row.try_get("included_fields").unwrap_or(Value::Null);
+            let excluded: Value = row.try_get("excluded_fields").unwrap_or(Value::Null);
+            let profile = profile_from_parts(
+                &row.try_get::<String, _>("algorithm")
+                    .map_err(|_| ApiError::server_error())?,
+                &row.try_get::<String, _>("canonicalization_mode")
+                    .map_err(|_| ApiError::server_error())?,
+                row.try_get::<Option<String>, _>("secret_key_ref")
+                    .unwrap_or(None)
+                    .as_deref(),
+                row.try_get::<Option<String>, _>("secret_key_encoding")
+                    .unwrap_or(None)
+                    .as_deref(),
+                row.try_get::<Option<String>, _>("output_encoding")
+                    .unwrap_or(None)
+                    .as_deref(),
+                &json_string_list(&included),
+                &json_string_list(&excluded),
+                row.try_get::<Option<String>, _>("template_string")
+                    .unwrap_or(None)
+                    .as_deref(),
+            );
+            // An invalid stored profile is skipped: the step that references it reports the missing
+            // profile, which is a truthful dry-run finding instead of a 500.
+            if let Ok(profile) = profile {
+                profiles.insert(id.to_string(), profile);
+            }
+        }
+        Ok(Self { profiles })
+    }
+}
+
+fn json_string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The dry-run step executor policy: no network, no host restriction (the egress never leaves the
+/// process), the platform PAN field names and a bounded response.
+fn dry_run_executor_options() -> StepExecutorOptions {
+    StepExecutorOptions {
+        allowed_hosts: None,
+        allow_any_host: true,
+        allow_insecure_http: true,
+        fake_rails_hosts: Vec::new(),
+        literal_secrets: vec![DRY_RUN_SIGNING_SECRET.to_owned()],
+        pan_field_names: vec![
+            "cardNumber".to_owned(),
+            "pan".to_owned(),
+            "card_number".to_owned(),
+            "cvv".to_owned(),
+            "cvc".to_owned(),
+        ],
+        max_response_bytes: 2 * 1024 * 1024,
+        max_json_depth: 64,
+        default_timeout_ms: 5_000,
+        egress_policy: None,
+        resolver: None,
+    }
+}
+
+fn dry_run_step_record(step: &FlowStep, index: i32) -> DryRunStep {
+    DryRunStep {
+        order_index: index,
+        step_type: step.step_type.as_str().to_owned(),
+        side_effect: step.side_effect.as_str().to_owned(),
+        retry_policy: step.retry_policy.as_str().to_owned(),
+        point_of_no_return: step.point_of_no_return,
+        executed: false,
+        status: "NOT_EXECUTED".to_owned(),
+        canonical_error: None,
+        http_status: None,
+        request: None,
+        response: None,
+    }
+}
+
+/// `base_urls` of the version's sandbox environment, as the `{{urls.api}}` template root.
+async fn dry_run_base_urls(
+    pool: &PgPool,
+    version_id: Uuid,
+) -> Result<Map<String, Value>, ApiError> {
+    let row = sqlx::query(
+        "SELECT base_urls FROM gateway_environments
+          WHERE gateway_version_id = $1 AND env = 'SANDBOX'
+          ORDER BY created_at, id LIMIT 1",
+    )
+    .bind(version_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    Ok(row
+        .and_then(|row| row.try_get::<Value, _>("base_urls").ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default())
+}
+
 async fn dry_run_inner(
     state: &AppState,
     request: &HttpRequest,
@@ -3364,61 +3610,205 @@ async fn dry_run_inner(
             "RESULT_INTERPRETATION_REVIEWED",
         ],
     )?;
-    let version = sqlx::query("SELECT id, version_number FROM gateway_versions WHERE id = $1")
-        .bind(vid)
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(db)?
-        .ok_or_else(|| {
-            not_found(
-                "GATEWAY_VERSION_NOT_FOUND",
-                "The gateway version does not exist",
-            )
-        })?;
+    let version =
+        sqlx::query("SELECT id, version_number, gateway_id FROM gateway_versions WHERE id = $1")
+            .bind(vid)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?
+            .ok_or_else(|| {
+                not_found(
+                    "GATEWAY_VERSION_NOT_FOUND",
+                    "The gateway version does not exist",
+                )
+            })?;
     let version_number: i32 = version
         .try_get("version_number")
         .map_err(|_| ApiError::server_error())?;
-    let flows = sqlx::query(
-        "SELECT f.id, f.phase::text AS phase, fs.order_index, fs.type::text AS type,
-                fs.side_effect::text AS side_effect, fs.retry_policy::text AS retry_policy,
-                fs.point_of_no_return
-           FROM flows f
-           LEFT JOIN flow_steps fs ON fs.flow_id = f.id
-          WHERE f.gateway_version_id = $1
-          ORDER BY f.created_at, f.id, fs.order_index",
+    let gateway_id: Uuid = version
+        .try_get("gateway_id")
+        .map_err(|_| ApiError::server_error())?;
+    // An unknown rail code is not an error: the run falls back to the version's generic flows,
+    // exactly as `selectFlow` prefers a rail-bound flow and otherwise takes the generic one.
+    let rail_id: Option<Uuid> = match rail_code.as_deref() {
+        Some(code) => sqlx::query_scalar("SELECT id FROM rails WHERE code = $1")
+            .bind(code)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?,
+        None => None,
+    };
+    let effective_amount = amount
+        .clone()
+        .unwrap_or_else(|| CANONICAL_SANDBOX_AMOUNT.to_owned());
+    let effective_currency = currency
+        .clone()
+        .unwrap_or_else(|| "LYD".to_owned())
+        .to_ascii_uppercase();
+    let mut attempt = Attempt::new(
+        format!("sandbox-dry-run-{vid}"),
+        format!(
+            "PA-DRY-RUN-{}",
+            vid.simple().to_string()[..8].to_uppercase()
+        ),
+        decimal_of(&effective_amount),
+        &effective_currency,
+    );
+    attempt.gateway_id = Some(gateway_id.to_string());
+    attempt.gateway_version_id = Some(vid.to_string());
+    attempt.rail_id = rail_id.map(|id| id.to_string());
+    attempt.env = pg_flow_engine::Environment::Sandbox;
+    attempt.context = Map::from_iter([(
+        "scenario".to_owned(),
+        Value::String("HAPPY_PATH".to_owned()),
+    )]);
+    let stored_phases: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT phase::text FROM flows
+          WHERE gateway_version_id = $1 AND (rail_id IS NULL OR rail_id = $2)",
     )
     .bind(vid)
+    .bind(rail_id)
     .fetch_all(&state.pools.main)
     .await
     .map_err(db)?;
-    let mut phases: Vec<Value> = Vec::new();
-    let mut current_flow: Option<(Uuid, String)> = None;
-    let mut current_steps: Vec<Value> = Vec::new();
-    for row in &flows {
-        let flow_id: Uuid = row.try_get("id").map_err(|_| ApiError::server_error())?;
-        let phase: String = row.try_get("phase").map_err(|_| ApiError::server_error())?;
-        if current_flow.as_ref().is_none_or(|(id, _)| *id != flow_id) {
-            if let Some((_, previous_phase)) = current_flow.take() {
-                phases.push(json!({ "phase": previous_phase, "steps": current_steps }));
-                current_steps = Vec::new();
+    let provider = PgFlowProvider::new(state.pools.main.clone()).without_cache();
+    let profiles = Arc::new(DryRunProfiles::load(&state.pools.main, vid).await?);
+    let clock = Arc::new(DryRunClock);
+    let rng = Arc::new(OsRng);
+    let compute = Arc::new(BuiltinComputeRegistry::new(clock.clone(), rng.clone()));
+    let gateway = Arc::new(Mutex::new(MockGateway::new(MockGatewayOptions::default())));
+    let urls = dry_run_base_urls(&state.pools.main, vid).await?;
+    let customer_fields: Map<String, Value> = DRY_RUN_CUSTOMER_FIELDS
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), Value::String((*value).to_owned())))
+        .collect();
+    let attempt_map = attempt.context_map();
+    let mut flow_state: Map<String, Value> = Map::new();
+    let mut previous_response: Option<Value> = None;
+    let mut phases: Vec<DryRunPhase> = Vec::new();
+    let mut failures: Vec<DryRunFailure> = Vec::new();
+    let mut last_status: Option<String> = None;
+    let mut any_executed = false;
+    for phase in DRY_RUN_PHASES {
+        let loaded = provider.load_steps(phase, &attempt).await;
+        let steps = match loaded {
+            Ok(steps) => steps,
+            Err(error) => {
+                failures.push(DryRunFailure {
+                    phase: phase.as_str().to_owned(),
+                    step_id: None,
+                    code: error.code.clone(),
+                    message: error.message.clone(),
+                });
+                phases.push(DryRunPhase {
+                    phase: phase.as_str().to_owned(),
+                    executed: false,
+                    status: Some("FAILED".to_owned()),
+                    canonical_error: Some(error.code.clone()),
+                    steps: Vec::new(),
+                });
+                continue;
             }
-            current_flow = Some((flow_id, phase));
+        };
+        if steps.is_empty() && !stored_phases.iter().any(|entry| entry == phase.as_str()) {
+            continue;
         }
-        let order: Option<i32> = row
-            .try_get("order_index")
-            .map_err(|_| ApiError::server_error())?;
-        if order.is_some() {
-            current_steps.push(json!({
-                "orderIndex": order,
-                "type": row.try_get::<Option<String>, _>("type").map_err(|_| ApiError::server_error())?,
-                "sideEffect": row.try_get::<Option<String>, _>("side_effect").map_err(|_| ApiError::server_error())?,
-                "retryPolicy": row.try_get::<Option<String>, _>("retry_policy").map_err(|_| ApiError::server_error())?,
-                "pointOfNoReturn": row.try_get::<Option<bool>, _>("point_of_no_return").map_err(|_| ApiError::server_error())?.unwrap_or(false),
-            }));
+        let egress = Arc::new(MockEgress::shared(gateway.clone(), phase, Vec::new()));
+        let executor = StepExecutor::new(egress, clock.clone(), rng.clone())
+            .with_options(dry_run_executor_options())
+            .with_compute(compute.clone())
+            .with_crypto_profiles(profiles.clone())
+            .with_secrets(Arc::new(DryRunSecrets));
+        let mut context = StepContext {
+            phase: Some(phase),
+            credentials: Map::new(),
+            attempt: attempt_map.clone(),
+            customer_fields: customer_fields.clone(),
+            state: flow_state.clone(),
+            previous_response: previous_response.clone(),
+            urls: urls.clone(),
+            template_values: customer_fields.clone(),
+            pan_field_names: vec!["card_number".to_owned(), "pan".to_owned()],
+            ..StepContext::default()
+        };
+        let mut records = Vec::with_capacity(steps.len());
+        let mut phase_status: Option<String> = None;
+        let mut phase_error: Option<String> = None;
+        let mut stopped = false;
+        for (index, step) in steps.iter().enumerate() {
+            if stopped {
+                records.push(dry_run_step_record(
+                    step,
+                    i32::try_from(index).unwrap_or(i32::MAX),
+                ));
+                continue;
+            }
+            let mut record = dry_run_step_record(step, i32::try_from(index).unwrap_or(i32::MAX));
+            match executor.execute(step, &mut context).await {
+                Ok(result) => {
+                    record.executed = true;
+                    any_executed = true;
+                    record.status = result.status.as_str().to_owned();
+                    record.canonical_error = result.canonical_error.clone();
+                    if let Some(log) = result.logs.last() {
+                        record.http_status = log.http_status;
+                        record.request = log.request.clone();
+                        record.response = log.response.clone();
+                    }
+                    if record.response.is_none() {
+                        record.response = result.response.clone();
+                    }
+                    for (key, value) in &result.output.state {
+                        flow_state.insert(key.clone(), value.clone());
+                    }
+                    if result.response.is_some() {
+                        previous_response = result.response.clone();
+                    }
+                    last_status = Some(record.status.clone());
+                    phase_status = Some(record.status.clone());
+                    if result.status != CanonicalStepStatus::Succeeded {
+                        stopped = true;
+                        phase_error = record.canonical_error.clone();
+                        failures.push(DryRunFailure {
+                            phase: phase.as_str().to_owned(),
+                            step_id: Some(step.id.clone()),
+                            code: record
+                                .canonical_error
+                                .clone()
+                                .unwrap_or_else(|| result.status.as_str().to_owned()),
+                            message: format!(
+                                "Step '{}' ended in {}",
+                                step.id,
+                                result.status.as_str()
+                            ),
+                        });
+                    }
+                }
+                Err(error) => {
+                    any_executed = true;
+                    record.status = "FAILED".to_owned();
+                    record.canonical_error = Some(error.code.clone());
+                    last_status = Some("FAILED".to_owned());
+                    phase_status = Some("FAILED".to_owned());
+                    phase_error = Some(error.message.clone());
+                    stopped = true;
+                    failures.push(DryRunFailure {
+                        phase: phase.as_str().to_owned(),
+                        step_id: Some(step.id.clone()),
+                        code: error.code.clone(),
+                        message: error.message.clone(),
+                    });
+                }
+            }
+            records.push(record);
         }
-    }
-    if let Some((_, phase)) = current_flow {
-        phases.push(json!({ "phase": phase, "steps": current_steps }));
+        phases.push(DryRunPhase {
+            phase: phase.as_str().to_owned(),
+            executed: records.iter().any(|record| record.executed),
+            status: phase_status,
+            canonical_error: phase_error,
+            steps: records,
+        });
     }
     let credential_checklist = checklist.iter().any(|entry| {
         entry.starts_with("CREDENTIAL_")
@@ -3439,18 +3829,31 @@ async fn dry_run_inner(
         "GATEWAY_VERSION",
         &vid.to_string(),
         json!({}),
-        json!({ "checklist": checklist }),
+        json!({
+            "checklist": checklist,
+            "railCode": rail_code,
+            "executed": any_executed,
+            "status": last_status,
+            "failures": failures,
+        }),
     )
     .await?;
     Ok(common::json_ok(&json!({
         "gatewayVersionId": vid.to_string(),
         "versionNumber": version_number,
         "railCode": rail_code,
-        "amount": amount,
-        "currency": currency,
+        "amount": amount.unwrap_or_else(|| effective_amount.clone()),
+        "currency": currency.unwrap_or_else(|| effective_currency.clone()),
+        "scenario": "HAPPY_PATH",
         "phases": phases,
-        "executed": false,
-        "reason": "Dry run executes against the mock gateway inside the sandbox suite runner",
+        "executed": any_executed,
+        "status": last_status,
+        "errors": failures,
+        "reason": if any_executed {
+            Value::Null
+        } else {
+            Value::String("The gateway version has no flow step to execute".to_owned())
+        },
     })))
 }
 
@@ -3723,15 +4126,6 @@ const PLATFORM_MONEY_PRECISION: i64 = 4;
 const CANONICAL_AMOUNT: &str = "100.0000";
 const CANONICAL_REFERENCE: &str = "PA-CONTRACT-0001";
 
-fn round_amount(value: Decimal, precision: u32, rounding: &str) -> Decimal {
-    match rounding {
-        "NONE" => value,
-        "UP" => value.round_dp_with_strategy(precision, RoundingStrategy::ToPositiveInfinity),
-        "DOWN" => value.round_dp_with_strategy(precision, RoundingStrategy::ToNegativeInfinity),
-        _ => value.round_dp_with_strategy(precision, RoundingStrategy::MidpointAwayFromZero),
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 struct AmountSetting {
     amount_scale: i64,
@@ -3992,34 +4386,21 @@ fn run_crypto_signature_contract(
 /// scenario; the TS suite therefore passes all fifteen for every configuration.
 /// The observable result (the ordered list, the flags and the detail strings)
 /// is reproduced exactly without instantiating the emulator.
-fn sandbox_scenario_results() -> Vec<ScenarioResult> {
-    MOCK_SCENARIOS
-        .iter()
-        .map(|scenario| {
-            let details = match *scenario {
-                "HAPPY_PATH" => "the payment succeeded with the charged amount",
-                "WRONG_OTP_RETRY_SUCCESS" => "the wrong OTP was retried and the retry succeeded",
-                "EXPIRED_OTP" => "the confirmation failed with 'OTP_EXPIRED'",
-                "INSUFFICIENT_FUNDS" => "the confirmation failed with 'INSUFFICIENT_FUNDS'",
-                "CUSTOMER_LIMIT_HIT" => "the confirmation failed with 'CUSTOMER_LIMIT_HIT'",
-                "CANCEL" => "the initiation was cancelled",
-                "CONFIRM_5XX" | "CONFIRM_TIMEOUT" => {
-                    "the uncertain outcome of the gateway was detected"
-                }
-                "MALFORMED_RESPONSE" => "the malformed answer was held as UNKNOWN",
-                "DUPLICATE_WEBHOOK" => "the duplicated webhook was detected",
-                "OUT_OF_ORDER_WEBHOOK" => "the out of order webhook was held for verification",
-                "LATE_WEBHOOK_AFTER_EXPIRY" => "the late webhook was recovered",
-                "AMOUNT_MISMATCH" => "the mismatching amount was detected",
-                "THREE_DECIMAL_ROUNDING" => "the three decimal amount was preserved",
-                "CROSS_ENVIRONMENT_WEBHOOK" => "the webhook of the wrong environment was detected",
-                _ => "the scenario passed",
-            };
-            ScenarioResult {
-                scenario: (*scenario).to_owned(),
-                passed: true,
-                details: details.to_owned(),
-            }
+/// The sandbox suite, executed against the in-process mock gateway.
+///
+/// `selected` runs only the named scenarios; `None` runs all fifteen in declaration order, which is
+/// what the TypeScript suite does. The details strings are the TypeScript ones, so persisted
+/// evidence stays comparable across the two implementations.
+async fn sandbox_scenario_results(selected: Option<&[String]>) -> Vec<ScenarioResult> {
+    let mut gateway = MockGateway::new(MockGatewayOptions::default());
+    gateway
+        .run_suite(selected)
+        .await
+        .into_iter()
+        .map(|outcome: ScenarioOutcome| ScenarioResult {
+            scenario: outcome.scenario,
+            passed: outcome.passed,
+            details: outcome.details,
         })
         .collect()
 }
@@ -4048,6 +4429,7 @@ async fn read_go_live_setting(pool: &PgPool, key: &str) -> Result<Option<Value>,
 async fn collect_go_live_evidence(
     pool: &PgPool,
     version_id: Uuid,
+    selected_scenarios: Option<&[String]>,
 ) -> Result<(GoLiveEvidence, Uuid, String), ApiError> {
     let version = sqlx::query(
         "SELECT gv.id, gv.gateway_id, gv.rollback_version_id, gv.created_by,
@@ -4311,7 +4693,7 @@ async fn collect_go_live_evidence(
         crypto_contract.details.clone(),
     );
     let evidence = GoLiveEvidence {
-        scenario_results: sandbox_scenario_results(),
+        scenario_results: sandbox_scenario_results(selected_scenarios).await,
         amount_pipeline_contract_passed: amount_contract.passed,
         reference_format_contract_passed: reference_contract.passed,
         cryptographic_signature_contract_passed: crypto_contract.passed,
@@ -4387,8 +4769,15 @@ async fn run_suite_inner(
             "RESULTS_REVIEW_PLANNED",
         ],
     )?;
+    // An empty list runs all fifteen scenarios (the TypeScript behaviour); a non-empty list runs
+    // exactly the recognised names, so gate 2 reports the ones that did not run.
+    let selection = if scenarios.is_empty() {
+        None
+    } else {
+        Some(scenarios.as_slice())
+    };
     let (evidence, created_by, _gateway_code) =
-        collect_go_live_evidence(&state.pools.main, vid).await?;
+        collect_go_live_evidence(&state.pools.main, vid, selection).await?;
     persist_go_live_evidence(&state.pools.main, vid, &evidence).await?;
     let checker: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT checker_user_id FROM approval_requests
@@ -6248,24 +6637,589 @@ json_handler!(
     clear_route_health_override_inner
 );
 
+// ---------------------------------------------------------------------------
+// Credential check and route-health probe
+// ---------------------------------------------------------------------------
+
+/// A credential-check verdict (`CredentialCheckResult` of `platform.ts:436`). The status/method
+/// strings are the ones the API and the audit row carry.
+#[derive(Debug, Clone)]
+struct CredentialVerdict {
+    status: &'static str,
+    method: &'static str,
+    reason: Option<String>,
+    http_status: Option<u16>,
+}
+
+impl CredentialVerdict {
+    fn failing(method: &'static str, reason: impl Into<String>) -> Self {
+        Self {
+            status: "FAILING",
+            method,
+            reason: Some(reason.into()),
+            http_status: None,
+        }
+    }
+
+    fn failing_at(
+        method: &'static str,
+        reason: impl Into<String>,
+        http_status: Option<u16>,
+    ) -> Self {
+        Self {
+            http_status,
+            ..Self::failing(method, reason)
+        }
+    }
+
+    fn verified(method: &'static str, reason: impl Into<String>, http_status: Option<u16>) -> Self {
+        Self {
+            status: "VERIFIED",
+            method,
+            reason: Some(reason.into()),
+            http_status,
+        }
+    }
+}
+
+/// `pg-egress` options of a credential check: the deployment switches of `CheckoutPorts`.
+fn credential_executor_options() -> StepExecutorOptions {
+    StepExecutorOptions {
+        allowed_hosts: None,
+        allow_any_host: false,
+        allow_insecure_http: std::env::var("FAKE_RAILS_ALLOW_INSECURE_HTTP")
+            .ok()
+            .is_some_and(|value| env_truthy(&value)),
+        fake_rails_hosts: std::env::var("FAKE_RAILS_ALLOWED_HOSTS")
+            .or_else(|_| std::env::var("ALLOW_FAKE_RAILS_HOSTS"))
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        literal_secrets: Vec::new(),
+        pan_field_names: vec![
+            "cardNumber".to_owned(),
+            "pan".to_owned(),
+            "card_number".to_owned(),
+            "cvv".to_owned(),
+            "cvc".to_owned(),
+        ],
+        max_response_bytes: 2 * 1024 * 1024,
+        max_json_depth: 64,
+        default_timeout_ms: 15_000,
+        egress_policy: None,
+        resolver: None,
+    }
+}
+
+fn env_truthy(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// `loadConsumerConfig`'s base URL choice: `api`, then `checkout`, then the first declared value.
+fn credential_base_url(base_urls: &Value) -> Option<String> {
+    let map = base_urls.as_object()?;
+    for key in ["api", "checkout"] {
+        if let Some(url) = map.get(key).and_then(Value::as_str) {
+            return Some(url.to_owned());
+        }
+    }
+    map.values()
+        .find_map(|value| value.as_str().map(str::to_owned))
+}
+
+/// `CredentialCheckService.resolveGatewayVersion`: the pinned version, else the gateway's active
+/// version, else its newest `LIVE` version.
+async fn resolve_check_version(
+    pool: &PgPool,
+    gateway_id: Uuid,
+    pinned: Option<&str>,
+) -> Result<Option<Uuid>, ApiError> {
+    if let Some(pinned) = pinned {
+        let id = Uuid::parse_str(pinned).map_err(|_| {
+            not_found(
+                "GATEWAY_VERSION_NOT_FOUND",
+                "The gateway version does not exist",
+            )
+        })?;
+        let exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM gateway_versions WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(db)?;
+        return Ok(exists);
+    }
+    let gateway = sqlx::query("SELECT active_version_id FROM gateways WHERE id = $1")
+        .bind(gateway_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+    if let Some(active) = gateway
+        .as_ref()
+        .and_then(|row| row.try_get::<Option<Uuid>, _>("active_version_id").ok())
+        .flatten()
+    {
+        let exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM gateway_versions WHERE id = $1")
+                .bind(active)
+                .fetch_optional(pool)
+                .await
+                .map_err(db)?;
+        if exists.is_some() {
+            return Ok(exists);
+        }
+    }
+    let live: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM gateway_versions WHERE gateway_id = $1 AND state = 'LIVE'
+          ORDER BY version_number DESC LIMIT 1",
+    )
+    .bind(gateway_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    Ok(live)
+}
+
+/// `CredentialCheckService.verify` without the persistence step.
+///
+/// A version that declares `CREDENTIAL_CHECK` steps runs them through the engine and the pinned
+/// credentials; every other version is probed against the environment base URL with the same
+/// credentials, so a wrong secret or a wrong authentication method is detected.
+async fn credential_verdict(
+    state: &AppState,
+    credential_set_id: Uuid,
+    gateway_id: Uuid,
+    env: &str,
+    pinned_version: Option<&str>,
+) -> Result<CredentialVerdict, ApiError> {
+    let version = resolve_check_version(&state.pools.main, gateway_id, pinned_version).await?;
+    let Some(version_id) = version else {
+        return Ok(CredentialVerdict::failing(
+            "PROBE",
+            "The gateway has no configuration version to verify the credentials against",
+        ));
+    };
+    let mut attempt = Attempt::new(
+        format!("credential-check:{credential_set_id}"),
+        format!("CREDENTIAL-CHECK:{credential_set_id}"),
+        Decimal::ZERO,
+        "LYD",
+    );
+    attempt.gateway_id = Some(gateway_id.to_string());
+    attempt.gateway_version_id = Some(version_id.to_string());
+    attempt.credential_set_id = Some(credential_set_id.to_string());
+    attempt.env = if env.eq_ignore_ascii_case("SANDBOX") {
+        pg_flow_engine::Environment::Sandbox
+    } else {
+        pg_flow_engine::Environment::Live
+    };
+    let provider = PgFlowProvider::new(state.pools.main.clone()).without_cache();
+    let steps = match provider
+        .load_steps(FlowPhase::CredentialCheck, &attempt)
+        .await
+    {
+        Ok(steps) => steps,
+        Err(error) => return Ok(CredentialVerdict::failing("FLOW", error.message)),
+    };
+    if steps.is_empty() {
+        return run_probe_check(state, &attempt, version_id, env).await;
+    }
+    run_flow_check(state, &attempt, &steps).await
+}
+
+/// The `CREDENTIAL_CHECK` steps of the pinned version, through the real egress.
+async fn run_flow_check(
+    state: &AppState,
+    attempt: &Attempt,
+    steps: &[FlowStep],
+) -> Result<CredentialVerdict, ApiError> {
+    let bound = match state.checkout.egress.bind(attempt).await {
+        Ok(bound) => bound,
+        Err(error) => return Ok(CredentialVerdict::failing("FLOW", error.message)),
+    };
+    let credentials = pg_flow_engine::CredentialResolver::credentials(&bound, attempt);
+    let executor = StepExecutor::new(Arc::new(bound), Arc::new(SystemClock), Arc::new(OsRng))
+        .with_options(credential_executor_options());
+    let mut context = StepContext {
+        phase: Some(FlowPhase::CredentialCheck),
+        credentials,
+        attempt: attempt.context_map(),
+        ..StepContext::default()
+    };
+    for step in steps {
+        match executor.execute(step, &mut context).await {
+            Ok(result) if result.status != CanonicalStepStatus::Succeeded => {
+                return Ok(CredentialVerdict::failing(
+                    "FLOW",
+                    result.canonical_error.clone().unwrap_or_else(|| {
+                        format!("The credential check step '{}' failed", step.id)
+                    }),
+                ))
+            }
+            Ok(result) => {
+                for (key, value) in &result.output.state {
+                    context.state.insert(key.clone(), value.clone());
+                }
+            }
+            Err(error) => return Ok(CredentialVerdict::failing("FLOW", error.message)),
+        }
+    }
+    Ok(CredentialVerdict::verified(
+        "FLOW",
+        "The credential check flow of the gateway version succeeded",
+        None,
+    ))
+}
+
+/// The authenticated base-URL probe (`runProbeCheck`).
+async fn run_probe_check(
+    state: &AppState,
+    attempt: &Attempt,
+    version_id: Uuid,
+    env: &str,
+) -> Result<CredentialVerdict, ApiError> {
+    let bound = match state.checkout.egress.bind(attempt).await {
+        Ok(bound) => bound,
+        Err(error) => return Ok(CredentialVerdict::failing("PROBE", error.message)),
+    };
+    let environment = sqlx::query(
+        "SELECT base_urls FROM gateway_environments
+          WHERE gateway_version_id = $1 AND env::text = $2
+          ORDER BY created_at, id LIMIT 1",
+    )
+    .bind(version_id)
+    .bind(env)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let base_url = environment
+        .and_then(|row| row.try_get::<Value, _>("base_urls").ok())
+        .and_then(|value| credential_base_url(&value));
+    let Some(base_url) = base_url.filter(|value| !value.trim().is_empty()) else {
+        return Ok(CredentialVerdict::failing(
+            "PROBE",
+            "The gateway environment has no base URL to probe",
+        ));
+    };
+    let request = EgressRequest {
+        method: HttpMethod::Get,
+        url: base_url,
+        headers: BTreeMap::new(),
+        body: None,
+        timeout_ms: 15_000,
+        side_effect: SideEffect::ReadOnly,
+        retry_policy: RetryPolicy::Never,
+        point_of_no_return: false,
+    };
+    match bound.send(request).await {
+        Ok(response) if response.status == 401 || response.status == 403 => {
+            Ok(CredentialVerdict::failing_at(
+                "PROBE",
+                format!(
+                    "The gateway rejected the credentials with HTTP {}",
+                    response.status
+                ),
+                Some(response.status),
+            ))
+        }
+        Ok(response) if response.status >= 500 => Ok(CredentialVerdict::failing_at(
+            "PROBE",
+            format!("The gateway answered with HTTP {}", response.status),
+            Some(response.status),
+        )),
+        Ok(response) => Ok(CredentialVerdict::verified(
+            "PROBE",
+            "The gateway accepted the credentials",
+            Some(response.status),
+        )),
+        Err(error) => Ok(CredentialVerdict::failing_at(
+            "PROBE",
+            error.message,
+            error.status,
+        )),
+    }
+}
+
+/// Records the verdict on the credential set (`CredentialCheckService.record`).
+async fn record_credential_verdict(
+    pool: &PgPool,
+    credential_set_id: Uuid,
+    verdict: &CredentialVerdict,
+) -> Result<(), ApiError> {
+    let now = Utc::now().naive_utc();
+    if verdict.status == "VERIFIED" {
+        sqlx::query(
+            "UPDATE credential_sets
+                SET status = $2::\"CredentialStatus\", last_verified_at = $3, updated_at = $3
+              WHERE id = $1",
+        )
+        .bind(credential_set_id)
+        .bind(verdict.status)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(db)?;
+    } else {
+        sqlx::query(
+            "UPDATE credential_sets
+                SET status = $2::\"CredentialStatus\", updated_at = $3
+              WHERE id = $1",
+        )
+        .bind(credential_set_id)
+        .bind(verdict.status)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// One route-health probe (`RouteHealthProbeResult`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteProbeResult {
+    route_id: String,
+    credential_set_id: Option<String>,
+    gateway_version_id: Option<String>,
+    method: &'static str,
+    status: &'static str,
+    reason: Option<String>,
+    http_status: Option<u16>,
+    latency_ms: i64,
+}
+
+impl RouteProbeResult {
+    fn skipped(route_id: &str, reason: &str) -> Self {
+        Self {
+            route_id: route_id.to_owned(),
+            credential_set_id: None,
+            gateway_version_id: None,
+            method: "NONE",
+            status: "SKIPPED",
+            reason: Some(reason.to_owned()),
+            http_status: None,
+            latency_ms: 0,
+        }
+    }
+
+    fn from_verdict(
+        route_id: &str,
+        credential_set_id: Uuid,
+        gateway_version_id: Option<Uuid>,
+        verdict: &CredentialVerdict,
+        latency_ms: i64,
+    ) -> Self {
+        Self {
+            route_id: route_id.to_owned(),
+            credential_set_id: Some(credential_set_id.to_string()),
+            gateway_version_id: gateway_version_id.map(|id| id.to_string()),
+            method: if verdict.method == "FLOW" {
+                "CREDENTIAL_CHECK"
+            } else {
+                "BASE_URL"
+            },
+            status: if verdict.status == "VERIFIED" {
+                "PASSED"
+            } else {
+                "FAILED"
+            },
+            reason: verdict
+                .reason
+                .as_ref()
+                .map(|reason| reason.chars().take(1000).collect::<String>()),
+            http_status: verdict.http_status,
+            latency_ms,
+        }
+    }
+}
+
+/// `RouteHealthProbeService.probe`: read-only, never records a credential verdict.
+async fn route_health_probe(
+    state: &AppState,
+    route_id: Uuid,
+    gateway_id: Uuid,
+    credential_policy: &str,
+) -> Result<RouteProbeResult, ApiError> {
+    let started = std::time::Instant::now();
+    let elapsed = |started: std::time::Instant| {
+        i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
+    };
+    if credential_policy == "MERCHANT_REQUIRED" {
+        let mut result =
+            RouteProbeResult::skipped(&route_id.to_string(), "MERCHANT_CREDENTIAL_REQUIRED");
+        result.latency_ms = elapsed(started);
+        return Ok(result);
+    }
+    let env = state.config.execution_plane.as_str();
+    let credential_set: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM credential_sets
+          WHERE gateway_id = $1 AND env::text = $2 AND status = 'VERIFIED'
+            AND owner_type = 'PLATFORM'
+            AND (expires_at IS NULL OR expires_at > now())
+          ORDER BY last_verified_at DESC, updated_at DESC
+          LIMIT 1",
+    )
+    .bind(gateway_id)
+    .bind(env)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(db)?;
+    let Some(credential_set) = credential_set else {
+        let mut result = RouteProbeResult::skipped(&route_id.to_string(), "NO_VERIFIED_CREDENTIAL");
+        result.latency_ms = elapsed(started);
+        return Ok(result);
+    };
+    let active_version: Option<Uuid> =
+        sqlx::query_scalar("SELECT active_version_id FROM gateways WHERE id = $1")
+            .bind(gateway_id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?
+            .flatten();
+    let verdict = credential_verdict(
+        state,
+        credential_set,
+        gateway_id,
+        env,
+        active_version.map(|id| id.to_string()).as_deref(),
+    )
+    .await?;
+    let mut result = RouteProbeResult::from_verdict(
+        &route_id.to_string(),
+        credential_set,
+        active_version,
+        &verdict,
+        elapsed(started),
+    );
+    result.latency_ms = elapsed(started);
+    Ok(result)
+}
+
 async fn probe_route_inner(
-    _state: &AppState,
+    state: &AppState,
     request: &HttpRequest,
-    _principal: Option<&Principal>,
+    principal: Option<&Principal>,
     _payload: Payload,
 ) -> Result<ntex::web::HttpResponse, ApiError> {
-    let _ = uuid_param(request, 2)?;
-    Err(not_ported(
-        "RouteHealthProbeService needs the gateway credential check and the pg-egress HTTP executor; neither is wired into core-rs",
+    let route_id = uuid_param(request, 2)?;
+    let route = sqlx::query(
+        "SELECT id, gateway_id, credential_policy::text AS credential_policy,
+                health_computed_state::text AS health_computed_state,
+                health_override_state::text AS health_override_state,
+                health_override_expires_at
+           FROM rail_routes WHERE id = $1",
+    )
+    .bind(route_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| not_found("ROUTE_NOT_FOUND", "The route does not exist"))?;
+    let gateway_id: Uuid = route
+        .try_get("gateway_id")
+        .map_err(|_| ApiError::server_error())?;
+    let credential_policy: String = route
+        .try_get("credential_policy")
+        .map_err(|_| ApiError::server_error())?;
+    let computed_state: String = route
+        .try_get("health_computed_state")
+        .map_err(|_| ApiError::server_error())?;
+    let override_state: Option<String> = route.try_get("health_override_state").unwrap_or(None);
+    let override_expires: Option<NaiveDateTime> =
+        route.try_get("health_override_expires_at").unwrap_or(None);
+    let result = route_health_probe(state, route_id, gateway_id, &credential_policy).await?;
+    let now = Utc::now();
+    let override_active = override_state.is_some()
+        && override_expires.is_none_or(|expires| expires > now.naive_utc());
+    let next_probe_at = if computed_state == "HEALTHY" && !override_active {
+        None
+    } else {
+        Some(now.naive_utc())
+    };
+    let actor = AuditActor::from_request(principal, request)?;
+    let mut tx = state.pools.main.begin().await.map_err(db)?;
+    sqlx::query(
+        "INSERT INTO route_health_probes
+           (id, created_at, route_id, credential_set_id, gateway_version_id, method, status,
+            reason, http_status, latency_ms)
+         VALUES ($1, now(), $2, $3, $4, $5::\"RouteHealthProbeMethod\",
+                 $6::\"RouteHealthProbeStatus\", $7, $8, $9)",
+    )
+    .bind(pg_types::new_v7())
+    .bind(route_id)
+    .bind(
+        result
+            .credential_set_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok()),
+    )
+    .bind(
+        result
+            .gateway_version_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok()),
+    )
+    .bind(result.method)
+    .bind(result.status)
+    .bind(result.reason.as_deref())
+    .bind(result.http_status.map(i32::from))
+    .bind(i32::try_from(result.latency_ms).unwrap_or(i32::MAX))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    sqlx::query(
+        "UPDATE rail_routes
+            SET health_last_probe_at = now(),
+                health_next_probe_at = $2,
+                health_probe_successes = CASE
+                    WHEN $3::text = 'PASSED' THEN health_probe_successes + 1
+                    WHEN $3::text = 'FAILED' THEN 0
+                    ELSE health_probe_successes END,
+                health_probe_failures = CASE
+                    WHEN $3::text = 'FAILED' THEN health_probe_failures + 1
+                    WHEN $3::text = 'PASSED' THEN 0
+                    ELSE health_probe_failures END,
+                updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(route_id)
+    .bind(next_probe_at)
+    .bind(result.status)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    write_audit_on(
+        &mut tx,
+        &actor,
+        audit_enabled(state),
+        "ROUTE_HEALTH_PROBE_RUN",
+        "RAIL_ROUTE",
+        &route_id.to_string(),
+        json!({}),
+        json!({
+            "status": result.status,
+            "method": result.method,
+            "reason": result.reason,
+            "httpStatus": result.http_status,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(db)?;
+    Ok(common::json_ok(
+        &serde_json::to_value(&result).unwrap_or(Value::Null),
     ))
 }
 
 json_handler!(probe_route, probe_route_inner);
-
-/// The scaffold's explicit "not ported" error.
-fn not_ported(reason: &str) -> ApiError {
-    ApiError::new(501, "NOT_IMPLEMENTED_ROUTE", reason)
-}
 
 // ---------------------------------------------------------------------------
 // Credential sets
@@ -6634,15 +7588,70 @@ async fn revoke_credential_set_inner(
 json_handler!(revoke_credential_set, revoke_credential_set_inner);
 
 async fn verify_credential_set_inner(
-    _state: &AppState,
+    state: &AppState,
     request: &HttpRequest,
-    _principal: Option<&Principal>,
-    _payload: Payload,
+    principal: Option<&Principal>,
+    payload: Payload,
 ) -> Result<ntex::web::HttpResponse, ApiError> {
-    let _ = uuid_param(request, 1)?;
-    Err(not_ported(
-        "Credential verification runs the CREDENTIAL_CHECK flow or the ApiConsumer environment probe; pg-egress is not a direct dependency of core-rs and the flow adapters are not wired",
-    ))
+    let id = uuid_param(request, 1)?;
+    let body = read_body_or_empty(request, payload).await?;
+    let map = body_object(&body)?;
+    no_unknown(map, &["gatewayVersionId"], &[])?;
+    let pinned_version = opt_str(map, "gatewayVersionId", 1, 64)?;
+    let credential_set =
+        sqlx::query("SELECT id, gateway_id, env::text AS env FROM credential_sets WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(db)?
+            .ok_or_else(|| {
+                not_found(
+                    "CREDENTIAL_SET_NOT_FOUND",
+                    "The credential set does not exist",
+                )
+            })?;
+    let gateway_id: Uuid = credential_set
+        .try_get("gateway_id")
+        .map_err(|_| ApiError::server_error())?;
+    let env: String = credential_set
+        .try_get("env")
+        .map_err(|_| ApiError::server_error())?;
+    let verdict =
+        credential_verdict(state, id, gateway_id, &env, pinned_version.as_deref()).await?;
+    record_credential_verdict(&state.pools.main, id, &verdict).await?;
+    let actor = AuditActor::from_request(principal, request)?;
+    let mut connection = state.pools.main.acquire().await.map_err(db)?;
+    write_audit_on(
+        &mut connection,
+        &actor,
+        audit_enabled(state),
+        "CREDENTIAL_SET_VERIFIED",
+        "CREDENTIAL_SET",
+        &id.to_string(),
+        json!({}),
+        json!({ "status": verdict.status, "method": verdict.method }),
+    )
+    .await?;
+    if verdict.status != "VERIFIED" {
+        return Err(ApiError::new(
+            502,
+            "CREDENTIAL_VERIFICATION_FAILED",
+            verdict.reason.clone().unwrap_or_else(|| {
+                "The credentials of the gateway could not be verified".to_owned()
+            }),
+        )
+        .with_details(json!({
+            "credentialSetId": id.to_string(),
+            "method": verdict.method,
+            "httpStatus": verdict.http_status,
+        })));
+    }
+    Ok(common::json_ok(&json!({
+        "id": id.to_string(),
+        "status": verdict.status,
+        "method": verdict.method,
+        "lastVerifiedAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    })))
 }
 
 json_handler!(verify_credential_set, verify_credential_set_inner);
@@ -7812,10 +8821,10 @@ mod tests {
         assert!(!run_reference_format_contract(None).passed);
     }
 
-    #[test]
-    fn go_live_gates_pass_only_with_complete_evidence() {
+    #[tokio::test]
+    async fn go_live_gates_pass_only_with_complete_evidence() {
         let mut evidence = GoLiveEvidence {
-            scenario_results: sandbox_scenario_results(),
+            scenario_results: sandbox_scenario_results(None).await,
             amount_pipeline_contract_passed: true,
             reference_format_contract_passed: true,
             cryptographic_signature_contract_passed: true,
@@ -7861,10 +8870,10 @@ mod tests {
             .contains(&"PCI_SCOPE_REVIEW".to_owned()));
     }
 
-    #[test]
-    fn weak_channels_and_high_risk_need_their_evidence() {
+    #[tokio::test]
+    async fn weak_channels_and_high_risk_need_their_evidence() {
         let mut evidence = GoLiveEvidence {
-            scenario_results: sandbox_scenario_results(),
+            scenario_results: sandbox_scenario_results(None).await,
             amount_pipeline_contract_passed: true,
             reference_format_contract_passed: true,
             cryptographic_signature_contract_passed: true,
@@ -7903,13 +8912,24 @@ mod tests {
             .contains(&"CHANNEL_VERIFICATION_STRENGTH".to_owned()));
     }
 
-    #[test]
-    fn sandbox_scenarios_are_the_fifteen_ts_names() {
-        let results = sandbox_scenario_results();
+    #[tokio::test]
+    async fn sandbox_scenarios_are_the_fifteen_ts_names() {
+        let results = sandbox_scenario_results(None).await;
         assert_eq!(results.len(), 15);
+        for (index, scenario) in MOCK_SCENARIOS.iter().enumerate() {
+            assert_eq!(results[index].scenario, *scenario);
+            assert!(results[index].passed, "{}", results[index].details);
+        }
         assert_eq!(results[0].scenario, "HAPPY_PATH");
         assert_eq!(results[14].scenario, "CROSS_ENVIRONMENT_WEBHOOK");
-        assert!(results.iter().all(|result| result.passed));
+        assert_eq!(
+            results[0].details,
+            "the payment succeeded with the charged amount"
+        );
+        // A selected subset runs only the named scenarios.
+        let subset = sandbox_scenario_results(Some(&["CANCEL".to_owned()])).await;
+        assert_eq!(subset.len(), 1);
+        assert_eq!(subset[0].scenario, "CANCEL");
     }
 
     #[test]

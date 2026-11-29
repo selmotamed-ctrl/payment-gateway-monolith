@@ -10,11 +10,11 @@
 //! - otherwise the stored certificate is `revoked`; an active certificate with an expired or
 //!   outdated badge is `expired`.
 //!
-//! The academy catalog is generated TS content (`core-back/content/academy/catalog.json`,
-//! committed and versioned). It is embedded at compile time so the recertification floor and the
-//! track badge codes cannot drift from the TS reader. P9-T08 moves the content under
-//! `backend-rs/content/academy/`; the path below then changes once, and a missing file is a build
-//! error (intentional: verification must never silently fall back to "valid").
+//! The academy catalog is generated content (canonical copy: `backend-rs/content/academy/
+//! catalog.json`, P9-T08; the TypeScript core keeps a mirrored copy under
+//! `core-back/content/academy/` until the cutover). It is embedded at compile time so the
+//! recertification floor and the track badge codes cannot drift from the TS reader. A missing file
+//! is a build error (intentional: verification must never silently fall back to "valid").
 
 #![forbid(unsafe_code)]
 
@@ -27,7 +27,7 @@ use sqlx::{PgPool, Row};
 use super::super::common::database_error;
 use pg_http::ApiError;
 
-const CATALOG_JSON: &str = include_str!("../../../../../../core-back/content/academy/catalog.json");
+const CATALOG_JSON: &str = include_str!("../../../../../content/academy/catalog.json");
 
 /// `ACADEMY_TRACK_TITLES` (`checkout.ts:46`).
 const ACADEMY_TRACK_TITLES: [(&str, &str); 8] = [

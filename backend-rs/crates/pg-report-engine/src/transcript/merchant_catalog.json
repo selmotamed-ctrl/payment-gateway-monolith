@@ -1,0 +1,1343 @@
+{
+  "source": "core-back/engine/reportStudio/merchantHostConfig.ts `createMerchantReportHostConfig()`",
+  "generated_at": "1970-01-01T00:00:00.000Z",
+  "institutionName": "Libyan National Payment Gateway",
+  "defaultCurrency": "LYD",
+  "defaultTimezone": "Africa/Tripoli",
+  "models": {
+    "merchants": {
+      "model_name": "merchants",
+      "table_name": "merchants",
+      "domain": "MERCHANTS",
+      "columns": {
+        "id": {
+          "name": "id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "id",
+          "column_type": "uuid"
+        },
+        "version": {
+          "name": "version",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "version",
+          "column_type": "int"
+        },
+        "created_at": {
+          "name": "created_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "created_at",
+          "column_type": "datetime"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "updated_at",
+          "column_type": "datetime"
+        },
+        "legal_name": {
+          "name": "legal_name",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "legal_name",
+          "column_type": "string"
+        },
+        "trade_name": {
+          "name": "trade_name",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "trade_name",
+          "column_type": "string"
+        },
+        "display_name": {
+          "name": "display_name",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "display_name",
+          "column_type": "string"
+        },
+        "business_category": {
+          "name": "business_category",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "business_category",
+          "column_type": "string"
+        },
+        "status": {
+          "name": "status",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "status",
+          "column_type": "enum",
+          "enum_name": "MerchantStatus"
+        },
+        "kyb_status": {
+          "name": "kyb_status",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "kyb_status",
+          "column_type": "enum",
+          "enum_name": "KybStatus"
+        },
+        "risk_tier": {
+          "name": "risk_tier",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "risk_tier",
+          "column_type": "enum",
+          "enum_name": "RiskTier"
+        },
+        "country": {
+          "name": "country",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "country",
+          "column_type": "string"
+        },
+        "activated_at": {
+          "name": "activated_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "activated_at",
+          "column_type": "datetime"
+        },
+        "suspended_at": {
+          "name": "suspended_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "suspended_at",
+          "column_type": "datetime"
+        },
+        "next_kyb_review_at": {
+          "name": "next_kyb_review_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "next_kyb_review_at",
+          "column_type": "datetime"
+        }
+      },
+      "required_authorities": [
+        "report_engine:run"
+      ],
+      "natural_roles": [
+        "MERCHANT_ADMIN",
+        "MERCHANT_STAFF"
+      ],
+      "confidential_aml_only": false,
+      "merchant_scopable": {
+        "merchant_id_column": "id"
+      },
+      "relations": {
+        "applications": {
+          "name": "applications",
+          "target_model": "applications",
+          "cardinality": "ONE_TO_MANY",
+          "source_key": "id",
+          "target_key": "merchant_id"
+        },
+        "wallets": {
+          "name": "wallets",
+          "target_model": "wallets",
+          "cardinality": "ONE_TO_MANY",
+          "source_key": "id",
+          "target_key": "merchant_id"
+        },
+        "cashoutRequests": {
+          "name": "cashoutRequests",
+          "target_model": "cashout_requests",
+          "cardinality": "ONE_TO_MANY",
+          "source_key": "id",
+          "target_key": "merchant_id"
+        },
+        "paymentAttempts": {
+          "name": "paymentAttempts",
+          "target_model": "payment_attempts",
+          "cardinality": "ONE_TO_MANY",
+          "source_key": "id",
+          "target_key": "merchant_id"
+        }
+      },
+      "max_rows_returned": 10000
+    },
+    "applications": {
+      "model_name": "applications",
+      "table_name": "applications",
+      "domain": "MERCHANTS",
+      "columns": {
+        "id": {
+          "name": "id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "id",
+          "column_type": "uuid"
+        },
+        "created_at": {
+          "name": "created_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "created_at",
+          "column_type": "datetime"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "updated_at",
+          "column_type": "datetime"
+        },
+        "merchant_id": {
+          "name": "merchant_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "merchant_id",
+          "column_type": "uuid"
+        },
+        "name": {
+          "name": "name",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "name",
+          "column_type": "string"
+        },
+        "business_use_description": {
+          "name": "business_use_description",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "business_use_description",
+          "column_type": "string"
+        },
+        "expected_monthly_volume": {
+          "name": "expected_monthly_volume",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "expected_monthly_volume",
+          "column_type": "decimal"
+        },
+        "expected_monthly_volume_minor": {
+          "name": "expected_monthly_volume_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "expected_monthly_volume",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "assigned_wallet_id": {
+          "name": "assigned_wallet_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "assigned_wallet_id",
+          "column_type": "uuid"
+        },
+        "status": {
+          "name": "status",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "status",
+          "column_type": "enum",
+          "enum_name": "ApplicationStatus"
+        }
+      },
+      "required_authorities": [
+        "report_engine:run"
+      ],
+      "natural_roles": [
+        "MERCHANT_ADMIN",
+        "MERCHANT_STAFF"
+      ],
+      "confidential_aml_only": false,
+      "merchant_scopable": {
+        "merchant_id_column": "merchant_id"
+      },
+      "relations": {
+        "merchant": {
+          "name": "merchant",
+          "target_model": "merchants",
+          "cardinality": "MANY_TO_ONE",
+          "source_key": "merchant_id",
+          "target_key": "id"
+        },
+        "assignedWallet": {
+          "name": "assignedWallet",
+          "target_model": "wallets",
+          "cardinality": "MANY_TO_ONE",
+          "source_key": "assigned_wallet_id",
+          "target_key": "id"
+        },
+        "paymentAttempts": {
+          "name": "paymentAttempts",
+          "target_model": "payment_attempts",
+          "cardinality": "ONE_TO_MANY",
+          "source_key": "id",
+          "target_key": "application_id"
+        }
+      },
+      "max_rows_returned": 10000
+    },
+    "wallets": {
+      "model_name": "wallets",
+      "table_name": "wallets",
+      "domain": "PAYMENTS",
+      "columns": {
+        "id": {
+          "name": "id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "id",
+          "column_type": "uuid"
+        },
+        "created_at": {
+          "name": "created_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "created_at",
+          "column_type": "datetime"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "updated_at",
+          "column_type": "datetime"
+        },
+        "merchant_id": {
+          "name": "merchant_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "merchant_id",
+          "column_type": "uuid"
+        },
+        "gl_account_id": {
+          "name": "gl_account_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "gl_account_id",
+          "column_type": "uuid"
+        },
+        "currency": {
+          "name": "currency",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "currency",
+          "column_type": "string"
+        },
+        "status": {
+          "name": "status",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "status",
+          "column_type": "enum",
+          "enum_name": "WalletStatus"
+        }
+      },
+      "required_authorities": [
+        "report_engine:run"
+      ],
+      "natural_roles": [
+        "MERCHANT_ADMIN",
+        "MERCHANT_STAFF"
+      ],
+      "confidential_aml_only": false,
+      "merchant_scopable": {
+        "merchant_id_column": "merchant_id"
+      },
+      "relations": {
+        "merchant": {
+          "name": "merchant",
+          "target_model": "merchants",
+          "cardinality": "MANY_TO_ONE",
+          "source_key": "merchant_id",
+          "target_key": "id"
+        },
+        "applications": {
+          "name": "applications",
+          "target_model": "applications",
+          "cardinality": "ONE_TO_MANY",
+          "source_key": "id",
+          "target_key": "assigned_wallet_id"
+        },
+        "cashoutRequests": {
+          "name": "cashoutRequests",
+          "target_model": "cashout_requests",
+          "cardinality": "ONE_TO_MANY",
+          "source_key": "id",
+          "target_key": "wallet_id"
+        }
+      },
+      "max_rows_returned": 10000
+    },
+    "payment_attempts": {
+      "model_name": "payment_attempts",
+      "table_name": "payment_attempts",
+      "domain": "PAYMENTS",
+      "columns": {
+        "id": {
+          "name": "id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "id",
+          "column_type": "uuid"
+        },
+        "created_at": {
+          "name": "created_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "created_at",
+          "column_type": "datetime"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "updated_at",
+          "column_type": "datetime"
+        },
+        "reference": {
+          "name": "reference",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "reference",
+          "column_type": "string"
+        },
+        "link_id": {
+          "name": "link_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "link_id",
+          "column_type": "uuid"
+        },
+        "application_id": {
+          "name": "application_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "application_id",
+          "column_type": "uuid"
+        },
+        "merchant_id": {
+          "name": "merchant_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "merchant_id",
+          "column_type": "uuid"
+        },
+        "rail_id": {
+          "name": "rail_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "rail_id",
+          "column_type": "uuid"
+        },
+        "status": {
+          "name": "status",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "status",
+          "column_type": "enum",
+          "enum_name": "AttemptStatus"
+        },
+        "substatus": {
+          "name": "substatus",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "substatus",
+          "column_type": "string"
+        },
+        "requested_amount": {
+          "name": "requested_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "requested_amount",
+          "column_type": "decimal"
+        },
+        "requested_amount_minor": {
+          "name": "requested_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "requested_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "surcharge_amount": {
+          "name": "surcharge_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "surcharge_amount",
+          "column_type": "decimal"
+        },
+        "surcharge_amount_minor": {
+          "name": "surcharge_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "surcharge_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "total_charged_amount": {
+          "name": "total_charged_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "total_charged_amount",
+          "column_type": "decimal"
+        },
+        "total_charged_amount_minor": {
+          "name": "total_charged_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "total_charged_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "settled_amount": {
+          "name": "settled_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "settled_amount",
+          "column_type": "decimal"
+        },
+        "settled_amount_minor": {
+          "name": "settled_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "settled_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "gateway_fee_amount": {
+          "name": "gateway_fee_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "gateway_fee_amount",
+          "column_type": "decimal"
+        },
+        "gateway_fee_amount_minor": {
+          "name": "gateway_fee_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "gateway_fee_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "platform_commission_amount": {
+          "name": "platform_commission_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "platform_commission_amount",
+          "column_type": "decimal"
+        },
+        "platform_commission_amount_minor": {
+          "name": "platform_commission_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "platform_commission_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "net_merchant_amount": {
+          "name": "net_merchant_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "net_merchant_amount",
+          "column_type": "decimal"
+        },
+        "net_merchant_amount_minor": {
+          "name": "net_merchant_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "net_merchant_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "fee_bearer": {
+          "name": "fee_bearer",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "fee_bearer",
+          "column_type": "enum",
+          "enum_name": "FeeBearer"
+        },
+        "settlement_target": {
+          "name": "settlement_target",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "settlement_target",
+          "column_type": "enum",
+          "enum_name": "SettlementTarget"
+        },
+        "currency": {
+          "name": "currency",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "currency",
+          "column_type": "string"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "expires_at",
+          "column_type": "datetime"
+        },
+        "terminal_at": {
+          "name": "terminal_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "terminal_at",
+          "column_type": "datetime"
+        }
+      },
+      "required_authorities": [
+        "report_engine:run"
+      ],
+      "natural_roles": [
+        "MERCHANT_ADMIN",
+        "MERCHANT_STAFF"
+      ],
+      "confidential_aml_only": false,
+      "merchant_scopable": {
+        "merchant_id_column": "merchant_id",
+        "application_id_column": "application_id"
+      },
+      "relations": {
+        "application": {
+          "name": "application",
+          "target_model": "applications",
+          "cardinality": "MANY_TO_ONE",
+          "source_key": "application_id",
+          "target_key": "id"
+        },
+        "merchant": {
+          "name": "merchant",
+          "target_model": "merchants",
+          "cardinality": "MANY_TO_ONE",
+          "source_key": "merchant_id",
+          "target_key": "id"
+        }
+      },
+      "max_rows_returned": 10000
+    },
+    "cashout_requests": {
+      "model_name": "cashout_requests",
+      "table_name": "cashout_requests",
+      "domain": "PAYMENTS",
+      "columns": {
+        "id": {
+          "name": "id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "id",
+          "column_type": "uuid"
+        },
+        "created_at": {
+          "name": "created_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "created_at",
+          "column_type": "datetime"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "updated_at",
+          "column_type": "datetime"
+        },
+        "merchant_id": {
+          "name": "merchant_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "merchant_id",
+          "column_type": "uuid"
+        },
+        "wallet_id": {
+          "name": "wallet_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "wallet_id",
+          "column_type": "uuid"
+        },
+        "amount": {
+          "name": "amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "amount",
+          "column_type": "decimal"
+        },
+        "amount_minor": {
+          "name": "amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "state": {
+          "name": "state",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "state",
+          "column_type": "enum",
+          "enum_name": "CashoutState"
+        },
+        "adjustment_id": {
+          "name": "adjustment_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "adjustment_id",
+          "column_type": "uuid"
+        }
+      },
+      "required_authorities": [
+        "report_engine:run"
+      ],
+      "natural_roles": [
+        "MERCHANT_ADMIN",
+        "MERCHANT_STAFF"
+      ],
+      "confidential_aml_only": false,
+      "merchant_scopable": {
+        "merchant_id_column": "merchant_id"
+      },
+      "relations": {
+        "merchant": {
+          "name": "merchant",
+          "target_model": "merchants",
+          "cardinality": "MANY_TO_ONE",
+          "source_key": "merchant_id",
+          "target_key": "id"
+        },
+        "wallet": {
+          "name": "wallet",
+          "target_model": "wallets",
+          "cardinality": "MANY_TO_ONE",
+          "source_key": "wallet_id",
+          "target_key": "id"
+        }
+      },
+      "max_rows_returned": 10000
+    },
+    "rm_merchant_daily_stats": {
+      "model_name": "rm_merchant_daily_stats",
+      "table_name": "rm_merchant_daily_stats",
+      "domain": "OPERATIONS",
+      "columns": {
+        "merchant_id": {
+          "name": "merchant_id",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "merchant_id",
+          "column_type": "uuid"
+        },
+        "day": {
+          "name": "day",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "day",
+          "column_type": "datetime"
+        },
+        "currency": {
+          "name": "currency",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "currency",
+          "column_type": "string"
+        },
+        "attempt_count": {
+          "name": "attempt_count",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "attempt_count",
+          "column_type": "int"
+        },
+        "success_count": {
+          "name": "success_count",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "success_count",
+          "column_type": "int"
+        },
+        "failure_count": {
+          "name": "failure_count",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "failure_count",
+          "column_type": "int"
+        },
+        "gross_amount": {
+          "name": "gross_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "gross_amount",
+          "column_type": "decimal"
+        },
+        "gross_amount_minor": {
+          "name": "gross_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "gross_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "net_amount": {
+          "name": "net_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "net_amount",
+          "column_type": "decimal"
+        },
+        "net_amount_minor": {
+          "name": "net_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "net_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "success_amount": {
+          "name": "success_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "success_amount",
+          "column_type": "decimal"
+        },
+        "success_amount_minor": {
+          "name": "success_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "success_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "success_net_amount": {
+          "name": "success_net_amount",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "success_net_amount",
+          "column_type": "decimal"
+        },
+        "success_net_amount_minor": {
+          "name": "success_net_amount_minor",
+          "sensitivity": "INTERNAL",
+          "db_column_name": "success_net_amount",
+          "column_type": "bigint",
+          "minor_unit_scale": 1000
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "sensitivity": "PUBLIC",
+          "db_column_name": "updated_at",
+          "column_type": "datetime"
+        }
+      },
+      "required_authorities": [
+        "report_engine:run"
+      ],
+      "natural_roles": [
+        "MERCHANT_ADMIN",
+        "MERCHANT_STAFF"
+      ],
+      "confidential_aml_only": false,
+      "merchant_scopable": {
+        "merchant_id_column": "merchant_id"
+      },
+      "relations": {},
+      "max_rows_returned": 10000
+    }
+  },
+  "enums": {
+    "MerchantStatus": [
+      "PENDING",
+      "ACTIVE",
+      "SUSPENDED",
+      "REJECTED",
+      "CLOSED"
+    ],
+    "KybStatus": [
+      "UNVERIFIED",
+      "PENDING",
+      "VERIFIED",
+      "REJECTED"
+    ],
+    "RiskTier": [
+      "LOW",
+      "STANDARD",
+      "HIGH"
+    ],
+    "ApplicationStatus": [
+      "DRAFT",
+      "PENDING",
+      "ACTIVE",
+      "SUSPENDED",
+      "CLOSED"
+    ],
+    "WalletStatus": [
+      "PENDING",
+      "ACTIVE",
+      "FROZEN",
+      "CLOSED"
+    ],
+    "AttemptStatus": [
+      "CREATED",
+      "INITIATING",
+      "AWAITING_CUSTOMER",
+      "AUTHORIZING",
+      "VERIFYING",
+      "UNKNOWN",
+      "SUCCEEDED",
+      "FAILED",
+      "EXPIRED",
+      "CANCELLED",
+      "BLOCKED",
+      "PARTIALLY_REFUNDED",
+      "REFUNDED",
+      "DISPUTED"
+    ],
+    "FeeBearer": [
+      "MERCHANT_ABSORBS",
+      "PAYER_SURCHARGE",
+      "SPLIT"
+    ],
+    "SettlementTarget": [
+      "PLATFORM_CLEARING",
+      "MERCHANT_DIRECT",
+      "PROVIDER_HELD"
+    ],
+    "CashoutState": [
+      "PENDING",
+      "REJECTED",
+      "PROCESSING",
+      "COMPLETE",
+      "SUBTRACTED"
+    ]
+  },
+  "transcript": {
+    "models": [
+      {
+        "table_name": "merchants",
+        "columns": [
+          {
+            "name": "id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "version",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "created_at",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "updated_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "legal_name",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "trade_name",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "display_name",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "business_category",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "status",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "kyb_status",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "risk_tier",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "country",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "activated_at",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "suspended_at",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "next_kyb_review_at",
+            "indexed": true,
+            "nullable": true
+          }
+        ],
+        "relations": [
+          "applications",
+          "wallets",
+          "cashoutRequests",
+          "paymentAttempts"
+        ],
+        "partitioned_by": null,
+        "mandatory_filters": [],
+        "require_indexed_filter": false
+      },
+      {
+        "table_name": "applications",
+        "columns": [
+          {
+            "name": "id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "created_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "updated_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "merchant_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "name",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "business_use_description",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "expected_monthly_volume",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "expected_monthly_volume_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "assigned_wallet_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "status",
+            "indexed": true,
+            "nullable": false
+          }
+        ],
+        "relations": [
+          "merchant",
+          "assignedWallet",
+          "paymentAttempts"
+        ],
+        "partitioned_by": null,
+        "mandatory_filters": [],
+        "require_indexed_filter": false
+      },
+      {
+        "table_name": "wallets",
+        "columns": [
+          {
+            "name": "id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "created_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "updated_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "merchant_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "gl_account_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "currency",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "status",
+            "indexed": true,
+            "nullable": false
+          }
+        ],
+        "relations": [
+          "merchant",
+          "applications",
+          "cashoutRequests"
+        ],
+        "partitioned_by": null,
+        "mandatory_filters": [],
+        "require_indexed_filter": false
+      },
+      {
+        "table_name": "payment_attempts",
+        "columns": [
+          {
+            "name": "id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "created_at",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "updated_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "reference",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "link_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "application_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "merchant_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "rail_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "status",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "substatus",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "requested_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "requested_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "surcharge_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "surcharge_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "total_charged_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "total_charged_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "settled_amount",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "settled_amount_minor",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "gateway_fee_amount",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "gateway_fee_amount_minor",
+            "indexed": false,
+            "nullable": true
+          },
+          {
+            "name": "platform_commission_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "platform_commission_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "net_merchant_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "net_merchant_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "fee_bearer",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "settlement_target",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "currency",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "expires_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "terminal_at",
+            "indexed": false,
+            "nullable": true
+          }
+        ],
+        "relations": [
+          "application",
+          "merchant"
+        ],
+        "partitioned_by": null,
+        "mandatory_filters": [
+          {
+            "column": "created_at",
+            "allowed_operators": [
+              "between",
+              "gte_lte"
+            ],
+            "max_date_range_days": 180,
+            "rationale": "payment_attempts is a large history table; a bounded created_at range keeps the report query indexed."
+          }
+        ],
+        "require_indexed_filter": true
+      },
+      {
+        "table_name": "cashout_requests",
+        "columns": [
+          {
+            "name": "id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "created_at",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "updated_at",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "merchant_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "wallet_id",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "state",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "adjustment_id",
+            "indexed": true,
+            "nullable": true
+          }
+        ],
+        "relations": [
+          "merchant",
+          "wallet"
+        ],
+        "partitioned_by": null,
+        "mandatory_filters": [],
+        "require_indexed_filter": false
+      },
+      {
+        "table_name": "rm_merchant_daily_stats",
+        "columns": [
+          {
+            "name": "merchant_id",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "day",
+            "indexed": true,
+            "nullable": false
+          },
+          {
+            "name": "currency",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "attempt_count",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "success_count",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "failure_count",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "gross_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "gross_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "net_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "net_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "success_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "success_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "success_net_amount",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "success_net_amount_minor",
+            "indexed": false,
+            "nullable": false
+          },
+          {
+            "name": "updated_at",
+            "indexed": false,
+            "nullable": false
+          }
+        ],
+        "relations": [],
+        "partitioned_by": null,
+        "mandatory_filters": [],
+        "require_indexed_filter": false
+      }
+    ]
+  }
+}

@@ -64,6 +64,9 @@ pub struct UserRow {
     pub authorities_map: serde_json::Value,
     pub app_scope_ids: serde_json::Value,
     pub sessions_invalid_before: Option<DateTime<Utc>>,
+    /// `users.mfa_required`: when true, a session without the `mfa` claim may not use staff or
+    /// merchant-sensitive routes (S-SEC-04).
+    pub mfa_required: bool,
 }
 
 impl UserRow {
@@ -133,7 +136,8 @@ pub async fn touch_access_token(
 pub async fn find_user(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>, DbError> {
     let row = sqlx::query(
         "SELECT id, status::text AS status, role::text AS role, merchant_id,
-                authorities_map, app_scope_ids, sessions_invalid_before
+                authorities_map, app_scope_ids, sessions_invalid_before,
+                mfa_required
            FROM users
           WHERE id = $1",
     )
@@ -153,6 +157,7 @@ pub async fn find_user(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>, DbErr
             .flatten()
             .unwrap_or_else(|| serde_json::json!([])),
         sessions_invalid_before: row.get("sessions_invalid_before"),
+        mfa_required: row.get("mfa_required"),
     }))
 }
 
@@ -261,6 +266,7 @@ mod tests {
             authorities_map: serde_json::json!(["merchant:read"]),
             app_scope_ids: serde_json::json!([]),
             sessions_invalid_before: None,
+            mfa_required: true,
         };
         assert!(user.is_active());
         user.status = "SUSPENDED".to_owned();

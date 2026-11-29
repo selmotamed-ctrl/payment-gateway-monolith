@@ -7,10 +7,12 @@
 //! Two parity quirks are reproduced deliberately and documented where the fix lands
 //! (S-SEC-02/S-SEC-04):
 //!
-//! 1. [`Principal::require_merchant_scope`] returns the principal **unchecked** when the requested
-//!    merchant id is `None` (`authDoubleCheck.ts:450-452`).
-//! 2. The `mfa` claim is not re-checked after login; a principal built from a session carries the
-//!    claim but no guard enforces it.
+//! 1. [`Principal::require_merchant_scope`] fails closed (403 `MERCHANT_SCOPE_REQUIRED`) for a
+//!    merchant principal (a merchant session, a `MERCHANT_*` role or an API token) that carries no
+//!    `merchantId`; a staff principal stays unscoped by design.
+//! 2. The `mfa` claim is re-checked after login by the route guard in
+//!    `core_rs::security::mfa` (S-SEC-04); the principal itself still carries no MFA state so no
+//!    struct literal in a route module changes.
 
 #![forbid(unsafe_code)]
 
@@ -127,6 +129,21 @@ impl Principal {
                     .is_some_and(|role| role.starts_with("MERCHANT_")))
     }
 
+    /// A principal that claims the merchant channel but may not carry a `merchantId`.
+    ///
+    /// `is_merchant` requires the id, so an unbound merchant session or token would otherwise be
+    /// classified as "not merchant" and fall through to a different error. S-SEC-02 needs the
+    /// explicit `MERCHANT_SCOPE_REQUIRED` refusal instead.
+    #[must_use]
+    pub fn is_merchant_shaped(&self) -> bool {
+        self.kind == PrincipalKind::ApiToken
+            || self.merchant_id.is_some()
+            || self
+                .role
+                .as_deref()
+                .is_some_and(|role| role.starts_with("MERCHANT_"))
+    }
+
     /// `requireStaffPrincipal`: staff only, and the session must be an admin session.
     pub fn require_staff(&self) -> Result<(), AuthError> {
         if !self.is_staff() {
@@ -139,9 +156,15 @@ impl Principal {
     }
 
     /// `requireMerchantPrincipal`: merchant sessions and API tokens only.
+    ///
+    /// Fail closed (S-SEC-02): a merchant-shaped principal without a merchant id is refused with
+    /// `403 MERCHANT_SCOPE_REQUIRED`, never allowed through as "not a merchant".
     pub fn require_merchant(&self) -> Result<(), AuthError> {
-        if !self.is_merchant() {
+        if !self.is_merchant_shaped() {
             return Err(AuthError::merchant_principal_required());
+        }
+        if self.merchant_id.is_none() {
+            return Err(AuthError::merchant_scope_required());
         }
         if self.kind == PrincipalKind::Session && self.session_channel != Some(Channel::Merchant) {
             return Err(Channel::Merchant.audience_error());
@@ -168,25 +191,30 @@ impl Principal {
 
     /// `requireMerchantScope`.
     ///
-    /// **Parity:** when the requested merchant id is `None`, the principal is returned unchecked
-    /// (`authDoubleCheck.ts:450-452`). S-SEC-02 changes this; the call site must pass a merchant id
-    /// obtained from the resource, not from the request.
+    /// Fail closed (S-SEC-02). The TS helper returned the principal unchecked when the requested
+    /// merchant id was missing; a merchant principal without a `merchantId` must now be refused
+    /// with `403 MERCHANT_SCOPE_REQUIRED`, and the same applies when a resource id is present but
+    /// the principal is unbound.
+    ///
+    /// A staff principal has no merchant by design: `None` stays allowed and a requested resource
+    /// id is not cross-checked (the handler's own authority is the control).
     pub fn require_merchant_scope(&self, merchant_id: Option<&str>) -> Result<(), AuthError> {
         let Some(merchant_id) = merchant_id else {
-            return Ok(());
+            return if self.is_merchant_shaped() {
+                Err(AuthError::merchant_scope_required())
+            } else {
+                Ok(())
+            };
         };
-        if self.kind == PrincipalKind::ApiToken && self.merchant_id.as_deref() != Some(merchant_id)
-        {
-            return Err(AuthError::token_merchant_scope_violation());
+        match (self.kind, self.merchant_id.as_deref()) {
+            (PrincipalKind::ApiToken, Some(bound)) if bound == merchant_id => Ok(()),
+            (PrincipalKind::ApiToken, Some(_)) => Err(AuthError::token_merchant_scope_violation()),
+            (PrincipalKind::ApiToken, None) => Err(AuthError::merchant_scope_required()),
+            (_, Some(bound)) if bound == merchant_id => Ok(()),
+            (_, Some(_)) => Err(AuthError::principal_merchant_scope_violation()),
+            (_, None) if self.is_merchant_shaped() => Err(AuthError::merchant_scope_required()),
+            (_, None) => Ok(()),
         }
-        if self
-            .merchant_id
-            .as_deref()
-            .is_some_and(|bound| bound != merchant_id)
-        {
-            return Err(AuthError::principal_merchant_scope_violation());
-        }
-        Ok(())
     }
 
     /// Refuse when `application_id` is set and the principal is restricted to other applications
@@ -413,12 +441,59 @@ mod tests {
         assert!(token_principal()
             .require_merchant_scope(Some("merchant-1"))
             .is_ok());
-        // PARITY (S-SEC-02): a missing merchant id is unchecked.
+        // S-SEC-02: a missing merchant id now fails closed for a merchant principal.
+        assert_eq!(
+            token_principal()
+                .require_merchant_scope(None)
+                .expect_err("unbound token")
+                .code,
+            "MERCHANT_SCOPE_REQUIRED"
+        );
         assert!(staff().require_merchant_scope(None).is_ok());
-        assert!(token_principal().require_merchant_scope(None).is_ok());
         // PARITY: a staff principal has no merchant, so a requested merchant is not cross-checked
         // either (`principal.merchantId && …` is falsy in `authDoubleCheck.ts:456`).
         assert!(staff().require_merchant_scope(Some("merchant-1")).is_ok());
+    }
+
+    #[test]
+    fn unbound_merchant_principals_fail_closed() {
+        let unbound_session = Principal {
+            merchant_id: None,
+            ..merchant_user()
+        };
+        assert!(unbound_session.is_merchant_shaped());
+        assert!(!unbound_session.is_merchant());
+        assert_eq!(
+            unbound_session
+                .require_merchant()
+                .expect_err("unbound")
+                .code,
+            "MERCHANT_SCOPE_REQUIRED"
+        );
+        assert_eq!(
+            unbound_session
+                .require_merchant_scope(None)
+                .expect_err("unbound scope")
+                .code,
+            "MERCHANT_SCOPE_REQUIRED"
+        );
+        assert_eq!(
+            unbound_session
+                .require_merchant_scope(Some("merchant-1"))
+                .expect_err("unbound resource scope")
+                .code,
+            "MERCHANT_SCOPE_REQUIRED"
+        );
+
+        let unbound_token = Principal {
+            merchant_id: None,
+            ..token_principal()
+        };
+        assert!(unbound_token.is_merchant_shaped());
+        assert_eq!(
+            unbound_token.require_merchant().expect_err("unbound").code,
+            "MERCHANT_SCOPE_REQUIRED"
+        );
     }
 
     #[test]

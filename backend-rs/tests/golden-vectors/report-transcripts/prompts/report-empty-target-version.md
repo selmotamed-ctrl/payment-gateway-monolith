@@ -1,0 +1,76 @@
+# Report Descriptor Migration
+
+You are migrating the stored report `legacy-settlement-report` version 3 to the current Report Engine contract.
+Target engine version: `1.0.0`
+Target report spec version: `1.0`
+Target authoring transcript version: `1.1`
+
+Return exactly one complete JSON `REPORT_DESCRIPTOR` object. No markdown fences, no commentary, no partial patch.
+
+## Rules
+- Preserve the report's business meaning, datasets, filters, sections and bilingual intent.
+- Preserve `report.code`; `report.version` may stay unchanged because saving creates the next stored version.
+- Use only models, columns, relations, operators, transforms, sections, variables and limits from the target transcript.
+- Do not invent fields, SQL, external URLs, scripts or secrets.
+- Keep `i18n.locales.en` and `i18n.locales.ar` complete.
+- Do not author headers/footers inside the report spec. Keep the existing chrome selection mode; chrome is a separate workflow.
+- Verify the migrated spec in Report Studio; it must pass all five verification layers.
+
+### Compatibility Finding
+Status: INVALID
+Reason: UNKNOWN
+Message: Unreadable
+Stored engine version: 2.0.0
+Stored spec version: 0.9
+
+### Migration Guide
+No subject-specific guide is registered for this transition. Use the target transcript and preserve the report semantics exactly.
+
+## Original Stored Spec
+```json
+{
+  "spec_kind": "REPORT_DESCRIPTOR",
+  "spec_version": "0.9",
+  "report": {
+    "code": "legacy-settlement-report",
+    "version": 3,
+    "category": "MERCHANT_SETTLEMENT",
+    "audience_scope": "BACKOFFICE_INTERNAL",
+    "classification": "INTERNAL"
+  },
+  "inputs": [
+    {
+      "key": "periodRange",
+      "label_i18n_key": "input.period",
+      "type": "daterange",
+      "required": true
+    }
+  ],
+  "datasets": [
+    {
+      "dataset_id": "rows",
+      "description": "Legacy rows",
+      "from_model": "payment_attempts",
+      "from_alias": "t0",
+      "select": [
+        {
+          "alias": "count",
+          "column": "id",
+          "aggregate": "COUNT"
+        }
+      ],
+      "limit": 10
+    }
+  ],
+  "sections": []
+}
+```
+
+## Target Authoring Transcript
+## Target transcript (placeholder)
+
+Body line.
+
+
+## Required Output
+Return only the migrated JSON object. Before returning, run the target transcript's mandatory self-validation checklist.

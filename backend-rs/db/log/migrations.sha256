@@ -1,0 +1,2 @@
+3a0199e67bf6f1c4244bdbcacff3f9abcd06814e6b000a48d175c5bc1bdaa079  ./20261129130000_log_database_bootstrap/migration.sql
+28a2eb856140641ccd560a0ffe8c8b20cde2ed57e9cc53076778a7635242bbcd  ./20261129130100_log_default_partitions_and_alerts/migration.sql

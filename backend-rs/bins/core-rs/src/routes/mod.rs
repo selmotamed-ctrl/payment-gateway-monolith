@@ -288,6 +288,15 @@ pub async fn authorize(
                     .collect::<Vec<_>>(),
             )
             .map_err(crate::auth::api_error)?;
+        // S-SEC-04: a staff session (and the sensitive merchant families) must prove it completed
+        // the second factor, not only at login. API tokens are exempt inside the helper.
+        crate::security::mfa::require_route_mfa(
+            &state.auth,
+            request,
+            principal,
+            chrono::Utc::now(),
+        )
+        .await?;
     }
     Ok(principal)
 }

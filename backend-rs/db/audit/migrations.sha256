@@ -1,0 +1,2 @@
+f0774b97d6f7d8f623f5a72892a8f19f4860574d87c0e584f288d87bebec9f0f  ./20261129130000_audit_database_bootstrap/migration.sql
+7cd2715a721684138a6033fb459d0afda293fba7d4fea592d13114b4f903c6cd  ./20261129130100_audit_integrity/migration.sql

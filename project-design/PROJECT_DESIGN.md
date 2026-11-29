@@ -20492,7 +20492,7 @@ Real-PostgreSQL tests with a small archive: repair from archive plus live equals
 
 <a id="futurerust-ntex-port"></a>
 
-> **Part ID:** `future.rust-ntex-port` · **Status:** `partial` · **Last verified:** 2026-11-29 · **Verified against:** `ca78a666+working-tree`
+> **Part ID:** `future.rust-ntex-port` · **Status:** `partial` · **Last verified:** 2026-11-29 · **Verified against:** `d7f5aa4+working-tree`
 
 # Backend Port to Rust on ntex (Future)
 
@@ -20503,9 +20503,10 @@ Real-PostgreSQL tests with a small archive: repair from archive plus live equals
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-29): **the full workspace test suite passes (136 test binaries)**,
+Current Rust tree (verified 2026-11-29): **144 test targets / 3,856 tests pass with 0 failures**,
 `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean, all
-nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot `--check` gates pass.
+nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot/report-transcript
+`--check` gates pass.
 
 - **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 605 error
   groups, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131 enums / metadata /
@@ -20539,9 +20540,30 @@ nine release binaries build, and the codegen/route-inventory/golden/seed-snapsho
   approval subjects (approve/reject/extend routes).
 - **P8 report executor.** `pg-report-engine` read-only executor, query compiler, transforms,
   mock preview and the admin/merchant Studio verify/save/publish/archive/clone/chrome routes.
+  The admin, merchant and chrome authoring transcripts, the three admin migration prompts and the
+  31 committed transcript artefacts reproduce the TypeScript bytes byte for byte
+  (`tools/report-transcripts/gen.ts --check`, `tests/report_transcripts.rs`).
+  `pg-compliance` also carries the generic XSD→XML generator/blueprint validator and the seven
+  provisional CBL schemas; `pg-office` carries the XLSX template analyzer, workbook renderer and
+  DOCX renderer. The AML **authoring routes** are not wired to these crates yet: XML `validate`,
+  `compile`, `simulate`, `workbook/preview`, `template/*` analysis, `generate-output` and derived
+  `sample-context` still answer 501 (`REPORT_SCHEMA_RENDERER_NOT_PORTED`,
+  `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`, `REPORT_CONTEXT_BUILDER_NOT_PORTED`,
+  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`). Filing dispatch refuses non-public addresses but does
+  not pin the connection to the checked address until `pg-egress` is wired.
 - **P9/P10 seeds and migrator.** Base seeders with committed snapshots + idempotent DB test,
-  synthetic seeder vertical slice (89 tests + DB audit), 50 Migration Prisma-compatible migrator
-  verified against Prisma 7.10, and the `migrate`/`schema`/`seed`/`admin`/`cases`/`audit` CLI wiring.
+  synthetic seeder vertical slice (89 tests + DB audit), the 51-entry Prisma-compatible migrator
+  (50 imported Prisma migrations plus the Rust-only `20261129160000_retention_role_and_purge`)
+  verified against Prisma 7.10, separate audit/log migration histories with checksums, and the
+  `migrate`/`schema`/`seed`/`admin`/`cases`/`audit`/`ledger`/`comms` CLI wiring.
+- **Track S hardening ported and wired.** `security::pan` rejects PAN/CVV on inbound bodies and
+  redacts error/log values; `security::ops`/`metrics` provide one request id, level filtering and
+  HTTP metrics; `security::schema_gate` refuses a database outside `[N-1, N]` at boot before any
+  worker or listener; `security::mfa` re-checks `users.mfaRequired` in the central authoriser for
+  staff and sensitive merchant routes (API tokens exempt); `/internal/admin/auth/me` is an
+  authenticated policy; `security::authz` is a tested contract. The matching TypeScript S patches
+  type-check and pass their 25 targeted security tests (the DB-backed schema-gate test skips when
+  the database is unreachable).
 - **P9 daemons complete.** Fake Rails and the backup daemon as before.
 - **D0-D5 complete as libraries.** `pgctl` config/plan/release/SSH/install/route table/workers push/
   rollback/watch, PKI and storage provisioners as deterministic plans; execution, D5-T06/T07 and

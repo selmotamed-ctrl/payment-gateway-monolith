@@ -49,6 +49,7 @@ pub mod spec;
 pub mod spec_hash;
 pub mod sql;
 pub mod time;
+pub mod transcript;
 pub mod transform;
 pub mod verifier;
 pub mod version;
@@ -122,6 +123,19 @@ pub use sql::{
 };
 pub use time::{
     date_only_from_epoch_ms, iso_from_epoch_ms, now_epoch_ms, parse_iso_epoch_ms, Preset,
+};
+pub use transcript::{
+    build_admin_transcript, build_chrome_authoring_transcript, build_chrome_migration_prompt,
+    build_merchant_report_authoring_transcript,
+    build_released_merchant_report_authoring_transcript, build_report_authoring_transcript,
+    build_report_migration_prompt, find_migration_guide, input_types, js_slice,
+    limits as transcript_limits, merchant_snapshot, parse_domain_filter, parse_model_filter,
+    snapshot_generated_at, ChromeTranscriptOptions, MandatoryFilter, MigrationCompatibility,
+    MigrationIssue, MigrationPromptInput, MigrationSubject, ReportEngineMigrationGuide,
+    ReportTranscriptOptions, TranscriptCatalog, TranscriptCatalogError, TranscriptColumn,
+    TranscriptModel, TranscriptRequest, TranscriptResult, AUTOCOMPLETE_SOURCE_KEYS,
+    MERCHANT_REPORT_AUTOCOMPLETE_SOURCE_KEYS, REPORT_ENGINE_MIGRATION_GUIDES,
+    TRANSCRIPT_ALLOWED_DOMAINS, TRANSCRIPT_BRIEF_MAX_UNITS,
 };
 pub use transform::{
     execute_transform_pipeline, match_key_of, DatasetMap, FlagMap, OrderedMap, TextMap,

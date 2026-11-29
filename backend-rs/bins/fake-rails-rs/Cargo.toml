@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
 ntex.workspace = true
 tokio.workspace = true
@@ -23,4 +27,4 @@ hmac.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 pg-config.workspace = true
-mimalloc.workspace = true
+mimalloc = { workspace = true, optional = true }

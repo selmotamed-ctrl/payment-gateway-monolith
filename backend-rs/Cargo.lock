@@ -3377,7 +3377,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
- "uuid",
 ]
 
 [[package]]
@@ -3725,6 +3724,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "thiserror",
+ "zip",
 ]
 
 [[package]]

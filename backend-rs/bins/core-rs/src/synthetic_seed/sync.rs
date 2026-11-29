@@ -117,6 +117,51 @@ pub fn encrypt_pending_secrets(ctx: &mut SeederContext) -> Result<u64, Synthetic
     Ok(encrypted)
 }
 
+/// Applies every pending secret as plain text (`--plaintext`, development only).
+///
+/// The TypeScript seeder always encrypts; a lab run without a Vault key would otherwise fail
+/// before the bulk write. Rows are marked through the same `(collection, row id, field)` list, so
+/// the plaintext and encrypted paths cannot drift in which columns they fill.
+pub fn apply_pending_secrets_plaintext(ctx: &mut SeederContext) -> Result<u64, SyntheticSeedError> {
+    let pending = std::mem::take(&mut ctx.meta.pending_secrets);
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let mut by_collection: BTreeMap<
+        &'static str,
+        BTreeMap<String, Vec<&crate::synthetic_seed::context::PendingSecret>>,
+    > = BTreeMap::new();
+    for secret in &pending {
+        by_collection
+            .entry(secret.collection)
+            .or_default()
+            .entry(secret.row_id.clone())
+            .or_default()
+            .push(secret);
+    }
+    let mut applied = 0_u64;
+    for (collection, rows) in by_collection {
+        let Some(target) = ctx.dataset.collection_mut(collection) else {
+            return Err(SyntheticSeedError::generation(format!(
+                "pending secret references unknown collection '{collection}'"
+            )));
+        };
+        for row in target.iter_mut() {
+            let Some(id) = row.id().map(str::to_string) else {
+                continue;
+            };
+            let Some(secrets) = rows.get(&id) else {
+                continue;
+            };
+            for secret in secrets {
+                row.put(secret.field, secret.plaintext.clone());
+                applied += 1;
+            }
+        }
+    }
+    Ok(applied)
+}
+
 /// A merchant-day read-model row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MerchantDailyStat {

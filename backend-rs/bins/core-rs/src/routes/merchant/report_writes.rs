@@ -41,36 +41,24 @@
 //!
 //! # Deliberate deferrals (precise reasons, never faked)
 //!
-//! - **Asset bundles** (`assetsZipBase64`, `required_assets` uploads, `merchant_report_asset_bundles`)
-//!   answer `501 MERCHANT_REPORT_ASSET_BUNDLES_UNSUPPORTED`. Reading the archive needs a ZIP reader
-//!   (`jszip` in TS) that the workspace does not carry, storing it needs the shared object-storage
-//!   asset port (`pg-objstore`, namespace `REPORT_STUDIO_ASSETS`) which `AppState` does not wire,
-//!   and the TS validator also checks magic bytes and comparison CSV/JSON contents. An assetless
-//!   spec (the common case) is fully verified and saved; a spec that *declares* `required_assets`
-//!   and attaches no archive gets the real `REQUIRED_ASSET_MISSING_FROM_ZIP` diagnostics.
-//! - **Execution and preview** answer `501 REPORT_ENGINE_EXECUTOR_UNAVAILABLE` /
-//!   `501 REPORT_ENGINE_PREVIEW_UNAVAILABLE` for now. `pg-report-engine` now exports the SQL
-//!   compiler, read-only executor, transform pipeline and mock preview
-//!   (`ReportExecutor::{prepare,finish,preview}`, `PostgresReadOnlyExecutor`), but wiring them here
-//!   still needs three pieces that do not exist in `core-rs` yet: the sqlx
-//!   `ReadOnlyConnector`/`ReadOnlySession` adapter (including enum-placeholder casts), the chrome
-//!   registry resolver for merchant-first defaults plus chrome asset data URLs, and the per-merchant
-//!   execution slot/result cache (`acquireMerchantExecutionSlot`, `merchantCacheKey`). This module
-//!   runs every validation, policy, tier, application-scope and compatibility check that precedes
-//!   execution and then stops at the executor boundary (details name the missing piece). No rows are
-//!   read, no money moves and no execution audit row is written on the 501 path.
+//! - **Asset bundles** are implemented in `report_host::assets`: the merchant line hashes the
+//!   concatenated file bytes (the TS `storeMerchantAssets` hash), the staff line hashes the
+//!   uploaded archive, both are content-addressed, sealed with `pgos1` into the shared vault
+//!   (`REPORT_STUDIO_ASSETS`), bound through `storage_object_id` + a `REPORT_ASSET_ENTRY` lock,
+//!   and re-read on publish/execute. Pre-v36 local-directory bundles are not readable (the vault
+//!   is required; documented deviation).
 //! - **Layer 5 of `verify`** (read-only dry-run simulation) is reported `SKIPPED` instead of
-//!   `PASSED`: it needs the same executor. Layers 1-4, the merchant tier limits, the policy
-//!   diagnostics and `authorityInference` are computed. `aiRepairPrompt` is omitted (it is built
-//!   from the released transcript builder, which needs the full diagnostic vocabulary).
+//!   `PASSED` on the verify route; `preview` and the catalog execute route run the real executor.
+//!   `aiRepairPrompt` is omitted (it is built from the released transcript builder, which needs
+//!   the full diagnostic vocabulary).
 //! - Zod **unknown-key stripping**: the stored spec keeps members the TS schema would have stripped
 //!   (the schema has no `.strict()`, so TS silently drops them). Applied defaults (`report.version`,
 //!   `classification`, `page_layout`, dataset `limit`/aliases, section defaults) are written the way
 //!   zod writes them.
 //!
 //! Deviation candidates reported to the coordinator: the structural/schema subset above, the
-//! `SKIPPED` layer 5, no `aiRepairPrompt`, asset bundles, executor/preview, and a malformed UUID
-//! path segment answering the route's 404 instead of the Prisma 500 (the P4 convention).
+//! `SKIPPED` layer 5, no `aiRepairPrompt`, and a malformed UUID path segment answering the route's
+//! 404 instead of the Prisma 500 (the P4 convention).
 
 #![forbid(unsafe_code)]
 
@@ -1374,7 +1362,8 @@ fn build_verification(
 
 /// `verifyMerchantSpec`: engine diagnostics + merchant tier limits + merchant policy diagnostics.
 ///
-/// `zip_attached` is `false` here: a supplied archive is rejected before this point (module doc).
+/// `zip_attached` and `files` describe the supplied archive: an assetless spec still gets real
+/// `REQUIRED_ASSET_MISSING_FROM_ZIP` diagnostics when it declares assets.
 fn verify_merchant_spec(
     raw_spec_json: &str,
     spec_bytes: usize,
@@ -3242,7 +3231,7 @@ async fn studio_preview_inner(
                 &["mode"],
                 "invalid_value",
                 "Invalid enum value; expected MOCK or LIVE",
-            ))
+            ));
         }
     };
     if let Some(locale) = optional_string(object, "locale")? {
@@ -3262,7 +3251,7 @@ async fn studio_preview_inner(
                 &["inputs"],
                 "invalid_type",
                 "Invalid input: expected object",
-            ))
+            ));
         }
     };
     let chrome = report_host::load_merchant_chrome_state(state, merchant_id).await?;
@@ -4379,7 +4368,7 @@ async fn save_chrome_transaction(
             "status": if publish { "PUBLISHED" } else { "VERIFIED" },
             "isDefaultForMerchant": make_default,
             "specSha256": spec_sha256,
-            "assetBundleId": Value::Null,
+            "assetBundleId": asset_bundle_id,
         }),
     )
     .await?;
@@ -4605,7 +4594,7 @@ async fn catalog_execute_inner(
                 &["inputs"],
                 "invalid_type",
                 "Invalid input: expected object",
-            ))
+            ));
         }
     };
     let locale = optional_string(object, "locale")?;
@@ -5373,6 +5362,38 @@ mod tests {
     }
 
     #[test]
+    fn verification_accepts_a_spec_with_a_supplied_png_bundle() {
+        let mut value = base_spec(1);
+        value["required_assets"] = json!([{
+            "asset_key": "brand",
+            "file_name": "logo.png",
+            "mime_type": "image/png",
+            "purpose": "VISUAL_IMAGE"
+        }]);
+        value["chrome"] = json!({ "header_mode": "NONE", "footer_mode": "NONE" });
+        value["inputs"] = json!([{
+            "key": "merchantId",
+            "label_i18n_key": "title",
+            "type": "entity_autocomplete",
+            "autocomplete": { "source": "merchants" }
+        }]);
+        let mut files = BTreeMap::new();
+        files.insert(
+            "logo.png".to_owned(),
+            vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4],
+        );
+        let raw = serde_json::to_string(&value).expect("json");
+        let report = verify_merchant_spec(&raw, raw.len(), true, true, &files);
+        assert_eq!(
+            report["valid"],
+            Value::Bool(true),
+            "diagnostics: {}",
+            report["diagnostics"]
+        );
+        assert_eq!(report["verifiedAssets"], json!([]));
+    }
+
+    #[test]
     fn routes_are_merchant_session_posts_with_the_report_limits() {
         let routes = routes();
         assert_eq!(routes.len(), 10);
@@ -5394,5 +5415,599 @@ mod tests {
                 .any(|authority| authority == "report_engine:author"
                     || authority == "report_engine:run"));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DB-gated tests: merchant/staff asset bundles, reuse, binding and execution resolution.
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod db_tests {
+    //! Real PostgreSQL + `FsBlobStore` + pgos1 keyring. Every test skips (`SKIP:` line) when
+    //! `postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test` is unreachable or is
+    //! not at schema 46. Fixtures use random ids and remove every row they create, including the
+    //! storage objects, locks, access logs, audit rows and rate events.
+
+    use std::sync::Arc;
+    use std::time::Duration as StdDuration;
+
+    use ntex::http::Method;
+    use ntex::web::test;
+    use ntex::web::types::Payload;
+    use pg_domain_auth::{Channel, Principal, PrincipalKind};
+    use pg_objstore::blob_store::FsBlobStore;
+    use pg_objstore::pgos1::KekKeyring;
+    use serde_json::{json, Value};
+    use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::config::CoreConfig;
+
+    const TEST_DB: &str = "postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test";
+    const MASTER: &str = "report-assets-db-test-master-key-0123456789";
+    const KEK: &str = "v1:2222222222222222222222222222222222222222222222222222222222222222";
+    const SCHEMA_VERSION: i32 = 46;
+
+    fn database_url() -> String {
+        std::env::var("PG_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .unwrap_or_else(|_| TEST_DB.to_owned())
+    }
+
+    async fn state_or_skip() -> Option<Arc<AppState>> {
+        let url = database_url();
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(StdDuration::from_secs(2))
+            .connect(&url)
+            .await
+            .ok()?;
+        let version: Option<i32> =
+            sqlx::query_scalar("SELECT version FROM schema_versions ORDER BY version DESC LIMIT 1")
+                .fetch_optional(&pool)
+                .await
+                .ok()
+                .flatten();
+        pool.close().await;
+        if version != Some(SCHEMA_VERSION) {
+            eprintln!(
+                "SKIP: test database schema version is {version:?}, expected {SCHEMA_VERSION}"
+            );
+            return None;
+        }
+        match AppState::connect(CoreConfig::for_tests(&url, MASTER)).await {
+            Ok(state) => Some(state),
+            Err(error) => {
+                eprintln!("SKIP: PostgreSQL is unreachable at {url}: {error}");
+                None
+            }
+        }
+    }
+
+    fn principal(user_id: Uuid, merchant_id: Uuid, role: &str, authorities: &[&str]) -> Principal {
+        Principal {
+            kind: PrincipalKind::Session,
+            user_id: Some(user_id.to_string()),
+            role: Some(role.to_owned()),
+            merchant_id: Some(merchant_id.to_string()),
+            application_id: None,
+            authorities: authorities
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            scopes: Vec::new(),
+            token_id: None,
+            token_plane: None,
+            session_jti: None,
+            session_exp: None,
+            session_channel: Some(Channel::Merchant),
+            app_scope_ids: Vec::new(),
+        }
+    }
+
+    async fn insert_user(state: &AppState) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO users (id, updated_at, email, role, authorities_map, is_maker, is_checker,
+                                mfa_required, status)
+             VALUES ($1, now(), $2, 'MERCHANT_ADMIN'::\"UserRole\", '[]'::jsonb, true, true, false,
+                     'ACTIVE')",
+        )
+        .bind(id)
+        .bind(format!("{id}@report-assets.local"))
+        .execute(&state.pools.main)
+        .await
+        .expect("insert user");
+        id
+    }
+
+    async fn insert_merchant(state: &AppState) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO merchants (id, updated_at, version, legal_name, trade_name, display_name,
+                                    onboarding_channel, country, status, contact_email)
+             VALUES ($1, now(), 1, 'Asset Test', 'Asset Test', 'Asset Test', 'SELF_SERVICE', 'LY',
+                     'ACTIVE', $2)",
+        )
+        .bind(id)
+        .bind(format!("{id}@report-assets.local"))
+        .execute(&state.pools.main)
+        .await
+        .expect("insert merchant");
+        id
+    }
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            writer
+                .start_file(
+                    *name,
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+                )
+                .expect("start");
+            writer.write_all(bytes).expect("write");
+        }
+        writer.finish().expect("finish").into_inner()
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        pg_crypto::encode_output(bytes, pg_crypto::OutputEncoding::Base64)
+    }
+
+    fn asset_spec(code: &str) -> Value {
+        json!({
+            "spec_kind": "REPORT_DESCRIPTOR",
+            "spec_version": REPORT_SPEC_VERSION,
+            "report": {
+                "code": code,
+                "category": "MERCHANT_SETTLEMENT",
+                "audience_scope": "MERCHANT_FACING",
+                "merchant_scope_input_key": "merchantId"
+            },
+            "i18n": {
+                "default_locale": "en",
+                "locales": {
+                    "en": { "title": "Asset report" },
+                    "ar": { "title": "تقرير الأصول" }
+                }
+            },
+            "chrome": { "header_mode": "NONE", "footer_mode": "NONE" },
+            "inputs": [{
+                "key": "merchantId",
+                "label_i18n_key": "title",
+                "type": "entity_autocomplete",
+                "autocomplete": { "source": "merchants" }
+            }],
+            "required_assets": [{
+                "asset_key": "brand",
+                "file_name": "logo.png",
+                "mime_type": "image/png",
+                "purpose": "VISUAL_IMAGE"
+            }],
+            "datasets": [{
+                "dataset_id": "dataset0",
+                "description": "rows",
+                "from_model": "payment_attempts",
+                "select": [{ "alias": "id", "column": "id" }],
+                "where": {
+                    "kind": "GROUP",
+                    "logic": "AND",
+                    "conditions": [
+                        {
+                            "kind": "PREDICATE",
+                            "column": "merchant_id",
+                            "op": "eq",
+                            "binding": { "source": "INPUT", "input_key": "merchantId" }
+                        },
+                        {
+                            "kind": "PREDICATE",
+                            "column": "created_at",
+                            "op": "between",
+                            "binding": {
+                                "source": "LITERAL",
+                                "value": ["2026-01-01", "2026-01-10"]
+                            }
+                        }
+                    ]
+                }
+            }],
+            "sections": [{
+                "section_type": "DATA_TABLE",
+                "section_id": "table",
+                "title_i18n_key": "title",
+                "dataset_id": "dataset0",
+                "columns": [{ "field": "id", "header_i18n_key": "title" }]
+            }]
+        })
+    }
+
+    fn post_request(path: &str, body: &Value) -> (ntex::web::HttpRequest, Payload) {
+        let (request, payload, ()) = test::TestRequest::default()
+            .method(Method::POST)
+            .uri(path)
+            .payload(body.to_string())
+            .to_http_parts();
+        (request, Payload(payload))
+    }
+
+    async fn respond(response: Result<ntex::web::HttpResponse, ApiError>) -> (u16, Value) {
+        match response {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let bytes = test::read_body(response).await;
+                (
+                    status,
+                    serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+                )
+            }
+            Err(error) => (
+                error.status,
+                json!({ "code": error.code, "message": error.message }),
+            ),
+        }
+    }
+
+    fn png() -> Vec<u8> {
+        vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]
+    }
+
+    async fn cleanup(
+        state: &AppState,
+        user: Uuid,
+        merchant: Uuid,
+        bundles: &[Uuid],
+        staff_bundles: &[Uuid],
+        objects: &[Uuid],
+    ) {
+        let _ = sqlx::query("DELETE FROM merchant_report_execution_audit WHERE merchant_id = $1")
+            .bind(merchant)
+            .execute(&state.pools.main)
+            .await;
+        let _ = sqlx::query("DELETE FROM merchant_report_rate_events WHERE merchant_id = $1")
+            .bind(merchant)
+            .execute(&state.pools.main)
+            .await;
+        let _ = sqlx::query("DELETE FROM merchant_report_specs WHERE merchant_id = $1")
+            .bind(merchant)
+            .execute(&state.pools.main)
+            .await;
+        for bundle in bundles {
+            let _ = sqlx::query("DELETE FROM merchant_report_asset_bundles WHERE id = $1")
+                .bind(bundle)
+                .execute(&state.pools.main)
+                .await;
+        }
+        for bundle in staff_bundles {
+            let _ = sqlx::query("DELETE FROM report_asset_bundle_entries WHERE bundle_id = $1")
+                .bind(bundle)
+                .execute(&state.pools.main)
+                .await;
+            let _ = sqlx::query("DELETE FROM report_asset_bundles WHERE id = $1")
+                .bind(bundle)
+                .execute(&state.pools.main)
+                .await;
+        }
+        for object in objects {
+            let _ = sqlx::query("DELETE FROM storage_object_access_logs WHERE object_id = $1")
+                .bind(object)
+                .execute(&state.pools.main)
+                .await;
+            let _ = sqlx::query("DELETE FROM storage_object_locks WHERE object_id = $1")
+                .bind(object)
+                .execute(&state.pools.main)
+                .await;
+            let _ = sqlx::query("DELETE FROM storage_objects WHERE id = $1")
+                .bind(object)
+                .execute(&state.pools.main)
+                .await;
+        }
+        if let Ok(mut connection) = state.pools.main.acquire().await {
+            let _ = sqlx::query("SET pgw.audit_retention = 'on'")
+                .execute(&mut *connection)
+                .await;
+            let _ = sqlx::query("DELETE FROM audit_log WHERE actor_id = $1")
+                .bind(user)
+                .execute(&mut *connection)
+                .await;
+        }
+        let _ = sqlx::query("DELETE FROM merchants WHERE id = $1")
+            .bind(merchant)
+            .execute(&state.pools.main)
+            .await;
+        let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user)
+            .execute(&state.pools.main)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn merchant_bundle_is_stored_reused_bound_and_available_to_execution() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let user = insert_user(&state).await;
+        let merchant = insert_merchant(&state).await;
+        let code = format!("asset-report-{}", Uuid::new_v4().simple());
+        let principal = principal(
+            user,
+            merchant,
+            "MERCHANT_ADMIN",
+            &["report_engine:author", "report_engine:run"],
+        );
+        let zip = zip_of(&[("logo.png", &png())]);
+        let body = json!({
+            "specJson": asset_spec(&code),
+            "assetsZipBase64": base64(&zip),
+        });
+        let (request, payload) =
+            post_request("/internal/merchant/report-engine/studio/specs", &body);
+        let (status, response) =
+            respond(studio_save_inner(&state, &request, Some(&principal), payload).await).await;
+        assert_eq!(status, 201, "{response}");
+        let spec_id: Uuid = response["id"]
+            .as_str()
+            .and_then(|v| Uuid::parse_str(v).ok())
+            .expect("spec id");
+
+        // Row shape: one merchant bundle, one encrypted object and one REPORT_ASSET_ENTRY lock.
+        let bundle = sqlx::query(
+            "SELECT b.id, b.storage_object_id, b.total_bytes, b.file_count, b.manifest_json, \
+                    s.namespace::text AS namespace, s.status::text AS status, s.retain_until, \
+                    s.staging_expires_at, s.uploaded_by_actor_type, s.owner_merchant_id \
+               FROM merchant_report_asset_bundles b \
+               JOIN storage_objects s ON s.id = b.storage_object_id \
+              WHERE b.merchant_id = $1",
+        )
+        .bind(merchant)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("bundle rows");
+        assert_eq!(bundle.len(), 1);
+        let bundle_row = &bundle[0];
+        let bundle_id: Uuid = bundle_row.try_get("id").expect("bundle id");
+        let object_id: Uuid = bundle_row.try_get("storage_object_id").expect("object id");
+        assert_eq!(
+            bundle_row.try_get::<String, _>("namespace").unwrap(),
+            "REPORT_STUDIO_ASSETS"
+        );
+        assert_eq!(bundle_row.try_get::<String, _>("status").unwrap(), "ACTIVE");
+        assert!(bundle_row
+            .try_get::<Option<DateTime<Utc>>, _>("retain_until")
+            .unwrap()
+            .is_some());
+        assert!(bundle_row
+            .try_get::<Option<DateTime<Utc>>, _>("staging_expires_at")
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            bundle_row
+                .try_get::<String, _>("uploaded_by_actor_type")
+                .unwrap(),
+            "SYSTEM_WORKER"
+        );
+        assert_eq!(
+            bundle_row
+                .try_get::<Option<Uuid>, _>("owner_merchant_id")
+                .unwrap(),
+            Some(merchant)
+        );
+        assert_eq!(bundle_row.try_get::<i32, _>("file_count").unwrap(), 1);
+        assert_eq!(
+            bundle_row.try_get::<i32, _>("total_bytes").unwrap(),
+            i32::try_from(png().len()).unwrap()
+        );
+        let manifest: Value = bundle_row.try_get("manifest_json").unwrap();
+        assert_eq!(manifest[0]["fileName"], "logo.png");
+        assert_eq!(manifest[0]["mimeType"], "image/png");
+        assert!(manifest[0].get("assetKey").is_none());
+        let lock: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM storage_object_locks \
+              WHERE object_id = $1 AND holder_type = 'REPORT_ASSET_ENTRY' AND holder_id = $2 \
+                AND released_at IS NULL",
+        )
+        .bind(object_id)
+        .bind(bundle_id.to_string())
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("lock count");
+        assert_eq!(lock, 1);
+        let entries: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM report_asset_bundle_entries WHERE bundle_id = $1",
+        )
+        .bind(bundle_id)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("entry count");
+        assert_eq!(
+            entries, 0,
+            "merchant bundles keep the JSON manifest, not entry rows"
+        );
+        let spec_bundle: Option<Uuid> =
+            sqlx::query_scalar("SELECT asset_bundle_id FROM merchant_report_specs WHERE id = $1")
+                .bind(spec_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("spec bundle");
+        assert_eq!(spec_bundle, Some(bundle_id));
+
+        // Reuse: the same content hashes to the same row, no second object.
+        let (request, payload) =
+            post_request("/internal/merchant/report-engine/studio/specs", &body);
+        let (status, second) =
+            respond(studio_save_inner(&state, &request, Some(&principal), payload).await).await;
+        assert_eq!(status, 201, "{second}");
+        let second_id: Uuid = second["id"]
+            .as_str()
+            .and_then(|v| Uuid::parse_str(v).ok())
+            .expect("second id");
+        let bundles: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM merchant_report_asset_bundles WHERE merchant_id = $1",
+        )
+        .bind(merchant)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("bundle count");
+        assert_eq!(bundles, 1);
+        let objects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM storage_objects WHERE owner_merchant_id = $1 \
+              AND namespace = 'REPORT_STUDIO_ASSETS'",
+        )
+        .bind(merchant)
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("object count");
+        assert_eq!(objects, 1);
+        let second_bundle: Option<Uuid> =
+            sqlx::query_scalar("SELECT asset_bundle_id FROM merchant_report_specs WHERE id = $1")
+                .bind(second_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("second spec bundle");
+        assert_eq!(second_bundle, Some(bundle_id));
+
+        // Publish re-verifies from the stored bundle and keeps the binding.
+        let (request, payload) = post_request(
+            &format!("/internal/merchant/report-engine/studio/specs/{second_id}/publish"),
+            &json!({}),
+        );
+        let (status, published) =
+            respond(studio_publish_inner(&state, &request, Some(&principal), payload).await).await;
+        assert_eq!(status, 200, "{published}");
+        assert_eq!(published["status"], "PUBLISHED");
+        let published_bundle: Option<Uuid> =
+            sqlx::query_scalar("SELECT asset_bundle_id FROM merchant_report_specs WHERE id = $1")
+                .bind(second_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("published bundle");
+        assert_eq!(published_bundle, Some(bundle_id));
+
+        // The stored archive decrypts and extracts (the publish/execute read path).
+        let root = std::env::temp_dir().join(format!("pg-report-assets-{}", Uuid::new_v4()));
+        let store = FsBlobStore::new(root).await.expect("fs store");
+        store.ensure_layout().await.expect("layout");
+        let access = host_assets::BlobAccess::Fs(Box::new(store));
+        let keyring = KekKeyring::parse(KEK, Some(1)).expect("keyring");
+        let files = host_assets::load_bundle_files_with(
+            &state,
+            bundle_id,
+            Some(merchant),
+            &access,
+            &keyring,
+        )
+        .await
+        .expect("stored files");
+        assert_eq!(files.get("logo.png"), Some(&png()));
+
+        // Execute resolves the bound bundle into `assetDataUrls`.
+        let (request, payload) = post_request(
+            &format!("/internal/merchant/report-engine/catalog/{code}/execute"),
+            &json!({ "inputs": { "merchantId": merchant.to_string() } }),
+        );
+        let (status, executed) =
+            respond(catalog_execute_inner(&state, &request, Some(&principal), payload).await).await;
+        if status == 503 && executed["code"] == "REPORT_READONLY_UNAVAILABLE" {
+            eprintln!("SKIP: the report read-only line is not configured for the execution leg");
+        } else {
+            assert_eq!(status, 200, "{executed}");
+            let url = executed["bundle"]["assetDataUrls"]["brand"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(url.starts_with("data:image/png;base64,"), "{url}");
+        }
+
+        cleanup(&state, user, merchant, &[bundle_id], &[], &[object_id]).await;
+    }
+
+    #[tokio::test]
+    async fn staff_bundle_writes_entries_and_is_reused() {
+        let Some(state) = state_or_skip().await else {
+            return;
+        };
+        let user = insert_user(&state).await;
+        let merchant = insert_merchant(&state).await;
+        let root = std::env::temp_dir().join(format!("pg-report-staff-assets-{}", Uuid::new_v4()));
+        let store = FsBlobStore::new(root).await.expect("fs store");
+        store.ensure_layout().await.expect("layout");
+        let access = host_assets::BlobAccess::Fs(Box::new(store));
+        let keyring = KekKeyring::parse(KEK, Some(1)).expect("keyring");
+        let required = vec![pg_report_engine::spec::RequiredAsset {
+            asset_key: "brand".to_owned(),
+            file_name: Some("logo.png".to_owned()),
+            mime_type: Some("image/png".to_owned()),
+            purpose: None,
+        }];
+        let zip = zip_of(&[
+            ("logo.png", &png()),
+            ("baseline.csv", b"code,value\nLYD,1\n"),
+        ]);
+        let staged = host_assets::stage_staff_assets_with(
+            &state,
+            user,
+            Some(&zip),
+            &required,
+            &access,
+            &keyring,
+        )
+        .await
+        .expect("staff staging");
+        let bundle_id = staged.asset_bundle_id.expect("bundle id");
+        assert_eq!(staged.file_count, 2);
+        assert_eq!(staged.manifest.len(), 2);
+        let entries: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT relative_path, byte_size FROM report_asset_bundle_entries \
+              WHERE bundle_id = $1 ORDER BY relative_path",
+        )
+        .bind(bundle_id)
+        .fetch_all(&state.pools.main)
+        .await
+        .expect("entries");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "baseline.csv");
+        let bundle_sha: String =
+            sqlx::query_scalar("SELECT bundle_sha256 FROM report_asset_bundles WHERE id = $1")
+                .bind(bundle_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("bundle sha");
+        assert_eq!(bundle_sha, pg_report_engine::sha256::digest_hex(&zip));
+
+        let again = host_assets::stage_staff_assets_with(
+            &state,
+            user,
+            Some(&zip),
+            &required,
+            &access,
+            &keyring,
+        )
+        .await
+        .expect("staff staging reuse");
+        assert_eq!(again.asset_bundle_id, Some(bundle_id));
+        let bundles: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM report_asset_bundles WHERE bundle_sha256 = $1",
+        )
+        .bind(bundle_sha.as_str())
+        .fetch_one(&state.pools.main)
+        .await
+        .expect("bundle count");
+        assert_eq!(bundles, 1);
+        let files = host_assets::load_bundle_files_with(&state, bundle_id, None, &access, &keyring)
+            .await
+            .expect("staff files");
+        assert_eq!(files.get("logo.png"), Some(&png()));
+        let object_id: Uuid =
+            sqlx::query_scalar("SELECT storage_object_id FROM report_asset_bundles WHERE id = $1")
+                .bind(bundle_id)
+                .fetch_one(&state.pools.main)
+                .await
+                .expect("staff object");
+
+        cleanup(&state, user, merchant, &[], &[bundle_id], &[object_id]).await;
     }
 }

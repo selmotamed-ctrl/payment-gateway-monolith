@@ -170,6 +170,45 @@ impl AuthService {
         &self.revocations
     }
 
+    /// Verify the bearer session token again for a route guard that only has the resolved
+    /// [`Principal`] (the MFA re-check of S-SEC-04). The token already passed
+    /// [`AuthService::authenticate`]; this is a signature/claims read, not a new authority.
+    ///
+    /// # Errors
+    /// `401 SESSION_INVALID` when the token is not a valid session (API tokens never reach this
+    /// helper: the route guard skips them explicitly).
+    pub fn verify_session_claims(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<pg_domain_auth::VerifiedSession, ApiError> {
+        verify_session(token, &self.master_key, None, now)
+            .map_err(|_| api_error(AuthError::session_invalid()))
+    }
+
+    /// `users.mfaRequired` for the principal's user, read on demand by the MFA route guard.
+    ///
+    /// A row that no longer exists fails closed as `401 SESSION_USER_MISSING` (the session
+    /// resolver has already proven it existed during this request; a concurrent deletion must not
+    /// turn into an MFA bypass).
+    ///
+    /// # Errors
+    /// `401 SESSION_USER_MISSING` for a token principal or a missing user; `500 SERVER_ERROR` when
+    /// the database read fails.
+    pub async fn mfa_required_for(&self, principal: &Principal) -> Result<bool, ApiError> {
+        let Some(user_id) = principal.user_id.as_deref() else {
+            return Err(api_error(AuthError::session_user_missing()));
+        };
+        let id = user_id
+            .parse::<uuid::Uuid>()
+            .map_err(|_| api_error(AuthError::session_user_missing()))?;
+        let user = pg_db::find_user(&self.pool, id)
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| api_error(AuthError::session_user_missing()))?;
+        Ok(user.mfa_required)
+    }
+
     /// `authenticate(request)`: choose the token family and resolve the principal.
     pub async fn authenticate(&self, headers: &HeaderMap, now: DateTime<Utc>) -> AuthResult {
         let token = bearer_token(headers).ok_or_else(|| api_error(AuthError::auth_required()))?;

@@ -15,6 +15,7 @@
 // struct; boxing every `Result` would obscure the request handlers for a 152-byte value.
 #![allow(clippy::result_large_err)]
 
+#[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

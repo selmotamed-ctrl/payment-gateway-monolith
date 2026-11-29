@@ -1,0 +1,31 @@
+{
+  "generated_at": "1970-01-01T00:00:00.000Z",
+  "source": "core-back/engine/reportStudio/merchantHostConfig.ts + lib/reportEngineSdk/transcript/**",
+  "assets": {
+    "filename": "report-engine-ai-transcript-v1.1.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "engineVersion": "1.0.0",
+    "transcriptVersion": "1.1",
+    "markdown_file": "report-merchant-assets.md",
+    "sha256": "c119523e932c97c282ffba045eb2cc5f348e48c5ab63e6841f1dc40ccb1247fd"
+  },
+  "no_assets": {
+    "filename": "report-engine-ai-transcript-v1.1.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "engineVersion": "1.0.0",
+    "transcriptVersion": "1.1",
+    "markdown_file": "report-merchant-no-assets.md",
+    "sha256": "deec3eb1afe437e0c372805b4bb1a7e6a669c993fb12e4f7f4d27c59db9ac30e"
+  },
+  "chrome": {
+    "filename": "chrome-engine-ai-transcript-v1.1.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "engineVersion": "1.0.0",
+    "transcriptVersion": "1.1",
+    "markdown_file": "chrome-merchant.md",
+    "sha256": "49123be64d876ee8bb137aada955ae05b06b5c3380637f3d55898a88605f0e24"
+  }
+}
