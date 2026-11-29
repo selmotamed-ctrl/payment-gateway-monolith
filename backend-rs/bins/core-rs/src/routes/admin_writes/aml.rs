@@ -22,14 +22,14 @@
 //! an error log.
 //!
 //! **Deferred pieces (hand-off notes; `bin/core-rs` ownership is outside this module).**
-//! The XSD compiler/blueprint validator, XML/DOCX simulation and body-supplied XLSX template
-//! analysis are wired (`/report-schemas/validate` for XML, `/compile`, `/simulate` for XML/DOCX,
-//! `/template/analyze` with a base64 body); the rest are not:
+//! The XSD compiler/blueprint validator, XML/DOCX/XLSX simulation, workbook preview and
+//! body-supplied XLSX template analysis are wired (`/report-schemas/validate` for XML, `/compile`,
+//! `/simulate`, `/workbook/preview`, `/template/analyze` with a base64 body). The rest are not:
 //!
-//! - `/validate` with a `context`, `/workbook/preview`, XLSX simulation and the stored-template
-//!   paths (`/template/analyze` without a body, `/template/upload`, `/template`) still need the
-//!   canonical-context adapter and the object-store template reader; they answer
-//!   `REPORT_SCHEMA_RENDERER_NOT_PORTED` / `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`.
+//! - `/validate` with a `context` and the stored-template paths (`/template/analyze` without a
+//!   body, `/template/upload`, `/template`, template-backed XLSX simulation/preview) still need
+//!   the object-store template reader; they answer `REPORT_SCHEMA_RENDERER_NOT_PORTED` /
+//!   `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`.
 //! - `/generate-output` answers `501 REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`.
 //! - `/report-schemas/:id/sample-context` supports the stored `SCHEMA` source; the derived context
 //!   builder (`buildCanonicalReportContext`) is not ported (`REPORT_CONTEXT_BUILDER_NOT_PORTED`).
@@ -4194,14 +4194,128 @@ async fn schema_simulate_impl(
                 "validation": { "valid": issues.is_empty(), "issues": issues },
             }))
         }
-        _ => Err(not_ported(
-            "REGULATORY_OUTPUT_GENERATOR_NOT_PORTED",
-            "XLSX simulation needs the canonical report context adapter, which is not ported",
-        )),
+        _ => {
+            if opt_get::<Uuid>(&row, "template_object_id")?.is_some() {
+                return Err(not_ported(
+                    "REPORT_SCHEMA_RENDERER_NOT_PORTED",
+                    "Template-backed XLSX simulation needs the object-store template reader, which is not ported",
+                ));
+            }
+            let schema: pg_office::WorkbookSchema =
+                serde_json::from_value(compiled).map_err(|_| {
+                    ApiError::new(
+                        409,
+                        "REPORT_SCHEMA_NOT_COMPILED",
+                        "The XLSX schema has not been compiled yet",
+                    )
+                })?;
+            let render_context = workbook_render_context(&schema, &context);
+            let (buffer, issues) = pg_office::render_generated_workbook(&schema, &render_context)
+                .map_err(|_| ApiError::server_error())?;
+            let issues: Vec<Value> = issues
+                .into_iter()
+                .map(|issue| {
+                    json!({
+                        "severity": "error",
+                        "path": issue.path,
+                        "message": issue.message,
+                    })
+                })
+                .collect();
+            ok(json!({
+                "format": "XLSX",
+                "contentBase64": pg_crypto::encode_output(&buffer, pg_crypto::OutputEncoding::Base64),
+                "validation": { "valid": issues.is_empty(), "issues": issues },
+            }))
+        }
     }
 }
 
-/// Builds [`pg_office::DocxRenderContext`] from the raw report context (`documentXml` in TS).
+/// Builds [`pg_office::WorkbookRenderContext`] from the raw report context (`renderRegulatoryWorkbook`).
+fn workbook_render_context(
+    schema: &pg_office::WorkbookSchema,
+    context: &Value,
+) -> pg_office::WorkbookRenderContext {
+    use pg_office::{CellInput, WorkbookRenderContext};
+    let mut render = WorkbookRenderContext::default();
+    for sheet in &schema.sheets {
+        let Some(Value::Array(rows)) =
+            pg_compliance::generator::resolve_path(context, Some(&sheet.rows.repeat_over)).cloned()
+        else {
+            continue;
+        };
+        let rows: Vec<std::collections::BTreeMap<String, CellInput>> = rows
+            .iter()
+            .map(|row| {
+                sheet
+                    .columns
+                    .iter()
+                    .filter_map(|column| {
+                        let value = pg_compliance::generator::resolve_path(row, Some(&column.key))?;
+                        let cell = match value {
+                            Value::String(text) => CellInput::Text(text.clone()),
+                            Value::Number(number) => CellInput::Number(number.as_f64()?),
+                            Value::Bool(flag) => CellInput::Boolean(*flag),
+                            _ => return None,
+                        };
+                        Some((column.key.clone(), cell))
+                    })
+                    .collect()
+            })
+            .collect();
+        render.rows.insert(sheet.rows.repeat_over.clone(), rows);
+    }
+    let narrative = context.get("narrative");
+    for section in &schema.narrative_sections {
+        let Some(value) = narrative.and_then(|narrative| narrative.get(&section.key)) else {
+            continue;
+        };
+        let text = match value {
+            Value::String(text) => text.clone(),
+            other if !other.is_null() => other.to_string(),
+            _ => String::new(),
+        };
+        if !text.trim().is_empty() {
+            render.narrative.insert(section.key.clone(), text);
+        }
+    }
+    for validation in &schema.validations {
+        match validation.kind.as_str() {
+            "TOTAL_MATCH" => {
+                if let Some(Value::Number(number)) = validation
+                    .context_path
+                    .as_deref()
+                    .and_then(|path| pg_compliance::generator::resolve_path(context, Some(path)))
+                {
+                    if let Some(value) = number.as_f64() {
+                        render
+                            .validation_values
+                            .insert(validation.id.clone(), value);
+                    }
+                }
+            }
+            "REQUIRED_SECTION" => {
+                let present = match validation.value.as_ref() {
+                    Some(pg_office::ValidationValue::Text(key)) => narrative
+                        .and_then(|narrative| narrative.get(key))
+                        .is_some_and(|value| !value.to_string().trim().is_empty()),
+                    _ => validation
+                        .context_path
+                        .as_deref()
+                        .and_then(|path| {
+                            pg_compliance::generator::resolve_path(context, Some(path))
+                        })
+                        .is_some_and(|value| !value.to_string().trim().is_empty()),
+                };
+                render
+                    .validation_present
+                    .insert(validation.id.clone(), present);
+            }
+            _ => {}
+        }
+    }
+    render
+}
 fn docx_render_context(
     schema: &pg_office::DocxNarrativeSchema,
     context: &Value,
@@ -4267,9 +4381,9 @@ async fn schema_workbook_preview_impl(
     let id = path_id(request, "/internal/admin/aml/report-schemas/", 0)?;
     let body = optional_object(&read_json(payload).await?)?;
     reject_unknown(&body, &["context"])?;
-    if optional_record(&body, "context")?.is_none() {
+    let Some(context) = optional_record(&body, "context")? else {
         return Err(invalid_field("context", "invalid_type", "Required"));
-    }
+    };
     let row = load_schema_row(&state.pools.main, id).await?;
     let format: String = get(&row, "format")?;
     if format == "XML" {
@@ -4279,10 +4393,65 @@ async fn schema_workbook_preview_impl(
             "This schema is not an XLSX workbook",
         ));
     }
-    Err(not_ported(
-        "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-        "Workbook previews need the office renderer, which is not linked into this service build",
-    ))
+    let context = Value::Object(context);
+    let compiled: Value = get(&row, "compiled_definition_json")?;
+    if format == "DOCX" {
+        let schema: pg_office::DocxNarrativeSchema =
+            serde_json::from_value(compiled).map_err(|_| {
+                ApiError::new(
+                    409,
+                    "REPORT_SCHEMA_NOT_COMPILED",
+                    "The DOCX schema has not been compiled yet",
+                )
+            })?;
+        let render_context = docx_render_context(&schema, &context);
+        let (buffer, issues) = pg_office::render_regulatory_docx(&schema, &render_context)
+            .map_err(|_| ApiError::server_error())?;
+        let issues: Vec<Value> = issues
+            .into_iter()
+            .map(|issue| {
+                json!({
+                    "severity": "error",
+                    "path": issue.path,
+                    "message": issue.message,
+                })
+            })
+            .collect();
+        return ok(json!({
+            "contentBase64": pg_crypto::encode_output(&buffer, pg_crypto::OutputEncoding::Base64),
+            "validation": { "valid": issues.is_empty(), "issues": issues },
+        }));
+    }
+    if opt_get::<Uuid>(&row, "template_object_id")?.is_some() {
+        return Err(not_ported(
+            "REPORT_SCHEMA_RENDERER_NOT_PORTED",
+            "Template-backed workbook previews need the object-store template reader, which is not ported",
+        ));
+    }
+    let schema: pg_office::WorkbookSchema = serde_json::from_value(compiled).map_err(|_| {
+        ApiError::new(
+            409,
+            "REPORT_SCHEMA_NOT_COMPILED",
+            "The XLSX schema has not been compiled yet",
+        )
+    })?;
+    let render_context = workbook_render_context(&schema, &context);
+    let (buffer, issues) = pg_office::render_generated_workbook(&schema, &render_context)
+        .map_err(|_| ApiError::server_error())?;
+    let issues: Vec<Value> = issues
+        .into_iter()
+        .map(|issue| {
+            json!({
+                "severity": "error",
+                "path": issue.path,
+                "message": issue.message,
+            })
+        })
+        .collect();
+    ok(json!({
+        "contentBase64": pg_crypto::encode_output(&buffer, pg_crypto::OutputEncoding::Base64),
+        "validation": { "valid": issues.is_empty(), "issues": issues },
+    }))
 }
 
 async fn schema_template_analyze_impl(
@@ -7522,6 +7691,55 @@ mod tests {
         let rows = render.tables.get("timeline").expect("timeline rows");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].get("event").map(String::as_str), Some("contained"));
+    }
+
+    #[test]
+    fn workbook_render_context_resolves_rows_narrative_and_validations() {
+        let schema: pg_office::WorkbookSchema = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "mode": "GENERATED",
+            "sheets": [{
+                "name": "Transactions",
+                "order": 1,
+                "columns": [
+                    { "key": "reference", "header": "Reference", "type": "string", "required": true },
+                    { "key": "amount", "header": "Amount", "type": "number", "required": true }
+                ],
+                "rows": { "repeatOver": "transactions" },
+                "totals": [{ "column": "amount", "function": "sum" }]
+            }],
+            "narrativeSections": [{ "key": "risk", "title": "Risk", "required": true }],
+            "validations": [
+                { "id": "total", "type": "TOTAL_MATCH", "contextPath": "aggregate.total", "column": "amount" },
+                { "id": "risk-present", "type": "REQUIRED_SECTION", "value": "risk" }
+            ]
+        }))
+        .expect("workbook schema");
+        let context = json!({
+            "transactions": [
+                { "reference": "T-1", "amount": 12.5 },
+                { "reference": "T-2", "amount": "7.5" }
+            ],
+            "narrative": { "risk": "Low" },
+            "aggregate": { "total": 20 }
+        });
+        let render = workbook_render_context(&schema, &context);
+        let rows = render.rows.get("transactions").expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].get("reference"),
+            Some(&pg_office::CellInput::Text("T-1".to_owned()))
+        );
+        assert_eq!(
+            rows[1].get("amount"),
+            Some(&pg_office::CellInput::Text("7.5".to_owned()))
+        );
+        assert_eq!(
+            render.narrative.get("risk").map(String::as_str),
+            Some("Low")
+        );
+        assert_eq!(render.validation_values.get("total"), Some(&20.0));
+        assert_eq!(render.validation_present.get("risk-present"), Some(&true));
     }
 
     #[test]
