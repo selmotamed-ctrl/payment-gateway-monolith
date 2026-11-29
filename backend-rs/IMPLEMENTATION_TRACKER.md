@@ -319,12 +319,14 @@ modules.
 
 Still open (unchanged by this wave):
 
-- The regulatory **authoring routes** answer the documented 501s: XML `validate`, `compile`,
-  `simulate`, `workbook/preview`, `template/*` analysis and `generate-output`
-  (`REPORT_SCHEMA_RENDERER_NOT_PORTED`, `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`,
-  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`), and `/sample-context` for derived contexts
-  (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). The crates they need now exist; the handlers still need
-  the schema/payload reads and response mapping.
+- The regulatory **authoring routes** are partially wired: the XSD compiler and blueprint validator
+  now serve `/report-schemas/validate` for XML and `POST /report-schemas/:id/compile`
+  (`REGULATORY_REPORT_SCHEMA_COMPILED`). XML/office previews with a `context` (`/simulate`,
+  `/workbook/preview`, `/validate` with `context`), the XLSX template lifecycle (`/template/*`)
+  and `/generate-output` still answer `REPORT_SCHEMA_RENDERER_NOT_PORTED`,
+  `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED` and `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`;
+  derived `/sample-context` answers `REPORT_CONTEXT_BUILDER_NOT_PORTED`. The crates they need now
+  exist; the handlers still need the schema/payload reads and response mapping.
 - Filing dispatch checks the endpoint and refuses non-public addresses but does not pin the
   connection to the checked address (residual SSRF window) until `pg-egress` is wired.
 - `pg-gov-exec` executes only `AML_CASE` from the reporting approval family.
@@ -362,7 +364,7 @@ The stopped wave-5 tree plus the repairs above was re-verified from a clean buil
 cd backend-rs
 cargo fmt --all --check                       # clean
 cargo clippy --workspace --all-targets -- -D warnings   # 0 warnings
-cargo test --workspace --no-fail-fast         # 144 targets, 3,856 tests, 0 failures
+cargo test --workspace --no-fail-fast         # 144 targets, 3,857 tests, 0 failures
 cargo build --release --workspace             # 9m15s, all nine binaries
 bun tools/codegen/gen.ts --check              # 123 models / 131 enums / schema 46
 bun tools/route-inventory/index.ts --check    # regenerated: 611 routes, +MFA_REQUIRED/+MERCHANT_SCOPE_REQUIRED
@@ -525,6 +527,8 @@ coordinator. Use `[dependencies] name = { workspace = true }` only for crates al
   into the request path and boot, the mock gateway + gateway probes, Redis realtime bus, the 51st
   retention migration and audit/log histories, `ledger`/`comms`/`seed synthetic` CLIs and the
   academy content move. Repaired the defects found on integration and re-ran the full gate:
-  fmt/clippy clean, 144 targets / 3,856 tests / 0 failures, release build, codegen, route inventory
-  (regenerated), golden, seed-snapshot and report-transcript `--check`. Remaining: AML authoring
-  route 501s, filing address pinning, reporting approval execution, parity replay, labs, cutover.
+  fmt/clippy clean, 144 targets / 3,857 tests / 0 failures, release build, codegen, route inventory
+  (regenerated), golden, seed-snapshot and report-transcript `--check`. A follow-up wired the XSD
+  compiler/blueprint validator into `/report-schemas/validate` (XML) and
+  `POST /report-schemas/:id/compile`. Remaining: previews/template/output 501s, filing address
+  pinning, reporting approval execution, parity replay, labs, cutover.

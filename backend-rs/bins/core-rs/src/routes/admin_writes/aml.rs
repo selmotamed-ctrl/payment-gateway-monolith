@@ -22,14 +22,13 @@
 //! an error log.
 //!
 //! **Deferred pieces (hand-off notes; `bin/core-rs` ownership is outside this module).**
-//! `bins/core-rs/Cargo.toml` does not yet depend on `pg-compliance`, `pg-office` or `pg-egress`,
-//! so the XSD compiler, the XLSX/DOCX renderer and the pinned filing transport are unreachable:
+//! The XSD compiler and blueprint validator are wired (`/report-schemas/validate` for XML,
+//! `POST /report-schemas/:id/compile`); the renderer/generator legs are not:
 //!
-//! - Add `pg-compliance`, `pg-office` and `pg-egress` (`{ workspace = true }`) to `core-rs` to
-//!   finish the schema authoring and generation legs.
-//! - Until then, XSD compile/XML validate (`/report-schemas/validate` for XML, `/compile`,
-//!   `/simulate`, `/workbook/preview`, `/template/*` analysis) answer
-//!   `501 REPORT_SCHEMA_RENDERER_NOT_PORTED`; `/generate-output` answers
+//! - XML/office previews with a `context` (`/validate` with `context`, `/simulate`,
+//!   `/workbook/preview`) and the XLSX template lifecycle (`/template/analyze`, `/template/upload`,
+//!   `/template`) still answer `501 REPORT_SCHEMA_RENDERER_NOT_PORTED` /
+//!   `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`; `/generate-output` answers
 //!   `501 REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`.
 //! - `/report-schemas/:id/sample-context` supports the stored `SCHEMA` source; the derived context
 //!   builder (`buildCanonicalReportContext`) is not ported (`REPORT_CONTEXT_BUILDER_NOT_PORTED`).
@@ -3371,11 +3370,29 @@ fn validate_schema_definition(
             }))
         }
         "XML" => {
-            let _ = mapping;
-            Err(not_ported(
-                "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-                "The XSD compiler is not linked into this service build",
-            ))
+            let compiled = pg_compliance::xml::compile_schema(definition_text)
+                .map_err(|error| ApiError::new(400, error.code(), error.to_string()))?;
+            let blueprint = pg_compliance::generator::Blueprint::from_value(mapping);
+            let issues = pg_compliance::generator::validate_blueprint(&compiled, &blueprint);
+            let has_error = issues
+                .iter()
+                .any(|issue| issue.get("severity").and_then(Value::as_str) == Some("error"));
+            let compiled = serde_json::to_value(&compiled).map_err(|_| ApiError::server_error())?;
+            let paths = compiled
+                .get("paths")
+                .and_then(Value::as_object)
+                .map_or(0, serde_json::Map::len);
+            let code_lists = compiled
+                .get("codeLists")
+                .and_then(Value::as_object)
+                .map_or(0, serde_json::Map::len);
+            Ok(json!({
+                "valid": !has_error,
+                "issues": issues,
+                "compiled": compiled,
+                "preview": Value::Null,
+                "summary": { "paths": paths, "codeLists": code_lists },
+            }))
         }
         _ => Err(invalid_field(
             "format",
@@ -4040,7 +4057,7 @@ async fn schema_compile_impl(
     principal: Option<&Principal>,
     _payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
-    let _ = reporting_authority(principal)?;
+    let principal = reporting_authority(principal)?;
     let id = path_id(request, "/internal/admin/aml/report-schemas/", 0)?;
     let row = load_schema_row(&state.pools.main, id).await?;
     let status: String = get(&row, "status")?;
@@ -4058,10 +4075,57 @@ async fn schema_compile_impl(
             "Only XML schemas can be compiled as XSD",
         ));
     }
-    Err(not_ported(
-        "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-        "The XSD compiler is not linked into this service build",
-    ))
+    let definition_text: String = opt_get(&row, "definition_text")?.unwrap_or_default();
+    if definition_text.is_empty() {
+        return Err(ApiError::new(
+            400,
+            "REPORT_SCHEMA_NOT_XML",
+            "Only XML schemas can be compiled as XSD",
+        ));
+    }
+    let definition_sha256: String = get(&row, "definition_sha256")?;
+    let compiled = pg_compliance::xml::compile_schema(&definition_text)
+        .map_err(|error| ApiError::new(400, error.code(), error.to_string()))?;
+    let compiled_value = serde_json::to_value(&compiled).map_err(|_| ApiError::server_error())?;
+    let actor = actor_from_request(principal, request)?;
+    let mut transaction = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    sqlx::query(
+        "UPDATE regulatory_report_schemas \
+         SET compiled_definition_json = $1::jsonb, compiled_from_sha256 = $2, updated_at = $3 \
+         WHERE id = $4::uuid",
+    )
+    .bind(&compiled_value)
+    .bind(&definition_sha256)
+    .bind(now_naive())
+    .bind(id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    write_support::write_audit_on(
+        &mut transaction,
+        &actor,
+        audit_enabled(state),
+        "REGULATORY_REPORT_SCHEMA_COMPILED",
+        "REGULATORY_REPORT_SCHEMA",
+        &id.to_string(),
+        json!({}),
+        json!({
+            "paths": compiled.paths.len(),
+            "codeLists": compiled.code_lists.len(),
+        }),
+    )
+    .await?;
+    transaction
+        .commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let row = load_schema_row(&state.pools.main, id).await?;
+    ok(json!({ "schema": schema_row(&row)?, "compiled": compiled_value }))
 }
 
 async fn schema_simulate_impl(
@@ -7269,6 +7333,34 @@ async fn report_file_impl(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn xml_schema_validation_compiles_the_xsd_and_reports_paths() {
+        let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified"><xs:element name="Report"><xs:complexType><xs:sequence><xs:element name="Amount" type="xs:decimal"/></xs:sequence></xs:complexType></xs:element></xs:schema>"#;
+        let result = validate_schema_definition("XML", xsd, &json!({})).expect("valid");
+        assert_eq!(result["valid"], true);
+        assert!(result["summary"]["paths"].as_u64().unwrap_or(0) >= 2);
+        assert_eq!(result["preview"], Value::Null);
+        assert_eq!(result["compiled"]["rootElement"]["name"], "Report");
+
+        let unknown_path = json!({
+            "fieldBindings": [{
+                "xsdPath": "/NotThere",
+                "sourceKind": "CONSTANT",
+                "constantValue": "x"
+            }]
+        });
+        let invalid = validate_schema_definition("XML", xsd, &unknown_path).expect("analysis");
+        assert_eq!(invalid["valid"], false);
+        assert!(invalid["issues"]
+            .as_array()
+            .is_some_and(|issues| issues.iter().any(|issue| issue["path"] == "/NotThere")));
+
+        let broken = validate_schema_definition("XML", "<not-xsd/>", &json!({}))
+            .expect_err("invalid XSD is refused");
+        assert_eq!(broken.status, 400);
+        assert_eq!(broken.code, "XSD_ROOT_INVALID");
+    }
 
     #[test]
     fn mime_detector_matches_the_typescript_fallbacks() {

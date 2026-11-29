@@ -99,7 +99,7 @@ gaps:
   - P5 money-path HTTP routes are mounted and wire `pg-guard`/`pg-flow-engine`/`pg-ledger`; full fake-rail journey parity, the Redis realtime SSE bus, shadow replay and exact confirm/inbound vectors are still verification work.
   - P6 registers 24 of the 28 TS workers (12 earlier, 6 compliance, 5 lifecycle, 4 platform minus duplicates); KYB scan content, regulatory report cipher/generator, audit anchor signer and AuditShipper ports remain.
   - P7 `pg-gov-exec` executes commerce + finance subjects; regulatory report/filing adapter/reporting rule/backup policy/gateway version/legal hold approval branches return 501 until their route owners land them.
-  - P8 has the report executor/compiler/transforms, Studio writes, the byte-exact authoring/migration transcripts and asset bundles; chrome resolution and `SERVER_PDF` remain. The `pg-compliance`/`pg-office` authoring crates exist but the AML authoring routes are not wired to them (501 codes recorded above). P9 has base + synthetic seeder slices and the business CLIs/migrator, but generators 06-09 and object-storage enrichment remain.
+  - P8 has the report executor/compiler/transforms, Studio writes, the byte-exact authoring/migration transcripts and asset bundles; chrome resolution and `SERVER_PDF` remain. The `pg-compliance`/`pg-office` authoring crates exist and the XSD validate/compile pair is wired; the previews, template lifecycle and output generator still return 501. P9 has base + synthetic seeder slices and the business CLIs/migrator, but generators 06-09 and object-storage enrichment remain.
   - P10 cutover, the parity/shadow harness, the two-machine/object-storage labs and `cargo deny`/`cargo sqlx prepare` CI gates are not done.
   - D5 provisioner execution is refused until D1 converges; D5-T06 HA, D5-T07 observability, D6 and the deploy stress/lab runs remain.
   - S-DB-01/S-SEC-03/S-SEC-04/S-SEC-07/S-OPS-01/04/05 are ported and wired in Rust and patched in TS. S-DB-02 (retention role/purge) is a Rust-only 51st migration; the TS deploy does not apply it yet. S-SEC-02 (fail-closed merchant scope) is implemented by the Rust `require_merchant_scope` contract but route adoption should be re-audited.
@@ -114,7 +114,7 @@ gaps:
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-29): **144 test targets / 3,856 tests pass with 0 failures**,
+Current Rust tree (verified 2026-11-29): **144 test targets / 3,857 tests pass with 0 failures**,
 `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean, all
 nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot/report-transcript
 `--check` gates pass.
@@ -156,12 +156,14 @@ nine release binaries build, and the codegen/route-inventory/golden/seed-snapsho
   (`tools/report-transcripts/gen.ts --check`, `tests/report_transcripts.rs`).
   `pg-compliance` also carries the generic XSD→XML generator/blueprint validator and the seven
   provisional CBL schemas; `pg-office` carries the XLSX template analyzer, workbook renderer and
-  DOCX renderer. The AML **authoring routes** are not wired to these crates yet: XML `validate`,
-  `compile`, `simulate`, `workbook/preview`, `template/*` analysis, `generate-output` and derived
-  `sample-context` still answer 501 (`REPORT_SCHEMA_RENDERER_NOT_PORTED`,
-  `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`, `REPORT_CONTEXT_BUILDER_NOT_PORTED`,
-  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`). Filing dispatch refuses non-public addresses but does
-  not pin the connection to the checked address until `pg-egress` is wired.
+  DOCX renderer. The XSD compiler and blueprint validator are wired into
+  `/report-schemas/validate` for XML and `POST /report-schemas/:id/compile`. The remaining AML
+  **authoring** legs still answer 501: XML/office previews with a `context`, `simulate`,
+  `workbook/preview`, the XLSX `template/*` lifecycle, `generate-output`
+  (`REPORT_SCHEMA_RENDERER_NOT_PORTED`, `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`,
+  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`) and derived `sample-context`
+  (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). Filing dispatch refuses non-public addresses but does not
+  pin the connection to the checked address until `pg-egress` is wired.
 - **P9/P10 seeds and migrator.** Base seeders with committed snapshots + idempotent DB test,
   synthetic seeder vertical slice (89 tests + DB audit), the 51-entry Prisma-compatible migrator
   (50 imported Prisma migrations plus the Rust-only `20261129160000_retention_role_and_purge`)
