@@ -1,0 +1,14 @@
+{
+  "name": "payment-gateway-uat-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Story-Driven UAT Studio (SPA + Backend) for the Payment Gateway Monolith (TS & Rust/ntex Parity)",
+  "scripts": {
+    "build": "bun run web/build.ts",
+    "start": "bun run build && bun run server/index.ts",
+    "dev": "bun --watch server/index.ts",
+    "test": "bun test",
+    "typecheck": "bunx --bun tsc --noEmit"
+  }
+}

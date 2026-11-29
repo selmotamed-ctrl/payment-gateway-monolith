@@ -1,0 +1,264 @@
+import type { PortalId, RustParityStatus, StepVerdict } from "./api.ts";
+
+export type Locale = "en" | "ar";
+
+const EN: Record<string, string> = {
+  appTitle: "UAT Studio",
+  appSubtitle: "Payment Gateway Monolith",
+  navDashboard: "Dashboard",
+  navStory: "Story Mode",
+  navDataLab: "Data Lab",
+  navCoverage: "Coverage",
+  navExport: "Parity & Export",
+  searchTrigger: "Search Acts, Steps, Workers, Bugs…",
+  themeDark: "Dark",
+  themeLight: "Light",
+  langToggle: "العربية",
+
+  // Dashboard
+  continueStory: "Continue Story",
+  newRun: "+ New UAT Run",
+  runSettings: "Run Settings",
+  stepProgress: "Story Step Progress",
+  checkProgress: "Sub-Check Mastery",
+  liveStackHealth: "Live Stack Health & Portals",
+  probeLiveStack: "Probe Live Stack",
+  probing: "Probing…",
+  notProbedYet: "Click “Probe Live Stack” to test real-time latency across Core, BFFs, Fake Rails, Object Storage, Backup Daemon, Maildev, Postgres 18 & Redis.",
+  storyRoadmap: "16-Act Story Roadmap",
+  activeDefects: "Active Run Defects",
+  knownBugsWatchlist: "Known Codebase Bugs Watchlist",
+  noDefectsYet: "No defects logged in this run yet. Use “+ Log Defect” inside any Story step to capture findings.",
+  openPortal: "Open Portal ↗",
+  openRoute: "Open Route ↗",
+
+  // Story View
+  filterByAct: "All 16 Acts",
+  searchSteps: "Filter steps, routes, APIs…",
+  actPrologue: "Act Prologue",
+  actEpilogue: "Act Epilogue — Chapter Complete",
+  storyContext: "Story Narrative",
+  learningBrief: "Deep System Learning Brief",
+  tabWhy: "Why & Under The Hood",
+  tabInvariants: "Non-Negotiable Invariants",
+  tabWatchOut: "Watch Out For",
+  tabRefs: "Guide & Academy Refs",
+  checklistTitle: "Zero-Stones-Unturned Checklist",
+  checkAll: "Check All",
+  uncheckAll: "Uncheck All",
+  techRefStrip: "Technical Reference Strip",
+  inlineDataSetup: "Inline Data Setup & Scoped Reset",
+  verdictAndEvidence: "Verdict & Evidence Control",
+  observedResult: "Observed HTTP / UI Result",
+  notesEvidence: "Notes, Evidence & Trace IDs",
+  saveNotes: "Save Notes",
+  logDefect: "+ Log Defect",
+  prevStep: "← Previous Step",
+  nextStep: "Next Step →",
+  expectedOutcome: "Expected",
+
+  // Data Lab
+  dataLabTitle: "Data Setup & Scoped Reset Lab",
+  appendOnlyBannerTitle: "PostgreSQL 18 Append-Only Trigger Guardrails",
+  dryRunPreview: "Dry-Run Preview",
+  runAction: "Run Action",
+  liveConsole: "Live Command / Preview Console",
+  executionHistory: "Persistent Execution History",
+
+  // Coverage
+  coverageTitle: "No-Stone-Unturned Coverage Explorer",
+  coverageSearch: "Search across current coverage table…",
+  tabWorkers: "Workers & Loops",
+  tabRoutes: "Portal Routes",
+  tabTranscripts: "Transcripts & Schemas",
+  tabSafeguards: "Safeguard Cards",
+  tabBugs: "Known Bugs",
+  tabRustParity: "Rust Parity Matrix",
+
+  // Export & Parity
+  parityComparator: "TS vs Rust Side-by-Side Parity Comparator",
+  compareRuns: "Compare Runs",
+  exportsAndBackup: "Reports, Exports & Snapshot Backup/Restore",
+  downloadMarkdown: "Download Markdown Sign-Off Report",
+  downloadJson: "Download JSON Run Backup",
+  downloadCsv: "Download Defects CSV",
+  importSnapshot: "Import JSON Run Snapshot",
+};
+
+const AR: Record<string, string> = {
+  appTitle: "استوديو اختبارات القبول",
+  appSubtitle: "بوابة الدفع الموحدة",
+  navDashboard: "لوحة القيادة",
+  navStory: "وضع القصة",
+  navDataLab: "مختبر البيانات",
+  navCoverage: "التغطية الشاملة",
+  navExport: "التكافؤ والتصدير",
+  searchTrigger: "ابحث في الفصول والخطوات والعمليات والأخطاء…",
+  themeDark: "داكن",
+  themeLight: "فاتح",
+  langToggle: "EN",
+
+  continueStory: "متابعة القصة",
+  newRun: "+ تشغيل اختبار جديد",
+  runSettings: "إعدادات التشغيل",
+  stepProgress: "تقدم خطوات القصة",
+  checkProgress: "إتقان الفحوصات الفرعية",
+  liveStackHealth: "صحة البنية الحية والبوابات",
+  probeLiveStack: "فحص الخدمات الحية",
+  probing: "جارٍ الفحص…",
+  notProbedYet: "اضغط «فحص الخدمات الحية» لقياس زمن الاستجابة عبر النواة وواجهات BFF والسكك الوهمية والتخزين وقاعدة البيانات.",
+  storyRoadmap: "خارطة طريق القصة (16 فصلاً)",
+  activeDefects: "عيوب التشغيل النشط",
+  knownBugsWatchlist: "قائمة الأخطاء البرمجية المعروفة",
+  noDefectsYet: "لم تُسجَّل أي عيوب في هذا التشغيل بعد. استخدم «+ تسجيل عيب» داخل أي خطوة.",
+  openPortal: "فتح البوابة ↗",
+  openRoute: "فتح المسار ↗",
+
+  filterByAct: "جميع الفصول (16)",
+  searchSteps: "تصفية الخطوات والمسارات والواجهات…",
+  actPrologue: "مقدمة الفصل",
+  actEpilogue: "خاتمة الفصل — اكتمل المشهد",
+  storyContext: "سياق القصة",
+  learningBrief: "الملخص المعماري العميق",
+  tabWhy: "لماذا وكيف يعمل داخلياً",
+  tabInvariants: "الثوابت غير القابلة للتنازل",
+  tabWatchOut: "تنبيهات ومزالق مهمة",
+  tabRefs: "مراجع الدليل والأكاديمية",
+  checklistTitle: "قائمة التحقق الشاملة",
+  checkAll: "تحديد الكل",
+  uncheckAll: "إلغاء الكل",
+  techRefStrip: "الشريط المرجعي التقني",
+  inlineDataSetup: "تجهيز البيانات وإعادة التعيين المحدودة",
+  verdictAndEvidence: "الحكم والأدلة الميدانية",
+  observedResult: "النتيجة المرصودة (HTTP / UI)",
+  notesEvidence: "الملاحظات والأدلة ومعرّفات التتبع",
+  saveNotes: "حفظ الملاحظات",
+  logDefect: "+ تسجيل عيب",
+  prevStep: "← الخطوة السابقة",
+  nextStep: "الخطوة التالية →",
+  expectedOutcome: "المتوقع",
+
+  dataLabTitle: "مختبر إعداد البيانات وإعادة التعيين",
+  appendOnlyBannerTitle: "حماية جداول الإضافة فقط في PostgreSQL 18",
+  dryRunPreview: "معاينة تجريبية",
+  runAction: "تنفيذ الإجراء",
+  liveConsole: "وحدة المخرجات والمعاينة الحية",
+  executionHistory: "سجل التنفيذ المحفوظ",
+
+  coverageTitle: "مستكشف التغطية الشاملة",
+  coverageSearch: "ابحث في جدول التغطية الحالي…",
+  tabWorkers: "العمليات الخلفية",
+  tabRoutes: "مسارات البوابات",
+  tabTranscripts: "النصوص والمخططات",
+  tabSafeguards: "بطاقات الحماية",
+  tabBugs: "الأخطاء المعروفة",
+  tabRustParity: "مصفوفة تكافؤ Rust",
+
+  parityComparator: "مقارن التكافؤ بين TypeScript و Rust",
+  compareRuns: "مقارنة التشغيلين",
+  exportsAndBackup: "التقارير والتصدير والنسخ الاحتياطي",
+  downloadMarkdown: "تنزيل تقرير الاعتماد (Markdown)",
+  downloadJson: "تنزيل نسخة التشغيل (JSON)",
+  downloadCsv: "تنزيل العيوب (CSV)",
+  importSnapshot: "استيراد لقطة تشغيل (JSON)",
+};
+
+export function t(locale: Locale, key: string): string {
+  const dict = locale === "ar" ? AR : EN;
+  return dict[key] ?? EN[key] ?? key;
+}
+
+export function verdictLabel(v: StepVerdict): string {
+  switch (v) {
+    case "PASSED":
+      return "Passed";
+    case "IN_PROGRESS":
+      return "In Progress";
+    case "FAILED":
+      return "Failed";
+    case "BLOCKED":
+      return "Blocked";
+    case "RUST_501_EXPECTED":
+      return "Rust 501";
+    case "SKIPPED":
+      return "Skipped";
+    default:
+      return "Not Started";
+  }
+}
+
+export function verdictPillClass(v: StepVerdict): string {
+  switch (v) {
+    case "PASSED":
+      return "pill-pass";
+    case "IN_PROGRESS":
+      return "pill-accent";
+    case "FAILED":
+      return "pill-fail";
+    case "BLOCKED":
+      return "pill-warn";
+    case "RUST_501_EXPECTED":
+      return "pill-rust";
+    default:
+      return "pill-muted";
+  }
+}
+
+export function verdictDotClass(v: StepVerdict): string {
+  switch (v) {
+    case "PASSED":
+      return "dot-pass";
+    case "IN_PROGRESS":
+      return "dot-info";
+    case "FAILED":
+      return "dot-fail";
+    case "BLOCKED":
+      return "dot-warn";
+    case "RUST_501_EXPECTED":
+      return "dot-rust";
+    default:
+      return "dot-muted";
+  }
+}
+
+export function rustParityBadge(status: RustParityStatus): { label: string; cls: string } {
+  switch (status) {
+    case "EXACT":
+      return { label: "Rust: EXACT", cls: "pill-pass" };
+    case "KNOWN_DEVIATION":
+      return { label: "Rust: DEVIATION", cls: "pill-warn" };
+    case "RUST_501_DEFERRED":
+      return { label: "Rust: 501 DEFERRED", cls: "pill-rust" };
+    case "CLI_GATE":
+      return { label: "CLI / GATE", cls: "pill-info" };
+  }
+}
+
+export function portalLabel(portal: PortalId): string {
+  switch (portal) {
+    case "admin-front":
+      return "Admin Portal";
+    case "merchant-front":
+      return "Merchant Portal";
+    case "checkout-front":
+      return "Hosted Checkout";
+    case "fake-rails-front":
+      return "Fake Rails Tester";
+    case "companion-app":
+      return "Companion App";
+    case "cli-backend":
+      return "CLI / Backend";
+  }
+}
+
+export function formatTimeAgo(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
