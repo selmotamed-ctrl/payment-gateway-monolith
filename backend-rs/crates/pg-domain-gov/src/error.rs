@@ -94,7 +94,11 @@ impl GovError {
             Self::MissingAuthority { .. } => "ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED",
             Self::ApprovalNotPending { .. } => "APPROVAL_NOT_PENDING",
             Self::ApprovalExpired => "APPROVAL_EXPIRED",
-            Self::RejectionReasonRequired => "APPROVAL_REJECTION_REASON_REQUIRED",
+            // The TS approval-reject route validates the body with
+            // `reason: z.string().min(2).max(2000)` and a bad body is `400 INVALID_BODY`
+            // (`admin.ts:7371-7379`, `parseOrThrow`); no `APPROVAL_REJECTION_REASON_REQUIRED`
+            // code exists in the TS tree.
+            Self::RejectionReasonRequired => "INVALID_BODY",
             Self::BaseVersionMismatch { .. } => "BASE_VERSION_MISMATCH",
             Self::BaseVersionUnavailable => "BASE_VERSION_UNAVAILABLE",
             Self::SelfChange => "APPROVAL_SELF_CHANGE",
@@ -194,6 +198,12 @@ mod tests {
         assert_eq!(authority.code(), "CHECKER_AUTHORITY_REQUIRED");
         assert_eq!(authority.ts_code(), "APPROVAL_CHECKER_AUTHORITY_REQUIRED");
         assert_eq!(authority.status(), 403);
+
+        // No `APPROVAL_REJECTION_REASON_REQUIRED` exists in TS: the reject route's Zod schema
+        // (`reason.min(2)`) answers INVALID_BODY before any transaction.
+        let reason = GovError::RejectionReasonRequired;
+        assert_eq!(reason.ts_code(), "INVALID_BODY");
+        assert_eq!(reason.status(), 400);
     }
 
     #[test]

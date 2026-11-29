@@ -76,10 +76,14 @@ from every response and error (`password=...`, configured key values, credential
 
 * **Local repository** (`BACKUP_LOCAL_REPO_DIR`, default `/var/lib/pg-backup/repo` in `pg-native`) —
   implemented: atomic temp+rename writes, path confinement, `.trash`-free listing, per-tier health.
-* **S3/MinIO** — `S3_NOT_CONFIGURED`: no AWS SDK is in the workspace. A configured S3 tier appears
-  as an unhealthy target and any required write fails with that explicit code instead of silently
-  keeping a one-copy backup.
-* **Off-site SSH/rclone vault** — `SSH_VAULT_NOT_PORTED` (same fail-closed behaviour).
+* **S3/MinIO** — path-style requests with AWS Signature Version 4, computed in-process
+  (HMAC-SHA256/HKDF) and executed through the `curl` CLI because the pinned workspace has no AWS
+  SDK. `BACKUP_PRIMARY_S3_REGION` defaults to `us-east-1` (MinIO ignores it). The secret key never
+  appears on argv or in a log line. A required-tier failure fails the backup write.
+* **Off-site SSH/rclone vault** — append-only by default (`BACKUP_SECONDARY_MIRROR_DELETE=false`):
+  `user@host:/path` via `ssh`+`rsync` with a remote `sha256sum` proof, or `rclone:remote:path` /
+  `s3://...` via `rclone`. The vault is best-effort (like TS), so a flaky link cannot turn a good
+  local+S3 backup into a failed run.
 
 The catalog is mirrored to every tier as an encrypted (`PGBKv2`) and HMAC-signed copy
 (`catalog/catalog.json.enc`), so a replacement host recovers runs, drills and the approved policy.
@@ -121,7 +125,9 @@ all WAL with `latest`), waits for promotion, then proves:
 * audit hash chain: trigger canonical form (`before_json::text`/`after_json::text`) **or** the
   parsed canonical form, prev-hash link and gap-free `seq_no` (a deleted row is caught);
 * object-storage manifest parity (restored ACTIVE rows vs `object-storage/active-manifest.json`)
-  when a manifest was recorded; the encrypted blob/KEK decryption sample is a documented gap.
+  when a manifest was recorded, and a bounded sample (`OBJECT_STORAGE_DRILL_SAMPLE`, default 10)
+  of ACTIVE rows decrypted from the **backup repository** with the escrowed KEK (`pgos1`), proving
+  the blob copy and the escrow after the production environment is gone.
 
 Every scratch cluster is forced to `archive_mode = off`, `archive_command = ''`, empty
 `primary_conninfo`/`primary_slot_name`/`synchronous_standby_names`, `summarize_wal = off` and
@@ -137,7 +143,7 @@ initialised empty directory may be initialised. `restore_command` calls
 | `BACKUP_ENGINE_MODE` | required (`pg-native` for this build) | `wal-g`/`barman` are explicit errors |
 | `BACKUP_ENCRYPTION_KEY_HEX` | required | ≥16 bytes, even hex |
 | `BACKUP_COMPRESSION` | `zstd` | accepted for parity; the envelope always zstd's with the CLI |
-| `BACKUP_PRIMARY_S3_ENDPOINT` / `_BUCKET` / `_ACCESS_KEY` / `_SECRET_KEY` | — | required for `wal-g`/`barman`; `S3_NOT_CONFIGURED` in this build |
+| `BACKUP_PRIMARY_S3_ENDPOINT` / `_BUCKET` / `_ACCESS_KEY` / `_SECRET_KEY` / `_REGION` | — / — / — / — / `us-east-1` | path-style SigV4 tier; required for `wal-g`/`barman` too |
 | `BACKUP_LOCAL_REPO_DIR` | `/var/lib/pg-backup/repo` (`pg-native`) | tier 1 |
 | `BACKUP_STAGING_DIR` / `BACKUP_WAL_SPOOL_DIR` | `/var/lib/pg-backup/{staging,wal_spool}` | scratch space |
 | `BACKUP_CATALOG_PATH` | `/var/lib/pg-backup/catalog.json` | state directory owner |
@@ -156,7 +162,7 @@ initialised empty directory may be initialised. `restore_command` calls
 | `PG_BIN_DIR` | `/usr/lib/postgresql/18/bin` | |
 | `BACKUP_SCRATCH_DIR` / `_PORT` / `_AUDIT_DIR` / `_AUDIT_PORT` | `/var/lib/pg-backup/scratch`, 55432, `<scratch>/audit`, 55433 | |
 | `REDIS_URL` / `REDIS_CLI_BIN` | — / redis-cli | when set, `all` includes a Redis RDB backup |
-| `OBJECT_STORAGE_DAEMON_URL` / `_KEK_KEYRING` / `_ROOT_DIR` | — | enables the object-storage manifest check |
+| `OBJECT_STORAGE_DAEMON_URL` / `_KEK_KEYRING` / `_ROOT_DIR` | — | enables object blob copy, ACTIVE-row parity, KEK escrow and the drill decryption sample |
 | `WAL_FETCH_BIN` | `backup-daemon-rs` | binary named in `restore_command` |
 
 Secrets (`BACKUP_ENCRYPTION_KEY_HEX`, S3 access/secret, all PG passwords, the object-storage KEK
@@ -167,24 +173,25 @@ keyring) are never logged, never echoed in responses and redacted from errors.
 Implemented: mTLS control/WAL planes, all eight routes, FIFO queue + persisted idempotency, instance
 lock, five-field cron scheduler, JSON catalog + encrypted signed mirror, `PGBKv2` (seal/open,
 manifest HMAC, drill HMAC), `pg-native` full/incremental backups, logical dumps, `pg_verifybackup`,
-chain restore with `pg_combinebackup`, policy pruning, WAL ingest/mirror/reconcile, scratch drill
-with double-entry/shard/audit-chain proofs, `latest` and `targetTime`, CLI.
+chain restore with `pg_combinebackup`, policy pruning, WAL ingest/mirror/reconcile, the supervised
+continuous `pg_receivewal` path (one per cluster, spool sweeper, restart/backoff, `conflicts/`
+quarantine), the S3/MinIO SigV4 tier, the SSH/rclone vault, object-storage blob copy + KEK escrow +
+`pgos1` drill decryption sample, scratch drill with double-entry/shard/audit-chain proofs, `latest`
+and `targetTime`, CLI.
 
 Remaining (documented gaps, fail closed rather than pretend):
 
-1. **S3/MinIO tier** — `S3_NOT_CONFIGURED` (no AWS SDK dependency).
-2. **Off-site SSH/rclone vault** — `SSH_VAULT_NOT_PORTED`.
-3. **`wal-g` / `barman` engines** — configuration error; run the TypeScript daemon for those.
-4. **Continuous `pg_receivewal` supervisor** — the archive accepts `archive_command` pushes and the
-   `wal-fetch` helper, but no long-running receiver is spawned.
-5. **Object-storage blob copy, KEK escrow and pgos1 decryption sample** — only the active-manifest
-   parity check is ported.
-6. **Streaming compression/encryption** — the TS pipeline streams; this build buffers the
+1. **`wal-g` / `barman` engines** — explicit configuration error; run the TypeScript daemon for
+   those two alternate engines. `pg-native` (the default) is complete.
+2. **Streaming compression/encryption** — the TS pipeline streams; this build buffers the
    plaintext/compressed artifact because the workspace has no `zstd` crate and the `zstd` CLI works
-   through files. Wire format and output bytes are identical; memory use is not.
-7. **SIGTERM/`sd_notify` unit wiring** — ntex graceful shutdown is wired; the systemd `sd_notify`
+   through files. Wire format and output bytes are identical; memory use is not. Large-database
+   backups need a streaming AES-GCM implementation before they can be considered production-sized.
+3. **SIGTERM/`sd_notify` unit wiring** — ntex graceful shutdown is wired; the systemd `sd_notify`
    call and the deploy provisioner remain in the TS daemon task.
-8. **`PGBKv2` auth-tag timing** — AES-GCM authentication is constant-time inside RustCrypto.
+4. **Standalone `wal-fetch` S3 target** — the `backup-daemon-rs wal-fetch` subcommand (the default
+   `restore_command`) restores from every configured tier including S3 and the vault; the separate
+   `wal-fetch` binary remains local-directory-only and reports `S3_NOT_CONFIGURED`.
 
 ## Deviations from the TypeScript daemon
 
@@ -199,7 +206,9 @@ Remaining (documented gaps, fail closed rather than pretend):
   without `kill(2)` (no `nix` dependency in this crate).
 * `open_to_file`/`seal_file` are fully buffered (see gap 6).
 * Error codes are unchanged; the WAL ingest error keeps its own code (`wal_conflict`, …).
-* The object-storage drill never decrypts blobs (gap 5) but the manifest comparison is exact.
+* The object-storage drill compares the exact restored ACTIVE set and then decrypts a bounded
+  sample from the backup repository with the escrowed KEK; a corrupt or missing copy fails the
+  drill.
 * A client that disappears mid-WAL-upload is surfaced by ntex as a transport error (logged, no
   response) rather than the TS daemon's explicit `499`; there is no peer left to answer.
 * The in-flight WAL-key map and the per-idempotency-key mutex map are bounded/evicted; the WAL
@@ -208,7 +217,8 @@ Remaining (documented gaps, fail closed rather than pretend):
 ## Tests
 
 Ported from `deploy/backup-daemon/test/**`; they use `tempfile` directories and in-memory storage
-catalogs, and **no test touches a live database**:
+catalogs. Every normal test is database-free; the ignored lab test below is the only one that
+starts a real PostgreSQL cluster:
 
 | Rust file | TypeScript source |
 | :--- | :--- |
@@ -228,7 +238,8 @@ catalogs, and **no test touches a live database**:
 | `tests/startup_test.rs` | `startup.test.ts` |
 | `tests/mtls_roles_test.rs` | `mtlsAuthorization.test.ts` + role half of `mtlsRoles.test.ts` |
 | `tests/object_storage_manifest_test.rs` | `objectStorageManifest.test.ts` |
-| `tests/live_pg18_pitr_test.rs` | `live-pg18-pitr.test.ts` (ignored; opt-in) |
+| `tests/live_pg18_pitr_test.rs` | `live-pg18-pitr.test.ts` scratch-cluster smoke (ignored; opt-in) |
+| `tests/live_pg18_pitr_full_test.rs` + `tests/lab/live_pg18_pitr.rs` | real full backup + archived WAL + latest/PITR restore lab (ignored; opt-in) |
 
 ```bash
 cd backend-rs
@@ -237,8 +248,17 @@ cargo clippy -p backup-daemon-rs --all-targets -- -D warnings
 cargo fmt -p backup-daemon-rs -- --check
 ```
 
-The live test starts a scratch cluster on a free port under a temp directory and never touches
-`127.0.0.1:55432`:
+The full lab creates a real `initdb` cluster on a free port under a temp directory, runs a full
+`pg_basebackup` through the engine, archives WAL with `pg_switch_wal()`, ingests it into the
+encrypted repository, stops the primary, and performs **two** restores: latest (all 300 rows) and
+`targetTime` before the last batch (200 rows). It never touches `127.0.0.1:55432` and skips as root:
+
+```bash
+PG_BIN_DIR=/usr/lib/postgresql/18/bin \
+  cargo test -p backup-daemon-rs --test live_pg18_pitr_full_test -- --ignored --nocapture
+```
+
+The original scratch-cluster smoke remains available separately:
 
 ```bash
 BACKUP_LIVE_PG_TEST=1 cargo test -p backup-daemon-rs --test live_pg18_pitr_test -- --ignored

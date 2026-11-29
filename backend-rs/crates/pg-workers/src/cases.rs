@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 use chrono::NaiveDateTime;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use pg_types::generated::enums::{OperatorCaseKind, OperatorCasePriority};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Row};
@@ -1170,18 +1172,38 @@ impl SystemAudit {
     }
 }
 
+/// Whether `audit_log` writes are mirrored into the transactional audit outbox.
+///
+/// TypeScript gates the mirror on `AUDIT_DATABASE_URL` (`lib/audit/writeAudit.ts:55-77`): without a
+/// dedicated audit database the rows are not accumulated. The worker crate never reads the
+/// environment, so the binary sets this once at boot from the presence of the audit pool.
+static AUDIT_OUTBOX_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Enables the `audit_outbox` mirror (the binary calls this when a dedicated audit database is
+/// configured and the `AuditShipperWorker` is registered).
+pub fn set_system_audit_outbox_enabled(enabled: bool) {
+    AUDIT_OUTBOX_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+/// The current mirror setting (diagnostics and tests).
+#[must_use]
+pub fn system_audit_outbox_enabled() -> bool {
+    AUDIT_OUTBOX_ENABLED.load(Ordering::SeqCst)
+}
+
 /// `writeSystemAudit` (`ledgerAlerts.ts:107`): one `audit_log` row as the system actor.
 pub async fn write_system_audit(
     conn: &mut PgConnection,
     audit: &SystemAudit,
 ) -> Result<(), WorkerError> {
     let actor_id = ensure_system_actor(conn).await?;
+    let audit_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO audit_log (id, created_at, updated_at, actor_id, role, action, entity_type,
                                 entity_id, before_json, after_json)
          VALUES ($1, now(), now(), $2, 'SYSTEM', $3, $4, $5, $6::jsonb, $7::jsonb)",
     )
-    .bind(Uuid::now_v7())
+    .bind(audit_id)
     .bind(actor_id)
     .bind(&audit.action)
     .bind(&audit.entity_type)
@@ -1191,6 +1213,26 @@ pub async fn write_system_audit(
     .execute(&mut *conn)
     .await
     .map_err(case_error)?;
+    if system_audit_outbox_enabled() {
+        // Same row, same id: the dedicated audit database is the durable copy and the shipper's
+        // idempotency key is the id (`AuditShipperWorker`).
+        sqlx::query(
+            "INSERT INTO audit_outbox (id, actor_id, role, action, entity_type, entity_id,
+                                       before_json, after_json, created_at)
+             VALUES ($1, $2, 'SYSTEM', $3, $4, $5, $6::jsonb, $7::jsonb, now())
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(audit_id)
+        .bind(actor_id)
+        .bind(&audit.action)
+        .bind(&audit.entity_type)
+        .bind(&audit.entity_id)
+        .bind(&audit.before)
+        .bind(&audit.after)
+        .execute(&mut *conn)
+        .await
+        .map_err(case_error)?;
+    }
     Ok(())
 }
 
@@ -1454,6 +1496,15 @@ mod tests {
         assert_eq!(held.case_type.confidentiality, "AML");
         let legacy = case_metadata(None, None, false, false, "legacy", None);
         assert_eq!(legacy.case_type.code, "LEGACY_UNCLASSIFIED");
+    }
+
+    #[test]
+    fn the_audit_outbox_mirror_is_off_until_the_binary_enables_it() {
+        assert!(!system_audit_outbox_enabled());
+        set_system_audit_outbox_enabled(true);
+        assert!(system_audit_outbox_enabled());
+        set_system_audit_outbox_enabled(false);
+        assert!(!system_audit_outbox_enabled());
     }
 
     #[test]

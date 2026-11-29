@@ -9,8 +9,9 @@
 //!
 //! Deliberate differences from the TypeScript (see `backend-rs/DEVIATIONS.md`):
 //!
-//! - a subject the TypeScript executes but this port does not cover yet answers
-//!   `501 APPROVAL_SUBJECT_NOT_PORTED` instead of pretending it ran;
+//! - a subject type with no dispatcher branch answers `409 NO_EXECUTABLE_SUBJECT` exactly like the
+//!   TypeScript (this includes `PLATFORM_SETTING`, which has a domain checker rule but no executor in
+//!   either implementation);
 //! - `BENEFICIAL_OWNER` is an additive handler (the TypeScript never proposes it as an approval);
 //! - one clock (`ExecutionInput::now`) and one audit context (`ExecutionInput::audit`) are supplied
 //!   by the caller instead of `new Date()` and the request metadata the TS reads from the platform
@@ -88,6 +89,19 @@ impl GovExecResult {
     pub fn executed_idempotent(entity_id: impl Into<String>) -> Self {
         Self {
             status: Some(GovernanceOutcome::Executed),
+            entity_id: Some(entity_id.into()),
+            idempotent: Some(true),
+            ..Self::default()
+        }
+    }
+
+    /// `{ status: "SKIPPED", reason, entityId, idempotent: true }`: a subject that was already in the
+    /// state the approval asks for.
+    #[must_use]
+    pub fn skipped_idempotent(entity_id: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            status: Some(GovernanceOutcome::Skipped),
+            reason: Some(reason.into()),
             entity_id: Some(entity_id.into()),
             idempotent: Some(true),
             ..Self::default()
@@ -268,8 +282,11 @@ impl GovExecError {
     }
 
     /// `404` with the resource code (`*_NOT_FOUND`).
+    ///
+    /// The message is `Into<String>` like [`Self::new`], so a handler can append the identifier it
+    /// looked up (`format!("Schema '{id}' does not exist")`).
     #[must_use]
-    pub fn not_found(code: &str, message: &str) -> Self {
+    pub fn not_found(code: &str, message: impl Into<String>) -> Self {
         Self::new(404, code, message)
     }
 
@@ -346,19 +363,6 @@ pub fn assert_domain_checker(subject_type: &str, checker_role: &str) -> Result<(
     })))
 }
 
-/// Subject types the TypeScript `executeApprovalSubject` handles but this crate does not cover
-/// yet. They answer `501` so no caller mistakes a missing port for a subject with no execution.
-const NOT_PORTED_SUBJECTS: &[&str] = &[
-    "REGULATORY_REPORT",
-    "FILING_ADAPTER",
-    "REPORTING_RULE_SCHEMA_BINDING",
-    "REPORTING_RULE",
-    "REGULATORY_REPORT_SCHEMA",
-    "AML_RULE",
-    "STORAGE_LEGAL_HOLD",
-    "GATEWAY_VERSION",
-];
-
 /// Execute one approved subject in the caller's transaction.
 ///
 /// The dispatcher refuses a system-automation checker, a maker equal to the checker, and a
@@ -416,12 +420,14 @@ pub async fn execute_approval_subject(
         | "OPERATOR_CASE"
         | "GL_SHARD_REPAIR"
         | "ROUTE_HEALTH_OVERRIDE" => crate::finance::execute(connection, input, &normalized).await,
-        other if NOT_PORTED_SUBJECTS.contains(&other) => Err(GovExecError::new(
-            501,
-            "APPROVAL_SUBJECT_NOT_PORTED",
-            format!("The approval subject type '{other}' has no Rust executor yet"),
-        )
-        .with_details(serde_json::json!({ "subjectType": other }))),
+        "AML_RULE"
+        | "REPORTING_RULE"
+        | "REPORTING_RULE_SCHEMA_BINDING"
+        | "REGULATORY_REPORT"
+        | "REGULATORY_REPORT_SCHEMA"
+        | "FILING_ADAPTER" => crate::compliance::execute(connection, input, &normalized).await,
+        "STORAGE_LEGAL_HOLD" => crate::storage::execute(connection, input, &normalized).await,
+        "GATEWAY_VERSION" => crate::gateway::execute(connection, input, &normalized).await,
         other => Err(GovExecError::new(
             409,
             "NO_EXECUTABLE_SUBJECT",
@@ -515,6 +521,40 @@ mod tests {
             Some(vec!["FINANCE", "OPERATOR", "COMPLIANCE", "SECURITY_ADMIN"])
         );
         assert_eq!(domain_checker_roles("GATEWAY"), None);
+    }
+
+    #[test]
+    fn the_reporting_and_storage_subjects_keep_their_domain_checkers() {
+        // `DOMAIN_CHECKER_ROLES` for the subjects this crate now executes.
+        for (subject, allowed) in [
+            ("AML_RULE", &["MLRO"][..]),
+            ("REGULATORY_REPORT", &["MLRO"][..]),
+            ("FILING_ADAPTER", &["MLRO"][..]),
+            ("REPORTING_RULE", &["MLRO", "COMPLIANCE"][..]),
+            ("REPORTING_RULE_SCHEMA_BINDING", &["MLRO", "COMPLIANCE"][..]),
+            ("REGULATORY_REPORT_SCHEMA", &["MLRO", "COMPLIANCE"][..]),
+            ("STORAGE_LEGAL_HOLD", &["SECURITY_ADMIN", "COMPLIANCE"][..]),
+            ("GATEWAY_VERSION", &["SECURITY_ADMIN"][..]),
+            ("BACKUP_POLICY", &["SECURITY_ADMIN", "FINANCE"][..]),
+            (
+                "PLATFORM_SETTING",
+                &["MLRO", "SECURITY_ADMIN", "COMPLIANCE"][..],
+            ),
+        ] {
+            for role in allowed.iter().copied() {
+                assert!(
+                    assert_domain_checker(subject, role).is_ok(),
+                    "{subject} should accept {role}"
+                );
+            }
+            assert_eq!(
+                assert_domain_checker(subject, "SUPPORT")
+                    .expect_err("refused")
+                    .code,
+                "DOMAIN_CHECKER_REQUIRED",
+                "{subject} should refuse SUPPORT"
+            );
+        }
     }
 
     #[test]

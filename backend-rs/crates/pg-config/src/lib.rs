@@ -153,20 +153,29 @@ impl Env {
             .ok_or_else(|| ConfigError::new(key, "is required but is not set"))
     }
 
-    /// Parse a boolean with the core/edge accepted spellings (`true/1/yes`, plus `on` for daemons).
+    /// Parse a boolean with the core/edge/Fake-Rails spellings (`true/1/yes`, `false/0/no`).
+    ///
+    /// A key that is present but blank is an error, exactly like the TS `booleanFromEnvironment`
+    /// preprocessor (which hands an empty string to `z.boolean()`); only a missing key takes the
+    /// default. This keeps a typo or an empty value from silently disabling a safety flag.
     pub fn bool(&self, key: &str, default: bool) -> Result<bool, ConfigError> {
         match self.get(key) {
             None => Ok(default),
-            Some(raw) if raw.trim().is_empty() => Ok(default),
-            Some(raw) => parse_bool(&raw).ok_or_else(|| {
-                ConfigError::new(key, "must be one of true, 1, yes, on, false, 0, no, off")
-            }),
+            Some(raw) => parse_bool(&raw)
+                .ok_or_else(|| ConfigError::new(key, "must be one of true, 1, yes, false, 0, no")),
         }
     }
 
-    /// Daemon flavour of [`Env::bool`]: an unset or blank value takes the default.
+    /// Daemon flavour of [`Env::bool`]: `on`/`off` are accepted too, and a blank value takes the
+    /// default (`bool(value, fallback)` in the daemon configs).
     pub fn daemon_bool(&self, key: &str, default: bool) -> Result<bool, ConfigError> {
-        self.bool(key, default)
+        match self.get(key) {
+            None => Ok(default),
+            Some(raw) if raw.trim().is_empty() => Ok(default),
+            Some(raw) => parse_daemon_bool(&raw).ok_or_else(|| {
+                ConfigError::new(key, "must be one of true, 1, yes, on, false, 0, no, off")
+            }),
+        }
     }
 
     pub fn u16(&self, key: &str, default: u16) -> Result<u16, ConfigError> {
@@ -222,13 +231,24 @@ impl Env {
     }
 }
 
-/// Parse the boolean spellings accepted by the TS services.
+/// Parse the boolean spellings accepted by the core, edge and Fake Rails services (`on`/`off` are
+/// not part of those schemas).
 #[must_use]
 pub fn parse_bool(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
+        "1" | "true" | "yes" => Some(true),
+        "0" | "false" | "no" => Some(false),
         _ => None,
+    }
+}
+
+/// Parse the daemon boolean spellings, which additionally accept `on`/`off`.
+#[must_use]
+pub fn parse_daemon_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        other => parse_bool(other),
     }
 }
 
@@ -239,14 +259,38 @@ mod tests {
     #[test]
     fn booleans_match_the_ts_spellings() {
         assert_eq!(parse_bool("TRUE"), Some(true));
-        assert_eq!(parse_bool(" on "), Some(true));
         assert_eq!(parse_bool("0"), Some(false));
         assert_eq!(parse_bool("maybe"), None);
+        // `on`/`off` belong to the daemon schemas only.
+        assert_eq!(parse_bool(" on "), None);
+        assert_eq!(parse_daemon_bool(" on "), Some(true));
+        assert_eq!(parse_daemon_bool("off"), Some(false));
+        assert_eq!(parse_daemon_bool("yes"), Some(true));
     }
 
     #[test]
-    fn blank_means_default() {
+    fn core_blank_or_daemon_spellings_are_rejected() {
         let env = Env::default().with_value("X", "  ");
-        assert!(env.bool("X", true).expect("valid"));
+        assert!(env.bool("X", true).is_err(), "blank is not a boolean");
+        assert!(env
+            .bool("X", true)
+            .expect_err("blank")
+            .message
+            .contains("true"));
+        let env = Env::default().with_value("X", "on");
+        assert!(env.bool("X", true).is_err(), "core does not accept on/off");
+    }
+
+    #[test]
+    fn daemon_blank_means_default() {
+        let env = Env::default().with_value("X", "  ");
+        assert!(env.daemon_bool("X", true).expect("valid"));
+    }
+
+    #[test]
+    fn a_missing_key_takes_the_default() {
+        let env = Env::default();
+        assert!(env.bool("X", true).expect("default"));
+        assert!(!env.bool("X", false).expect("default"));
     }
 }

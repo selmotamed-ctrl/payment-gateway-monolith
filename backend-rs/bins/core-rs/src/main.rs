@@ -403,6 +403,10 @@ async fn serve() -> std::io::Result<()> {
     let state = AppState::connect(config)
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    // Best-effort report chrome reconciliation (P8-T02, `core-back/index.ts:379`): never stops the
+    // process, revokes only incompatible defaults.
+    core_rs::routes::report_host::startup::reconcile_report_chrome_defaults_best_effort(&state)
+        .await;
 
     let tls = match &mtls {
         Some(paths) => Some(

@@ -15,6 +15,11 @@
  * | canonical.json     | `engine/crypto/CryptoEngine.ts` (`canonicalize`)                |
  * | pgos1.json         | `lib/objectStorageSdk/crypto.ts` (`encryptBufferToPgos1`)       |
  *
+ * The chapter-8 files (`content-disposition`, `screening`, `audit-hash`, `cursor`, `transforms`,
+ * `report-transforms`, `bcrypt`, `fake-rails-prng`, `zod-transforms`, `academy-exam`,
+ * `session-jwt`, `api-token`, `mfa`, `templates`, `spec-importer-schema`, `pgbkv2`,
+ * `redis-messages`) are built by `lib/extra-vectors.ts` and appended by `buildExtraVectors()`.
+ *
  * Output is deterministic: cases are sorted by id, there are no timestamps and the only random
  * bytes are inside the `vault`/`pgos1` payloads, which ARE the vector. Those payloads are reused
  * from the previous file on regeneration (and decrypted to prove they still open); pass
@@ -44,6 +49,7 @@ import {
   signWebhookWithSecret,
 } from "../../../core-back/lib/webhooks/standardWebhooks.ts";
 
+import { buildExtraVectors } from "./lib/extra-vectors.ts";
 import {
   buildPatternPayload,
   CANONICAL_CASES,
@@ -649,6 +655,10 @@ export const generate = async (options: GenerateOptions = {}): Promise<GenerateR
       "frameLengths lists the u32be value of every frame in order: the plaintext length of that chunk (16-byte GCM tag is not included).",
     ],
   );
+
+  for (const vector of await buildExtraVectors()) {
+    write(vector.name, vector.contract, vector.cases, vector.extras ?? {}, vector.notes);
+  }
 
   return { outDir, files };
 };

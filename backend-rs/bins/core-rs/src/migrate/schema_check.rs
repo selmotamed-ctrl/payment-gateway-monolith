@@ -105,6 +105,8 @@ pub struct SqlObjectReport {
     pub missing: Vec<String>,
     /// Objects whose definition changed.
     pub drift: Vec<SqlObjectDrift>,
+    /// Drifted objects whose fingerprint `--write` recorded for review.
+    pub drift_reviewed: usize,
     /// Objects that exist but have no reviewed fingerprint.
     pub unfingerprinted: Vec<String>,
     /// Fingerprints written by `--write`.
@@ -155,6 +157,7 @@ pub async fn run(
     }
 
     let (missing, drift, unfingerprinted) = compare(&allowlist, &found);
+    let drift_reviewed = if write { drift.len() } else { 0 };
     let mut fingerprints_written = 0_usize;
     let unfingerprinted = if write {
         if !missing.is_empty() {
@@ -193,9 +196,13 @@ pub async fn run(
         unfingerprinted
     };
 
-    let ok = missing.is_empty()
-        && drift.is_empty()
-        && (!require_fingerprints || unfingerprinted.is_empty());
+    let ok = check_ok(
+        &missing,
+        drift.len(),
+        &unfingerprinted,
+        write,
+        require_fingerprints,
+    );
     let report = SqlObjectReport {
         ok,
         allowlist: path.display().to_string(),
@@ -203,6 +210,7 @@ pub async fn run(
         checked: allowlist.objects.len(),
         missing,
         drift,
+        drift_reviewed,
         unfingerprinted,
         fingerprints_written,
     };
@@ -231,7 +239,8 @@ pub async fn run(
         }
         for object in &report.drift {
             println!(
-                "  DRIFT {}:{} expected {} actual {}",
+                "  {} {}:{} expected {} actual {}",
+                if write { "REVIEWED" } else { "DRIFT" },
                 object.kind,
                 object.name,
                 object.expected.as_deref().unwrap_or("<none>"),
@@ -276,6 +285,20 @@ fn required_kinds(allowlist: &SqlObjectAllowlist) -> Vec<String> {
     kinds.sort_unstable();
     kinds.dedup();
     kinds
+}
+
+/// The pass/fail rule. `--write` records drifted and previously unfingerprinted definitions for
+/// review, so those two findings are accepted in that mode; a missing object always fails.
+fn check_ok(
+    missing: &[String],
+    drift: usize,
+    unfingerprinted: &[String],
+    write: bool,
+    require_fingerprints: bool,
+) -> bool {
+    missing.is_empty()
+        && (write || drift == 0)
+        && (!require_fingerprints || write || unfingerprinted.is_empty())
 }
 
 fn compare(
@@ -464,6 +487,19 @@ mod tests {
         assert_eq!(drift.len(), 1);
         assert_eq!(drift[0].name, "b");
         assert_eq!(unfingerprinted, vec!["TABLE:c"]);
+    }
+
+    #[test]
+    fn write_accepts_reviewed_drift_but_never_a_missing_object() {
+        let none: &[String] = &[];
+        assert!(check_ok(none, 0, none, false, true));
+        assert!(!check_ok(none, 1, none, false, false));
+        assert!(check_ok(none, 1, none, true, false));
+        let missing = vec!["INDEX:x".to_owned()];
+        assert!(!check_ok(&missing, 0, none, true, false));
+        let unfingerprinted = vec!["TABLE:y".to_owned()];
+        assert!(!check_ok(none, 0, &unfingerprinted, false, true));
+        assert!(check_ok(none, 0, &unfingerprinted, false, false));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/resend` | `checkout.ts:1703` | OTP resend + cooldown |
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/cancel` | `checkout.ts:1726` | atomic cancel |
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/client-event` | `checkout.ts:1737` | browser hint → `engine.inquire` |
-//! | `POST /internal/checkout/return/:attemptToken` | `checkout.ts:1794` | cooldown + `engine.inquire` |
+//! | `GET/POST /internal/checkout/return/:attemptToken` | `checkout.ts:1793-1794` | shared handler: cooldown + `engine.inquire` (GET has no body parser) |
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/sandbox-simulate` | `checkout.ts:2198` | Fake Rails simulate-action |
 //! | `POST /internal/checkout/pay/:linkKey/sandbox-accounts` | `checkout.ts:2105` | Fake Rails account create |
 //! | `PATCH /internal/checkout/pay/:linkKey/sandbox-accounts/:accountId` | `checkout.ts:2135` | Fake Rails account adjust |
@@ -40,11 +40,12 @@
 //!   emitted with `pg_current_wal_flush_lsn()` read at response time. The TS runtime returns the
 //!   exact commit LSN of the engine's unit of work; the Rust flow store does not expose it, and the
 //!   flushed LSN is a safe (always ≥ committed) value for the edge's read-your-writes header.
-//! - **DEV-CHECKOUT-RETURN-COOLDOWN-01:** the return-inquiry cooldown is tracked in a bounded
-//!   process-local map. TS stores the flag in the shared auth-state store (Redis when configured), so
-//!   a multi-instance core can let one inquiry per instance through inside the 10 s window. The
-//!   per-attempt effect is an extra gateway inquiry, never a state change (the inquiry is
-//!   read-verified like the TS one).
+//! - **DEV-CHECKOUT-RETURN-COOLDOWN-01:** the return-inquiry cooldown is the shared auth-state flag
+//!   of `checkout.ts:1793-1806`, acquired with an atomic Redis `SET key 1 NX PX 10000` so every core
+//!   instance shares one window. The bounded process-local map is used **only** when `REDIS_URL` is
+//!   absent; a configured but unreachable Redis fails closed (no inquiry) instead of silently
+//!   restoring the multi-instance race. On a denied/no-store path the handler still answers the
+//!   stored status.
 //! - **DEV-CHECKOUT-SANDBOX-CLIENT-01:** the Fake Rails write half (`createAccount`,
 //!   `adjustAccount`, `simulateAction`) is a module-local HTTP/1.1 client, the same shape as
 //!   `checkout::fake_rails`'s read-only client and `sandbox::control`'s copy; the shared client is
@@ -61,8 +62,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{NaiveDateTime, Utc};
 use ntex::http::header::CONTENT_TYPE;
@@ -1215,10 +1215,28 @@ async fn confirm_inner(
         .confirm(
             &attempt_row.id,
             &evidence,
-            ConfirmOptions::claimed(Some(confirm_idempotency_hash(&parsed.idempotency_key))),
+            ConfirmOptions::claimed(Some(confirm_idempotency_hash(&parsed.idempotency_key)))
+                .without_finalize(),
         )
         .await
         .map_err(engine_api_error)?;
+    // The verified SUBMIT is now claimed (AUTHORIZING) but not settled: one transaction owns the
+    // claim, slot decision, ledger posting and status write (TS `transactionRunner(finalize)`).
+    if result.status.as_str() == "AUTHORIZING" {
+        let finalized = state
+            .checkout
+            .finalizer
+            .finalize_success(&attempt_row.id)
+            .await
+            .map_err(engine_api_error)?;
+        if !finalized.idempotent {
+            // The payment is already committed; the tail (transition event, sealed trusted facts,
+            // late-success case, reporting) must never turn a settled payment into an error.
+            if let Err(error) = engine.after_finalize(&finalized).await {
+                tracing::error!(%error, attempt = %attempt.id, "post-finalize tail failed");
+            }
+        }
+    }
     let status = current_status(&state.pools.main, attempt.id)
         .await?
         .unwrap_or_else(|| result.status.as_str().to_owned());
@@ -1426,29 +1444,6 @@ async fn client_event_inner(
 
 // ---- return (POST) -------------------------------------------------------------------------
 
-/// The per-process return-inquiry cooldown (`DEV-CHECKOUT-RETURN-COOLDOWN-01`).
-fn return_inquiry_store() -> &'static Mutex<HashMap<String, Instant>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// `store.flagRemainingMs(key) <= 0` + `store.setFlag(key, RETURN_INQUIRY_COOLDOWN_MS)`.
-fn allow_return_inquiry_at(key: &str, now: Instant, window: Duration) -> bool {
-    let mut store = return_inquiry_store()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if store.len() > 10_000 {
-        store.retain(|_, at| now.saturating_duration_since(*at) < window);
-    }
-    match store.get(key) {
-        Some(at) if now.saturating_duration_since(*at) < window => false,
-        _ => {
-            store.insert(key.to_owned(), now);
-            true
-        }
-    }
-}
-
 /// Port of `route.post("/return/:attemptToken", handleReturn)` (`checkout.ts:1794`).
 fn return_post_handler<'a>(
     state: &'a AppState,
@@ -1457,21 +1452,24 @@ fn return_post_handler<'a>(
     payload: Payload,
 ) -> HandlerFuture<'a> {
     Box::pin(async move {
-        match return_post_inner(state, request, payload).await {
+        match return_inner(state, request, Some(payload)).await {
             Ok(response) => response,
             Err(error) => http::error_response(request, error),
         }
     })
 }
 
-async fn return_post_inner(
+/// Shared `handleReturn` for `GET` and `POST /internal/checkout/return/:attemptToken`.
+pub(super) async fn return_inner(
     state: &AppState,
     request: &HttpRequest,
-    payload: Payload,
+    payload: Option<Payload>,
 ) -> Result<HttpResponse, ApiError> {
-    // The TS handler ignores the body, but `express.json` parses it first and a malformed body is
-    // the parser's 400 before the handler runs.
-    let _ = read_json_body(request, payload).await?;
+    // The TS handler ignores the body, but `express.json` parses it first on POST and a malformed
+    // body is the parser's 400 before the handler runs. GET has no body parser.
+    if let Some(payload) = payload {
+        let _ = read_json_body(request, payload).await?;
+    }
     let attempt_token = super::path_param(RETURN_POST_PATH, request.path(), "attemptToken")
         .map(super::percent_decode)
         .unwrap_or_default();
@@ -1494,9 +1492,17 @@ async fn return_post_inner(
     let id = super::get_uuid(&row, "id")?;
     let reference = super::get_string(&row, "reference")?;
     let initial_status = super::get_string(&row, "status")?;
-    let cooldown_key = format!("return-inquiry:{id}");
     let mut inquired_status = None;
-    if allow_return_inquiry_at(&cooldown_key, Instant::now(), RETURN_INQUIRY_COOLDOWN) {
+    // `engine.inquire` returns immediately for a SUCCEEDED attempt (no VERIFY phase), so skipping
+    // it here is observationally identical and avoids binding egress for a settled payment.
+    if initial_status != "SUCCEEDED"
+        && super::return_cooldown::reserve(
+            state.checkout.return_inquiry().as_ref(),
+            id,
+            RETURN_INQUIRY_COOLDOWN,
+        )
+        .await
+    {
         let attempt_row = domain_attempt(state, &id.to_string()).await?;
         let engine = state.checkout.engine(&attempt_row).await?;
         let result = engine
@@ -2340,26 +2346,6 @@ mod tests {
             client_action_payload(&json!({"type": "SOMETHING_ELSE", "payload": {}})),
             json!({"kind": "SHOW_OTP_FORM"})
         );
-    }
-
-    #[test]
-    fn return_inquiry_cooldown_is_per_key_and_expires() {
-        let key = format!("test-return-{}", Uuid::new_v4());
-        let start = Instant::now();
-        let window = Duration::from_secs(10);
-        assert!(allow_return_inquiry_at(&key, start, window));
-        assert!(!allow_return_inquiry_at(
-            &key,
-            start + Duration::from_millis(9_999),
-            window
-        ));
-        assert!(allow_return_inquiry_at(
-            &key,
-            start + Duration::from_secs(10),
-            window
-        ));
-        let other = format!("test-return-{}", Uuid::new_v4());
-        assert!(allow_return_inquiry_at(&other, start, window));
     }
 
     #[test]

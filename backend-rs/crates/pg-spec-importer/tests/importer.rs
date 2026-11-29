@@ -274,3 +274,32 @@ async fn the_collision_checker_reports_the_taken_codes() {
     assert_eq!(collision.version_count, 3);
     assert!(report.layers[3].passed);
 }
+
+#[tokio::test]
+async fn a_failed_collision_check_never_reports_a_layer_four_pass() {
+    struct Broken;
+    #[async_trait::async_trait]
+    impl pg_spec_importer::CollisionChecker for Broken {
+        async fn check(
+            &self,
+            _spec: &pg_spec_importer::IntegrationSpec,
+        ) -> Result<pg_spec_importer::CollisionResult, String> {
+            Err("database unavailable".to_owned())
+        }
+    }
+    let checker = Broken;
+    let options = SimulateOptions {
+        collision_checker: Some(&checker),
+        ..SimulateOptions::default()
+    };
+    let report = simulate_spec(&otp_spec(), &options).await;
+    assert!(!report.valid);
+    assert!(!report.layers[3].passed);
+    assert_eq!(report.layers[3].error_count, 1);
+    assert!(report.collision.is_none());
+    assert_eq!(
+        report.errors.last().map(|error| error.code.as_str()),
+        Some("COLLISION_CHECK_FAILED")
+    );
+    assert!(report.ai_repair_prompt.is_some());
+}

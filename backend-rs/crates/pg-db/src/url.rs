@@ -42,6 +42,7 @@ pub enum UrlError {
     MissingHost,
     MissingDatabase,
     InvalidPort(String),
+    InvalidSslMode(String),
 }
 
 impl fmt::Display for UrlError {
@@ -54,6 +55,7 @@ impl fmt::Display for UrlError {
             Self::MissingHost => f.write_str("database URL has no host"),
             Self::MissingDatabase => f.write_str("database URL has no database name"),
             Self::InvalidPort(port) => write!(f, "database URL port {port:?} is invalid"),
+            Self::InvalidSslMode(mode) => write!(f, "unsupported sslmode {mode:?}"),
         }
     }
 }
@@ -99,7 +101,7 @@ impl Default for PoolSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct DatabaseUrl {
     pub raw: String,
     pub host: String,
@@ -111,6 +113,25 @@ pub struct DatabaseUrl {
     pub pool: PoolSettings,
     /// The original `sslmode` spelling, for diagnostics only.
     pub original_sslmode: Option<String>,
+    /// Percent-decoded password. Never printed (`Debug` is manual, `raw` is redacted).
+    password: Option<String>,
+}
+
+impl fmt::Debug for DatabaseUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseUrl")
+            .field("raw", &self.redacted())
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("username", &self.username)
+            .field("ssl_mode", &self.ssl_mode)
+            .field("application_name", &self.application_name)
+            .field("pool", &self.pool)
+            .field("original_sslmode", &self.original_sslmode)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// Parse a URL with the given application name and default pool settings.
@@ -134,15 +155,18 @@ pub fn parse_pool_url(
     }
     let host = parsed.host_str().ok_or(UrlError::MissingHost)?.to_owned();
     let port = parsed.port().unwrap_or(5432);
-    let database = parsed.path().trim_start_matches('/').to_owned();
+    // `Url::path()` is percent-encoded; the database name and the credentials must be decoded
+    // before they reach sqlx/libpq (the deploy writes `encodeURIComponent(password)`).
+    let database = percent_decode(parsed.path().trim_start_matches('/'));
     if database.is_empty() {
         return Err(UrlError::MissingDatabase);
     }
     let username = if parsed.username().is_empty() {
         "postgres".to_owned()
     } else {
-        parsed.username().to_owned()
+        percent_decode(parsed.username())
     };
+    let password = parsed.password().map(percent_decode);
 
     let mut ssl_mode = SslMode::Prefer;
     let mut original_sslmode = None;
@@ -159,7 +183,8 @@ pub fn parse_pool_url(
                     "verify-full" => SslMode::VerifyFull,
                     "disable" => SslMode::Disable,
                     "prefer" | "allow" => SslMode::Prefer,
-                    _ => SslMode::Prefer,
+                    // Fail closed: a typo must not silently downgrade TLS to `prefer`.
+                    other => return Err(UrlError::InvalidSslMode(other.to_owned())),
                 };
             }
             "connection_limit" | "pool_max" | "max_connections" => {
@@ -191,7 +216,36 @@ pub fn parse_pool_url(
         application_name: application_name.as_str().to_owned(),
         pool,
         original_sslmode,
+        password,
     })
+}
+
+/// Decode `%XX` escapes (the inverse of JS `encodeURIComponent`). Invalid escapes are kept
+/// literally, matching the permissive recovery of `libpq`; a non-UTF-8 byte becomes U+FFFD.
+pub(crate) fn percent_decode(value: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = value.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                output.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        output.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&output).into_owned()
 }
 
 impl DatabaseUrl {
@@ -208,12 +262,10 @@ impl DatabaseUrl {
         Ok(options)
     }
 
-    /// Password from the raw URL (kept out of `Debug`).
+    /// Percent-decoded password (kept out of `Debug`).
     #[must_use]
     pub fn password(&self) -> Option<String> {
-        url::Url::parse(&self.raw)
-            .ok()
-            .and_then(|url| url.password().map(str::to_owned))
+        self.password.clone()
     }
 
     /// A URL with the password removed, safe for logs and `/health`.
@@ -289,5 +341,43 @@ mod tests {
         let options = url.connect_options().expect("options");
         // The Debug form is the only accessible representation; it must not leak a password.
         assert!(!format!("{options:?}").contains("pw"));
+    }
+
+    #[test]
+    fn percent_encoded_credentials_are_decoded() {
+        let url = parse_database_url(
+            "postgresql://us%65r:p%40ss%3Aword%2F%3D@db:5432/app",
+            ApplicationName::Core,
+        )
+        .expect("valid");
+        assert_eq!(url.username, "user");
+        assert_eq!(url.password().as_deref(), Some("p@ss:word/="));
+        assert!(!format!("{url:?}").contains("p@ss"));
+    }
+
+    #[test]
+    fn database_name_is_percent_decoded() {
+        let url = parse_database_url(
+            "postgresql://u@db:5432/payment_gateway_%70rod",
+            ApplicationName::Core,
+        )
+        .expect("valid");
+        assert_eq!(url.database, "payment_gateway_prod");
+    }
+
+    #[test]
+    fn an_unknown_sslmode_fails_closed() {
+        let error = parse_database_url(
+            "postgresql://u@db:5432/app?sslmode=verify-ful",
+            ApplicationName::Core,
+        )
+        .expect_err("typo");
+        assert!(matches!(error, UrlError::InvalidSslMode(_)));
+    }
+
+    #[test]
+    fn percent_decoding_keeps_invalid_escapes() {
+        assert_eq!(percent_decode("a%zzb"), "a%zzb");
+        assert_eq!(percent_decode("%E2%9C%93"), "\u{2713}");
     }
 }

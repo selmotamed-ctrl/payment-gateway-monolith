@@ -379,7 +379,14 @@ pub fn validate_stage(
         .iter()
         .any(|authority| authorities.iter().any(|held| held == authority))
     {
-        return Err(StageError::AuthorityRequired(policy.required_authority));
+        // The TS gate (`readAuthorized`) treats `*` and `system:storage:admin` as a super admin,
+        // and `stageSystemGenerated` holds `['*']`; without this a system actor could not stage.
+        let super_admin = authorities
+            .iter()
+            .any(|held| held == "*" || held == "system:storage:admin");
+        if !super_admin {
+            return Err(StageError::AuthorityRequired(policy.required_authority));
+        }
     }
     Ok(())
 }
@@ -518,6 +525,33 @@ mod tests {
                 &authorities
             ),
             Err(StageError::EmptyPayload)
+        );
+
+        // A wildcard or the storage super-admin stages for any namespace, like the TS gate.
+        let wildcard = vec!["*".to_owned()];
+        assert!(validate_stage(
+            StorageNamespace::BackupArtifacts,
+            "application/octet-stream",
+            1,
+            &wildcard
+        )
+        .is_ok());
+        let storage_admin = vec!["system:storage:admin".to_owned()];
+        assert!(validate_stage(
+            StorageNamespace::BackupArtifacts,
+            "application/octet-stream",
+            1,
+            &storage_admin
+        )
+        .is_ok());
+        assert_eq!(
+            validate_stage(
+                StorageNamespace::BackupArtifacts,
+                "application/octet-stream",
+                1,
+                &[]
+            ),
+            Err(StageError::AuthorityRequired("system:storage:admin"))
         );
     }
 

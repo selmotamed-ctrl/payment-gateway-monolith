@@ -1,0 +1,14 @@
+# Live-database tests share one PostgreSQL database. Most create unique rows, but a few exercise
+# global audit retention, partition creation or 1,000 concurrent confirmations; running those in
+# parallel with the rest of the workspace makes them timing-dependent. Keep the heavy families in a
+# serial group so the full suite is deterministic without serialising every test.
+[test-groups]
+serial-db = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(~remaining_workers) | test(~db_workers) | test(~audit_shipper)'
+test-group = 'serial-db'
+
+[[profile.default.overrides]]
+filter = 'test(~one_thousand_concurrent_confirms)'
+test-group = 'serial-db'

@@ -118,7 +118,11 @@ impl Principal {
                 .is_some_and(|role| !role.starts_with("MERCHANT_"))
     }
 
-    /// `isMerchantPrincipal`: a merchant-bound session or API token.
+    /// `isMerchantPrincipal`: a merchant-bound session **with a merchant role**, or an API token.
+    ///
+    /// A session that carries a `merchantId` but a staff role (`COMPLIANCE`, `OPERATOR`, …) is not a
+    /// merchant principal in `authDoubleCheck.ts:403-407`: it is only merchant-*shaped*, and the
+    /// merchant guard refuses it with `MERCHANT_SCOPE_REQUIRED` instead of letting it through.
     #[must_use]
     pub fn is_merchant(&self) -> bool {
         self.merchant_id.is_some()
@@ -129,11 +133,12 @@ impl Principal {
                     .is_some_and(|role| role.starts_with("MERCHANT_")))
     }
 
-    /// A principal that claims the merchant channel but may not carry a `merchantId`.
+    /// A principal that claims the merchant channel but may not be a merchant principal.
     ///
-    /// `is_merchant` requires the id, so an unbound merchant session or token would otherwise be
-    /// classified as "not merchant" and fall through to a different error. S-SEC-02 needs the
-    /// explicit `MERCHANT_SCOPE_REQUIRED` refusal instead.
+    /// `is_merchant` requires a merchant role and a merchant id, so an unbound merchant session, a
+    /// session with a staff role, or a token would otherwise be classified as "not merchant" and
+    /// fall through to a different error. S-SEC-02 needs the explicit `MERCHANT_SCOPE_REQUIRED`
+    /// refusal instead.
     #[must_use]
     pub fn is_merchant_shaped(&self) -> bool {
         self.kind == PrincipalKind::ApiToken
@@ -157,14 +162,16 @@ impl Principal {
 
     /// `requireMerchantPrincipal`: merchant sessions and API tokens only.
     ///
-    /// Fail closed (S-SEC-02): a merchant-shaped principal without a merchant id is refused with
-    /// `403 MERCHANT_SCOPE_REQUIRED`, never allowed through as "not a merchant".
+    /// Fail closed (S-SEC-02), exactly like `authDoubleCheck.ts:429-438`: an unbound merchant-shaped
+    /// principal is refused with `403 MERCHANT_SCOPE_REQUIRED`, and a session that carries a
+    /// `merchantId` but a staff role is refused there too (it is shaped but not a merchant
+    /// principal), never admitted by the audience check.
     pub fn require_merchant(&self) -> Result<(), AuthError> {
-        if !self.is_merchant_shaped() {
+        if !self.is_merchant() {
+            if self.is_merchant_shaped() {
+                return Err(AuthError::merchant_scope_required());
+            }
             return Err(AuthError::merchant_principal_required());
-        }
-        if self.merchant_id.is_none() {
-            return Err(AuthError::merchant_scope_required());
         }
         if self.kind == PrincipalKind::Session && self.session_channel != Some(Channel::Merchant) {
             return Err(Channel::Merchant.audience_error());
@@ -380,6 +387,31 @@ mod tests {
         assert_eq!(
             principal.require_merchant().expect_err("audience").code,
             "SESSION_AUDIENCE_INVALID"
+        );
+
+        // A session with a merchant id but a staff role is merchant-shaped, not a merchant
+        // principal (`isMerchantPrincipal` is false in `authDoubleCheck.ts:403-407`). The merchant
+        // guard must refuse it with MERCHANT_SCOPE_REQUIRED instead of admitting it because it is
+        // bound to a merchant.
+        let staff_role_on_merchant_channel = session(
+            Channel::Merchant,
+            "COMPLIANCE",
+            Some("merchant-1"),
+            &["merchant:read"],
+        );
+        let principal = Principal::from_session(
+            &staff_role_on_merchant_channel,
+            "user-4",
+            "COMPLIANCE",
+            Some("merchant-1".to_owned()),
+            vec!["merchant:read".to_owned()],
+            vec![],
+        );
+        assert!(!principal.is_merchant());
+        assert!(principal.is_merchant_shaped());
+        assert_eq!(
+            principal.require_merchant().expect_err("staff role").code,
+            "MERCHANT_SCOPE_REQUIRED"
         );
     }
 

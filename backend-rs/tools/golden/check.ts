@@ -106,7 +106,7 @@ const main = async (): Promise<void> => {
       );
     }
     // Other vector families (for example `route-inventory/`) live in this directory but are owned
-    // by their own generators; this checker only compares the eight files above.
+    // by their own generators; this checker compares every file returned by `generate`.
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -270,6 +270,14 @@ async fn body_text(response: ntex::http::Response) -> String {
     String::from_utf8_lossy(&test::read_body(response).await).to_string()
 }
 
+fn header_of(response: &ntex::http::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
 #[ntex::test]
 async fn health_and_security_headers() {
     let harness = Harness::new(&[]).await;
@@ -497,6 +505,117 @@ async fn admin_rate_limit_is_enforced() {
 }
 
 #[ntex::test]
+async fn admin_rate_limit_groups_ipv6_clients_by_56() {
+    // `rateLimitKey` keys every limiter on `ipKeyGenerator(ip)`: IPv4 exact, IPv6 grouped by
+    // /56, so rotating host addresses inside one prefix cannot multiply the budget.
+    let harness = Harness::new(&[
+        ("ADMIN_LAN_CIDRS", "127.0.0.0/8,::1/128,2001:db8::/32"),
+        ("ADMIN_RATE_LIMIT_MAX", "2"),
+    ])
+    .await;
+    let auth = staff();
+    let uri = "/api/v1/admin/wallets";
+    // Two different hosts inside one /56 share the budget.
+    for peer in [
+        "[2001:db8:abcd:1201::1]:5555",
+        "[2001:db8:abcd:12ff::9]:5555",
+    ] {
+        let response = harness
+            .call_peer("GET", uri, Some(&auth), None, None, peer)
+            .await;
+        assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS, "{peer}");
+    }
+    let refused = harness
+        .call_peer(
+            "GET",
+            uri,
+            Some(&auth),
+            None,
+            None,
+            "[2001:db8:abcd:12aa::7]:5555",
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    // A different /56 keeps its own budget.
+    let other_prefix = harness
+        .call_peer(
+            "GET",
+            uri,
+            Some(&auth),
+            None,
+            None,
+            "[2001:db8:abcd:1301::1]:5555",
+        )
+        .await;
+    assert_ne!(other_prefix.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[ntex::test]
+async fn admin_rate_limit_refusals_carry_the_draft6_headers() {
+    // `express-rate-limit` with `standardHeaders: true` (normalised to `draft-6`).
+    let harness = Harness::new(&[("ADMIN_RATE_LIMIT_MAX", "1")]).await;
+    let auth = staff();
+    let first = harness
+        .call("GET", "/api/v1/admin/wallets", Some(&auth), None, None)
+        .await;
+    assert_ne!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+    let refused = harness
+        .call("GET", "/api/v1/admin/wallets", Some(&auth), None, None)
+        .await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        header_of(&refused, "ratelimit-policy").as_deref(),
+        Some("1;w=60")
+    );
+    assert_eq!(header_of(&refused, "ratelimit-limit").as_deref(), Some("1"));
+    assert_eq!(
+        header_of(&refused, "ratelimit-remaining").as_deref(),
+        Some("0")
+    );
+    assert!(header_of(&refused, "ratelimit-reset").is_some());
+    assert!(header_of(&refused, "retry-after").is_some());
+}
+
+#[ntex::test]
+async fn auth_rate_limit_refusals_carry_the_draft6_headers() {
+    let harness = Harness::new(&[
+        ("AUTH_RATE_LIMIT_MAX", "1"),
+        ("AUTH_RATE_LIMIT_WINDOW_MS", "900000"),
+    ])
+    .await;
+    let login =
+        serde_json::to_vec(&json!({"identifier":"ops@example.com","password":"wrong-password"}))
+            .expect("json");
+    let first = harness
+        .call(
+            "POST",
+            "/api/v1/admin/auth/login",
+            None,
+            Some("application/json"),
+            Some(login.clone()),
+        )
+        .await;
+    assert_ne!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+    let refused = harness
+        .call(
+            "POST",
+            "/api/v1/admin/auth/login",
+            None,
+            Some("application/json"),
+            Some(login),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    // `AUTH_RATE_LIMIT_WINDOW_MS` is 15 minutes, so the policy window is 900 s.
+    assert_eq!(
+        header_of(&refused, "ratelimit-policy").as_deref(),
+        Some("1;w=900")
+    );
+    assert_eq!(header_of(&refused, "ratelimit-limit").as_deref(), Some("1"));
+    assert!(header_of(&refused, "retry-after").is_some());
+}
+
+#[ntex::test]
 async fn auth_limit_counts_failures_only() {
     let harness = Harness::new(&[("AUTH_RATE_LIMIT_MAX", "2")]).await;
     harness
@@ -582,6 +701,95 @@ async fn sandbox_requests_use_the_sandbox_pool_and_rewrite_the_path() {
     );
     assert_eq!(core[0].headers.get("x-execution-plane"), Some("SANDBOX"));
     assert_eq!(core[0].headers.get("x-sandbox-proxy"), Some("admin-back"));
+}
+
+/// `admin-back/api/sandboxProxy.ts` builds the forwarded headers with three spreads in the order
+/// body → query → header; the LAST spread wins, so the caller header overrides the query value
+/// and the query value overrides the body field.
+#[ntex::test]
+async fn sandbox_merchant_selector_prefers_header_then_query_then_body() {
+    let harness = Harness::new(&[]).await;
+    let auth = format!("Bearer {}", staff());
+    let from_body = "0192f6a0-1111-7111-8111-111111111111";
+    let from_query = "0192f6a0-2222-7222-8222-222222222222";
+    let from_header = "0192f6a0-3333-7333-8333-333333333333";
+    let uri = format!("/api/v1/admin/sandbox/merchants?merchantId={from_query}");
+    let payload = serde_json::to_vec(&json!({ "merchantId": from_body })).expect("json");
+
+    let headers = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+        ("x-sandbox-merchant-id", from_header),
+    ];
+    let response = harness
+        .call_headers("POST", &uri, &headers, Some(payload.clone()))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(
+        core[0].headers.get("x-sandbox-merchant-id"),
+        Some(from_header)
+    );
+
+    // Without the caller header the query value wins over the body field.
+    let headers = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let response = harness
+        .call_headers("POST", &uri, &headers, Some(payload.clone()))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(
+        core[0].headers.get("x-sandbox-merchant-id"),
+        Some(from_query)
+    );
+
+    // With neither a header nor a query value the body field is used.
+    let response = harness
+        .call_headers(
+            "POST",
+            "/api/v1/admin/sandbox/merchants",
+            &headers,
+            Some(payload),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(
+        core[0].headers.get("x-sandbox-merchant-id"),
+        Some(from_body)
+    );
+}
+
+/// The TS mirror branch sends only `x-execution-plane`/`x-sandbox-proxy`; the merchant selector
+/// belongs to the control (non-mirror) branch only.
+#[ntex::test]
+async fn sandbox_mirror_never_forwards_the_merchant_selector() {
+    let harness = Harness::new(&[]).await;
+    let auth = format!("Bearer {}", staff());
+    let headers = [
+        ("authorization", auth.as_str()),
+        (
+            "x-sandbox-merchant-id",
+            "0192f6a0-3333-7333-8333-333333333333",
+        ),
+    ];
+    let response = harness
+        .call_headers(
+            "GET",
+            "/api/v1/admin/sandbox/mirror/merchants?merchantId=0192f6a0-2222-7222-8222-222222222222",
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(core[0].path, "/internal/admin/merchants");
+    assert_eq!(core[0].headers.get("x-execution-plane"), Some("SANDBOX"));
+    assert_eq!(core[0].headers.get("x-sandbox-proxy"), Some("admin-back"));
+    assert_eq!(core[0].headers.get("x-sandbox-merchant-id"), None);
 }
 
 #[ntex::test]

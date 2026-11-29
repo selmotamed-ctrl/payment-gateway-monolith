@@ -105,7 +105,8 @@ pub fn load_toml_file(path: &Path) -> Result<PgctlConfig, ConfigError> {
     load_toml_str(&source)
 }
 
-/// Serialise a document as TOML. [`PgctlConfig::extra`] is deliberately not written.
+/// Serialise a document as TOML. [`PgctlConfig::extra`] is written last as `[extra]`, so imported
+/// keys without a typed home survive a round trip (they carry no secret values).
 pub fn to_toml_pretty(config: &PgctlConfig) -> Result<String, ConfigError> {
     toml::to_string_pretty(config).map_err(|error| ConfigError::Serialize {
         message: error.to_string(),
@@ -210,15 +211,19 @@ private_ip = "10.0.0.11"
     }
 
     #[test]
-    fn saving_never_writes_extra_or_secret_values() {
+    fn saving_writes_extra_losslessly_but_never_a_secret_value() {
         let mut config = PgctlConfig::default();
         config
             .extra
             .insert("ADMIN_SHOW_HELP_PANELS".to_owned(), "true".to_owned());
         config.database.owner_password = Some("secret:pg_db_password".to_owned());
         let text = to_toml_pretty(&config).expect("serialisable");
-        assert!(!text.contains("ADMIN_SHOW_HELP_PANELS"));
+        // Imported keys with no typed home survive the write (lossless import), while the secret
+        // is only ever a reference.
+        assert!(text.contains("ADMIN_SHOW_HELP_PANELS"));
         assert!(text.contains("secret:pg_db_password"));
+        let reloaded = load_toml_str(&text).expect("reload");
+        assert_eq!(reloaded, config);
     }
 
     #[test]

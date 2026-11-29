@@ -221,18 +221,19 @@ impl AuditShipperWorker {
         let lease = now + chrono::Duration::milliseconds(self.config.bounded_lease_ms());
         let rows = sqlx::query(
             "UPDATE audit_outbox AS a
-                SET lease_until = $2
+                SET lease_until = ($2::timestamp AT TIME ZONE 'UTC')
               WHERE a.id IN (
                 SELECT id FROM audit_outbox
                  WHERE shipped_at IS NULL
-                   AND (lease_until IS NULL OR lease_until < $1)
+                   AND (lease_until IS NULL OR lease_until < ($1::timestamp AT TIME ZONE 'UTC'))
                  ORDER BY created_at ASC, id ASC
                  LIMIT $3
                  FOR UPDATE SKIP LOCKED
               )
               RETURNING a.id, a.actor_id, a.actor_email, a.role, a.action, a.entity_type,
                         a.entity_id, a.merchant_id, a.approval_request_id, a.request_id,
-                        a.client_ip, a.user_agent, a.before_json, a.after_json, a.created_at",
+                        a.client_ip, a.user_agent, a.before_json, a.after_json,
+                        a.created_at AT TIME ZONE 'UTC' AS created_at",
         )
         .bind(now)
         .bind(lease)
@@ -274,7 +275,7 @@ impl AuditShipperWorker {
                    merchant_id, approval_request_id, request_id, client_ip, user_agent,
                    before_json, after_json
                  ) VALUES (
-                   $1::uuid, $2::timestamptz, $3::uuid, $4, $5, $6, $7, $8,
+                   $1::uuid, ($2::timestamp AT TIME ZONE 'UTC'), $3::uuid, $4, $5, $6, $7, $8,
                    $9::uuid, $10::uuid, $11, $12, $13, $14::jsonb, $15::jsonb
                  )",
             )
@@ -305,7 +306,8 @@ impl AuditShipperWorker {
     /// Acknowledges the batch. Only rows that were actually claimed are marked.
     async fn mark_shipped(&self, ids: &[Uuid]) -> Result<(), WorkerError> {
         let affected = sqlx::query(
-            "UPDATE audit_outbox SET shipped_at = $2, lease_until = NULL
+            "UPDATE audit_outbox
+                SET shipped_at = ($2::timestamp AT TIME ZONE 'UTC'), lease_until = NULL
               WHERE id = ANY($1::uuid[]) AND shipped_at IS NULL",
         )
         .bind(ids)
@@ -350,7 +352,8 @@ impl AuditShipperWorker {
             "DELETE FROM audit_outbox
               WHERE id IN (
                 SELECT id FROM audit_outbox
-                 WHERE shipped_at IS NOT NULL AND shipped_at < $1
+                 WHERE shipped_at IS NOT NULL
+                   AND shipped_at < ($1::timestamp AT TIME ZONE 'UTC')
                  ORDER BY shipped_at ASC
                  LIMIT $2
               )",
@@ -524,12 +527,13 @@ mod tests {
         assert!(first >= 1);
         let second = worker.drain_once().await.expect("second drain");
         assert_eq!(second, 0, "an empty outbox is not shipped twice");
-        let shipped: Option<NaiveDateTime> =
-            sqlx::query_scalar("SELECT shipped_at FROM audit_outbox WHERE id = $1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .expect("read shipped_at");
+        let shipped: Option<NaiveDateTime> = sqlx::query_scalar(
+            "SELECT shipped_at AT TIME ZONE 'UTC' FROM audit_outbox WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .expect("read shipped_at");
         assert!(shipped.is_some());
         let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_records WHERE id = $1")
             .bind(id)

@@ -11,6 +11,9 @@
     "ui:typecheck": "cd packages/ui && bun run typecheck",
     "rs:check": "cd backend-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings",
     "rs:test": "cd backend-rs && cargo test --workspace",
-    "rs:build": "cd backend-rs && cargo build --release --workspace"
+    "rs:nextest": "cd backend-rs && cargo nextest run --workspace --no-fail-fast",
+    "rs:deny": "cd backend-rs && cargo deny check",
+    "rs:build": "cd backend-rs && cargo build --release --workspace",
+    "rs:parity": "bun backend-rs/tools/parity/parity-md.ts --check --strict"
   }
 }

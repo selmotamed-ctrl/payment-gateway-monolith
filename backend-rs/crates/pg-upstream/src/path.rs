@@ -119,6 +119,8 @@ pub fn assert_core_path(channel: EdgeChannel, path: &str) -> Result<&str, PoolEr
         path == *prefix || path.starts_with(with_slash.as_str())
     });
     if !inside {
+        // TS `assertCorePath` names every allowed prefix: admin and merchant include
+        // `/internal/sandbox`, checkout has only its own channel.
         let prefixes = allowed.join(", ");
         return Err(PoolError::channel_violation(format!(
             "Path is outside the {prefixes} channel bound to {}",
@@ -320,6 +322,24 @@ mod tests {
             assert!(channel.primary_prefix().starts_with("/internal/"));
         }
         assert_eq!(EdgeChannel::parse_service_name("core-back"), None);
+    }
+
+    #[test]
+    fn channel_violation_message_names_the_allowed_prefixes() {
+        // TS `assertCorePath`: admin and merchant join `/internal/sandbox` into the message,
+        // checkout has a single channel prefix.
+        let admin =
+            assert_core_path(EdgeChannel::Admin, "/internal/merchant/x").expect_err("channel");
+        assert_eq!(
+            admin.message(),
+            "Path is outside the /internal/admin, /internal/sandbox channel bound to admin-back"
+        );
+        let checkout =
+            assert_core_path(EdgeChannel::Checkout, "/internal/admin/x").expect_err("channel");
+        assert_eq!(
+            checkout.message(),
+            "Path is outside the /internal/checkout channel bound to checkout-back"
+        );
     }
 
     #[test]

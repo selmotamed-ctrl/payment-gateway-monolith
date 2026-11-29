@@ -18,6 +18,9 @@ use dashmap::DashMap;
 use parking_lot::Mutex;
 use pg_http::rate_limit::FixedWindowLimiter;
 
+/// `express-rate-limit`'s `ipKeyGenerator` (IPv4 exact, IPv6 grouped by `/56`).
+pub use pg_edge::rate_limit::ip_key;
+
 /// A limiter decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decision {
@@ -51,6 +54,8 @@ impl Decision {
 pub struct Fixed {
     inner: FixedWindowLimiter,
     limit: u64,
+    /// `ceil(windowMs / 1000)`, the `w=` of `RateLimit-Policy`.
+    window_seconds: u64,
 }
 
 impl Fixed {
@@ -59,7 +64,14 @@ impl Fixed {
         Self {
             inner: FixedWindowLimiter::new(window, 20_000),
             limit,
+            window_seconds: window.as_secs().max(1),
         }
+    }
+
+    /// The window in whole seconds (`express-rate-limit` `ceil(windowMs / 1000)`).
+    #[must_use]
+    pub fn window_seconds(&self) -> u64 {
+        self.window_seconds
     }
 
     pub fn check(&self, key: &str) -> Decision {
@@ -158,6 +170,13 @@ impl Failures {
             max_keys: 20_000,
             entries: DashMap::new(),
         }
+    }
+
+    /// The window in whole seconds (only used to describe the limiter; the TS account limiters
+    /// set `standardHeaders: false` and emit no `RateLimit-*` header).
+    #[must_use]
+    pub fn window_seconds(&self) -> u64 {
+        self.window.as_secs().max(1)
     }
 
     /// Look at the current budget without consuming it.

@@ -1,0 +1,134 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/auth/index.ts session tokens: HS256, `iss=payment-gateway-core`, `aud` = payment-gateway-admin|merchant|checkout, payload includes sub, typ=session, role, merchantId, authorities[], appScopeIds[], mfa, jti, iat, exp. Signing key = HKDF-SHA256(utf8(KMS_MASTER_KEY), salt 'payment-gateway-core', info 'session-signing', 32). Tokens are minted with fixed iat=1767225600 / exp=4102444800 and fixed jti so verification is stable; verifySessionToken supplies the expected claims or throws. Invalid cases record the TypeScript error message (Rust asserts an error, not the text).",
+  "notes": [
+    "The generator installs dummy DATABASE_URL / mTLS paths / KMS_MASTER_KEY only to satisfy the module's import-time environment validation; no connection is opened.",
+    "The token bytes are inputs (HS256 over the fixed payloads); verifySessionToken is the real TypeScript code under test."
+  ],
+  "masterKey": "0123456789abcdef0123456789abcdef",
+  "sessionKeyHex": "fd5230ada88826c785e4459de02c947325d449c8043f133002315c4a0f1d6830",
+  "issuer": "payment-gateway-core",
+  "ttlSeconds": 43200,
+  "audiences": {
+    "admin": "payment-gateway-admin",
+    "merchant": "payment-gateway-merchant",
+    "checkout": "payment-gateway-checkout"
+  },
+  "fixedNow": "2026-11-29T00:00:00.000Z",
+  "cases": [
+    {
+      "id": "jwt-01-admin",
+      "channel": "admin",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWFkbWluLTEiLCJyb2xlIjoiQURNSU4iLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6WyJtZXJjaGFudDpyZWFkIiwicmVwb3J0OnJ1biJdLCJhcHBTY29wZUlkcyI6WyJhcHAtMSJdLCJtZmEiOnRydWUsInR5cCI6InNlc3Npb24iLCJqdGkiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoicGF5bWVudC1nYXRld2F5LWNvcmUiLCJhdWQiOiJwYXltZW50LWdhdGV3YXktYWRtaW4ifQ.yPWXjudQWbnIoyp_sb6zKW-9fV-ght_s0JO0JJcP5yY",
+      "expected": {
+        "sub": "user-admin-1",
+        "typ": "session",
+        "role": "ADMIN",
+        "merchantId": null,
+        "authorities": [
+          "merchant:read",
+          "report:run"
+        ],
+        "appScopeIds": [
+          "app-1"
+        ],
+        "mfa": true,
+        "jti": "11111111-1111-4111-8111-111111111111",
+        "exp": 4102444800,
+        "issuedAt": 1767225600,
+        "channel": "admin"
+      }
+    },
+    {
+      "id": "jwt-02-merchant",
+      "channel": "merchant",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLW1lcmNoYW50LTEiLCJyb2xlIjoiTUVSQ0hBTlRfQURNSU4iLCJtZXJjaGFudElkIjoibWVyY2hhbnQtMSIsImF1dGhvcml0aWVzIjpbIm1lcmNoYW50OndyaXRlIl0sImFwcFNjb3BlSWRzIjpbXSwibWZhIjpmYWxzZSwidHlwIjoic2Vzc2lvbiIsImp0aSI6IjIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMiIsImlhdCI6MTc2NzIyNTYwMCwiZXhwIjo0MTAyNDQ0ODAwLCJpc3MiOiJwYXltZW50LWdhdGV3YXktY29yZSIsImF1ZCI6InBheW1lbnQtZ2F0ZXdheS1tZXJjaGFudCJ9.Dlyo1KQtJc8law-g4X88y_OTLU1EvNsSIWL1-eEaDhQ",
+      "expected": {
+        "sub": "user-merchant-1",
+        "typ": "session",
+        "role": "MERCHANT_ADMIN",
+        "merchantId": "merchant-1",
+        "authorities": [
+          "merchant:write"
+        ],
+        "appScopeIds": [],
+        "mfa": false,
+        "jti": "22222222-2222-4222-8222-222222222222",
+        "exp": 4102444800,
+        "issuedAt": 1767225600,
+        "channel": "merchant"
+      }
+    },
+    {
+      "id": "jwt-03-checkout",
+      "channel": "checkout",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwYXllci0xIiwicm9sZSI6IlNVUFBPUlQiLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6W10sImFwcFNjb3BlSWRzIjpbXSwibWZhIjpmYWxzZSwidHlwIjoic2Vzc2lvbiIsImp0aSI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImlhdCI6MTc2NzIyNTYwMCwiZXhwIjo0MTAyNDQ0ODAwLCJpc3MiOiJwYXltZW50LWdhdGV3YXktY29yZSIsImF1ZCI6InBheW1lbnQtZ2F0ZXdheS1jaGVja291dCJ9.rCK7_K_c8aafJvKiN-8-fS0gg8S4C1G8VV35oANaW4o",
+      "expected": {
+        "sub": "payer-1",
+        "typ": "session",
+        "role": "SUPPORT",
+        "merchantId": null,
+        "authorities": [],
+        "appScopeIds": [],
+        "mfa": false,
+        "jti": "33333333-3333-4333-8333-333333333333",
+        "exp": 4102444800,
+        "issuedAt": 1767225600,
+        "channel": "checkout"
+      }
+    },
+    {
+      "id": "jwt-04-no-channel",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWFkbWluLTEiLCJyb2xlIjoiQURNSU4iLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6WyJtZXJjaGFudDpyZWFkIiwicmVwb3J0OnJ1biJdLCJhcHBTY29wZUlkcyI6WyJhcHAtMSJdLCJtZmEiOnRydWUsInR5cCI6InNlc3Npb24iLCJqdGkiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoicGF5bWVudC1nYXRld2F5LWNvcmUiLCJhdWQiOiJwYXltZW50LWdhdGV3YXktYWRtaW4ifQ.yPWXjudQWbnIoyp_sb6zKW-9fV-ght_s0JO0JJcP5yY",
+      "expected": {
+        "sub": "user-admin-1",
+        "typ": "session",
+        "role": "ADMIN",
+        "merchantId": null,
+        "authorities": [
+          "merchant:read",
+          "report:run"
+        ],
+        "appScopeIds": [
+          "app-1"
+        ],
+        "mfa": true,
+        "jti": "11111111-1111-4111-8111-111111111111",
+        "exp": 4102444800,
+        "issuedAt": 1767225600,
+        "channel": "admin"
+      }
+    },
+    {
+      "id": "jwt-05-wrong-channel",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWFkbWluLTEiLCJyb2xlIjoiQURNSU4iLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6WyJtZXJjaGFudDpyZWFkIiwicmVwb3J0OnJ1biJdLCJhcHBTY29wZUlkcyI6WyJhcHAtMSJdLCJtZmEiOnRydWUsInR5cCI6InNlc3Npb24iLCJqdGkiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoicGF5bWVudC1nYXRld2F5LWNvcmUiLCJhdWQiOiJwYXltZW50LWdhdGV3YXktYWRtaW4ifQ.yPWXjudQWbnIoyp_sb6zKW-9fV-ght_s0JO0JJcP5yY",
+      "channel": "merchant",
+      "error": "jwt audience invalid. expected: payment-gateway-merchant"
+    },
+    {
+      "id": "jwt-06-expired",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWFkbWluLTEiLCJyb2xlIjoiQURNSU4iLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6WyJtZXJjaGFudDpyZWFkIiwicmVwb3J0OnJ1biJdLCJhcHBTY29wZUlkcyI6WyJhcHAtMSJdLCJtZmEiOnRydWUsInR5cCI6InNlc3Npb24iLCJqdGkiOiI0NDQ0NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDQiLCJpYXQiOjEwMDAwMDAwMDAsImV4cCI6MTAwMDAwMDAwMSwiaXNzIjoicGF5bWVudC1nYXRld2F5LWNvcmUiLCJhdWQiOiJwYXltZW50LWdhdGV3YXktYWRtaW4ifQ.ynyjix2iPP7q0Ptrvfo0-Tp16TFwpADh8DjDcOrOb_4",
+      "error": "jwt expired"
+    },
+    {
+      "id": "jwt-07-tampered",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWFkbWluLTEiLCJyb2xlIjoiQURNSU4iLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6WyJtZXJjaGFudDpyZWFkIiwicmVwb3J0OnJ1biJdLCJhcHBTY29wZUlkcyI6WyJhcHAtMSJdLCJtZmEiOnRydWUsInR5cCI6InNlc3Npb24iLCJqdGkiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoicGF5bWVudC1nYXRld2F5LWNvcmUiLCJhdWQiOiJwYXltZW50LWdhdGV3YXktYWRtaW4ifQ.yPWXjudQWbnIoyp_sb6zKW-9fV-ght_s0JO0JJcP5aa",
+      "error": "invalid signature"
+    },
+    {
+      "id": "jwt-08-bad-issuer",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWFkbWluLTEiLCJyb2xlIjoiQURNSU4iLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6WyJtZXJjaGFudDpyZWFkIiwicmVwb3J0OnJ1biJdLCJhcHBTY29wZUlkcyI6WyJhcHAtMSJdLCJtZmEiOnRydWUsInR5cCI6InNlc3Npb24iLCJqdGkiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoic29tZW9uZS1lbHNlIiwiYXVkIjoicGF5bWVudC1nYXRld2F5LWFkbWluIn0.7_0cvn6O_ilhCSweK0U-cfTtfLnfdnA7WIYi3YVVP7w",
+      "error": "jwt issuer invalid. expected: payment-gateway-core"
+    },
+    {
+      "id": "jwt-09-bad-audience",
+      "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLWFkbWluLTEiLCJyb2xlIjoiQURNSU4iLCJtZXJjaGFudElkIjpudWxsLCJhdXRob3JpdGllcyI6WyJtZXJjaGFudDpyZWFkIiwicmVwb3J0OnJ1biJdLCJhcHBTY29wZUlkcyI6WyJhcHAtMSJdLCJtZmEiOnRydWUsInR5cCI6InNlc3Npb24iLCJqdGkiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpYXQiOjE3NjcyMjU2MDAsImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoicGF5bWVudC1nYXRld2F5LWNvcmUiLCJhdWQiOiJwYXltZW50LWdhdGV3YXktZWRnZSJ9.2Qkpe3gQFM7QgxmGy8n93BhWAMdFXKUPPCFF1aJ0kWc",
+      "error": "jwt audience invalid. expected: payment-gateway-admin or payment-gateway-merchant or payment-gateway-checkout"
+    },
+    {
+      "id": "jwt-10-malformed",
+      "token": "not-a-jwt",
+      "error": "jwt malformed"
+    }
+  ]
+}

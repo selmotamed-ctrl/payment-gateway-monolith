@@ -88,13 +88,50 @@ pub fn merchant_sensitive_path(path: &str) -> bool {
     })
 }
 
+/// Routes a session may still use before it completes the second factor.
+///
+/// The MFA challenge endpoints are already `Authn::None`; these two are session routes. Blocking
+/// them would strand a user who abandoned the challenge: `logout` must revoke the pre-MFA session,
+/// and `auth/me` is the capability document the portal needs to render the MFA prompt. They expose
+/// no business data (`auth/me` returns the caller's own capability set).
+pub const PRE_MFA_ALLOWED_PATHS: &[&str] = &[
+    "/internal/admin/auth/logout",
+    "/internal/admin/auth/me",
+    "/internal/merchant/auth/logout",
+];
+
+/// True when the path may be used with a pre-MFA session.
+#[must_use]
+pub fn pre_mfa_allowed(path: &str) -> bool {
+    PRE_MFA_ALLOWED_PATHS.contains(&path)
+}
+
 /// True when this principal + path combination must present an MFA-completed session.
 #[must_use]
 pub fn route_requires_mfa(principal: &Principal, path: &str) -> bool {
     if principal.kind == PrincipalKind::ApiToken {
         return false;
     }
+    if pre_mfa_allowed(path) {
+        return false;
+    }
     principal.is_staff() || merchant_sensitive_path(path)
+}
+
+/// The principal and the token must name the same user.
+///
+/// Compares parsed UUIDs, not their text: `users.id::text` is always the canonical lowercase
+/// hyphenated form while a valid token may carry the same UUID in upper case or simple (unhyphenated)
+/// form. A text comparison would authenticate such a session in [`AuthService::authenticate`] and
+/// then reject it on every staff/MFA-gated route with `401 SESSION_INVALID`.
+#[must_use]
+pub fn same_subject(principal_user_id: Option<&str>, token_sub: &str) -> bool {
+    let Ok(token_user) = uuid::Uuid::parse_str(token_sub.trim()) else {
+        return false;
+    };
+    principal_user_id
+        .and_then(|value| uuid::Uuid::parse_str(value.trim()).ok())
+        .is_some_and(|principal_user| principal_user == token_user)
 }
 
 /// The route guard: `403 MFA_REQUIRED` when the user requires MFA and this session did not
@@ -121,7 +158,7 @@ pub async fn require_mfa(
         )
     })?;
     let session = auth.verify_session_claims(&token, now)?;
-    if session.claims.sub != principal.user_id.as_deref().unwrap_or_default() {
+    if !same_subject(principal.user_id.as_deref(), &session.claims.sub) {
         // The authenticated principal and the token must be the same identity; otherwise fail
         // closed rather than deciding MFA for a different user.
         return Err(ApiError::new(
@@ -217,6 +254,28 @@ mod tests {
     }
 
     #[test]
+    fn the_mfa_subject_comparison_is_uuid_aware() {
+        assert!(same_subject(
+            Some("00000000-0000-4000-8000-00000000000a"),
+            "00000000-0000-4000-8000-00000000000A"
+        ));
+        assert!(same_subject(
+            Some("00000000-0000-4000-8000-00000000000a"),
+            "0000000000004000800000000000000a"
+        ));
+        assert!(!same_subject(
+            Some("00000000-0000-4000-8000-00000000000a"),
+            "00000000-0000-4000-8000-00000000000b"
+        ));
+        // A malformed token subject or a token principal never matches.
+        assert!(!same_subject(
+            Some("00000000-0000-4000-8000-00000000000a"),
+            "not-a-uuid"
+        ));
+        assert!(!same_subject(None, "00000000-0000-4000-8000-00000000000a"));
+    }
+
+    #[test]
     fn the_decision_table_is_fail_closed() {
         assert_eq!(
             decide(PrincipalKind::Session, false, true),
@@ -276,6 +335,46 @@ mod tests {
             &token_principal(),
             "/internal/merchant/webhooks/endpoints"
         ));
+    }
+
+    #[test]
+    fn a_pre_mfa_session_may_still_log_out_and_read_its_capabilities() {
+        let staff = staff_principal();
+        assert!(!route_requires_mfa(&staff, "/internal/admin/auth/logout"));
+        assert!(!route_requires_mfa(&staff, "/internal/admin/auth/me"));
+        // Any data route still needs the second factor.
+        assert!(route_requires_mfa(&staff, "/internal/admin/merchants"));
+        // Only the exact paths are exempt.
+        assert!(route_requires_mfa(&staff, "/internal/admin/auth/me/extra"));
+        assert!(!route_requires_mfa(
+            &merchant_principal(Some("m1"), "MERCHANT_ADMIN"),
+            "/internal/merchant/auth/logout"
+        ));
+        assert!(route_requires_mfa(
+            &merchant_principal(Some("m1"), "MERCHANT_ADMIN"),
+            "/internal/merchant/cashouts"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_database_failure_in_the_mfa_lookup_fails_closed() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgresql://postgres@127.0.0.1:1/unreachable")
+            .expect("lazy pool");
+        let auth = AuthService::new(
+            pool,
+            "0123456789abcdef0123456789abcdef".to_owned(),
+            pg_domain_auth::ExecutionPlane::Live,
+            None,
+        );
+        let error = auth
+            .mfa_required_for(&staff_principal())
+            .await
+            .expect_err("database failure must deny");
+        assert_eq!(error.status, 500);
+        assert_eq!(error.code, "SERVER_ERROR");
     }
 
     #[tokio::test]

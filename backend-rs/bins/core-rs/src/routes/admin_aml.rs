@@ -2513,21 +2513,27 @@ async fn reports_page(
     state: &AppState,
     query: &Map<String, Value>,
     take: Option<i64>,
+    incident_search: bool,
 ) -> Result<(Vec<ReportDb>, i64, list::Built), ApiError> {
     let search = query.get("search").and_then(Value::as_str);
     let mut raw = query.clone();
-    raw.remove("search");
+    // The TS list extends the search OR with the incident ids; the plain columns-only search would
+    // otherwise AND with it and make the incident match unreachable. The export does not extend it.
+    let incident_term = if incident_search {
+        raw.remove("search");
+        search.filter(|value| !value.trim().is_empty())
+    } else {
+        None
+    };
     let mut built = list::build(&raw, &list::reports_spec(), &list::reports_columns())?;
-    if let Some(search) = search {
-        if !search.trim().is_empty() {
-            let ids = incident_ids_matching(&state.pools.main, search).await?;
-            built = list::merge_incident_search(
-                built,
-                search,
-                &ids,
-                &["r.subject_id", "r.submission_ref", "r.aml_case_id::text"],
-            );
-        }
+    if let Some(search) = incident_term {
+        let ids = incident_ids_matching(&state.pools.main, search).await?;
+        built = list::merge_incident_search(
+            built,
+            search,
+            &ids,
+            &["r.subject_id", "r.submission_ref", "r.aml_case_id::text"],
+        );
     }
     if let Some(take) = take {
         built.take = take;
@@ -2838,7 +2844,7 @@ async fn reports_list_impl(
 ) -> Result<HttpResponse, ApiError> {
     let _actor = confidential(principal)?;
     let query = request_map(request);
-    let (reports, total, built) = reports_page(state, &query, None).await?;
+    let (reports, total, built) = reports_page(state, &query, None, true).await?;
     let ids: Vec<Uuid> = reports.iter().map(|report| report.id).collect();
     let outputs = load_report_outputs(&state.pools.main, &ids, false).await?;
     let case_ids: Vec<Uuid> = reports
@@ -2881,7 +2887,9 @@ async fn reports_export_impl(
             "EXPORT_AUTHORITY_CONFIRMED",
         ],
     );
-    let (reports, total, _) = reports_page(state, &query, Some(5000)).await?;
+    // The TS export handler does NOT call `includeIncidentSearch`: it searches the report columns
+    // only, unlike the list route.
+    let (reports, total, _) = reports_page(state, &query, Some(5000), false).await?;
     let ids: Vec<Uuid> = reports.iter().map(|report| report.id).collect();
     let outputs = load_report_outputs(&state.pools.main, &ids, false).await?;
     let case_ids: Vec<Uuid> = reports

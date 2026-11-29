@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::authority::{infer_authorities, is_reportable_model, Catalog, Domain};
+use crate::authority::{infer_authorities, is_reportable_model, Catalog, CatalogModel, Domain};
 use crate::diagnostics::{
     codes, ReportDiagnostic, Severity, LAYER_ASSETS, LAYER_AUTHORITY, LAYER_QUERY, LAYER_STRUCTURE,
 };
@@ -831,6 +831,495 @@ fn validate_chrome(
     }
 }
 
+/// The catalog model behind a dataset alias.
+fn alias_model<'a>(
+    dataset: &DatasetSpec,
+    catalog: &'a Catalog,
+    alias: &str,
+) -> Option<&'a CatalogModel> {
+    if alias == dataset.from_alias {
+        return catalog.model(&dataset.from_model);
+    }
+    dataset
+        .joins
+        .iter()
+        .find(|join| join.alias == alias)
+        .and_then(|join| catalog.model(&join.target_model))
+}
+
+/// `joinedColumnHint`: point an unknown column at the join that owns it.
+fn joined_column_hint(dataset: &DatasetSpec, column: &str, catalog: &Catalog) -> String {
+    if let Some(joined) = dataset.joins.iter().find(|join| {
+        catalog
+            .model(&join.target_model)
+            .is_some_and(|model| model.columns.contains_key(column))
+    }) {
+        return format!(
+            " Column \"{column}\" exists on joined model \"{}\"; set \"table_alias\": \"{}\" on this clause.",
+            joined.target_model, joined.alias
+        );
+    }
+    if let Some(base) = catalog.model(&dataset.from_model) {
+        for relation in base.relations.values() {
+            let Some(target) = catalog.model(&relation.target_model) else {
+                continue;
+            };
+            if target.columns.contains_key(column) {
+                return format!(
+                    " Column \"{column}\" does not exist on \"{}\" but exists on related model \"{}\". Add a join through relation \"{}\" (unique alias) and set that alias as \"table_alias\".",
+                    dataset.from_model, relation.target_model, relation.name
+                );
+            }
+        }
+    }
+    String::new()
+}
+
+fn is_known_input<'a>(spec: &'a ReportSpec, key: &str) -> Option<&'a crate::spec::InputSpec> {
+    spec.inputs.iter().find(|input| input.key == key)
+}
+
+/// `validateWhereNode` (the pure half of `QuerySafetyAndOptValidator`): the alias, column,
+/// secrecy and binding checks for one `where` node. Oracle-cost checks live in the dry run.
+fn validate_where_node(
+    node: &Value,
+    dataset: &DatasetSpec,
+    spec: &ReportSpec,
+    catalog: &Catalog,
+    path: &str,
+    diagnostics: &mut Vec<ReportDiagnostic>,
+) {
+    let Some(object) = node.as_object() else {
+        return;
+    };
+    if object.get("kind").and_then(Value::as_str) == Some("GROUP") {
+        if let Some(Value::Array(conditions)) = object.get("conditions") {
+            for (index, child) in conditions.iter().enumerate() {
+                validate_where_node(
+                    child,
+                    dataset,
+                    spec,
+                    catalog,
+                    &format!("{path}.conditions[{index}]"),
+                    diagnostics,
+                );
+            }
+        }
+        return;
+    }
+    let column = object
+        .get("column")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let alias = object
+        .get("table_alias")
+        .and_then(Value::as_str)
+        .unwrap_or(dataset.from_alias.as_str());
+    let Some(model) = alias_model(dataset, catalog, alias) else {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("{path}.table_alias"),
+                codes::UNKNOWN_TABLE_ALIAS,
+                format!("Table alias \"{alias}\" is not declared by this dataset."),
+            )
+            .with_hint("Use the dataset's from_alias or a declared joins[].alias."),
+        );
+        return;
+    };
+    let Some(column_def) = model.columns.get(column) else {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("{path}.column"),
+                codes::UNKNOWN_COLUMN,
+                format!(
+                    "Column \"{column}\" does not exist on model \"{}\".",
+                    model.model_name
+                ),
+            )
+            .with_hint(format!(
+                "Use one of the documented columns for model \"{}\".{}",
+                model.model_name,
+                joined_column_hint(dataset, column, catalog)
+            )),
+        );
+        return;
+    };
+    if column_def.sensitivity == crate::authority::Sensitivity::ForbiddenSecret {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("{path}.column"),
+                codes::FORBIDDEN_SECRET_COLUMN,
+                format!("Column \"{column}\" is classified as FORBIDDEN_SECRET and can never be used by the Report Engine."),
+            )
+            .with_hint(format!("Remove \"{column}\" from the query.")),
+        );
+    }
+    let operator = object.get("op").and_then(Value::as_str).unwrap_or_default();
+    let input_binding = object
+        .get("binding")
+        .and_then(Value::as_object)
+        .filter(|binding| binding.get("source").and_then(Value::as_str) == Some("INPUT"));
+    if let Some(binding) = input_binding {
+        let key = binding
+            .get("input_key")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match is_known_input(spec, key) {
+            None => diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{path}.binding.input_key"),
+                    codes::UNKNOWN_INPUT_BINDING,
+                    format!("WHERE predicate on \"{column}\" references unknown input \"{key}\"."),
+                )
+                .with_hint("Declare the input in inputs[] or bind a LITERAL/CONTEXT value."),
+            ),
+            Some(input) if operator == "between" && input.input_type != "daterange" => {
+                diagnostics.push(
+                    ReportDiagnostic::error(
+                        LAYER_QUERY,
+                        format!("{path}.binding"),
+                        codes::BETWEEN_REQUIRES_DATERANGE,
+                        format!("BETWEEN on \"{column}\" must bind a daterange input."),
+                    )
+                    .with_hint(format!(
+                        "Change input \"{}\" to type \"daterange\".",
+                        input.key
+                    )),
+                );
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+fn aggregates_numeric(column_type: Option<&str>) -> bool {
+    !matches!(
+        column_type,
+        Some("string" | "enum" | "boolean" | "json" | "uuid" | "datetime")
+    )
+}
+
+/// `validateDatasetReferences`: the pure dataset reference/type checks of
+/// `QuerySafetyAndOptValidator.validateDatasetReferences`.
+fn validate_dataset_references(
+    spec: &ReportSpec,
+    dataset: &DatasetSpec,
+    base_path: &str,
+    catalog: &Catalog,
+    diagnostics: &mut Vec<ReportDiagnostic>,
+) {
+    let Some(base_model) = catalog.model(&dataset.from_model) else {
+        return;
+    };
+    let mut aliases: BTreeSet<&str> = BTreeSet::new();
+    aliases.insert(dataset.from_alias.as_str());
+    for (index, join) in dataset.joins.iter().enumerate() {
+        if !aliases.insert(join.alias.as_str()) {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.joins[{index}].alias"),
+                    codes::DUPLICATE_TABLE_ALIAS,
+                    format!("Join alias \"{}\" is used more than once.", join.alias),
+                )
+                .with_hint("Give each join a unique alias."),
+            );
+        }
+        let relation = join
+            .relation_name
+            .as_deref()
+            .and_then(|name| base_model.relations.get(name));
+        let target = catalog.model(&join.target_model);
+        let valid = relation
+            .is_some_and(|relation| target.is_some() && relation.target_model == join.target_model);
+        if !valid {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.joins[{index}]"),
+                    codes::INVALID_JOIN_RELATION,
+                    format!(
+                        "Relation \"{}\" does not connect \"{}\" to \"{}\".",
+                        join.relation_name.as_deref().unwrap_or_default(),
+                        dataset.from_model,
+                        join.target_model
+                    ),
+                )
+                .with_hint("Use a relation listed in the transcript for the base model."),
+            );
+        }
+        if let Some(additional) = &join.additional_on {
+            validate_where_node(
+                additional,
+                dataset,
+                spec,
+                catalog,
+                &format!("{base_path}.joins[{index}].additional_on"),
+                diagnostics,
+            );
+        }
+    }
+    if let Some(where_filter) = &dataset.where_filter {
+        validate_where_node(
+            where_filter,
+            dataset,
+            spec,
+            catalog,
+            &format!("{base_path}.where"),
+            diagnostics,
+        );
+    }
+
+    let select_aliases: BTreeSet<&str> = dataset
+        .select
+        .iter()
+        .map(|select| select.alias.as_str())
+        .collect();
+    for (index, group) in dataset.group_by.iter().enumerate() {
+        if select_aliases.contains(group.as_str()) {
+            continue;
+        }
+        if !base_model.columns.contains_key(group) {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.group_by[{index}]"),
+                    codes::UNKNOWN_COLUMN,
+                    format!("GROUP BY field \"{group}\" is neither a select alias nor a base-model column."),
+                )
+                .with_hint("Group by a selected alias or a base-model column."),
+            );
+        }
+    }
+    for (index, order) in dataset.order_by.iter().enumerate() {
+        if select_aliases.contains(order.field.as_str()) {
+            continue;
+        }
+        if !base_model.columns.contains_key(&order.field) {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.order_by[{index}]"),
+                    codes::UNKNOWN_COLUMN,
+                    format!(
+                        "ORDER BY field \"{}\" is neither a select alias nor a base-model column.",
+                        order.field
+                    ),
+                )
+                .with_hint("Order by a selected alias or a base-model column."),
+            );
+        }
+    }
+    if let Some(Value::Array(having)) = dataset.extra.get("having") {
+        for (index, condition) in having.iter().enumerate() {
+            let alias = condition
+                .get("select_alias")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let selected = dataset.select.iter().find(|select| select.alias == alias);
+            if selected.is_none_or(|select| select.aggregate.is_none()) {
+                diagnostics.push(
+                    ReportDiagnostic::error(
+                        LAYER_QUERY,
+                        format!("{base_path}.having[{index}]"),
+                        codes::INVALID_HAVING_ALIAS,
+                        format!("HAVING references \"{alias}\", which is not an aggregate select alias."),
+                    )
+                    .with_hint("Reference an aggregate select alias."),
+                );
+            }
+        }
+    }
+    if !dataset.group_by.is_empty() {
+        // A grouped query may only order/window by a select alias or a grouped expression.
+        let grouped: BTreeSet<&str> = dataset.group_by.iter().map(String::as_str).collect();
+        for (index, order) in dataset.order_by.iter().enumerate() {
+            if !select_aliases.contains(order.field.as_str())
+                && !grouped.contains(order.field.as_str())
+            {
+                diagnostics.push(
+                    ReportDiagnostic::error(
+                        LAYER_QUERY,
+                        format!("{base_path}.order_by[{index}]"),
+                        codes::GROUPED_ORDER_BY_REQUIRES_ALIAS,
+                        format!("ORDER BY \"{}\" is not a select alias or grouped column, so the grouped query would be invalid.", order.field),
+                    )
+                    .with_hint("Order by a select alias or add the column to group_by."),
+                );
+            }
+        }
+        for (index, window) in dataset.window_fields.iter().enumerate() {
+            for field in std::iter::once(window.target_field.as_str())
+                .chain(window.partition_by.iter().map(String::as_str))
+                .chain(window.order_by.iter().map(|order| order.field.as_str()))
+            {
+                if !select_aliases.contains(field) && !grouped.contains(field) {
+                    diagnostics.push(
+                        ReportDiagnostic::error(
+                            LAYER_QUERY,
+                            format!("{base_path}.window_fields[{index}]"),
+                            codes::GROUPED_WINDOW_REQUIRES_ALIAS,
+                            format!("Window field \"{field}\" is not a select alias or grouped column, so the grouped query would be invalid."),
+                        )
+                        .with_hint("Use a select alias or a grouped column in the window definition."),
+                    );
+                }
+            }
+        }
+    }
+
+    for select in &dataset.select {
+        if select.column == "*" && select.aggregate.as_deref() == Some("COUNT") {
+            continue;
+        }
+        let select_alias_name = select.table_alias.as_deref().unwrap_or(&dataset.from_alias);
+        let Some(model) = alias_model(dataset, catalog, select_alias_name) else {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.select.{}", select.alias),
+                    codes::UNKNOWN_TABLE_ALIAS,
+                    format!("Table alias \"{select_alias_name}\" is not declared by this dataset."),
+                )
+                .with_hint("Use the dataset's from_alias or a declared joins[].alias."),
+            );
+            continue;
+        };
+        let Some(column) = model.columns.get(&select.column) else {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.select.{}", select.alias),
+                    codes::UNKNOWN_COLUMN,
+                    format!(
+                        "Column \"{}\" does not exist on model \"{}\".",
+                        select.column, model.model_name
+                    ),
+                )
+                .with_hint(format!(
+                    "Select only documented columns for model \"{}\".{}",
+                    model.model_name,
+                    joined_column_hint(dataset, &select.column, catalog)
+                )),
+            );
+            continue;
+        };
+        if column.sensitivity == crate::authority::Sensitivity::ForbiddenSecret {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.select.{}", select.alias),
+                    codes::FORBIDDEN_SECRET_COLUMN,
+                    format!("Column \"{}\" is classified as FORBIDDEN_SECRET and can never be accessed by the Report Engine.", select.column),
+                )
+                .with_hint("Remove the column from the query select list."),
+            );
+        }
+        let expression = select.expression.as_deref().unwrap_or("COLUMN");
+        let aggregate = select.aggregate.as_deref();
+        if expression == "AGE_DAYS" && column.type_name() != Some("datetime") {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.select.{}", select.alias),
+                    codes::AGE_DAYS_REQUIRES_DATETIME,
+                    format!(
+                        "AGE_DAYS is only valid on a datetime column; \"{}\" is {}.",
+                        select.column,
+                        column.type_name().unwrap_or("unknown")
+                    ),
+                )
+                .with_hint("Use AGE_DAYS on a timestamp column such as created_at or updated_at."),
+            );
+        }
+        let aggregates_timestamp = matches!(aggregate, Some("SUM" | "AVG"))
+            && column.type_name() == Some("datetime")
+            && expression != "AGE_DAYS"
+            && expression != "CASE_WHEN_ENUM";
+        let aggregates_non_numeric = matches!(aggregate, Some("SUM" | "AVG"))
+            && expression != "CASE_WHEN_ENUM"
+            && expression != "AGE_DAYS"
+            && !aggregates_numeric(column.type_name());
+        if aggregates_timestamp {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.select.{}", select.alias),
+                    codes::AGGREGATE_REQUIRES_NUMERIC,
+                    format!(
+                        "{} cannot be applied directly to datetime column \"{}\".",
+                        aggregate.unwrap_or_default(),
+                        select.column
+                    ),
+                )
+                .with_hint("Use expression AGE_DAYS on the datetime column before AVG/SUM, or aggregate a numeric column."),
+            );
+        } else if aggregates_non_numeric {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.select.{}", select.alias),
+                    codes::AGGREGATE_REQUIRES_NUMERIC,
+                    format!(
+                        "{} cannot be applied to {} column \"{}\".",
+                        aggregate.unwrap_or_default(),
+                        column.type_name().unwrap_or("unknown"),
+                        select.column
+                    ),
+                )
+                .with_hint("Aggregate a numeric column, or use CASE_WHEN_ENUM with numeric case_map values to count categories."),
+            );
+        }
+        if expression == "MINOR_TO_MAJOR_DECIMAL" && !crate::query::is_minor_unit_column(column) {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.select.{}", select.alias),
+                    codes::MINOR_TO_MAJOR_REQUIRES_MINOR_COLUMN,
+                    format!(
+                        "MINOR_TO_MAJOR_DECIMAL is only valid on a minor-unit column; \"{}\" is a major-unit column.",
+                        select.column
+                    ),
+                )
+                .with_hint("Remove the conversion (the column is already in major units) or select its synthetic _minor column."),
+            );
+        }
+    }
+    for (index, window) in dataset.window_fields.iter().enumerate() {
+        for field in std::iter::once(window.target_field.as_str())
+            .chain(window.partition_by.iter().map(String::as_str))
+            .chain(window.order_by.iter().map(|order| order.field.as_str()))
+        {
+            if !select_aliases.contains(field) && !base_model.columns.contains_key(field) {
+                diagnostics.push(
+                    ReportDiagnostic::error(
+                        LAYER_QUERY,
+                        format!("{base_path}.window_fields[{index}]"),
+                        codes::UNKNOWN_COLUMN,
+                        format!("Window field \"{field}\" is neither a select alias nor a base-model column."),
+                    )
+                    .with_hint("Window fields must be selected aliases or base-model columns."),
+                );
+            }
+        }
+    }
+}
+
+fn validate_query_references(
+    spec: &ReportSpec,
+    catalog: &Catalog,
+    diagnostics: &mut Vec<ReportDiagnostic>,
+) {
+    for (index, dataset) in spec.datasets.iter().enumerate() {
+        let base_path = format!("datasets[{index}]({})", dataset.dataset_id);
+        validate_dataset_references(spec, dataset, &base_path, catalog, diagnostics);
+    }
+}
+
 /// The full Layer 1-3 pass. Errors block publishing; warnings do not.
 #[must_use]
 pub fn validate_spec(
@@ -861,6 +1350,7 @@ pub fn validate_spec(
     let asset_keys = validate_assets(spec, &mut diagnostics);
     validate_inputs(spec, catalog, &mut diagnostics);
     validate_models(spec, catalog, &mut diagnostics);
+    validate_query_references(spec, catalog, &mut diagnostics);
 
     let mut registry = initial_field_registry(spec);
     let computed_owners = computed_column_owners(spec);
@@ -1357,5 +1847,129 @@ mod tests {
         assert!(codes.contains(&"DUPLICATE_DATASET_ID".to_owned()));
         assert!(codes.contains(&"DUPLICATE_SECTION_ID".to_owned()));
         assert!(codes.contains(&"DUPLICATE_ASSET_KEY".to_owned()));
+    }
+
+    fn reference_catalog() -> Catalog {
+        let mut attempts =
+            CatalogModel::new("paymentAttempt", "payment_attempts", Domain::Payments);
+        for column in [
+            CatalogColumn::new("reference", Sensitivity::Internal).with_type("string"),
+            CatalogColumn::new("total_charged_amount", Sensitivity::Internal).with_type("decimal"),
+            CatalogColumn::new("merchant_id", Sensitivity::Internal).with_type("uuid"),
+            CatalogColumn::new("status", Sensitivity::Internal).with_enum("PaymentState"),
+            CatalogColumn::new("created_at", Sensitivity::Internal).with_type("datetime"),
+            CatalogColumn::new("credential_secret", Sensitivity::ForbiddenSecret)
+                .with_type("string"),
+        ] {
+            attempts.columns.insert(column.name.clone(), column);
+        }
+        attempts.merchant_scopable = Some(crate::authority::MerchantScopable::new("merchant_id"));
+        let mut merchants = CatalogModel::new("merchant", "merchants", Domain::Merchants);
+        merchants.columns.insert(
+            "id".to_owned(),
+            CatalogColumn::new("id", Sensitivity::Internal).with_type("uuid"),
+        );
+        merchants.columns.insert(
+            "trade_name".to_owned(),
+            CatalogColumn::new("trade_name", Sensitivity::Public).with_type("string"),
+        );
+        merchants.merchant_scopable = Some(crate::authority::MerchantScopable::new("merchant_id"));
+        attempts = attempts.with_relation(crate::authority::CatalogRelation::new(
+            "merchant",
+            "merchant",
+            "merchant_id",
+            "id",
+        ));
+        Catalog::new()
+            .with_model(attempts)
+            .with_model(merchants)
+            .with_roles(["OPS", "COMPLIANCE"])
+            .with_authorities(["merchant:read", "gateway:read"])
+            .with_autocomplete_sources(["merchants"])
+    }
+
+    #[test]
+    fn query_reference_checks_match_the_ts_validator() {
+        let spec = spec(json!({
+            "datasets": [{
+                "dataset_id": "d",
+                "from_model": "paymentAttempt",
+                "from_alias": "a",
+                "joins": [
+                    {"join_type": "LEFT", "relation_name": "merchant", "target_model": "merchant", "alias": "m"},
+                    {"join_type": "LEFT", "relation_name": "merchant", "target_model": "merchant", "alias": "m"},
+                    {"join_type": "LEFT", "relation_name": "no_such_relation", "target_model": "merchant", "alias": "n"}
+                ],
+                "select": [
+                    {"alias": "nope", "column": "missing", "table_alias": "a"},
+                    {"alias": "secret", "column": "credential_secret"},
+                    {"alias": "age", "column": "status", "expression": "AGE_DAYS"},
+                    {"alias": "sum", "column": "status", "aggregate": "SUM"},
+                    {"alias": "major", "column": "total_charged_amount", "expression": "MINOR_TO_MAJOR_DECIMAL"}
+                ],
+                "where": {"kind": "GROUP", "logic": "AND", "conditions": [
+                    {"kind": "PREDICATE", "column": "missing", "op": "eq"},
+                    {"kind": "PREDICATE", "column": "status", "table_alias": "zzz", "op": "eq"},
+                    {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                     "binding": {"source": "INPUT", "input_key": "from"}},
+                    {"kind": "PREDICATE", "column": "reference", "op": "eq",
+                     "binding": {"source": "INPUT", "input_key": "unknownInput"}}
+                ]},
+                "order_by": [{"field": "not_selected"}],
+                "window_fields": [{"alias": "w", "window_fn": "ROW_NUMBER", "target_field": "missing"}],
+                "having": [{"select_alias": "nope", "op": "gt", "value": 1}]
+            }],
+            "inputs": [{"key": "from", "type": "date"}],
+            "sections": [{"section_id": "t", "section_type": "DATA_TABLE", "dataset_id": "d",
+                          "columns": [{"field": "nope", "header_i18n_key": "h"}]}]
+        }));
+        let diagnostics = validate_spec_defaults(&spec, &reference_catalog());
+        let found = codes_of(&diagnostics);
+        for expected in [
+            codes::UNKNOWN_COLUMN,
+            codes::FORBIDDEN_SECRET_COLUMN,
+            codes::AGE_DAYS_REQUIRES_DATETIME,
+            codes::AGGREGATE_REQUIRES_NUMERIC,
+            codes::MINOR_TO_MAJOR_REQUIRES_MINOR_COLUMN,
+            codes::UNKNOWN_TABLE_ALIAS,
+            codes::BETWEEN_REQUIRES_DATERANGE,
+            codes::UNKNOWN_INPUT_BINDING,
+            codes::DUPLICATE_TABLE_ALIAS,
+            codes::INVALID_JOIN_RELATION,
+            codes::INVALID_HAVING_ALIAS,
+        ] {
+            assert!(
+                found.iter().any(|code| code == expected),
+                "missing {expected}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_order_and_window_must_use_aliases_or_grouped_columns() {
+        let spec = spec(json!({
+            "datasets": [{
+                "dataset_id": "d",
+                "from_model": "paymentAttempt",
+                "select": [
+                    {"alias": "status", "column": "status"},
+                    {"alias": "volume", "column": "total_charged_amount", "aggregate": "SUM"}
+                ],
+                "group_by": ["status"],
+                "order_by": [{"field": "created_at"}],
+                "window_fields": [{"alias": "rank", "window_fn": "RANK", "target_field": "created_at"}]
+            }],
+            "sections": [{"section_id": "t", "section_type": "DATA_TABLE", "dataset_id": "d",
+                          "columns": [{"field": "volume", "header_i18n_key": "h"}]}]
+        }));
+        let found = codes_of(&validate_spec_defaults(&spec, &reference_catalog()));
+        assert!(
+            found.contains(&codes::GROUPED_ORDER_BY_REQUIRES_ALIAS.to_owned()),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&codes::GROUPED_WINDOW_REQUIRES_ALIAS.to_owned()),
+            "{found:?}"
+        );
     }
 }

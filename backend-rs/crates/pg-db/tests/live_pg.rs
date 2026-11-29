@@ -44,6 +44,41 @@ async fn pool_or_skip() -> Option<PgPool> {
     }
 }
 
+/// Insert ACTIVE merchants whose legal/trade names carry a unique prefix, so a list test can
+/// scope its filters to rows it owns instead of assuming the shared database is empty.
+async fn insert_test_merchants(pool: &PgPool, prefix: &str, count: usize) -> Vec<Uuid> {
+    let mut ids = Vec::with_capacity(count);
+    let now = chrono::Utc::now().naive_utc();
+    for index in 0..count {
+        let id = Uuid::new_v4();
+        let created_at = now + chrono::Duration::milliseconds(index as i64);
+        sqlx::query(
+            "INSERT INTO merchants (
+                 id, created_at, updated_at, legal_name, trade_name,
+                 status, onboarding_channel, country
+             ) VALUES ($1, $2, $2, $3, $4, 'ACTIVE', 'test', 'LY')",
+        )
+        .bind(id)
+        .bind(created_at)
+        .bind(format!("{prefix}-legal-{index}"))
+        .bind(format!("{prefix}-trade-{index}"))
+        .execute(pool)
+        .await
+        .expect("insert isolated test merchant");
+        ids.push(id);
+    }
+    ids
+}
+
+async fn delete_test_merchants(pool: &PgPool, ids: Vec<Uuid>) {
+    // Best effort: a failed assertion must not leave the next run with extra ACTIVE rows. The
+    // unique prefix keeps a leaked row from matching another run's filter anyway.
+    let _ = sqlx::query("DELETE FROM merchants WHERE id = ANY($1::uuid[])")
+        .bind(&ids)
+        .execute(pool)
+        .await;
+}
+
 #[tokio::test]
 async fn pool_pins_utc_and_carries_the_application_name() {
     let Some(pool) = pool_or_skip().await else {
@@ -69,7 +104,7 @@ async fn pool_pins_utc_and_carries_the_application_name() {
 
 #[tokio::test]
 async fn leader_election_is_exclusive_and_the_session_probe_passes() {
-    let Some(pool) = pool_or_skip().await else {
+    let Some(_) = pool_or_skip().await else {
         return;
     };
     let leader_pool = PgPoolOptions::new()
@@ -86,14 +121,19 @@ async fn leader_election_is_exclusive_and_the_session_probe_passes() {
 
     let worker = format!("IntegrationProbe-{}", Uuid::new_v4());
     assert!(first.try_acquire(&worker).await.expect("acquire"));
-    // One acquisition per process: PostgreSQL advisory locks are re-entrant inside a session, so
-    // a second attempt is reported as "not acquired" and never raises the unlock count.
-    assert!(!first.try_acquire(&worker).await.expect("already held"));
+    // PostgreSQL advisory locks are re-entrant inside a session, so a second acquisition must not
+    // raise the unlock count; the owner re-proves ownership and keeps leading (TS behaviour).
+    assert!(first.try_acquire(&worker).await.expect("already held"));
     assert!(first.verify(&worker).await.expect("verify"));
     assert_eq!(first.lost_count(), 0);
     assert_eq!(first.held(), vec![worker.clone()]);
 
-    let second = PgLeaderElection::connect(pool)
+    let second_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&database_url())
+        .await
+        .expect("second leader pool");
+    let second = PgLeaderElection::connect(second_pool)
         .await
         .expect("second client");
     assert!(
@@ -132,7 +172,11 @@ async fn list_query_filters_sort_and_total_against_merchants() {
         .with_sortable("createdAt", "createdAt")
         .with_default_sort("createdAt", SortDirection::Desc);
 
+    let prefix = format!("pg-db-list-query-{}", Uuid::new_v4());
+    let ids = insert_test_merchants(&pool, &prefix, 5).await;
+
     let mut raw = serde_json::Map::new();
+    raw.insert("search".into(), serde_json::json!(prefix.clone()));
     raw.insert("status".into(), serde_json::json!("ACTIVE"));
     raw.insert("pageSize".into(), serde_json::json!("5"));
     raw.insert("sortKey".into(), serde_json::json!("createdAt"));
@@ -164,12 +208,18 @@ async fn list_query_filters_sort_and_total_against_merchants() {
         .await
         .expect("count")
         .expect("includeTotal defaults to true");
-    let direct: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM merchants m WHERE m.status = 'ACTIVE'")
-            .fetch_one(&pool)
-            .await
-            .expect("direct count");
+    let pattern = format!("%{prefix}%");
+    let direct: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM merchants m
+          WHERE m.status = 'ACTIVE'
+            AND (m.legal_name ILIKE $1 OR m.trade_name ILIKE $1)",
+    )
+    .bind(&pattern)
+    .fetch_one(&pool)
+    .await
+    .expect("direct count");
     assert_eq!(total, direct, "the count uses the same filters as the page");
+    assert_eq!(total, 5, "only the isolated merchants match the search");
 
     // `includeTotal=false` skips the COUNT entirely.
     raw.insert("includeTotal".into(), serde_json::json!("false"));
@@ -180,6 +230,7 @@ async fn list_query_filters_sort_and_total_against_merchants() {
             .expect("count"),
         None
     );
+    delete_test_merchants(&pool, ids).await;
 }
 
 #[tokio::test]
@@ -187,16 +238,21 @@ async fn list_query_cursor_walks_a_real_table_without_overlap() {
     let Some(pool) = pool_or_skip().await else {
         return;
     };
-    let columns = ColumnMap::new().with("id", "m.id", ColumnKind::Uuid).with(
-        "createdAt",
-        "m.created_at",
-        ColumnKind::Timestamp,
-    );
-    let spec = ListSpec::default().with_default_sort("createdAt", SortDirection::Desc);
+    let columns = ColumnMap::new()
+        .with("id", "m.id", ColumnKind::Uuid)
+        .with("legalName", "m.legal_name", ColumnKind::Text)
+        .with("createdAt", "m.created_at", ColumnKind::Timestamp);
+    let spec = ListSpec::default()
+        .with_contains("legalName", &["legalName"])
+        .with_default_sort("createdAt", SortDirection::Desc);
     let table = "merchants m";
     let projection = &["m.id", "m.created_at"];
 
+    let prefix = format!("pg-db-cursor-{}", Uuid::new_v4());
+    let ids = insert_test_merchants(&pool, &prefix, 6).await;
+
     let mut first_raw = serde_json::Map::new();
+    first_raw.insert("legalName".into(), serde_json::json!(prefix.clone()));
     first_raw.insert("pageSize".into(), serde_json::json!("3"));
     let first = build_list_query(&first_raw, &spec, &columns).expect("build");
     let first_sql = first.select_sql(table, projection);
@@ -227,6 +283,7 @@ async fn list_query_cursor_walks_a_real_table_without_overlap() {
     let cursor = pg_db::encode_cursor(&plan, &values).expect("cursor");
 
     let mut second_raw = serde_json::Map::new();
+    second_raw.insert("legalName".into(), serde_json::json!(prefix.clone()));
     second_raw.insert("pageSize".into(), serde_json::json!("3"));
     second_raw.insert("cursor".into(), serde_json::json!(cursor));
     let second = build_list_query(&second_raw, &spec, &columns).expect("build");
@@ -238,6 +295,7 @@ async fn list_query_cursor_walks_a_real_table_without_overlap() {
         .fetch_all(&pool)
         .await
         .expect("page 2");
+    assert_eq!(second_rows.len(), 3, "the second cursor page is full");
 
     let first_ids: Vec<Uuid> = first_rows.iter().map(|row| row.get("id")).collect();
     for row in &second_rows {
@@ -276,9 +334,8 @@ async fn list_query_cursor_walks_a_real_table_without_overlap() {
         &last_values,
     );
     assert_eq!(response["total"], serde_json::json!(42));
-    if second_rows.len() == 3 {
-        assert!(response["nextCursor"].is_string());
-    }
+    assert!(response["nextCursor"].is_string());
+    delete_test_merchants(&pool, ids).await;
 }
 
 #[tokio::test]

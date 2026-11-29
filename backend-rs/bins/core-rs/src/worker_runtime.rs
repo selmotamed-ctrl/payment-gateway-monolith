@@ -100,6 +100,7 @@ use pg_workers::WorkerSnapshot as Snapshot;
 use crate::state::AppState;
 use crate::worker_ports::anchor;
 use crate::worker_ports::kyb::ObjectStorageKybContentSource;
+use crate::worker_ports::production::{build_production_ports, VaultObjectReader};
 use crate::worker_ports::reporting::BaselineReportOutputGenerator;
 use crate::workers::WorkerView;
 
@@ -1019,9 +1020,36 @@ async fn start_inner(
     }
     let audit_shipper_registered =
         plan.is_enabled("AuditShipperWorker") && state.pools.audit.is_some();
+    // Mirror every worker/system audit row into `audit_outbox` exactly when the dedicated audit
+    // database (and therefore the shipper) exists, like `lib/audit/writeAudit.ts`.
+    pg_workers::set_system_audit_outbox_enabled(state.pools.audit.is_some());
 
     let pool = state.pools.main.clone();
     let plane = state.config.execution_plane.as_str().to_owned();
+    // The universal rail engine: expiry/poll always ASK the gateway before they expire or fail an
+    // attempt (`productionRuntime.ts:362-374`). Without it the sweeper closes attempts by time alone.
+    // The reconciliation statement reader (shared pgos1 vault) is built once and reused by the job.
+    let object_reader: Option<Arc<dyn pg_workers::lifecycle_workers::ObjectReader>> =
+        match (&ports.object_blob_store, &ports.object_keyring) {
+            (Some(store), Some(keyring)) => {
+                let content = Arc::new(ObjectStorageKybContentSource::new(
+                    pool.clone(),
+                    store.clone(),
+                    keyring.clone(),
+                ));
+                Some(Arc::new(VaultObjectReader::new(content)))
+            }
+            _ => None,
+        };
+    let production_ports = build_production_ports(
+        state.checkout.clone(),
+        pool.clone(),
+        object_reader,
+        state.pools.audit.is_some(),
+    );
+    let inquiry = production_ports.inquiry.clone();
+    let background_jobs = production_ports.background_jobs.clone();
+    let screening = production_ports.screening.clone();
     let mut workers: Vec<Arc<dyn Worker>> = Vec::new();
 
     if plan.is_enabled("OutboxRelayWorker") {
@@ -1037,28 +1065,22 @@ async fn start_inner(
         workers.push(Arc::new(ExpirySweeperWorker::new(
             pool.clone(),
             settings.expiry_sweeper.clone(),
-            ports.inquiry.clone(),
+            Some(inquiry.clone()),
         )));
     }
     if plan.is_enabled("Poll") {
         workers.push(Arc::new(PollWorker::new(
             pool.clone(),
             settings.poll.clone(),
-            ports.inquiry.clone(),
+            Some(inquiry.clone()),
         )));
     }
     if plan.is_enabled("InboundInbox") {
-        match &ports.inbound_handler {
-            Some(handler) => workers.push(Arc::new(InboundInboxWorker::new(
-                pool.clone(),
-                settings.inbox.clone(),
-                handler.clone(),
-            ))),
-            None => warn!(
-                "InboundInbox not registered: the callback inbound handler is not ported yet \
-                 (coordinator: pass WorkerPorts.inbound_handler)"
-            ),
-        }
+        workers.push(Arc::new(InboundInboxWorker::new(
+            pool.clone(),
+            settings.inbox.clone(),
+            production_ports.inbound_handler.clone(),
+        )));
     }
     if plan.is_enabled("LedgerInvariant") {
         workers.push(Arc::new(LedgerInvariantWorker::new(
@@ -1162,6 +1184,12 @@ async fn start_inner(
                 .filter(|name| !plan.is_enabled(name))
                 .map(|name| (*name).to_owned()),
         );
+        // A configured dedicated audit database must have a shipper: a singleton that never
+        // registered cannot be reported stale, so it is asserted explicitly.
+        let mut expected_workers = Vec::new();
+        if audit_shipper_registered {
+            expected_workers.push("AuditShipperWorker".to_owned());
+        }
         let checks = create_standard_platform_checks(StandardChecksConfig {
             worker_stale_multiplier: settings.monitor_checks.worker_stale_multiplier,
             worker_stale_ignore,
@@ -1183,6 +1211,13 @@ async fn start_inner(
                 .clone()
                 .map(|url| Arc::new(RedisPingProbe { url }) as Arc<dyn ServiceProbe>),
             redis_timeout_ms: Some(2_000),
+            // Money-path checks the TypeScript registers in `extraChecks`.
+            unknown_attempt_case_sla_hours: env
+                .u64("UNKNOWN_ATTEMPT_CASE_SLA_HOURS", 24)
+                .ok()
+                .and_then(|hours| i64::try_from(hours).ok()),
+            unscheduled_refund: true,
+            expected_workers,
             ..StandardChecksConfig::default()
         });
         workers.push(Arc::new(DeferredMonitorWorker {
@@ -1282,7 +1317,7 @@ async fn start_inner(
             notice_cipher: Some(Arc::new(VaultNoticeCipher::new())),
             kyb_content,
             kyb_scanner: scanner,
-            screening: None,
+            screening: Some(screening.clone()),
             report_payload_cipher: Some(Arc::new(VaultReportPayloadCipher::new(
                 pg_crypto::vault::EnvironmentKeyResolver::from_process_env(),
             ))),
@@ -1310,7 +1345,7 @@ async fn start_inner(
             address_vault: Some(Arc::new(ProcessVault::from_process_env())),
             credential_verifier: None,
             emergency_reverters: std::collections::BTreeMap::new(),
-            background_jobs: pg_workers::lifecycle_workers::BackgroundJobHandlers::default(),
+            background_jobs: background_jobs.clone(),
         };
         let audit_shipper = if audit_shipper_registered {
             state

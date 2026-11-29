@@ -8,8 +8,10 @@
 //! the engine sees the joined data (gateway kind, route mismatch policy, gateway settings) the
 //! TypeScript `AttemptRepository` returns.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use pg_domain_flow::PaymentStatus;
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -20,7 +22,7 @@ use crate::adapters::{json_object, naive, parse_uuid, utc};
 use crate::engine::{AML_VOID_SUBSTATUS, SUSPENSE_SETTLEMENT_SUBSTATUS};
 use crate::ports::{
     Attempt, AttemptPatch, CancelOutcome, Environment, FeeBearer, FlowStore, OwnershipMode,
-    StepCursor, StepLogRecord, StoreError,
+    StepCursor, StepLogRecord, StoreError, VaultPort,
 };
 use crate::schema::FlowPhase;
 
@@ -30,6 +32,15 @@ use crate::schema::FlowPhase;
 /// the Rust port stores the cursor in the existing worker cursor key/value table instead of asking
 /// for a migration.
 pub const FLOW_CURSOR_PREFIX: &str = "flow-cursor:";
+
+/// The Vault key id of the sealed `previousResponse` of a flow cursor.
+pub const FLOW_CURSOR_KEY: &str = "flow-cursor";
+
+/// A stored cursor is sealed but the process has no cipher to open it.
+const CURSOR_CIPHER_MISSING: &str = "FLOW_CURSOR_CIPHER_MISSING: the stored flow cursor is sealed but no context cipher is configured";
+
+/// The substatus marker of an in-flight finalize (`claimFinalize`).
+pub const FINALIZING_SUBSTATUS: &str = "FINALIZING";
 
 const LOAD_ATTEMPT_SQL: &str = r#"
 SELECT
@@ -246,15 +257,40 @@ fn uid(attempt_id: &str) -> Result<Uuid, StoreError> {
 }
 
 /// [`FlowStore`] on the core database.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgFlowStore {
     pool: PgPool,
+    /// Seals the `previousResponse` of a step cursor; without it the response is never persisted.
+    context_cipher: Option<Arc<dyn VaultPort>>,
+}
+
+impl std::fmt::Debug for PgFlowStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PgFlowStore")
+            .field("sealed_cursor", &self.context_cipher.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PgFlowStore {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            context_cipher: None,
+        }
+    }
+
+    /// Seals the `previousResponse` of every saved cursor with the attempt-context Vault.
+    ///
+    /// The TypeScript engine keeps `previousResponse` in memory only; this port persists it so a
+    /// phase can resume at the next step, and a gateway response body must never land in
+    /// `worker_cursors` in clear.
+    #[must_use]
+    pub fn with_context_cipher(mut self, cipher: Arc<dyn VaultPort>) -> Self {
+        self.context_cipher = Some(cipher);
+        self
     }
 
     #[must_use]
@@ -461,6 +497,13 @@ UPDATE payment_attempts
     ///
     /// `FAILED`/`EXPIRED` are the states a late success recovers from and always carry
     /// `terminal_at`; the status comparison alone is the single-writer guard there.
+    ///
+    /// The `FINALIZING` marker is itself part of the guard. The TypeScript claim runs inside the
+    /// finalize transaction, so the row lock (not the marker) serializes two finalizers; this port
+    /// writes the claim in its own transaction, so without the marker a concurrent verified
+    /// callback would claim again and the slot would be committed twice. A marker that is still
+    /// present therefore means another finalize is in flight (or one was interrupted) and the
+    /// caller gets `ATTEMPT_FINALIZE_CONFLICT` instead of a second commit.
     pub async fn claim_finalize_on(
         &self,
         conn: &mut PgConnection,
@@ -479,6 +522,7 @@ UPDATE payment_attempts
  WHERE id = $1::uuid
    AND status = $2::text::"AttemptStatus"
    AND ($3::boolean OR terminal_at IS NULL)
+   AND (substatus IS NULL OR substatus <> 'FINALIZING')
 "#,
         )
         .bind(id)
@@ -616,6 +660,84 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
     }
 }
 
+/// Encodes one `worker_cursors` row.
+///
+/// The `previousResponse` is **never** written in clear: it is sealed with the attempt-context
+/// cipher when one is configured and omitted otherwise. A missing response only costs a phase
+/// restart, while a plaintext gateway body in a key/value table is a permanent leak.
+pub fn encode_cursor_value(
+    cursor: &StepCursor,
+    cipher: Option<&dyn VaultPort>,
+) -> Result<Value, StoreError> {
+    let mut value = serde_json::json!({
+        "attemptId": cursor.attempt_id.clone(),
+        "phase": cursor.phase.as_str(),
+        "nextIndex": cursor.next_index,
+        "completed": cursor.completed,
+        "updatedAt": cursor.updated_at.unwrap_or_else(Utc::now)
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    });
+    if let (Some(response), Some(cipher)) = (cursor.previous_response.as_ref(), cipher) {
+        let plaintext = serde_json::to_string(response).map_err(|error| {
+            StoreError::Backend(format!("the flow cursor response is not JSON: {error}"))
+        })?;
+        let sealed = cipher
+            .seal(&plaintext, FLOW_CURSOR_KEY)
+            .map_err(|error| StoreError::Backend(format!("FLOW_CURSOR_SEAL_FAILED: {error}")))?;
+        value["previousResponseCiphertext"] = Value::String(sealed);
+    }
+    Ok(value)
+}
+
+/// Decodes one `worker_cursors` row written by [`encode_cursor_value`].
+///
+/// A legacy plaintext `previousResponse` (a row written before the response was sealed) is still
+/// read so an in-flight phase survives the upgrade; new rows never contain it.
+pub fn decode_cursor_value(
+    attempt_id: &str,
+    phase: FlowPhase,
+    value: &Value,
+    cipher: Option<&dyn VaultPort>,
+) -> Result<StepCursor, StoreError> {
+    let next_index = value
+        .get("nextIndex")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .unwrap_or(0);
+    let previous_response = match value
+        .get("previousResponseCiphertext")
+        .and_then(Value::as_str)
+    {
+        Some(sealed) => {
+            let cipher =
+                cipher.ok_or_else(|| StoreError::Backend(CURSOR_CIPHER_MISSING.to_owned()))?;
+            let plaintext = cipher.open(sealed, FLOW_CURSOR_KEY).map_err(|error| {
+                StoreError::Backend(format!("FLOW_CURSOR_OPEN_FAILED: {error}"))
+            })?;
+            serde_json::from_str::<Value>(&plaintext).ok()
+        }
+        None => value
+            .get("previousResponse")
+            .cloned()
+            .filter(|response| !response.is_null()),
+    };
+    Ok(StepCursor {
+        attempt_id: attempt_id.to_owned(),
+        phase,
+        next_index,
+        previous_response,
+        completed: value
+            .get("completed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        updated_at: value
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+            .map(|value| value.with_timezone(&Utc)),
+    })
+}
+
 async fn insert_transition_outbox(
     conn: &mut PgConnection,
     attempt: &Attempt,
@@ -721,39 +843,12 @@ impl FlowStore for PgFlowStore {
         let value: Value = serde_json::from_str(&raw).map_err(|error| {
             StoreError::Backend(format!("the stored flow cursor is not JSON: {error}"))
         })?;
-        let next_index = value
-            .get("nextIndex")
-            .and_then(Value::as_u64)
-            .and_then(|index| usize::try_from(index).ok())
-            .unwrap_or(0);
-        Ok(Some(StepCursor {
-            attempt_id: attempt_id.to_owned(),
-            phase,
-            next_index,
-            previous_response: value.get("previousResponse").cloned(),
-            completed: value
-                .get("completed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            updated_at: value
-                .get("updatedAt")
-                .and_then(Value::as_str)
-                .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-                .map(|value| value.with_timezone(&Utc)),
-        }))
+        decode_cursor_value(attempt_id, phase, &value, self.context_cipher.as_deref()).map(Some)
     }
 
     async fn save_cursor(&self, cursor: &StepCursor) -> Result<(), StoreError> {
         let key = Self::cursor_key(&cursor.attempt_id, cursor.phase);
-        let value = serde_json::json!({
-            "attemptId": cursor.attempt_id,
-            "phase": cursor.phase.as_str(),
-            "nextIndex": cursor.next_index,
-            "previousResponse": cursor.previous_response,
-            "completed": cursor.completed,
-            "updatedAt": cursor.updated_at.unwrap_or_else(Utc::now)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        });
+        let value = encode_cursor_value(cursor, self.context_cipher.as_deref())?;
         sqlx::query(
             r#"
 INSERT INTO worker_cursors (name, cursor_value, updated_at)
@@ -795,7 +890,116 @@ pub fn recognized_substatuses() -> [&'static str; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::str::FromStr;
+
+    /// A reversible test cipher whose output never contains the plaintext in order.
+    struct ReverseCipher {
+        fail: bool,
+    }
+
+    impl VaultPort for ReverseCipher {
+        fn seal(&self, plaintext: &str, key_id: &str) -> Result<String, String> {
+            if self.fail {
+                return Err("vault unavailable".to_owned());
+            }
+            Ok(format!(
+                "{key_id}:{}",
+                plaintext.chars().rev().collect::<String>()
+            ))
+        }
+
+        fn open(&self, sealed: &str, key_id: &str) -> Result<String, String> {
+            let payload = sealed
+                .strip_prefix(&format!("{key_id}:"))
+                .ok_or_else(|| "wrong key id".to_owned())?;
+            Ok(payload.chars().rev().collect())
+        }
+    }
+
+    fn cursor_with_response() -> StepCursor {
+        StepCursor {
+            attempt_id: "attempt-1".to_owned(),
+            phase: FlowPhase::Submit,
+            next_index: 2,
+            previous_response: Some(json!({"otpSecret": "secret-otp"})),
+            completed: false,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn a_cursor_response_is_sealed_and_never_written_in_clear() {
+        let cipher = ReverseCipher { fail: false };
+        let encoded = encode_cursor_value(&cursor_with_response(), Some(&cipher)).expect("encode");
+        let text = encoded.to_string();
+        assert!(!text.contains("secret-otp"), "{text}");
+        assert!(encoded.get("previousResponse").is_none());
+        assert!(encoded
+            .get("previousResponseCiphertext")
+            .and_then(Value::as_str)
+            .is_some_and(|sealed| sealed.starts_with(FLOW_CURSOR_KEY)));
+
+        let decoded = decode_cursor_value("attempt-1", FlowPhase::Submit, &encoded, Some(&cipher))
+            .expect("decode");
+        assert_eq!(
+            decoded.previous_response,
+            cursor_with_response().previous_response
+        );
+        assert_eq!(decoded.next_index, 2);
+        assert!(!decoded.completed);
+        assert!(decoded.updated_at.is_some());
+    }
+
+    #[test]
+    fn without_a_cipher_the_response_is_dropped_not_stored_in_clear() {
+        let encoded = encode_cursor_value(&cursor_with_response(), None).expect("encode");
+        let text = encoded.to_string();
+        assert!(!text.contains("secret-otp"), "{text}");
+        let decoded =
+            decode_cursor_value("attempt-1", FlowPhase::Submit, &encoded, None).expect("decode");
+        assert_eq!(decoded.previous_response, None);
+        // The resume position survives; only the response body is lost.
+        assert_eq!(decoded.next_index, 2);
+    }
+
+    #[test]
+    fn a_sealed_cursor_without_a_cipher_is_refused_instead_of_ignored() {
+        let cipher = ReverseCipher { fail: false };
+        let encoded = encode_cursor_value(&cursor_with_response(), Some(&cipher)).expect("encode");
+        let error = decode_cursor_value("attempt-1", FlowPhase::Submit, &encoded, None)
+            .expect_err("no cipher");
+        assert!(matches!(
+            error,
+            StoreError::Backend(message) if message.contains("FLOW_CURSOR_CIPHER_MISSING")
+        ));
+    }
+
+    #[test]
+    fn a_seal_failure_keeps_the_plaintext_out_of_the_cursor() {
+        let cipher = ReverseCipher { fail: true };
+        let encoded = encode_cursor_value(&cursor_with_response(), Some(&cipher));
+        let error = encoded.expect_err("seal");
+        assert!(matches!(
+            error,
+            StoreError::Backend(message) if message.contains("FLOW_CURSOR_SEAL_FAILED")
+        ));
+    }
+
+    #[test]
+    fn a_legacy_plaintext_cursor_is_still_read() {
+        let legacy = json!({
+            "attemptId": "attempt-1",
+            "phase": "SUBMIT",
+            "nextIndex": 1,
+            "previousResponse": {"legacy": true},
+            "completed": true,
+        });
+        let decoded =
+            decode_cursor_value("attempt-1", FlowPhase::Submit, &legacy, None).expect("decode");
+        assert_eq!(decoded.previous_response, Some(json!({"legacy": true})));
+        assert!(decoded.completed);
+    }
 
     #[test]
     fn cursor_key_is_bounded_and_distinct() {

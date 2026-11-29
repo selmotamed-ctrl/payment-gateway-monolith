@@ -1,0 +1,251 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/engine/academy/examEngine.ts: seedFor = first 32 bits of SHA-256(`${userId}:${examId}:${attemptNumber}`); mulberry32; seededShuffle (Fisher-Yates, i from n-1 down to 1, j = floor(rng()*(i+1))); pickQuestions (per-module unseen-first then critical floor, de-duplicated and shuffled once more); buildQuestionState (number questions have no options; other options are shuffled and get opaque oids from the injected randomId).",
+  "cases": [
+    {
+      "id": "exam-01",
+      "userId": "user-1",
+      "examId": "bp-01",
+      "attemptNumber": 1,
+      "previousQids": [],
+      "seed": 92561217,
+      "pickedQids": [
+        "q03",
+        "q30",
+        "q07",
+        "q01",
+        "q21",
+        "q09",
+        "q10"
+      ],
+      "criticalCount": 2
+    },
+    {
+      "id": "exam-02",
+      "userId": "user-1",
+      "examId": "bp-01",
+      "attemptNumber": 1,
+      "previousQids": [
+        "q01",
+        "q05",
+        "q09"
+      ],
+      "seed": 92561217,
+      "pickedQids": [
+        "q03",
+        "q30",
+        "q07",
+        "q01",
+        "q21",
+        "q33",
+        "q10"
+      ],
+      "criticalCount": 2
+    },
+    {
+      "id": "exam-03",
+      "userId": "user-2",
+      "examId": "bp-01",
+      "attemptNumber": 2,
+      "previousQids": [],
+      "seed": 3607311745,
+      "pickedQids": [
+        "q31",
+        "q27",
+        "q26",
+        "q25",
+        "q05",
+        "q01",
+        "q22"
+      ],
+      "criticalCount": 3
+    },
+    {
+      "id": "exam-04",
+      "userId": "user-2",
+      "examId": "bp-01",
+      "attemptNumber": 2,
+      "previousQids": [
+        "q01",
+        "q05",
+        "q09"
+      ],
+      "seed": 3607311745,
+      "pickedQids": [
+        "q31",
+        "q27",
+        "q26",
+        "q25",
+        "q33",
+        "q21",
+        "q22"
+      ],
+      "criticalCount": 3
+    },
+    {
+      "id": "exam-05",
+      "userId": "user-1",
+      "examId": "bp-02",
+      "attemptNumber": 1,
+      "previousQids": [],
+      "seed": 1162048887,
+      "pickedQids": [
+        "q36",
+        "q01",
+        "q04",
+        "q21",
+        "q16"
+      ],
+      "criticalCount": 4
+    },
+    {
+      "id": "exam-06",
+      "userId": "user-1",
+      "examId": "bp-02",
+      "attemptNumber": 1,
+      "previousQids": [
+        "q01",
+        "q05",
+        "q09"
+      ],
+      "seed": 1162048887,
+      "pickedQids": [
+        "q36",
+        "q25",
+        "q04",
+        "q21",
+        "q16"
+      ],
+      "criticalCount": 3
+    },
+    {
+      "id": "exam-07",
+      "userId": "user-2",
+      "examId": "bp-02",
+      "attemptNumber": 2,
+      "previousQids": [],
+      "seed": 188601442,
+      "pickedQids": [
+        "q36",
+        "q12",
+        "q04",
+        "q01",
+        "q13"
+      ],
+      "criticalCount": 2
+    },
+    {
+      "id": "exam-08",
+      "userId": "user-2",
+      "examId": "bp-02",
+      "attemptNumber": 2,
+      "previousQids": [
+        "q01",
+        "q05",
+        "q09"
+      ],
+      "seed": 188601442,
+      "pickedQids": [
+        "q36",
+        "q12",
+        "q04",
+        "q25",
+        "q13"
+      ],
+      "criticalCount": 1
+    },
+    {
+      "id": "exam-question-state",
+      "seed": 92561217,
+      "state": [
+        {
+          "qid": "q01",
+          "opts": []
+        },
+        {
+          "qid": "q02",
+          "opts": [
+            {
+              "oid": "oid-001",
+              "id": "q02-c"
+            },
+            {
+              "oid": "oid-002",
+              "id": "q02-b"
+            },
+            {
+              "oid": "oid-003",
+              "id": "q02-a"
+            }
+          ]
+        },
+        {
+          "qid": "q03",
+          "opts": [
+            {
+              "oid": "oid-004",
+              "id": "q03-a"
+            },
+            {
+              "oid": "oid-005",
+              "id": "q03-b"
+            },
+            {
+              "oid": "oid-006",
+              "id": "q03-c"
+            }
+          ]
+        },
+        {
+          "qid": "q04",
+          "opts": [
+            {
+              "oid": "oid-007",
+              "id": "q04-a"
+            },
+            {
+              "oid": "oid-008",
+              "id": "q04-b"
+            },
+            {
+              "oid": "oid-009",
+              "id": "q04-c"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "exam-shuffle",
+      "seed": 123456789,
+      "input": [
+        "item-0",
+        "item-1",
+        "item-2",
+        "item-3",
+        "item-4",
+        "item-5",
+        "item-6",
+        "item-7",
+        "item-8",
+        "item-9",
+        "item-10",
+        "item-11"
+      ],
+      "output": [
+        "item-6",
+        "item-9",
+        "item-11",
+        "item-0",
+        "item-8",
+        "item-4",
+        "item-5",
+        "item-2",
+        "item-1",
+        "item-7",
+        "item-10",
+        "item-3"
+      ]
+    }
+  ]
+}

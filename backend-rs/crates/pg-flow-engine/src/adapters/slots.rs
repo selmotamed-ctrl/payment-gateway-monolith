@@ -219,6 +219,7 @@ UPDATE payment_links
             amount,
             commission_amount: Decimal::ZERO,
             merchant_amount: Decimal::ZERO,
+            ownership_mode: Some(attempt.ownership_mode),
             merchant_id: attempt.merchant_id.clone(),
             gateway_id: attempt.gateway_id.clone(),
             credential_set_id: attempt.credential_set_id.clone(),

@@ -5,7 +5,7 @@
 - Models: **123**
 - Enums: **131**
 - Schema version: **46**
-- Migrations: **50**
+- Migrations: **51**
 
 ## Models
 
@@ -319,3 +319,4 @@
 - `20261124150000_currency_context_and_aggregates`
 - `20261124170000_attempt_wallet_snapshot`
 - `20261126100000_communication_channels`
+- `20261129160000_retention_role_and_purge`

@@ -28,9 +28,8 @@
 //!   dispatcher reaches them. The handlers, shapes and errors are the TS ones.
 //! - **SSE realtime bus:** the shell has no `subscribeRealtimeAttempt`; the stream is the TS
 //!   two-second DB polling fallback (see `sse.rs`).
-//! - **`return` inquiry:** `engine.inquire` is the P5 money path. The read route returns the
-//!   stored attempt status and does not call the gateway; the rc of the TS cooldown flag is
-//!   therefore not observed here.
+//! - **`return` inquiry:** GET and POST share `handleReturn` in TS and now call the same
+//!   cooldown-guarded `engine.inquire` (`confirm_writes::return_inner`); only POST parses a body.
 //! - **Fake Rails client:** plain HTTP/1.1 control plane, same endpoints and error mapping (see
 //!   `fake_rails.rs`).
 //! - **Academy catalog:** embedded TS-generated content for the recertification floor (see
@@ -47,9 +46,10 @@
 mod academy;
 mod confirm_writes;
 mod fake_rails;
-mod inbound_writes;
+pub(crate) mod inbound_writes;
 mod initiate_writes;
 mod pay;
+pub(crate) mod return_cooldown;
 pub mod service;
 mod sse;
 mod visible_rails;
@@ -536,6 +536,10 @@ fn status_handler<'a>(
 }
 
 /// `GET /internal/checkout/return/:attemptToken`.
+///
+/// TS mounts the same `handleReturn` for GET and POST (`checkout.ts:1793-1794`), so the browser
+/// return path performs the same cooldown-guarded gateway inquiry as the POST route. Only the POST
+/// route parses a body (Express's JSON parser runs on POST only).
 fn return_handler<'a>(
     state: &'a AppState,
     request: &'a HttpRequest,
@@ -543,49 +547,10 @@ fn return_handler<'a>(
     _payload: Payload,
 ) -> HandlerFuture<'a> {
     Box::pin(async move {
-        let attempt_token = path_param(RETURN_PATH, request.path(), "attemptToken")
-            .map(percent_decode)
-            .unwrap_or_default();
-        let row = sqlx::query(
-            "SELECT id, reference, status::text AS status
-               FROM payment_attempts
-              WHERE reference = $1",
-        )
-        .bind(&attempt_token)
-        .fetch_optional(&state.pools.main)
-        .await;
-        let row = match row {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return http::error_response(
-                    request,
-                    ApiError::new(
-                        404,
-                        "PAYMENT_ATTEMPT_NOT_FOUND",
-                        "The attempt token is not recognised",
-                    ),
-                )
-            }
-            Err(error) => return http::error_response(request, database_error(error)),
-        };
-        let id = match get_uuid(&row, "id") {
-            Ok(id) => id,
-            Err(error) => return http::error_response(request, error),
-        };
-        let reference = match get_string(&row, "reference") {
-            Ok(reference) => reference,
-            Err(error) => return http::error_response(request, error),
-        };
-        let status = match get_string(&row, "status") {
-            Ok(status) => status,
-            Err(error) => return http::error_response(request, error),
-        };
-        json_ok(&json!({
-            "attemptId": id.to_string(),
-            "reference": reference,
-            "status": status,
-            "redirect": format!("/pay/{reference}/status"),
-        }))
+        match confirm_writes::return_inner(state, request, None).await {
+            Ok(response) => response,
+            Err(error) => http::error_response(request, error),
+        }
     })
 }
 

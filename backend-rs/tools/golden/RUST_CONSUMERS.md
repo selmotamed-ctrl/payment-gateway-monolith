@@ -456,14 +456,43 @@ expected to fail (so the failure is visible rather than silent).
 
 ---
 
-## 9. Regenerating
+## 9. Chapter-8 vectors and their consumers
+
+| Vector | Rust consumer added |
+| :--- | :--- |
+| `session-jwt.json` | `crates/pg-domain-auth/tests/golden_session_jwt.rs` — `session_key`, `verify_session` |
+| `api-token.json` | `crates/pg-domain-auth/tests/golden_api_token.rs` — `hash_access_token`, `parse_authorities`, `ip_within_cidr`, `ip_allowed` |
+| `mfa.json` | `crates/pg-domain-auth/tests/golden_mfa.rs` — `mfa_key`, `hash_mfa_code`, `verify_mfa_code`, limits |
+| `audit-hash.json` | `crates/pg-workers/tests/golden_audit_hash.rs` — `compute_audit_row_hash` |
+| `transforms.json` | `crates/pg-flow-engine/tests/golden_transforms.rs` — `TransformPipeline::apply` |
+| `report-transforms.json` | `crates/pg-report-engine/tests/golden_report_transforms.rs` — `execute_transform_pipeline` |
+| `cursor.json` | `crates/pg-db/tests/golden_cursor.rs` — `encode_cursor`, `decode_cursor` |
+| `screening.json` | `crates/pg-guard/tests/golden_screening.rs` — `normalize_*`, `tokenize_name`, `name_similarity` |
+| `templates.json` | `crates/pg-domain-comms/tests/golden_templates.rs` — `NotificationTemplate`, `render_template`, `assert_no_tipping_off`, `redact_aml_payload` |
+| `spec-importer-schema.json` | `crates/pg-spec-importer/tests/golden_spec_schema.rs` — `build_transcript_kit`, `JSON_SCHEMA_ARTEFACT` |
+| `pgbkv2.json` | `crates/pg-crypto/tests/golden_pgbkv2.rs` — HKDF keys and manifest HMAC (the `signManifest` wrapper itself is in the `backup-daemon-rs` binary) |
+| `redis-messages.json` | `crates/pg-redis/tests/golden_redis_messages.rs` — `VELOCITY_LUA_SCRIPT`, policies, realtime topics |
+
+Blocked (vector generated, no public Rust crate API yet):
+
+- `content-disposition.json` — `pg-office` has the API but no `serde_json` (direct or dev) dependency;
+  adding it is a manifest change owned by the coordinator.
+- `bcrypt.json` — bcrypt lives in the `core-rs` binary, not a library crate.
+- `fake-rails-prng.json` — `Prng` lives in the `fake-rails-rs` binary, not a library crate.
+- `zod-transforms.json` — the Zod schemas are edge/core binaries; no shared Rust validator API.
+- `academy-exam.json` — `pg-domain-academy` explicitly records that `seedFor`/`mulberry32`/
+  `pickQuestions` are not ported yet (needs `sha2`/`rand` in that crate's manifest).
+
+## 10. Regenerating
 
 Never edit a vector by hand. After changing a TS module or adding a case:
 
 ```bash
 bun backend-rs/tools/golden/generate.ts
 bun backend-rs/tools/golden/check.ts
-cargo test -p pg-crypto -p pg-types -p pg-objstore --test golden_*
+cargo test -p pg-crypto -p pg-types -p pg-objstore -p pg-db -p pg-domain-auth \
+  -p pg-domain-comms -p pg-flow-engine -p pg-guard -p pg-redis -p pg-report-engine \
+  -p pg-spec-importer -p pg-workers --test golden_*
 ```
 
 `check.ts` exits 1 when any committed byte differs, a file is missing, or an id is duplicated or

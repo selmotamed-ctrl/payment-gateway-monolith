@@ -628,6 +628,32 @@ impl EgressClient {
         self.tokens.invalidate(key);
     }
 
+    /// Validate the URL and resolve its host off the async worker thread.
+    ///
+    /// [`Resolver::resolve`] is synchronous (`getaddrinfo`), so calling it directly inside
+    /// [`Self::send`] would block a Tokio worker on a slow or hostile DNS answer. The resolver is
+    /// asked exactly once per attempt and the first public address is pinned by
+    /// [`validate_target_with`].
+    async fn resolve_target(&self, url: &str) -> Result<ResolvedTarget, GatewayError> {
+        self.resolve_target_with(url, self.config.policy.clone())
+            .await
+    }
+
+    async fn resolve_target_with(
+        &self,
+        url: &str,
+        policy: EgressPolicy,
+    ) -> Result<ResolvedTarget, GatewayError> {
+        let url = url.to_owned();
+        let resolver = Arc::clone(&self.config.resolver);
+        tokio::task::spawn_blocking(move || validate_target_with(&url, &policy, resolver.as_ref()))
+            .await
+            .map_err(|error| {
+                GatewayError::InvalidRequest(format!("outbound target validation failed: {error}"))
+            })?
+            .map_err(GatewayError::from)
+    }
+
     /// Execute a call with the TS `request` semantics: refresh once on 401/403, and retry a
     /// transient failure only when the side effect is safe and money did not move.
     pub async fn request(
@@ -764,11 +790,7 @@ impl EgressClient {
         context: &CallContext<'_>,
         request: &EgressRequest,
     ) -> Result<EgressResponse, GatewayError> {
-        let target = validate_target_with(
-            &request.url,
-            &self.config.policy,
-            self.config.resolver.as_ref(),
-        )?;
+        let target = self.resolve_target(&request.url).await?;
         let tls = if context.auth.method.requires_client_certificate() {
             Some(TlsIdentity::resolve(context)?)
         } else {
@@ -945,11 +967,14 @@ impl EgressClient {
             method: method.as_str(),
         })?
         .to_owned();
-        let target = validate_target_with(
-            &endpoint,
-            &self.config.policy,
-            self.config.resolver.as_ref(),
-        )?;
+        // `requestToken` always compiles the endpoint with `requireHttps: true`: a client secret
+        // must never travel in clear. Only the scoped Fake Rails relaxation (an allowlisted host)
+        // keeps a plaintext token endpoint (DEV-058).
+        let mut token_policy = self.config.policy.clone();
+        if !token_policy.allow_private_hosts {
+            token_policy.allow_insecure_http = false;
+        }
+        let target = self.resolve_target_with(&endpoint, token_policy).await?;
 
         let client_id = context
             .auth
@@ -969,6 +994,9 @@ impl EgressClient {
             });
 
         let mut form: Vec<(String, String)> = Vec::new();
+        // The refresh token actually sent, kept so it can be carried into the new cache entry when
+        // the provider issues an access token without rotating the refresh token.
+        let mut carried_refresh_token: Option<String> = None;
         match method {
             ApiConsumerAuth::RefreshToken => {
                 form.push(("grant_type".to_owned(), "refresh_token".to_owned()))
@@ -1037,6 +1065,7 @@ impl EgressClient {
                         .map(str::to_owned)
                 })
                 .ok_or(AuthError::RefreshTokenMissing)?;
+            carried_refresh_token = Some(refresh_token.clone());
             form.push((
                 context
                     .auth
@@ -1111,7 +1140,7 @@ impl EgressClient {
         });
 
         let mut value = TokenValue::new(access_token);
-        if let Some(refresh_token) = refresh_token.or_else(|| rotated.clone()) {
+        if let Some(refresh_token) = refresh_token.or(rotated.clone()).or(carried_refresh_token) {
             value = value.with_refresh_token(refresh_token);
         }
         if let Some(expires_at_ms) = expires_at_ms {
@@ -1176,29 +1205,36 @@ impl EgressClient {
             .tls_backend_rustls()
             // The pin: this host always connects to the address that passed validation.
             .resolve(&key.host, key.address);
+        let mut roots: Vec<reqwest::Certificate> = Vec::new();
         for root in &self.config.trust_roots_pem {
-            for certificate in
+            roots.extend(
                 reqwest::Certificate::from_pem_bundle(root.as_bytes()).map_err(|error| {
                     GatewayError::InvalidRequest(format!("invalid trust root: {error}"))
-                })?
-            {
-                builder = builder.add_root_certificate(certificate);
-            }
+                })?,
+            );
         }
+        let mut pinned_roots = false;
         if let Some(identity) = tls {
             if let Some(ca) = &identity.ca_pem {
-                for certificate in reqwest::Certificate::from_pem_bundle(ca).map_err(|error| {
+                roots.extend(reqwest::Certificate::from_pem_bundle(ca).map_err(|error| {
                     GatewayError::InvalidRequest(format!(
                         "invalid mutual TLS CA certificate: {error}"
                     ))
-                })? {
-                    builder = builder.add_root_certificate(certificate);
-                }
+                })?);
+                // Node's `tls.ca` replaces the default trust store. A public CA must not be able
+                // to vouch for a gateway whose per-credential CA is configured (DEV-055).
+                pinned_roots = true;
             }
             let identity = reqwest::Identity::from_pem(&identity.pem).map_err(|error| {
                 GatewayError::InvalidRequest(format!("invalid mutual TLS identity: {error}"))
             })?;
             builder = builder.identity(identity);
+        }
+        if pinned_roots {
+            builder = builder.tls_certs_only(roots);
+        } else {
+            // No per-credential CA: deployment roots extend the system store, as before.
+            builder = builder.tls_certs_merge(roots);
         }
         builder.build().map_err(|error| {
             GatewayError::InvalidRequest(format!("cannot build the gateway client: {error}"))

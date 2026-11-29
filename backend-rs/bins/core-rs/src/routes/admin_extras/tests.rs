@@ -327,7 +327,7 @@ async fn remove_gateway(state: &AppState, fixture: &GatewayFixture) {
 }
 
 /// Serialises the object-storage environment switches with the content test.
-static STORAGE_ENV_LOCK: Mutex<()> = Mutex::const_new(());
+pub(crate) static STORAGE_ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
 /* ---------------------------------------------------------------- inbound */
 

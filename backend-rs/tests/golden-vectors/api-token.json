@@ -1,0 +1,266 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/auth/index.ts hashAccessToken = hex SHA-256 of the token; authDoubleCheck.ts fingerprint = hex SHA-256 of the non-empty parts joined with '|'; parseAuthorities (array entries stringified, empty removed; object keys with value true); ipWithinCidr/ipAllowed (same address family, missing prefix is a host route, unparsable false, empty allow-list true); isMerchantSensitivePath (exact prefix or prefix + '/').",
+  "notes": [
+    "The generator installs dummy DATABASE_URL / mTLS paths / KMS_MASTER_KEY only for the module import; no connection is opened."
+  ],
+  "cases": [
+    {
+      "id": "api-token-allow-01-empty",
+      "kind": "allow",
+      "address": null,
+      "cidrs": [],
+      "allowed": true
+    },
+    {
+      "id": "api-token-allow-02-null",
+      "kind": "allow",
+      "address": null,
+      "cidrs": [
+        "10.0.0.0/8"
+      ],
+      "allowed": false
+    },
+    {
+      "id": "api-token-allow-03-match",
+      "kind": "allow",
+      "address": "10.1.2.3",
+      "cidrs": [
+        "192.168.0.0/16",
+        "10.0.0.0/8"
+      ],
+      "allowed": true
+    },
+    {
+      "id": "api-token-allow-04-no-match",
+      "kind": "allow",
+      "address": "11.1.2.3",
+      "cidrs": [
+        "10.0.0.0/8"
+      ],
+      "allowed": false
+    },
+    {
+      "id": "api-token-authorities-01-array",
+      "kind": "authorities",
+      "value": [
+        "merchant:read",
+        "",
+        "report:run"
+      ],
+      "parsed": [
+        "merchant:read",
+        "report:run"
+      ]
+    },
+    {
+      "id": "api-token-authorities-02-map",
+      "kind": "authorities",
+      "value": {
+        "merchant:read": true,
+        "merchant:write": false,
+        "x": true
+      },
+      "parsed": [
+        "merchant:read",
+        "x"
+      ]
+    },
+    {
+      "id": "api-token-authorities-03-string",
+      "kind": "authorities",
+      "value": "merchant:read",
+      "parsed": []
+    },
+    {
+      "id": "api-token-authorities-04-null",
+      "kind": "authorities",
+      "value": null,
+      "parsed": []
+    },
+    {
+      "id": "api-token-authorities-05-numbers",
+      "kind": "authorities",
+      "value": [
+        1,
+        true,
+        null,
+        "a"
+      ],
+      "parsed": [
+        "1",
+        "true",
+        "null",
+        "a"
+      ]
+    },
+    {
+      "id": "api-token-fingerprint-01",
+      "kind": "fingerprint",
+      "parts": [
+        "1.2.3.4",
+        "user-1",
+        "agent"
+      ],
+      "sha256": "2aae81bae8e3eda801d7c2d68d593636a94b7c7db3fe7482acfc6986e0be8c61"
+    },
+    {
+      "id": "api-token-fingerprint-02",
+      "kind": "fingerprint",
+      "parts": [
+        null,
+        "user-2",
+        null
+      ],
+      "sha256": "d92b69cfb82cecab45c753f56002b2c0e6d01f132fe39f2c878858dc9528e10b"
+    },
+    {
+      "id": "api-token-fingerprint-03",
+      "kind": "fingerprint",
+      "parts": [
+        "",
+        "",
+        ""
+      ],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "api-token-fingerprint-04",
+      "kind": "fingerprint",
+      "parts": [
+        "2001:db8::1",
+        "merchant-9",
+        "لغة"
+      ],
+      "sha256": "3986db8e1cc7b3cb5632deddc75715d447627dfcca89cf4a1b315edb3da1467b"
+    },
+    {
+      "id": "api-token-hash-01",
+      "kind": "hash",
+      "token": "pg_live_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "sha256": "c448b06c2aa6a576fd52a492bb5a228a44adb588b7b9b70ea6a75e62d4183e98"
+    },
+    {
+      "id": "api-token-hash-02",
+      "kind": "hash",
+      "token": "pg_test_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "sha256": "edd2fc8f8a2c2c895d45c076c196806305d74e179a614775dd85e517dc8d32a9"
+    },
+    {
+      "id": "api-token-hash-03",
+      "kind": "hash",
+      "token": "plain-token-123",
+      "sha256": "37fa2d291423b6888336061da9d31375f4eb1ab99dc11dbbc2491cb3d0b5c383"
+    },
+    {
+      "id": "api-token-hash-04",
+      "kind": "hash",
+      "token": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "id": "api-token-hash-05",
+      "kind": "hash",
+      "token": "pg_live_",
+      "sha256": "ee25e2625fc885df9104e4370e6bbac3af010101dd63aae63882c248d307c897"
+    },
+    {
+      "id": "api-token-hash-06",
+      "kind": "hash",
+      "token": "pg_live_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sha256": "861ac94a63d398b3fac5fc7401fbbc5f5f74608d0029cf19ca48c810edef4317"
+    },
+    {
+      "id": "api-token-hash-07",
+      "kind": "hash",
+      "token": "رمز-تجريبي",
+      "sha256": "44f1d5d9b8be69a49cff764887271386c76082ee55dfb94334573b87dbfef383"
+    },
+    {
+      "id": "api-token-ip-01-v4-inside",
+      "kind": "ip",
+      "address": "192.168.1.10",
+      "cidr": "192.168.1.0/24",
+      "within": true
+    },
+    {
+      "id": "api-token-ip-02-v4-outside",
+      "kind": "ip",
+      "address": "192.168.2.10",
+      "cidr": "192.168.1.0/24",
+      "within": false
+    },
+    {
+      "id": "api-token-ip-03-v4-host",
+      "kind": "ip",
+      "address": "192.168.1.10",
+      "cidr": "192.168.1.10",
+      "within": true
+    },
+    {
+      "id": "api-token-ip-04-v6-inside",
+      "kind": "ip",
+      "address": "2001:db8::1",
+      "cidr": "2001:db8::/32",
+      "within": true
+    },
+    {
+      "id": "api-token-ip-05-v6-outside",
+      "kind": "ip",
+      "address": "2001:db9::1",
+      "cidr": "2001:db8::/32",
+      "within": false
+    },
+    {
+      "id": "api-token-ip-06-family",
+      "kind": "ip",
+      "address": "192.168.1.10",
+      "cidr": "2001:db8::/32",
+      "within": false
+    },
+    {
+      "id": "api-token-ip-07-garbage",
+      "kind": "ip",
+      "address": "nope",
+      "cidr": "192.168.1.0/24",
+      "within": false
+    },
+    {
+      "id": "api-token-ip-08-bad-cidr",
+      "kind": "ip",
+      "address": "192.168.1.10",
+      "cidr": "x/y",
+      "within": false
+    },
+    {
+      "id": "api-token-path-01",
+      "kind": "sensitivePath",
+      "path": "/internal/merchant/onboarding",
+      "sensitive": true
+    },
+    {
+      "id": "api-token-path-02",
+      "kind": "sensitivePath",
+      "path": "/internal/merchant/onboarding/1",
+      "sensitive": true
+    },
+    {
+      "id": "api-token-path-03",
+      "kind": "sensitivePath",
+      "path": "/internal/merchant/payments",
+      "sensitive": false
+    },
+    {
+      "id": "api-token-path-04",
+      "kind": "sensitivePath",
+      "path": "/internal/admin/users",
+      "sensitive": false
+    },
+    {
+      "id": "api-token-path-05",
+      "kind": "sensitivePath",
+      "path": "/internal/merchant/cashouts",
+      "sensitive": true
+    }
+  ]
+}

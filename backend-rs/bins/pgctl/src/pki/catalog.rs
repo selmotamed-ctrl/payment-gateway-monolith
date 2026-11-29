@@ -167,6 +167,16 @@ impl CertificateSpec {
         }
         self.dns_sans.retain(|entry| !entry.trim().is_empty());
         self.ip_sans.retain(|entry| !entry.trim().is_empty());
+        if let Some(invalid) = self
+            .ip_sans
+            .iter()
+            .find(|value| value.parse::<IpAddr>().is_err())
+        {
+            return Err(format!(
+                "certificate '{}' has an invalid IP SAN '{invalid}'",
+                self.name
+            ));
+        }
         self.dns_sans.sort();
         self.dns_sans.dedup();
         self.ip_sans.sort();
@@ -300,8 +310,13 @@ fn host_identities(config: &PgctlConfig, role: Role) -> (Vec<String>, Vec<String
             Ok(_) => ips.push(peer.to_owned()),
             Err(_) => dns.push(peer.to_owned()),
         }
-        // The node name is stable and resolvable on managed LANs; `verify-full` may use it.
-        dns.push(host.name.clone());
+        // The node name is stable and resolvable on managed LANs; `verify-full` may use it. A name
+        // that is itself an IP literal must stay an IP SAN, or the certificate encodes it as an IP
+        // while the catalogue expects a DNS entry.
+        match host.name.parse::<IpAddr>() {
+            Ok(_) => ips.push(host.name.clone()),
+            Err(_) => dns.push(host.name.clone()),
+        }
         if !host.public_ip.trim().is_empty() {
             match host.public_ip.parse::<IpAddr>() {
                 Ok(_) => ips.push(host.public_ip.clone()),
@@ -521,12 +536,12 @@ pub fn topology_specs(config: &PgctlConfig, leaf_days: u16) -> Vec<CertificateSp
     }
 
     // Clients may connect through [database].host / [redis].host, which can differ from the node
-    // name (a DNS alias or a VIP): every storage server certificate must cover it.
+    // name (a DNS alias or a VIP): every storage server certificate must cover it. That includes
+    // PgBouncer, because applications connect to [database].host through the pooler.
     if let Some(host) = config.database.host.as_deref() {
-        for spec in specs
-            .iter_mut()
-            .filter(|spec| spec.name.starts_with("postgres-"))
-        {
+        for spec in specs.iter_mut().filter(|spec| {
+            spec.name.starts_with("postgres-") || spec.name.starts_with("pgbouncer-")
+        }) {
             add_host_san(spec, host);
             let _ = spec.normalize();
         }
@@ -567,7 +582,11 @@ fn storage_server_spec(
     spec.dns_sans = vec!["localhost".to_owned()];
     spec = spec.with_host_san(host.peer_address());
     if host.peer_address() != host.name {
-        spec = spec.with_dns(&host.name);
+        if host.name.parse::<IpAddr>().is_ok() {
+            spec = spec.with_ip(&host.name);
+        } else {
+            spec = spec.with_dns(&host.name);
+        }
     }
     if !host.public_ip.trim().is_empty() {
         spec = spec.with_host_san(&host.public_ip);
@@ -774,6 +793,43 @@ mod tests {
     }
 
     #[test]
+    fn database_host_alias_is_covered_by_the_pgbouncer_certificate() {
+        // Applications connect to [database].host through PgBouncer, so verify-full fails unless
+        // the pooler certificate carries the same alias as the PostgreSQL servers.
+        let mut config = config_with(vec![host(
+            "db-1",
+            "10.0.0.21",
+            &[Role::PgPrimary, Role::Pgbouncer],
+        )]);
+        config.database.mode = pg_deploy_config::DatabaseMode::Managed;
+        config.database.pgbouncer = true;
+        config.database.host = Some("pg.example.internal".to_owned());
+        let specs = topology_specs(&config, 90);
+        let pgbouncer = specs
+            .iter()
+            .find(|spec| spec.name == "pgbouncer-db-1")
+            .expect("pgbouncer");
+        assert!(pgbouncer
+            .dns_sans
+            .contains(&"pg.example.internal".to_owned()));
+    }
+
+    #[test]
+    fn an_ip_literal_host_name_becomes_an_ip_san() {
+        let config = config_with(vec![host("10.0.0.11", "10.0.0.11", &[Role::Core])]);
+        let specs = topology_specs(&config, 90);
+        let core = specs
+            .iter()
+            .find(|spec| spec.name == "core-back")
+            .expect("core-back");
+        assert!(core.ip_sans.contains(&"10.0.0.11".to_owned()));
+        assert!(
+            !core.dns_sans.contains(&"10.0.0.11".to_owned()),
+            "an IP literal in dns_sans would be encoded as an IP SAN and fail the catalogue check"
+        );
+    }
+
+    #[test]
     fn server_specs_require_a_san_and_valid_names() {
         let mut spec = CertificateSpec::new("srv", "srv.internal", CertKind::Server, 90);
         assert!(spec.normalize().is_err());
@@ -784,6 +840,11 @@ mod tests {
         assert!(bad.normalize().is_err());
         let mut zero = CertificateSpec::new("zero", "zero", CertKind::Client, 0);
         assert!(zero.normalize().is_err());
+
+        let mut bad_ip = CertificateSpec::new("ip", "ip.internal", CertKind::Server, 90);
+        bad_ip.dns_sans = vec!["ip.internal".to_owned()];
+        bad_ip.ip_sans = vec!["10.0.0.999".to_owned()];
+        assert!(bad_ip.normalize().is_err());
     }
 
     #[test]

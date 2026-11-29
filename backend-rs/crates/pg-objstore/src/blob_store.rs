@@ -92,6 +92,12 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("request body exceeds {0} bytes")]
     BodyTooLarge(usize),
+    #[error(
+        "plaintext object-storage transport is refused for '{0}'; configure mTLS (https) or opt in explicitly"
+    )]
+    InsecureTransport(String),
+    #[error("object-storage response exceeds {0} bytes")]
+    ResponseTooLarge(usize),
 }
 
 #[async_trait]
@@ -217,6 +223,14 @@ impl BlobStore for FsBlobStore {
         if let Err(error) = fs::rename(&tmp_path, &target).await {
             let _ = fs::remove_file(&tmp_path).await;
             return Err(error.into());
+        }
+        // Persist the directory entry too: `sync_all` above only guarantees the temporary inode.
+        // Best effort, because some filesystems refuse a directory fsync and the rename is already
+        // atomic; a crash may still lose the entry, never a partially written file.
+        if let Some(parent) = target.parent() {
+            if let Ok(directory) = fs::File::open(parent).await {
+                let _ = directory.sync_all().await;
+            }
         }
         let digest = Sha256::digest(data);
         Ok((data.len() as u64, hex::encode(digest)))
@@ -454,5 +468,39 @@ mod tests {
         assert!(sanitize_rel_path("../etc/passwd").is_err());
         assert!(sanitize_rel_path("a/../b").is_err());
         assert!(sanitize_rel_path("/a//b/").is_ok());
+        assert!(sanitize_rel_path("a/\0b").is_err());
+        assert!(sanitize_rel_path("").is_err());
+        assert!(sanitize_rel_path(".").is_err());
+        assert!(sanitize_rel_path("a/../../b").is_err());
+    }
+
+    #[tokio::test]
+    async fn put_replaces_an_existing_blob_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = FsBlobStore::new(dir.path()).await.expect("store");
+        store
+            .put(BucketTier::Hot, "a/b.bin", b"one")
+            .await
+            .expect("first");
+        store
+            .put(BucketTier::Hot, "a/b.bin", b"two")
+            .await
+            .expect("second");
+        assert_eq!(
+            store
+                .read_bytes(BucketTier::Hot, "a/b.bin")
+                .await
+                .expect("read"),
+            b"two"
+        );
+        assert!(matches!(
+            store.put(BucketTier::Hot, "../escape", b"x").await,
+            Err(StorageError::UnsafePath(_))
+        ));
+        // The tmp directory never leaks a partial file after a successful write.
+        let tmp_entries = std::fs::read_dir(dir.path().join("tmp"))
+            .expect("tmp dir")
+            .count();
+        assert_eq!(tmp_entries, 0, "the temporary file was renamed away");
     }
 }

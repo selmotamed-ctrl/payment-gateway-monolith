@@ -9,11 +9,72 @@ use std::path::Path;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::blob_store::{BlobHealthReport, BlobListEntry, BlobStore, BucketTier, StorageError};
+
+/// The largest blob the daemon may return: the 1 GiB `BACKUP_ARTIFACTS` maximum plus the pgos1
+/// frame overhead.
+const MAX_REMOTE_BLOB_BYTES: usize = 1024 * 1024 * 1024 + 64 * 1024 * 1024;
+/// A small control-plane answer (`/v1/purge-trash`, `/v1/health`).
+const MAX_SMALL_JSON_BYTES: usize = 64 * 1024;
+/// `/v1/list` can enumerate a whole bucket.
+const MAX_LIST_JSON_BYTES: usize = 256 * 1024 * 1024;
+/// How much of a failed answer is copied into the error message.
+const MAX_ERROR_BODY_BYTES: usize = 4 * 1024;
+
+/// Whether a daemon URL host is local enough for a plaintext test deployment.
+fn is_loopback_host(host: Option<&str>) -> bool {
+    let host = match host {
+        Some(host) => host,
+        None => return false,
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
+}
+
+/// Read a response body with a hard cap. A compromised or misconfigured daemon cannot stream an
+/// unbounded answer into core memory.
+async fn read_body_capped(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, StorageError> {
+    let mut stream = response.bytes_stream();
+    let mut collected: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk
+            .map_err(|error| io_error(format!("object-storage response read failed: {error}")))?;
+        if collected.len().saturating_add(chunk.len()) > limit {
+            return Err(StorageError::ResponseTooLarge(limit));
+        }
+        collected.extend_from_slice(&chunk);
+    }
+    Ok(collected)
+}
+
+/// Collect at most `limit` bytes of a failed answer for the error message. Never fails itself.
+async fn read_error_preview(response: reqwest::Response, limit: usize) -> String {
+    let mut stream = response.bytes_stream();
+    let mut collected: Vec<u8> = Vec::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        if collected.len() >= limit {
+            break;
+        }
+        let take = (limit - collected.len()).min(chunk.len());
+        collected.extend_from_slice(&chunk[..take]);
+        if collected.len() >= limit {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&collected).into_owned()
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct RemoteTlsConfig {
@@ -43,31 +104,76 @@ struct PurgeResponse {
 }
 
 impl RemoteMtlsBlobStore {
+    /// Connect to the daemon.
+    ///
+    /// A plaintext `http://` URL is accepted only for a loopback host. Every other destination must
+    /// be `https://` with the three TLS paths, mirroring the `createBlobStore` production guard in
+    /// `core-back/lib/objectStorageSdk/blobStore.ts`.
     pub fn new(base_url: &str, tls: RemoteTlsConfig) -> Result<Self, StorageError> {
+        Self::build(base_url, tls, false)
+    }
+
+    /// Explicit opt-in for a plaintext daemon on a non-loopback host (an isolated test deployment
+    /// that also sets `OBJECT_STORAGE_ALLOW_INSECURE_HTTP=true`).
+    pub fn new_with_insecure_http(
+        base_url: &str,
+        tls: RemoteTlsConfig,
+    ) -> Result<Self, StorageError> {
+        Self::build(base_url, tls, true)
+    }
+
+    fn build(
+        base_url: &str,
+        tls: RemoteTlsConfig,
+        allow_insecure_http: bool,
+    ) -> Result<Self, StorageError> {
+        let parsed = reqwest::Url::parse(base_url).map_err(|error| {
+            StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("OBJECT_STORAGE_DAEMON_URL is not a URL: {error}"),
+            ))
+        })?;
+        let secure = match parsed.scheme() {
+            "https" => true,
+            "http" => false,
+            other => {
+                return Err(StorageError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("OBJECT_STORAGE_DAEMON_URL uses unsupported scheme '{other}'"),
+                )))
+            }
+        };
+        if !secure && !allow_insecure_http && !is_loopback_host(parsed.host_str()) {
+            return Err(StorageError::InsecureTransport(
+                parsed.host_str().unwrap_or("(no host)").to_owned(),
+            ));
+        }
+        let timeout_ms = if tls.timeout_ms == 0 {
+            30_000
+        } else {
+            tls.timeout_ms
+        };
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut builder = Client::builder()
-            .timeout(std::time::Duration::from_millis(if tls.timeout_ms == 0 {
-                30_000
-            } else {
-                tls.timeout_ms
-            }))
+            .timeout(std::time::Duration::from_millis(timeout_ms))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .redirect(reqwest::redirect::Policy::none());
-        if base_url.starts_with("https://") {
+        if secure {
             let ca = required_path(&tls.ca_cert_path, "OBJECT_STORAGE_TLS_CA_PATH")?;
             let cert = required_path(&tls.client_cert_path, "OBJECT_STORAGE_TLS_CLIENT_CERT_PATH")?;
             let key = required_path(&tls.client_key_path, "OBJECT_STORAGE_TLS_CLIENT_KEY_PATH")?;
             let mut pem = std::fs::read(&cert)?;
             pem.extend_from_slice(&std::fs::read(&key)?);
+            let identity = reqwest::Identity::from_pem(&pem)
+                .map_err(|error| StorageError::Io(std::io::Error::other(error)))?;
+            // A bundle, because a deployment CA file may hold more than one root.
+            for certificate in reqwest::Certificate::from_pem_bundle(&std::fs::read(ca)?)
+                .map_err(|error| StorageError::Io(std::io::Error::other(error)))?
+            {
+                builder = builder.add_root_certificate(certificate);
+            }
             builder = builder
-                .add_root_certificate(
-                    reqwest::Certificate::from_pem(&std::fs::read(ca)?)
-                        .map_err(|error| StorageError::Io(std::io::Error::other(error)))?,
-                )
-                .identity(
-                    reqwest::Identity::from_pem(&pem)
-                        .map_err(|error| StorageError::Io(std::io::Error::other(error)))?,
-                )
+                .identity(identity)
                 .min_tls_version(reqwest::tls::Version::TLS_1_3);
         }
         let client = builder
@@ -76,11 +182,7 @@ impl RemoteMtlsBlobStore {
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
             client,
-            timeout_ms: if tls.timeout_ms == 0 {
-                30_000
-            } else {
-                tls.timeout_ms
-            },
+            timeout_ms,
         })
     }
 
@@ -160,7 +262,7 @@ impl BlobStore for RemoteMtlsBlobStore {
             .map_err(|error| io_error(format!("RemoteMtlsBlobStore PUT failed: {error}")))?;
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = read_error_preview(response, MAX_ERROR_BODY_BYTES).await;
             return Err(io_error(format!(
                 "RemoteMtlsBlobStore PUT failed ({status}): {body}"
             )));
@@ -193,11 +295,7 @@ impl BlobStore for RemoteMtlsBlobStore {
                 "RemoteMtlsBlobStore GET failed ({status})"
             )));
         }
-        response
-            .bytes()
-            .await
-            .map(|bytes| bytes.to_vec())
-            .map_err(|error| io_error(format!("RemoteMtlsBlobStore GET body failed: {error}")))
+        read_body_capped(response, MAX_REMOTE_BLOB_BYTES).await
     }
 
     async fn stat(&self, bucket: BucketTier, rel_path: &str) -> Result<(bool, u64), StorageError> {
@@ -272,9 +370,8 @@ impl BlobStore for RemoteMtlsBlobStore {
                 response.status()
             )));
         }
-        let parsed: PurgeResponse = response
-            .json()
-            .await
+        let body = read_body_capped(response, MAX_SMALL_JSON_BYTES).await?;
+        let parsed: PurgeResponse = serde_json::from_slice(&body)
             .map_err(|error| io_error(format!("RemoteMtlsBlobStore purge response: {error}")))?;
         Ok(parsed.purged_count)
     }
@@ -301,9 +398,8 @@ impl BlobStore for RemoteMtlsBlobStore {
                 response.status()
             )));
         }
-        let parsed: ListResponse = response
-            .json()
-            .await
+        let body = read_body_capped(response, MAX_LIST_JSON_BYTES).await?;
+        let parsed: ListResponse = serde_json::from_slice(&body)
             .map_err(|error| io_error(format!("RemoteMtlsBlobStore list response: {error}")))?;
         Ok(parsed.items)
     }
@@ -328,8 +424,11 @@ impl BlobStore for RemoteMtlsBlobStore {
             if !response.status().is_success() {
                 return Err(format!("HTTP {}", response.status()));
             }
+            let body = read_body_capped(response, MAX_SMALL_JSON_BYTES)
+                .await
+                .map_err(|error| error.to_string())?;
             let value: serde_json::Value =
-                response.json().await.map_err(|error| error.to_string())?;
+                serde_json::from_slice(&body).map_err(|error| error.to_string())?;
             let ok = value
                 .get("ok")
                 .and_then(serde_json::Value::as_bool)
@@ -375,5 +474,37 @@ mod tests {
     fn encodes_paths_without_losing_segments() {
         assert_eq!(encode_path("2026/11/a b.png"), "2026/11/a%20b.png");
         assert_eq!(encode_path("a+b"), "a%2Bb");
+    }
+
+    #[test]
+    fn plaintext_daemons_need_loopback_or_an_explicit_opt_in() {
+        let tls = RemoteTlsConfig::default();
+        assert!(matches!(
+            RemoteMtlsBlobStore::new("http://10.0.0.5:4095", tls.clone()),
+            Err(StorageError::InsecureTransport(_))
+        ));
+        assert!(RemoteMtlsBlobStore::new("http://127.0.0.1:4095", tls.clone()).is_ok());
+        assert!(RemoteMtlsBlobStore::new("http://localhost:4095", tls.clone()).is_ok());
+        assert!(RemoteMtlsBlobStore::new("http://[::1]:4095", tls.clone()).is_ok());
+        assert!(
+            RemoteMtlsBlobStore::new_with_insecure_http("http://10.0.0.5:4095", tls.clone())
+                .is_ok()
+        );
+        assert!(RemoteMtlsBlobStore::new("ftp://10.0.0.5:4095", tls.clone()).is_err());
+        assert!(
+            RemoteMtlsBlobStore::new("https://10.0.0.5:4095", tls).is_err(),
+            "https without the three TLS paths fails closed"
+        );
+    }
+
+    #[test]
+    fn loopback_detection_is_strict() {
+        assert!(is_loopback_host(Some("127.0.0.1")));
+        assert!(is_loopback_host(Some("::1")));
+        assert!(is_loopback_host(Some("[::1]")));
+        assert!(is_loopback_host(Some("LOCALHOST")));
+        assert!(!is_loopback_host(Some("10.0.0.5")));
+        assert!(!is_loopback_host(Some("localhost.example")));
+        assert!(!is_loopback_host(None));
     }
 }

@@ -12,6 +12,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::fmt;
+
 use serde_json::Value;
 
 use crate::body::BodyError;
@@ -44,6 +46,8 @@ pub enum EgressError {
     PrivateHost,
     #[error("The host '{0}' did not resolve")]
     DnsFailure(String),
+    #[error("URL path parameter '{0}' is unresolved; substitute it before the request")]
+    UnresolvedUrlTemplate(String),
     #[error("Gateway response exceeds {limit} bytes")]
     ResponseTooLarge { limit: u64 },
     #[error("Gateway redirects are forbidden")]
@@ -70,6 +74,7 @@ impl EgressError {
             Self::PortNotAllowed(_) => "PORT_NOT_ALLOWED",
             Self::PrivateHost => "PRIVATE_HOST",
             Self::DnsFailure(_) => "DNS_FAILURE",
+            Self::UnresolvedUrlTemplate(_) => "MISSING_URL_PARAMETER",
             Self::ResponseTooLarge { .. } => "RESPONSE_TOO_LARGE",
             Self::RedirectForbidden => "REDIRECT_FORBIDDEN",
             Self::Timeout => "TIMEOUT",
@@ -105,7 +110,7 @@ impl EgressError {
 /// Port of `ApiConsumerError` (`core-back/engine/apiConsumer/ApiConsumer.ts:134-159`) plus the
 /// policy errors of [`EgressError`]. `money_uncertain` marks a transport failure of a money-moving
 /// step: the gateway may have processed the request, so the attempt must not be retried blindly.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Clone, PartialEq, thiserror::Error)]
 pub enum GatewayError {
     #[error("{0}")]
     Egress(#[from] EgressError),
@@ -147,6 +152,82 @@ pub enum GatewayError {
     HeaderInjection { label: &'static str },
     #[error("{0}")]
     InvalidRequest(String),
+}
+
+impl fmt::Debug for GatewayError {
+    /// Redacted, so a gateway answer (which can echo a PAN, an OTP or a token) never reaches a
+    /// log line through `?error`. Accessors such as [`GatewayError::raw_text`] keep the bytes for
+    /// callers that must inspect them.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Egress(error) => formatter.debug_tuple("Egress").field(error).finish(),
+            Self::Auth(error) => formatter.debug_tuple("Auth").field(error).finish(),
+            Self::Body(error) => formatter.debug_tuple("Body").field(error).finish(),
+            Self::Http {
+                status, raw_text, ..
+            } => formatter
+                .debug_struct("Http")
+                .field("status", status)
+                .field("raw_text", &"<redacted>")
+                .field("raw_text_bytes", &raw_text.len())
+                .finish(),
+            Self::Transport {
+                message,
+                timeout,
+                money_uncertain,
+            } => formatter
+                .debug_struct("Transport")
+                .field("message", message)
+                .field("timeout", timeout)
+                .field("money_uncertain", money_uncertain)
+                .finish(),
+            Self::TooLarge { limit, status } => formatter
+                .debug_struct("TooLarge")
+                .field("limit", limit)
+                .field("status", status)
+                .finish(),
+            Self::Redirect { status } => formatter
+                .debug_struct("Redirect")
+                .field("status", status)
+                .finish(),
+            Self::JsonDepth {
+                limit,
+                status,
+                raw_text,
+            } => formatter
+                .debug_struct("JsonDepth")
+                .field("limit", limit)
+                .field("status", status)
+                .field("raw_text", &"<redacted>")
+                .field("raw_text_bytes", &raw_text.len())
+                .finish(),
+            Self::XmlDtd { status, raw_text } => formatter
+                .debug_struct("XmlDtd")
+                .field("status", status)
+                .field("raw_text", &"<redacted>")
+                .field("raw_text_bytes", &raw_text.len())
+                .finish(),
+            Self::InvalidJson {
+                status,
+                raw_text,
+                message,
+            } => formatter
+                .debug_struct("InvalidJson")
+                .field("status", status)
+                .field("message", message)
+                .field("raw_text", &"<redacted>")
+                .field("raw_text_bytes", &raw_text.len())
+                .finish(),
+            Self::HeaderInjection { label } => formatter
+                .debug_struct("HeaderInjection")
+                .field("label", label)
+                .finish(),
+            Self::InvalidRequest(message) => formatter
+                .debug_tuple("InvalidRequest")
+                .field(message)
+                .finish(),
+        }
+    }
 }
 
 impl GatewayError {
@@ -281,6 +362,7 @@ mod tests {
             EgressError::HostNotAllowed("x".to_owned()),
             EgressError::PortNotAllowed(8443),
             EgressError::PrivateHost,
+            EgressError::UnresolvedUrlTemplate("order".to_owned()),
             EgressError::ResponseTooLarge { limit: 4 },
             EgressError::RedirectForbidden,
         ] {
@@ -404,5 +486,40 @@ mod tests {
         let original = EgressError::HostNotAllowed("x".to_owned());
         let round_trip: EgressError = GatewayError::from(original.clone()).into();
         assert_eq!(round_trip, original);
+    }
+
+    #[test]
+    fn debug_redacts_the_gateway_answer_and_the_parsed_data() {
+        let error = GatewayError::Http {
+            status: 200,
+            raw_text: "{\"pan\":\"4111111111111111\"}".to_owned(),
+            data: serde_json::json!({ "pan": "4111111111111111" }),
+        };
+        let rendered = format!("{error:?}");
+        assert!(!rendered.contains("4111"), "{rendered}");
+        assert!(rendered.contains("status: 200"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("raw_text_bytes"));
+
+        // The bytes stay available through the typed accessor for callers that need them.
+        assert_eq!(error.raw_text(), Some("{\"pan\":\"4111111111111111\"}"));
+
+        let depth = GatewayError::JsonDepth {
+            limit: 2,
+            status: 200,
+            raw_text: "secret-body".to_owned(),
+        };
+        assert!(!format!("{depth:?}").contains("secret-body"));
+        let dtd = GatewayError::XmlDtd {
+            status: 200,
+            raw_text: "secret-xml".to_owned(),
+        };
+        assert!(!format!("{dtd:?}").contains("secret-xml"));
+        let invalid = GatewayError::InvalidJson {
+            message: "expected value".to_owned(),
+            status: 200,
+            raw_text: "secret-json".to_owned(),
+        };
+        assert!(!format!("{invalid:?}").contains("secret-json"));
     }
 }

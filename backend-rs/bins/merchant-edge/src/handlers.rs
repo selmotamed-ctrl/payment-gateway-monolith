@@ -250,7 +250,12 @@ fn upload_guard(app: &AppState, prepared: &Prepared) -> Result<(), EdgeResponse>
         .upload
         .hit(&rate_limit_key(&prepared.client_ip, &["upload"]));
     if !hit.allowed {
-        return Err(rate_limited(hit, "Too many uploads, please retry later"));
+        return Err(rate_limited(
+            hit,
+            app.limiters.upload.window_seconds(),
+            true,
+            "Too many uploads, please retry later",
+        ));
     }
     pg_edge::assert_session_shape(
         prepared.authorization.as_deref(),
@@ -749,7 +754,16 @@ pub async fn sandbox_proxy(
             let params = schemas::screen_params_schema();
             let mut prepared_params = prepared.params.clone();
             prepared_params.insert("screenCode".to_owned(), screen.to_owned());
-            return open_stream(app, prepared, req, &path, &params, &prepared_params, true).await;
+            return open_stream(
+                app,
+                prepared,
+                req,
+                &path,
+                &params,
+                &prepared_params,
+                Plane::Sandbox,
+            )
+            .await;
         }
         let response = call_core(
             app,
@@ -829,7 +843,16 @@ pub async fn pos_stream(
     path: &PathTemplate,
     params: &Schema,
 ) -> Result<EdgeResponse, EdgeApiError> {
-    open_stream(app, prepared, req, path, params, &prepared.params, true).await
+    open_stream(
+        app,
+        prepared,
+        req,
+        path,
+        params,
+        &prepared.params,
+        Plane::Live,
+    )
+    .await
 }
 
 /// `GET /disputes/:id/attachments/:attachmentId/content`.
@@ -840,7 +863,16 @@ pub async fn attachment_content(
     path: &PathTemplate,
     params: &Schema,
 ) -> Result<EdgeResponse, EdgeApiError> {
-    open_stream(app, prepared, req, path, params, &prepared.params, false).await
+    open_stream(
+        app,
+        prepared,
+        req,
+        path,
+        params,
+        &prepared.params,
+        Plane::Live,
+    )
+    .await
 }
 
 struct GuardedStream {
@@ -857,6 +889,13 @@ impl Stream for GuardedStream {
     }
 }
 
+/// Relay a live upstream stream (`proxyCoreStream` / `callCoreStream`).
+///
+/// The plane is explicit, never inferred from the credential: `proxyCoreStream` in
+/// `merchant-back/api/forward.ts` passes no `targetUrls`, so a POS screen stream or a dispute
+/// attachment download always reads the Live pool, while the Sandbox mirror stream must stay on
+/// the Sandbox pool (`merchant-back/api/sandboxProxy.ts` passes `targetUrls`). Inferring the
+/// plane from a session JWT would silently send the Sandbox mirror to Live.
 async fn open_stream(
     app: &AppState,
     prepared: &Prepared,
@@ -864,7 +903,7 @@ async fn open_stream(
     path: &PathTemplate,
     params_schema: &Schema,
     params: &std::collections::BTreeMap<String, String>,
-    _sse: bool,
+    plane: Plane,
 ) -> Result<EdgeResponse, EdgeApiError> {
     if prepared.authorization.is_none() {
         return Err(EdgeApiError::auth_required());
@@ -885,7 +924,6 @@ async fn open_stream(
             "Too many concurrent event streams for this client",
         ));
     };
-    let plane = plane_for_authorization(prepared.authorization.as_deref());
     if plane == Plane::Sandbox && !app.sandbox_configured() {
         return Err(EdgeApiError::from_pool(
             &pg_upstream::PoolError::sandbox_unavailable(),

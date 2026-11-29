@@ -43,11 +43,12 @@ use rust_decimal::Decimal;
 use serde_json::{Map, Value};
 
 use crate::error::{codes, EngineError};
+use crate::finalize::{build_confirmation_posting, held_escrow_posting, FinalizeOutcome};
 use crate::ports::{
     Attempt, AttemptPatch, AttemptTransitionEvent, CallbackInbox, CallbackVerifier, CasePriority,
-    CaseSink, Clock, ConfirmationPosting, CredentialResolver, FlowProvider, FlowStore, LedgerPort,
-    OperatorCaseInput, OwnershipMode, PostedEntry, ReconciliationScheduler, ReportingEvaluator,
-    ScenarioPosting, SlotCommit, SlotOutcome, SlotStore, TransitionSink, VaultPort,
+    CaseSink, Clock, CredentialResolver, FlowProvider, FlowStore, LedgerPort, OperatorCaseInput,
+    OwnershipMode, PostedEntry, ReconciliationScheduler, ReportingEvaluator, SlotCommit,
+    SlotOutcome, SlotStore, TransitionSink, VaultPort,
 };
 use crate::schema::{CanonicalStepStatus, ClientAction, FlowPhase, FlowStep};
 use crate::selector::stringify_value;
@@ -132,12 +133,28 @@ pub struct StepAdvance {
 }
 
 /// `ConfirmOptions`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ConfirmOptions {
     /// Performs the atomic AUTHORIZING claim before `SUBMIT`. The checkout API always sets it.
     pub claim: bool,
     /// The sha256 of the caller's idempotency key; the store compares it with the stored hash.
     pub idempotency_key_hash: Option<String>,
+    /// Run the finalize step (claim + slot + posting + status).
+    ///
+    /// The checkout route turns it off and runs
+    /// [`crate::adapters::PgFinalizeUnit::finalize_success`] itself, so the whole finalize is one
+    /// transaction of the route's own, then calls [`RailEngine::after_finalize`].
+    pub finalize: bool,
+}
+
+impl Default for ConfirmOptions {
+    fn default() -> Self {
+        Self {
+            claim: false,
+            idempotency_key_hash: None,
+            finalize: true,
+        }
+    }
 }
 
 impl ConfirmOptions {
@@ -146,7 +163,15 @@ impl ConfirmOptions {
         Self {
             claim: true,
             idempotency_key_hash,
+            finalize: true,
         }
+    }
+
+    /// The caller owns the finalize transaction (see [`Self::finalize`]).
+    #[must_use]
+    pub fn without_finalize(mut self) -> Self {
+        self.finalize = false;
+        self
     }
 }
 
@@ -769,6 +794,15 @@ impl RailEngine {
             _ => {}
         }
         if execution.step_count == 0 {
+            if !options.finalize {
+                // A step-less SUBMIT can only settle through the inquiry verification below; the
+                // caller's finalize seam would settle an unverified attempt.
+                return Err(EngineError::with_code(
+                    500,
+                    "FINALIZE_OWNERSHIP_UNSUPPORTED",
+                    "A SUBMIT phase without steps must be verified and finalized by the engine",
+                ));
+            }
             return self.run_inquire(&current.id).await;
         }
         let combined = execution
@@ -793,6 +827,20 @@ impl RailEngine {
                 substatus: None,
                 canonical_error: Some(codes::TRUSTED_SUCCESS_FACTS_FAILED.to_owned()),
                 client_action: None,
+                settlement: None,
+                outputs: execution.outputs.public.clone(),
+                attempt: current,
+            });
+        }
+        if !options.finalize {
+            // The caller owns the finalize transaction: it runs
+            // `PgFinalizeUnit::finalize_success` (claim + slot + posting + status in one
+            // transaction) and then `RailEngine::after_finalize`.
+            return Ok(RailResult {
+                status: current.status,
+                substatus: current.substatus.clone(),
+                canonical_error: None,
+                client_action: execution.client_action.clone(),
                 settlement: None,
                 outputs: execution.outputs.public.clone(),
                 attempt: current,
@@ -1222,7 +1270,49 @@ impl RailEngine {
             }
             return Ok(idempotent_commit(&latest));
         }
-        let commit = self.slots.commit(&fresh).await?;
+        // The slot commit is the point of no return of the claimed region. Its own transaction
+        // either settles the counters (and, on SUSPENSE, the journal, the refund draft and the
+        // case) or rolls back entirely, so a failure here leaves nothing behind and the claim is
+        // released for a retry. Once the commit succeeded the claim is deliberately kept: releasing
+        // it would let a retry commit a second slot for the same payment, which routes a settled
+        // payment to SUSPENSE (or double-counts an open link).
+        let commit = match self.slots.commit(&fresh).await {
+            Ok(commit) => commit,
+            Err(error) => {
+                self.release_finalize_claim(&fresh).await;
+                return Err(error.into());
+            }
+        };
+        self.complete_finalize(&fresh, commit, previous_status)
+            .await
+    }
+
+    /// Clears an interrupted finalize claim **only** when the slot commit itself failed.
+    ///
+    /// Best effort: the caller is already failing, and a claim that survives keeps the money
+    /// fail-closed (a retry answers `409 ATTEMPT_FINALIZE_CONFLICT` instead of settling twice).
+    async fn release_finalize_claim(&self, attempt: &Attempt) {
+        let _ = self
+            .store
+            .update_attempt(
+                &attempt.id,
+                AttemptPatch {
+                    clear_substatus: true,
+                    expected_status: Some(attempt.status),
+                    ..AttemptPatch::default()
+                },
+            )
+            .await;
+    }
+
+    /// The post-commit half of `finalize_success`: the SUSPENSE route, or the confirmation posting
+    /// plus the `SUCCEEDED` write.
+    async fn complete_finalize(
+        &self,
+        fresh: &Attempt,
+        commit: SlotCommit,
+        previous_status: PaymentStatus,
+    ) -> Result<SlotCommit, EngineError> {
         if commit.outcome == SlotOutcome::Suspense {
             let _ = self
                 .store
@@ -1243,10 +1333,23 @@ impl RailEngine {
             if let Some(entry) = &commit.journal_entry_id {
                 settled.ledger_entry_id = Some(entry.clone());
             }
-            self.publish(&settled, Some(SUSPENSE_SETTLEMENT_SUBSTATUS));
-            return Ok(commit);
+            let outcome = FinalizeOutcome {
+                commit,
+                attempt: settled,
+                previous_status,
+                idempotent: false,
+            };
+            self.after_finalize(&outcome).await?;
+            return Ok(outcome.commit);
         }
-        let posted = self.post_confirmation(&fresh).await?;
+        let posted = match self.post_confirmation(fresh).await {
+            Ok(posted) => posted,
+            // TS `postPaymentConfirmation` returns `null` when the template has no line (a
+            // merchant-direct confirmation with a zero commission): there is no journal to post
+            // and the attempt still finalizes.
+            Err(error) if error.code == codes::MERCHANT_DIRECT_ZERO_COMMISSION => None,
+            Err(error) => return Err(error),
+        };
         let mut patch = AttemptPatch {
             status: Some(PaymentStatus::Succeeded),
             clear_substatus: true,
@@ -1258,70 +1361,20 @@ impl RailEngine {
         }
         let mut updated = self.store.update_attempt(&fresh.id, patch).await?;
         updated.status = PaymentStatus::Succeeded;
-        self.publish(&updated, None);
-
-        // Remember that a trusted success was observed, so a later contradicting failure freezes
-        // the attempt instead of failing it.
-        let mut context = self.read_context(&updated).await?;
-        context.insert(TRUSTED_SUCCESS_OBSERVED.to_owned(), Value::Bool(true));
-        if let Some(vault) = &self.vault {
-            let sealed = vault
-                .seal(
-                    &serde_json::to_string(&context).unwrap_or_else(|_| "{}".to_owned()),
-                    "attempt-context",
-                )
-                .map_err(|error| EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error))?;
-            let _ = self
-                .store
-                .update_attempt(
-                    &fresh.id,
-                    AttemptPatch {
-                        context_ciphertext: Some(sealed),
-                        ..AttemptPatch::default()
-                    },
-                )
-                .await?;
-        }
-        if matches!(
+        let outcome = FinalizeOutcome {
+            commit: SlotCommit {
+                outcome: SlotOutcome::Committed,
+                journal_entry_id: posted.map(|entry| entry.entry_id),
+                adjustment_id: None,
+                operator_case_id: None,
+                reason: None,
+            },
+            attempt: updated,
             previous_status,
-            PaymentStatus::Failed | PaymentStatus::Expired
-        ) {
-            self.open_case(
-                "LATE_SUCCESS",
-                CasePriority::P2,
-                &fresh.id,
-                "Late success recovered",
-                format!(
-                    "Attempt {} succeeded after it had reached {}{}. Verify the customer notification and the merchant credit.",
-                    fresh.id,
-                    previous_status,
-                    if commit.outcome == SlotOutcome::Suspense {
-                        " and was routed to SUSPENSE"
-                    } else {
-                        ""
-                    }
-                ),
-                24,
-            );
-        }
-        if let Some(reporting) = &self.reporting {
-            let amount = updated
-                .settled_amount
-                .unwrap_or_else(|| updated.charged_amount());
-            reporting.evaluate(
-                &updated.id,
-                updated.merchant_id.as_deref(),
-                amount,
-                &updated.currency,
-            );
-        }
-        Ok(SlotCommit {
-            outcome: SlotOutcome::Committed,
-            journal_entry_id: posted.map(|entry| entry.entry_id),
-            adjustment_id: None,
-            operator_case_id: None,
-            reason: None,
-        })
+            idempotent: false,
+        };
+        self.after_finalize(&outcome).await?;
+        Ok(outcome.commit)
     }
 
     /// `GAP-015`: the gateway capture of an AML-held attempt is verified, so the money is escrowed.
@@ -1330,23 +1383,7 @@ impl RailEngine {
         if let Some(ledger) = &self.ledger {
             if attempt.ownership_mode != OwnershipMode::MerchantDirect && journal_entry_id.is_none()
             {
-                let amount = attempt.charged_amount();
-                let posted = ledger
-                    .post_scenario(ScenarioPosting {
-                        scenario: pg_domain_ledger::LedgerScenario::AmlHoldAndRelease,
-                        stage: None,
-                        ref_id: attempt.id.clone(),
-                        amount,
-                        commission_amount: Decimal::ZERO,
-                        merchant_amount: Decimal::ZERO,
-                        merchant_id: attempt.merchant_id.clone(),
-                        gateway_id: attempt.gateway_id.clone(),
-                        credential_set_id: attempt.credential_set_id.clone(),
-                        wallet_gl_account_id: attempt.wallet_gl_account_id.clone(),
-                        currency: attempt.currency.clone(),
-                        env: attempt.env,
-                    })
-                    .await?;
+                let posted = ledger.post_scenario(held_escrow_posting(attempt)).await?;
                 journal_entry_id = Some(posted.entry_id.clone());
                 let _ = self
                     .store
@@ -1366,38 +1403,119 @@ impl RailEngine {
         if let Some(entry) = &journal_entry_id {
             updated.ledger_entry_id = Some(entry.clone());
         }
-        let mut context = self.read_context(&updated).await?;
-        context.insert(TRUSTED_SUCCESS_OBSERVED.to_owned(), Value::Bool(true));
-        if let Some(vault) = &self.vault {
-            if let Ok(sealed) = vault.seal(
-                &serde_json::to_string(&context).unwrap_or_else(|_| "{}".to_owned()),
-                "attempt-context",
-            ) {
-                let _ = self
-                    .store
-                    .update_attempt(
-                        &attempt.id,
-                        AttemptPatch {
-                            context_ciphertext: Some(sealed),
-                            ..AttemptPatch::default()
-                        },
-                    )
-                    .await;
-            }
-        }
-        self.publish(&updated, Some(AML_HOLD_SUBSTATUS));
         let reason = if journal_entry_id.is_some() {
             "AML_HOLD_ESCROWED"
         } else {
             "AML_HOLD_NO_ESCROW"
         };
-        Ok(SlotCommit {
-            outcome: SlotOutcome::Held,
-            journal_entry_id,
-            adjustment_id: None,
-            operator_case_id: None,
-            reason: Some(reason.to_owned()),
-        })
+        let outcome = FinalizeOutcome {
+            commit: SlotCommit {
+                outcome: SlotOutcome::Held,
+                journal_entry_id,
+                adjustment_id: None,
+                operator_case_id: None,
+                reason: Some(reason.to_owned()),
+            },
+            attempt: updated,
+            previous_status: attempt.status,
+            idempotent: false,
+        };
+        self.after_finalize(&outcome).await?;
+        Ok(outcome.commit)
+    }
+
+    /// Everything the TypeScript engine runs **after** the finalize transaction.
+    ///
+    /// The checkout route calls this right after its single-transaction
+    /// [`crate::adapters::PgFinalizeUnit::finalize_success`], so the port path and the transactional
+    /// path share one tail (transition event, sealed `trustedSuccessObserved`, P2 late-success case,
+    /// reporting evaluation).
+    pub async fn after_finalize(&self, outcome: &FinalizeOutcome) -> Result<(), EngineError> {
+        match outcome.commit.outcome {
+            SlotOutcome::Held => {
+                self.publish(&outcome.attempt, Some(AML_HOLD_SUBSTATUS));
+                // A held capture is not settled: a context seal failure must not fail the confirm.
+                self.seal_trusted_success(&outcome.attempt, false).await
+            }
+            SlotOutcome::Suspense => {
+                self.publish(&outcome.attempt, Some(SUSPENSE_SETTLEMENT_SUBSTATUS));
+                Ok(())
+            }
+            SlotOutcome::Committed => {
+                self.publish(&outcome.attempt, None);
+                self.seal_trusted_success(&outcome.attempt, true).await?;
+                if matches!(
+                    outcome.previous_status,
+                    PaymentStatus::Failed | PaymentStatus::Expired
+                ) {
+                    self.open_case(
+                        "LATE_SUCCESS",
+                        CasePriority::P2,
+                        &outcome.attempt.id,
+                        "Late success recovered",
+                        format!(
+                            "Attempt {} succeeded after it had reached {}. Verify the customer notification and the merchant credit.",
+                            outcome.attempt.id, outcome.previous_status
+                        ),
+                        24,
+                    );
+                }
+                if let Some(reporting) = &self.reporting {
+                    let amount = outcome
+                        .attempt
+                        .settled_amount
+                        .unwrap_or_else(|| outcome.attempt.charged_amount());
+                    reporting.evaluate(
+                        &outcome.attempt.id,
+                        outcome.attempt.merchant_id.as_deref(),
+                        amount,
+                        &outcome.attempt.currency,
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Remembers that a trusted success was observed, so a later contradicting failure freezes the
+    /// attempt instead of failing it.
+    async fn seal_trusted_success(
+        &self,
+        attempt: &Attempt,
+        strict: bool,
+    ) -> Result<(), EngineError> {
+        let mut context = self.read_context(attempt).await?;
+        context.insert(TRUSTED_SUCCESS_OBSERVED.to_owned(), Value::Bool(true));
+        let Some(vault) = &self.vault else {
+            return Ok(());
+        };
+        let sealed = match vault.seal(
+            &serde_json::to_string(&context).unwrap_or_else(|_| "{}".to_owned()),
+            "attempt-context",
+        ) {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                return if strict {
+                    Err(EngineError::with_code(500, "CONTEXT_SEAL_FAILED", error))
+                } else {
+                    Ok(())
+                };
+            }
+        };
+        let written = self
+            .store
+            .update_attempt(
+                &attempt.id,
+                AttemptPatch {
+                    context_ciphertext: Some(sealed),
+                    ..AttemptPatch::default()
+                },
+            )
+            .await;
+        if strict {
+            written?;
+        }
+        Ok(())
     }
 
     async fn post_confirmation(
@@ -1407,30 +1525,9 @@ impl RailEngine {
         let Some(ledger) = &self.ledger else {
             return Ok(None);
         };
-        let amount = attempt.requested_amount;
-        let commission = commission_for_attempt(attempt)?;
-        let surcharge = attempt.surcharge_amount;
-        let merchant_amount = attempt.net_merchant_amount.unwrap_or(amount - commission);
-        let mut posting = ConfirmationPosting {
-            attempt_id: attempt.id.clone(),
-            ownership_mode: attempt.ownership_mode,
-            fee_bearer: attempt.fee_bearer,
-            fee_accrual: attempt.fee_accrual,
-            amount,
-            surcharge_amount: surcharge,
-            commission_amount: commission,
-            merchant_amount,
-            gateway_fee_amount: attempt.gateway_fee_amount,
-            provider_fee_amount: attempt.gateway_fee_amount,
-            scenario: pg_domain_ledger::LedgerScenario::PlatformHeldConfirmation,
-            merchant_id: attempt.merchant_id.clone(),
-            gateway_id: attempt.gateway_id.clone(),
-            credential_set_id: attempt.credential_set_id.clone(),
-            wallet_gl_account_id: attempt.wallet_gl_account_id.clone(),
-            currency: attempt.currency.clone(),
-            env: attempt.env,
-        };
-        posting.scenario = crate::ports::confirmation_scenario(&posting)?;
+        // The template is built by `crate::finalize` so the port path and the transactional
+        // `PgFinalizeTransaction` seam cannot drift.
+        let posting = build_confirmation_posting(attempt)?;
         Ok(Some(ledger.post_confirmation(posting).await?))
     }
 
@@ -1840,37 +1937,8 @@ fn decimal_from_value(value: &Value) -> Option<Decimal> {
     }
 }
 
-fn commission_for_attempt(attempt: &Attempt) -> Result<Decimal, EngineError> {
-    if let Some(commission) = attempt.platform_commission_amount {
-        return Ok(commission);
-    }
-    if let Some(value) = attempt.context.get("platformCommissionAmount") {
-        if let Some(commission) = decimal_from_value(value) {
-            return Ok(commission);
-        }
-    }
-    Err(EngineError::new(
-        400,
-        codes::COMMISSION_NOT_RESOLVED,
-        "The platform commission must be resolved from the pinned commission profile",
-    ))
-}
-
 fn idempotent_commit(attempt: &Attempt) -> SlotCommit {
-    let outcome = if attempt.substatus.as_deref() == Some(SUSPENSE_SETTLEMENT_SUBSTATUS) {
-        SlotOutcome::Suspense
-    } else if attempt.substatus.as_deref() == Some(AML_HOLD_SUBSTATUS) {
-        SlotOutcome::Held
-    } else {
-        SlotOutcome::Committed
-    };
-    SlotCommit {
-        outcome,
-        journal_entry_id: attempt.ledger_entry_id.clone(),
-        adjustment_id: None,
-        operator_case_id: None,
-        reason: None,
-    }
+    crate::finalize::idempotent_commit(attempt)
 }
 
 fn callback_dedupe_key(channel: &str, raw_request: &Value, attempt_id: &str) -> String {

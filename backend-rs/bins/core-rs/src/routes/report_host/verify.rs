@@ -181,6 +181,40 @@ fn section_markup_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
     diagnostics
 }
 
+/// Layer 4 markup diagnostics for the inline report header/footer and the global scoped CSS
+/// (`SpecReferenceValidator.ts` validates those alongside the section markup).
+fn inline_chrome_markup_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
+    let mut diagnostics = Vec::new();
+    let Some(layout) = spec.page_layout() else {
+        return diagnostics;
+    };
+    for (key, path) in [
+        ("inline_header_spec", "page_layout.inline_header_spec"),
+        ("inline_footer_spec", "page_layout.inline_footer_spec"),
+    ] {
+        let Some(template) = layout.get(key) else {
+            continue;
+        };
+        let html = template
+            .get("html")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let scoped_css = template
+            .get("scoped_css")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        diagnostics.extend(sanitize(html, scoped_css, path));
+    }
+    if let Some(scoped_css) = layout
+        .get("global_scoped_css")
+        .and_then(Value::as_str)
+        .filter(|css| !css.is_empty())
+    {
+        diagnostics.extend(sanitize("", scoped_css, "page_layout.global_scoped_css"));
+    }
+    diagnostics
+}
+
 /// The TS `buildLayerScorecard`.
 fn layer_scorecard(
     diagnostics: &[ReportDiagnostic],
@@ -270,7 +304,7 @@ async fn dry_run(spec: &ReportSpec, files: &BTreeMap<String, Vec<u8>>) -> Vec<Re
     };
     let host = execution_host();
     let options = CompilerOptions {
-        actor_user_id: Some("00000000-0000-0000-4000-8000-000000000000"),
+        actor_user_id: Some(pg_report_engine::query::ZERO_UUID),
         now_utc_iso: Some(now_iso.as_str()),
         default_currency: Some(host.default_currency.as_str()),
         default_currency_minor_unit_scale: host.default_currency_minor_unit_scale,
@@ -415,6 +449,7 @@ pub async fn verify_descriptor(
         },
     ));
     diagnostics.extend(section_markup_diagnostics(&spec));
+    diagnostics.extend(inline_chrome_markup_diagnostics(&spec));
 
     let max_single = super::max_single_asset_bytes();
     let sanitizer = |html: &str, css: &str, path: &str| sanitize(html, css, path);

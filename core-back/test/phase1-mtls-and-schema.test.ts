@@ -226,7 +226,11 @@ describe("prisma schema", () => {
     // The newest migration (schema version 43) adds the remaining append-only
     // guards for case events, shard repairs and storage histories. Version 42
     // added opaque Academy certificates and the report-run checklist.
-    expect(ordered.at(-1)).toBe("20261126100000_communication_channels");
+    expect(ordered.at(-1)).toBe("20261129160000_retention_role_and_purge");
+    expect(ordered).toContain("20261126100000_communication_channels");
+    const retention = fs.readFileSync(path.join(migrationsDirectory, "20261129160000_retention_role_and_purge", "migration.sql"), "utf8");
+    expect(retention).toContain("pgw_retention_purge");
+    expect(retention).toContain("retention_allowlist");
     expect(ordered).toContain("20261116130000_case_management_taxonomy");
     const caseTaxonomy = fs.readFileSync(path.join(migrationsDirectory, "20261116130000_case_management_taxonomy", "migration.sql"), "utf8");
     expect(caseTaxonomy).toContain('"operator_case_events"');
@@ -285,7 +289,13 @@ describe("prisma schema", () => {
     expect(guard).toContain("pgw_guard_journal_line_partition");
     expect(guard).not.toContain("schema_versions");
     const newest = fs.readFileSync(path.join(migrationsDirectory, ordered.at(-1) as string, "migration.sql"), "utf8");
-    expect(newest).toMatch(new RegExp(`UPDATE "schema_versions"\\s+SET "version" = ${REQUIRED_SCHEMA_VERSION}\\b`));
+    // The retention migration is the newest but intentionally does not bump the schema version; the
+    // highest version-setting migration must still declare REQUIRED_SCHEMA_VERSION.
+    expect(newest).toContain("pgw_retention_purge");
+    const versionSetters = ordered
+      .map((name) => fs.readFileSync(path.join(migrationsDirectory, name, "migration.sql"), "utf8"))
+      .filter((sql) => /UPDATE "schema_versions"\s+SET "version" = \d+/.test(sql));
+    expect(versionSetters.at(-1)).toMatch(new RegExp(`UPDATE "schema_versions"\\s+SET "version" = ${REQUIRED_SCHEMA_VERSION}\\b`));
     expect(REQUIRED_SCHEMA_VERSION).toBe(46);
     for (const migration of postgresMigrations) {
       const sql = fs.readFileSync(

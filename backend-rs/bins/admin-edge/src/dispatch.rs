@@ -332,6 +332,10 @@ async fn route_request(
         real_client_ip,
     )
     .to_string();
+    // `rateLimitKey` keys every limiter on `ipKeyGenerator(ip)`: IPv4 exact, IPv6 grouped by
+    // /56, so one IPv6 client cannot rotate host addresses inside its own prefix to multiply
+    // its budget. The raw address is still what the edge forwards as `x-real-client-ip`.
+    let limiter_ip = crate::limits::ip_key(&client_ip);
 
     // CORS preflight is handled by the cors middleware before any route.
     if method == "OPTIONS" && state.config.cors.is_enabled() {
@@ -401,7 +405,7 @@ async fn route_request(
     }
 
     if relative == crate::routes::SANDBOX_PREFIX || relative.starts_with("/sandbox/") {
-        if let Some(response) = admin_limiter(&state, &client_ip) {
+        if let Some(response) = admin_limiter(&state, &limiter_ip) {
             return response;
         }
         if let Err(error) = require_session(authorization.as_deref()) {
@@ -435,6 +439,7 @@ async fn route_request(
                 params,
                 request_id,
                 &client_ip,
+                &limiter_ip,
                 authorization.as_deref(),
                 req,
                 payload,
@@ -448,7 +453,9 @@ async fn route_request(
 
     if is_auth && !is_logout {
         if let Some(response) = limited(
-            state.limiters.auth.check(&client_ip),
+            state.limiters.auth.check(&limiter_ip),
+            state.limiters.auth.window_seconds(),
+            true,
             "RATE_LIMITED",
             "Too many authentication attempts, please retry later",
         ) {
@@ -456,7 +463,7 @@ async fn route_request(
         }
     }
     if !is_auth {
-        if let Some(response) = admin_limiter(&state, &client_ip) {
+        if let Some(response) = admin_limiter(&state, &limiter_ip) {
             return response;
         }
     }
@@ -485,7 +492,7 @@ async fn route_request(
     let account = account_key(&relative, &body);
     if is_auth && !is_logout {
         if let Some(account) = &account {
-            if let Some(response) = check_account_limits(&state, account, &client_ip) {
+            if let Some(response) = check_account_limits(&state, account, &limiter_ip) {
                 return response;
             }
         }
@@ -549,9 +556,11 @@ async fn route_request(
         if relative.starts_with("/system/backups/")
             && (relative.ends_with("/trigger") || relative.ends_with("/drill"))
         {
-            let key = format!("{client_ip}|backup-jobs");
+            let key = format!("{limiter_ip}|backup-jobs");
             if let Some(response) = limited(
                 state.limiters.backup.check(&key),
+                state.limiters.backup.window_seconds(),
+                true,
                 "RATE_LIMITED",
                 "Too many backup jobs requested, please retry later",
             ) {
@@ -569,7 +578,7 @@ async fn route_request(
     {
         Ok(Some(params)) => params.as_object().cloned().unwrap_or_default(),
         Ok(None) => params,
-        Err(error) => return auth_failure(&state, &account, &client_ip, error_response(&error)),
+        Err(error) => return auth_failure(&state, &account, &limiter_ip, error_response(&error)),
     };
     let query = match parse_query(req.query_string()) {
         Ok(query) => query,
@@ -583,7 +592,7 @@ async fn route_request(
     {
         Ok(Some(query)) => query,
         Ok(None) => Value::Object(Map::new()),
-        Err(error) => return auth_failure(&state, &account, &client_ip, error_response(&error)),
+        Err(error) => return auth_failure(&state, &account, &limiter_ip, error_response(&error)),
     };
     let mut message = if matches!(method.as_str(), "GET" | "HEAD") {
         Value::Object(Map::new())
@@ -594,7 +603,7 @@ async fn route_request(
         match parse_or_throw(schema, &message) {
             Ok(parsed) => message = parsed,
             Err(error) => {
-                return auth_failure(&state, &account, &client_ip, error_response(&error));
+                return auth_failure(&state, &account, &limiter_ip, error_response(&error));
             }
         }
     }
@@ -602,7 +611,7 @@ async fn route_request(
         match map(&message) {
             Ok(mapped) => message = mapped,
             Err(error) => {
-                return auth_failure(&state, &account, &client_ip, error_response(&error));
+                return auth_failure(&state, &account, &limiter_ip, error_response(&error));
             }
         }
     }
@@ -680,13 +689,13 @@ async fn route_request(
             .await
         }
     };
-    auth_failure(&state, &account, &client_ip, response)
+    auth_failure(&state, &account, &limiter_ip, response)
 }
 
 fn auth_failure(
     state: &AppState,
     account: &Option<AccountKey>,
-    client_ip: &str,
+    limiter_ip: &str,
     response: HttpResponse,
 ) -> HttpResponse {
     let status = response.status().as_u16();
@@ -698,7 +707,7 @@ fn auth_failure(
                     state.limiters.account_per_address.record_failure(&format!(
                         "account:{}|{}",
                         digest_key_part(value),
-                        client_ip
+                        limiter_ip
                     ));
                     state
                         .limiters
@@ -719,17 +728,21 @@ fn auth_failure(
 fn check_account_limits(
     state: &AppState,
     account: &AccountKey,
-    client_ip: &str,
+    limiter_ip: &str,
 ) -> Option<HttpResponse> {
     let limit = state.config.auth_rate_limit_max;
     let key = match account {
         AccountKey::Account(value) => {
-            format!("account:{}|{}", digest_key_part(value), client_ip)
+            format!("account:{}|{}", digest_key_part(value), limiter_ip)
         }
         AccountKey::Challenge(value) => format!("challenge:{}", digest_key_part(value)),
     };
+    // `lib/authLimiters.ts` sets `standardHeaders: false`: these refusals carry no
+    // `RateLimit-*` and no `Retry-After`, unlike every other admin limiter.
     if let Some(response) = limited(
         state.limiters.account_per_address.peek(&key, limit),
+        state.limiters.account_per_address.window_seconds(),
+        false,
         "RATE_LIMITED",
         "Too many authentication attempts, please retry later",
     ) {
@@ -742,6 +755,8 @@ fn check_account_limits(
                 .limiters
                 .account_ceiling
                 .peek(&ceiling, limit.saturating_mul(5)),
+            state.limiters.account_ceiling.window_seconds(),
+            false,
             "RATE_LIMITED",
             "Too many authentication attempts, please retry later",
         ) {
@@ -775,25 +790,47 @@ enum AccountKey {
     Challenge(String),
 }
 
-fn admin_limiter(state: &AppState, client_ip: &str) -> Option<HttpResponse> {
+fn admin_limiter(state: &AppState, limiter_ip: &str) -> Option<HttpResponse> {
     limited(
-        state.limiters.admin.check(client_ip),
+        state.limiters.admin.check(limiter_ip),
+        state.limiters.admin.window_seconds(),
+        true,
         "RATE_LIMITED",
         "Too many admin requests, please retry later",
     )
 }
 
-fn limited(decision: Decision, code: &str, message: &str) -> Option<HttpResponse> {
+/// Render a refused limiter.
+///
+/// `standard` selects the `express-rate-limit` `standardHeaders: true` set
+/// (`RateLimit-Policy`/`-Limit`/`-Remaining`/`-Reset` plus `Retry-After`); the limiters the TS
+/// code configures with `standardHeaders: false` (the per-account failure limiters) pass
+/// `false` and emit no header at all.
+fn limited(
+    decision: Decision,
+    window_seconds: u64,
+    standard: bool,
+    code: &str,
+    message: &str,
+) -> Option<HttpResponse> {
     if decision.allowed {
         return None;
     }
     let mut response = error_response(&ApiError::rate_limited(code, message));
-    if let Ok(value) =
-        ntex::http::header::HeaderValue::from_str(&decision.retry_after_seconds.to_string())
-    {
-        response
-            .headers_mut()
-            .insert(ntex::http::header::RETRY_AFTER, value);
+    for (name, value) in pg_edge::rate_limit::standard_headers(
+        standard,
+        decision.limit,
+        decision.remaining,
+        decision.retry_after_seconds,
+        window_seconds,
+        true,
+    ) {
+        if let (Ok(name), Ok(value)) = (
+            ntex::http::header::HeaderName::from_bytes(name.as_bytes()),
+            ntex::http::header::HeaderValue::from_str(&value),
+        ) {
+            response.headers_mut().insert(name, value);
+        }
     }
     Some(response)
 }
@@ -1670,11 +1707,12 @@ async fn upload_request(
     params: Map<String, Value>,
     request_id: &str,
     client_ip: &str,
+    limiter_ip: &str,
     authorization: Option<&str>,
     req: HttpRequest,
     payload: Payload,
 ) -> HttpResponse {
-    if let Some(response) = admin_limiter(state, client_ip) {
+    if let Some(response) = admin_limiter(state, limiter_ip) {
         return response;
     }
     if let Err(error) = require_session(authorization) {
@@ -1686,9 +1724,11 @@ async fn upload_request(
             return error_response(&error);
         }
     }
-    let upload_key = format!("{client_ip}|upload");
+    let upload_key = format!("{limiter_ip}|upload");
     if let Some(response) = limited(
         state.limiters.upload.check(&upload_key),
+        state.limiters.upload.window_seconds(),
+        true,
         "RATE_LIMITED",
         "Too many uploads, please retry later",
     ) {
@@ -2116,24 +2156,30 @@ async fn sandbox_proxy(
         ("x-execution-plane".to_owned(), "SANDBOX".to_owned()),
         ("x-sandbox-proxy".to_owned(), "admin-back".to_owned()),
     ];
-    let merchant_from_body = body.get("merchantId").and_then(Value::as_str);
-    let merchant_from_query = parse_query(req.query_string()).ok().and_then(|query| {
-        query
-            .get("merchantId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
-    let merchant_from_header = req
-        .headers()
-        .get("x-sandbox-merchant-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    if let Some(merchant) = merchant_from_body
-        .map(str::to_owned)
-        .or(merchant_from_query)
-        .or(merchant_from_header)
-    {
-        extra_headers.push(("x-sandbox-merchant-id".to_owned(), merchant));
+    // `admin-back/api/sandboxProxy.ts` builds the header object with three spreads in the order
+    // body → query → header, so a later spread overwrites an earlier one: the caller's
+    // `x-sandbox-merchant-id` wins, then the query string, then the body selector. The mirror
+    // branch of the TS router sends only the two plane headers, so no merchant header is added
+    // there.
+    if !is_mirror {
+        let merchant_from_body = body.get("merchantId").and_then(Value::as_str);
+        let merchant_from_query = parse_query(req.query_string()).ok().and_then(|query| {
+            query
+                .get("merchantId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        let merchant_from_header = req
+            .headers()
+            .get("x-sandbox-merchant-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        if let Some(merchant) = merchant_from_header
+            .or(merchant_from_query)
+            .or_else(|| merchant_from_body.map(str::to_owned))
+        {
+            extra_headers.push(("x-sandbox-merchant-id".to_owned(), merchant));
+        }
     }
     let payload_bytes = if matches!(method, "GET" | "HEAD") {
         None

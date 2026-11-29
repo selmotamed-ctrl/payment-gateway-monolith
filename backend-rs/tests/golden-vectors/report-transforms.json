@@ -1,0 +1,711 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/reportEngineSdk/compiler/TransformPipelineExecutor.ts executeTransformPipeline(datasets, transforms, comparisonAssets): COMPUTE_COLUMN (ADD/SUBTRACT/MULTIPLY/SAFE_DIVIDE/PERCENTAGE_SHARE/VARIANCE_BPS at decimal.js precision 40, division and share at 10 dp), JOIN_DATASETS (INNER/LEFT/FULL, duplicate keys cross-product, null keys never match, row order), PIVOT_DATASET (SUM/COUNT/FIRST), COMPARE_WITH_ASSET (matched/missing/duplicate flags, expected/variance/output fields, source fields never overwritten).",
+  "cases": [
+    {
+      "id": "rt-01-compute-add",
+      "datasets": {
+        "main": [
+          {
+            "a": "0.1",
+            "b": "0.2"
+          },
+          {
+            "a": 1,
+            "b": 2
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "COMPUTE_COLUMN",
+          "target_dataset_id": "main",
+          "output_column": "sum",
+          "formula": "ADD",
+          "left_operand": "a",
+          "right_operand": "b",
+          "format_hint": "DECIMAL_2"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "main": [
+          {
+            "a": "0.1",
+            "b": "0.2",
+            "sum": "0.3"
+          },
+          {
+            "a": 1,
+            "b": 2,
+            "sum": "3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-02-compute-safe-divide",
+      "datasets": {
+        "main": [
+          {
+            "a": "10",
+            "b": "3"
+          },
+          {
+            "a": "1",
+            "b": "0"
+          },
+          {
+            "a": "x",
+            "b": "2"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "COMPUTE_COLUMN",
+          "target_dataset_id": "main",
+          "output_column": "q",
+          "formula": "SAFE_DIVIDE",
+          "left_operand": "a",
+          "right_operand": "b",
+          "format_hint": "RAW"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "main": [
+          {
+            "a": "10",
+            "b": "3",
+            "q": "3.3333333333"
+          },
+          {
+            "a": "1",
+            "b": "0",
+            "q": "0"
+          },
+          {
+            "a": "x",
+            "b": "2",
+            "q": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-03-percentage-share",
+      "datasets": {
+        "main": [
+          {
+            "name": "a",
+            "amount": "25"
+          },
+          {
+            "name": "b",
+            "amount": "75"
+          },
+          {
+            "name": "c",
+            "amount": null
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "COMPUTE_COLUMN",
+          "target_dataset_id": "main",
+          "output_column": "share",
+          "formula": "PERCENTAGE_SHARE",
+          "left_operand": "amount",
+          "format_hint": "PERCENT_RATIO"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "main": [
+          {
+            "name": "a",
+            "amount": "25",
+            "share": "25"
+          },
+          {
+            "name": "b",
+            "amount": "75",
+            "share": "75"
+          },
+          {
+            "name": "c",
+            "amount": null,
+            "share": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-04-variance-bps-integer",
+      "datasets": {
+        "main": [
+          {
+            "actual": "100.05",
+            "expected": "100.00"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "COMPUTE_COLUMN",
+          "target_dataset_id": "main",
+          "output_column": "bps",
+          "formula": "VARIANCE_BPS",
+          "left_operand": "actual",
+          "right_operand": "expected",
+          "format_hint": "INTEGER"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "main": [
+          {
+            "actual": "100.05",
+            "expected": "100.00",
+            "bps": "5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-05-join-left",
+      "datasets": {
+        "left": [
+          {
+            "id": 1,
+            "name": "one"
+          },
+          {
+            "id": 2,
+            "name": "two"
+          },
+          {
+            "id": null,
+            "name": "none"
+          }
+        ],
+        "right": [
+          {
+            "id": 2,
+            "amount": "20"
+          },
+          {
+            "id": 2,
+            "amount": "21"
+          },
+          {
+            "id": 3,
+            "amount": "30"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "JOIN_DATASETS",
+          "output_dataset_id": "joined",
+          "left_dataset_id": "left",
+          "right_dataset_id": "right",
+          "join_type": "LEFT",
+          "on_left_key": "id",
+          "on_right_key": "id"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "left": [
+          {
+            "id": 1,
+            "name": "one"
+          },
+          {
+            "id": 2,
+            "name": "two"
+          },
+          {
+            "id": null,
+            "name": "none"
+          }
+        ],
+        "right": [
+          {
+            "id": 2,
+            "amount": "20"
+          },
+          {
+            "id": 2,
+            "amount": "21"
+          },
+          {
+            "id": 3,
+            "amount": "30"
+          }
+        ],
+        "joined": [
+          {
+            "id": 1,
+            "name": "one"
+          },
+          {
+            "id": 2,
+            "amount": "20",
+            "name": "two"
+          },
+          {
+            "id": 2,
+            "amount": "21",
+            "name": "two"
+          },
+          {
+            "id": null,
+            "name": "none"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-06-join-full",
+      "datasets": {
+        "left": [
+          {
+            "id": "1",
+            "name": "one"
+          },
+          {
+            "id": "9",
+            "name": "nine"
+          }
+        ],
+        "right": [
+          {
+            "id": "1",
+            "amount": "10"
+          },
+          {
+            "id": "9",
+            "amount": "90"
+          },
+          {
+            "id": "3",
+            "amount": "30"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "JOIN_DATASETS",
+          "output_dataset_id": "joined",
+          "left_dataset_id": "left",
+          "right_dataset_id": "right",
+          "join_type": "FULL",
+          "on_left_key": "id",
+          "on_right_key": "id"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "left": [
+          {
+            "id": "1",
+            "name": "one"
+          },
+          {
+            "id": "9",
+            "name": "nine"
+          }
+        ],
+        "right": [
+          {
+            "id": "1",
+            "amount": "10"
+          },
+          {
+            "id": "9",
+            "amount": "90"
+          },
+          {
+            "id": "3",
+            "amount": "30"
+          }
+        ],
+        "joined": [
+          {
+            "id": "1",
+            "amount": "10",
+            "name": "one"
+          },
+          {
+            "id": "9",
+            "amount": "90",
+            "name": "nine"
+          },
+          {
+            "id": "3",
+            "amount": "30"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-07-pivot-sum",
+      "datasets": {
+        "main": [
+          {
+            "region": "east",
+            "month": "01",
+            "amount": "10"
+          },
+          {
+            "region": "east",
+            "month": "02",
+            "amount": "20"
+          },
+          {
+            "region": "west",
+            "month": "01",
+            "amount": "5"
+          },
+          {
+            "region": "west",
+            "month": "01",
+            "amount": "2.5"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "PIVOT_DATASET",
+          "source_dataset_id": "main",
+          "output_dataset_id": "pivot",
+          "row_key": "region",
+          "column_key": "month",
+          "value_key": "amount",
+          "aggregation": "SUM"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "main": [
+          {
+            "region": "east",
+            "month": "01",
+            "amount": "10"
+          },
+          {
+            "region": "east",
+            "month": "02",
+            "amount": "20"
+          },
+          {
+            "region": "west",
+            "month": "01",
+            "amount": "5"
+          },
+          {
+            "region": "west",
+            "month": "01",
+            "amount": "2.5"
+          }
+        ],
+        "pivot": [
+          {
+            "region": "east",
+            "01": "10",
+            "02": "20"
+          },
+          {
+            "region": "west",
+            "01": "7.5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-08-pivot-count",
+      "datasets": {
+        "main": [
+          {
+            "region": "east",
+            "month": "01"
+          },
+          {
+            "region": "east",
+            "month": "01"
+          },
+          {
+            "region": "east",
+            "month": "02"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "PIVOT_DATASET",
+          "source_dataset_id": "main",
+          "output_dataset_id": "pivot",
+          "row_key": "region",
+          "column_key": "month",
+          "value_key": "amount",
+          "aggregation": "COUNT"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "main": [
+          {
+            "region": "east",
+            "month": "01"
+          },
+          {
+            "region": "east",
+            "month": "01"
+          },
+          {
+            "region": "east",
+            "month": "02"
+          }
+        ],
+        "pivot": [
+          {
+            "region": "east",
+            "01": 2,
+            "02": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-09-compare-asset",
+      "datasets": {
+        "live": [
+          {
+            "id": "1",
+            "amount": "10.00"
+          },
+          {
+            "id": "2",
+            "amount": "20.05"
+          },
+          {
+            "id": "3",
+            "amount": "30"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "COMPARE_WITH_ASSET",
+          "source_dataset_id": "live",
+          "asset_key": "ledger",
+          "output_dataset_id": "compared",
+          "match_keys": [
+            "id"
+          ],
+          "compare_fields": [
+            {
+              "dataset_field": "amount",
+              "asset_field": "amount",
+              "tolerance_minor": 1
+            },
+            {
+              "dataset_field": "amount",
+              "asset_field": "ledger_amount",
+              "output_field": "ledger_amount_out",
+              "tolerance_minor": 0
+            }
+          ]
+        }
+      ],
+      "assets": {
+        "ledger": [
+          {
+            "id": "1",
+            "amount": "10.00"
+          },
+          {
+            "id": "2",
+            "amount": "20.00"
+          },
+          {
+            "id": "4",
+            "amount": "40.00"
+          }
+        ]
+      },
+      "expected": {
+        "live": [
+          {
+            "id": "1",
+            "amount": "10.00"
+          },
+          {
+            "id": "2",
+            "amount": "20.05"
+          },
+          {
+            "id": "3",
+            "amount": "30"
+          }
+        ],
+        "compared": [
+          {
+            "id": "1",
+            "amount": "10.00",
+            "_asset_matched": true,
+            "_missing_in_live": false,
+            "_duplicate_asset_key": false,
+            "_has_discrepancy": true,
+            "amount_expected": "0",
+            "amount_variance": "10",
+            "ledger_amount": null,
+            "ledger_amount_out": "0"
+          },
+          {
+            "id": "2",
+            "amount": "20.05",
+            "_asset_matched": true,
+            "_missing_in_live": false,
+            "_duplicate_asset_key": false,
+            "_has_discrepancy": true,
+            "amount_expected": "0",
+            "amount_variance": "20.05",
+            "ledger_amount": null,
+            "ledger_amount_out": "0"
+          },
+          {
+            "id": "3",
+            "amount": "30",
+            "_asset_matched": false,
+            "_missing_in_live": false,
+            "_duplicate_asset_key": false,
+            "_has_discrepancy": true,
+            "amount_expected": null,
+            "amount_variance": null,
+            "ledger_amount": null,
+            "ledger_amount_out": null
+          },
+          {
+            "id": "4",
+            "_asset_matched": true,
+            "_missing_in_live": true,
+            "_duplicate_asset_key": false,
+            "_has_discrepancy": true,
+            "amount_expected": "0",
+            "amount_variance": "0",
+            "ledger_amount": null,
+            "ledger_amount_out": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-10-compare-duplicate",
+      "datasets": {
+        "live": [
+          {
+            "id": "1",
+            "amount": "10"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "COMPARE_WITH_ASSET",
+          "source_dataset_id": "live",
+          "asset_key": "ledger",
+          "output_dataset_id": "compared",
+          "match_keys": [
+            "id"
+          ],
+          "compare_fields": [
+            {
+              "dataset_field": "amount",
+              "asset_field": "amount",
+              "tolerance_minor": 0
+            }
+          ]
+        }
+      ],
+      "assets": {
+        "ledger": [
+          {
+            "id": "1",
+            "amount": "10"
+          },
+          {
+            "id": "1",
+            "amount": "11"
+          }
+        ]
+      },
+      "expected": {
+        "live": [
+          {
+            "id": "1",
+            "amount": "10"
+          }
+        ],
+        "compared": [
+          {
+            "id": "1",
+            "amount": "10",
+            "_asset_matched": true,
+            "_missing_in_live": false,
+            "_duplicate_asset_key": true,
+            "_has_discrepancy": true,
+            "amount_expected": "10",
+            "amount_variance": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rt-11-chain",
+      "datasets": {
+        "main": [
+          {
+            "a": "1",
+            "b": "2"
+          }
+        ]
+      },
+      "transforms": [
+        {
+          "operation": "COMPUTE_COLUMN",
+          "target_dataset_id": "main",
+          "output_column": "sum",
+          "formula": "ADD",
+          "left_operand": "a",
+          "right_operand": "b",
+          "format_hint": "RAW"
+        },
+        {
+          "operation": "COMPUTE_COLUMN",
+          "target_dataset_id": "main",
+          "output_column": "double",
+          "formula": "MULTIPLY",
+          "left_operand": "sum",
+          "right_operand": 2,
+          "format_hint": "RAW"
+        }
+      ],
+      "assets": {},
+      "expected": {
+        "main": [
+          {
+            "a": "1",
+            "b": "2",
+            "sum": "3",
+            "double": "6"
+          }
+        ]
+      }
+    }
+  ]
+}

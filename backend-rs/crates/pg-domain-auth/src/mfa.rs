@@ -9,10 +9,10 @@
 //!   ([`crate::session::mfa_key`]).
 //! - `MFA_TTL 5 min`, `5` attempts, `15 min` lock after the fifth wrong code, at most `5` issues per
 //!   `15 min`.
-//! - A new challenge consumes every open one of the same user and sets its queued notifications to
-//!   `SUPPRESSED`; the code is sealed under the `mfa-sms` vault key and the delivery address under
-//!   `mfa-address` (sealing itself is a `pg-crypto::Vault` call, done by the caller that owns the
-//!   transaction).
+//! - A new challenge consumes every open one of the same user **for the same purpose** and sets its
+//!   queued notifications to `SUPPRESSED`; the code is sealed under the `mfa-sms` vault key and the
+//!   delivery address under `mfa-address` (sealing itself is a `pg-crypto::Vault` call, done by the
+//!   caller that owns the transaction).
 //!
 //! This module owns the pure parts: generation, hashing, the issue/verify decisions and the delivery
 //! descriptors. The Prisma writes stay in the repository layer.

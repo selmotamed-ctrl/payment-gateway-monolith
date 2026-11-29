@@ -21,7 +21,9 @@ impl RequestId {
 
     #[must_use]
     pub fn from_incoming(raw: Option<&str>) -> Self {
-        raw.filter(|value| valid_request_id(value))
+        // `resolveRequestId` trims the header before validating it.
+        raw.map(str::trim)
+            .filter(|value| valid_request_id(value))
             .map_or_else(Self::generate, |value| Self(value.to_owned()))
     }
 
@@ -75,5 +77,13 @@ mod tests {
     #[test]
     fn rejects_overlong() {
         assert!(!valid_request_id(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn trims_incoming_ids_like_the_edge_logger() {
+        assert_eq!(
+            request_id_from_header(Some("  abc-123  ")).as_str(),
+            "abc-123"
+        );
     }
 }

@@ -54,3 +54,4 @@
 | `20261124150000_currency_context_and_aggregates` | 69 | Schema version 44: explicit reconciliation context for settlement sweeps. |
 | `20261124170000_attempt_wallet_snapshot` | 23 | Schema version 45: snapshot the settlement wallet on each attempt. |
 | `20261126100000_communication_channels` | 124 | Schema v46: email-primary communication, encrypted platform-setting secrets, |
+| `20261129160000_retention_role_and_purge` | 189 | S-DB-02: close the audit-log delete bypass with a definer-only retention purge. |

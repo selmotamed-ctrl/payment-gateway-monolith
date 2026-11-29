@@ -34,6 +34,25 @@ pub const SESSION_SIGNING_FAILED: &str = "SESSION_SIGNING_FAILED";
 /// `typ` of every session payload.
 pub const SESSION_TOKEN_TYPE: &str = "session";
 
+/// `verifySessionToken`'s role fallback: anything that is not a string becomes `SUPPORT`.
+fn default_session_role() -> String {
+    "SUPPORT".to_owned()
+}
+
+/// Tolerant `role` decoding, exactly like `typeof payload.role === "string" ? payload.role :
+/// "SUPPORT"` (`lib/auth/index.ts:118-131`): a missing, `null` or non-string claim is `SUPPORT`
+/// rather than a rejected session. The value is only a classification hint; route authorities are
+/// re-read from the user row.
+fn deserialize_session_role<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(default_session_role))
+}
+
 /// The payload of a session JWT.
 ///
 /// Field names are the JWT member names: serde renames `merchant_id` to `merchantId` and
@@ -44,6 +63,10 @@ pub const SESSION_TOKEN_TYPE: &str = "session";
 pub struct SessionClaims {
     pub sub: String,
     pub typ: String,
+    #[serde(
+        default = "default_session_role",
+        deserialize_with = "deserialize_session_role"
+    )]
     pub role: String,
     #[serde(default, rename = "merchantId")]
     pub merchant_id: Option<String>,
@@ -320,9 +343,12 @@ pub fn sign_session_at(
 /// Verify a session token and validate its payload.
 ///
 /// `expected_audience = None` accepts any of the three channel audiences (core's
-/// `verifySessionToken(token)` use); `Some(audience)` pins one channel and returns
-/// `SESSION_AUDIENCE_INVALID` for the others. Expiry is evaluated against `now`, not the process
-/// clock, so callers (and tests) control the instant.
+/// `verifySessionToken(token)` use); `Some(audience)` pins one channel. The audience is enforced by
+/// the JWT decoder, so a token minted for another channel is refused as `SESSION_INVALID` — the code
+/// `resolveSessionPrincipal` produces when `verifySessionToken` throws. `SESSION_AUDIENCE_INVALID`
+/// belongs to the channel guard ([`VerifiedSession::require_channel`]), not to this decode step.
+/// Expiry is evaluated against `now`, not the process clock, so callers (and tests) control the
+/// instant.
 pub fn verify_session(
     token: &str,
     master_key: &str,
@@ -350,6 +376,28 @@ pub fn verify_session(
         channel: claims.channel(),
         claims,
     })
+}
+
+/// `verifySessionToken(token, channel)`: verify a token for a named channel.
+///
+/// This is the channel-name entry point of the TypeScript (`SessionChannel`), as opposed to
+/// [`verify_session`]'s raw [`Audience`]. `Admin`, `Merchant` and `Checkout` pin their audience in
+/// the decoder; `Sandbox` mints no audience, so any of the three is decoded and
+/// [`VerifiedSession::require_channel`] applies the Sandbox acceptance rule (`admin` and `merchant`
+/// only). A token minted for another channel is refused.
+pub fn verify_session_for_channel(
+    token: &str,
+    master_key: &str,
+    channel: Channel,
+    now: DateTime<Utc>,
+) -> Result<VerifiedSession, AuthError> {
+    // `Channel::audience()` is `None` only for Sandbox; the guard below still rejects a checkout
+    // token there. If the audience string ever failed to parse, `require_channel` would remain the
+    // enforcing check instead of silently accepting every audience.
+    let expected_audience = channel.audience().and_then(Audience::parse);
+    let verified = verify_session(token, master_key, expected_audience, now)?;
+    verified.require_channel(channel)?;
+    Ok(verified)
 }
 
 /// Verify a session and also apply the durable revocation cutoff.
@@ -446,6 +494,27 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_or_non_string_role_defaults_to_support() {
+        // `verifySessionToken` narrows `role` with `typeof payload.role === "string"` and falls
+        // back to SUPPORT (`lib/auth/index.ts:118-131`); a token without a usable role is not
+        // rejected.
+        for payload in [
+            serde_json::json!({ "sub": "user-1", "typ": "session" }),
+            serde_json::json!({ "sub": "user-1", "typ": "session", "role": null }),
+            serde_json::json!({ "sub": "user-1", "typ": "session", "role": 7 }),
+        ] {
+            let claims: SessionClaims =
+                serde_json::from_value(payload.clone()).expect("claims decode");
+            assert_eq!(claims.role, "SUPPORT", "{payload}");
+        }
+        let claims: SessionClaims = serde_json::from_value(
+            serde_json::json!({ "sub": "user-1", "typ": "session", "role": "COMPLIANCE" }),
+        )
+        .expect("claims decode");
+        assert_eq!(claims.role, "COMPLIANCE");
+    }
+
+    #[test]
     fn signature_is_hs256_over_the_signing_input() {
         let token = sign_session_at(&merchant_claims(), MASTER, at(1_764_288_000)).expect("sign");
         let segments: Vec<&str> = token.split('.').collect();
@@ -485,6 +554,38 @@ mod tests {
             .expect_err("audience mismatch");
         assert_eq!(error.code, "SESSION_INVALID");
         assert_eq!(error.status, 401);
+    }
+
+    #[test]
+    fn channel_aware_verification_pins_the_audience() {
+        let merchant =
+            sign_session_at(&merchant_claims(), MASTER, at(1_764_288_000)).expect("merchant token");
+        let verified =
+            verify_session_for_channel(&merchant, MASTER, Channel::Merchant, at(1_764_288_001))
+                .expect("merchant channel");
+        assert_eq!(verified.channel, Some(Channel::Merchant));
+        assert_eq!(
+            verify_session_for_channel(&merchant, MASTER, Channel::Admin, at(1_764_288_001))
+                .expect_err("admin channel")
+                .code,
+            "SESSION_INVALID",
+            "the decoder pins the merchant audience before the channel guard runs"
+        );
+        // Sandbox accepts admin and merchant sessions (it mints none of its own).
+        assert!(
+            verify_session_for_channel(&merchant, MASTER, Channel::Sandbox, at(1_764_288_001))
+                .is_ok()
+        );
+
+        let checkout_claims = SessionClaims::new("payer-1", "MERCHANT_ADMIN")
+            .with_channel(Channel::Checkout)
+            .expect("checkout channel");
+        let checkout =
+            sign_session_at(&checkout_claims, MASTER, at(1_764_288_000)).expect("checkout token");
+        let error =
+            verify_session_for_channel(&checkout, MASTER, Channel::Sandbox, at(1_764_288_001))
+                .expect_err("sandbox does not accept checkout sessions");
+        assert_eq!(error.code, "SESSION_AUDIENCE_INVALID");
     }
 
     #[test]

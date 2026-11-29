@@ -272,7 +272,12 @@ impl AppState {
             .upload
             .hit(&rate_limit_key(client_ip, &["upload"]));
         if !hit.allowed {
-            return Err(rate_limited(hit, "Too many uploads, please retry later"));
+            return Err(rate_limited(
+                hit,
+                self.limiters.upload.window_seconds(),
+                true,
+                "Too many uploads, please retry later",
+            ));
         }
         let authorization = self
             .effective_authorization(method, path, headers)
@@ -423,9 +428,20 @@ impl Prepared {
     }
 }
 
-pub(crate) fn rate_limited(hit: LimitHit, message: &str) -> EdgeResponse {
+/// Render a refused limiter.
+///
+/// `standard` mirrors the TS `standardHeaders` option: `true` emits the
+/// `express-rate-limit` draft-6 set (`RateLimit-Policy`/`-Limit`/`-Remaining`/`-Reset` plus
+/// `Retry-After`), `false` emits nothing — the per-account failure limiters and the per-address
+/// external ceiling are configured that way in `merchant-back`.
+pub(crate) fn rate_limited(
+    hit: LimitHit,
+    window_seconds: u64,
+    standard: bool,
+    message: &str,
+) -> EdgeResponse {
     let mut response = EdgeResponse::json(429, &EdgeApiError::rate_limited(message).to_json());
-    for (name, value) in rate_limit_headers(hit) {
+    for (name, value) in rate_limit_headers(hit, window_seconds, standard) {
         response.set_header(&name, &value);
     }
     response
@@ -438,7 +454,9 @@ fn json_content_type(content_type: &str) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    lowered == "application/json" || lowered.ends_with("+json")
+    // `express.json()` defaults to `type: 'application/json'`, so a vendor `+json` suffix is NOT
+    // parsed: `req.body` stays undefined and the schema rejects the request, exactly like here.
+    lowered == "application/json"
 }
 
 fn urlencoded_content_type(content_type: &str) -> bool {
@@ -532,6 +550,8 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
                     if !ip_hit.allowed {
                         return Err(rate_limited(
                             ip_hit,
+                            app.limiters.auth_ip.window_seconds(),
+                            true,
                             "Too many authentication attempts, please retry later",
                         ));
                     }
@@ -550,6 +570,8 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
                             if !account_hit.allowed {
                                 return Err(rate_limited(
                                     account_hit,
+                                    app.limiters.auth_account.window_seconds(),
+                                    false,
                                     "Too many authentication attempts, please retry later",
                                 ));
                             }
@@ -559,6 +581,8 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
                                 if !ceiling_hit.allowed {
                                     return Err(rate_limited(
                                         ceiling_hit,
+                                        app.limiters.auth_ceiling.window_seconds(),
+                                        false,
                                         "Too many authentication attempts, please retry later",
                                     ));
                                 }
@@ -576,6 +600,8 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
                 if !hit.allowed {
                     return Err(rate_limited(
                         hit,
+                        app.limiters.onboarding.window_seconds(),
+                        true,
                         "Too many onboarding requests, please retry later",
                     ));
                 }
@@ -588,6 +614,8 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
                 if !hit.allowed {
                     return Err(rate_limited(
                         hit,
+                        app.limiters.api.window_seconds(),
+                        true,
                         "Too many merchant portal requests, please retry later",
                     ));
                 }
@@ -600,6 +628,8 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
                 if !client_hit.allowed {
                     return Err(rate_limited(
                         client_hit,
+                        app.limiters.external_client.window_seconds(),
+                        false,
                         "Too many external API requests, please retry later",
                     ));
                 }
@@ -617,6 +647,8 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
                 if !token_hit.allowed {
                     return Err(rate_limited(
                         token_hit,
+                        app.limiters.external_token.window_seconds(),
+                        true,
                         "Too many external API requests, please retry later",
                     ));
                 }
@@ -719,6 +751,19 @@ mod tests {
     use crate::config::EdgeConfig;
     use crate::upstream::test_support::FakeCore;
     use serde_json::json;
+
+    #[test]
+    fn only_application_json_is_parsed_like_express() {
+        assert!(json_content_type("application/json"));
+        assert!(json_content_type("Application/JSON; charset=utf-8"));
+        // `express.json()` defaults to `type: 'application/json'`: a vendor suffix is not parsed.
+        assert!(!json_content_type("application/vnd.api+json"));
+        assert!(!json_content_type("text/json"));
+        assert!(urlencoded_content_type(
+            "application/x-www-form-urlencoded; charset=utf-8"
+        ));
+        assert!(!urlencoded_content_type("application/json"));
+    }
 
     fn state() -> (AppState, FakeCore) {
         state_with(|_| {})

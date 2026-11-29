@@ -979,11 +979,11 @@ fn check_backup(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                     "a managed MinIO is installed without TLS; use an http:// endpoint or s3_mode = \"external\"",
                 ));
             }
-            if endpoint.starts_with("http://") && !backup.allow_insecure_http {
+            if endpoint.starts_with("http://") && !backup.s3_allow_insecure_http {
                 problems.push(ConfigProblem::error(
-                    codes::BACKUP_INSECURE_HTTP_FORBIDDEN,
-                    "backup.allow_insecure_http",
-                    "must be true for a managed MinIO on an http:// endpoint",
+                    codes::BACKUP_S3_INSECURE_HTTP_FORBIDDEN,
+                    "backup.s3_allow_insecure_http",
+                    "must be true for a managed MinIO on an http:// endpoint (BACKUP_S3_ALLOW_INSECURE_HTTP)",
                 ));
             }
         }
@@ -1390,7 +1390,14 @@ mod tests {
         config.backup.endpoint = Some("http://127.0.0.1:9000".to_owned());
         config.backup.bucket = Some("s3://pg-backups/prod".to_owned());
         config.backup.s3_mode = S3Mode::ManagedMinio;
-        assert!(codes(&config).contains(&codes::BACKUP_INSECURE_HTTP_FORBIDDEN));
+        // The daemon API flag must not gate the object store: a managed MinIO is HTTP-only, so
+        // production keeps `allow_insecure_http = false` and only enables the S3 switch.
+        config.backup.allow_insecure_http = false;
+        assert!(codes(&config).contains(&codes::BACKUP_S3_INSECURE_HTTP_FORBIDDEN));
+        assert!(!codes(&config).contains(&codes::BACKUP_INSECURE_HTTP_FORBIDDEN));
+
+        config.backup.s3_allow_insecure_http = true;
+        assert!(!codes(&config).contains(&codes::BACKUP_S3_INSECURE_HTTP_FORBIDDEN));
     }
 
     #[test]

@@ -560,7 +560,7 @@ impl ProvisioningMigrator {
         // interrupted row is removed first so the migration can record a clean one.
         let selected: Vec<&MigrationFile> = if reapply {
             for row in &interrupted {
-                sqlx::query("DELETE FROM public.schema_migrations WHERE id = $1")
+                sqlx::query(DELETE_HISTORY_SQL)
                     .bind(&row.id)
                     .execute(&mut *conn)
                     .await
@@ -729,6 +729,26 @@ pub const CREATE_HISTORY_TABLE_SQL: &str = r#"CREATE TABLE IF NOT EXISTS public.
     logs         TEXT
 )"#;
 
+/// Record a migration before its script runs.
+///
+/// `id` is bound as text, so the placeholder **must** be cast: PostgreSQL refuses to assign a
+/// `text` expression to the `uuid` column (`column "id" is of type uuid but expression is of type
+/// text`). The same cast is used by [`DELETE_HISTORY_SQL`].
+pub const INSERT_HISTORY_SQL: &str =
+    "INSERT INTO public.schema_migrations (id, name, checksum, mode, started_at)
+     VALUES ($1::uuid, $2, $3, $4, $5)
+     ON CONFLICT (name) DO UPDATE
+        SET checksum = EXCLUDED.checksum,
+            mode = EXCLUDED.mode,
+            started_at = EXCLUDED.started_at,
+            finished_at = NULL,
+            duration_ms = NULL,
+            logs = NULL,
+            applied_by = session_user";
+
+/// Remove an interrupted row before `--reapply` runs its migration again.
+pub const DELETE_HISTORY_SQL: &str = "DELETE FROM public.schema_migrations WHERE id = $1::uuid";
+
 async fn apply_transactional(
     conn: &mut PgConnection,
     migration: &MigrationFile,
@@ -740,25 +760,14 @@ async fn apply_transactional(
         .map_err(|error| db_error("begin a provisioning transaction", error))?;
     let id = Uuid::new_v4().to_string();
     let started_at = Utc::now();
-    let insert = sqlx::query(
-        "INSERT INTO public.schema_migrations (id, name, checksum, mode, started_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (name) DO UPDATE
-            SET checksum = EXCLUDED.checksum,
-                mode = EXCLUDED.mode,
-                started_at = EXCLUDED.started_at,
-                finished_at = NULL,
-                duration_ms = NULL,
-                logs = NULL,
-                applied_by = session_user",
-    )
-    .bind(&id)
-    .bind(&migration.name)
-    .bind(&migration.checksum)
-    .bind(migration.mode.as_str())
-    .bind(started_at)
-    .execute(&mut *tx)
-    .await;
+    let insert = sqlx::query(INSERT_HISTORY_SQL)
+        .bind(&id)
+        .bind(&migration.name)
+        .bind(&migration.checksum)
+        .bind(migration.mode.as_str())
+        .bind(started_at)
+        .execute(&mut *tx)
+        .await;
     if let Err(error) = insert {
         let _ = tx.rollback().await;
         return Err(db_error(
@@ -804,26 +813,15 @@ async fn apply_no_transaction(
     started: Instant,
 ) -> Result<(), MigrateError> {
     // Record first, like Prisma: a failure in autocommit mode leaves a visible interrupted row.
-    sqlx::query(
-        "INSERT INTO public.schema_migrations (id, name, checksum, mode, started_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (name) DO UPDATE
-            SET checksum = EXCLUDED.checksum,
-                mode = EXCLUDED.mode,
-                started_at = EXCLUDED.started_at,
-                finished_at = NULL,
-                duration_ms = NULL,
-                logs = NULL,
-                applied_by = session_user",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&migration.name)
-    .bind(&migration.checksum)
-    .bind(migration.mode.as_str())
-    .bind(Utc::now())
-    .execute(&mut *conn)
-    .await
-    .map_err(|error| db_error(&format!("record migration {}", migration.name), error))?;
+    sqlx::query(INSERT_HISTORY_SQL)
+        .bind(Uuid::new_v4().to_string())
+        .bind(&migration.name)
+        .bind(&migration.checksum)
+        .bind(migration.mode.as_str())
+        .bind(Utc::now())
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| db_error(&format!("record migration {}", migration.name), error))?;
     for (index, statement) in sql::split(&migration.sql).iter().enumerate() {
         if let Err(error) = sqlx::raw_sql(AssertSqlSafe(statement.sql.as_str()))
             .execute(&mut *conn)
@@ -1237,6 +1235,67 @@ mod tests {
                 CREATE_HISTORY_TABLE_SQL.contains(column),
                 "missing {column}"
             );
+        }
+    }
+
+    #[test]
+    fn history_rows_cast_the_text_uuid_parameter() {
+        // Regression: `id` is a uuid column but the id is generated as a String and bound as text.
+        // Without the cast PostgreSQL rejects the insert with
+        // `column "id" is of type uuid but expression is of type text`, and the migration script
+        // never runs.
+        assert!(
+            INSERT_HISTORY_SQL.contains("$1::uuid"),
+            "the history insert must cast the text id to uuid"
+        );
+        assert!(
+            DELETE_HISTORY_SQL.contains("$1::uuid"),
+            "the interrupted-row delete must cast the text id to uuid"
+        );
+        assert!(
+            CREATE_HISTORY_TABLE_SQL.contains("id           UUID PRIMARY KEY"),
+            "schema_migrations.id must stay UUID"
+        );
+    }
+
+    #[test]
+    fn provisioning_history_is_adoptable_and_rerunnable() {
+        // A fresh database, a database provisioned by the TypeScript engine, and a database left
+        // behind by a failed run must all converge on the same two recorded migrations:
+        // - the history table is created with IF NOT EXISTS, never recreated;
+        // - the insert updates an existing row for the same name, so a replay is idempotent;
+        // - every object-creation statement in both histories is idempotent.
+        assert!(CREATE_HISTORY_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS"));
+        assert!(INSERT_HISTORY_SQL.contains("ON CONFLICT (name) DO UPDATE"));
+        for database in [ProvisioningDatabase::Audit, ProvisioningDatabase::Log] {
+            let history = history(database);
+            assert_eq!(history.migrations.len(), 2, "{} history", database.as_str());
+            let sql = history
+                .migrations
+                .iter()
+                .map(|migration| migration.sql.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let required: &[&str] = match database {
+                ProvisioningDatabase::Audit => &[
+                    "CREATE TABLE IF NOT EXISTS audit_records",
+                    "CREATE OR REPLACE FUNCTION compute_audit_chain_hash_trg",
+                    "CREATE OR REPLACE FUNCTION verify_audit_chain",
+                ],
+                ProvisioningDatabase::Log => &[
+                    "CREATE TABLE IF NOT EXISTS attempt_step_logs",
+                    "CREATE TABLE IF NOT EXISTS attempt_step_logs_default",
+                    "CREATE TABLE IF NOT EXISTS log_partition_alerts",
+                    "CREATE OR REPLACE FUNCTION pgw_ensure_log_partitions",
+                ],
+            };
+            for statement in required {
+                assert!(
+                    sql.contains(statement),
+                    "{}: adoption statement {statement} is missing",
+                    database.as_str()
+                );
+            }
         }
     }
 

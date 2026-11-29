@@ -1,0 +1,67 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/storageEngine/redisCacheAndVelocityAdapter.ts VELOCITY_LUA_SCRIPT (byte source and its Redis SCRIPT LOAD SHA-1), VELOCITY_FAILURE_POLICIES and parseVelocityFailurePolicy (trim/lower-case, unknown -> local-fallback), plus core-back/lib/realtimeBus.ts REALTIME_ATTEMPT_TOPIC / REALTIME_POS_TOPIC.",
+  "notes": [
+    "The generator installs dummy DATABASE_URL / mTLS paths / KMS_MASTER_KEY only for the realtimeBus import; no Redis connection is opened."
+  ],
+  "cases": [
+    {
+      "id": "redis-01-velocity-lua",
+      "kind": "lua",
+      "script": "\nlocal key = KEYS[1]\nlocal now = tonumber(ARGV[1])\nlocal windowMs = tonumber(ARGV[2])\nlocal amount = tonumber(ARGV[3])\nlocal maxCount = tonumber(ARGV[4])\nlocal maxAmount = tonumber(ARGV[5])\nlocal member = ARGV[6]\nredis.call('ZREMRANGEBYSCORE', key, 0, now - windowMs)\nredis.call('ZADD', key, now, member)\nlocal entries = redis.call('ZRANGE', key, 0, -1)\nlocal count = #entries\nlocal sum = 0\nfor i = 1, #entries do\n  local parsed = string.match(entries[i], '^(%-?%d+):')\n  if parsed then sum = sum + tonumber(parsed) end\nend\nredis.call('PEXPIRE', key, windowMs)\nlocal countViolation = 1\nif count <= maxCount then countViolation = 0 end\nlocal amountViolation = 0\nif maxAmount >= 0 and sum > maxAmount then amountViolation = 1 end\nreturn {count, sum, countViolation, amountViolation}\n",
+      "bytes": 781,
+      "sha1": "17aaa8a3e050c78ceffe19e35c1d3bbaf86a5f4e"
+    },
+    {
+      "id": "redis-02-velocity-policies",
+      "kind": "policies",
+      "policies": [
+        "local-fallback",
+        "fail-open",
+        "fail-closed"
+      ]
+    },
+    {
+      "id": "redis-03-realtime-topics",
+      "kind": "topics",
+      "attempt": "realtime:attempt",
+      "pos": "realtime:pos"
+    },
+    {
+      "id": "redis-04-policy-01",
+      "kind": "policy",
+      "raw": "local-fallback",
+      "parsed": "local-fallback"
+    },
+    {
+      "id": "redis-04-policy-02",
+      "kind": "policy",
+      "raw": "fail-open",
+      "parsed": "fail-open"
+    },
+    {
+      "id": "redis-04-policy-03",
+      "kind": "policy",
+      "raw": "fail-closed",
+      "parsed": "fail-closed"
+    },
+    {
+      "id": "redis-04-policy-04",
+      "kind": "policy",
+      "raw": "",
+      "parsed": "local-fallback"
+    },
+    {
+      "id": "redis-04-policy-05",
+      "kind": "policy",
+      "raw": "nonsense",
+      "parsed": "local-fallback"
+    },
+    {
+      "id": "redis-04-policy-06",
+      "kind": "policy",
+      "raw": " LOCAL-FALLBACK ",
+      "parsed": "local-fallback"
+    }
+  ]
+}

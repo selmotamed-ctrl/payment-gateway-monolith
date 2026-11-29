@@ -1,0 +1,387 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/communication/templates.ts ensureCommunicationTemplates (the 8 code-owned LOGIN_MFA / EMAIL_VERIFICATION / PASSWORD_RESET / PASSWORD_CHANGED rows, EN and AR, subject, INTERNAL, version 1, active) and core-back/engine/compliance/tippingOff.ts: extractTemplateVariables (`{{ name }}`), renderTemplate (null/missing -> empty), assertNoTippingOff (INTERNAL allowed; other classes may not reference an AML variable) and redactAmlPayload (sensitive keys dropped unless INTERNAL; nested objects are not traversed). Fixed render payload: code=123456, ttlMinutes=5, platformName=Payment Gateway, changedAt='2026-11-29 10:00'.",
+  "renderValues": {
+    "code": "123456",
+    "ttlMinutes": "5",
+    "platformName": "Payment Gateway",
+    "changedAt": "2026-11-29 10:00"
+  },
+  "cases": [
+    {
+      "id": "template-row-01",
+      "kind": "row",
+      "code": "LOGIN_MFA",
+      "channel": "EMAIL",
+      "lang": "EN",
+      "subjectTemplate": "Your sign-in code",
+      "bodyTemplate": "Your sign-in code is {{code}}. It expires in {{ttlMinutes}} minutes. Never share this code with anyone.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "Your sign-in code is 123456. It expires in 5 minutes. Never share this code with anyone."
+    },
+    {
+      "id": "template-row-02",
+      "kind": "row",
+      "code": "LOGIN_MFA",
+      "channel": "EMAIL",
+      "lang": "AR",
+      "subjectTemplate": "Your sign-in code",
+      "bodyTemplate": "رمز الدخول الخاص بك هو {{code}}. تنتهي صلاحيته خلال {{ttlMinutes}} دقيقة. لا تشارك هذا الرمز مع أي شخص.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "رمز الدخول الخاص بك هو 123456. تنتهي صلاحيته خلال 5 دقيقة. لا تشارك هذا الرمز مع أي شخص."
+    },
+    {
+      "id": "template-row-03",
+      "kind": "row",
+      "code": "LOGIN_MFA",
+      "channel": "SMS",
+      "lang": "EN",
+      "subjectTemplate": null,
+      "bodyTemplate": "Your sign-in code is {{code}}. It expires in {{ttlMinutes}} minutes. Never share it.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "Your sign-in code is 123456. It expires in 5 minutes. Never share it."
+    },
+    {
+      "id": "template-row-04",
+      "kind": "row",
+      "code": "LOGIN_MFA",
+      "channel": "SMS",
+      "lang": "AR",
+      "subjectTemplate": null,
+      "bodyTemplate": "رمز الدخول {{code}}. تنتهي صلاحيته خلال {{ttlMinutes}} دقيقة. لا تشاركه مع أحد.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "رمز الدخول 123456. تنتهي صلاحيته خلال 5 دقيقة. لا تشاركه مع أحد."
+    },
+    {
+      "id": "template-row-05",
+      "kind": "row",
+      "code": "EMAIL_VERIFICATION",
+      "channel": "EMAIL",
+      "lang": "EN",
+      "subjectTemplate": "Verify your email address",
+      "bodyTemplate": "Welcome to {{platformName}}. Your verification code is {{code}}. It expires in {{ttlMinutes}} minutes.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "Welcome to Payment Gateway. Your verification code is 123456. It expires in 5 minutes."
+    },
+    {
+      "id": "template-row-06",
+      "kind": "row",
+      "code": "EMAIL_VERIFICATION",
+      "channel": "EMAIL",
+      "lang": "AR",
+      "subjectTemplate": "Verify your email address",
+      "bodyTemplate": "مرحباً بك في {{platformName}}. رمز التحقق الخاص بك هو {{code}}. تنتهي صلاحيته خلال {{ttlMinutes}} دقيقة.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "مرحباً بك في Payment Gateway. رمز التحقق الخاص بك هو 123456. تنتهي صلاحيته خلال 5 دقيقة."
+    },
+    {
+      "id": "template-row-07",
+      "kind": "row",
+      "code": "EMAIL_VERIFICATION",
+      "channel": "SMS",
+      "lang": "EN",
+      "subjectTemplate": null,
+      "bodyTemplate": "{{platformName}} verification code: {{code}}. Expires in {{ttlMinutes}} minutes.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "Payment Gateway verification code: 123456. Expires in 5 minutes."
+    },
+    {
+      "id": "template-row-08",
+      "kind": "row",
+      "code": "EMAIL_VERIFICATION",
+      "channel": "SMS",
+      "lang": "AR",
+      "subjectTemplate": null,
+      "bodyTemplate": "رمز التحقق من {{platformName}}: {{code}}. تنتهي صلاحيته خلال {{ttlMinutes}} دقيقة.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "رمز التحقق من Payment Gateway: 123456. تنتهي صلاحيته خلال 5 دقيقة."
+    },
+    {
+      "id": "template-row-09",
+      "kind": "row",
+      "code": "PASSWORD_RESET",
+      "channel": "EMAIL",
+      "lang": "EN",
+      "subjectTemplate": "Reset your password",
+      "bodyTemplate": "Use code {{code}} to reset your password. It expires in {{ttlMinutes}} minutes. If you did not ask for this, ignore this message.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "Use code 123456 to reset your password. It expires in 5 minutes. If you did not ask for this, ignore this message."
+    },
+    {
+      "id": "template-row-10",
+      "kind": "row",
+      "code": "PASSWORD_RESET",
+      "channel": "EMAIL",
+      "lang": "AR",
+      "subjectTemplate": "Reset your password",
+      "bodyTemplate": "استخدم الرمز {{code}} لإعادة تعيين كلمة المرور. تنتهي صلاحيته خلال {{ttlMinutes}} دقيقة. إذا لم تطلب ذلك تجاهل هذه الرسالة.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "استخدم الرمز 123456 لإعادة تعيين كلمة المرور. تنتهي صلاحيته خلال 5 دقيقة. إذا لم تطلب ذلك تجاهل هذه الرسالة."
+    },
+    {
+      "id": "template-row-11",
+      "kind": "row",
+      "code": "PASSWORD_RESET",
+      "channel": "SMS",
+      "lang": "EN",
+      "subjectTemplate": null,
+      "bodyTemplate": "{{platformName}} password reset code: {{code}}. Expires in {{ttlMinutes}} minutes.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "Payment Gateway password reset code: 123456. Expires in 5 minutes."
+    },
+    {
+      "id": "template-row-12",
+      "kind": "row",
+      "code": "PASSWORD_RESET",
+      "channel": "SMS",
+      "lang": "AR",
+      "subjectTemplate": null,
+      "bodyTemplate": "رمز إعادة تعيين كلمة المرور من {{platformName}}: {{code}}. تنتهي صلاحيته خلال {{ttlMinutes}} دقيقة.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "code",
+        "ttlMinutes"
+      ],
+      "rendered": "رمز إعادة تعيين كلمة المرور من Payment Gateway: 123456. تنتهي صلاحيته خلال 5 دقيقة."
+    },
+    {
+      "id": "template-row-13",
+      "kind": "row",
+      "code": "PASSWORD_CHANGED",
+      "channel": "EMAIL",
+      "lang": "EN",
+      "subjectTemplate": "Your password was changed",
+      "bodyTemplate": "Your password was changed at {{changedAt}}. If this was not you, contact the platform administrator immediately.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "changedAt"
+      ],
+      "rendered": "Your password was changed at 2026-11-29 10:00. If this was not you, contact the platform administrator immediately."
+    },
+    {
+      "id": "template-row-14",
+      "kind": "row",
+      "code": "PASSWORD_CHANGED",
+      "channel": "EMAIL",
+      "lang": "AR",
+      "subjectTemplate": "Your password was changed",
+      "bodyTemplate": "تم تغيير كلمة المرور الخاصة بك في {{changedAt}}. إذا لم تقم بذلك فاتصل بمسؤول المنصة فوراً.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "changedAt"
+      ],
+      "rendered": "تم تغيير كلمة المرور الخاصة بك في 2026-11-29 10:00. إذا لم تقم بذلك فاتصل بمسؤول المنصة فوراً."
+    },
+    {
+      "id": "template-row-15",
+      "kind": "row",
+      "code": "PASSWORD_CHANGED",
+      "channel": "SMS",
+      "lang": "EN",
+      "subjectTemplate": null,
+      "bodyTemplate": "{{platformName}}: your password was changed at {{changedAt}}. If this was not you, contact support immediately.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "changedAt"
+      ],
+      "rendered": "Payment Gateway: your password was changed at 2026-11-29 10:00. If this was not you, contact support immediately."
+    },
+    {
+      "id": "template-row-16",
+      "kind": "row",
+      "code": "PASSWORD_CHANGED",
+      "channel": "SMS",
+      "lang": "AR",
+      "subjectTemplate": null,
+      "bodyTemplate": "{{platformName}}: تم تغيير كلمة المرور في {{changedAt}}. إذا لم تقم بذلك فاتصل بالدعم فوراً.",
+      "confidentialityClass": "INTERNAL",
+      "version": 1,
+      "active": true,
+      "variables": [
+        "platformName",
+        "changedAt"
+      ],
+      "rendered": "Payment Gateway: تم تغيير كلمة المرور في 2026-11-29 10:00. إذا لم تقم بذلك فاتصل بالدعم فوراً."
+    },
+    {
+      "id": "tipping-01-internal-aml",
+      "kind": "tippingOff",
+      "code": "AML_ALERT",
+      "subjectTemplate": "AML alert",
+      "bodyTemplate": "Suspicious activity {{amlCaseId}}",
+      "confidentialityClass": "INTERNAL",
+      "outcome": "ALLOW"
+    },
+    {
+      "id": "tipping-02-public-aml",
+      "kind": "tippingOff",
+      "code": "PUBLIC_ALERT",
+      "subjectTemplate": null,
+      "bodyTemplate": "Case {{amlCaseId}} changed",
+      "confidentialityClass": "PUBLIC",
+      "outcome": "TIPPING_OFF_TEMPLATE_REJECTED:Template PUBLIC_ALERT of class PUBLIC may not reference AML variables"
+    },
+    {
+      "id": "tipping-03-public-safe",
+      "kind": "tippingOff",
+      "code": "PAYMENT_SETTLED",
+      "subjectTemplate": "Payment",
+      "bodyTemplate": "Payment {{code}} settled",
+      "confidentialityClass": "PUBLIC",
+      "outcome": "ALLOW"
+    },
+    {
+      "id": "tipping-04-merchant-sanctions",
+      "kind": "tippingOff",
+      "code": "MERCHANT_AML",
+      "subjectTemplate": "sanctions",
+      "bodyTemplate": "ok",
+      "confidentialityClass": "MERCHANT",
+      "outcome": "TIPPING_OFF_TEMPLATE_REJECTED:Template MERCHANT_AML of class MERCHANT may not reference AML variables"
+    },
+    {
+      "id": "tipping-05-public-watchlist",
+      "kind": "tippingOff",
+      "code": "PUBLIC_WATCH",
+      "subjectTemplate": null,
+      "bodyTemplate": "Checked {{watch_list}}",
+      "confidentialityClass": "PUBLIC",
+      "outcome": "TIPPING_OFF_TEMPLATE_REJECTED:Template PUBLIC_WATCH of class PUBLIC may not reference AML variables"
+    },
+    {
+      "id": "tipping-06-redact-public",
+      "kind": "redact",
+      "confidentialityClass": "PUBLIC",
+      "payload": {
+        "code": "123456",
+        "amlCaseId": "case-1",
+        "risk_score": 88,
+        "internal_note": "internal",
+        "screeningState": "MATCH",
+        "merchantName": "Noor",
+        "nested": {
+          "watchlist": true,
+          "safe": "yes"
+        }
+      },
+      "redacted": {
+        "code": "123456",
+        "merchantName": "Noor",
+        "nested": {
+          "watchlist": true,
+          "safe": "yes"
+        }
+      }
+    },
+    {
+      "id": "tipping-07-redact-internal",
+      "kind": "redact",
+      "confidentialityClass": "INTERNAL",
+      "payload": {
+        "code": "123456",
+        "amlCaseId": "case-1",
+        "risk_score": 88,
+        "internal_note": "internal",
+        "screeningState": "MATCH",
+        "merchantName": "Noor",
+        "nested": {
+          "watchlist": true,
+          "safe": "yes"
+        }
+      },
+      "redacted": {
+        "code": "123456",
+        "amlCaseId": "case-1",
+        "risk_score": 88,
+        "internal_note": "internal",
+        "screeningState": "MATCH",
+        "merchantName": "Noor",
+        "nested": {
+          "watchlist": true,
+          "safe": "yes"
+        }
+      }
+    }
+  ]
+}

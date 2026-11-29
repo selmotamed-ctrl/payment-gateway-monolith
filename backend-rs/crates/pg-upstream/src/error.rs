@@ -191,6 +191,20 @@ impl PoolError {
         Self::new(502, "CORE_CONNECTION_ERROR", "Failed to reach core service")
     }
 
+    /// `499 CLIENT_CLOSED_REQUEST` — the caller went away before core answered.
+    ///
+    /// Port of the `ABORT_ERR` branch of `mapCoreTransportError` in all three edges. An abort says
+    /// nothing about core, so it is neither a node failure nor a 502: the executor calls this when
+    /// its request future was cancelled because the client disconnected.
+    #[must_use]
+    pub fn client_closed() -> Self {
+        Self::new(
+            499,
+            "CLIENT_CLOSED_REQUEST",
+            "The request was aborted before core answered",
+        )
+    }
+
     /// `502 CORE_RESPONSE_TOO_LARGE` — the buffered response exceeded `CORE_MAX_RESPONSE_BYTES`.
     #[must_use]
     pub fn response_too_large(limit: u64) -> Self {
@@ -421,6 +435,14 @@ mod tests {
         assert_eq!(PoolError::invalid_min_lsn().code(), "INVALID_MIN_LSN");
         assert_eq!(PoolError::channel_violation("no").status(), 403);
         assert_eq!(PoolError::path_invalid("no").code(), "CORE_PATH_INVALID");
+
+        let closed = PoolError::client_closed();
+        assert_eq!(closed.status(), 499);
+        assert_eq!(closed.code(), "CLIENT_CLOSED_REQUEST");
+        assert_eq!(
+            closed.message(),
+            "The request was aborted before core answered"
+        );
     }
 
     #[test]

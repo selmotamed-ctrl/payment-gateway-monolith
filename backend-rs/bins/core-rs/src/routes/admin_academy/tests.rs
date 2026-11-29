@@ -73,6 +73,35 @@ async fn insert_user(state: &AppState, role: &str, progress: Option<&Value>) -> 
     id
 }
 
+/// A staff-shaped user bound to a merchant (the team view must exclude it).
+async fn insert_merchant_user(state: &AppState, role: &str, merchant_id: Uuid) -> Uuid {
+    sqlx::query(
+        "INSERT INTO merchants (id, created_at, updated_at, legal_name, trade_name, status,
+                                onboarding_channel, country)
+         VALUES ($1, now(), now(), $2, $2, 'ACTIVE', 'test', 'LY')",
+    )
+    .bind(merchant_id)
+    .bind(format!("academy-merchant-{merchant_id}"))
+    .execute(&state.pools.main)
+    .await
+    .expect("insert merchant");
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO users (id, updated_at, email, role, merchant_id, authorities_map, is_maker,
+                            is_checker, mfa_required, status)
+         VALUES ($1, now(), $2, $3::\"UserRole\", $4, '[\"academy:read\"]'::jsonb, true, true,
+                 false, 'ACTIVE')",
+    )
+    .bind(id)
+    .bind(format!("{id}@academy-slice.local"))
+    .bind(role)
+    .bind(merchant_id)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert merchant user");
+    id
+}
+
 async fn delete_user(state: &AppState, id: Uuid) {
     sqlx::query("DELETE FROM academy_certificates WHERE user_id = $1")
         .bind(id)
@@ -364,6 +393,8 @@ async fn team_is_security_admin_only_and_export_adds_the_checklist() {
     };
     let reader = insert_user(&state, "COMPLIANCE", None).await;
     let admin = insert_user(&state, "SECURITY_ADMIN", None).await;
+    let merchant_id = Uuid::new_v4();
+    let merchant_user = insert_merchant_user(&state, "MERCHANT_ADMIN", merchant_id).await;
     let reader_principal = principal(reader, "COMPLIANCE");
     let (status, body) = call(
         &state,
@@ -394,8 +425,12 @@ async fn team_is_security_admin_only_and_export_adds_the_checklist() {
         .expect("own row");
     assert_eq!(own["status"], "NOT_STARTED");
     assert_eq!(own["isMaker"], true);
-    // Merchant users are never in the team view.
-    assert!(rows.iter().all(|row| row["role"] != "MERCHANT_ADMIN"));
+    // A user bound to a merchant is never in the staff team view (the TS `merchantId: null`
+    // filter). A merchant-role test user with no merchant id is a test artifact and is not
+    // asserted here.
+    assert!(rows
+        .iter()
+        .all(|row| row["userId"] != merchant_user.to_string()));
 
     let (status, body) = call(
         &state,
@@ -410,4 +445,10 @@ async fn team_is_security_admin_only_and_export_adds_the_checklist() {
 
     delete_user(&state, reader).await;
     delete_user(&state, admin).await;
+    delete_user(&state, merchant_user).await;
+    sqlx::query("DELETE FROM merchants WHERE id = $1")
+        .bind(merchant_id)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete merchant");
 }

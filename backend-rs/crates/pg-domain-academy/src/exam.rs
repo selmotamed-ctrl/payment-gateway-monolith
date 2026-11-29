@@ -26,6 +26,11 @@
 //!
 //! The session `oid` indirection (`OpenQuestionState.opts`) is a service-layer mapping; answers
 //! here carry the option ids directly.
+//!
+//! Known limitation: a numeric answer is parsed by [`crate::lab::parse_decimal`], the plain-decimal
+//! grammar of the lab engine. The TS exam calls `new Decimal(trimmed)`, which also accepts exponent
+//! notation (`1e3`) and radix prefixes; those forms are graded unanswered here. Every plain decimal
+//! (including `+10`, `.5` and `5.`) matches, and the feature was not requested by the exam bank.
 
 #![forbid(unsafe_code)]
 
@@ -346,35 +351,53 @@ fn is_answered(question: &ExamQuestion, answer: &ExamAnswer) -> bool {
         QuestionKind::Number => answer
             .as_str()
             .is_some_and(|value| !value.trim().is_empty()),
-        QuestionKind::Multi | QuestionKind::Order => !answer.string_list().is_empty(),
-        QuestionKind::Single | QuestionKind::TrueFalse => {
-            answer.as_str().is_some_and(|value| !value.is_empty())
+        // `gradeQuestion` filters the submitted oids through the session mapping before it counts
+        // them (`chosen`/`chosenIds`), so an unknown oid is not an answer.
+        QuestionKind::Single
+        | QuestionKind::TrueFalse
+        | QuestionKind::Multi
+        | QuestionKind::Order => !known_unique_choice_ids(question, answer).is_empty(),
+    }
+}
+
+/// The submitted option ids that belong to the question, de-duplicated in submission order.
+///
+/// Port of `chosen` in `gradeQuestion` (`grading.ts:78-80`): `asList(answer).filter(oid =>
+/// byOid.has(oid))` followed by `new Set`. Ids the session never issued are not part of the
+/// answer, so they must not change correctness or the `answered` flag.
+fn known_unique_choice_ids(question: &ExamQuestion, answer: &ExamAnswer) -> Vec<String> {
+    let mut known = Vec::new();
+    for id in answer.string_list() {
+        if question.options.iter().any(|option| option.id == id) && !known.contains(&id) {
+            known.push(id);
         }
     }
+    known
 }
 
 fn is_correct(question: &ExamQuestion, answer: &ExamAnswer) -> bool {
     match question.kind {
         QuestionKind::Single | QuestionKind::TrueFalse => {
-            let Some(chosen) = answer.as_str() else {
-                return false;
-            };
+            // `gradeQuestion` runs every non-number kind through `asList` + the session mapping, so
+            // a one-element array around the right oid is accepted exactly like the bare string.
+            let chosen = known_unique_choice_ids(question, answer);
             let keys: Vec<&ExamOption> = question
                 .options
                 .iter()
                 .filter(|option| option.correct)
                 .collect();
-            keys.len() == 1 && keys[0].id == chosen
+            keys.len() == 1 && chosen.len() == 1 && chosen[0] == keys[0].id
         }
         QuestionKind::Multi => {
-            let chosen = unique(answer.string_list());
+            let chosen = known_unique_choice_ids(question, answer);
             let keys: Vec<String> = question
                 .options
                 .iter()
                 .filter(|option| option.correct)
                 .map(|option| option.id.clone())
                 .collect();
-            // `picked.size === correctIds.length && correctIds.every(picked)`: the exact set.
+            // `picked.size === correctIds.length && correctIds.every(picked)`: the exact set of
+            // option ids the session issued. An unknown oid is filtered before the comparison.
             !keys.is_empty()
                 && chosen.len() == keys.len()
                 && keys.iter().all(|key| chosen.contains(key))
@@ -424,7 +447,7 @@ fn partial_points(question: &ExamQuestion, answer: Option<&ExamAnswer>) -> u32 {
             if keys.is_empty() {
                 return 0;
             }
-            let chosen = unique(answer.string_list());
+            let chosen = known_unique_choice_ids(question, answer);
             let hit = keys
                 .iter()
                 .filter(|key| chosen.iter().any(|value| value.as_str() == **key))
@@ -464,16 +487,6 @@ fn partial_points(question: &ExamQuestion, answer: Option<&ExamAnswer>) -> u32 {
         }
         _ => 0,
     }
-}
-
-fn unique(values: Vec<String>) -> Vec<String> {
-    let mut seen = Vec::new();
-    for value in values {
-        if !seen.contains(&value) {
-            seen.push(value);
-        }
-    }
-    seen
 }
 
 /// One stored attempt (`ExamAttemptSummary`).
@@ -596,6 +609,16 @@ mod tests {
         let unanswered = grade_exam(&answers(&[]), &bank, 70);
         assert!(!unanswered.items[0].answered);
         assert_eq!(unanswered.score_percent, 0);
+
+        // `gradeQuestion` funnels every non-number kind through `asList`, so a one-element array
+        // around the key is the same answer (the wire union does not pin per-kind shapes).
+        let as_list = grade_exam(
+            &answers(&[("q1", ExamAnswer::Multi(vec!["yes".into()]))]),
+            &bank,
+            70,
+        );
+        assert!(as_list.items[0].correct);
+        assert!(as_list.items[0].answered);
     }
 
     #[test]
@@ -801,17 +824,63 @@ mod tests {
 
     #[test]
     fn unknown_questions_and_option_ids_never_match() {
-        let bank = vec![single("q1", "yes")];
+        let bank = vec![
+            single("q1", "yes"),
+            ExamQuestion::new(
+                "q2",
+                "m1",
+                QuestionKind::Multi,
+                vec![
+                    ExamOption::new("a", true),
+                    ExamOption::new("b", true),
+                    ExamOption::new("c", false),
+                ],
+            ),
+            ExamQuestion::new(
+                "q3",
+                "m1",
+                QuestionKind::Order,
+                vec![ExamOption::new("a", false), ExamOption::new("b", false)],
+            ),
+        ];
         let result = grade_exam(
             &answers(&[
                 ("q1", ExamAnswer::Choice("unknown-oid".into())),
+                (
+                    "q2",
+                    ExamAnswer::Multi(vec!["a".into(), "b".into(), "z".into()]),
+                ),
+                (
+                    "q3",
+                    ExamAnswer::Multi(vec!["a".into(), "b".into(), "z".into()]),
+                ),
                 ("q404", ExamAnswer::Choice("yes".into())),
             ]),
             &bank,
             70,
         );
-        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items.len(), 3);
+        // An unknown single oid is not an answer: the TS filters it through the session mapping
+        // before it computes `answered` (`grading.ts:78-116`).
+        assert!(!result.items[0].answered);
         assert!(!result.items[0].correct);
+        // A correct multi set plus an oid the session did not issue is still the exact set: the TS
+        // filters the unknown oid through the session mapping before the comparison.
+        assert!(result.items[1].answered);
+        assert!(result.items[1].correct);
+        // An order that carries an unknown extra item has the wrong length, so it is incorrect even
+        // though its known prefix is right; it still counts as answered.
+        assert!(result.items[2].answered);
+        assert!(!result.items[2].correct);
+
+        // A multi answer of nothing but unknown oids is unanswered, not wrong-but-answered.
+        let only_unknown = grade_exam(
+            &answers(&[("q2", ExamAnswer::Multi(vec!["z".into(), "y".into()]))]),
+            &bank,
+            70,
+        );
+        assert!(!only_unknown.items[1].answered);
+        assert!(!only_unknown.items[1].correct);
     }
 
     #[test]

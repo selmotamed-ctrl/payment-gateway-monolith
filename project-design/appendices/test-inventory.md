@@ -173,7 +173,7 @@
 | `core-back/test/operator-case-catalog.test.ts` | 56 | 4 |
 | `core-back/test/operator-cases.test.ts` | 87 | 5 |
 | `core-back/test/partition-truncate-guard.test.ts` | 86 | 5 |
-| `core-back/test/phase1-mtls-and-schema.test.ts` | 509 | 15 |
+| `core-back/test/phase1-mtls-and-schema.test.ts` | 519 | 16 |
 | `core-back/test/phase2-ledger-and-governance.test.ts` | 281 | 11 |
 | `core-back/test/phase3-dynamic-engine-and-blueprints.test.ts` | 273 | 12 |
 | `core-back/test/phase4-onboarding-aml-disputes-recon.test.ts` | 237 | 16 |
@@ -328,7 +328,7 @@
 | `fake-rails-back/test/webhook-target.test.ts` | 126 | 4 |
 | `deploy/test/backupReliability.test.ts` | 511 | 32 |
 | `deploy/test/certRenewal.test.ts` | 112 | 5 |
-| `deploy/test/ci-workflows.test.ts` | 73 | 5 |
+| `deploy/test/ci-workflows.test.ts` | 107 | 7 |
 | `deploy/test/clamavProvisioner.test.ts` | 220 | 11 |
 | `deploy/test/configScale.test.ts` | 270 | 20 |
 | `deploy/test/converge.test.ts` | 581 | 53 |
@@ -475,4 +475,4 @@
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
 - Total files: **469**
-- Total literal test declarations: **4594**
+- Total literal test declarations: **4597**

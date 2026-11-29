@@ -915,7 +915,7 @@ async fn insert_merchant_spec(
 }
 
 #[tokio::test]
-async fn migration_prompts_gate_on_404_compatibility_and_the_missing_builder() {
+async fn migration_prompts_gate_on_404_compatibility_and_build_the_prompt() {
     let Some(state) = state_or_skip().await else {
         return;
     };
@@ -963,7 +963,7 @@ async fn migration_prompts_gate_on_404_compatibility_and_the_missing_builder() {
     assert_eq!(status, 409);
     assert_eq!(body["code"], "REPORT_SPEC_NOT_MIGRATABLE");
 
-    // 501: migration is needed but the transcript builder is P8-T01.
+    // 200: migration is needed and the transcript builder renders the prompt.
     let stale = insert_report(
         &state,
         user,
@@ -986,11 +986,24 @@ async fn migration_prompts_gate_on_404_compatibility_and_the_missing_builder() {
         Some(&caller),
     )
     .await;
-    assert_eq!(status, 501);
-    assert_eq!(body["code"], "NOT_IMPLEMENTED_ROUTE");
-    assert_eq!(body["details"]["artifact"], "ReportTranscriptBuilder");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["compatibility"]["status"], "NEEDS_MIGRATION");
+    assert_eq!(
+        body["filename"],
+        format!("migrate-{}-v1-to-engine-1.0.0.md", stale.code)
+    );
+    assert!(body["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("# Report Descriptor Migration"));
+    assert!(body["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Verify the migrated spec in Report Studio"));
+    assert_eq!(body["target"]["specVersion"], "1.0");
+    assert_eq!(body["target"]["transcriptVersion"], "1.1");
 
-    // Chrome: 409 when compatible, 501 when migration is needed.
+    // Chrome: 409 when compatible, 200 with the chrome prompt when migration is needed.
     let chrome = insert_chrome(
         &state,
         user,
@@ -1021,10 +1034,15 @@ async fn migration_prompts_gate_on_404_compatibility_and_the_missing_builder() {
         Some(&caller),
     )
     .await;
-    assert_eq!(status, 501);
-    assert_eq!(body["details"]["artifact"], "ChromeTranscriptBuilder");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["compatibility"]["status"], "NEEDS_MIGRATION");
+    assert!(body["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("# Report Header/Footer Migration"));
+    assert_eq!(body["target"]["specVersion"], "1.0");
 
-    // Merchant line: 404, 409, 501.
+    // Merchant line: 404, 409, 200 with the merchant-mode prompt.
     let merchant_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM merchants LIMIT 1")
         .fetch_optional(&state.pools.main)
         .await
@@ -1078,11 +1096,12 @@ async fn migration_prompts_gate_on_404_compatibility_and_the_missing_builder() {
             Some(&caller),
         )
         .await;
-        assert_eq!(status, 501);
-        assert_eq!(
-            body["details"]["artifact"],
-            "MerchantReportAuthoringTranscript"
-        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["compatibility"]["status"], "NEEDS_MIGRATION");
+        let prompt = body["prompt"].as_str().unwrap_or_default();
+        assert!(prompt.starts_with("# Report Descriptor Migration"));
+        assert!(prompt.contains("Verify the migrated spec in Merchant Report Studio"));
+        assert_eq!(body["target"]["transcriptVersion"], "1.1");
         sqlx::query("DELETE FROM merchant_report_specs WHERE id = ANY($1)")
             .bind(vec![merchant_ok, merchant_stale])
             .execute(&state.pools.main)
@@ -1224,5 +1243,101 @@ async fn autocomplete_honours_the_host_allow_list_authority_and_scope() {
         .execute(&state.pools.main)
         .await
         .expect("delete merchant");
+    delete_user(&state, user).await;
+}
+
+#[tokio::test]
+async fn spec_hash_audit_reports_mismatches_and_never_rewrites_them() {
+    use crate::routes::admin_report_engine::audit;
+
+    let Some(state) = state_or_skip().await else {
+        return;
+    };
+    let user = insert_user(&state, "SECURITY_ADMIN", &["report:review"]).await;
+    let unique = Uuid::new_v4().simple().to_string();
+    let code = format!("it-re-hash-{unique}");
+
+    // Version 1 carries the helper's deliberately wrong hash; version 2 the real one.
+    let mismatched = insert_report(
+        &state,
+        user,
+        &code,
+        1,
+        "VERIFIED",
+        false,
+        "1.0.0",
+        &["COMPLIANCE"],
+        "BACKOFFICE_INTERNAL",
+    )
+    .await;
+    let matched = insert_report(
+        &state,
+        user,
+        &code,
+        2,
+        "VERIFIED",
+        false,
+        "1.0.0",
+        &["COMPLIANCE"],
+        "BACKOFFICE_INTERNAL",
+    )
+    .await;
+    let computed = pg_report_engine::spec_hash(&descriptor());
+    sqlx::query("UPDATE report_definition_specs SET spec_sha256 = $1 WHERE id = $2")
+        .bind(computed.as_str())
+        .bind(matched.id)
+        .execute(&state.pools.main)
+        .await
+        .expect("set the matching hash");
+
+    let body = audit::audit_spec_hashes(&state.pools.main, Some(code.as_str()), 500)
+        .await
+        .expect("hash audit");
+    let reports = &body["reports"];
+    assert_eq!(reports["checked"], 2, "{body}");
+    assert_eq!(reports["matched"], 1, "{body}");
+    assert_eq!(reports["mismatchCount"], 1, "{body}");
+    assert_eq!(reports["truncated"], false, "{body}");
+    let rows = reports["mismatched"].as_array().expect("mismatched rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], mismatched.id.to_string());
+    assert_eq!(rows[0]["code"], code);
+    assert_eq!(rows[0]["version"], 1);
+    assert_eq!(rows[0]["storedSha256"], "a".repeat(64));
+    assert_eq!(rows[0]["computedSha256"], computed);
+    // The other two tables have no row with this unique code.
+    assert_eq!(body["chrome"]["checked"], 0, "{body}");
+    assert_eq!(body["merchantReports"]["checked"], 0, "{body}");
+
+    // The audit is read-only: both hashes are exactly what they were before the call.
+    let stored_mismatch: String =
+        sqlx::query_scalar("SELECT spec_sha256 FROM report_definition_specs WHERE id = $1")
+            .bind(mismatched.id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("read mismatched hash");
+    let stored_match: String =
+        sqlx::query_scalar("SELECT spec_sha256 FROM report_definition_specs WHERE id = $1")
+            .bind(matched.id)
+            .fetch_one(&state.pools.main)
+            .await
+            .expect("read matched hash");
+    assert_eq!(stored_mismatch, "a".repeat(64));
+    assert_eq!(stored_match, computed);
+
+    // `limit` caps the returned rows only; `0` clamps to one and the total stays complete.
+    let limited = audit::audit_spec_hashes(&state.pools.main, Some(code.as_str()), 1)
+        .await
+        .expect("limited audit");
+    assert_eq!(limited["reports"]["mismatchCount"], 1, "{limited}");
+    assert_eq!(limited["reports"]["truncated"], false, "{limited}");
+    let clamped = audit::audit_spec_hashes(&state.pools.main, Some(code.as_str()), 0)
+        .await
+        .expect("clamped audit");
+    assert_eq!(clamped["reports"]["limit"], 1, "{clamped}");
+    assert_eq!(clamped["reports"]["mismatchCount"], 1, "{clamped}");
+
+    delete_report(&state, &mismatched).await;
+    delete_report(&state, &matched).await;
     delete_user(&state, user).await;
 }

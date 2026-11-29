@@ -89,6 +89,7 @@ use uuid::Uuid;
 
 use super::{path_param, percent_decode};
 use crate::http;
+use crate::routes::checkout::service::CheckoutPorts;
 use crate::routes::common::database_error;
 use crate::routes::write_support;
 use crate::routes::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
@@ -360,7 +361,7 @@ async fn process_inbound(
             environment: environment.to_owned(),
         }),
     });
-    let engine = build_engine(state, attempt_snapshot.as_ref(), verifier).await;
+    let engine = build_engine(&state.checkout, attempt_snapshot.as_ref(), verifier).await;
 
     let mut verified = false;
     let mut verification_error: Option<String> = None;
@@ -854,11 +855,11 @@ fn is_unique_violation_error(error: &sqlx::Error) -> bool {
 /// The `InboundCallbackRequest` of `callbackVerifier.ts`. The bytes cannot round-trip through the
 /// JSON port, so the per-request verifier owns them. Deliberately not `Debug`: it carries an
 /// attacker-controlled body.
-struct InboundRequest {
-    raw_body: Vec<u8>,
-    headers: BTreeMap<String, String>,
-    source_ip: String,
-    environment: String,
+pub(crate) struct InboundRequest {
+    pub(crate) raw_body: Vec<u8>,
+    pub(crate) headers: BTreeMap<String, String>,
+    pub(crate) source_ip: String,
+    pub(crate) environment: String,
 }
 
 /// Lower-cased request headers; repeated values are joined with `", "` like Node's header object.
@@ -922,10 +923,10 @@ fn take_chars(value: &str, limit: usize) -> String {
 // ---------------------------------------------------------------------------------------------
 
 /// `PrismaCallbackVerifier` for one request.
-struct InboundCallbackVerifier {
-    pool: PgPool,
-    vault: Arc<PgVaultAdapter>,
-    request: Arc<InboundRequest>,
+pub(crate) struct InboundCallbackVerifier {
+    pub(crate) pool: PgPool,
+    pub(crate) vault: Arc<PgVaultAdapter>,
+    pub(crate) request: Arc<InboundRequest>,
 }
 
 impl InboundCallbackVerifier {
@@ -1885,14 +1886,14 @@ fn is_transient_message(message: &str) -> bool {
 /// `callback_inbox` stays `None` exactly like the TS production engine; the route's
 /// `inbound_events` claim is the single-writer guard.
 async fn build_engine(
-    state: &AppState,
+    checkout: &CheckoutPorts,
     attempt: Option<&Attempt>,
     verifier: Arc<InboundCallbackVerifier>,
 ) -> RailEngine {
     let mut egress: Arc<dyn EgressPort> = Arc::new(UnavailableEgress);
     let mut credentials: Option<Arc<dyn CredentialResolver>> = None;
     if let Some(attempt) = attempt {
-        match state.checkout.egress.bind(attempt).await {
+        match checkout.egress.bind(attempt).await {
             Ok(bound) => {
                 let bound = Arc::new(bound);
                 let port: Arc<dyn EgressPort> = bound.clone();
@@ -1911,26 +1912,22 @@ async fn build_engine(
         }
     }
     let callback_verifier: Arc<dyn CallbackVerifier> = verifier;
-    let executor = StepExecutor::new(
-        egress,
-        state.checkout.clock.clone(),
-        state.checkout.rng.clone(),
-    )
-    .with_options(executor_options());
+    let executor = StepExecutor::new(egress, checkout.clock.clone(), checkout.rng.clone())
+        .with_options(executor_options());
     RailEngine::new(RailEngineOptions {
-        store: state.checkout.store.clone(),
-        slots: state.checkout.slots.clone(),
-        flow: state.checkout.flow.clone(),
+        store: checkout.store.clone(),
+        slots: checkout.slots.clone(),
+        flow: checkout.flow.clone(),
         executor: Arc::new(executor),
-        clock: state.checkout.clock.clone(),
-        vault: Some(state.checkout.vault.clone()),
-        ledger: Some(state.checkout.ledger.clone()),
+        clock: checkout.clock.clone(),
+        vault: Some(checkout.vault.clone()),
+        ledger: Some(checkout.ledger.clone()),
         credentials,
-        transition_sink: Some(state.checkout.transitions.clone()),
+        transition_sink: Some(checkout.transitions.clone()),
         callback_verifier: Some(callback_verifier),
         callback_inbox: None,
         reconciliation: None,
-        cases: Some(state.checkout.cases.clone()),
+        cases: Some(checkout.cases.clone()),
         reporting: None,
         pan_field_names: vec![
             "cardNumber".to_owned(),
@@ -1938,6 +1935,121 @@ async fn build_engine(
             "card_number".to_owned(),
         ],
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// stored-event retry (InboundInboxWorker)
+// ---------------------------------------------------------------------------------------------
+
+/// The fields of one stored `inbound_events` row the callback verifier needs.
+pub(crate) struct StoredInboundEvent {
+    pub(crate) event_id: Uuid,
+    pub(crate) channel_id: Uuid,
+    pub(crate) environment: String,
+    pub(crate) raw_body: Vec<u8>,
+    pub(crate) headers: std::collections::BTreeMap<String, String>,
+    pub(crate) source_ip: String,
+    pub(crate) attempt_id: Option<Uuid>,
+}
+
+/// The outcome of re-verifying one stored callback.
+pub(crate) enum StoredInboundResult {
+    /// The callback verified and the engine applied it.
+    Processed(String),
+    /// A transient failure: the inbox retries with its backoff.
+    Retryable(String),
+    /// A definitive rejection: the inbox marks the event failed (and escalates).
+    Failed(String),
+}
+
+/// Re-runs the real callback verification for a persisted event (`createCallbackInboundHandler`).
+///
+/// The HTTP ingress does this inline and leaves `processed_at` NULL only for a transient failure;
+/// this function is that retry. It reuses [`InboundCallbackVerifier`] and [`build_engine`] rather
+/// than duplicating the signature/provenance rules, and records `verified`/`verification_error` on
+/// the row before the inbox marks its processing result.
+pub(crate) async fn retry_stored_inbound(
+    checkout: &CheckoutPorts,
+    pool: &PgPool,
+    event: &StoredInboundEvent,
+) -> StoredInboundResult {
+    let path_token: Option<String> = match sqlx::query_scalar(
+        "SELECT path_token FROM confirmation_channels WHERE id = $1::uuid",
+    )
+    .bind(event.channel_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            return StoredInboundResult::Retryable(format!("inbound channel read: {error}"));
+        }
+    };
+    let Some(path_token) = path_token else {
+        return StoredInboundResult::Failed("INBOUND_CHANNEL_UNKNOWN".to_owned());
+    };
+    let Some(channel) = load_channel(pool, &path_token).await.ok().flatten() else {
+        return StoredInboundResult::Retryable("INBOUND_CHANNEL_UNREADABLE".to_owned());
+    };
+    if !matches!(
+        environment_bound(pool, &channel, &event.environment).await,
+        Ok(true)
+    ) {
+        return StoredInboundResult::Failed("INBOUND_ENVIRONMENT_NOT_BOUND".to_owned());
+    }
+    let attempt = match event.attempt_id {
+        Some(id) => checkout.load_attempt(&id.to_string()).await.ok().flatten(),
+        None => None,
+    };
+    let verifier = Arc::new(InboundCallbackVerifier {
+        pool: pool.clone(),
+        vault: checkout.vault.clone(),
+        request: Arc::new(InboundRequest {
+            raw_body: event.raw_body.clone(),
+            headers: event.headers.clone(),
+            source_ip: event.source_ip.clone(),
+            environment: event.environment.clone(),
+        }),
+    });
+    let engine = build_engine(checkout, attempt.as_ref(), verifier).await;
+    match engine
+        .verify_callback(
+            &path_token,
+            &json!({ "environment": event.environment.clone() }),
+        )
+        .await
+    {
+        Ok(result) => {
+            let _ = sqlx::query(
+                "UPDATE inbound_events
+                    SET verified = true, verification_error = NULL,
+                        attempt_id = COALESCE(attempt_id, $2), updated_at = now()
+                  WHERE id = $1::uuid",
+            )
+            .bind(event.event_id)
+            .bind(event.attempt_id)
+            .execute(pool)
+            .await;
+            StoredInboundResult::Processed(result.status.as_str().to_owned())
+        }
+        Err(error) => {
+            let outcome = inbound_route_failure_outcome(&error);
+            let _ = sqlx::query(
+                "UPDATE inbound_events
+                    SET verified = false, verification_error = $2, updated_at = now()
+                  WHERE id = $1::uuid",
+            )
+            .bind(event.event_id)
+            .bind(&outcome.verification_error)
+            .execute(pool)
+            .await;
+            if outcome.retry_later {
+                StoredInboundResult::Retryable(outcome.processing_result.to_owned())
+            } else {
+                StoredInboundResult::Failed(outcome.processing_result.to_owned())
+            }
+        }
+    }
 }
 
 /// The `StepExecutorOptions` of `CheckoutPorts::engine` (same env keys; the service reads them once

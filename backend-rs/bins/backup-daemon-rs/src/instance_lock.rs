@@ -110,6 +110,54 @@ impl HeldLock {
     }
 }
 
+fn guard_path(path: &Path) -> PathBuf {
+    let name = path.file_name().map_or_else(
+        || "daemon.lock".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    path.with_file_name(format!("{name}.guard"))
+}
+
+/// Take the cross-process guard around the pid-file check/takeover.
+///
+/// The old compare-before-remove was a TOCTOU race: two starters could both read the stale content,
+/// one could replace the file, and the other could still remove the replacement. The guard makes
+/// the read/remove/create sequence atomic across processes; the OS releases it if the holder dies.
+async fn acquire_guard(path: &Path) -> Result<nix::fcntl::Flock<std::fs::File>, InstanceLockError> {
+    let guard = guard_path(path);
+    if let Some(parent) = guard.parent() {
+        fs::create_dir_all(parent).await.map_err(|error| {
+            InstanceLockError(format!("cannot create {}: {error}", parent.display()))
+        })?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&guard)
+        .map_err(|error| InstanceLockError(format!("cannot open {}: {error}", guard.display())))?;
+    for _ in 0..3_000 {
+        match nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock) {
+            Ok(locked) => return Ok(locked),
+            Err((returned, nix::errno::Errno::EWOULDBLOCK)) => {
+                file = returned;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err((_, error)) => {
+                return Err(InstanceLockError(format!(
+                    "cannot lock {}: {error}",
+                    guard.display()
+                )))
+            }
+        }
+    }
+    Err(InstanceLockError(format!(
+        "could not lock {} within 30s",
+        guard.display()
+    )))
+}
+
 struct Holder {
     raw: String,
     pid: Option<i32>,
@@ -145,6 +193,7 @@ pub async fn acquire_instance_lock(
             InstanceLockError(format!("cannot create {}: {error}", parent.display()))
         })?;
     }
+    let _guard = acquire_guard(path).await?;
     let mine = serde_json::json!({"pid": pid, "startedAt": now}).to_string();
 
     // The lock must appear with its content already in it. Creating the file and writing afterwards

@@ -188,8 +188,11 @@ query, header and body. Ported suites:
 7. **Response `x-pg-served-by` / `x-pg-min-lsn` relay is not performed** because the TS checkout
    routes do not relay them either (`res.json(payload)`), despite the shared chapter 2 §10 prose.
 
-8. **Rate limit headers** are `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and
-   `Retry-After`; the exact `express-rate-limit` v8 draft header variant may differ.
+8. **Rate limit headers** are the `express-rate-limit` 8.7.1 `standardHeaders: true` draft-6 set
+   (`RateLimit-Policy: <limit>;w=<window>`, `RateLimit-Limit`, `RateLimit-Remaining`,
+   `RateLimit-Reset`, plus `Retry-After` when refused), emitted on the 429 only rather than on
+   every response. The coarse inbound per-address ceiling is `standardHeaders: false` and emits
+   none. Limiter keys use the shared `ipKeyGenerator` (`/56` for IPv6).
 
 9. **`GET /health` is inside the catch-all dispatcher** rather than a separate ntex resource;
     the observable response and the pre-parser ordering are unchanged.

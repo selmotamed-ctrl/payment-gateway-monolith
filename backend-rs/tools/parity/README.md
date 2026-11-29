@@ -8,13 +8,18 @@ client binaries are all it needs.
 | :--- | :--- |
 | `normalize.ts` | configurable response normaliser + structural differ |
 | `edge-launcher.ts` | start/poll/stop a TS or Rust edge on a free port |
-| `replay.ts` | read-replay runner with an in-process fake core (`--ts-vs-ts` self-check) |
+| `replay.ts` | edge-vs-edge read replay with an in-process fake core (`--ts-vs-ts` self-check) |
+| `read-replay.ts` | read replay against two **running** edges or cores, including mTLS cores |
+| `write-replay.ts` | ordered dual-database write scenario, captured values, then `db-diff` |
+| `report.ts` | one parity verdict from read/write/db/migrate evidence + cutover gate |
 | `fixtures.ts` | fixture loader/placeholder expansion + inventory seeding |
-| `db-diff.ts` | semantic PostgreSQL differ for dual-DB write runs (`Bun.SQL`) |
+| `http-client.ts` | node:http(s) client (client certs, read-only guard, DB identity guard) |
+| `db-diff.ts` | semantic PostgreSQL differ, checksum or business-key mode |
 | `db-fixture.ts` | COMPACT dump/checksum/restore helper (P0-T11) |
-| `parity-md.ts` | generates the per-route `PARITY.md` table from inventory + `status.json` |
-| `status.json` | per-route ledger: `live-rs`, `scaffold`, or `todo` |
-| `PARITY.md` | generated table (currently 1,152 unique routes) |
+| `db-fixture.sh` | the same fixture commands with no Bun dependency (CI) |
+| `parity-md.ts` | generates the per-route `PARITY.md` table from inventory + `status.json` and gates it with `--check` |
+| `status.json` | per-route ledger: `live-rs`, `ported`, `scaffold`, `deferred`, or `todo` |
+| `PARITY.md` | generated table (1,152 unique routes: 1,150 `ported`, 2 `deferred`; no route claims `live-rs` before a real Rust deployment) |
 
 Fixtures live in `backend-rs/tests/parity-fixtures/`; see its README for the format and the
 10-case smoke set.
@@ -34,18 +39,38 @@ EDGE_UNDER_TEST=rs bun backend-rs/tools/parity/replay.ts
 bun backend-rs/tools/parity/replay.ts --print-rules
 bun test backend-rs/tools/parity/normalize.test.ts backend-rs/tools/parity/fixtures.test.ts
 
+# Read replay against running services (edge or core, optional mTLS).
+PARITY_TS_BASE_URL=http://127.0.0.1:5101 PARITY_RS_BASE_URL=http://127.0.0.1:7101 \
+  bun backend-rs/tools/parity/read-replay.ts --surface edge --json /tmp/read.json
+bun backend-rs/tools/parity/read-replay.ts --surface core \
+  --a https://ts-core:4000 --b https://rs-core:4010 \
+  --ca ca.crt --cert client.crt --key client.key
+
 # Generate PARITY.md + the status ledger after an inventory change.
 bun backend-rs/tools/parity/parity-md.ts --seed-status --write
-bun backend-rs/tools/parity/parity-md.ts --check
+bun backend-rs/tools/parity/parity-md.ts --check --strict   # also `bun run rs:parity`
 
-# Dual-database semantic diff.
+# Dual-database semantic diff (checksum or business-key mode).
 DATABASE_URL=postgres://.../parity_ts DATABASE_URL_B=postgres://.../parity_rs \
-  bun backend-rs/tools/parity/db-diff.ts
+  bun backend-rs/tools/parity/db-diff.ts --keys payment_attempts=link_id,idempotency_key
+
+# Dual-database write replay (restore the fixture into A and B first).
+bun backend-rs/tools/parity/write-replay.ts \
+  --scenario backend-rs/tests/parity-fixtures/writes/checkout-otp.json \
+  --a http://127.0.0.1:5101 --b http://127.0.0.1:7101 \
+  --a-db postgres://.../parity_ts --b-db postgres://.../parity_rs --confirm-writes
+
+# One verdict for CI and the cutover gate.
+bun backend-rs/tools/parity/report.ts --read /tmp/read.json --write /tmp/write.json \
+  --db /tmp/db.json --check --cutover --prefix checkout
 
 # P0-T11 database fixture (destructive restore requires --yes).
 DATABASE_URL=postgres://.../seeded bun backend-rs/tools/parity/db-fixture.ts dump
-bun backend-rs/tools/parity/db-fixture.ts verify
-DATABASE_URL_B=postgres://.../parity_rs bun backend-rs/tools/parity/db-fixture.ts restore --yes
+bun backend-rs/tools/parity/db-fixture.ts verify --strict
+DATABASE_URL_A=postgres://.../parity_ts DATABASE_URL_B=postgres://.../parity_rs \
+  bun backend-rs/tools/parity/db-fixture.ts prepare --yes
+# No Bun in CI:
+DATABASE_URL_A=... DATABASE_URL_B=... backend-rs/tools/parity/db-fixture.sh prepare --yes
 ```
 
 `replay.ts` options: `--ts-vs-ts`, `--rs-vs-rs`, `--edge-pair=ts-rs`, `--fixtures`,
@@ -165,16 +190,40 @@ required and is not silently substituted.
 - Ignores `id` and `*_at`/`*At`/`timestamp` columns by default, plus configurable volatile
   columns. `--strict-ids` keeps `id`. A FK to a generated id must be ignored through `--rules`
   when the scenario creates new parents; compare the relationship by business key instead.
+- **Business-key mode**: `--keys payment_attempts=link_id,idempotency_key` (repeatable) or
+  `tables.<name>.keys` in `--rules` compares rows ordered by the key instead of a whole-table
+  checksum. Key columns are kept even when they are in the ignore list, duplicate keys get a
+  deterministic tie-breaker, and the first differing row is reported with its key. Key mode is
+  the right choice when a scenario creates rows: a checksum can only say "the table differs".
 - Exact checks: `ledger.balances` (`gl_account_shards.current_balance`, `line_seq` per business
   account), `ledger.journal_totals` (debit/credit sums and line counts per currency),
   `outbox.by_topic` (processed/parked buckets) and `outbox.total`.
 - `--rules` JSON: `{ "ignoreColumns": [...], "tables": { "<table>": { "ignoreColumns": [...],
-  "skip": true, "note": "..." } } }`. `--json` writes the full report.
+  "keys": [...], "skip": true, "note": "..." } } }`. `--json` writes the full report.
+- **Safety**: A and B must be different databases. `--source` (or
+  `PARITY_SOURCE_DATABASE_URL`) refuses a target equal to the source, so a diff can never read
+  the production database by accident.
 - Exit codes: 0 equal, 1 differences, 2 harness/driver/connection error.
 
 The check was exercised against two throwaway PostgreSQL 18 databases: identical data → PASS,
 then a changed business value and a changed `gl_account_shards.current_balance` → two table diffs
 plus a failed ledger exact check.
+
+## Read, write and report runners
+
+- `read-replay.ts` sends the fixtures to two **already running** services. Use it for a deployed
+  TS edge vs Rust edge, or a TS core vs Rust core. It accepts client TLS (`--ca`, `--cert`,
+  `--key`, `PARITY_CORE_*`) for the mTLS core, refuses anything but GET/HEAD, and writes JSON and
+  Markdown reports. `--ts-vs-ts` is a same-service self-check.
+- `write-replay.ts` runs one ordered scenario against A and B, captures values from earlier
+  responses (`capture: { attempt_id: "attempt.id" }`), interpolates `{{attempt_id}}` into later
+  steps, compares responses, then calls `db-diff`. `--confirm-writes` is mandatory; A/B must be
+  different services and databases; `PARITY_SOURCE_DATABASE_URL` is refused as a target.
+  `--restore-fixture <dir>` additionally needs `--yes-delete-data`.
+- `report.ts` merges the read/write/db/migrate evidence and the route ledger into one verdict.
+  `--check` fails unless the verdict is PASS; `--cutover --prefix checkout` additionally requires
+  all four evidence sources and every matching route to be `live-rs`. A report with no evidence is
+  INCOMPLETE, never PASS.
 
 ## Route parity ledger
 
@@ -198,11 +247,17 @@ publishes it to the coordinator-owned root file).
 ## P0-T11 database fixture
 
 `db-fixture.ts` produces `tests/parity-fixtures/db/compact.dump` with
-`compact.json` (bytes, SHA-256, creation time, schema version, seed profile). The dump is a CI
-artefact and is not committed. `verify` recomputes the checksum; `restore --yes` runs
-`pg_restore --clean --if-exists --no-owner --no-privileges --exit-on-error` into
-`DATABASE_URL_B` and refuses without `--yes`. `PG_BIN_DIR` locates PostgreSQL 18 binaries when
-they are not on `PATH`.
+`compact.json` (format version, bytes, SHA-256, creation time, schema version, seed profile,
+seed marker, `pg_dump` version, migration count and history hash). The dump is a CI artefact and
+is not committed. `verify` recomputes the checksum; `--strict` also runs `pg_restore --list`.
+`restore --yes` restores into `DATABASE_URL_B`; `prepare --yes` restores into `DATABASE_URL_A`
+and `DATABASE_URL_B`; both use
+`pg_restore --clean --if-exists --no-owner --no-privileges --exit-on-error` and refuse without
+`--yes`. `PG_BIN_DIR` locates PostgreSQL 18 binaries when they are not on `PATH`.
+
+`db-fixture.sh` implements the same `dump/adopt/verify/status/restore/prepare` commands and
+manifest with `pg_dump`, `pg_restore`, `psql`, `sha256sum` and `stat`, so a CI image without Bun
+can publish and restore the fixture. Both implementations verify each other's manifest.
 
 ## Limitations
 

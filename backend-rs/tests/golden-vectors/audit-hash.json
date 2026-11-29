@@ -1,0 +1,296 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/storageEngine/auditAndLogAdapters.ts stableJson and computeAuditRowHash(FromText): SHA-256 hex of [prevHash, id, createdAt.toISOString(), actorId, action, entityType, entityId, beforeJsonText, afterJsonText].join('|'); stableJson sorts object keys with JS .sort() and keeps array order, null -> 'null'. The text variant takes the exact PostgreSQL jsonb text.",
+  "cases": [
+    {
+      "id": "aud-01-basic",
+      "kind": "row",
+      "previousHash": "GENESIS",
+      "createdAt": "2026-01-02T03:04:05.678Z",
+      "actorId": "user-1",
+      "action": "PAYMENT_SUCCEEDED",
+      "entityType": "payment_attempt",
+      "entityId": "attempt-1",
+      "beforeJson": {
+        "state": "AUTHORIZING"
+      },
+      "afterJson": {
+        "state": "SUCCEEDED",
+        "amount": "10.0000"
+      },
+      "beforeJsonText": "{\"state\":\"AUTHORIZING\"}",
+      "afterJsonText": "{\"amount\":\"10.0000\",\"state\":\"SUCCEEDED\"}",
+      "rowHash": "f70db5fcda42465028bb2babd68bc47c5028b7601eb3954d382c77c83ce11446",
+      "rowHashFromText": "f70db5fcda42465028bb2babd68bc47c5028b7601eb3954d382c77c83ce11446"
+    },
+    {
+      "id": "aud-02-null-json",
+      "kind": "row",
+      "previousHash": "f70db5fcda42465028bb2babd68bc47c5028b7601eb3954d382c77c83ce11446",
+      "createdAt": "2026-01-02T03:04:05.000Z",
+      "actorId": "system",
+      "action": "JOB_STARTED",
+      "entityType": "job",
+      "entityId": "job-1",
+      "beforeJson": null,
+      "afterJson": null,
+      "beforeJsonText": "null",
+      "afterJsonText": "null",
+      "rowHash": "dacb090f4f0748285f3227710e662eab8ea3715929480538ef1ab07d4b044db7",
+      "rowHashFromText": "dacb090f4f0748285f3227710e662eab8ea3715929480538ef1ab07d4b044db7"
+    },
+    {
+      "id": "aud-03-arabic",
+      "kind": "row",
+      "previousHash": "dacb090f4f0748285f3227710e662eab8ea3715929480538ef1ab07d4b044db7",
+      "createdAt": "2026-02-03T04:05:06.007Z",
+      "actorId": "مستخدم-1",
+      "action": "MERCHANT_UPDATED",
+      "entityType": "merchant",
+      "entityId": "تاجر-1",
+      "beforeJson": {
+        "name": "شركة النور",
+        "tags": [
+          "أ",
+          "ب"
+        ]
+      },
+      "afterJson": {
+        "name": "شركة النور الجديدة",
+        "tags": [
+          "أ",
+          "ب",
+          "ج"
+        ]
+      },
+      "beforeJsonText": "{\"name\":\"شركة النور\",\"tags\":[\"أ\",\"ب\"]}",
+      "afterJsonText": "{\"name\":\"شركة النور الجديدة\",\"tags\":[\"أ\",\"ب\",\"ج\"]}",
+      "rowHash": "aa0a429b63ae6bd1a1d3daba9201ddc0bf0891f187e9bc45b04b1fefb9bece71",
+      "rowHashFromText": "aa0a429b63ae6bd1a1d3daba9201ddc0bf0891f187e9bc45b04b1fefb9bece71"
+    },
+    {
+      "id": "aud-04-nested",
+      "kind": "row",
+      "previousHash": "aa0a429b63ae6bd1a1d3daba9201ddc0bf0891f187e9bc45b04b1fefb9bece71",
+      "createdAt": "2026-03-04T05:06:07.089Z",
+      "actorId": "user-2",
+      "action": "SETTINGS_CHANGED",
+      "entityType": "platform_setting",
+      "entityId": "screening.fail_closed",
+      "beforeJson": {
+        "value": {
+          "enabled": true,
+          "limits": {
+            "count": 5,
+            "amount": "100.0000"
+          }
+        }
+      },
+      "afterJson": {
+        "value": {
+          "enabled": false,
+          "limits": {
+            "count": 7,
+            "amount": null
+          }
+        }
+      },
+      "beforeJsonText": "{\"value\":{\"enabled\":true,\"limits\":{\"amount\":\"100.0000\",\"count\":5}}}",
+      "afterJsonText": "{\"value\":{\"enabled\":false,\"limits\":{\"amount\":null,\"count\":7}}}",
+      "rowHash": "874c0e900ac1ea1c8080eae655a023c5ec74986a8fa1b4df65abfefa2cefb81d",
+      "rowHashFromText": "874c0e900ac1ea1c8080eae655a023c5ec74986a8fa1b4df65abfefa2cefb81d"
+    },
+    {
+      "id": "aud-05-array-root",
+      "kind": "row",
+      "previousHash": "874c0e900ac1ea1c8080eae655a023c5ec74986a8fa1b4df65abfefa2cefb81d",
+      "createdAt": "2026-04-05T06:07:08.090Z",
+      "actorId": "user-3",
+      "action": "BULK_UPDATE",
+      "entityType": "gateway",
+      "entityId": "gw-1",
+      "beforeJson": [
+        1,
+        2,
+        3
+      ],
+      "afterJson": [
+        {
+          "b": 2,
+          "a": 1
+        },
+        null,
+        true
+      ],
+      "beforeJsonText": "[1,2,3]",
+      "afterJsonText": "[{\"a\":1,\"b\":2},null,true]",
+      "rowHash": "384e3b080220f1b63ecd43608dda989544cd25591494a16a58a421b56e712ecc",
+      "rowHashFromText": "384e3b080220f1b63ecd43608dda989544cd25591494a16a58a421b56e712ecc"
+    },
+    {
+      "id": "aud-06-unicode-keys",
+      "kind": "row",
+      "previousHash": "384e3b080220f1b63ecd43608dda989544cd25591494a16a58a421b56e712ecc",
+      "createdAt": "2026-05-06T07:08:09.010Z",
+      "actorId": "user-4",
+      "action": "NOTE_ADDED",
+      "entityType": "operator_case",
+      "entityId": "case-1",
+      "beforeJson": {},
+      "afterJson": {
+        "سبب": "مراجعة",
+        "emoji😀": "ok",
+        "a b": 1
+      },
+      "beforeJsonText": "{}",
+      "afterJsonText": "{\"a b\":1,\"emoji😀\":\"ok\",\"سبب\":\"مراجعة\"}",
+      "rowHash": "89d70d549f1d14a22d9ddee8c3cfb994ba174b02db4adae5e1c3f9f69437e51e",
+      "rowHashFromText": "89d70d549f1d14a22d9ddee8c3cfb994ba174b02db4adae5e1c3f9f69437e51e"
+    },
+    {
+      "id": "aud-07-prev-hash",
+      "kind": "row",
+      "previousHash": "89d70d549f1d14a22d9ddee8c3cfb994ba174b02db4adae5e1c3f9f69437e51e",
+      "createdAt": "2026-06-07T08:09:10.011Z",
+      "actorId": "user-5",
+      "action": "APPROVAL_GRANTED",
+      "entityType": "approval_request",
+      "entityId": "approval-1",
+      "beforeJson": {
+        "state": "PENDING"
+      },
+      "afterJson": {
+        "state": "APPROVED"
+      },
+      "beforeJsonText": "{\"state\":\"PENDING\"}",
+      "afterJsonText": "{\"state\":\"APPROVED\"}",
+      "rowHash": "8e6a04cc12e0a805d363fbc0ae58318af94113b51b27fa2bd7f51879415e8e4f",
+      "rowHashFromText": "8e6a04cc12e0a805d363fbc0ae58318af94113b51b27fa2bd7f51879415e8e4f"
+    },
+    {
+      "id": "aud-text-01-pg-jsonb",
+      "kind": "text",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "createdAt": "2026-07-08T09:10:11.012Z",
+      "actorId": "system",
+      "action": "TEXT_ROW",
+      "entityType": "probe",
+      "entityId": "aud-text-01-pg-jsonb",
+      "beforeJsonText": "{\"a\": 1, \"b\": [2, 3]}",
+      "afterJsonText": "{\"a\": 2}",
+      "rowHash": "ae405fdebdd3c0d9db5b29a4aa3717b25679ba15846a79da08e798a825d38ae8"
+    },
+    {
+      "id": "aud-text-02-empty",
+      "kind": "text",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "createdAt": "2026-07-08T09:10:11.012Z",
+      "actorId": "system",
+      "action": "TEXT_ROW",
+      "entityType": "probe",
+      "entityId": "aud-text-02-empty",
+      "beforeJsonText": "",
+      "afterJsonText": "",
+      "rowHash": "179a50d24d22259c85177ba8392091ab3fc3e19c570f8fe9f730efcaeea28e64"
+    },
+    {
+      "id": "aud-text-03-unicode",
+      "kind": "text",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "createdAt": "2026-07-08T09:10:11.012Z",
+      "actorId": "system",
+      "action": "TEXT_ROW",
+      "entityType": "probe",
+      "entityId": "aud-text-03-unicode",
+      "beforeJsonText": "{\"name\": \"نور\"}",
+      "afterJsonText": "{\"name\": \"نور 2\"}",
+      "rowHash": "cdd9a9aeb959586c034ce5645812bcab2ffa73072b58857c32498da03c753e30"
+    },
+    {
+      "id": "aud-text-04-literals",
+      "kind": "text",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "createdAt": "2026-07-08T09:10:11.012Z",
+      "actorId": "system",
+      "action": "TEXT_ROW",
+      "entityType": "probe",
+      "entityId": "aud-text-04-literals",
+      "beforeJsonText": "null",
+      "afterJsonText": "[]",
+      "rowHash": "4a4bfaac2ee04c50c6a1a171ba33b98371ec5fd14ca31bff174fbb032c64a693"
+    },
+    {
+      "id": "stable-01-null",
+      "kind": "stableJson",
+      "value": null,
+      "text": "null"
+    },
+    {
+      "id": "stable-02-string",
+      "kind": "stableJson",
+      "value": "text",
+      "text": "\"text\""
+    },
+    {
+      "id": "stable-03-number",
+      "kind": "stableJson",
+      "value": 1.5,
+      "text": "1.5"
+    },
+    {
+      "id": "stable-04-array",
+      "kind": "stableJson",
+      "value": [
+        3,
+        1,
+        2
+      ],
+      "text": "[3,1,2]"
+    },
+    {
+      "id": "stable-05-object",
+      "kind": "stableJson",
+      "value": {
+        "b": 2,
+        "a": 1
+      },
+      "text": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "id": "stable-06-nested",
+      "kind": "stableJson",
+      "value": {
+        "z": {
+          "b": 2,
+          "a": 1
+        },
+        "a": [
+          {
+            "d": 4,
+            "c": 3
+          }
+        ]
+      },
+      "text": "{\"a\":[{\"c\":3,\"d\":4}],\"z\":{\"a\":1,\"b\":2}}"
+    },
+    {
+      "id": "stable-07-unicode",
+      "kind": "stableJson",
+      "value": {
+        "م": 1,
+        "ا": 2
+      },
+      "text": "{\"ا\":2,\"م\":1}"
+    },
+    {
+      "id": "stable-08-bool",
+      "kind": "stableJson",
+      "value": [
+        true,
+        false,
+        null
+      ],
+      "text": "[true,false,null]"
+    }
+  ]
+}

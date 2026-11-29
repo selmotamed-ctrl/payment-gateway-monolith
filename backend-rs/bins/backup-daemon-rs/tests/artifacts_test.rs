@@ -2,12 +2,15 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use sha2::Digest;
 
 use backup_daemon::artifacts::{
     assert_safe_key, build_repository, parse_bucket_spec, ArtifactRepository, ArtifactStore,
-    LocalRepoStore, StoreError, StoreKind,
+    LocalRepoStore, StoreKind,
 };
+use backup_daemon::command_runner::CommandRunner;
 use common::make_config;
 
 #[test]
@@ -232,8 +235,8 @@ fn repository_tiers_are_ordered_local_then_s3_then_vault() {
             "vault@198.51.100.99:/mnt/offsite",
         ),
     ]);
-    let runner = common::RecordingRunner::ok();
-    let repository = build_repository(&config, &runner).expect("repository");
+    let runner: Arc<dyn CommandRunner> = Arc::new(common::RecordingRunner::ok());
+    let repository = build_repository(&config, runner).expect("repository");
     let kinds: Vec<StoreKind> = repository
         .stores()
         .iter()
@@ -243,22 +246,64 @@ fn repository_tiers_are_ordered_local_then_s3_then_vault() {
 }
 
 #[tokio::test]
-async fn s3_reports_s3_not_configured_instead_of_pretending_to_store_data() {
+async fn the_s3_tier_uses_sigv4_path_style_curl() {
     let config = make_config(&[("BACKUP_ENGINE_MODE", "pg-native")]);
-    let runner = common::RecordingRunner::ok();
-    let repository = build_repository(&config, &runner).expect("repository");
+    let concrete = Arc::new(common::RecordingRunner::new(|command, _args, _options| {
+        backup_daemon::command_runner::CommandResult {
+            code: 0,
+            stdout: if command == "curl" {
+                "200".to_owned()
+            } else {
+                String::new()
+            },
+            stderr: String::new(),
+        }
+    }));
+    let runner: Arc<dyn CommandRunner> = concrete.clone();
+    let repository = build_repository(&config, runner).expect("repository");
     let s3 = repository
         .stores()
         .iter()
         .find(|store| store.kind() == StoreKind::S3)
         .expect("s3 tier");
-    assert!(matches!(
-        s3.put_buffer("backups/x", b"x").await,
-        Err(StoreError::S3NotConfigured)
-    ));
-    let health = s3.health().await;
-    assert!(!health.healthy);
-    assert!(health.detail.contains("S3_NOT_CONFIGURED"));
+    s3.put_buffer("backups/x/a.enc", b"ciphertext")
+        .await
+        .expect("S3 put");
+    let calls = concrete.calls();
+    let call = calls
+        .iter()
+        .find(|call| call.command == "curl")
+        .expect("curl call");
+    let args = call.args.join(" ");
+    assert!(
+        args.contains("--header authorization: AWS4-HMAC-SHA256 Credential="),
+        "{args}"
+    );
+    assert!(args.contains("x-amz-content-sha256"), "{args}");
+    assert!(
+        args.contains("https://s3.eu-central-1.amazonaws.com/libya-pg-backups-primary/"),
+        "{args}"
+    );
+    assert!(args.contains("prod/backups/x/a.enc"), "{args}");
+    assert!(
+        !args.contains(common::S3_SECRET_KEY),
+        "the secret key must never be on argv"
+    );
+}
+
+#[tokio::test]
+async fn without_an_s3_endpoint_there_is_no_s3_tier() {
+    let config = make_config(&[
+        ("BACKUP_ENGINE_MODE", "pg-native"),
+        ("BACKUP_PRIMARY_S3_ENDPOINT", ""),
+        ("BACKUP_PRIMARY_S3_BUCKET", ""),
+    ]);
+    let runner: Arc<dyn CommandRunner> = Arc::new(common::RecordingRunner::ok());
+    let repository = build_repository(&config, runner).expect("repository");
+    assert!(repository
+        .stores()
+        .iter()
+        .all(|store| store.kind() != StoreKind::S3));
 }
 
 #[tokio::test]
@@ -270,8 +315,8 @@ async fn pg_native_with_no_s3_gets_just_the_local_repository() {
         ("BACKUP_PRIMARY_S3_ACCESS_KEY", ""),
         ("BACKUP_PRIMARY_S3_SECRET_KEY", ""),
     ]);
-    let runner = common::RecordingRunner::ok();
-    let repository = build_repository(&config, &runner).expect("repository");
+    let runner: Arc<dyn CommandRunner> = Arc::new(common::RecordingRunner::ok());
+    let repository = build_repository(&config, runner).expect("repository");
     assert_eq!(repository.stores().len(), 1);
     assert_eq!(repository.stores()[0].kind(), StoreKind::Local);
 }

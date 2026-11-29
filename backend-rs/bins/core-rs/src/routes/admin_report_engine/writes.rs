@@ -10,46 +10,30 @@
 //!
 //! | Rust handler | TS source | State |
 //! | :--- | :--- | :--- |
-//! | [`spec_publish`] | `:1393` | 404/409/compatibility gates ported; verification step deferred |
+//! | [`spec_publish`] | `:1393` | complete (compatibility + verification gates) |
 //! | [`spec_archive`] | `:1493` | complete |
 //! | [`spec_authority_override`] | `:1586` | complete (including the 7-day AML bypass request) |
 //! | [`aml_bypass_approve`] | `:1786` | complete |
 //! | [`aml_bypass_reject`] | `:1857` | complete |
-//! | [`catalog_execute`] | `:2017` | 404/409/403/compatibility gates ported; executor deferred |
+//! | [`catalog_execute`] | `:2017` | complete (read-only executor + execution audit) |
 //! | [`chrome_reconcile_defaults`] | `:2428` | complete |
-//! | [`chrome_save`] | `:2468` | body shape + JSON syntax ported; chrome verifier deferred |
+//! | [`chrome_save`] | `:2468` | complete (chrome verifier + asset bundle) |
 //! | [`chrome_archive`] | `:2587` | complete |
 //! | [`chrome_set_default`] | `:2623` | complete |
 //! | [`merchant_reports_suspend`] | `:2760` | complete |
 //! | [`merchant_reports_resume`] | `:2792` | complete |
 //! | [`transcript`] | `:847` | complete (dynamic builder, `kind`/`domains`/`models`/`brief`) |
-//! | [`spec_verify`] | `:884` | body/zip limit ported; verification pipeline deferred |
-//! | [`spec_preview`] | `:926` | body shape ported; verification + preview bundle deferred |
-//! | [`spec_save`] | `:1072` | body shape + JSON syntax ported; verification + asset bundle deferred |
+//! | [`spec_verify`] | `:884` | complete (five-layer verifier + ZIP bundle) |
+//! | [`spec_preview`] | `:926` | complete (verification + MOCK/LIVE preview bundle) |
+//! | [`spec_save`] | `:1072` | complete (verification + asset bundle + publish) |
 //!
-//! # Deferred steps (never faked)
+//! # The only remaining 501: `SERVER_PDF`
 //!
-//! Two released/server-side capabilities of the TS engine are not in the Rust tree yet. The
-//! routes above validate their bodies and run every gate that does not need them, then answer the
-//! shell's `501 NOT_IMPLEMENTED_ROUTE` from one adapter helper (`verification_unavailable` /
-//! `execute_report_adapter`) so the coordinator can swap the implementation in one place:
-//!
-//! 1. **Verification** (`verifyDescriptor` / `verifyChrome`: schema, five layers, diagnostics,
-//!    repair prompt, authority inference) needs the payment-gateway host catalog
-//!    (`engine/reportStudio/schemaCatalog.ts`) plus the zod-equivalent report/chrome schemas. Only
-//!    Layers 1-3 *rules* exist in `pg-report-engine`, and they require that catalog. [`spec_verify`],
-//!    [`spec_preview`], [`spec_save`], [`spec_publish`] and [`chrome_save`] therefore stop before
-//!    the verification call.
-//! 2. **Read-only execution** (`PostgresReadOnlyReportExecutor` + `MockReportBundleBuilder` +
-//!    asset-bundle zip extraction) is a parallel agent's `pg_report_engine::executor`/`query`
-//!    module. It is not exported by the crate yet, and no zip/deflate crate is a workspace
-//!    dependency (a base64 asset archive cannot be expanded in this file). [`catalog_execute`]
-//!    calls [`execute_report_adapter`]; it never fabricates a bundle. [`spec_preview`] stops at
-//!    verification, which needs the same missing host catalog.
-//!
-//! The authoring transcripts are **not** deferred any more: [`transcript`] renders them from the
-//! committed host catalogue plus the released metadata in
-//! `pg_report_engine::transcript::TranscriptCatalog` (see `routes/report_host.rs`).
+//! `catalog_execute` answers `501 SERVER_PDF_NOT_CONFIGURED` when the request asks for
+//! `renderMode: "SERVER_PDF"`. That is **TS parity**, not a missing port: `adminReportEngine.ts`
+//! answers the same 501 because no server-side PDF renderer is configured; the client-side vector
+//! renderer is the supported path. Every other report/Studio route (verify, preview, save, publish,
+//! archive, chrome, bundles, transcript, migration prompts) is implemented.
 //!
 //! # Parity notes and deviations (DEV-076 pattern)
 //!
@@ -65,6 +49,10 @@
 //!   in the `audit_outbox` row exactly as TS does (the `audit_log` table has no such columns).
 //! - `merchant-reports/:merchantId/suspend` and `/resume` keep the TS two-step shape: the upsert
 //!   commits first, then a separate transaction writes the audit row.
+//! - Chrome `spec_sha256` is the canonical hash of the stored document, not the raw request text
+//!   the TS handler hashed. The stored hash is therefore reproducible from `spec_json` and the
+//!   `core-rs audit spec-hashes` check can gate it; the returned hash differs from the TS one for a
+//!   string body whose key order/whitespace was not canonical.
 //! - Nothing here logs a spec body, a chrome body, an asset archive or a sealed secret.
 
 #![forbid(unsafe_code)]
@@ -1223,15 +1211,15 @@ pub fn spec_preview<'a>(
             })?,
             other => other.clone(),
         };
-        let spec: ReportSpec =
-            serde_json::from_value(normalize_spec(parsed.clone())).map_err(|error| {
-                ApiError::new(
-                    400,
-                    "SCHEMA_VALIDATION_ERROR",
-                    "The report spec is not valid",
-                )
-                .with_details(json!({ "reason": error.to_string() }))
-            })?;
+        let normalized = normalize_spec(parsed.clone());
+        let spec: ReportSpec = serde_json::from_value(normalized.clone()).map_err(|error| {
+            ApiError::new(
+                400,
+                "SCHEMA_VALIDATION_ERROR",
+                "The report spec is not valid",
+            )
+            .with_details(json!({ "reason": error.to_string() }))
+        })?;
         assert_asset_zip_size(body.assets_zip_base64.as_deref())?;
         let archive = report_host::decode_asset_archive(body.assets_zip_base64.as_deref())?;
         let extraction = report_host::extract_archive(archive.as_deref(), false);
@@ -1267,7 +1255,7 @@ pub fn spec_preview<'a>(
             .with_details(json!({ "verification": verification })));
         }
         let draft_compatibility = classify_stored_report_spec(StoredSpecInput {
-            spec_json: &parsed,
+            spec_json: &normalized,
             stored_engine_version: Some(pg_report_engine::REPORT_ENGINE_VERSION),
             stored_spec_version: Some(pg_report_engine::REPORT_SPEC_VERSION),
         });
@@ -1363,7 +1351,7 @@ pub fn spec_preview<'a>(
             })));
         }
         let bundle = report_host::execute_report(state, &params).await?;
-        let spec_sha256 = pg_report_engine::spec_hash(&parsed);
+        let spec_sha256 = pg_report_engine::spec_hash(&normalized);
         let actor_audit = report_audit_actor(principal, request)?;
         let mut tx = state.pools.main.begin().await.map_err(super::database)?;
         write_audit_on(
@@ -1448,15 +1436,15 @@ pub fn spec_save<'a>(
             })?,
             other => other.clone(),
         };
-        let spec: ReportSpec =
-            serde_json::from_value(normalize_spec(parsed.clone())).map_err(|error| {
-                ApiError::new(
-                    400,
-                    "SCHEMA_VALIDATION_ERROR",
-                    "The spec does not match the required schema",
-                )
-                .with_details(json!({ "reason": error.to_string() }))
-            })?;
+        let normalized = normalize_spec(parsed.clone());
+        let spec: ReportSpec = serde_json::from_value(normalized.clone()).map_err(|error| {
+            ApiError::new(
+                400,
+                "SCHEMA_VALIDATION_ERROR",
+                "The spec does not match the required schema",
+            )
+            .with_details(json!({ "reason": error.to_string() }))
+        })?;
         assert_asset_zip_size(body.assets_zip_base64.as_deref())?;
         let archive = report_host::decode_asset_archive(body.assets_zip_base64.as_deref())?;
         let extraction = report_host::extract_archive(archive.as_deref(), false);
@@ -1527,7 +1515,7 @@ pub fn spec_save<'a>(
         .await
         .map_err(super::database)?;
         let version = requested_version.max(previous.unwrap_or(0) + 1);
-        let mut persisted = parsed.clone();
+        let mut persisted = normalized;
         if let Some(report) = persisted.get_mut("report").and_then(Value::as_object_mut) {
             report.insert("version".to_owned(), json!(version));
         }
@@ -3139,7 +3127,7 @@ pub fn chrome_save<'a>(
                 .with_details(json!({ "reason": error.code })));
             }
         };
-        let spec_sha256 = pg_report_engine::sha256::digest_hex(raw_spec_json.as_bytes());
+        let spec_sha256 = pg_report_engine::spec_hash(&document);
         let publish = body.publish;
         let now = Utc::now();
         let mut tx = state.pools.main.begin().await.map_err(super::database)?;
@@ -3696,18 +3684,14 @@ pub(crate) fn redact_inputs(inputs: &Value) -> Value {
 }
 
 /// `Math.max(spec.report.version, (previous?.version ?? 0) + 1)` for a report save.
-///
-/// The deferred save transaction is its only caller once the verifier lands; unit-tested now.
-#[allow(dead_code)]
+#[cfg(test)]
 fn next_report_version(requested: i32, previous: Option<i32>) -> i32 {
     let previous = previous.unwrap_or(0);
     requested.max(previous.saturating_add(1))
 }
 
 /// `Math.max(1, (previous?.version ?? 0) + 1)` for a chrome save.
-///
-/// The deferred chrome-save transaction is its only caller once the verifier lands; tested now.
-#[allow(dead_code)]
+#[cfg(test)]
 fn next_chrome_version(previous: Option<i32>) -> i32 {
     previous.unwrap_or(0).saturating_add(1).max(1)
 }

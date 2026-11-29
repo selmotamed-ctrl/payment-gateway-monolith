@@ -226,6 +226,54 @@ async fn claim_finalize_allows_a_late_success_only_once_the_status_is_unchanged(
 }
 
 #[tokio::test]
+async fn a_finalize_claim_is_single_writer_until_the_marker_is_cleared() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut tx = prepare(&pool).await;
+    let fixture = seed(&mut tx).await;
+    let store = PgFlowStore::new(pool.clone());
+    let attempt_id = fixture.attempt_id.to_string();
+
+    sqlx::query("UPDATE payment_attempts SET status = 'AUTHORIZING' WHERE id = $1")
+        .bind(fixture.attempt_id)
+        .execute(&mut *tx)
+        .await
+        .expect("mark authorizing");
+
+    assert!(store
+        .claim_finalize_on(&mut tx, &attempt_id, PaymentStatus::Authorizing)
+        .await
+        .expect("first claim"));
+    // An in-flight (or interrupted) finalize keeps the marker and refuses a second writer even
+    // though the status has not moved; otherwise a concurrent callback would commit the slot twice.
+    assert!(!store
+        .claim_finalize_on(&mut tx, &attempt_id, PaymentStatus::Authorizing)
+        .await
+        .expect("second claim"));
+
+    // Clearing the marker (the engine does this when the slot commit rolled back) re-arms the claim.
+    store
+        .update_attempt_on(
+            &mut tx,
+            &attempt_id,
+            AttemptPatch {
+                clear_substatus: true,
+                expected_status: Some(PaymentStatus::Authorizing),
+                ..AttemptPatch::default()
+            },
+        )
+        .await
+        .expect("release claim");
+    assert!(store
+        .claim_finalize_on(&mut tx, &attempt_id, PaymentStatus::Authorizing)
+        .await
+        .expect("retry claim"));
+
+    tx.rollback().await.expect("rollback");
+}
+
+#[tokio::test]
 async fn cancel_is_a_single_conditional_transition() {
     let Some(pool) = test_pool().await else {
         return;
@@ -519,6 +567,7 @@ async fn ledger_posts_join_the_callers_transaction_and_roll_back_with_it() {
         amount: dec("10.0000"),
         commission_amount: dec("0.0000"),
         merchant_amount: dec("0.0000"),
+        ownership_mode: Some(OwnershipMode::PlatformClearing),
         merchant_id: Some(fixture.merchant_id.to_string()),
         gateway_id: Some(fixture.gateway_id.to_string()),
         credential_set_id: Some(fixture.credential_set_id.to_string()),

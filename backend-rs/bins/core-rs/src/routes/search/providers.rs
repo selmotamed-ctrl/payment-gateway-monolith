@@ -4,13 +4,10 @@
 //! implements. Every query is parameterised; the term reaches PostgreSQL only as a bind value and
 //! LIKE wildcards are composed in SQL (`'%' || $n || '%'`), never concatenated in Rust.
 //!
-//! Implemented providers (TS order): `merchant`, `payment_attempt`, `cashout`, `dispute`,
-//! `adjustment`, `gateway`, `rail`, `route`, `user`.
-//!
-//! Not implemented yet (they belong to later slices or other agents):
-//! `operator_case`, `gateway_inquiry`, `approval`, `join_request`, `kyb_document`,
-//! `reconciliation_run`, `aml_case`, `aml_screening`, `aml_rule`, `aml_report`, `audit_log`
-//! (the audit store port). Requests that reach one of them mark the response `partial`.
+//! Implemented providers: all 21 registered providers, in the TS order (`merchant` 10 through
+//! `audit_log` 200). The audit provider reads the `audit_log` table through the main pool, exactly
+//! like the TS provider when `auditStore` is absent; the dedicated audit-database port is not
+//! wired here.
 //!
 //! The TS code has **no `application` provider** (`V1_SEARCH_TYPES` lists 21 types; the closest
 //! commerce record is the merchant). This port does not invent one.
@@ -20,6 +17,7 @@
 use chrono::{DateTime, Utc};
 use pg_search::{MatchSignals, SearchCandidate, SearchHit, SearchType};
 use rust_decimal::RoundingStrategy;
+use serde_json::Value;
 use sqlx::postgres::{PgRow, Postgres};
 use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
@@ -30,13 +28,25 @@ use super::Actor;
 pub const IMPLEMENTED: &[SearchType] = &[
     SearchType::Merchant,
     SearchType::PaymentAttempt,
-    SearchType::Cashout,
+    SearchType::OperatorCase,
+    SearchType::GatewayInquiry,
+    SearchType::Approval,
+    SearchType::JoinRequest,
+    SearchType::KybDocument,
     SearchType::Dispute,
     SearchType::Adjustment,
+    SearchType::Cashout,
+    SearchType::ReconciliationRun,
+    SearchType::AmlCase,
+    SearchType::AmlScreening,
+    SearchType::AmlRule,
+    SearchType::AmlReport,
     SearchType::Gateway,
+    SearchType::CredentialSet,
     SearchType::Rail,
     SearchType::Route,
     SearchType::User,
+    SearchType::AuditLog,
 ];
 
 /// True when [`run`] understands this provider.
@@ -45,7 +55,7 @@ pub fn implemented(provider: SearchType) -> bool {
     IMPLEMENTED.contains(&provider)
 }
 
-/// `canAccess` of every registered provider (the SQL of later ones is not ported yet).
+/// `canAccess` of every registered provider.
 #[must_use]
 pub fn can_access(provider: SearchType, actor: Actor<'_>) -> bool {
     let confidential_aml = || {
@@ -141,6 +151,56 @@ pub fn scoped_status(provider: SearchType, status: Option<&str>) -> Option<Strin
         ],
         SearchType::Route => &["ACTIVE", "PAUSED", "DRAINING"],
         SearchType::User => &["INVITED", "ACTIVE", "SUSPENDED", "DISABLED"],
+        SearchType::OperatorCase => &["OPEN", "IN_PROGRESS", "PENDING_CHECKER", "RESOLVED"],
+        SearchType::GatewayInquiry => &[
+            "SCHEDULED",
+            "RUNNING",
+            "RETRYING",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            "EXPIRED",
+        ],
+        SearchType::Approval => &[
+            "DRAFT",
+            "PENDING_REVIEW",
+            "APPROVED",
+            "EXECUTED",
+            "REJECTED",
+            "EXPIRED",
+        ],
+        SearchType::JoinRequest => &[
+            "DRAFT",
+            "SUBMITTED",
+            "IN_REVIEW",
+            "INFO_REQUESTED",
+            "PENDING_CHECKER",
+            "APPROVED",
+            "REJECTED",
+            "WITHDRAWN",
+            "EXPIRED",
+        ],
+        SearchType::KybDocument => &["UPLOADED", "ACCEPTED", "REJECTED", "EXPIRED"],
+        SearchType::AmlCase => &[
+            "OPEN",
+            "IN_REVIEW",
+            "PENDING_CHECKER",
+            "RELEASED",
+            "REJECTED_VOID",
+            "FROZEN",
+            "ESCALATED_STR",
+        ],
+        SearchType::AmlScreening => &["CLEAR", "POTENTIAL_MATCH", "CONFIRMED_MATCH", "ERROR"],
+        SearchType::AmlRule => &["ACTIVE", "INACTIVE"],
+        SearchType::AmlReport => &[
+            "DRAFT",
+            "PENDING_CHECKER",
+            "APPROVED",
+            "SUBMITTED",
+            "ACKNOWLEDGED",
+            "REJECTED_BY_AUTHORITY",
+        ],
+        SearchType::CredentialSet => &["UNTESTED", "VERIFIED", "FAILING", "REVOKED"],
         _ => &[],
     };
     allowed.contains(&value).then(|| value.to_owned())
@@ -241,14 +301,25 @@ pub async fn run(
     match provider {
         SearchType::Merchant => merchants(pool, parsed, actor, take).await,
         SearchType::PaymentAttempt => payment_attempts(pool, parsed, take).await,
-        SearchType::Cashout => cashouts(pool, parsed, take).await,
+        SearchType::OperatorCase => operator_cases(pool, parsed, take).await,
+        SearchType::GatewayInquiry => gateway_inquiries(pool, parsed, take).await,
+        SearchType::Approval => approvals(pool, parsed, take).await,
+        SearchType::JoinRequest => join_requests(pool, parsed, take).await,
+        SearchType::KybDocument => kyb_documents(pool, parsed, take).await,
         SearchType::Dispute => disputes(pool, parsed, take).await,
         SearchType::Adjustment => adjustments(pool, parsed, take).await,
+        SearchType::Cashout => cashouts(pool, parsed, take).await,
+        SearchType::ReconciliationRun => reconciliation_runs(pool, parsed, take).await,
+        SearchType::AmlCase => aml_cases(pool, parsed, take).await,
+        SearchType::AmlScreening => aml_screenings(pool, parsed, take).await,
+        SearchType::AmlRule => aml_rules(pool, parsed, take).await,
+        SearchType::AmlReport => aml_reports(pool, parsed, take).await,
         SearchType::Gateway => gateways(pool, parsed, take).await,
+        SearchType::CredentialSet => credential_sets(pool, parsed, take).await,
         SearchType::Rail => rails(pool, parsed, take).await,
         SearchType::Route => routes(pool, parsed, take).await,
         SearchType::User => users(pool, parsed, take).await,
-        _ => Ok(Vec::new()),
+        SearchType::AuditLog => audit_logs(pool, parsed, take).await,
     }
 }
 
@@ -993,4 +1064,1035 @@ async fn users(
             Ok(SearchCandidate::new(SearchType::User, hit, signals))
         })
         .collect()
+}
+
+async fn operator_cases(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT oc.id, oc.kind::text AS kind, oc.priority::text AS priority, \
+                oc.state::text AS state, oc.created_at, oc.reconciliation_item_id, \
+                a.reference AS attempt_reference, a.merchant_id, \
+                m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
+                ri.our_reference, ri.provider_reference, u.email AS assignee_email \
+           FROM operator_cases oc \
+           LEFT JOIN payment_attempts a ON a.id = oc.attempt_id \
+           LEFT JOIN merchants m ON m.id = a.merchant_id \
+           LEFT JOIN reconciliation_items ri ON ri.id = oc.reconciliation_item_id \
+           LEFT JOIN users u ON u.id = oc.assignee_user_id \
+          WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::OperatorCase, parsed.scoped_status.as_deref()) {
+        builder.push(" AND oc.state::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "oc.id", parse_uuid(&parsed.term));
+    for column in [
+        "a.reference",
+        "a.provider_reference",
+        "a.network_reference",
+        "ri.our_reference",
+        "ri.provider_reference",
+        "u.email",
+        "m.trade_name",
+        "m.legal_name",
+    ] {
+        or_like(&mut builder, &mut first, column, &parsed.term);
+    }
+    builder
+        .push(") ORDER BY oc.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let kind: String = row.try_get("kind")?;
+            let priority: String = row.try_get("priority")?;
+            let state: String = row.try_get("state")?;
+            let created = millis(row.try_get("created_at")?);
+            let attempt_reference: Option<String> = opt(row, "attempt_reference")?;
+            let merchant_id: Option<Uuid> = row.try_get("merchant_id")?;
+            let merchant_trade: Option<String> = opt(row, "merchant_trade")?;
+            let merchant_legal: Option<String> = opt(row, "merchant_legal")?;
+            let our_reference: Option<String> = opt(row, "our_reference")?;
+            let provider_reference: Option<String> = opt(row, "provider_reference")?;
+            let assignee_email: Option<String> = opt(row, "assignee_email")?;
+            let title = format!("{kind} · {priority}");
+            let attempt_label = attempt_reference
+                .as_ref()
+                .map(|value| format!("Ref: {value}"));
+            let subtitle = compact(&[
+                merchant_trade.as_deref().or(merchant_legal.as_deref()),
+                attempt_label.as_deref(),
+                assignee_email.as_deref(),
+            ]);
+            let reference = attempt_reference
+                .clone()
+                .or_else(|| our_reference.clone())
+                .or_else(|| provider_reference.clone())
+                .unwrap_or_else(|| id.to_string());
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .secondary(kind.clone())
+                .secondary(priority.clone())
+                .secondary(state.clone())
+                .at(created);
+            for value in [
+                attempt_reference.as_deref(),
+                our_reference.as_deref(),
+                provider_reference.as_deref(),
+                assignee_email.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                signals = signals.exact(value);
+            }
+            for value in [merchant_trade.as_deref(), merchant_legal.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                signals = signals.primary(value);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(reference)
+                .with_status(state);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            if let Some(merchant_id) = merchant_id {
+                hit = hit.with_merchant(merchant_id.to_string());
+            }
+            hit.operator_case_id = Some(id.to_string());
+            Ok(SearchCandidate::new(SearchType::OperatorCase, hit, signals))
+        })
+        .collect()
+}
+
+async fn gateway_inquiries(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT s.id, s.operator_case_id, s.source::text AS source, s.status::text AS status, \
+                s.reason, s.created_at, a.reference AS attempt_reference, \
+                a.provider_reference, a.gateway_reference, a.merchant_id, \
+                m.trade_name AS merchant_trade, m.legal_name AS merchant_legal, \
+                r.code AS rail_code \
+           FROM gateway_inquiry_schedules s \
+           JOIN payment_attempts a ON a.id = s.attempt_id \
+           LEFT JOIN merchants m ON m.id = a.merchant_id \
+           LEFT JOIN rails r ON r.id = a.rail_id \
+          WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::GatewayInquiry, parsed.scoped_status.as_deref())
+    {
+        builder.push(" AND s.status::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "s.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "s.reason", &parsed.term);
+    or_id(
+        &mut builder,
+        &mut first,
+        "s.operator_case_id",
+        parse_uuid(&parsed.term),
+    );
+    for column in [
+        "a.reference",
+        "a.provider_reference",
+        "a.gateway_reference",
+        "a.network_reference",
+        "m.trade_name",
+        "m.legal_name",
+    ] {
+        or_like(&mut builder, &mut first, column, &parsed.term);
+    }
+    builder
+        .push(") ORDER BY s.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let operator_case_id: Option<Uuid> = row.try_get("operator_case_id")?;
+            let source: String = row.try_get("source")?;
+            let status: String = row.try_get("status")?;
+            let reason: Option<String> = opt(row, "reason")?;
+            let created = millis(row.try_get("created_at")?);
+            let attempt_reference: Option<String> = opt(row, "attempt_reference")?;
+            let provider_reference: Option<String> = opt(row, "provider_reference")?;
+            let gateway_reference: Option<String> = opt(row, "gateway_reference")?;
+            let merchant_id: Option<Uuid> = row.try_get("merchant_id")?;
+            let merchant_trade: Option<String> = opt(row, "merchant_trade")?;
+            let merchant_legal: Option<String> = opt(row, "merchant_legal")?;
+            let rail_code: Option<String> = opt(row, "rail_code")?;
+            let title = format!(
+                "Inquiry {}",
+                attempt_reference.clone().unwrap_or_else(|| id.to_string())
+            );
+            let rail_upper = rail_code.as_deref().map(str::to_uppercase);
+            let subtitle = compact(&[
+                rail_upper.as_deref(),
+                merchant_trade.as_deref().or(merchant_legal.as_deref()),
+                Some(source.as_str()),
+            ]);
+            let reference = attempt_reference
+                .clone()
+                .or_else(|| provider_reference.clone())
+                .or_else(|| gateway_reference.clone())
+                .unwrap_or_else(|| id.to_string());
+            let operator_case_label = operator_case_id.map(|value| value.to_string());
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .secondary(source.clone())
+                .secondary(status.clone())
+                .at(created);
+            for value in [
+                attempt_reference.as_deref(),
+                provider_reference.as_deref(),
+                gateway_reference.as_deref(),
+                operator_case_label.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                signals = signals.exact(value);
+            }
+            for value in [
+                reason.as_deref(),
+                merchant_trade.as_deref(),
+                merchant_legal.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                signals = signals.primary(value);
+            }
+            if let Some(rail) = rail_code.as_deref() {
+                signals = signals.secondary(rail);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(reference)
+                .with_status(status);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            if let Some(merchant_id) = merchant_id {
+                hit = hit.with_merchant(merchant_id.to_string());
+            }
+            if let Some(case_id) = operator_case_id {
+                hit.operator_case_id = Some(case_id.to_string());
+            }
+            Ok(SearchCandidate::new(
+                SearchType::GatewayInquiry,
+                hit,
+                signals,
+            ))
+        })
+        .collect()
+}
+
+async fn approvals(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT ar.id, ar.subject_type, ar.subject_id, ar.mode::text AS mode, \
+                ar.state::text AS state, ar.created_at, maker.email AS maker_email, \
+                checker.email AS checker_email \
+           FROM approval_requests ar \
+           JOIN users maker ON maker.id = ar.maker_user_id \
+           LEFT JOIN users checker ON checker.id = ar.checker_user_id \
+          WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::Approval, parsed.scoped_status.as_deref()) {
+        builder.push(" AND ar.state::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "ar.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "ar.subject_id", &parsed.term);
+    or_like(&mut builder, &mut first, "ar.subject_type", &parsed.term);
+    or_like(&mut builder, &mut first, "maker.email", &parsed.term);
+    or_like(&mut builder, &mut first, "checker.email", &parsed.term);
+    builder
+        .push(") ORDER BY ar.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let subject_type: String = row.try_get("subject_type")?;
+            let subject_id: String = row.try_get("subject_id")?;
+            let mode: String = row.try_get("mode")?;
+            let state: String = row.try_get("state")?;
+            let created = millis(row.try_get("created_at")?);
+            let maker_email: String = row.try_get("maker_email")?;
+            let checker_email: Option<String> = opt(row, "checker_email")?;
+            let checker_label = checker_email
+                .as_deref()
+                .map(|value| format!("Checker: {value}"));
+            let subject_label = format!("Subject: {subject_id}");
+            let maker_label = format!("Maker: {maker_email}");
+            let subtitle = compact(&[
+                Some(subject_label.as_str()),
+                Some(maker_label.as_str()),
+                checker_label.as_deref(),
+            ]);
+            let reference = if subject_id.is_empty() {
+                id.to_string()
+            } else {
+                subject_id.clone()
+            };
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(subject_id.clone())
+                .exact(maker_email.clone())
+                .primary(subject_type.clone())
+                .primary(mode.clone())
+                .at(created);
+            if let Some(checker) = checker_email.as_deref() {
+                signals = signals.exact(checker);
+            }
+            let mut hit = SearchHit::new(id.to_string(), format!("Approval · {subject_type}"))
+                .with_reference(reference)
+                .with_status(state);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::Approval, hit, signals))
+        })
+        .collect()
+}
+
+async fn join_requests(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT j.id, j.status::text AS status, j.merchant_id, \
+                j.proposed_risk_tier::text AS proposed_risk_tier, j.created_at, \
+                m.legal_name AS merchant_legal, m.trade_name AS merchant_trade, \
+                m.contact_email, m.contact_phone \
+           FROM join_requests j \
+           JOIN merchants m ON m.id = j.merchant_id \
+          WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::JoinRequest, parsed.scoped_status.as_deref()) {
+        builder.push(" AND j.status::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "j.id", parse_uuid(&parsed.term));
+    or_id(
+        &mut builder,
+        &mut first,
+        "j.merchant_id",
+        parse_uuid(&parsed.term),
+    );
+    or_like(&mut builder, &mut first, "m.legal_name", &parsed.term);
+    or_like(&mut builder, &mut first, "m.trade_name", &parsed.term);
+    or_like(&mut builder, &mut first, "m.contact_email", &parsed.term);
+    or_like(&mut builder, &mut first, "m.contact_phone", &parsed.term);
+    or_like_phone(
+        &mut builder,
+        &mut first,
+        "m.contact_phone",
+        &parsed.phone_variants,
+    );
+    builder
+        .push(") ORDER BY j.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let status: String = row.try_get("status")?;
+            let merchant_id: Uuid = row.try_get("merchant_id")?;
+            let proposed_risk_tier: String = row.try_get("proposed_risk_tier")?;
+            let created = millis(row.try_get("created_at")?);
+            let legal: Option<String> = opt(row, "merchant_legal")?;
+            let trade: Option<String> = opt(row, "merchant_trade")?;
+            let email: Option<String> = opt(row, "contact_email")?;
+            let phone: Option<String> = opt(row, "contact_phone")?;
+            let title = trade
+                .clone()
+                .or(legal.clone())
+                .unwrap_or_else(|| id.to_string());
+            let subtitle = compact(&[
+                email.as_deref(),
+                phone.as_deref(),
+                Some(proposed_risk_tier.as_str()),
+            ]);
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(merchant_id.to_string())
+                .secondary(proposed_risk_tier.clone())
+                .secondary(status.clone())
+                .at(created);
+            for value in [email.as_deref(), phone.as_deref()].into_iter().flatten() {
+                signals = signals.exact(value);
+            }
+            for value in [trade.as_deref(), legal.as_deref()].into_iter().flatten() {
+                signals = signals.primary(value);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(id.to_string())
+                .with_status(status)
+                .with_merchant(merchant_id.to_string());
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::JoinRequest, hit, signals))
+        })
+        .collect()
+}
+
+async fn kyb_documents(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT d.id, d.doc_type::text AS doc_type, d.original_file_name, d.sha256, \
+                d.status::text AS status, d.merchant_id, d.created_at, \
+                m.trade_name AS merchant_trade, m.legal_name AS merchant_legal \
+           FROM kyb_documents d \
+           JOIN merchants m ON m.id = d.merchant_id \
+          WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::KybDocument, parsed.scoped_status.as_deref()) {
+        builder.push(" AND d.status::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "d.id", parse_uuid(&parsed.term));
+    or_like(
+        &mut builder,
+        &mut first,
+        "d.original_file_name",
+        &parsed.term,
+    );
+    or_like(&mut builder, &mut first, "d.sha256", &parsed.term);
+    or_like(&mut builder, &mut first, "m.trade_name", &parsed.term);
+    or_like(&mut builder, &mut first, "m.legal_name", &parsed.term);
+    builder
+        .push(") ORDER BY d.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let doc_type: String = row.try_get("doc_type")?;
+            let original_file_name: Option<String> = opt(row, "original_file_name")?;
+            let sha256: String = row.try_get("sha256")?;
+            let status: String = row.try_get("status")?;
+            let merchant_id: Uuid = row.try_get("merchant_id")?;
+            let created = millis(row.try_get("created_at")?);
+            let trade: Option<String> = opt(row, "merchant_trade")?;
+            let legal: Option<String> = opt(row, "merchant_legal")?;
+            let file_name = original_file_name
+                .clone()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "Document".to_owned());
+            let short_sha: String = sha256.chars().take(12).collect();
+            let sha_label = (!sha256.is_empty()).then(|| format!("SHA256: {short_sha}…"));
+            let merchant_label = merchant_id.to_string();
+            let subtitle = compact(&[
+                trade
+                    .as_deref()
+                    .or(legal.as_deref())
+                    .or(Some(merchant_label.as_str())),
+                sha_label.as_deref(),
+            ]);
+            let reference = if sha256.is_empty() {
+                id.to_string()
+            } else {
+                short_sha.clone()
+            };
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(sha256.clone())
+                .secondary(doc_type.clone())
+                .at(created);
+            if let Some(name) = original_file_name.as_deref() {
+                signals = signals.exact(name);
+            }
+            for value in [trade.as_deref(), legal.as_deref()].into_iter().flatten() {
+                signals = signals.primary(value);
+            }
+            let mut hit = SearchHit::new(id.to_string(), format!("{doc_type} · {file_name}"))
+                .with_reference(reference)
+                .with_status(status)
+                .with_merchant(merchant_id.to_string());
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::KybDocument, hit, signals))
+        })
+        .collect()
+}
+
+fn json_number(value: &Value, key: &str) -> i64 {
+    value
+        .get(key)
+        .and_then(|entry| {
+            entry
+                .as_f64()
+                .or_else(|| entry.as_str().and_then(|text| text.parse::<f64>().ok()))
+        })
+        .filter(|number| number.is_finite())
+        .map_or(0, |number| number as i64)
+}
+
+async fn reconciliation_runs(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT rr.id, rr.file_name, rr.file_hash, rr.stats_json, rr.created_at, \
+                rr.ingested_at, g.code AS gateway_code, g.name AS gateway_name, \
+                g.operator AS gateway_operator \
+           FROM reconciliation_runs rr \
+           JOIN statement_sources ss ON ss.id = rr.statement_source_id \
+           JOIN gateways g ON g.id = ss.gateway_id \
+          WHERE true",
+    );
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "rr.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "rr.file_name", &parsed.term);
+    or_like(&mut builder, &mut first, "rr.file_hash", &parsed.term);
+    or_like(&mut builder, &mut first, "g.code", &parsed.term);
+    or_like(&mut builder, &mut first, "g.name", &parsed.term);
+    or_like(&mut builder, &mut first, "g.operator", &parsed.term);
+    builder
+        .push(") ORDER BY rr.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let file_name: Option<String> = opt(row, "file_name")?;
+            let file_hash: String = row.try_get("file_hash")?;
+            let stats: Value = row.try_get("stats_json")?;
+            let created = millis(row.try_get("created_at")?);
+            let ingested_at: Option<chrono::NaiveDateTime> = row.try_get("ingested_at")?;
+            let gateway_code: String = row.try_get("gateway_code")?;
+            let gateway_name: String = row.try_get("gateway_name")?;
+            let gateway_operator: Option<String> = opt(row, "gateway_operator")?;
+            let matched = json_number(&stats, "matched");
+            let mismatched = if stats.get("mismatched").is_some() {
+                json_number(&stats, "mismatched")
+            } else {
+                json_number(&stats, "amountMismatch")
+                    + json_number(&stats, "missingAtGateway")
+                    + json_number(&stats, "missingLocally")
+                    + json_number(&stats, "duplicates")
+            };
+            let ingested_label = ingested_at
+                .map(|value| format!("Ingested {}", value.format("%Y-%m-%d")))
+                .unwrap_or_else(|| "Pending ingestion".to_owned());
+            let file_label = file_name
+                .clone()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "Statement".to_owned());
+            let title = format!("{} · {file_label}", gateway_code.to_uppercase());
+            let matched_label = format!("Matched {matched}");
+            let mismatched_label = format!("Mismatched {mismatched}");
+            let subtitle = compact(&[
+                Some(matched_label.as_str()),
+                Some(mismatched_label.as_str()),
+                Some(ingested_label.as_str()),
+            ]);
+            let status = if ingested_at.is_some() {
+                "INGESTED"
+            } else {
+                "PENDING"
+            };
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(file_hash.clone())
+                .exact(gateway_code.clone())
+                .at(created);
+            if let Some(name) = file_name.as_deref() {
+                signals = signals.exact(name);
+            }
+            for value in [Some(gateway_name.as_str()), gateway_operator.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                signals = signals.primary(value);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(id.to_string())
+                .with_status(status);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(
+                SearchType::ReconciliationRun,
+                hit,
+                signals,
+            ))
+        })
+        .collect()
+}
+
+async fn aml_cases(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT c.id, c.subject_type::text AS subject_type, c.subject_id, \
+                c.trigger_reason, c.severity::text AS severity, c.status::text AS status, \
+                c.created_at, r.code AS rule_code, r.name AS rule_name, \
+                u.email AS reviewer_email \
+           FROM aml_cases c \
+           LEFT JOIN aml_rules r ON r.id = c.rule_id \
+           LEFT JOIN users u ON u.id = c.assigned_reviewer_id \
+          WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::AmlCase, parsed.scoped_status.as_deref()) {
+        builder.push(" AND c.status::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "c.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "c.subject_id", &parsed.term);
+    or_like(&mut builder, &mut first, "c.trigger_reason", &parsed.term);
+    or_like(&mut builder, &mut first, "r.code", &parsed.term);
+    or_like(&mut builder, &mut first, "r.name", &parsed.term);
+    or_like(&mut builder, &mut first, "u.email", &parsed.term);
+    builder
+        .push(") ORDER BY c.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let subject_type: String = row.try_get("subject_type")?;
+            let subject_id: String = row.try_get("subject_id")?;
+            let trigger_reason: String = row.try_get("trigger_reason")?;
+            let severity: String = row.try_get("severity")?;
+            let status: String = row.try_get("status")?;
+            let created = millis(row.try_get("created_at")?);
+            let rule_code: Option<String> = opt(row, "rule_code")?;
+            let rule_name: Option<String> = opt(row, "rule_name")?;
+            let reviewer_email: Option<String> = opt(row, "reviewer_email")?;
+            let title = format!(
+                "AML Case · {}",
+                rule_code.clone().unwrap_or_else(|| trigger_reason.clone())
+            );
+            let subject_label = format!("Subject: {subject_type} {subject_id}");
+            let subtitle = compact(&[
+                Some(subject_label.as_str()),
+                rule_name.as_deref(),
+                reviewer_email.as_deref(),
+                Some(severity.as_str()),
+            ]);
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(subject_id.clone())
+                .secondary(subject_type.clone())
+                .secondary(severity.clone())
+                .at(created);
+            for value in [rule_code.as_deref(), reviewer_email.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                signals = signals.exact(value);
+            }
+            for value in [Some(trigger_reason.as_str()), rule_name.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                signals = signals.primary(value);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(id.to_string())
+                .with_status(status);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::AmlCase, hit, signals))
+        })
+        .collect()
+}
+
+async fn aml_screenings(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT s.id, s.subject_type::text AS subject_type, s.subject_id, s.provider_code, \
+                s.provider_request_ref, s.result::text AS result, s.trigger::text AS trigger, \
+                s.requested_at, s.created_at \
+           FROM aml_screenings s WHERE true",
+    );
+    if let Some(result) = scoped_status(SearchType::AmlScreening, parsed.scoped_status.as_deref()) {
+        builder.push(" AND s.result::text = ").push_bind(result);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "s.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "s.subject_id", &parsed.term);
+    or_like(&mut builder, &mut first, "s.provider_code", &parsed.term);
+    or_like(
+        &mut builder,
+        &mut first,
+        "s.provider_request_ref",
+        &parsed.term,
+    );
+    builder
+        .push(") ORDER BY s.requested_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let subject_type: String = row.try_get("subject_type")?;
+            let subject_id: String = row.try_get("subject_id")?;
+            let provider_code: String = row.try_get("provider_code")?;
+            let provider_request_ref: Option<String> = opt(row, "provider_request_ref")?;
+            let result: String = row.try_get("result")?;
+            let trigger: String = row.try_get("trigger")?;
+            let requested_at: chrono::NaiveDateTime = row.try_get("requested_at")?;
+            let created = millis(row.try_get("created_at")?);
+            let requested = millis(requested_at);
+            let title = format!("Screening · {provider_code}");
+            let subject_label = format!("{subject_type}: {subject_id}");
+            let subtitle = compact(&[
+                Some(subject_label.as_str()),
+                Some(result.as_str()),
+                Some(trigger.as_str()),
+            ]);
+            let reference = provider_request_ref
+                .clone()
+                .unwrap_or_else(|| id.to_string());
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(subject_id.clone())
+                .exact(provider_code.clone())
+                .secondary(subject_type.clone())
+                .secondary(result.clone())
+                .secondary(trigger.clone())
+                .at(requested.max(created));
+            if let Some(request) = provider_request_ref.as_deref() {
+                signals = signals.exact(request);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(reference)
+                .with_status(result);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::AmlScreening, hit, signals))
+        })
+        .collect()
+}
+
+async fn aml_rules(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT r.id, r.code, r.name, r.rule_type::text AS rule_type, \
+                r.action::text AS action, r.base_severity::text AS base_severity, \
+                r.active, r.version, r.updated_at \
+           FROM aml_rules r WHERE true",
+    );
+    match parsed.scoped_status.as_deref() {
+        Some("ACTIVE") => {
+            builder.push(" AND r.active = true");
+        }
+        Some("INACTIVE") => {
+            builder.push(" AND r.active = false");
+        }
+        _ => {}
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "r.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "r.code", &parsed.term);
+    or_like(&mut builder, &mut first, "r.name", &parsed.term);
+    builder
+        .push(") ORDER BY r.updated_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let code: String = row.try_get("code")?;
+            let name: String = row.try_get("name")?;
+            let rule_type: String = row.try_get("rule_type")?;
+            let action: String = row.try_get("action")?;
+            let base_severity: String = row.try_get("base_severity")?;
+            let active: bool = row.try_get("active")?;
+            let version: i32 = row.try_get("version")?;
+            let updated = millis(row.try_get("updated_at")?);
+            let status = if active { "ACTIVE" } else { "INACTIVE" };
+            let title = format!("{code} · {name}");
+            let version_label = format!("v{version}");
+            let subtitle = compact(&[
+                Some(rule_type.as_str()),
+                Some(base_severity.as_str()),
+                Some(version_label.as_str()),
+            ]);
+            let signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(code.clone())
+                .primary(name)
+                .secondary(rule_type)
+                .secondary(action)
+                .secondary(base_severity)
+                .at(updated);
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(code)
+                .with_status(status);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::AmlRule, hit, signals))
+        })
+        .collect()
+}
+
+async fn aml_reports(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT rr.id, rr.report_type::text AS report_type, rr.subject_type, rr.subject_id, \
+                rr.status::text AS status, rr.submission_ref, rr.authority, rr.created_at \
+           FROM regulatory_reports rr WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::AmlReport, parsed.scoped_status.as_deref()) {
+        builder.push(" AND rr.status::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "rr.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "rr.subject_id", &parsed.term);
+    or_like(&mut builder, &mut first, "rr.submission_ref", &parsed.term);
+    or_like(&mut builder, &mut first, "rr.authority", &parsed.term);
+    builder
+        .push(") ORDER BY rr.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let report_type: String = row.try_get("report_type")?;
+            let subject_type: String = row.try_get("subject_type")?;
+            let subject_id: String = row.try_get("subject_id")?;
+            let status: String = row.try_get("status")?;
+            let submission_ref: Option<String> = opt(row, "submission_ref")?;
+            let authority: String = row.try_get("authority")?;
+            let created = millis(row.try_get("created_at")?);
+            let title = format!("{report_type} · {subject_id}");
+            let subject_label = format!("Subject: {subject_type}");
+            let subtitle = compact(&[
+                Some(subject_label.as_str()),
+                submission_ref.as_deref(),
+                Some(authority.as_str()),
+            ]);
+            let reference = submission_ref.clone().unwrap_or_else(|| id.to_string());
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(subject_id.clone())
+                .primary(report_type.clone())
+                .secondary(authority.clone())
+                .secondary(subject_type.clone())
+                .at(created);
+            if let Some(reference) = submission_ref.as_deref() {
+                signals = signals.exact(reference);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(reference)
+                .with_status(status);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::AmlReport, hit, signals))
+        })
+        .collect()
+}
+
+async fn credential_sets(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT cs.id, cs.env::text AS env, cs.owner_type::text AS owner_type, \
+                cs.external_merchant_id, cs.status::text AS status, cs.updated_at, \
+                g.code AS gateway_code, g.name AS gateway_name \
+           FROM credential_sets cs \
+           JOIN gateways g ON g.id = cs.gateway_id \
+          WHERE true",
+    );
+    if let Some(status) = scoped_status(SearchType::CredentialSet, parsed.scoped_status.as_deref())
+    {
+        builder.push(" AND cs.status::text = ").push_bind(status);
+    }
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "cs.id", parse_uuid(&parsed.term));
+    or_like(
+        &mut builder,
+        &mut first,
+        "cs.external_merchant_id",
+        &parsed.term,
+    );
+    or_like(&mut builder, &mut first, "g.code", &parsed.term);
+    or_like(&mut builder, &mut first, "g.name", &parsed.term);
+    builder
+        .push(") ORDER BY cs.updated_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let env: String = row.try_get("env")?;
+            let owner_type: String = row.try_get("owner_type")?;
+            let external_merchant_id: Option<String> = opt(row, "external_merchant_id")?;
+            let status: String = row.try_get("status")?;
+            let updated = millis(row.try_get("updated_at")?);
+            let gateway_code: String = row.try_get("gateway_code")?;
+            let gateway_name: String = row.try_get("gateway_name")?;
+            let title = format!("{gateway_name} ({gateway_code}) · {env}");
+            let subtitle = compact(&[Some(owner_type.as_str()), external_merchant_id.as_deref()]);
+            let reference = external_merchant_id
+                .clone()
+                .unwrap_or_else(|| id.to_string());
+            let mut signals = MatchSignals::new()
+                .exact(id.to_string())
+                .primary(gateway_code)
+                .primary(gateway_name)
+                .at(updated);
+            if let Some(external) = external_merchant_id.as_deref() {
+                signals = signals.exact(external);
+            }
+            let mut hit = SearchHit::new(id.to_string(), title)
+                .with_reference(reference)
+                .with_status(status);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(
+                SearchType::CredentialSet,
+                hit,
+                signals,
+            ))
+        })
+        .collect()
+}
+
+async fn audit_logs(
+    pool: &PgPool,
+    parsed: &pg_search::ParsedSearchQuery,
+    take: i64,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let mut builder = QueryBuilder::new(
+        "SELECT al.id, al.action, al.entity_type, al.entity_id, al.created_at, \
+                u.email AS actor_email, al.role \
+           FROM audit_log al \
+           JOIN users u ON u.id = al.actor_id \
+          WHERE true",
+    );
+    builder.push(" AND (");
+    let mut first = true;
+    or_id(&mut builder, &mut first, "al.id", parse_uuid(&parsed.term));
+    or_like(&mut builder, &mut first, "al.action", &parsed.term);
+    or_like(&mut builder, &mut first, "al.entity_type", &parsed.term);
+    or_like(&mut builder, &mut first, "al.entity_id", &parsed.term);
+    or_like(&mut builder, &mut first, "u.email", &parsed.term);
+    builder
+        .push(") ORDER BY al.created_at DESC LIMIT ")
+        .push_bind(take);
+    let rows = builder.build().fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let action: String = row.try_get("action")?;
+            let entity_type: String = row.try_get("entity_type")?;
+            let entity_id: String = row.try_get("entity_id")?;
+            let created = millis(row.try_get("created_at")?);
+            let actor_email: String = row.try_get("actor_email")?;
+            let role: String = row.try_get("role")?;
+            let title = format!("{action} ({entity_type})");
+            let target_label = (!entity_id.is_empty()).then(|| format!("Target: {entity_id}"));
+            let subtitle = compact(&[
+                Some(actor_email.as_str()),
+                target_label.as_deref(),
+                Some(role.as_str()),
+            ]);
+            let reference = if entity_id.is_empty() {
+                id.to_string()
+            } else {
+                entity_id.clone()
+            };
+            let signals = MatchSignals::new()
+                .exact(id.to_string())
+                .exact(entity_id.clone())
+                .exact(actor_email)
+                .exact(action.clone())
+                .primary(entity_type)
+                .secondary(role)
+                .at(created);
+            let mut hit = SearchHit::new(id.to_string(), title).with_reference(reference);
+            if let Some(subtitle) = subtitle {
+                hit = hit.with_subtitle(subtitle);
+            }
+            Ok(SearchCandidate::new(SearchType::AuditLog, hit, signals))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_registered_provider_has_sql() {
+        assert_eq!(IMPLEMENTED.len(), pg_search::all_ordered().len());
+        for provider in pg_search::all_ordered() {
+            assert!(implemented(*provider), "{provider} is not implemented");
+        }
+    }
+
+    #[test]
+    fn status_filters_match_the_prisma_enums() {
+        assert_eq!(
+            scoped_status(SearchType::OperatorCase, Some("RESOLVED")).as_deref(),
+            Some("RESOLVED")
+        );
+        assert!(scoped_status(SearchType::OperatorCase, Some("CLOSED")).is_none());
+        assert_eq!(
+            scoped_status(SearchType::AmlScreening, Some("CONFIRMED_MATCH")).as_deref(),
+            Some("CONFIRMED_MATCH")
+        );
+        assert_eq!(
+            scoped_status(SearchType::AmlRule, Some("INACTIVE")).as_deref(),
+            Some("INACTIVE")
+        );
+        assert_eq!(
+            scoped_status(SearchType::AmlReport, Some("SUBMITTED")).as_deref(),
+            Some("SUBMITTED")
+        );
+    }
 }

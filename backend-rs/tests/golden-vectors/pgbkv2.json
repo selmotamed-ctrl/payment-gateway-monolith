@@ -1,0 +1,68 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "deploy/backup-daemon/src/cryptoEnvelope.ts: PGBKv2 envelope constants, masterKeyFromHex validation, manifest key = HKDF-SHA256(master, salt 'pg-backup-v2-catalog', info 'manifest-hmac-sha256', 32), payload key = HKDF-SHA256(master, salt, 'pg-backup-v2:payload:<target>:<id>', 32), signText/signManifest = hex HMAC-SHA256(manifestKey, payload) where the manifest payload is stableJson(manifest without signature), and verifyManifestSignature. Fixed master, salt, manifest and text.",
+  "envelopeMagic": "PGBKv2",
+  "envelopeVersion": 2,
+  "headerBytes": 35,
+  "saltBytes": 16,
+  "ivBytes": 12,
+  "tagBytes": 16,
+  "cases": [
+    {
+      "id": "pgbkv2-01-keys",
+      "kind": "keys",
+      "masterKeyHex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      "payloadSaltHex": "ffeeddccbbaa99887766554433221100",
+      "payloadTarget": "pg",
+      "payloadId": "backup-1",
+      "manifestKeyHex": "24eba2b954b98623c5e3d157d29b36f007cca83d7ccf3fcbe4c802d4c587091b",
+      "payloadKeyHex": "1e174944e459d4ea67be2baa968b5d79aec9c918bb9df98f534aa0ca56540350"
+    },
+    {
+      "id": "pgbkv2-02-sign-text",
+      "kind": "signText",
+      "text": "catalog:{\"backups\":1}",
+      "signature": "9ae620f235e79e67ccba68efb3f9e30cc25898aa8c90afd937fc4606f206e9da"
+    },
+    {
+      "id": "pgbkv2-03-manifest",
+      "kind": "manifest",
+      "manifest": {
+        "schemaVersion": 2,
+        "backupId": "bk-2026-11-29-001",
+        "target": "pg",
+        "kind": "full",
+        "engine": "pg-native",
+        "clusterTopology": "single",
+        "startedAt": "2026-11-29T00:00:00.000Z",
+        "completedAt": "2026-11-29T00:01:00.000Z",
+        "startLsn": "0/0",
+        "endLsn": "0/16B6C50",
+        "uncompressedBytes": 1024,
+        "compressedBytes": 512,
+        "sha256Plaintext": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256Ciphertext": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "encryption": {
+          "algorithm": "AES-256-GCM",
+          "kdf": "HKDF-SHA256",
+          "saltHex": "ffeeddccbbaa99887766554433221100",
+          "ivHex": "000000000000000000000000",
+          "authTagHex": "cccccccccccccccccccccccccccccccc"
+        },
+        "storageTargets": [
+          "local",
+          "s3"
+        ]
+      },
+      "manifestPayload": "{\"backupId\":\"bk-2026-11-29-001\",\"clusterTopology\":\"single\",\"completedAt\":\"2026-11-29T00:01:00.000Z\",\"compressedBytes\":512,\"encryption\":{\"algorithm\":\"AES-256-GCM\",\"authTagHex\":\"cccccccccccccccccccccccccccccccc\",\"ivHex\":\"000000000000000000000000\",\"kdf\":\"HKDF-SHA256\",\"saltHex\":\"ffeeddccbbaa99887766554433221100\"},\"endLsn\":\"0/16B6C50\",\"engine\":\"pg-native\",\"kind\":\"full\",\"schemaVersion\":2,\"sha256Ciphertext\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"sha256Plaintext\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"startLsn\":\"0/0\",\"startedAt\":\"2026-11-29T00:00:00.000Z\",\"storageTargets\":[\"local\",\"s3\"],\"target\":\"pg\",\"uncompressedBytes\":1024}",
+      "signature": "4a4a25f07ddbb0609ac898ff581b647d62276f679225e9643c6d8b7dde2efdec",
+      "verifies": true
+    },
+    {
+      "id": "pgbkv2-04-invalid-hex",
+      "kind": "invalidMaster",
+      "input": "zz",
+      "error": "encryption key must be an even-length hex string of at least 16 bytes"
+    }
+  ]
+}

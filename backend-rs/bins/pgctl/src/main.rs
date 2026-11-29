@@ -13,12 +13,17 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod cli;
 mod commands;
+mod commands_firewall;
+mod commands_local;
 mod commands_ops;
 mod commands_provision;
 mod commands_release;
+mod commands_secrets;
 mod pki;
+mod provision_exec;
 mod redact;
 mod release;
+mod secrets;
 mod ssh;
 mod state;
 mod util;

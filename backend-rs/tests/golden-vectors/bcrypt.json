@@ -1,0 +1,132 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "bcryptjs hashSync(password, fixed salt) and compareSync. bcrypt truncates the password after 72 bytes; `$2a$` and `$2b$` prefixes and the cost are preserved. The generator asserts two hashes with the same salt are identical.",
+  "cases": [
+    {
+      "id": "bcrypt-01",
+      "password": "",
+      "salt": "$2a$10$N9qo8uLOickgx2ZMRZoMye",
+      "hash": "$2a$10$N9qo8uLOickgx2ZMRZoMyemRB6uo0xi1q364bzOiSV8XW5M72WqtC",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-02",
+      "password": "correct horse battery staple",
+      "salt": "$2a$10$N9qo8uLOickgx2ZMRZoMye",
+      "hash": "$2a$10$N9qo8uLOickgx2ZMRZoMyehtJ/whDdsI.d1w/JqKiOrDw8pCT0JLG",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-03",
+      "password": "pässwörd-مرحبا",
+      "salt": "$2a$10$N9qo8uLOickgx2ZMRZoMye",
+      "hash": "$2a$10$N9qo8uLOickgx2ZMRZoMyeHaCpuA4aKOC97keIE05/9M/nsXQ3rra",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-04",
+      "password": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "salt": "$2a$10$N9qo8uLOickgx2ZMRZoMye",
+      "hash": "$2a$10$N9qo8uLOickgx2ZMRZoMyeuVUqf41oUgx38oWRWipaGqdGuVMFPOa",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-05",
+      "password": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "salt": "$2a$10$N9qo8uLOickgx2ZMRZoMye",
+      "hash": "$2a$10$N9qo8uLOickgx2ZMRZoMye5mlC/WoAmNnGP3YkHGchsBkco85S4ZC",
+      "compares": true,
+      "wrongCompares": true,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-06",
+      "password": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "salt": "$2a$10$N9qo8uLOickgx2ZMRZoMye",
+      "hash": "$2a$10$N9qo8uLOickgx2ZMRZoMye5mlC/WoAmNnGP3YkHGchsBkco85S4ZC",
+      "compares": true,
+      "wrongCompares": true,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-07",
+      "password": "x",
+      "salt": "$2a$10$N9qo8uLOickgx2ZMRZoMye",
+      "hash": "$2a$10$N9qo8uLOickgx2ZMRZoMyejCki5x.9vK3TW5Sf9xmjs1nHnIHO0xK",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-08",
+      "password": "",
+      "salt": "$2b$10$abcdefghijklmnopqrstuu",
+      "hash": "$2b$10$abcdefghijklmnopqrstuujr5dF95nlffmIUNubpV71FPx1zncrEm",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-09",
+      "password": "correct horse battery staple",
+      "salt": "$2b$10$abcdefghijklmnopqrstuu",
+      "hash": "$2b$10$abcdefghijklmnopqrstuuGGgFFcYeueaAql8Z7U7CnCTRw4DR77W",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-10",
+      "password": "pässwörd-مرحبا",
+      "salt": "$2b$10$abcdefghijklmnopqrstuu",
+      "hash": "$2b$10$abcdefghijklmnopqrstuugNpzhhhtElxi0eoZuGwkRZDufBvmzVO",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-11",
+      "password": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "salt": "$2b$10$abcdefghijklmnopqrstuu",
+      "hash": "$2b$10$abcdefghijklmnopqrstuu0iam/g6zNGCTKaTNiEybnTS.FFDnl3m",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-12",
+      "password": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "salt": "$2b$10$abcdefghijklmnopqrstuu",
+      "hash": "$2b$10$abcdefghijklmnopqrstuuiYfj.JCH/8Hff5KmeyaPABzfEqwvS.a",
+      "compares": true,
+      "wrongCompares": true,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-13",
+      "password": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "salt": "$2b$10$abcdefghijklmnopqrstuu",
+      "hash": "$2b$10$abcdefghijklmnopqrstuuiYfj.JCH/8Hff5KmeyaPABzfEqwvS.a",
+      "compares": true,
+      "wrongCompares": true,
+      "rounds": 10
+    },
+    {
+      "id": "bcrypt-14",
+      "password": "x",
+      "salt": "$2b$10$abcdefghijklmnopqrstuu",
+      "hash": "$2b$10$abcdefghijklmnopqrstuu4T826PRnz0Hu6YlprUuxkZxOOj5Fw5S",
+      "compares": true,
+      "wrongCompares": false,
+      "rounds": 10
+    }
+  ]
+}

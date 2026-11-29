@@ -20,7 +20,9 @@
 
   "features": {
     // Vue/Vite toolchain needs Node ^20.19 or >=22.12.
-    "ghcr.io/devcontainers/features/node:1": { "version": "22" }
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    // The Rust/ntex port and its verification gates (cargo fmt/clippy/nextest/deny).
+    "ghcr.io/devcontainers/features/rust:1": { "version": "1.100.1", "profile": "minimal" }
   },
 
   "postCreateCommand": "bash .devcontainer/post-create.sh",
@@ -52,7 +54,9 @@
         "oxc.oxc-vscode",
         "Prisma.prisma",
         "ms-playwright.playwright",
-        "ckolkman.vscode-postgres"
+        "ckolkman.vscode-postgres",
+        "rust-lang.rust-analyzer",
+        "vadimcn.vscode-lldb"
       ],
       "settings": {
         "typescript.tsdk": "node_modules/typescript/lib",

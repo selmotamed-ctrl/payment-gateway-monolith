@@ -1363,21 +1363,105 @@ impl RestoreDrillRunner {
                 }
             }
         };
-        match verify_manifest_parity(repository, &restored).await {
-            Ok(Some((ok, detail))) => DrillCheckResult {
-                ok,
-                detail: format!(
-                    "{detail}; encrypted blob decryption sample is not ported (documented gap)"
-                ),
-            },
-            Ok(None) => DrillCheckResult {
-                ok: true,
-                detail: "no object-storage backup manifest was recorded at backup time".to_owned(),
-            },
-            Err(error) => DrillCheckResult {
+        let manifest_detail = match verify_manifest_parity(repository, &restored).await {
+            Ok(Some((true, detail))) => format!("; {detail}"),
+            Ok(Some((false, detail))) => return DrillCheckResult { ok: false, detail },
+            Ok(None) => {
+                "; no object-storage backup manifest was recorded at backup time".to_owned()
+            }
+            Err(error) => {
+                return DrillCheckResult {
+                    ok: false,
+                    detail: error,
+                }
+            }
+        };
+        // Decrypt a bounded sample of the restored ACTIVE rows straight from the BACKUP
+        // repository (not the live vault) with the escrowed keyring. This is the proof that the
+        // escrow and the blob copy are usable after the production environment is gone.
+        let sample = self
+            .psql(
+                &crate::object_storage::sample_query(config.object_storage_drill_sample),
+                &config.pg_primary_db_name,
+                "postgres_core",
+                dedicated_audit,
+                core_port,
+                audit_port,
+            )
+            .await;
+        if sample.code != 0 {
+            return DrillCheckResult {
                 ok: false,
-                detail: error,
-            },
+                detail: format!(
+                    "object sample query failed: {}",
+                    sample.stderr.trim().chars().take(200).collect::<String>()
+                ),
+            };
+        }
+        let rows = match crate::object_storage::parse_sample_objects(&sample.stdout) {
+            Ok(rows) => rows,
+            Err(error) => {
+                return DrillCheckResult {
+                    ok: false,
+                    detail: error,
+                }
+            }
+        };
+        if rows.is_empty() {
+            return DrillCheckResult {
+                ok: true,
+                detail: format!("no ACTIVE storage objects to sample{manifest_detail}"),
+            };
+        }
+        let mut verified = 0usize;
+        for object in &rows {
+            let key = match crate::object_storage::escrow_key_for_version(
+                repository,
+                &config.encryption_key_hex,
+                object.kek_key_version,
+            )
+            .await
+            {
+                Ok(key) => key,
+                Err(error) => {
+                    return DrillCheckResult {
+                        ok: false,
+                        detail: format!("object {} failed its escrow check: {error}", object.id),
+                    }
+                }
+            };
+            let blob_key =
+                crate::object_storage::object_blob_key(&object.bucket, &object.storage_key);
+            let outcome = repository
+                .get_buffer_verified(&blob_key, |bytes| {
+                    crate::object_storage::decrypt_object(object, bytes, &key).map(|_| ())
+                })
+                .await;
+            match outcome {
+                Ok(Some(_)) => verified += 1,
+                Ok(None) => {
+                    return DrillCheckResult {
+                        ok: false,
+                        detail: format!("the backup repository is missing {}", object.storage_key),
+                    }
+                }
+                Err(error) => {
+                    return DrillCheckResult {
+                        ok: false,
+                        detail: format!(
+                            "object {} failed its decryption check: {error}",
+                            object.id
+                        ),
+                    }
+                }
+            }
+        }
+        DrillCheckResult {
+            ok: true,
+            detail: format!(
+                "decrypted and verified {verified}/{} sampled object(s){manifest_detail}",
+                rows.len()
+            ),
         }
     }
 }

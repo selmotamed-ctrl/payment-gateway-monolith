@@ -373,16 +373,34 @@ pub async fn simulate_spec(input: &Value, options: &SimulateOptions<'_>) -> Veri
 
     // ---- Layer 4: collision ------------------------------------------------
     let mut collision: Option<CollisionResult> = None;
-    let collision_passed = true;
+    let mut collision_passed = true;
+    let mut collision_error: Option<SpecDiagnostic> = None;
     if semantics.valid {
         if let Some(checker) = options.collision_checker {
-            collision = checker.check(&spec).await.ok();
+            match checker.check(&spec).await {
+                Ok(result) => collision = Some(result),
+                Err(error) => {
+                    // The route pre-checks the database before calling the simulator (a failure is
+                    // a 500, like the TS throw). A direct library caller still must not see a fake
+                    // Layer 4 pass when the checker fails.
+                    collision_passed = false;
+                    collision_error = Some(diagnostic(
+                        "",
+                        "COLLISION_CHECK_FAILED",
+                        format!("The collision check could not run: {error}"),
+                        "Retry the verification; if the database is unavailable the platform cannot prove the gateway and rail codes are free.",
+                    ));
+                }
+            }
         }
     }
 
     let mut errors = semantics.errors.clone();
     errors.extend(vector_errors.iter().cloned());
-    let valid = semantics.valid && vector_errors.is_empty();
+    if let Some(error) = &collision_error {
+        errors.push(error.clone());
+    }
+    let valid = semantics.valid && vector_errors.is_empty() && collision_passed;
     let passed_vectors = vector_results.iter().filter(|result| result.passed).count();
     let mut phases: Vec<String> = Vec::new();
     for flow in &spec.flows {
@@ -420,7 +438,7 @@ pub async fn simulate_spec(input: &Value, options: &SimulateOptions<'_>) -> Veri
                 layer: 4,
                 name: LAYER_NAMES[3].to_owned(),
                 passed: collision_passed,
-                error_count: 0,
+                error_count: usize::from(collision_error.is_some()),
                 warning_count: 0,
             },
         ],
@@ -449,7 +467,13 @@ pub async fn simulate_spec(input: &Value, options: &SimulateOptions<'_>) -> Veri
         errors,
         warnings: semantics.warnings,
         collision,
-        ai_repair_prompt: (!valid).then(|| build_repair_prompt(&semantics.errors, &vector_errors)),
+        ai_repair_prompt: (!valid).then(|| {
+            let mut prompt_errors = vector_errors.clone();
+            if let Some(error) = &collision_error {
+                prompt_errors.push(error.clone());
+            }
+            build_repair_prompt(&semantics.errors, &prompt_errors)
+        }),
         normalized_spec: Some(spec),
     }
 }

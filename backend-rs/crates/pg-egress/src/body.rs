@@ -245,6 +245,8 @@ pub enum BodyError {
     InvalidFieldName,
     #[error("A multipart filename cannot contain CR, LF or a double quote")]
     InvalidFilename,
+    #[error("A multipart part content type cannot contain CR, LF or a double quote")]
+    InvalidContentType,
 }
 
 impl BodyError {
@@ -278,6 +280,9 @@ fn serialize_multipart(body: &MultipartBody) -> Result<(Vec<u8>, String), BodyEr
     for file in &body.files {
         assert_mime_safe(&file.field, BodyError::InvalidFieldName)?;
         assert_mime_safe(&file.filename, BodyError::InvalidFilename)?;
+        // The content type is written into the part header verbatim; an unvalidated CRLF would
+        // let a caller inject extra part headers or terminate the part early.
+        assert_mime_safe(&file.content_type, BodyError::InvalidContentType)?;
         output.extend_from_slice(
             format!(
                 "--{boundary}\r\ncontent-disposition: form-data; name=\"{}\"; filename=\"{}\"\r\ncontent-type: {}\r\n\r\n",
@@ -395,6 +400,14 @@ mod tests {
                 .prepare()
                 .expect_err("filename"),
             BodyError::InvalidFilename
+        );
+        let body =
+            MultipartBody::new().file("f", "r.txt", "text/plain\r\nx-injected: 1", Vec::new());
+        assert_eq!(
+            RequestBody::Multipart(body)
+                .prepare()
+                .expect_err("content type"),
+            BodyError::InvalidContentType
         );
     }
 

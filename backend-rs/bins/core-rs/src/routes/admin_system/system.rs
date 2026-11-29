@@ -323,11 +323,20 @@ pub async fn jobs(state: &AppState, request: &HttpRequest) -> Result<Value, ApiE
     ))
 }
 
+/// TS removes `cursor` from the outbox query: the ids are BigInt, so the route pages by offset
+/// only (adminSystem.ts:242) and answers with a page-only envelope (no `nextCursor`).
+fn without_outbox_cursor(
+    mut raw: serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    raw.remove("cursor");
+    raw
+}
+
 /// `GET /internal/admin/system/outbox`.
 pub async fn outbox(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
     let params = Params::parse(request.query_string());
     let published = boolean_filter(&params, "published")?;
-    let raw = raw_query(request);
+    let raw = without_outbox_cursor(raw_query(request));
     let spec = pg_db::ListSpec::default()
         .with_date(pg_db::DateFilter::new("createdAt", "createdAt"))
         .with_sortable("createdAt", "createdAt")
@@ -373,7 +382,6 @@ pub async fn outbox(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
         .map_err(crate::auth::db_error)?;
     let now = Utc::now();
     let mut events = Vec::with_capacity(rows.len());
-    let mut source = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: i64 = row
             .try_get("id")
@@ -410,17 +418,14 @@ pub async fn outbox(state: &AppState, request: &HttpRequest) -> Result<Value, Ap
                 |_| Value::Null,
             ),
         }));
-        source.push(vec![
-            pg_db::CursorValue::Date(iso_tz(created_at)),
-            pg_db::CursorValue::Numeric(id.to_string()),
-        ]);
     }
+    // Page-only envelope (no `nextCursor`): TS passes `{page, pageSize}` to `listResponse`.
     Ok(list_response(
         "outbox",
         Value::Array(events),
         total,
         &built,
-        &source,
+        &[],
     ))
 }
 
@@ -884,5 +889,15 @@ mod tests {
     fn template_variables_are_deduplicated_in_document_order() {
         let names = template_variables(Some("Hello {{name}}"), "{{code}} {{name}}");
         assert_eq!(names, vec!["name".to_owned(), "code".to_owned()]);
+    }
+
+    #[test]
+    fn the_outbox_ignores_a_client_cursor() {
+        let mut raw = serde_json::Map::new();
+        raw.insert("cursor".to_owned(), Value::String("stale".to_owned()));
+        raw.insert("topic".to_owned(), Value::String("payment".to_owned()));
+        let raw = without_outbox_cursor(raw);
+        assert!(!raw.contains_key("cursor"));
+        assert_eq!(raw.get("topic"), Some(&Value::String("payment".to_owned())));
     }
 }

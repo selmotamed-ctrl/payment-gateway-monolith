@@ -268,6 +268,9 @@ impl EdgeService {
             rate_limited_response(
                 EdgeFailure::rate_limited("Too many checkout requests, please retry later"),
                 decision,
+                self.config.pay_rate_limit_window.as_secs().max(1),
+                // `checkout-back/api/public/pay.ts` uses `standardHeaders: true`.
+                true,
             )
         })
     }
@@ -336,9 +339,13 @@ impl EdgeService {
             .inbound_client_limiter
             .check(&keys.client, client_limit);
         if !client_decision.allowed {
+            // `checkout-back/api/public/inbound.ts` sets `standardHeaders: false` on the coarse
+            // per-address ceiling, so it emits no `RateLimit-*` and no `Retry-After`.
             return rate_limited_response(
                 EdgeFailure::rate_limited("Inbound webhook rate limit exceeded"),
                 client_decision,
+                self.config.inbound_rate_limit_window.as_secs().max(1),
+                false,
             );
         }
         let channel_decision = self
@@ -348,6 +355,8 @@ impl EdgeService {
             return rate_limited_response(
                 EdgeFailure::rate_limited("Inbound webhook rate limit exceeded"),
                 channel_decision,
+                self.config.inbound_rate_limit_window.as_secs().max(1),
+                true,
             );
         }
 
@@ -678,8 +687,11 @@ impl EdgeService {
             self.config.pay_rate_limit_max,
         );
         if !decision.allowed {
-            return Err(EdgeFailure::rate_limited(
-                "Too many return callbacks, please retry later",
+            return Ok(rate_limited_response(
+                EdgeFailure::rate_limited("Too many return callbacks, please retry later"),
+                decision,
+                self.config.pay_rate_limit_window.as_secs().max(1),
+                true,
             ));
         }
         let path = format!(
@@ -737,8 +749,13 @@ impl EdgeService {
             self.config.pay_rate_limit_max,
         );
         if !decision.allowed {
-            return Err(EdgeFailure::rate_limited(
-                "Too many certificate verification requests, please retry later",
+            return Ok(rate_limited_response(
+                EdgeFailure::rate_limited(
+                    "Too many certificate verification requests, please retry later",
+                ),
+                decision,
+                self.config.pay_rate_limit_window.as_secs().max(1),
+                true,
             ));
         }
         let path = format!(
@@ -906,13 +923,32 @@ fn map_pool_error(error: PoolError) -> EdgeFailure {
     EdgeFailure::new(error.status(), error.code(), error.message())
 }
 
-fn rate_limited_response(failure: EdgeFailure, decision: RateDecision) -> HttpResponse {
+/// Render a refused limiter with the `express-rate-limit` headers.
+///
+/// `standard` mirrors the TS `standardHeaders` option: `true` (every checkout limiter except the
+/// coarse inbound per-address ceiling) emits `RateLimit-Policy`/`-Limit`/`-Remaining`/`-Reset`
+/// plus `Retry-After`; `false` emits nothing at all.
+fn rate_limited_response(
+    failure: EdgeFailure,
+    decision: RateDecision,
+    window_seconds: u64,
+    standard: bool,
+) -> HttpResponse {
     let mut response = HttpResponse::builder(StatusCode::TOO_MANY_REQUESTS);
-    response.header("ratelimit-limit", decision.limit.to_string());
-    response.header("ratelimit-remaining", decision.remaining.to_string());
-    response.header("ratelimit-reset", decision.retry_after_seconds.to_string());
-    if decision.retry_after_seconds > 0 {
-        response.header("retry-after", decision.retry_after_seconds.to_string());
+    for (name, value) in pg_edge::rate_limit::standard_headers(
+        standard,
+        decision.limit,
+        decision.remaining,
+        decision.retry_after_seconds,
+        window_seconds,
+        true,
+    ) {
+        if let (Ok(name), Ok(value)) = (
+            ntex::http::header::HeaderName::from_bytes(name.as_bytes()),
+            ntex::http::header::HeaderValue::from_str(&value),
+        ) {
+            response.header(name, value);
+        }
     }
     let body = serde_json::to_vec(&failure.envelope()).unwrap_or_else(|_| {
         br#"{"code":"SERVER_ERROR","message":"Unexpected server error"}"#.to_vec()

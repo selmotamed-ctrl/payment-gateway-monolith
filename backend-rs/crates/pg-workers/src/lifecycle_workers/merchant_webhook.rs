@@ -53,7 +53,9 @@ const DAY_MS: i64 = 86_400_000;
 /// A validated destination for one attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedTarget {
-    /// The pinned address the socket must connect to.
+    /// The pinned address the socket must connect to, as `IP:port` (an IPv6 literal is
+    /// bracketed). The transport parses it as a `SocketAddr`; a bare IP would fail the parse and
+    /// silently fall back to a second DNS lookup, defeating the SSRF pinning.
     pub address: String,
     /// The TLS server name (never set for an IP literal).
     pub server_name: Option<String>,
@@ -66,13 +68,19 @@ pub struct PinnedTarget {
 impl PinnedTarget {
     fn from_resolved(resolved: &ResolvedTarget) -> Self {
         Self {
-            address: resolved.pinned.to_string(),
+            address: pinned_address(resolved.pinned, resolved.port),
             server_name: resolved.tls_server_name().map(str::to_owned),
             host_header: resolved.host_header(),
             port: resolved.port,
             secure: resolved.secure,
         }
     }
+}
+
+/// `IP:port` for the transport's `SocketAddr` pin (IPv6 literals are bracketed).
+#[must_use]
+pub fn pinned_address(ip: std::net::IpAddr, port: u16) -> String {
+    std::net::SocketAddr::new(ip, port).to_string()
 }
 
 /// One signed request of the sender.
@@ -831,6 +839,18 @@ mod tests {
         assert_eq!(webhook_url_port("https://[::1]:8443/hook"), Some(8443));
         assert_eq!(webhook_url_port("not a url"), None);
         assert_eq!(webhook_url_port("https://example.com:notaport/hook"), None);
+    }
+
+    #[test]
+    fn the_pinned_address_carries_the_port_and_parses_as_a_socket_addr() {
+        for ip in ["203.0.113.10", "::1"] {
+            let address = pinned_address(ip.parse().expect("ip"), 8443);
+            assert!(
+                address.parse::<std::net::SocketAddr>().is_ok(),
+                "{ip}: {address}"
+            );
+            assert!(address.ends_with(":8443"));
+        }
     }
 
     #[test]

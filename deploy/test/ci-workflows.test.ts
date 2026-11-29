@@ -44,6 +44,40 @@ describe("GAP-014 CI and legacy deploy workflows", () => {
     expect(matrix).not.toContain("- core-back");
   });
 
+  test("the Rust job runs against PostgreSQL 18 and Redis and cannot silently skip", () => {
+    const ci = read(".github/workflows/ci.yml");
+    const job = ci.slice(ci.indexOf("\n  rust:"), ci.indexOf("\n  ui:"));
+    expect(job.length).toBeGreaterThan(0);
+    expect(job).toContain("image: postgres:18");
+    expect(job).toContain("55432:5432");
+    expect(job).toContain("image: redis:7");
+    expect(job).toContain("56379:6379");
+    for (const step of [
+      "cargo fmt --all --check",
+      "cargo clippy --workspace --all-targets -- -D warnings",
+      "cargo deny check",
+      "cargo run -p core-rs -- migrate deploy",
+      "cargo nextest run --workspace --no-fail-fast",
+      "cargo test --workspace --doc",
+      "REQUIRE_DB_TESTS",
+    ]) {
+      expect(job).toContain(step);
+    }
+  });
+
+  test("the Rust route/transcript/golden gates are part of CI", () => {
+    const ci = read(".github/workflows/ci.yml");
+    for (const gate of [
+      "backend-rs/tools/route-inventory/index.ts --check",
+      "backend-rs/tools/golden/check.ts",
+      "backend-rs/tools/codegen/gen.ts --check",
+      "backend-rs/tools/seed-snapshot/gen.ts --check",
+      "backend-rs/tools/report-transcripts/gen.ts --check",
+    ]) {
+      expect(ci).toContain(gate);
+    }
+  });
+
   test("the companion workflow only receives its signing secrets on the default branch", () => {
     const companion = read(".github/workflows/companion.yml");
     for (const secret of ["ANDROID_KEYSTORE_BASE64", "COMPANION_CONTENT_SIGNING_KEY"]) {

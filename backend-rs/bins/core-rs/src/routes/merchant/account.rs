@@ -1941,6 +1941,35 @@ pub fn webhook_endpoints<'a>(
     })
 }
 
+/// The zod-shaped limit issue of `GET .../webhooks/deliveries`.
+fn webhook_limit_issue(code: &str, message: &str) -> ApiError {
+    ApiError::new(400, "VALIDATION_FAILED", "Validation failed").with_details(json!({
+        "issues": [{ "path": ["limit"], "code": code, "message": message }]
+    }))
+}
+
+/// `z.coerce.number().int().min(1).max(200)` for `GET .../webhooks/deliveries`.
+fn webhook_delivery_limit(raw: Option<&str>) -> Result<i64, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(50);
+    };
+    match raw.trim().parse::<i64>() {
+        Ok(value) if (1..=200).contains(&value) => Ok(value),
+        Ok(value) if value < 1 => Err(webhook_limit_issue(
+            "too_small",
+            "Number must be greater than or equal to 1",
+        )),
+        Ok(_) => Err(webhook_limit_issue(
+            "too_big",
+            "Number must be less than or equal to 200",
+        )),
+        Err(_) => Err(webhook_limit_issue(
+            "invalid_type",
+            "Expected number, received string",
+        )),
+    }
+}
+
 /// `GET /internal/merchant/webhooks/deliveries`.
 pub fn webhook_deliveries<'a>(
     state: &'a AppState,
@@ -1987,19 +2016,13 @@ pub fn webhook_deliveries<'a>(
                 );
             }
         }
-        let limit = match query_scalar(request, "limit").filter(|value| !value.is_empty()) {
-            None => 50,
-            Some(raw) => match raw.trim().parse::<i64>() {
-                Ok(value) => value.clamp(1, 200),
-                Err(_) => {
-                    return error_response(
-                        request,
-                        ApiError::new(400, "VALIDATION_FAILED", "Validation failed").with_details(json!({
-                            "issues": [{ "path": ["limit"], "code": "invalid_type", "message": "Expected number, received string" }]
-                        })),
-                    )
-                }
-            },
+        let limit = match webhook_delivery_limit(
+            query_scalar(request, "limit")
+                .filter(|value| !value.is_empty())
+                .as_deref(),
+        ) {
+            Ok(limit) => limit,
+            Err(error) => return error_response(request, error),
         };
         let before = match query_scalar(request, "before").filter(|value| !value.is_empty()) {
             None => None,
@@ -2146,5 +2169,34 @@ mod tests {
         assert_eq!(WEBHOOK_MAX_ATTEMPTS, 8);
         assert_eq!(WEBHOOK_RETRY_DELAYS_SECONDS.len(), 7);
         assert_eq!(WEBHOOK_EVENT_TYPES.len(), 9);
+    }
+
+    #[test]
+    fn webhook_delivery_limit_validates_instead_of_clamping() {
+        assert_eq!(webhook_delivery_limit(None).expect("default"), 50);
+        assert_eq!(webhook_delivery_limit(Some("1")).expect("min"), 1);
+        assert_eq!(webhook_delivery_limit(Some("200")).expect("max"), 200);
+        assert_eq!(
+            webhook_delivery_limit(Some("0"))
+                .expect_err("zero is too small")
+                .code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            webhook_delivery_limit(Some("201"))
+                .expect_err("201 is too big")
+                .details
+                .as_ref()
+                .and_then(|details| details["issues"][0]["code"].as_str()),
+            Some("too_big")
+        );
+        assert_eq!(
+            webhook_delivery_limit(Some("abc"))
+                .expect_err("not a number")
+                .details
+                .as_ref()
+                .and_then(|details| details["issues"][0]["code"].as_str()),
+            Some("invalid_type")
+        );
     }
 }

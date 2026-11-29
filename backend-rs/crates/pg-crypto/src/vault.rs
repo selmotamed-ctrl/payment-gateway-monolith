@@ -77,10 +77,20 @@ pub trait VaultKeyResolver: Send + Sync {
 }
 
 /// Environment-backed resolver (`KMS_KEYS_JSON`, `KMS_MASTER_KEY`).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct EnvironmentKeyResolver {
     source: BTreeMap<String, String>,
     material: OnceLock<Result<KeyMaterial, VaultError>>,
+}
+
+impl fmt::Debug for EnvironmentKeyResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never print `source` or the decoded key bytes: both are key material.
+        f.debug_struct("EnvironmentKeyResolver")
+            .field("keys", &self.source.len())
+            .field("material_loaded", &self.material.get().is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -147,19 +157,26 @@ impl VaultKeyResolver for EnvironmentKeyResolver {
 fn load_material(source: &BTreeMap<String, String>) -> Result<KeyMaterial, VaultError> {
     let mut direct = BTreeMap::new();
     let mut master = None;
-    if let Some(encoded) = source.get("KMS_KEYS_JSON") {
-        direct = parse_environment_keys(encoded)?;
+    // TS `if (encoded)`: an empty string is absent, a whitespace-only value is not.
+    match source.get("KMS_KEYS_JSON") {
+        Some(encoded) if !encoded.is_empty() => direct = parse_environment_keys(encoded)?,
+        _ => {}
     }
     if let Some(master_raw) = source.get("KMS_MASTER_KEY") {
         let trimmed = master_raw.trim();
-        if trimmed.starts_with('{') {
-            direct = parse_environment_keys(trimmed)?;
-        } else if let Some((key_id, encoded)) = trimmed.split_once(':') {
-            assert_valid_key_id(key_id)?;
-            let key = decode_strict_key(encoded)?;
-            direct.insert(key_id.to_owned(), key);
-        } else {
-            master = Some(normalize_master_key(trimmed.as_bytes())?);
+        // TS `if (!master) return`: a present-but-blank KMS_MASTER_KEY is ignored, so a
+        // deployment that supplies KMS_KEYS_JSON with an empty master key still works.
+        match trimmed {
+            "" => {}
+            value if value.starts_with('{') => direct = parse_environment_keys(value)?,
+            value => match value.split_once(':') {
+                Some((key_id, encoded)) => {
+                    assert_valid_key_id(key_id)?;
+                    let key = decode_strict_key(encoded)?;
+                    direct.insert(key_id.to_owned(), key);
+                }
+                None => master = Some(normalize_master_key(value.as_bytes())?),
+            },
         }
     }
     Ok(KeyMaterial {
@@ -253,8 +270,8 @@ impl<R: VaultKeyResolver> Vault<R> {
                 },
             )
             .map_err(|_| VaultError::AuthenticationFailed)?;
-        // aes-gcm appends the 16-byte tag.
-        let split = ciphertext.len() - 16;
+        // aes-gcm appends the 16-byte tag; `saturating_sub` keeps the impossible case panic-free.
+        let split = ciphertext.len().saturating_sub(16);
         let (body, tag) = ciphertext.split_at(split);
         Ok(format!(
             "{key_id}:{}:{}:{}",
@@ -379,5 +396,32 @@ mod tests {
     fn master_key_derivation_is_stable() {
         let master = normalize_master_key(b"a-master-key-that-is-not-32-bytes").expect("key");
         assert_eq!(master, sha256(b"a-master-key-that-is-not-32-bytes")[..]);
+    }
+
+    #[test]
+    fn a_blank_master_key_is_ignored_when_direct_keys_exist() {
+        let key = STANDARD.encode([7_u8; 32]);
+        let mut map = BTreeMap::new();
+        map.insert(
+            "KMS_KEYS_JSON".to_owned(),
+            format!(r#"{{"test-key":"{key}"}}"#),
+        );
+        map.insert("KMS_MASTER_KEY".to_owned(), "  ".to_owned());
+        let vault = Vault::new(EnvironmentKeyResolver::from_map(map));
+        let sealed = vault.encrypt_secret("hello", "test-key").expect("seal");
+        assert_eq!(vault.decrypt_secret(&sealed).expect("open"), "hello");
+    }
+
+    #[test]
+    fn the_resolver_debug_never_prints_key_material() {
+        let map = BTreeMap::from([(
+            "KMS_MASTER_KEY".to_owned(),
+            "super-secret-master-key-material".to_owned(),
+        )]);
+        let resolver = EnvironmentKeyResolver::from_map(map);
+        resolver.resolve_key("test-key").expect("derives");
+        let rendered = format!("{resolver:?}");
+        assert!(!rendered.contains("super-secret"), "{rendered}");
+        assert!(!rendered.contains("KMS_MASTER_KEY"), "{rendered}");
     }
 }

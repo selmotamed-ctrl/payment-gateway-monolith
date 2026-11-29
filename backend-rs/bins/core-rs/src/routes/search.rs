@@ -11,26 +11,20 @@
 //! - no unknown keys (strict object).
 //!
 //! Every staff request needs one of `STAFF_READ_AUTHORITIES` (OR semantics, like
-//! `requireAuthorities`). The response is the flat port shape of `pg-search`:
-//! `{query, items, total, partial}` where each item is
-//! `{provider, id, title, subtitle?, reference?, status?, merchantId?, operatorCaseId?, meta?, score,
-//! timestamp_ms}` ranked globally by `pg_search::rank_and_slice`.
+//! `requireAuthorities`). The response is the exact TS `GlobalSearchResponse`:
+//! `{query, groups:[{type, items, truncated}], total, tookMs, partial}`. Each provider is ranked
+//! and sliced independently (`rankAndSliceCandidates`), a group is emitted only when it has at
+//! least one item, and the group order is the registry execution order.
 //!
-//! Deviations of this slice (reported with the implementation):
+//! Remaining deviation (dependency, not a stub): providers run sequentially against the main pool.
+//! The TS `Promise.allSettled` runs them through `readThroughReplica`; the Rust `Pools` type has no
+//! replica router yet (P3-T02). A provider error still marks `partial` and is logged, exactly like
+//! the TS `allSettled` rejection path. The audit provider reads `audit_log` through the main pool
+//! because the dedicated audit-store port is not wired into this route; a dedicated-audit
+//! deployment therefore reports the audit provider as `partial` instead of returning rows.
 //!
-//! - The TS response is grouped (`{query, groups:[{type,items,truncated}], total, tookMs, partial}`).
-//!   The port uses the `pg-search` flat item list and a global limit instead of one group per
-//!   provider (the crate documents this shape).
-//! - Providers run sequentially against the main pool (the TS `Promise.allSettled` runs them in
-//!   parallel through the replica router; P3-T02 is not wired here).
-//! - `partial` is true when a provider query fails, and also when the caller explicitly asked for
-//!   a type whose SQL is not ported yet (`types:[…]` or a `type:` alias). Types are executed in
-//!   the TS registration order.
-//! - The audit provider is not ported (the `AuditStorePort` is a later slice); its absence does
-//!   not mark a default search partial.
-//! - Money in result labels is formatted from `rust_decimal` with two decimals, never through a
-//!   float (the TS helper goes through `Number(value).toFixed(2)`).
-//! - The search term and the results are never logged.
+//! Money in result labels is formatted from `rust_decimal` with two decimals, never through a
+//! float. The search term and the results are never logged.
 
 #![forbid(unsafe_code)]
 
@@ -40,13 +34,14 @@ mod providers;
 mod tests;
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use ntex::web::types::Payload;
 use ntex::web::HttpRequest;
 use pg_domain_auth::Principal;
 use pg_http::limits::json_limit_for;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, RateClass};
-use pg_search::{parse_query_with_limit, search_response, SearchType};
+use pg_search::{parse_query_with_limit, GlobalSearchResponse, SearchGroup, SearchType};
 use serde_json::{json, Value};
 
 use super::common;
@@ -305,7 +300,16 @@ pub fn search<'a>(
 ) -> HandlerFuture<'a> {
     Box::pin(async move {
         match search_inner(state, request, principal, payload).await {
-            Ok(value) => common::json_ok(&value),
+            Ok(value) => {
+                let mut response = common::json_ok(&value);
+                response.headers_mut().insert(
+                    ntex::http::header::CACHE_CONTROL,
+                    ntex::http::header::HeaderValue::from_static(
+                        "no-store, no-cache, must-revalidate",
+                    ),
+                );
+                response
+            }
             Err(error) => crate::http::error_response(request, error),
         }
     })
@@ -346,7 +350,8 @@ async fn search_inner(
 
     let actor = actor(principal);
     let take = i64::from(parsed_body.limit) * 3;
-    let mut candidates = Vec::new();
+    let started = Instant::now();
+    let mut groups = Vec::new();
     let mut partial = false;
     for provider in pg_search::all_ordered() {
         if let Some(allowed) = &allowed {
@@ -358,13 +363,26 @@ async fn search_inner(
             continue;
         }
         if !providers::implemented(*provider) {
+            // Every registered provider has SQL in this build. Keep the explicit-scope branch
+            // honest for a future provider that is temporarily disabled: the TS server would
+            // run it, so reporting it as `partial` is safer than silently returning nothing.
             if explicit_scope {
                 partial = true;
             }
             continue;
         }
         match providers::run(&state.pools.main, *provider, &parsed, actor, take).await {
-            Ok(mut found) => candidates.append(&mut found),
+            Ok(found) => {
+                let (ranked, truncated) =
+                    pg_search::rank_and_slice(&parsed, &found, parsed_body.limit as usize);
+                if !ranked.is_empty() {
+                    groups.push(SearchGroup {
+                        search_type: *provider,
+                        items: ranked.into_iter().map(|ranked| ranked.hit).collect(),
+                        truncated,
+                    });
+                }
+            }
             Err(error) => {
                 partial = true;
                 tracing::warn!(
@@ -375,49 +393,24 @@ async fn search_inner(
             }
         }
     }
-    let response = search_response(&parsed, &candidates, partial);
+    let took_ms = u64::try_from(started.elapsed().as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1);
+    let response = GlobalSearchResponse::new(parsed.raw.clone(), groups, took_ms, partial);
     Ok(response_json(&response))
 }
 
-/// The TS result field names (`SearchResultItem`) with the port's score and timestamp.
-fn ranked_json(ranked: &pg_search::RankedHit) -> Value {
-    let mut item = serde_json::Map::new();
-    item.insert("provider".to_owned(), json!(ranked.provider.as_str()));
-    item.insert("id".to_owned(), json!(ranked.hit.id));
-    item.insert("title".to_owned(), json!(ranked.hit.title));
-    if let Some(subtitle) = &ranked.hit.subtitle {
-        item.insert("subtitle".to_owned(), json!(subtitle));
-    }
-    if let Some(reference) = &ranked.hit.reference {
-        item.insert("reference".to_owned(), json!(reference));
-    }
-    if let Some(status) = &ranked.hit.status {
-        item.insert("status".to_owned(), json!(status));
-    }
-    if let Some(merchant_id) = &ranked.hit.merchant_id {
-        item.insert("merchantId".to_owned(), json!(merchant_id));
-    }
-    if let Some(case_id) = &ranked.hit.operator_case_id {
-        item.insert("operatorCaseId".to_owned(), json!(case_id));
-    }
-    if !ranked.hit.meta.is_empty() {
-        if let Ok(meta) = serde_json::to_value(&ranked.hit.meta) {
-            item.insert("meta".to_owned(), meta);
-        }
-    }
-    item.insert("score".to_owned(), json!(ranked.score));
-    item.insert("timestampMs".to_owned(), json!(ranked.timestamp_ms));
-    Value::Object(item)
-}
-
-/// `{query, items, total, partial}` with TS camelCase item fields.
-fn response_json(response: &pg_search::SearchResponse) -> Value {
-    let items: Vec<Value> = response.items.iter().map(ranked_json).collect();
-    json!({
-        "query": response.query,
-        "items": items,
-        "total": response.total,
-        "partial": response.partial,
+/// The exact TS contract: `{query, groups:[{type,items,truncated}], total, tookMs, partial}`.
+/// `SearchHit` serialises `merchantId`/`operatorCaseId` in camelCase and never carries a score.
+fn response_json(response: &GlobalSearchResponse) -> Value {
+    serde_json::to_value(response).unwrap_or_else(|_| {
+        json!({
+            "query": response.query,
+            "groups": [],
+            "total": 0,
+            "tookMs": response.took_ms,
+            "partial": response.partial,
+        })
     })
 }
 
@@ -513,28 +506,35 @@ mod unit {
     }
 
     #[test]
-    fn the_response_items_use_the_ts_field_names() {
+    fn the_response_uses_the_ts_group_contract() {
         let mut hit = pg_search::SearchHit::new("id-1", "ACME")
             .with_merchant("merchant-1")
             .with_reference("REF-1")
             .with_status("ACTIVE")
             .with_meta("count", pg_search::MetaValue::Integer(2));
         hit.operator_case_id = Some("case-1".to_owned());
-        let ranked = pg_search::RankedHit {
-            provider: SearchType::Merchant,
-            hit,
-            score: 900,
-            timestamp_ms: 1_700_000_000_000,
-        };
-        let response = pg_search::SearchResponse::new("acme", vec![ranked], false);
+        let response = GlobalSearchResponse::new(
+            "acme",
+            vec![SearchGroup {
+                search_type: SearchType::Merchant,
+                items: vec![hit],
+                truncated: true,
+            }],
+            3,
+            false,
+        );
         let wire = response_json(&response);
-        assert_eq!(wire["items"][0]["provider"], "merchant");
-        assert_eq!(wire["items"][0]["merchantId"], "merchant-1");
-        assert_eq!(wire["items"][0]["operatorCaseId"], "case-1");
-        assert_eq!(wire["items"][0]["timestampMs"], 1_700_000_000_000_i64);
-        assert_eq!(wire["items"][0]["meta"]["count"], 2);
-        assert!(wire["items"][0].get("merchant_id").is_none());
+        assert_eq!(wire["query"], "acme");
+        assert_eq!(wire["groups"][0]["type"], "merchant");
+        assert_eq!(wire["groups"][0]["truncated"], true);
+        assert_eq!(wire["groups"][0]["items"][0]["merchantId"], "merchant-1");
+        assert_eq!(wire["groups"][0]["items"][0]["operatorCaseId"], "case-1");
+        assert_eq!(wire["groups"][0]["items"][0]["meta"]["count"], 2);
+        assert!(wire["groups"][0]["items"][0].get("merchant_id").is_none());
+        assert!(wire["groups"][0]["items"][0].get("score").is_none());
+        assert!(wire["groups"][0]["items"][0].get("provider").is_none());
         assert_eq!(wire["total"], 1);
+        assert_eq!(wire["tookMs"], 3);
         assert_eq!(wire["partial"], false);
     }
 

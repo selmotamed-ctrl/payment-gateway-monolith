@@ -485,7 +485,14 @@ pub struct AdminEdge {
     /// nginx LAN listener (8443, never router-forwarded).
     pub nginx_port: u16,
     /// Public hostname when the admin portal is exposed through a vhost.
+    ///
+    /// Distinct from [`Self::domain`]: a public host is a TLS identity and must appear in
+    /// `tls.certbot_domains` in certbot mode, while the admin `server_name` is LAN-only.
     pub public_host: Option<String>,
+    /// Nginx `server_name` of the LAN admin vhost (`ADMIN_DOMAIN`), usually an internal name.
+    ///
+    /// Never added to `tls.certbot_domains`: the admin portal is not publicly resolvable.
+    pub domain: Option<String>,
 }
 
 impl Default for AdminEdge {
@@ -495,6 +502,7 @@ impl Default for AdminEdge {
             port: ports::ADMIN_BACK_PORT,
             nginx_port: ports::ADMIN_NGINX_LAN_PORT,
             public_host: None,
+            domain: None,
         }
     }
 }
@@ -887,8 +895,19 @@ pub struct Backup {
     pub access_key: Option<String>,
     /// Secret-key reference.
     pub secret_key: Option<String>,
-    /// Allow plaintext HTTP to the daemon/S3 (development only).
+    /// Allow plaintext HTTP to the backup daemon API (development only).
+    ///
+    /// This is the daemon's mTLS protocol, not the object store: the TS engine has two
+    /// independent switches (`BACKUP_ALLOW_INSECURE_HTTP` and
+    /// `BACKUP_S3_ALLOW_INSECURE_HTTP`). Conflating them made a managed MinIO (HTTP-only)
+    /// impossible in production, where the daemon flag must be false.
     pub allow_insecure_http: bool,
+    /// Allow plaintext HTTP to the S3/MinIO endpoint (a managed MinIO is HTTP-only).
+    pub s3_allow_insecure_http: bool,
+    /// Certificate CNs allowed on the daemon control plane (`BACKUP_ALLOWED_CLIENT_CNS`).
+    pub allowed_client_cns: Vec<String>,
+    /// Certificate CNs allowed on the WAL-only listener (`BACKUP_WAL_CLIENT_CNS`).
+    pub wal_client_cns: Vec<String>,
     /// Schedule.
     pub schedule: BackupSchedule,
     /// Retention.
@@ -906,6 +925,9 @@ impl Default for Backup {
             access_key: None,
             secret_key: None,
             allow_insecure_http: false,
+            s3_allow_insecure_http: false,
+            allowed_client_cns: Vec::new(),
+            wal_client_cns: Vec::new(),
             schedule: BackupSchedule::default(),
             retention: BackupRetention::default(),
         }
@@ -1071,9 +1093,10 @@ pub struct PgctlConfig {
     pub sandbox: Sandbox,
     /// Seeding.
     pub seed: Seed,
-    /// Imported `deploy.env` keys that have no TOML home. Never written to TOML, never carries a
-    /// secret value (the importer reports those names separately).
-    #[serde(skip)]
+    /// Imported `deploy.env` keys that have no TOML home, persisted verbatim under `[extra]` so
+    /// an import loses nothing. Never carries a secret value (the importer reports those names
+    /// separately, and `pgctl config import --secrets-out` writes their values to a 0600 file).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(skip)]
     pub extra: BTreeMap<String, String>,
 }
@@ -1286,15 +1309,10 @@ mod tests {
         let text = toml::to_string_pretty(&config).expect("serialisable");
         assert!(text.contains("impl = \"both\""), "{text}");
         let parsed: PgctlConfig = toml::from_str(&text).expect("parsable");
-        assert_eq!(
-            parsed,
-            PgctlConfig {
-                extra: BTreeMap::new(),
-                ..config
-            }
-        );
-        // `extra` is TOML-invisible by design.
-        assert!(!text.contains("ADMIN_SHOW_HELP_PANELS"));
+        // Imported keys with no TOML home round-trip under `[extra]`: an import is lossless.
+        assert_eq!(parsed, config);
+        assert!(text.contains("[extra]"), "{text}");
+        assert!(text.contains("ADMIN_SHOW_HELP_PANELS"), "{text}");
     }
 
     #[test]

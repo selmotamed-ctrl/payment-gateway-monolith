@@ -2,17 +2,19 @@
 //! access-log sink.
 //!
 //! Port of the storage/worker wiring of `core-back/index.ts:294-390` (`start`) restricted to what
-//! the P3 shell owns: no plane-fence check (the Fake Rails trigger is checked by the deploy), no
-//! communication bootstrap (P8) and no workers (P6).
+//! the P3 shell owns: no communication bootstrap (P8) and no workers (P6). The S-DB-01 schema gate
+//! and the v38 execution-plane fence run here, before any listener or worker exists.
 //!
 //! Boot order kept:
-//! 1. open the pools (main, audit, log, leader);
-//! 2. prove the leader-election endpoint preserves a session when workers are enabled
+//! 1. open the main pool, prove the schema window (`[N-1, N]`) and the process/database
+//!    execution-plane match;
+//! 2. open the remaining pools (audit, log, leader);
+//! 3. prove the leader-election endpoint preserves a session when workers are enabled
 //!    (`verifySessionSafety`);
-//! 3. connect Redis for session revocation and the realtime bus (a failure only disables the
+//! 4. connect Redis for session revocation and the realtime bus (a failure only disables the
 //!    fast paths);
-//! 4. install the process realtime bus and bridge the engine's `attempt:transition` sink to it;
-//! 5. start the access-log flusher.
+//! 5. install the process realtime bus and bridge the engine's `attempt:transition` sink to it;
+//! 6. start the access-log flusher.
 
 #![forbid(unsafe_code)]
 
@@ -62,6 +64,10 @@ pub enum StartupError {
     Leader(String),
     #[error("{0}")]
     SchemaGate(#[from] pg_db::SchemaGateError),
+    #[error("{0}")]
+    PlaneFence(String),
+    #[error("{0}")]
+    InsecureTransport(String),
     #[error("KMS_MASTER_KEY is required to verify sessions")]
     MasterKeyMissing,
     #[error("Redis: {0}")]
@@ -123,6 +129,17 @@ impl std::fmt::Debug for AppState {
 impl AppState {
     /// Open every pool and prepare the process for `serve`.
     pub async fn connect(config: CoreConfig) -> Result<Arc<Self>, StartupError> {
+        // DEV-041: plain HTTP is a development/test posture only. A production marker or a
+        // non-loopback bind is refused before any pool opens. `PORT=0` is the explicit
+        // test/embedder configuration and never binds a deployed listener.
+        if config.port != 0 {
+            crate::security::transport::check_process(
+                config.mtls_required,
+                config.release.as_deref(),
+                &config.host,
+            )
+            .map_err(|error| StartupError::InsecureTransport(error.to_string()))?;
+        }
         let master_key = config
             .master_key
             .clone()
@@ -131,6 +148,22 @@ impl AppState {
         // S-DB-01: refuse to serve a database outside the release window (`[N-1, N]`) before any
         // other pool, worker or listener exists.
         pg_db::assert_schema_compatible(&main).await?;
+        // Execution-plane fence (v38): a process must be wired to the database of its own plane.
+        // Production (client certificates required) refuses to boot; a test/development state
+        // built without them logs the mismatch so one throwaway database can hold both planes'
+        // fixtures, mirroring the TS suite's relaxed database flag. See `security::plane_fence`.
+        match crate::security::plane_fence::assert_boot_fence(&main, config.execution_plane).await {
+            Ok(()) => {}
+            Err(error) if config.mtls_required => {
+                return Err(StartupError::PlaneFence(error.to_string()));
+            }
+            Err(error) => {
+                warn!(
+                    error = %error,
+                    "execution-plane fence mismatch ignored outside the production identity posture"
+                );
+            }
+        }
         let audit = match &config.database.audit {
             Some(spec) => Some(connect_pool(spec).await?),
             None => None,
@@ -175,6 +208,7 @@ impl AppState {
             None
         };
 
+        let redis_configured = config.redis_url.is_some();
         let redis = match &config.redis_url {
             Some(url) => match connect_redis(url).await {
                 Ok(manager) => Some(manager),
@@ -203,8 +237,13 @@ impl AppState {
             )
         });
 
+        let cooldown_redis = redis.clone();
         let auth = AuthService::new(main.clone(), master_key, config.execution_plane, redis);
         let checkout = crate::routes::checkout::service::CheckoutPorts::new(main.clone());
+        checkout.set_return_inquiry(crate::routes::checkout::return_cooldown::from_redis(
+            redis_configured,
+            cooldown_redis,
+        ));
         spawn_transition_bridge(checkout.transitions.clone(), realtime);
 
         Ok(Arc::new(Self {

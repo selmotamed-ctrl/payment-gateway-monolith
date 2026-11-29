@@ -8,11 +8,15 @@
 //!
 //! * a **connect-phase** failure sent nothing, so `GET/HEAD/PUT/DELETE/OPTIONS` are always retried;
 //! * a **replay after send** can duplicate an effect, so it is limited to read-only methods,
-//!   a request carrying an `Idempotency-Key`, or an explicit caller opt-in. A `PUT`/`DELETE` is
-//!   never replayed after send even though HTTP calls them idempotent: core's `PUT` routes create
-//!   a new version per call.
+//!   an explicit caller opt-in, or a request carrying a forwardable `Idempotency-Key`. A
+//!   `PUT`/`DELETE` is never replayed after send even though HTTP calls them idempotent: core's
+//!   `PUT` routes create a new version per call. A key alone does not widen the attempt budget
+//!   ([`RetryPolicy::attempts_for_request`]): core has no replay store (GAP-034), so the key only
+//!   makes an opt-in replay recognisable on the other side.
 
 #![forbid(unsafe_code)]
+
+use crate::headers::valid_idempotency_key;
 
 /// The methods the edge forwards to core.
 ///
@@ -149,24 +153,34 @@ impl RetryPolicy {
             || options.retry_if_unavailable
     }
 
-    /// Attempt budget for a request that carries an `Idempotency-Key`.
+    /// Whether an `Idempotency-Key` may justify replaying a mutation.
     ///
-    /// TS `retryAttemptsFor` only looks at the method and the caller's opt-in, so a `POST` with
-    /// an `Idempotency-Key` still gets one attempt even though `mayReplayAfterSend` would allow
-    /// the replay. That makes the header useless for a mutation. DEV: the Rust port treats a
-    /// valid idempotency key as retry-enabled and uses the standard budget, unless the caller
-    /// explicitly disabled retries. [`Self::attempts_for`] keeps the exact TS rule for callers
-    /// that need to differ.
+    /// Only a key the edge actually forwards counts. `headers::build_core_headers` drops a key
+    /// that does not match [`crate::headers::valid_idempotency_key`] (8–128 characters of
+    /// `[A-Za-z0-9._:-]`), so treating any `Some(_)` as a dedupe guarantee would let a `POST` be
+    /// replayed onto another node with no key on the wire and duplicate the effect.
+    #[must_use]
+    pub fn replay_key_present(idempotency_key: Option<&str>) -> bool {
+        idempotency_key.is_some_and(valid_idempotency_key)
+    }
+
+    /// Attempt budget for one logical request.
+    ///
+    /// TS parity (`checkout-back/lib/coreInternalClient.ts:485-494`): the budget is decided by the
+    /// method and the caller's opt-in only. An `Idempotency-Key` does **not** widen it, because
+    /// core has no replay store (GAP-034): a retried mutation (a backup trigger, a drill, a
+    /// refund) can start a duplicate job, and the key cannot deduplicate it. A caller that knows
+    /// its request is safe sets `retry_idempotent: Some(true)` (or `retry_if_unavailable`), which
+    /// [`Self::attempts_for`] already honours.
     #[must_use]
     pub fn attempts_for_request(
         self,
         method: CoreMethod,
-        idempotency_key: Option<&str>,
+        _idempotency_key: Option<&str>,
         options: RetryOptions,
     ) -> u32 {
-        if idempotency_key.is_some() && options.retry_idempotent != Some(false) {
-            return options.max_attempts.unwrap_or(self.max_attempts).max(1);
-        }
+        // The key is still forwarded (`build_core_headers`) so core can recognise an opt-in
+        // replay, but it never widens the budget by itself.
         self.attempts_for(method, options)
     }
 
@@ -190,8 +204,10 @@ impl RetryPolicy {
         idempotency_key: Option<&str>,
         options: RetryOptions,
     ) -> bool {
-        Self::retryable_status(status)
-            && Self::may_replay_after_send(method, idempotency_key.is_some(), options)
+        if !Self::retryable_status(status) {
+            return false;
+        }
+        Self::may_replay_after_send(method, Self::replay_key_present(idempotency_key), options)
     }
 }
 
@@ -361,6 +377,19 @@ mod tests {
             Some("order-123456"),
             defaults
         ));
+        // A key the edge would strip must not authorise a replay.
+        assert!(!RetryPolicy::retryable(
+            CoreMethod::Post,
+            503,
+            Some("short"),
+            defaults
+        ));
+        assert!(!RetryPolicy::retryable(
+            CoreMethod::Post,
+            503,
+            Some("id with space"),
+            defaults
+        ));
         assert!(!RetryPolicy::retryable(
             CoreMethod::Post,
             200,
@@ -370,38 +399,68 @@ mod tests {
     }
 
     #[test]
-    fn an_idempotency_key_enables_the_standard_attempt_budget() {
+    fn an_idempotency_key_never_widens_the_default_budget() {
         let policy = RetryPolicy::default();
         let defaults = RetryOptions::default();
-        // TS `retryAttemptsFor` (kept by `attempts_for`).
+        // TS `retryAttemptsFor`: the method decides, the key does not. Core has no replay store
+        // (GAP-034), so a retried mutation can start a duplicate job.
         assert_eq!(policy.attempts_for(CoreMethod::Post, defaults), 1);
         assert_eq!(
             policy.attempts_for_request(CoreMethod::Post, None, defaults),
             1
         );
-        // DEV: the request-scoped budget treats a valid key as retry-enabled.
         assert_eq!(
             policy.attempts_for_request(CoreMethod::Post, Some("order-12345678"), defaults),
-            2
+            1
         );
         assert_eq!(
             policy.attempts_for_request(
-                CoreMethod::Post,
-                Some("order-12345678"),
-                RetryOptions {
-                    max_attempts: Some(3),
-                    ..RetryOptions::default()
-                }
+                CoreMethod::Patch,
+                Some("018f0000-0000-7000-8000-000000000001"),
+                defaults
             ),
+            1
+        );
+
+        // A caller that explicitly opts in gets the configured budget.
+        let opt_in = RetryOptions {
+            retry_idempotent: Some(true),
+            max_attempts: Some(3),
+            ..RetryOptions::default()
+        };
+        assert_eq!(
+            policy.attempts_for_request(CoreMethod::Post, Some("order-12345678"), opt_in),
             3
+        );
+        let unavailable = RetryOptions {
+            retry_if_unavailable: true,
+            ..RetryOptions::default()
+        };
+        assert_eq!(
+            policy.attempts_for_request(CoreMethod::Post, Some("order-12345678"), unavailable),
+            2
         );
         let disabled = RetryOptions {
             retry_idempotent: Some(false),
             ..RetryOptions::default()
         };
         assert_eq!(
-            policy.attempts_for_request(CoreMethod::Post, Some("order-12345678"), disabled),
+            policy.attempts_for_request(CoreMethod::Get, Some("order-12345678"), disabled),
             1
         );
+        // Reads keep the standard budget.
+        assert_eq!(
+            policy.attempts_for_request(CoreMethod::Get, None, defaults),
+            2
+        );
+
+        // The key still decides whether a replay is *allowed*, and only when it is forwardable.
+        assert!(RetryPolicy::replay_key_present(Some("order-12345678")));
+        assert!(RetryPolicy::replay_key_present(Some(
+            "018f0000-0000-7000-8000-000000000001"
+        )));
+        assert!(!RetryPolicy::replay_key_present(Some("short")));
+        assert!(!RetryPolicy::replay_key_present(Some("has space")));
+        assert!(!RetryPolicy::replay_key_present(None));
     }
 }

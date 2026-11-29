@@ -1,0 +1,614 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/engine/transforms/TransformPipeline.ts apply(value, pipes): the 39-op closed library. Money ops keep arbitrary-precision decimal strings (scale/MUL_INT/DIV_DECIMAL/round/format_decimal/to_int); strings, JSON, dates, random, encoding and crypto follow the TS helpers. Test context: now=2023-11-14T22:13:20.123Z, randomUuid=11111111-1111-4111-8111-111111111111, randomInt=7, secrets CREDENTIAL.key=secret and RSA.key=the fixed 1024-bit test key below. `format_date` uses Africa/Tripoli for the date case.",
+  "context": {
+    "now": "2023-11-14T22:13:20.123Z",
+    "randomUuid": "11111111-1111-4111-8111-111111111111",
+    "randomInt": 7
+  },
+  "secrets": {
+    "CREDENTIAL.key": "secret"
+  },
+  "rsaKeyPem": "-----BEGIN PRIVATE KEY-----\nMIICdQIBADANBgkqhkiG9w0BAQEFAASCAl8wggJbAgEAAoGBAOg406S3FFHGGKF9\ncGUY9fplpM4lLVRNqzVrf9mfhdKcm9/0aJNoVoMZoF/RLltBoSTfd0omXX+u3hi8\nKZkfbBwJasHdIjEf/iiUmTAAeGCk6+dvHNXVV0y5l2w1TdhdpFBT5t4UMCawx4C5\nPesQ4Ph5agVBAYF74K7fkguTFZbHAgMBAAECgYAZN9qb/5nAS5/vIZ0sDWrg91rP\nXDAxAIJAOd1Xd8Bjn8g5qOQWZfVHJWhKH4BGPrlONMpSjhoHPKk3zG9EBqqJp/GN\n/xxFbnftAO9WQq4cSRIBgH2Qjbr4JDb4rJ8tZbYQqgeC4+wBJ/xPqZ32ej+1ei2u\nyNAEPM78G21WJF8gGQJBAPfDq0KBlzIPKMQWeQ8uGNQmk0WuLjUvpmO6DX+gGs0z\nwR3jvTu/ykcLwGCHdTZk6vaTpY1m2aQtlhPHxZ0QDbMCQQDv8Oa9XWzncjOd2i/o\n5VA53YQg1T2Au+xvSqbFzHVXDPHEFpdQ1cIZ5hCidxPTtylkXWhH2DLo4qcLHiKm\nFhCdAkB0ybr0gnluk063/4/Y4/W4KubIta36TBe2coDiY+m+SGMDX9JXU7RZgOSR\nm8hYd4F58WbcHFsC1KolcMlpm6OZAkBGiDk71zfJPW/g6h+FRct0hyJtCGIg8p0J\nBhfKM1UW9s4nB0EJ2RxKwq+HIpvoc4IuZ6rc27fzb5UNFpm22uudAkA0H6P507QS\nsXl+7YFRweNCEOW3yeJ9GUVbITrO8616U3I3kZIF1JEvyhwX0EH643WfpvAglUDc\ni96tQxSIijjJ\n-----END PRIVATE KEY-----",
+  "cases": [
+    {
+      "id": "tr-01-scale",
+      "value": "12.3456",
+      "pipes": [
+        {
+          "op": "scale",
+          "args": [
+            1000
+          ]
+        }
+      ],
+      "expected": "12345.6"
+    },
+    {
+      "id": "tr-02-mul-int-big",
+      "value": "9007199254740993",
+      "pipes": [
+        {
+          "op": "MUL_INT",
+          "args": [
+            3
+          ]
+        }
+      ],
+      "expected": "27021597764222979"
+    },
+    {
+      "id": "tr-03-div-decimal",
+      "value": "10",
+      "pipes": [
+        {
+          "op": "DIV_DECIMAL",
+          "args": [
+            "3",
+            4
+          ]
+        }
+      ],
+      "expected": "3.3333"
+    },
+    {
+      "id": "tr-04-round-nearest",
+      "value": "1.005",
+      "pipes": [
+        {
+          "op": "round",
+          "args": [
+            "NEAREST",
+            2
+          ]
+        }
+      ],
+      "expected": "1.01"
+    },
+    {
+      "id": "tr-05-round-bigint",
+      "value": "123456789012345678901234567890.555",
+      "pipes": [
+        {
+          "op": "round",
+          "args": [
+            "NEAREST",
+            2
+          ]
+        }
+      ],
+      "expected": "123456789012345678901234567890.56"
+    },
+    {
+      "id": "tr-06-round-up",
+      "value": "1.001",
+      "pipes": [
+        {
+          "op": "round",
+          "args": [
+            "UP",
+            2
+          ]
+        }
+      ],
+      "expected": "1.01"
+    },
+    {
+      "id": "tr-07-round-down",
+      "value": "-1.009",
+      "pipes": [
+        {
+          "op": "round",
+          "args": [
+            "DOWN",
+            2
+          ]
+        }
+      ],
+      "expected": "-1"
+    },
+    {
+      "id": "tr-08-format-decimal",
+      "value": "100",
+      "pipes": [
+        {
+          "op": "format_decimal",
+          "args": [
+            4
+          ]
+        }
+      ],
+      "expected": "100.0000"
+    },
+    {
+      "id": "tr-09-to-int",
+      "value": "12.99",
+      "pipes": [
+        {
+          "op": "to_int"
+        }
+      ],
+      "expected": 12
+    },
+    {
+      "id": "tr-10-to-number",
+      "value": "12.5",
+      "pipes": [
+        {
+          "op": "to_number"
+        }
+      ],
+      "expected": 12.5
+    },
+    {
+      "id": "tr-11-to-string",
+      "value": null,
+      "pipes": [
+        {
+          "op": "to_string"
+        }
+      ],
+      "expected": ""
+    },
+    {
+      "id": "tr-12-concat",
+      "value": "PG-",
+      "pipes": [
+        {
+          "op": "concat",
+          "args": [
+            "2026",
+            "-",
+            1
+          ]
+        }
+      ],
+      "expected": "PG-2026-1"
+    },
+    {
+      "id": "tr-13-template",
+      "value": null,
+      "pipes": [
+        {
+          "op": "template",
+          "args": [
+            "ref={reference}&amount={amount}&missing={nope}"
+          ]
+        }
+      ],
+      "templateValues": {
+        "reference": "ORD-1",
+        "amount": "100.00"
+      },
+      "expected": "ref=ORD-1&amount=100.00&missing="
+    },
+    {
+      "id": "tr-14-lowercase",
+      "value": "AbC",
+      "pipes": [
+        {
+          "op": "lowercase"
+        }
+      ],
+      "expected": "abc"
+    },
+    {
+      "id": "tr-15-uppercase-arabic",
+      "value": "شركة Noor",
+      "pipes": [
+        {
+          "op": "uppercase"
+        }
+      ],
+      "expected": "شركة NOOR"
+    },
+    {
+      "id": "tr-16-trim",
+      "value": "  x  ",
+      "pipes": [
+        {
+          "op": "trim"
+        }
+      ],
+      "expected": "x"
+    },
+    {
+      "id": "tr-17-pad-left",
+      "value": "42",
+      "pipes": [
+        {
+          "op": "pad_left",
+          "args": [
+            6,
+            "0"
+          ]
+        }
+      ],
+      "expected": "000042"
+    },
+    {
+      "id": "tr-18-pad-right",
+      "value": "42",
+      "pipes": [
+        {
+          "op": "pad_right",
+          "args": [
+            6,
+            "."
+          ]
+        }
+      ],
+      "expected": "42...."
+    },
+    {
+      "id": "tr-19-substring",
+      "value": "abcdef",
+      "pipes": [
+        {
+          "op": "substring",
+          "args": [
+            1,
+            4
+          ]
+        }
+      ],
+      "expected": "bcd"
+    },
+    {
+      "id": "tr-20-mask",
+      "value": "1234567890",
+      "pipes": [
+        {
+          "op": "mask",
+          "args": [
+            2,
+            2
+          ]
+        }
+      ],
+      "expected": "12******90"
+    },
+    {
+      "id": "tr-21-prepend",
+      "value": "tail",
+      "pipes": [
+        {
+          "op": "prepend",
+          "args": [
+            "CREDENTIAL.key"
+          ]
+        }
+      ],
+      "expected": "secrettail"
+    },
+    {
+      "id": "tr-22-arabic-digits",
+      "value": "١٢٣٤٥٦٧٨٩٠ ۱۲۳",
+      "pipes": [
+        {
+          "op": "arabic_digits_to_ascii"
+        }
+      ],
+      "expected": "1234567890 123"
+    },
+    {
+      "id": "tr-23-phone-local",
+      "value": "+218912345678",
+      "pipes": [
+        {
+          "op": "phone_normalize",
+          "args": [
+            "LOCAL_09"
+          ]
+        }
+      ],
+      "expected": "0912345678"
+    },
+    {
+      "id": "tr-24-phone-intl",
+      "value": "0912345678",
+      "pipes": [
+        {
+          "op": "phone_normalize",
+          "args": [
+            "INTL_218"
+          ]
+        }
+      ],
+      "expected": "218912345678"
+    },
+    {
+      "id": "tr-25-phone-e164",
+      "value": "912345678",
+      "pipes": [
+        {
+          "op": "phone_normalize",
+          "args": [
+            "E164"
+          ]
+        }
+      ],
+      "expected": "+218912345678"
+    },
+    {
+      "id": "tr-26-sort-keys",
+      "value": {
+        "0": "zero",
+        "b": 2,
+        "a": {
+          "d": 4,
+          "c": 3
+        }
+      },
+      "pipes": [
+        {
+          "op": "sort_keys"
+        }
+      ],
+      "expected": {
+        "0": "zero",
+        "a": {
+          "c": 3,
+          "d": 4
+        },
+        "b": 2
+      }
+    },
+    {
+      "id": "tr-27-values-only",
+      "value": {
+        "a": 1,
+        "b": 2
+      },
+      "pipes": [
+        {
+          "op": "values_only"
+        }
+      ],
+      "expected": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "tr-28-join-pairs",
+      "value": {
+        "b": "B",
+        "a": "A"
+      },
+      "pipes": [
+        {
+          "op": "join_pairs",
+          "args": [
+            "=",
+            "&"
+          ]
+        }
+      ],
+      "expected": "a=A&b=B"
+    },
+    {
+      "id": "tr-29-format-date",
+      "value": "2023-11-14T22:13:20.123Z",
+      "pipes": [
+        {
+          "op": "format_date",
+          "args": [
+            "YYYYMMDDHHmmss",
+            "Africa/Tripoli"
+          ]
+        }
+      ],
+      "expected": "20231115001320"
+    },
+    {
+      "id": "tr-30-epoch-seconds",
+      "value": "2023-11-14T22:13:20.123Z",
+      "pipes": [
+        {
+          "op": "epoch_seconds"
+        }
+      ],
+      "expected": 1700000000
+    },
+    {
+      "id": "tr-31-epoch-millis",
+      "value": "2023-11-14T22:13:20.123Z",
+      "pipes": [
+        {
+          "op": "epoch_millis"
+        }
+      ],
+      "expected": 1700000000123
+    },
+    {
+      "id": "tr-32-uuid",
+      "value": null,
+      "pipes": [
+        {
+          "op": "uuid"
+        }
+      ],
+      "expected": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "id": "tr-33-numeric-random",
+      "value": null,
+      "pipes": [
+        {
+          "op": "numeric_random",
+          "args": [
+            6
+          ]
+        }
+      ],
+      "expected": "777777"
+    },
+    {
+      "id": "tr-34-base64",
+      "value": "a b&c",
+      "pipes": [
+        {
+          "op": "base64_encode"
+        }
+      ],
+      "expected": "YSBiJmM="
+    },
+    {
+      "id": "tr-35-hex-lower",
+      "value": "شركة",
+      "pipes": [
+        {
+          "op": "hex_lower"
+        }
+      ],
+      "expected": "d8b4d8b1d983d8a9"
+    },
+    {
+      "id": "tr-36-hex-upper",
+      "value": "abc",
+      "pipes": [
+        {
+          "op": "hex_upper"
+        }
+      ],
+      "expected": "616263"
+    },
+    {
+      "id": "tr-37-url-encode",
+      "value": "a b&c/é",
+      "pipes": [
+        {
+          "op": "url_encode"
+        }
+      ],
+      "expected": "a%20b%26c%2F%C3%A9"
+    },
+    {
+      "id": "tr-38-json-encode",
+      "value": {
+        "a": 1,
+        "b": [
+          true,
+          null
+        ]
+      },
+      "pipes": [
+        {
+          "op": "json_encode"
+        }
+      ],
+      "expected": "{\"a\":1,\"b\":[true,null]}"
+    },
+    {
+      "id": "tr-39-xml-escape",
+      "value": "<a x=\"1\">'&",
+      "pipes": [
+        {
+          "op": "xml_escape"
+        }
+      ],
+      "expected": "&lt;a x=&quot;1&quot;&gt;&apos;&amp;"
+    },
+    {
+      "id": "tr-40-sha256",
+      "value": "abc",
+      "pipes": [
+        {
+          "op": "sha256"
+        }
+      ],
+      "expected": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "id": "tr-41-sha512",
+      "value": "abc",
+      "pipes": [
+        {
+          "op": "sha512"
+        }
+      ],
+      "expected": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    },
+    {
+      "id": "tr-42-hmac-sha256",
+      "value": "abc",
+      "pipes": [
+        {
+          "op": "hmac_sha256",
+          "args": [
+            "CREDENTIAL.key"
+          ]
+        }
+      ],
+      "expected": "9946dad4e00e913fc8be8e5d3f7e110a4a9e832f83fb09c345285d78638d8a0e"
+    },
+    {
+      "id": "tr-43-hmac-sha256-base64",
+      "value": "abc",
+      "pipes": [
+        {
+          "op": "hmac_sha256",
+          "args": [
+            "CREDENTIAL.key"
+          ]
+        }
+      ],
+      "hashOutputEncoding": "BASE64",
+      "expected": "mUba1OAOkT/Ivo5dP34RCkqegy+D+wnDRShdeGONig4="
+    },
+    {
+      "id": "tr-44-hmac-sha512-hex-upper",
+      "value": "abc",
+      "pipes": [
+        {
+          "op": "hmac_sha512",
+          "args": [
+            "CREDENTIAL.key"
+          ]
+        }
+      ],
+      "hashOutputEncoding": "HEX_UPPER",
+      "expected": "18C4D2EDB7DC012D4ADE387E587AB7C52F50A384529F3E368392A1B0B16183F40A62FE814CBA2A049D9B0E72B7AAC932006A2F6D77FA7B76AEDE1BD63D888241"
+    },
+    {
+      "id": "tr-45-rsa-sha256-sign",
+      "value": "payload-to-sign",
+      "pipes": [
+        {
+          "op": "rsa_sha256_sign",
+          "args": [
+            "RSA.key"
+          ]
+        }
+      ],
+      "expected": "lUmo7/SJGU0gRfTIbOKCtmqOiozz4YLhFPWCaT0McNvmvGwYMumt6yqyFaA7aXG89VPpu1i1o5nGGHC46YbfxWwZuyy3t9Oq8TyieayUCoooxYZ0/iKXGRW2hNtn+p9pWc/UAn61dup0xPM+Il7dbN8Wn72BIiUzD1MU/847BA8="
+    },
+    {
+      "id": "tr-46-chain",
+      "value": "12.3456",
+      "pipes": [
+        {
+          "op": "scale",
+          "args": [
+            1000
+          ]
+        },
+        {
+          "op": "to_int"
+        },
+        {
+          "op": "to_string"
+        },
+        {
+          "op": "pad_left",
+          "args": [
+            8,
+            "0"
+          ]
+        }
+      ],
+      "expected": "00012345"
+    }
+  ]
+}

@@ -195,9 +195,11 @@ fn run_init(cli: &Cli, args: &PkiInitArgs) -> Result<Report> {
     let dir = resolve_dir(cli, args.dir.as_deref())?;
     let paths = PkiPaths::new(dir);
     let now = now_unix(args.now);
+    // `create_ca` validates the pair (both at least one day, and the intermediate must expire
+    // before the root); a zero is an operator error, not something to silently clamp to one day.
     let options = CaOptions {
-        root_days: args.root_days.max(1),
-        intermediate_days: args.intermediate_days.max(1),
+        root_days: args.root_days,
+        intermediate_days: args.intermediate_days,
     };
     let mut human = Vec::new();
 
@@ -205,9 +207,21 @@ fn run_init(cli: &Cli, args: &PkiInitArgs) -> Result<Report> {
         // Validate both keys as well as the certificates: a half-restored PKI must be reported
         // before a deploy relies on it.
         let _ = load_ca(&paths)?;
+        // A corrupt list is a broken PKI even when the CRL itself is current.
+        let _ = revocation::load_list(&paths)?;
+        if revocation::crl_is_expired(&paths, now).unwrap_or(true) {
+            // An existing CA from before the CRL was published, or one with an expired/corrupt
+            // CRL, still needs the file the storage plan points `ssl_crl_file` at.
+            let list = revocation::load_list(&paths)?;
+            revocation::regenerate_crl(&paths, &list, now)?;
+            human.push(format!(
+                "published the missing signed CRL in {}",
+                paths.crl().display()
+            ));
+        }
         let (root, intermediate) = ca_statuses(&paths)?;
         human.push(format!(
-            "CA already initialised in {} (nothing changed; use --rotate to replace it)",
+            "CA already initialised in {} (use --rotate to replace it)",
             paths.dir().display()
         ));
         human.push(format!(
@@ -244,7 +258,23 @@ fn run_init(cli: &Cli, args: &PkiInitArgs) -> Result<Report> {
     } else {
         Vec::new()
     };
-    let list = revocation::load_list(&paths).unwrap_or_default();
+    // A corrupt revocation list must fail the rotation: treating it as empty would re-issue
+    // certificates whose keys are known to be compromised.
+    let list = revocation::load_list(&paths)?;
+    // Validate the re-issued leaves against the *new* intermediate before swapping the CA in: a
+    // failure after the swap would leave a half-rotated bundle.
+    if args.rotate {
+        for spec in &specs {
+            if i64::from(spec.days) >= i64::from(options.intermediate_days) {
+                bail!(
+                    "certificate '{}' was issued for {} day(s), which would not fit under the new {}-day intermediate CA; raise --intermediate-days or remove that leaf before rotating",
+                    spec.name,
+                    spec.days,
+                    options.intermediate_days
+                );
+            }
+        }
+    }
 
     if args.rotate && any_ca_file_exists(&paths) {
         rotate_ca(&paths, options, now)?;
@@ -265,10 +295,9 @@ fn run_init(cli: &Cli, args: &PkiInitArgs) -> Result<Report> {
             reissued.push(entry_json(&paths, &leaf.entry));
         }
         // The CRL is signed by the intermediate: after a rotation it must be re-signed by the new
-        // one, otherwise PostgreSQL `ssl_crl_file` and the daemons reject it.
-        if !list.entries.is_empty() || paths.crl().is_file() {
-            revocation::regenerate_crl(&paths, &list, now)?;
-        }
+        // one, otherwise PostgreSQL `ssl_crl_file` and the daemons reject it. Always publish it,
+        // including the empty-list case.
+        revocation::regenerate_crl(&paths, &list, now)?;
     }
 
     let inventory = write_inventory(&paths, &list)?;
@@ -342,8 +371,14 @@ fn rotate_ca(paths: &PkiPaths, options: CaOptions, now: i64) -> Result<()> {
         ] {
             let data =
                 std::fs::read(&from).with_context(|| format!("cannot read {}", from.display()))?;
-            util::write_atomic(&to, &data, mode)
-                .with_context(|| format!("cannot write {}", to.display()))?;
+            if mode == 0o600 {
+                // Keys go through the 0600-at-open helper, not the generic 0644-then-chmod write.
+                crate::pki::issue::write_secret_atomic(&to, &data)
+                    .with_context(|| format!("cannot write {}", to.display()))?;
+            } else {
+                util::write_atomic(&to, &data, mode)
+                    .with_context(|| format!("cannot write {}", to.display()))?;
+            }
         }
         Ok(())
     })();
@@ -379,6 +414,8 @@ fn run_issue(cli: &Cli, args: &PkiIssueArgs) -> Result<Report> {
     }
     let ca = load_ca(&paths)?;
     let list = revocation::load_list(&paths)?;
+    let (_, intermediate) = ca_statuses(&paths)?;
+    let issuer_days = intermediate.days_remaining(now);
 
     let mut issued = Vec::new();
     let mut kept = Vec::new();
@@ -394,6 +431,13 @@ fn run_issue(cli: &Cli, args: &PkiIssueArgs) -> Result<Report> {
             ));
             continue;
         }
+        if i64::from(spec.days) > issuer_days {
+            bail!(
+                "certificate '{}' requests {} day(s) but the intermediate CA expires in {issuer_days} day(s); shorten --days or run 'pgctl pki init --rotate'",
+                spec.name,
+                spec.days
+            );
+        }
         let leaf = issue_leaf(&paths, &ca, spec, now, args.force, renew_within)?;
         if leaf.written {
             human.push(human_entry("issued", &leaf.entry));
@@ -408,7 +452,6 @@ fn run_issue(cli: &Cli, args: &PkiIssueArgs) -> Result<Report> {
     }
 
     let inventory = write_inventory(&paths, &list)?;
-    let (_, intermediate) = ca_statuses(&paths)?;
     if let Some(config) = &config {
         let (findings, errors) = validation_lines(config);
         for line in &findings {
@@ -452,9 +495,21 @@ fn issue_specs(
     config: Option<&PgctlConfig>,
     leaf_days: u16,
 ) -> Result<Vec<CertificateSpec>> {
+    // A mistyped --ip used to be silently dropped (CertificateSpec::with_ip ignores parse
+    // failures), producing a certificate without the SAN the operator asked for.
+    for value in &args.ip {
+        if value.parse::<std::net::IpAddr>().is_err() {
+            bail!("--ip '{value}' is not an IPv4 or IPv6 address");
+        }
+    }
     let mut catalogue = config.map_or_else(Vec::new, |config| topology_specs(config, leaf_days));
     if let Some(name) = args.name.as_deref() {
         if let Some(mut selected) = catalogue.iter().find(|spec| spec.name == name).cloned() {
+            if args.cn.is_some() {
+                bail!(
+                    "--cn cannot change the CN of catalogue entry '{name}'; issue a custom leaf with a new --name"
+                );
+            }
             apply_overrides(&mut selected, args, leaf_days)?;
             return Ok(vec![selected]);
         }
@@ -596,7 +651,21 @@ fn run_renew(cli: &Cli, args: &PkiRenewArgs) -> Result<Report> {
         }
         let status = inventory::inspect_certificate_file(&cert_path, &spec.name)?;
         let remaining = status.days_remaining(now);
-        if i64::from(within) > remaining {
+        // A missing or mismatched key is as broken as an expired certificate: renewing writes a
+        // fresh key/certificate pair instead of reporting the leaf as "kept".
+        let key_ok = std::fs::read_to_string(paths.key_path(&spec.name))
+            .ok()
+            .and_then(|pem| crate::pki::issue::key_matches_certificate(&status, &pem).ok())
+            .unwrap_or(false);
+        if i64::from(within) > remaining || !key_ok {
+            if i64::from(spec.days) > intermediate.days_remaining(now) {
+                bail!(
+                    "certificate '{}' requests {} day(s) but the intermediate CA expires in {} day(s); run 'pgctl pki init --rotate'",
+                    spec.name,
+                    spec.days,
+                    intermediate.days_remaining(now)
+                );
+            }
             let leaf = issue_leaf(&paths, &ca, spec, now, true, 0)?;
             human.push(human_entry("renewed", &leaf.entry));
             renewed.push(entry_json(&paths, &leaf.entry));
@@ -609,6 +678,18 @@ fn run_renew(cli: &Cli, args: &PkiRenewArgs) -> Result<Report> {
                 json!({"name": &spec.name, "serial": &status.serial, "expires_in_days": remaining}),
             );
         }
+    }
+
+    // Keep the deployed CRL usable: an expired or missing `ssl_crl_file` is a storage outage, and
+    // a no-op renew otherwise leaves every file byte-identical.
+    if revocation::crl_is_expired(&paths, now).unwrap_or(true) {
+        // A corrupt CRL is derived data: re-sign it from revoked.json rather than failing the
+        // renewal of an otherwise healthy PKI.
+        revocation::regenerate_crl(&paths, &list, now)?;
+        human.push(format!(
+            "re-signed {} (it was missing, corrupt or past nextUpdate)",
+            paths.crl().display()
+        ));
     }
 
     // Only touch inventory.json when something changed (or it never existed): a no-op renew keeps
@@ -839,9 +920,31 @@ fn dev_default_dir() -> PathBuf {
     cwd.join("core-back").join("certs")
 }
 
+/// Resolve the longest existing prefix of `dir`, so a symlink cannot hide a production path.
+fn canonical_guard_path(dir: &Path) -> Option<PathBuf> {
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = std::path::absolute(dir).ok()?;
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(&current) {
+            let mut resolved = canonical;
+            for part in suffix.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
+        }
+        let name = current.file_name()?.to_os_string();
+        let parent = current.parent()?.to_path_buf();
+        suffix.push(name);
+        current = parent;
+    }
+}
+
 fn assert_dev_path(dir: &Path) -> Result<()> {
-    let absolute =
-        std::path::absolute(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
+    // `std::path::absolute` is lexical: a repository checkout that contains a symlink to /etc
+    // would pass a prefix check and then write the development CA into the production directory.
+    let absolute = canonical_guard_path(dir)
+        .or_else(|| std::path::absolute(dir).ok())
+        .with_context(|| format!("cannot resolve {}", dir.display()))?;
     for prefix in ["/etc", "/var/lib/pg", "/opt/pg", "/srv/pg"] {
         if absolute.starts_with(prefix) {
             bail!(
@@ -865,6 +968,15 @@ fn run_dev(cli: &Cli, args: &PkiDevArgs) -> Result<Report> {
         root_days: DEFAULT_ROOT_DAYS,
         intermediate_days: DEFAULT_INTERMEDIATE_DAYS,
     };
+    if i64::from(days) >= i64::from(options.intermediate_days) {
+        bail!(
+            "development leaves ({} day(s)) would not fit under the {}-day intermediate CA; lower --days",
+            days,
+            options.intermediate_days
+        );
+    }
+    // Load before changing any CA file: a corrupt revocation list must not leave a rotated bundle.
+    let list = revocation::load_list(&paths)?;
 
     let mut rotated = false;
     if paths.ca_exists() {
@@ -896,7 +1008,14 @@ fn run_dev(cli: &Cli, args: &PkiDevArgs) -> Result<Report> {
     }
 
     let ca = load_ca(&paths)?;
-    let list = revocation::load_list(&paths)?;
+    let (_, intermediate) = ca_statuses(&paths)?;
+    let issuer_days = intermediate.days_remaining(now);
+    if i64::from(days) > issuer_days {
+        bail!(
+            "development leaves ({} day(s)) would outlive the intermediate CA ({issuer_days} day(s)); lower --days",
+            days
+        );
+    }
     let mut issued = Vec::new();
     let mut kept = Vec::new();
     let mut skipped = Vec::new();
@@ -915,7 +1034,9 @@ fn run_dev(cli: &Cli, args: &PkiDevArgs) -> Result<Report> {
             kept.push(json!({"name": &spec.name, "serial": &leaf.entry.serial}));
         }
     }
-    if rotated && (!list.entries.is_empty() || paths.crl().is_file()) {
+    if rotated || revocation::crl_is_expired(&paths, now).unwrap_or(true) {
+        // A fresh or rotated CA signs a new CRL; an old bundle that lacks, outlived or corrupted
+        // one gets it here too.
         revocation::regenerate_crl(&paths, &list, now)?;
     }
     let inventory = write_inventory(&paths, &list)?;
@@ -1016,7 +1137,7 @@ fn run_storage(cli: &Cli, args: &PkiStorageArgs) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::EXIT_OK;
+    use crate::commands::{EXIT_FAILURE, EXIT_OK};
     use clap::Parser;
 
     fn cli(args: &[&str]) -> Cli {
@@ -1035,6 +1156,19 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
     }
+
+    /// Minimal valid document: the PKI commands only need the host topology.
+    const VALID: &str = r#"
+version = 1
+[deployment]
+environment = "development"
+[[hosts]]
+name = "core-1"
+address = "10.0.0.11"
+ssh_user = "deploy"
+roles = ["core"]
+private_ip = "10.0.0.11"
+"#;
 
     #[test]
     fn cli_smoke_init_issue_inventory_verify_renew_revoke_dev() {
@@ -1343,6 +1477,302 @@ mod tests {
         assert_eq!(report.exit, EXIT_FAILURE);
         assert!(report.stderr[0].contains("--name/--cn"), "{report:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_and_issue_keep_working_after_the_root_key_is_exported() {
+        let dir = temp_dir("offline-root-cli");
+        let path = dir.to_str().unwrap_or_default();
+        let init = || {
+            PkiCommand::Init(PkiInitArgs {
+                dir: Some(dir.clone()),
+                root_days: DEFAULT_ROOT_DAYS,
+                intermediate_days: DEFAULT_INTERMEDIATE_DAYS,
+                rotate: false,
+                now: None,
+            })
+        };
+        let report = run(&cli(&["pgctl", "pki", "init", "--dir", path]), &init());
+        assert_eq!(report.exit, EXIT_OK, "{report:?}");
+        std::fs::remove_file(PkiPaths::new(&dir).root_key()).expect("export the root key");
+
+        let report = run(&cli(&["pgctl", "pki", "init", "--dir", path]), &init());
+        assert_eq!(report.exit, EXIT_OK, "{report:?}");
+        assert!(
+            report
+                .stdout
+                .iter()
+                .any(|line| line.contains("already initialised")),
+            "{report:?}"
+        );
+
+        let report = run(
+            &cli(&[
+                "pgctl",
+                "pki",
+                "issue",
+                "--dir",
+                path,
+                "--name",
+                "offline-client",
+                "--cn",
+                "offline-client",
+                "--kind",
+                "client",
+            ]),
+            &PkiCommand::Issue(PkiIssueArgs {
+                dir: Some(dir.clone()),
+                file: None,
+                name: Some("offline-client".to_owned()),
+                cn: Some("offline-client".to_owned()),
+                dns: Vec::new(),
+                ip: Vec::new(),
+                kind: Some("client".to_owned()),
+                days: None,
+                force: false,
+            }),
+        );
+        assert_eq!(report.exit, EXIT_OK, "{report:?}");
+        assert!(PkiPaths::new(&dir).cert_path("offline-client").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_out_of_range_clock_is_rejected_instead_of_panicking() {
+        let dir = temp_dir("clock-range");
+        let report = run(
+            &cli(&[
+                "pgctl",
+                "pki",
+                "init",
+                "--dir",
+                dir.to_str().unwrap_or_default(),
+                "--now",
+                "9223372036854775807",
+            ]),
+            &PkiCommand::Init(PkiInitArgs {
+                dir: Some(dir.clone()),
+                root_days: DEFAULT_ROOT_DAYS,
+                intermediate_days: DEFAULT_INTERMEDIATE_DAYS,
+                rotate: false,
+                now: Some(i64::MAX),
+            }),
+        );
+        assert_eq!(report.exit, EXIT_FAILURE, "{report:?}");
+        assert!(report.stderr[0].contains("out of range"), "{report:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotate_refuses_a_corrupt_revocation_list() {
+        let dir = temp_dir("rotate-corrupt-list");
+        let paths = PkiPaths::new(&dir);
+        let now = 1_800_000_000;
+        create_ca(&paths, CaOptions::default(), now).expect("ca");
+        let before =
+            inventory::inspect_certificate_file(&paths.root_cert(), "internal-ca").expect("root");
+        std::fs::write(paths.revocation_list(), b"{ not json").expect("write corrupt list");
+        let report = run(
+            &cli(&[
+                "pgctl",
+                "pki",
+                "init",
+                "--dir",
+                dir.to_str().unwrap_or_default(),
+                "--rotate",
+            ]),
+            &PkiCommand::Init(PkiInitArgs {
+                dir: Some(dir.clone()),
+                root_days: DEFAULT_ROOT_DAYS,
+                intermediate_days: DEFAULT_INTERMEDIATE_DAYS,
+                rotate: true,
+                now: Some(now),
+            }),
+        );
+        assert_eq!(report.exit, EXIT_FAILURE, "{report:?}");
+        assert!(
+            report.stderr[0].contains("invalid revocation list"),
+            "{report:?}"
+        );
+        let after =
+            inventory::inspect_certificate_file(&paths.root_cert(), "internal-ca").expect("root");
+        assert_eq!(before.serial, after.serial, "the CA must not change");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn catalogue_entries_reject_a_cn_override() {
+        let dir = temp_dir("issue-cn-override");
+        let file = dir.join("pgctl.toml");
+        std::fs::write(&file, VALID).expect("write config");
+        let report = run(
+            &cli(&[
+                "pgctl",
+                "pki",
+                "issue",
+                "--dir",
+                dir.to_str().unwrap_or_default(),
+                "--file",
+                file.to_str().unwrap_or_default(),
+                "--name",
+                "core-back",
+                "--cn",
+                "someone-else",
+            ]),
+            &PkiCommand::Issue(PkiIssueArgs {
+                dir: Some(dir.clone()),
+                file: Some(file.clone()),
+                name: Some("core-back".to_owned()),
+                cn: Some("someone-else".to_owned()),
+                dns: Vec::new(),
+                ip: Vec::new(),
+                kind: None,
+                days: None,
+                force: false,
+            }),
+        );
+        assert_eq!(report.exit, EXIT_FAILURE, "{report:?}");
+        assert!(
+            report.stderr[0].contains("--cn cannot change"),
+            "{report:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_invalid_ip_san_is_rejected_instead_of_dropped() {
+        let dir = temp_dir("issue-bad-ip");
+        let report = run(
+            &cli(&[
+                "pgctl",
+                "pki",
+                "issue",
+                "--dir",
+                dir.to_str().unwrap_or_default(),
+                "--name",
+                "srv",
+                "--cn",
+                "srv.internal",
+                "--ip",
+                "10.0.0.999",
+            ]),
+            &PkiCommand::Issue(PkiIssueArgs {
+                dir: Some(dir.clone()),
+                file: None,
+                name: Some("srv".to_owned()),
+                cn: Some("srv.internal".to_owned()),
+                dns: Vec::new(),
+                ip: vec!["10.0.0.999".to_owned()],
+                kind: Some("server".to_owned()),
+                days: None,
+                force: false,
+            }),
+        );
+        assert_eq!(report.exit, EXIT_FAILURE, "{report:?}");
+        assert!(
+            report.stderr[0].contains("not an IPv4 or IPv6 address"),
+            "{report:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn issue_refuses_a_leaf_that_would_outlive_the_intermediate() {
+        let dir = temp_dir("issue-outlives");
+        let paths = PkiPaths::new(&dir);
+        create_ca(&paths, CaOptions::default(), 1_800_000_000).expect("ca");
+        // The default intermediate is 1095 days; 4000 days cannot fit under it at any clock.
+        let report = run(
+            &cli(&[
+                "pgctl",
+                "pki",
+                "issue",
+                "--dir",
+                dir.to_str().unwrap_or_default(),
+                "--name",
+                "srv",
+                "--cn",
+                "srv.internal",
+                "--kind",
+                "client",
+                "--days",
+                "4000",
+            ]),
+            &PkiCommand::Issue(PkiIssueArgs {
+                dir: Some(dir.clone()),
+                file: None,
+                name: Some("srv".to_owned()),
+                cn: Some("srv.internal".to_owned()),
+                dns: Vec::new(),
+                ip: Vec::new(),
+                kind: Some("client".to_owned()),
+                days: Some(4000),
+                force: false,
+            }),
+        );
+        assert_eq!(report.exit, EXIT_FAILURE, "{report:?}");
+        assert!(
+            report.stderr[0].contains("intermediate CA expires"),
+            "{report:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renew_reissues_a_leaf_whose_key_is_missing() {
+        let dir = temp_dir("renew-missing-key");
+        let now = 1_800_000_000;
+        let paths = PkiPaths::new(&dir);
+        create_ca(&paths, CaOptions::default(), now).expect("ca");
+        let ca = load_ca(&paths).expect("ca");
+        issue_leaf(
+            &paths,
+            &ca,
+            &CertificateSpec::new("admin-back-client", "admin-back", CertKind::Client, 90),
+            now,
+            true,
+            0,
+        )
+        .expect("leaf");
+        write_inventory(&paths, &RevocationList::default()).expect("inventory");
+        std::fs::remove_file(paths.key_path("admin-back-client")).expect("remove key");
+        let report = run(
+            &cli(&[
+                "pgctl",
+                "pki",
+                "renew",
+                "--dir",
+                dir.to_str().unwrap_or_default(),
+                "--now",
+                "1800000000",
+            ]),
+            &PkiCommand::Renew(PkiRenewArgs {
+                dir: Some(dir.clone()),
+                within_days: Some(30),
+                now: Some(now),
+            }),
+        );
+        assert_eq!(report.exit, EXIT_OK, "{report:?}");
+        assert!(paths.key_path("admin-back-client").is_file());
+        assert!(
+            report
+                .stdout
+                .iter()
+                .any(|line| line.starts_with("renewed") && line.contains("admin-back-client")),
+            "{report:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dev_path_guard_resolves_symlinks() {
+        let base = temp_dir("dev-symlink");
+        let link = base.join("prod");
+        std::os::unix::fs::symlink("/etc", &link).expect("symlink");
+        let error = assert_dev_path(&link.join("pki")).expect_err("must refuse");
+        assert!(error.to_string().contains("refusing"), "{error}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

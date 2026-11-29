@@ -83,8 +83,8 @@ pub use mfa::{
 pub use principal::Principal;
 pub use session::{
     mfa_key, session_key, sign_session, sign_session_at, verify_session,
-    verify_session_with_cutoff, SessionClaims, VerifiedSession, SESSION_SIGNING_FAILED,
-    SESSION_TOKEN_TYPE,
+    verify_session_for_channel, verify_session_with_cutoff, SessionClaims, VerifiedSession,
+    SESSION_SIGNING_FAILED, SESSION_TOKEN_TYPE,
 };
 pub use throttle::{
     assert_not_throttled, decision, distinct_keys, login_check_keys, login_failure_keys,

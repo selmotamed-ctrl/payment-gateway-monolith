@@ -11,6 +11,10 @@
 //!   BENEFICIAL_OWNER, COMMISSION_PROFILE, VELOCITY_RULE.
 //! - [`finance`] — ADJUSTMENT (and the three-phase refund API), AML_CASE, OPERATOR_CASE,
 //!   GL_SHARD_REPAIR, ROUTE_HEALTH_OVERRIDE.
+//! - [`compliance`] — AML_RULE, REPORTING_RULE, REPORTING_RULE_SCHEMA_BINDING, REGULATORY_REPORT,
+//!   REGULATORY_REPORT_SCHEMA, FILING_ADAPTER.
+//! - [`storage`] — STORAGE_LEGAL_HOLD.
+//! - [`gateway`] — GATEWAY_VERSION go-live with the twelve gates.
 //! - [`templates`] — the journal line shapes the governance path posts.
 //! - [`json_patch`] — RFC 6902 patch application for an approved merchant edit.
 //! - [`support`] — audit rows, operator cases, wallet resolution, outbox rows, notifications.
@@ -28,8 +32,11 @@
 
 pub mod commerce;
 pub mod common;
+pub mod compliance;
 pub mod finance;
+pub mod gateway;
 pub mod json_patch;
+pub mod storage;
 pub mod support;
 pub mod templates;
 

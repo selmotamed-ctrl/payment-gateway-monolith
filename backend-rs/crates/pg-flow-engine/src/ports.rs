@@ -912,6 +912,10 @@ pub struct ScenarioPosting {
     pub amount: Decimal,
     pub commission_amount: Decimal,
     pub merchant_amount: Decimal,
+    /// The settlement ownership of the attempt. `None` is `PLATFORM_CLEARING`, which is what the
+    /// TS `buildLedgerTemplate` defaults to when the caller omits it. `SUSPENSE_SETTLEMENT` needs
+    /// it: an `INTERNAL` settlement debits TREASURY, every other one debits GATEWAY_CLEARING.
+    pub ownership_mode: Option<OwnershipMode>,
     pub merchant_id: Option<String>,
     pub gateway_id: Option<String>,
     pub credential_set_id: Option<String>,

@@ -46,6 +46,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { assertDistinctDatabases } from "./http-client";
 
 export const DEFAULT_IGNORE_COLUMNS = [
   "id",
@@ -62,17 +63,33 @@ export const isTimestampColumn = (column: string): boolean =>
 
 export interface DbDiffRules {
   ignoreColumns?: string[];
-  tables?: Record<string, { ignoreColumns?: string[]; skip?: boolean; note?: string }>;
+  tables?: Record<
+    string,
+    {
+      ignoreColumns?: string[];
+      /**
+       * Business-key columns. When present, rows are compared keyed by these columns instead of by
+       * a whole-table checksum, which makes "which row differs" answerable (plan ch.8 §3.4).
+       */
+      keys?: string[];
+      skip?: boolean;
+      note?: string;
+    }
+  >;
 }
 
 export interface TableDiffResult {
   table: string;
   status: "equal" | "diff" | "skipped";
+  mode?: "checksum" | "keys";
   aCount?: string;
   bCount?: string;
   aChecksum?: string;
   bChecksum?: string;
+  keyColumns?: string[];
   columnsCompared?: number;
+  /** First differing keyed row, bounded, for a readable failure. */
+  sample?: { index: number; key?: string[]; a: string[]; b: string[] };
   reason?: string;
 }
 
@@ -208,6 +225,53 @@ const tableRowset = async (
     count: text(rows[0]?.n),
     checksum: text(rows[0]?.checksum),
   };
+};
+
+/**
+ * Select every row as a canonical JSON array ordered by business key. `columns` must start with
+ * the key columns so the first `keyCount` values are the row key for a readable failure.
+ */
+const keyedTableRows = async (
+  sql: SqlClient,
+  table: string,
+  columns: string[],
+  keys: string[],
+): Promise<string[]> => {
+  const expressions = columns.map((column) => quoteIdent(column)).join(", ");
+  const ordering = keys.map((key) => quoteIdent(key)).join(", ");
+  const query =
+    `select jsonb_build_array(${expressions})::text as row ` +
+    `from ${quoteIdent(table)} ` +
+    `order by ${ordering}, md5(jsonb_build_array(${expressions})::text)`;
+  const rows = await sql.unsafe(query);
+  return rows.map((row) => {
+    const value = row.row;
+    if (typeof value === "string") return value;
+    return JSON.stringify(value ?? null);
+  });
+};
+
+const compareKeyedRows = (
+  a: string[],
+  b: string[],
+  keyCount: number,
+): { equal: boolean; sample?: { index: number; key?: string[]; a: string[]; b: string[] } } => {
+  if (a.length !== b.length) return { equal: false };
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] === b[index]) continue;
+    const left = JSON.parse(a[index]!) as unknown[];
+    const right = JSON.parse(b[index]!) as unknown[];
+    return {
+      equal: false,
+      sample: {
+        index,
+        key: left.slice(0, keyCount).map((value) => text(value)),
+        a: left.map((value) => text(value)),
+        b: right.map((value) => text(value)),
+      },
+    };
+  }
+  return { equal: true };
 };
 
 const exactLedgerBalances = async (sql: SqlClient): Promise<string[][]> => {
@@ -358,26 +422,64 @@ export const diffDatabases = async (options: {
         continue;
       }
       const ignore = new Set([...globalIgnore, ...(tableRules?.ignoreColumns ?? [])]);
-      const columns = (columnsByTable.get(table) ?? []).filter(
-        (column) => !ignore.has(column) && !isTimestampColumn(column),
-      );
-      try {
-        const [left, right] = await Promise.all([
-          tableRowset(a, table, columns),
-          tableRowset(b, table, columns),
-        ]);
-        const equal = left.count === right.count && left.checksum === right.checksum;
+      const allColumns = columnsByTable.get(table) ?? [];
+      const keys = (tableRules?.keys ?? []).map((key) => key.trim()).filter(Boolean);
+      const missingKeys = keys.filter((key) => !allColumns.includes(key));
+      if (missingKeys.length > 0) {
         tables.push({
           table,
-          status: equal ? "equal" : "diff",
-          aCount: left.count,
-          bCount: right.count,
-          aChecksum: left.checksum,
-          bChecksum: right.checksum,
-          columnsCompared: columns.length,
+          status: "skipped",
+          reason: `key column(s) missing: ${missingKeys.join(", ")}`,
         });
-        if (options.verbose) {
-          console.error(`${equal ? "=" : "≠"} ${table} (${left.count}/${right.count}, ${columns.length} columns)`);
+        continue;
+      }
+      const columns = allColumns.filter(
+        (column) => !ignore.has(column) && !isTimestampColumn(column),
+      );
+      const keyedColumns = keys.length > 0
+        ? [...keys, ...columns.filter((column) => !keys.includes(column))]
+        : columns;
+      try {
+        if (keys.length > 0) {
+          const [left, right] = await Promise.all([
+            keyedTableRows(a, table, keyedColumns, keys),
+            keyedTableRows(b, table, keyedColumns, keys),
+          ]);
+          const comparison = compareKeyedRows(left, right, keys.length);
+          tables.push({
+            table,
+            status: comparison.equal ? "equal" : "diff",
+            mode: "keys",
+            aCount: String(left.length),
+            bCount: String(right.length),
+            keyColumns: keys,
+            columnsCompared: keyedColumns.length,
+            ...(comparison.sample ? { sample: comparison.sample } : {}),
+          });
+          if (options.verbose) {
+            console.error(
+              `${comparison.equal ? "=" : "≠"} ${table} (${left.length}/${right.length}, keyed by ${keys.join(",")})`,
+            );
+          }
+        } else {
+          const [left, right] = await Promise.all([
+            tableRowset(a, table, columns),
+            tableRowset(b, table, columns),
+          ]);
+          const equal = left.count === right.count && left.checksum === right.checksum;
+          tables.push({
+            table,
+            status: equal ? "equal" : "diff",
+            mode: "checksum",
+            aCount: left.count,
+            bCount: right.count,
+            aChecksum: left.checksum,
+            bChecksum: right.checksum,
+            columnsCompared: columns.length,
+          });
+          if (options.verbose) {
+            console.error(`${equal ? "=" : "≠"} ${table} (${left.count}/${right.count}, ${columns.length} columns)`);
+          }
         }
       } catch (error) {
         tables.push({ table, status: "skipped", reason: `query failed: ${(error as Error).message}` });
@@ -460,8 +562,13 @@ const printReport = (report: DbDiffReport): void => {
     }
     console.log(
       `DIFF  ${table.table}: count ${table.aCount}/${table.bCount}, ` +
-        `checksum ${table.aChecksum}/${table.bChecksum}`,
+        (table.mode === "keys"
+          ? `keyed by ${table.keyColumns?.join(",") ?? "?"}`
+          : `checksum ${table.aChecksum}/${table.bChecksum}`),
     );
+    if (table.sample) {
+      console.log(`      first differing keyed row at ${table.sample.index}: ${JSON.stringify(table.sample.key ?? [])}`);
+    }
   }
   for (const check of report.exact) {
     if (check.equal) {
@@ -494,7 +601,9 @@ Options:
   --tables <list>           Only these tables (comma separated).
   --ignore-columns <list>   Extra globally ignored columns.
   --strict-ids              Keep "id" in the table checksum.
-  --rules <file>            JSON rules file (ignoreColumns, tables.<name>.ignoreColumns/skip).
+  --rules <file>            JSON rules file (ignoreColumns, tables.<name>.ignoreColumns/keys/skip).
+  --keys <table=cols>       Compare a table by business key (repeatable, e.g. --keys payments=id).
+  --source <url>            Refuse to read the source database (default PARITY_SOURCE_DATABASE_URL).
   --json <file>             Write the full report as JSON.
   --verbose                 Stream table progress to stderr.
   --help
@@ -509,10 +618,41 @@ interface CliOptions {
   ignoreColumns?: string[];
   strictIds?: boolean;
   rules?: string;
+  keys?: KeyOverride[];
+  source?: string;
   json?: string;
   verbose?: boolean;
   help?: boolean;
 }
+
+export interface KeyOverride {
+  table: string;
+  columns: string[];
+}
+
+export const parseKeyOverrides = (value: string): KeyOverride => {
+  const [table, columns] = value.split("=", 2);
+  if (!table || !columns) {
+    throw new Error(`--keys expects <table>=<column>[,<column>...], got "${value}"`);
+  }
+  const parsed = columns.split(",").map((column) => column.trim()).filter(Boolean);
+  if (parsed.length === 0) {
+    throw new Error(`--keys ${table} has no columns`);
+  }
+  return { table: table.trim(), columns: parsed };
+};
+
+export const applyKeyOverrides = (rules: DbDiffRules, overrides: KeyOverride[]): DbDiffRules => {
+  if (overrides.length === 0) return rules;
+  const tables = { ...(rules.tables ?? {}) };
+  for (const override of overrides) {
+    tables[override.table] = {
+      ...(tables[override.table] ?? {}),
+      keys: override.columns,
+    };
+  }
+  return { ...rules, tables };
+};
 
 export const parseCli = (argv: string[]): CliOptions => {
   const options: CliOptions = {};
@@ -544,6 +684,12 @@ export const parseCli = (argv: string[]): CliOptions => {
         break;
       case "--rules":
         options.rules = next();
+        break;
+      case "--keys":
+        options.keys = [...(options.keys ?? []), parseKeyOverrides(next())];
+        break;
+      case "--source":
+        options.source = next();
         break;
       case "--json":
         options.json = next();
@@ -585,13 +731,19 @@ const main = async (): Promise<number> => {
     return 2;
   }
   try {
+    const source = options.source ?? process.env.PARITY_SOURCE_DATABASE_URL;
+    assertDistinctDatabases({
+      a: urlA,
+      b: urlB,
+      ...(source ? { source } : {}),
+    });
     const report = await diffDatabases({
       a: urlA,
       b: urlB,
       tables: options.tables,
       ignoreColumns: options.ignoreColumns,
       strictIds: options.strictIds === true,
-      rules: loadRules(options.rules),
+      rules: applyKeyOverrides(loadRules(options.rules), options.keys ?? []),
       verbose: options.verbose === true,
     });
     printReport(report);

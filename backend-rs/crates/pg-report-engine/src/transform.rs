@@ -245,6 +245,17 @@ fn decimal_of_cell(row: &Row, field: &str) -> Option<BigDecimal> {
     parse_decimal(row.get(field).unwrap_or(&Value::Null))
 }
 
+/// `toDecimalOrNull(row[field] ?? 0)`: a **missing** key or an explicit `null` becomes `0`; an
+/// empty string or non-numeric text stays `null`. This is the COMPUTE_COLUMN operand rule (after a
+/// `LEFT` join the right-side key is absent, not `null`, and the TS pipeline still computes with
+/// `0`).
+fn decimal_of_cell_or_zero(row: &Row, field: &str) -> Option<BigDecimal> {
+    match row.get(field) {
+        None | Some(Value::Null) => Some(BigDecimal::from(0_i64)),
+        Some(value) => parse_decimal(value),
+    }
+}
+
 fn compute_column(working: &mut DatasetMap, step: &TransformSpec) -> Result<(), TransformError> {
     let target = require(step.target_dataset_id.as_ref(), "target_dataset_id")?;
     let output_column = require(step.output_column.as_ref(), "output_column")?;
@@ -254,7 +265,7 @@ fn compute_column(working: &mut DatasetMap, step: &TransformSpec) -> Result<(), 
     let total_for_share = if formula == Formula::PercentageShare {
         let mut total = BigDecimal::from(0_i64);
         for row in &rows {
-            total += decimal_of_cell(row, left_operand).unwrap_or_default();
+            total += decimal_of_cell_or_zero(row, left_operand).unwrap_or_default();
         }
         total
     } else {
@@ -263,10 +274,10 @@ fn compute_column(working: &mut DatasetMap, step: &TransformSpec) -> Result<(), 
 
     let mut computed_rows = Vec::with_capacity(rows.len());
     for row in rows {
-        let left = decimal_of_cell(&row, left_operand);
+        let left = decimal_of_cell_or_zero(&row, left_operand);
         let right = match step.right_operand.as_ref() {
             None => Some(BigDecimal::default()),
-            Some(Value::String(field)) => decimal_of_cell(&row, field),
+            Some(Value::String(field)) => decimal_of_cell_or_zero(&row, field),
             Some(other) => parse_decimal(other),
         };
         let mut computed = apply_formula(formula, left.as_ref(), right.as_ref(), &total_for_share);
@@ -715,6 +726,55 @@ mod tests {
         assert_eq!(cell(&result, "rows", 1, "sum"), &Value::Null);
         assert_eq!(cell(&result, "rows", 0, "ratio"), &json!("10.5"));
         assert_eq!(cell(&result, "rows", 2, "ratio"), &json!("0"));
+    }
+
+    #[test]
+    fn compute_column_treats_missing_and_null_operands_as_zero() {
+        // TS: `toDecimalOrNull(row[operand] ?? 0)`. A missing key (a LEFT-join row) and an
+        // explicit null are 0; an empty string or non-numeric text stays null.
+        let datasets = dataset_map(json!({"rows": [
+            {"a": "10"},
+            {"a": "10", "b": null},
+            {"a": null, "b": "5"},
+            {"a": "", "b": "5"},
+            {"b": "50"},
+            {"a": "50"}
+        ]}));
+        let steps = transforms(json!([
+            {"operation": "COMPUTE_COLUMN", "target_dataset_id": "rows", "output_column": "sum",
+             "formula": "ADD", "left_operand": "a", "right_operand": "b"},
+            {"operation": "COMPUTE_COLUMN", "target_dataset_id": "rows", "output_column": "share",
+             "formula": "PERCENTAGE_SHARE", "left_operand": "a"}
+        ]));
+        let result =
+            execute_transform_pipeline(&datasets, &steps, &BTreeMap::new()).expect("pipeline");
+        assert_eq!(cell(&result, "rows", 0, "sum"), &json!("10"));
+        assert_eq!(cell(&result, "rows", 1, "sum"), &json!("10"));
+        assert_eq!(cell(&result, "rows", 2, "sum"), &json!("5"));
+        assert_eq!(cell(&result, "rows", 3, "sum"), &Value::Null);
+        // The share total is 10 + 10 + 0 + 0 + 0 + 50 = 70 (a missing operand contributes 0).
+        assert_eq!(cell(&result, "rows", 4, "share"), &json!("0"));
+        assert_eq!(cell(&result, "rows", 5, "share"), &json!("71.4285714286"));
+    }
+
+    #[test]
+    fn compute_after_a_left_join_uses_zero_for_the_absent_right_field() {
+        let datasets = dataset_map(json!({
+            "left": [{"id": "1", "base": "100"}],
+            "right": [{"id": "2", "extra": "7"}]
+        }));
+        let steps = transforms(json!([
+            {"operation": "JOIN_DATASETS", "output_dataset_id": "joined",
+             "left_dataset_id": "left", "right_dataset_id": "right",
+             "join_type": "LEFT", "on_left_key": "id", "on_right_key": "id"},
+            {"operation": "COMPUTE_COLUMN", "target_dataset_id": "joined", "output_column": "total",
+             "formula": "ADD", "left_operand": "base", "right_operand": "extra"}
+        ]));
+        let result =
+            execute_transform_pipeline(&datasets, &steps, &BTreeMap::new()).expect("pipeline");
+        // `{...left}` has no `extra` key at all, not an explicit null.
+        assert!(result.rows("joined")[0].get("extra").is_none());
+        assert_eq!(cell(&result, "joined", 0, "total"), &json!("100"));
     }
 
     #[test]

@@ -8,11 +8,15 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use sqlx::{Connection, PgPool, Row};
 use thiserror::Error;
+use uuid::Uuid;
+
+use crate::pool::{PoolKind, PoolSpec, PoolTuning};
 
 #[derive(Debug, Error)]
 pub enum LeaderError {
@@ -49,8 +53,10 @@ impl std::fmt::Debug for PgLeaderElection {
 impl PgLeaderElection {
     /// Acquire a dedicated connection to read this process's backend PID.
     ///
-    /// Without the URL the boot probe needs the pool to have at least two connections; prefer
-    /// [`Self::connect_with_url`] so the pool can be pinned to one backend.
+    /// The pool MUST be sized to exactly one connection: every statement of the election has to
+    /// run on the same backend (the TS implementation uses one dedicated `pg.Client`). A
+    /// multi-connection pool makes `verify` observe another backend and drop leadership.
+    /// [`Self::connect_with_url`] is required for the boot probe.
     pub async fn connect(pool: PgPool) -> Result<Self, LeaderError> {
         Self::build(pool, None).await
     }
@@ -116,16 +122,19 @@ impl PgLeaderElection {
     pub async fn try_acquire(&self, worker: &str) -> Result<bool, LeaderError> {
         // One acquisition per process: PostgreSQL advisory locks are re-entrant inside a session,
         // so a second `pg_try_advisory_lock` would succeed and silently raise the unlock count.
-        // Treating an already-held key as "not acquired" keeps the in-process set and the server
-        // count in lockstep (release unlocks exactly once).
-        if self.held.lock().contains(worker) {
-            return Ok(false);
+        // The in-process set and the server count stay in lockstep (release unlocks exactly once).
+        let already_held = { self.held.lock().contains(worker) };
+        if already_held {
+            // `PgAdvisoryLeaderElection.tryAcquire` probes ownership for a key it already leads:
+            // returning `true` while the backend still holds the lock, `false` after losing it.
+            return self.verify(worker).await;
         }
-        let acquired: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended('worker:' || $1, 0))")
-                .bind(worker)
-                .fetch_one(&self.pool)
-                .await?;
+        let acquired: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock(hashtextextended('pgw:worker:' || $1, 0))",
+        )
+        .bind(worker)
+        .fetch_one(&self.pool)
+        .await?;
         if acquired {
             self.held.lock().insert(worker.to_owned());
         }
@@ -147,7 +156,7 @@ impl PgLeaderElection {
                            AND l.pid = pg_backend_pid()
                            AND l.objsubid = 1
                            AND (l.classid::bigint << 32 | l.objid::bigint)
-                               = hashtextextended('worker:' || $1, 0)
+                               = hashtextextended('pgw:worker:' || $1, 0)
                     ) AS owned",
         )
         .bind(worker)
@@ -164,11 +173,12 @@ impl PgLeaderElection {
     }
 
     pub async fn release(&self, worker: &str) -> Result<(), LeaderError> {
-        let _: bool =
-            sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended('worker:' || $1, 0))")
-                .bind(worker)
-                .fetch_one(&self.pool)
-                .await?;
+        let _: bool = sqlx::query_scalar(
+            "SELECT pg_advisory_unlock(hashtextextended('pgw:worker:' || $1, 0))",
+        )
+        .bind(worker)
+        .fetch_one(&self.pool)
+        .await?;
         self.held.lock().remove(worker);
         Ok(())
     }
@@ -176,53 +186,89 @@ impl PgLeaderElection {
     /// Boot probe: a second connection must not be able to take the probe key, the backend PID
     /// must stay stable, and unlock must succeed. A transaction-pooled PgBouncer endpoint drops
     /// the session lock between statements and fails here.
+    ///
+    /// The key is random per probe, like `pgw:probe:<uuid>` in TS, so two nodes starting together
+    /// never collide. A second connection is required for the proof; call
+    /// [`Self::connect_with_url`] so the probe opens its own (a one-connection pool cannot).
     pub async fn probe_session_safety(&self) -> Result<(), LeaderError> {
+        if self.probe_url.is_none() && self.pool.options().get_max_connections() < 2 {
+            // `acquire()` would wait for the one connection this probe is about to hold.
+            self.record_probe(false);
+            return Err(LeaderError::SessionUnsafe(
+                "the boot probe needs a second connection: use PgLeaderElection::connect_with_url"
+                    .to_owned(),
+            ));
+        }
+        let probe_key = format!("pgw:probe:{}", Uuid::new_v4());
         let mut first = self.pool.acquire().await?;
-        let key = crate::leader::LEADER_BOOT_PROBE_KEY;
         let first_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *first)
             .await?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(key)
-            .fetch_one(&mut *first)
-            .await?;
+        let acquired: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                .bind(&probe_key)
+                .fetch_one(&mut *first)
+                .await?;
         if !acquired {
             self.record_probe(false);
             return Err(LeaderError::SessionUnsafe(
-                "probe key is already held; another leader may be running".to_owned(),
+                "the probe key is already held; another leader may be running".to_owned(),
             ));
         }
-        // The TS probe opens an independent client; a one-connection leader pool must not be able
-        // to answer this from the same backend.
-        let second_try: bool = match &self.probe_url {
-            Some(url) => {
-                let mut second = sqlx::PgConnection::connect(url).await?;
-                sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-                    .bind(key)
-                    .fetch_one(&mut second)
+
+        // `verifySessionSafety` treats an unavailable second client as inconclusive and still
+        // relies on the per-tick ownership check, so a connection failure is not fatal here.
+        let mut second = match &self.probe_url {
+            Some(probe_url) => {
+                // Build the options through the shared normaliser: the deploy URL uses
+                // `sslmode=no-verify`, which sqlx's raw URL parser does not understand.
+                let spec = PoolSpec {
+                    kind: PoolKind::Leader,
+                    url: probe_url.clone(),
+                    tuning: PoolTuning::default(),
+                };
+                match spec.connect_options() {
+                    Ok(options) => match tokio::time::timeout(
+                        Duration::from_secs(5),
+                        sqlx::PgConnection::connect_with(&options),
+                    )
+                    .await
+                    {
+                        Ok(Ok(connection)) => Some(connection),
+                        Ok(Err(_)) | Err(_) => None,
+                    },
+                    Err(_) => None,
+                }
+            }
+            None => None,
+        };
+        let second_try = match &mut second {
+            Some(connection) => {
+                sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                    .bind(&probe_key)
+                    .fetch_one(&mut *connection)
                     .await?
             }
-            None => {
-                sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-                    .bind(key)
+            None if self.probe_url.is_none() => {
+                // A caller-provided pool with at least two connections: take an independent one.
+                sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                    .bind(&probe_key)
                     .fetch_one(&self.pool)
                     .await?
             }
+            None => false,
         };
-        let still_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *first)
-            .await?;
-        let unlocked: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-            .bind(key)
-            .fetch_one(&mut *first)
-            .await?;
-
         if second_try {
-            // Clean up the second connection's lock through the pool (a new statement on the
-            // same pooled connection may or may not be the same backend; release by key).
-            let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-                .bind(key)
-                .fetch_one(&self.pool)
+            if let Some(connection) = &mut second {
+                let _: bool =
+                    sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                        .bind(&probe_key)
+                        .fetch_one(&mut *connection)
+                        .await?;
+            }
+            let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                .bind(&probe_key)
+                .fetch_one(&mut *first)
                 .await?;
             self.record_probe(false);
             return Err(LeaderError::SessionUnsafe(
@@ -230,13 +276,32 @@ impl PgLeaderElection {
                     .to_owned(),
             ));
         }
-        if first_pid != still_pid {
-            self.record_probe(false);
-            return Err(LeaderError::SessionUnsafe(
-                "the backend PID changed between statements; the endpoint is transaction-pooled"
-                    .to_owned(),
-            ));
+
+        // Keep the second connection busy while the first one runs several statements, the way
+        // the TS probe forces a transaction pool to move the main connection to another backend.
+        for _ in 0..3 {
+            let still_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *first)
+                .await?;
+            if first_pid != still_pid {
+                self.record_probe(false);
+                return Err(LeaderError::SessionUnsafe(
+                    "the backend PID changed between statements; the endpoint is transaction-pooled"
+                        .to_owned(),
+                ));
+            }
+            if let Some(connection) = &mut second {
+                let _: i32 = sqlx::query_scalar("SELECT 1")
+                    .fetch_one(&mut *connection)
+                    .await?;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        let unlocked: bool =
+            sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                .bind(&probe_key)
+                .fetch_one(&mut *first)
+                .await?;
         if !unlocked {
             self.record_probe(false);
             return Err(LeaderError::SessionUnsafe(
@@ -253,8 +318,9 @@ impl PgLeaderElection {
     }
 }
 
-/// SQL used by the boot probe, exported for tests and documentation.
-pub const SESSION_PROBE_SQL: &str = "SELECT pg_backend_pid(); SELECT pg_try_advisory_lock($1); SELECT pg_try_advisory_lock($1); SELECT pg_backend_pid(); SELECT pg_advisory_unlock($1);";
+/// Shape of the boot probe, exported for tests and documentation. The real key is
+/// `pgw:probe:<uuid>` and is hashed in SQL (`hashtextextended($1, 0)`), exactly like TS.
+pub const SESSION_PROBE_SQL: &str = "SELECT pg_backend_pid(); SELECT pg_try_advisory_lock(hashtextextended($1, 0)); /* second client */ SELECT pg_try_advisory_lock(hashtextextended($1, 0)); SELECT pg_backend_pid(); SELECT pg_advisory_unlock(hashtextextended($1, 0));";
 
 #[cfg(test)]
 mod tests {

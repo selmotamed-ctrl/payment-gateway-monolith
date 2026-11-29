@@ -3,9 +3,9 @@
 //!
 //! Every artifact is addressed by a relative, forward-slash key
 //! (`backups/postgres_core/<id>.tar.zst.enc`, `wal/postgres_core/<segment>.zst.enc`, ...) that
-//! means the same thing on every tier. Tier 1 (the local content repository) is implemented.
-//! S3 and the off-site SSH/rclone vault report `S3_NOT_CONFIGURED` / `SSH_VAULT_NOT_PORTED` instead
-//! of pretending to store data (documented gap in `README.md`).
+//! means the same thing on every tier. The local repository is tier 1, the S3/MinIO SigV4 store is
+//! tier 2 (`s3_store.rs`) and the off-site SSH/rclone vault is tier 3 (`ssh_vault.rs`). The
+//! `UnsupportedStore` values remain only as an explicit failure mode for an impossible build.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -875,6 +875,43 @@ impl ArtifactRepository {
         None
     }
 
+    /// Reads a buffer from the first tier whose copy passes `verify` (for example authenticated
+    /// decryption). A corrupt copy on one tier does not stop a good copy on the next tier; only
+    /// when no tier holds a verified copy is an error returned. Mirrors
+    /// `ArtifactRepository.getBufferVerified` in the TS daemon.
+    pub async fn get_buffer_verified<F>(
+        &self,
+        key: &str,
+        verify: F,
+    ) -> Result<Option<Vec<u8>>, StoreError>
+    where
+        F: Fn(&[u8]) -> Result<(), String> + Send + Sync,
+    {
+        let mut errors = Vec::new();
+        for store in &self.stores {
+            let value = match store.get_buffer(key).await {
+                Ok(Some(value)) => value,
+                Ok(None) => continue,
+                Err(error) => {
+                    errors.push(format!("{}: {error}", store.id()));
+                    continue;
+                }
+            };
+            match verify(&value) {
+                Ok(()) => return Ok(Some(value)),
+                Err(error) => errors.push(format!("{}: {error}", store.id())),
+            }
+        }
+        if errors.is_empty() {
+            Ok(None)
+        } else {
+            Err(StoreError::Other(format!(
+                "artifact {key} is missing or failed verification on every storage tier ({})",
+                errors.join("; ")
+            )))
+        }
+    }
+
     /// Tier ids that do not currently hold `key` (used to repair a 3-2-1 repository).
     pub async fn missing_stores(&self, key: &str) -> Vec<String> {
         let mut missing = Vec::new();
@@ -938,7 +975,7 @@ pub fn parse_bucket_spec(value: &str) -> ParsedBucket {
 /// local repository -> S3/MinIO -> off-site vault.
 pub fn build_repository(
     config: &Config,
-    _runner: &dyn CommandRunner,
+    runner: std::sync::Arc<dyn CommandRunner>,
 ) -> Result<ArtifactRepository, StoreError> {
     let mut stores: Vec<std::sync::Arc<dyn ArtifactStore>> = Vec::new();
     if !config.local_repo_dir.is_empty() {
@@ -947,10 +984,18 @@ pub fn build_repository(
         )));
     }
     if !config.primary_s3_endpoint.is_empty() && !config.primary_s3_bucket.is_empty() {
-        stores.push(std::sync::Arc::new(UnsupportedStore::s3()));
+        stores.push(std::sync::Arc::new(crate::s3_store::S3Store::from_config(
+            config,
+            std::sync::Arc::clone(&runner),
+        )?));
     }
-    if config.secondary_ssh_target.is_some() {
-        stores.push(std::sync::Arc::new(UnsupportedStore::ssh_vault()));
+    if let Some(target) = config.secondary_ssh_target.clone() {
+        stores.push(std::sync::Arc::new(crate::ssh_vault::SshVaultStore::new(
+            &target,
+            std::sync::Arc::clone(&runner),
+            config.secondary_mirror_delete,
+            config.command_timeout_ms,
+        )?));
     }
     if stores.is_empty() {
         return Err(StoreError::Other(

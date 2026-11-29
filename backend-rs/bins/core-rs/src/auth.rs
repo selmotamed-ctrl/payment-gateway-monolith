@@ -15,10 +15,13 @@
 //!
 //! Deliberate parity notes:
 //!
-//! - the `mfa` claim is **not** re-checked after login (S-SEC-04 fixes it);
+//! - the `mfa` claim is **not** inspected here; the central authoriser re-checks it on every
+//!   staff route and the sensitive merchant families (`crate::security::mfa`, S-SEC-04). API
+//!   tokens are exempt there, exactly like the TS guard;
 //! - the Sandbox user mirror (`authDoubleCheck.ts:232-290`) is **not** ported yet: a session whose
 //!   user does not exist in the Sandbox database answers `SESSION_USER_MISSING` until P8-T05
-//!   ports the mirror.
+//!   ports the mirror. This is the one remaining functional gap of this module: a Live staff or
+//!   merchant session cannot use the Sandbox plane until it lands.
 
 #![forbid(unsafe_code)]
 
@@ -68,20 +71,21 @@ impl RevocationStore {
         }
     }
 
-    async fn set_flag(&self, jti: &str, ttl_ms: u64) {
+    async fn set_flag(&self, jti: &str, ttl_ms: u64) -> bool {
         let Some(redis) = &self.redis else {
-            return;
+            return false;
         };
         let key = pg_redis::revocation_key(jti);
         let mut connection = redis.clone();
         let millis = i64::try_from(ttl_ms.max(MIN_REVOCATION_TTL_MS)).unwrap_or(i64::MAX);
-        let _: Result<(), _> = redis::cmd("SET")
+        let result: Result<(), _> = redis::cmd("SET")
             .arg(key)
             .arg("1")
             .arg("PX")
             .arg(millis)
             .query_async(&mut connection)
             .await;
+        result.is_ok()
     }
 
     /// `isSessionRevoked(jti, nowMs)`. A missing `jti` is never revoked.
@@ -103,13 +107,18 @@ impl RevocationStore {
         let decision = decide(remaining, table.as_ref(), now_ms);
         if decision.revoked {
             if let Some(ttl) = decision.warm_ttl_ms {
-                self.set_flag(jti, ttl).await;
+                let _ = self.set_flag(jti, ttl).await;
             }
         }
         decision.revoked
     }
 
     /// `revokeSession(jti, expiresAtSeconds)`: flag + durable row (+ prune ~1 in 50).
+    ///
+    /// `revocation.ts` treats the durable copy as best effort: once the Redis flag is set, a failed
+    /// row write still counts as a successful logout. Keeping the operation successful here too
+    /// avoids a `500` that makes the portal believe the session is still live; the failure is only
+    /// surfaced when neither store recorded the revocation.
     pub async fn revoke(
         &self,
         jti: &str,
@@ -118,14 +127,26 @@ impl RevocationStore {
     ) -> Result<(), DbError> {
         let now_ms = now.timestamp_millis();
         let entry = RevocationEntry::from_expiry_seconds(jti, expires_at_seconds, now_ms);
-        self.set_flag(jti, entry.remaining_ms(now_ms)).await;
-        pg_db::upsert_session_revocation(
+        let flagged = self.set_flag(jti, entry.remaining_ms(now_ms)).await;
+        let durable = pg_db::upsert_session_revocation(
             &self.pool,
             jti,
             DateTime::<Utc>::from_timestamp_millis(entry.expires_at_ms)
                 .unwrap_or_else(|| now + chrono::Duration::hours(12)),
         )
-        .await?;
+        .await;
+        match durable {
+            Ok(()) => {}
+            Err(error) => {
+                if !flagged {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    error = %crate::security::pan::redact_text(&error.to_string()),
+                    "session revocation stored in Redis only; the durable copy failed"
+                );
+            }
+        }
         // `Math.floor(Math.random() * 50) === 0` with the crate's randomness source.
         let sample = pg_domain_auth::api_token::random_bytes()[0] % 50;
         if pg_redis::revocation::should_prune(u32::from(sample)) {
@@ -210,7 +231,31 @@ impl AuthService {
     }
 
     /// `authenticate(request)`: choose the token family and resolve the principal.
+    ///
+    /// The request-aware form is [`AuthService::authenticate_request`]: it attributes a direct
+    /// caller to its socket address and honours `x-real-client-ip` only on the internal channels
+    /// (S-SEC-05), which the API-token IP allow-list depends on.
     pub async fn authenticate(&self, headers: &HeaderMap, now: DateTime<Utc>) -> AuthResult {
+        self.authenticate_with_client_ip(headers, client_ip_from_header(headers), now)
+            .await
+    }
+
+    /// `authenticate` for a real request, with the trusted client address.
+    pub async fn authenticate_request(
+        &self,
+        request: &HttpRequest,
+        now: DateTime<Utc>,
+    ) -> AuthResult {
+        self.authenticate_with_client_ip(request.headers(), crate::http::client_ip(request), now)
+            .await
+    }
+
+    async fn authenticate_with_client_ip(
+        &self,
+        headers: &HeaderMap,
+        client_ip: Option<String>,
+        now: DateTime<Utc>,
+    ) -> AuthResult {
         let token = bearer_token(headers).ok_or_else(|| api_error(AuthError::auth_required()))?;
         if is_api_token(&token) {
             if !token_matches_plane(&token, self.plane) {
@@ -219,13 +264,13 @@ impl AuthService {
                     self.plane,
                 )));
             }
-            return self.resolve_api_token(&token, headers).await;
+            return self.resolve_api_token(&token, client_ip).await;
         }
         self.resolve_session(&token, now).await
     }
 
     /// `resolveApiTokenPrincipal`.
-    async fn resolve_api_token(&self, token: &str, headers: &HeaderMap) -> AuthResult {
+    async fn resolve_api_token(&self, token: &str, client_ip: Option<String>) -> AuthResult {
         let parsed = ApiToken::parse(token).map_err(api_error)?;
         let row = pg_db::find_access_token(&self.pool, &hash_access_token(token))
             .await
@@ -245,7 +290,7 @@ impl AuthService {
             return Err(api_error(AuthError::access_token_revoked()));
         }
         let scopes = parse_authorities(&row.scopes);
-        if row.ip_whitelist_enabled && !ip_allowed(client_ip(headers), &row.cidrs) {
+        if row.ip_whitelist_enabled && !ip_allowed(client_ip, &row.cidrs) {
             return Err(api_error(AuthError::access_token_ip_not_allowed()));
         }
         if row.is_expired(Utc::now()) {
@@ -365,14 +410,64 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-/// `clientIp`: `x-real-client-ip`, else the peer address.
+/// `clientIp` when only the headers are available: the `x-real-client-ip` value.
+///
+/// The value must parse as an IP address. The TypeScript helper falls back to the socket address,
+/// which needs the request; [`AuthService::authenticate_request`] supplies it through
+/// [`crate::http::client_ip`]. A malformed header is ignored rather than becoming an allow-list or
+/// rate-limit key.
 #[must_use]
-pub fn client_ip(headers: &HeaderMap) -> Option<String> {
+pub fn client_ip_from_header(headers: &HeaderMap) -> Option<String> {
+    forwarded_ip_from_header(headers)
+}
+
+/// The `x-real-client-ip` value when it parses as an IP address.
+///
+/// This is only the parsing half: callers that have the request must first prove that the request
+/// came from an edge channel (`edge_common_name`), which is what [`crate::http::client_ip`] does.
+#[must_use]
+pub fn forwarded_ip_from_header(headers: &HeaderMap) -> Option<String> {
     headers
         .get("x-real-client-ip")
         .and_then(|value| value.to_str().ok())
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+        .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+        .map(|address| address.to_string())
+}
+
+/// True when the path belongs to a channel that permits at least one edge client certificate
+/// (`/internal/{admin,merchant,checkout,sandbox}/*`).
+///
+/// `pg_mtls::allowed_channel_cns` returns `Some(&[])` for an unknown `/internal/*` route: the table
+/// fails closed and permits no certificate there. An empty allowlist is therefore **not** an edge
+/// channel, and `x-real-client-ip` must not be trusted on it.
+#[must_use]
+pub fn edge_channel(path: &str) -> bool {
+    pg_mtls::allowed_channel_cns(path).is_some_and(|cns| !cns.is_empty())
+}
+
+/// The verified edge common name of the request, when it carries a permitted channel certificate.
+///
+/// This is the S-SEC-05 trust anchor for `x-real-client-ip`: the header is only meaningful when the
+/// caller has already proved an edge identity. A plain-HTTP development request has no certificate
+/// and therefore no trusted forwarded address.
+#[must_use]
+pub fn edge_common_name(request: &HttpRequest) -> Option<String> {
+    if !edge_channel(request.path()) {
+        return None;
+    }
+    let identity = peer_identity(request)?;
+    if !identity.authorized_by_ca {
+        return None;
+    }
+    identity.primary_cn().map(str::to_owned)
+}
+
+/// Backwards-compatible name for [`client_ip_from_header`].
+#[must_use]
+pub fn client_ip(headers: &HeaderMap) -> Option<String> {
+    client_ip_from_header(headers)
 }
 
 /// `ipAllowed`: an empty list allows every address; a missing address never matches a list.
@@ -401,9 +496,15 @@ pub fn api_error(error: AuthError) -> ApiError {
 
 /// Convert a database failure into the generic 500 envelope (the TS handler does the same for an
 /// unmapped error).
+///
+/// The database message is logged (never returned) and PAN-redacted first: a constraint or cast
+/// error can quote a request value, and an authentication log must not become a card-data sink.
 #[must_use]
 pub fn db_error(error: DbError) -> ApiError {
-    tracing::error!(error = %error, "authentication database read failed");
+    tracing::error!(
+        error = %crate::security::pan::redact_text(&error.to_string()),
+        "authentication database read failed"
+    );
     ApiError::server_error()
 }
 
@@ -425,6 +526,16 @@ pub fn require_channel_identity(
             "This route has no client-identity channel",
         )
     })?;
+    // An unknown `/internal/*` route has an empty allowlist: the table fails closed and permits no
+    // certificate. Refuse before inspecting the peer certificate, and never produce an empty
+    // channel list in the message.
+    if allowed.is_empty() {
+        return Err(ApiError::new(
+            403,
+            "FORBIDDEN_SERVICE_IDENTITY",
+            "This route has no permitted client-identity channel",
+        ));
+    }
     let identity = peer_identity(request).ok_or_else(ApiError::mtls_uninspectable)?;
     if !identity.authorized_by_ca {
         return Err(ApiError::mtls_unauthorized());
@@ -498,6 +609,64 @@ mod tests {
         assert_eq!(bearer_token(&headers), None);
         headers.remove(name);
         assert_eq!(bearer_token(&headers), None);
+    }
+
+    #[test]
+    fn forwarded_client_ip_must_parse_and_is_trimmed() {
+        use ntex::http::header::{HeaderName, HeaderValue};
+        let name = HeaderName::from_static("x-real-client-ip");
+        let mut headers = HeaderMap::new();
+        headers.insert(name.clone(), HeaderValue::from_static(" 10.1.2.3 "));
+        assert_eq!(client_ip_from_header(&headers).as_deref(), Some("10.1.2.3"));
+        headers.insert(name.clone(), HeaderValue::from_static("::1"));
+        assert_eq!(client_ip_from_header(&headers).as_deref(), Some("::1"));
+        // A list, a hostname or arbitrary text is not an address: the socket peer must decide.
+        headers.insert(name.clone(), HeaderValue::from_static("10.0.0.1, 10.0.0.2"));
+        assert_eq!(client_ip_from_header(&headers), None);
+        headers.insert(name.clone(), HeaderValue::from_static("localhost"));
+        assert_eq!(client_ip_from_header(&headers), None);
+        headers.remove(name);
+        assert_eq!(client_ip_from_header(&headers), None);
+    }
+
+    #[test]
+    fn only_edge_channels_have_a_trusted_forwarded_address() {
+        for path in [
+            "/internal/admin",
+            "/internal/admin/merchants",
+            "/internal/merchant/payments",
+            "/internal/checkout/pay",
+            "/internal/sandbox/admin/overview",
+        ] {
+            assert!(edge_channel(path), "{path} must be an edge channel");
+        }
+        for path in [
+            "/health",
+            "/api/public/links",
+            // An unknown internal route has an empty allowlist: fail closed, not an edge channel.
+            "/internal/unknown",
+            "/internal/unknown/route",
+            // Whole-segment matching: these are not the admin channel.
+            "/internal/administrator/merchants",
+            "/internal/adminx",
+        ] {
+            assert!(!edge_channel(path), "{path} must not be an edge channel");
+        }
+    }
+
+    #[test]
+    fn an_unknown_internal_channel_admits_no_certificate() {
+        let request = ntex::web::test::TestRequest::default()
+            .uri("/internal/unknown/route")
+            .to_http_request();
+        // The empty allowlist is refused before the certificate is inspected, so a request without
+        // a peer certificate is enough to exercise it.
+        let error = require_channel_identity(&request, true).expect_err("empty allowlist");
+        assert_eq!(error.status, 403);
+        assert_eq!(error.code, "FORBIDDEN_SERVICE_IDENTITY");
+        assert!(error
+            .message
+            .contains("no permitted client-identity channel"));
     }
 
     #[test]

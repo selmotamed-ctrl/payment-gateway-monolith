@@ -1,5 +1,5 @@
 //! `core-rs audit …` — read-only operational audits (`checkLegacyEvidence.ts`,
-//! `auditCurrencyMismatches.ts`).
+//! `auditCurrencyMismatches.ts`) plus the P8-T01 stored-spec hash audit.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +15,19 @@ pub enum AuditCommand {
     /// List historical postings whose GL currency disagrees with the business object.
     #[command(name = "currency-mismatch")]
     CurrencyMismatch,
+    /// Recompute every stored report/chrome/merchant spec hash and report mismatches.
+    #[command(name = "spec-hashes")]
+    SpecHashes {
+        /// Only rows with this report code.
+        #[arg(long)]
+        code: Option<String>,
+        /// Maximum mismatch rows printed per table (1..=5000).
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+        /// Also fail on chrome hash mismatches (legacy raw-text hashes are not reproducible).
+        #[arg(long)]
+        strict_chrome: bool,
+    },
 }
 
 /// Run one audit. Exit code 1 when the audit finds a blocking condition.
@@ -25,7 +38,63 @@ pub async fn run(pool: &PgPool, command: AuditCommand) -> Result<bool, String> {
             .map(|ok| (ok, ()))
             .map(|(ok, ())| ok),
         AuditCommand::CurrencyMismatch => currency_mismatch(pool).await,
+        AuditCommand::SpecHashes {
+            code,
+            limit,
+            strict_chrome,
+        } => spec_hashes(pool, code.as_deref(), limit, strict_chrome).await,
     }
+}
+
+async fn spec_hashes(
+    pool: &PgPool,
+    code: Option<&str>,
+    limit: usize,
+    strict_chrome: bool,
+) -> Result<bool, String> {
+    let summary = crate::routes::admin_report_engine::audit::audit_spec_hashes(pool, code, limit)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut failed = false;
+    for (label, key, canonical) in [
+        ("reports", "reports", true),
+        ("merchant-reports", "merchantReports", true),
+        ("chrome", "chrome", false),
+    ] {
+        let table = &summary[key];
+        let checked = table["checked"].as_u64().unwrap_or(0);
+        let mismatches = table["mismatchCount"].as_u64().unwrap_or(0);
+        if canonical {
+            println!("{label}: {checked} checked, {mismatches} mismatch(es)");
+        } else {
+            println!(
+                "{label}: {checked} checked, {mismatches} non-canonical hash(es) (legacy raw-text hash; re-save to store the canonical hash)"
+            );
+        }
+        if mismatches == 0 {
+            continue;
+        }
+        if canonical || strict_chrome {
+            failed = true;
+        }
+        for row in table["mismatched"].as_array().into_iter().flatten() {
+            println!(
+                "  {} v{}: stored {} != computed {}",
+                row["code"].as_str().unwrap_or("?"),
+                row["version"].as_i64().unwrap_or(0),
+                row["storedSha256"].as_str().unwrap_or("<missing>"),
+                row["computedSha256"].as_str().unwrap_or("?")
+            );
+        }
+    }
+    if failed {
+        println!(
+            "Review each mismatch and re-save the spec through the Studio (a new version) or restore the row; this audit never rewrites a hash."
+        );
+        return Ok(false);
+    }
+    println!("All stored report, chrome and merchant-report hashes match their spec_json.");
+    Ok(true)
 }
 
 async fn legacy_evidence(pool: &PgPool) -> Result<bool, String> {
@@ -154,5 +223,8 @@ async fn currency_mismatch(pool: &PgPool) -> Result<bool, String> {
             println!("  {ref_type}: {entries}");
         }
     }
-    Ok(mismatches.is_empty())
+    // The TypeScript audit is a report, not a gate: a historical mismatch is corrected through an
+    // approved adjustment, so the command exits 0 and the operator reviews the rows. Only
+    // `legacy-evidence` returns false (exit 1) because dropping evidence is irreversible.
+    Ok(true)
 }

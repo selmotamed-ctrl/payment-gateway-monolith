@@ -28,10 +28,12 @@
 //! - exactly one subscription task per process, one bounded channel per open stream. There is no
 //!   unbounded queue and no task per topic.
 //!
-//! When `REDIS_URL` is absent (or the publisher cannot connect) the bus is **local-only**: local
-//! publishes still reach local subscribers, so an SSE stream on the same node stays realtime and
-//! the database poll only covers the cross-node gap. This matches the TS `emitLocal` behaviour of
-//! a bus without a transport, and is why a Redis outage never fails a stream.
+//! When `REDIS_URL` is absent the bus is **local-only**: local publishes still reach local
+//! subscribers, so an SSE stream on the same node stays realtime and the database poll only covers
+//! the cross-node gap. This matches the TS `emitLocal` behaviour of a bus without a transport, and
+//! is why a Redis outage never fails a stream. A `PUBLISH` connection whose first attempt fails is
+//! repaired by the subscription supervisor as soon as Redis answers again, so a node that booted
+//! during an outage does not stay silent for its lifetime.
 
 #![forbid(unsafe_code)]
 
@@ -112,7 +114,9 @@ struct PosEntry {
 }
 
 struct Inner {
-    publisher: Option<ConnectionManager>,
+    /// `PUBLISH` connection. A `Mutex` so the subscription supervisor can install one after a
+    /// failed initial connect (a transient outage at boot must not silence this node forever).
+    publisher: Mutex<Option<ConnectionManager>>,
     attempts: Mutex<Vec<AttemptEntry>>,
     pos: Mutex<Vec<PosEntry>>,
     dedupe: Mutex<LruDedupe>,
@@ -179,7 +183,7 @@ impl RealtimeBus {
         let url = url.map(str::trim).filter(|value| !value.is_empty());
         let (shutdown, _receiver) = watch::channel(false);
         let inner = Arc::new(Inner {
-            publisher,
+            publisher: Mutex::new(publisher),
             attempts: Mutex::new(Vec::new()),
             pos: Mutex::new(Vec::new()),
             dedupe: Mutex::new(LruDedupe::default()),
@@ -365,10 +369,9 @@ impl RealtimeBus {
                 &envelope.published_at,
             );
         }
-        let Some(manager) = self.inner.publisher.clone() else {
+        let Some(mut connection) = lock(&self.inner.publisher).clone() else {
             return;
         };
-        let mut connection = manager;
         let result = tokio::time::timeout(
             PUBLISH_TIMEOUT,
             redis::cmd("PUBLISH")
@@ -773,6 +776,10 @@ async fn run_subscriber(
             was_connected: false,
         };
     }
+    // A failed connect at boot left the bus local-only for publishing. The subscription is the
+    // only thing that retries, so install the `PUBLISH` connection here: after a transient
+    // outage the node can emit realtime events again instead of staying silent for its lifetime.
+    install_publisher_if_missing(bus, url).await;
     bus.status.store(STATUS_CONNECTED, Ordering::Relaxed);
     info!(
         endpoint = %redacted_endpoint(url),
@@ -798,6 +805,28 @@ async fn run_subscriber(
                 };
                 receive_on(bus, &payload);
             }
+        }
+    }
+}
+
+/// Install a `PUBLISH` connection when the initial one could not be created.
+///
+/// The supervisor is the only component that retries, so it also repairs the publisher. The lock
+/// is released before awaiting the connect (the future must stay `Send`).
+async fn install_publisher_if_missing(bus: &Inner, url: &str) {
+    let missing = lock(&bus.publisher).is_none();
+    if !missing {
+        return;
+    }
+    if let Some(manager) = connect_publisher(url).await {
+        let mut slot = lock(&bus.publisher);
+        if slot.is_none() {
+            *slot = Some(manager);
+            drop(slot);
+            info!(
+                endpoint = %redacted_endpoint(url),
+                "realtime publisher reconnected"
+            );
         }
     }
 }
@@ -841,6 +870,32 @@ mod tests {
             Some("m-1"),
         )
         .with_substatus(Some("CAPTURED"))
+    }
+
+    /// A unique event for the process-shared live channels (nextest may run binaries in parallel).
+    fn live_attempt_event() -> AttemptTransitionEvent {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        AttemptTransitionEvent::new(
+            format!("live-{}-{nanos}", std::process::id()),
+            "SUCCEEDED",
+            Some("m-1"),
+        )
+        .with_substatus(Some("CAPTURED"))
+    }
+
+    /// Receives until the event belongs to this process, ignoring other live test binaries.
+    async fn recv_attempt(
+        subscription: &mut RealtimeSubscription<RealtimeAttemptEvent>,
+        attempt_id: &str,
+    ) -> Option<RealtimeAttemptEvent> {
+        while let Some(event) = subscription.recv().await {
+            if event.transition.attempt_id == attempt_id {
+                return Some(event);
+            }
+        }
+        None
     }
 
     #[test]
@@ -1081,19 +1136,25 @@ mod tests {
             return;
         };
         let mut subscription = bus.subscribe_attempt();
-        bus.publish_attempt_transition(attempt_event()).await;
-        let event = tokio::time::timeout(Duration::from_secs(2), subscription.recv())
-            .await
-            .expect("one event within 2s")
-            .expect("event");
-        assert_eq!(
-            event.transition.attempt_id,
-            "018f0000-0000-7000-8000-000000000001"
-        );
+        let own = live_attempt_event();
+        let own_id = own.attempt_id.clone();
+        bus.publish_attempt_transition(own).await;
+        let event = tokio::time::timeout(
+            Duration::from_secs(2),
+            recv_attempt(&mut subscription, &own_id),
+        )
+        .await
+        .expect("one event within 2s")
+        .expect("event");
+        assert_eq!(event.transition.attempt_id, own_id);
         assert_eq!(event.transition.status, "SUCCEEDED");
         assert!(event.emitted_at.contains('T'));
         // The Redis echo of our own message is de-duplicated by envelope id.
-        let second = tokio::time::timeout(Duration::from_millis(300), subscription.recv()).await;
+        let second = tokio::time::timeout(
+            Duration::from_millis(300),
+            recv_attempt(&mut subscription, &own_id),
+        )
+        .await;
         assert!(second.is_err(), "own echo delivered twice");
         bus.close().await;
     }
@@ -1110,28 +1171,50 @@ mod tests {
         let mut subscription_b = node_b.subscribe_attempt();
         let mut pos_b = node_b.subscribe_pos();
 
-        node_a.publish_attempt_transition(attempt_event()).await;
-        let event = tokio::time::timeout(Duration::from_secs(2), subscription_b.recv())
-            .await
-            .expect("transition within 2s")
-            .expect("transition");
+        let own = live_attempt_event();
+        let own_id = own.attempt_id.clone();
+        node_a.publish_attempt_transition(own).await;
+        let event = tokio::time::timeout(
+            Duration::from_secs(2),
+            recv_attempt(&mut subscription_b, &own_id),
+        )
+        .await
+        .expect("transition within 2s")
+        .expect("transition");
         assert_eq!(event.transition.status, "SUCCEEDED");
         assert!(event.emitted_at.contains('T'));
 
+        let merchant_id = format!(
+            "m-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        );
         let pos_event = RealtimePosEvent {
             screen_code: Some("SCREEN-9".to_owned()),
-            ..RealtimePosEvent::new("m-42")
+            ..RealtimePosEvent::new(merchant_id.as_str())
         };
         node_a.publish_pos(pos_event).await;
-        let received = tokio::time::timeout(Duration::from_secs(2), pos_b.recv())
-            .await
-            .expect("pos event within 2s")
-            .expect("pos event");
-        assert_eq!(received.merchant_id, "m-42");
+        let received = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(event) = pos_b.recv().await {
+                if event.merchant_id == merchant_id {
+                    return Some(event);
+                }
+            }
+            None
+        })
+        .await
+        .expect("pos event within 2s")
+        .expect("pos event");
+        assert_eq!(received.merchant_id, merchant_id);
         assert_eq!(received.screen_code.as_deref(), Some("SCREEN-9"));
 
-        let duplicate =
-            tokio::time::timeout(Duration::from_millis(300), subscription_b.recv()).await;
+        let duplicate = tokio::time::timeout(
+            Duration::from_millis(300),
+            recv_attempt(&mut subscription_b, &own_id),
+        )
+        .await;
         assert!(duplicate.is_err(), "cross-node duplicate transition");
 
         node_a.close().await;
@@ -1152,6 +1235,22 @@ mod tests {
             .expect("local delivery")
             .expect("event");
         assert_eq!(event.transition.status, "SUCCEEDED");
+        bus.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_publisher_is_not_installed_while_redis_is_down() {
+        // The supervisor retries the publisher; a still-unreachable endpoint must leave the slot
+        // empty instead of storing a broken connection.
+        let bus = RealtimeBus::with_publisher(Some("redis://127.0.0.1:1"), None);
+        install_publisher_if_missing(&bus.inner, "redis://127.0.0.1:1").await;
+        assert!(lock(&bus.inner.publisher).is_none());
+        // Publishing still fans out locally, and the missing connection is not counted as a
+        // failure (there is nothing to fail).
+        let mut subscription = bus.subscribe_attempt();
+        bus.publish_attempt_transition(attempt_event()).await;
+        assert!(subscription.try_recv().is_some());
+        assert_eq!(bus.publish_failures(), 0);
         bus.close().await;
     }
 }

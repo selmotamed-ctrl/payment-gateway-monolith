@@ -41,5 +41,10 @@ for portal in admin-front merchant-front checkout-front fake-rails-front; do
 done
 
 chmod +x scripts/*.sh .devcontainer/*.sh 2>/dev/null || true
+
+echo "== Preparing the Rust toolchain components"
+if command -v rustup >/dev/null 2>&1; then
+  rustup component add rustfmt clippy >/dev/null 2>&1 || true
+fi
 echo
 echo "Ready. Start the demo stack with:  ./scripts/codespaces-start.sh"

@@ -28,7 +28,9 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::error::{codes, EngineError};
-use crate::ports::{ConfirmationPosting, Environment, LedgerPort, PostedEntry, ScenarioPosting};
+use crate::ports::{
+    ConfirmationPosting, Environment, LedgerPort, OwnershipMode, PostedEntry, ScenarioPosting,
+};
 
 /// What one scenario builder produced.
 #[derive(Debug, Clone)]
@@ -38,6 +40,17 @@ pub enum ScenarioTemplate {
     /// The TS builder legitimately produced no line (a zero-commission merchant-direct
     /// confirmation), so nothing is booked.
     NoPosting,
+}
+
+impl ScenarioTemplate {
+    /// The journal to post, when the scenario produces one.
+    #[must_use]
+    pub fn into_posting(self) -> Option<JournalTemplate> {
+        match self {
+            Self::Post(template) => Some(template),
+            Self::NoPosting => None,
+        }
+    }
 }
 
 /// [`LedgerPort`] on the core database.
@@ -88,7 +101,7 @@ impl PgLedgerAdapter {
             }
             ScenarioTemplate::NoPosting => Err(EngineError::new(
                 409,
-                "MERCHANT_DIRECT_ZERO_COMMISSION",
+                codes::MERCHANT_DIRECT_ZERO_COMMISSION,
                 "A merchant-direct confirmation with a zero commission has no journal to post; \
                  the caller must skip the ledger step (TS `postPaymentConfirmation` returns null)",
             )),
@@ -336,7 +349,7 @@ pub fn confirmation_template(
 }
 
 /// `buildLedgerTemplate` (`LedgerPoster.ts:338-700`) for the port's reduced input.
-pub fn scenario_template(posting: &ScenarioPosting) -> Result<JournalTemplate, EngineError> {
+pub fn scenario_template(posting: &ScenarioPosting) -> Result<ScenarioTemplate, EngineError> {
     let amount = positive(posting.amount, "Transaction amount")?;
     let commission = non_negative(posting.commission_amount, "Commission amount")?;
     let merchant = non_negative(posting.merchant_amount, "Merchant amount")?;
@@ -346,111 +359,44 @@ pub fn scenario_template(posting: &ScenarioPosting) -> Result<JournalTemplate, E
     let mut lines: Vec<LedgerLineTemplate> = Vec::new();
     let (ref_type, description): (&str, &str) = match posting.scenario {
         LedgerScenario::PlatformHeldConfirmation => {
-            let treasury = amount - commission;
-            if treasury <= Decimal::ZERO {
-                return Err(money_error(
-                    "The commission exceeds the transaction amount; the treasury leg would not be positive",
-                ));
-            }
-            push(
-                &mut lines,
-                Direction::Debit,
-                treasury,
-                AccountType::Treasury,
-            );
-            push(
-                &mut lines,
-                Direction::Credit,
-                merchant,
-                AccountType::MerchantWallet,
-            );
-            push_optional(
-                &mut lines,
-                Direction::Credit,
-                commission,
-                AccountType::PlatformIncome,
-            );
-            (
-                "PAYMENT_ATTEMPT",
-                "Platform-held confirmation with fee deducted at source",
-            )
+            // The confirmation templates need the provider/gateway fee split (`providerFeeAmount`),
+            // which `ScenarioPosting` does not carry. Posting from the reduced input would book the
+            // treasury leg with the commission instead of the fee at source: refused.
+            return Err(untraducible(
+                "PLATFORM_HELD_CONFIRMATION is a payment confirmation; post it through \
+                 `post_confirmation` (it needs the provider fee of the pinned route)",
+            ));
         }
         LedgerScenario::PlatformHeldFeeAccrual => {
-            push(
-                &mut lines,
-                Direction::Debit,
-                amount,
-                AccountType::GatewayClearing,
-            );
-            push_optional(
-                &mut lines,
-                Direction::Credit,
-                merchant,
-                AccountType::MerchantWallet,
-            );
-            push_optional(
-                &mut lines,
-                Direction::Credit,
-                commission,
-                AccountType::PlatformIncome,
-            );
-            (
-                "PAYMENT_ATTEMPT",
-                "Platform-held confirmation with gateway fee accrual",
-            )
+            return Err(untraducible(
+                "PLATFORM_HELD_FEE_ACCRUAL is a payment confirmation; post it through \
+                 `post_confirmation` (it needs the gateway fee accrual of the pinned route)",
+            ));
         }
         LedgerScenario::SettlementSweep => {
-            push(&mut lines, Direction::Debit, amount, AccountType::Treasury);
-            push(
-                &mut lines,
-                Direction::Credit,
-                amount,
-                AccountType::GatewayClearing,
-            );
-            ("SETTLEMENT_SWEEP", "Gateway settlement sweep")
+            // The sweep debits the settled amount to treasury and clears the accrued fee against the
+            // clearing account; the port carries neither the settled amount nor the fee.
+            return Err(untraducible(
+                "SETTLEMENT_SWEEP needs the settled amount and the gateway fee of the statement; \
+                 the reduced scenario input cannot express it",
+            ));
         }
         LedgerScenario::FeeVarianceTrueUp => {
-            push(
-                &mut lines,
-                Direction::Debit,
-                amount,
-                AccountType::GatewayFeeExpense,
-            );
-            push(
-                &mut lines,
-                Direction::Credit,
-                amount,
-                AccountType::GatewayFeeAccrual,
-            );
-            ("FEE_VARIANCE", "Gateway settlement fee variance true-up")
+            // The true-up is SIGNED: a negative variance reverses expense and accrual. The port's
+            // positive amount can only book one direction, which would double the drift.
+            return Err(untraducible(
+                "FEE_VARIANCE_TRUE_UP needs a signed variance; the reduced scenario input is \
+                 always positive",
+            ));
         }
         LedgerScenario::PayerSurchargeConfirmation | LedgerScenario::SplitSurchargeConfirmation => {
-            let surcharge = commission;
-            let charged = amount + surcharge;
-            push(
-                &mut lines,
-                Direction::Debit,
-                charged,
-                AccountType::GatewayClearing,
-            );
-            push(
-                &mut lines,
-                Direction::Credit,
-                amount,
-                AccountType::MerchantWallet,
-            );
-            push_optional(
-                &mut lines,
-                Direction::Credit,
-                commission,
-                AccountType::PlatformIncome,
-            );
-            let description = if posting.scenario == LedgerScenario::PayerSurchargeConfirmation {
-                "Payment confirmation with payer surcharge"
-            } else {
-                "Payment confirmation with a split fee bearer"
-            };
-            ("PAYMENT_ATTEMPT", description)
+            // The surcharge is not the commission (a SPLIT credits `merchantAmount`, a surcharge
+            // credits the full amount), and the gateway fee legs are missing from the port's input.
+            return Err(untraducible(
+                "PAYER_SURCHARGE_CONFIRMATION and SPLIT_SURCHARGE_CONFIRMATION are payment \
+                 confirmations; post them through `post_confirmation` (they need the surcharge, \
+                 the merchant amount and the gateway fee)",
+            ));
         }
         LedgerScenario::MerchantDirectConfirmation => match stage {
             Some(LedgerScenarioStage::Refund) => {
@@ -678,15 +624,15 @@ pub fn scenario_template(posting: &ScenarioPosting) -> Result<JournalTemplate, E
             )
         }
         LedgerScenario::SuspenseSettlement => {
-            // `ScenarioPosting` carries no ownership mode; the flow engine's SUSPENSE posting is a
-            // platform-cleared settlement (its `INTERNAL` variant is produced by the slot sink,
-            // which knows the attempt). Callers that need the treasury leg post directly.
-            push(
-                &mut lines,
-                Direction::Debit,
-                amount,
-                AccountType::GatewayClearing,
-            );
+            // The cash side follows the attempt's settlement ownership: an INTERNAL rail cleared
+            // through TREASURY, everything else through GATEWAY_CLEARING
+            // (`LedgerPoster.ts:646-664`). `None` is PLATFORM_CLEARING, the TS default.
+            let debit = if posting.ownership_mode == Some(OwnershipMode::Internal) {
+                AccountType::Treasury
+            } else {
+                AccountType::GatewayClearing
+            };
+            push(&mut lines, Direction::Debit, amount, debit);
             push(&mut lines, Direction::Credit, amount, AccountType::Suspense);
             (
                 "PAYMENT_ATTEMPT",
@@ -699,7 +645,13 @@ pub fn scenario_template(posting: &ScenarioPosting) -> Result<JournalTemplate, E
             ("ADJUSTMENT", "Refund of a settlement held in SUSPENSE")
         }
     };
-    Ok(JournalTemplate::new(ref_type, reference, description, currency).with_lines(lines))
+    if lines.is_empty() {
+        // A zero-commission merchant-direct refund/netting legitimately books nothing.
+        return Ok(ScenarioTemplate::NoPosting);
+    }
+    Ok(ScenarioTemplate::Post(
+        JournalTemplate::new(ref_type, reference, description, currency).with_lines(lines),
+    ))
 }
 
 /// Posts one scenario inside the caller's transaction (used by the slot sink's SUSPENSE path).
@@ -708,7 +660,14 @@ pub(crate) async fn post_scenario_in_tx(
     posting: &ScenarioPosting,
     cache: Option<&AccountCache>,
 ) -> Result<PostedEntry, EngineError> {
-    let template = scenario_template(posting)?;
+    let template = scenario_template(posting)?.into_posting().ok_or_else(|| {
+        EngineError::new(
+            409,
+            codes::MERCHANT_DIRECT_ZERO_COMMISSION,
+            "The scenario has no journal line to post (a zero-commission merchant-direct \
+             confirmation); the caller must skip the ledger step",
+        )
+    })?;
     let context = context_of(
         posting.merchant_id.as_deref(),
         posting.gateway_id.as_deref(),
@@ -828,6 +787,11 @@ fn missing_fee(label: &str) -> EngineError {
 
 fn money_error(message: &str) -> EngineError {
     EngineError::new(400, "INVALID_LEDGER_AMOUNT", message)
+}
+
+/// A scenario the reduced [`ScenarioPosting`] cannot express without booking wrong lines.
+fn untraducible(message: &str) -> EngineError {
+    EngineError::new(400, "INVALID_LEDGER_SCENARIO", message)
 }
 
 fn ledger_error(error: LedgerError) -> EngineError {
@@ -983,33 +947,128 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn suspense_and_refund_scenarios_balance() {
-        let base = ScenarioPosting {
+    fn scenario_base() -> ScenarioPosting {
+        ScenarioPosting {
             scenario: LedgerScenario::SuspenseSettlement,
             stage: None,
             ref_id: "a".to_owned(),
             amount: dec("100.0000"),
             commission_amount: dec("3.0000"),
             merchant_amount: dec("97.0000"),
+            ownership_mode: None,
             merchant_id: None,
             gateway_id: None,
             credential_set_id: None,
             wallet_gl_account_id: None,
             currency: "LYD".to_owned(),
             env: Environment::Live,
+        }
+    }
+
+    fn posted(posting: &ScenarioPosting) -> JournalTemplate {
+        scenario_template(posting)
+            .expect("template")
+            .into_posting()
+            .expect("a posting")
+    }
+
+    #[test]
+    fn a_suspense_settlement_debits_the_ownership_account() {
+        let internal = ScenarioPosting {
+            ownership_mode: Some(OwnershipMode::Internal),
+            ..scenario_base()
         };
-        let template = scenario_template(&base).expect("suspense");
+        let template = posted(&internal);
+        assert_eq!(
+            template.lines[0].account.account_type,
+            AccountType::Treasury
+        );
+        assert_eq!(
+            template.lines[1].account.account_type,
+            AccountType::Suspense
+        );
+        // `None` and an explicit PLATFORM_CLEARING clear through the gateway account (the TS default).
+        for ownership in [None, Some(OwnershipMode::PlatformClearing)] {
+            let posting = ScenarioPosting {
+                ownership_mode: ownership,
+                ..scenario_base()
+            };
+            let line = &posted(&posting).lines[0];
+            assert_eq!(line.account.account_type, AccountType::GatewayClearing);
+        }
+    }
+
+    #[test]
+    fn suspense_and_refund_scenarios_balance() {
+        let base = scenario_base();
+        let template = posted(&base);
         let (debit, credit) = balances(&template);
         assert_eq!(debit, dec("100.0000"));
         assert_eq!(credit, debit);
 
         let mut refund = base.clone();
         refund.scenario = LedgerScenario::FullRefund;
-        let template = scenario_template(&refund).expect("refund");
+        let template = posted(&refund);
         let (debit, credit) = balances(&template);
         assert_eq!(debit, credit);
         assert_eq!(credit, dec("100.0000"));
+    }
+
+    #[test]
+    fn scenarios_the_reduced_input_cannot_express_are_refused() {
+        let base = scenario_base();
+        for scenario in [
+            LedgerScenario::PlatformHeldConfirmation,
+            LedgerScenario::PlatformHeldFeeAccrual,
+            LedgerScenario::PayerSurchargeConfirmation,
+            LedgerScenario::SplitSurchargeConfirmation,
+            LedgerScenario::SettlementSweep,
+            LedgerScenario::FeeVarianceTrueUp,
+        ] {
+            let mut posting = base.clone();
+            posting.scenario = scenario;
+            let error = scenario_template(&posting).expect_err("refused");
+            assert_eq!(error.status, 400, "{scenario:?}");
+            assert_eq!(error.code, "INVALID_LEDGER_SCENARIO", "{scenario:?}");
+        }
+    }
+
+    #[test]
+    fn the_expressible_scenarios_still_build_balanced_templates() {
+        let base = scenario_base();
+        for scenario in [
+            LedgerScenario::MerchantDirectConfirmation,
+            LedgerScenario::AmlHoldAndRelease,
+            LedgerScenario::Cashout,
+            LedgerScenario::FullRefund,
+            LedgerScenario::ChargebackReserveAndLost,
+            LedgerScenario::AmlVoid,
+            LedgerScenario::ChargebackWon,
+            LedgerScenario::InternalConfirmation,
+            LedgerScenario::InternalRefund,
+            LedgerScenario::ChargebackInsufficient,
+            LedgerScenario::SuspenseSettlement,
+            LedgerScenario::SuspenseRefund,
+        ] {
+            let mut posting = base.clone();
+            posting.scenario = scenario;
+            let template = posted(&posting);
+            let (debit, credit) = balances(&template);
+            assert_eq!(debit, credit, "{scenario:?}");
+            assert!(debit > Decimal::ZERO, "{scenario:?}");
+        }
+    }
+
+    #[test]
+    fn a_zero_commission_merchant_direct_scenario_has_no_posting() {
+        let mut posting = scenario_base();
+        posting.scenario = LedgerScenario::MerchantDirectConfirmation;
+        posting.stage = Some(LedgerScenarioStage::Refund);
+        posting.commission_amount = Decimal::ZERO;
+        assert!(matches!(
+            scenario_template(&posting).expect("template"),
+            ScenarioTemplate::NoPosting
+        ));
     }
 
     #[test]

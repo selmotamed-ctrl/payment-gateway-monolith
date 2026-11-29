@@ -470,6 +470,7 @@ pub fn build_inventory(
         let status = inspect_certificate_file(&cert_path, name)?;
         let cert_mode = mode_of(&cert_path);
         let key_path = key_file.map(|key| paths.dir().join(key));
+        let key_present = key_path.as_deref().is_some_and(|path| path.is_file());
         let key_mode = key_path
             .as_deref()
             .filter(|path| path.is_file())
@@ -490,7 +491,7 @@ pub fn build_inventory(
             dns_sans: status.dns_sans.clone(),
             ip_sans: status.ip_sans.clone(),
             cert_file: file.to_owned(),
-            key_file: key_file.map(str::to_owned),
+            key_file: key_file.filter(|_| key_present).map(str::to_owned),
             cert_mode,
             key_mode,
             revoked: revoked.iter().any(|serial| serial == &status.serial),

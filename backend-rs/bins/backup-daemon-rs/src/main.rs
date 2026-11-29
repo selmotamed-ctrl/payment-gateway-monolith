@@ -111,6 +111,7 @@ struct Runtime {
     engine: Arc<dyn backup_daemon::engine::BackupEngine>,
     drill_runner: Arc<RestoreDrillRunner>,
     clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    sync_object_storage: Option<backup_daemon::server::SyncObjectStorage>,
 }
 
 async fn build_runtime() -> std::io::Result<Runtime> {
@@ -120,7 +121,7 @@ async fn build_runtime() -> std::io::Result<Runtime> {
         Some(config.command_timeout_ms),
     ));
     let repository =
-        Arc::new(artifacts::build_repository(&config, runner.as_ref()).map_err(io_err)?);
+        Arc::new(artifacts::build_repository(&config, Arc::clone(&runner)).map_err(io_err)?);
     let master = master_key_from_hex(&config.encryption_key_hex).map_err(io_err)?;
     let mirror: Option<Arc<dyn backup_daemon::catalog::CatalogMirror>> = Some(Arc::new(
         backup_daemon::catalog::RepositoryCatalogMirror::new(
@@ -200,12 +201,55 @@ async fn build_runtime() -> std::io::Result<Runtime> {
         id_factory: None,
         sleep: None,
     }));
+    let sync_object_storage = if backup_daemon::config::object_storage_backup_configured(&config) {
+        let sync_config = Arc::clone(&config);
+        let sync_repository = Arc::clone(&repository);
+        let sync_runner = Arc::clone(&runner);
+        let sync_clock = Arc::clone(&clock);
+        let hook: backup_daemon::server::SyncObjectStorage = Arc::new(move || {
+            let config = Arc::clone(&sync_config);
+            let repository = Arc::clone(&sync_repository);
+            let runner = Arc::clone(&sync_runner);
+            let now = (sync_clock)();
+            let future: backup_daemon::command_runner::BoxFuture<
+                'static,
+                Result<Vec<String>, String>,
+            > = Box::pin(async move {
+                let result = backup_daemon::object_storage::sync_object_storage(
+                    &config,
+                    &repository,
+                    runner.as_ref(),
+                    now,
+                )
+                .await?;
+                if result.enabled {
+                    tracing::info!(
+                        copied = result.copied_blobs,
+                        scanned = result.scanned_blobs,
+                        active = result.active_objects,
+                        "object-storage backup completed"
+                    );
+                    Ok(vec!["object-storage".to_owned()])
+                } else {
+                    if let Some(reason) = result.reason {
+                        tracing::warn!(reason = reason.as_str(), "object-storage backup skipped");
+                    }
+                    Ok(Vec::new())
+                }
+            });
+            future
+        });
+        Some(hook)
+    } else {
+        None
+    };
     Ok(Runtime {
         config,
         catalog,
         engine,
         drill_runner,
         clock,
+        sync_object_storage,
     })
 }
 
@@ -248,7 +292,7 @@ async fn serve() -> std::io::Result<()> {
         Arc::clone(&jobs),
         Arc::clone(&runtime.clock),
         None,
-        None,
+        runtime.sync_object_storage.clone(),
     ));
     let mut options = ServerOptions::new(
         Arc::clone(&config),
@@ -259,6 +303,7 @@ async fn serve() -> std::io::Result<()> {
         Arc::clone(&runtime.clock),
     );
     options.scheduler = Some(Arc::clone(&scheduler));
+    options.sync_object_storage = runtime.sync_object_storage.clone();
     let handler = BackupDaemonHandler::new(options);
     let state = handler.state();
 
@@ -405,7 +450,7 @@ async fn wal_fetch(target: &str, file: &str, destination: &Path) -> std::io::Res
         false,
         Some(config.command_timeout_ms),
     ));
-    let repository = artifacts::build_repository(&config, runner.as_ref()).map_err(io_err)?;
+    let repository = artifacts::build_repository(&config, Arc::clone(&runner)).map_err(io_err)?;
     let master = master_key_from_hex(&config.encryption_key_hex).map_err(io_err)?;
     let target = WalTarget::parse(target)
         .ok_or_else(|| io_err("WAL target must be postgres_core or audit_db"))?;

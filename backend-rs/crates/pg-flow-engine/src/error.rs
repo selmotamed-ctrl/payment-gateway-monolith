@@ -37,6 +37,9 @@ pub mod codes {
     pub const CALLBACK_ENVIRONMENT_MISMATCH: &str = "CALLBACK_ENVIRONMENT_MISMATCH";
     pub const AML_HOLD_ESCROW_UNSUPPORTED: &str = "AML_HOLD_ESCROW_UNSUPPORTED";
     pub const COMMISSION_NOT_RESOLVED: &str = "COMMISSION_NOT_RESOLVED";
+    /// A merchant-direct confirmation with a zero commission has no journal to post (the TS
+    /// `postPaymentConfirmation` returns `null`); the caller finalizes without a posting.
+    pub const MERCHANT_DIRECT_ZERO_COMMISSION: &str = "MERCHANT_DIRECT_ZERO_COMMISSION";
     pub const NO_VISIBLE_ROUTE: &str = "NO_VISIBLE_ROUTE";
     pub const ROUTE_NOT_VISIBLE: &str = "ROUTE_NOT_VISIBLE";
     pub const SLOT_ALREADY_SETTLED_SUSPENSE: &str = "SLOT_ALREADY_SETTLED_SUSPENSE";

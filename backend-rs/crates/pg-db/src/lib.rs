@@ -39,8 +39,9 @@ pub use audit::{
 };
 pub use error::{error_detail, DbError};
 pub use leader::{
-    leader_lock_key, leader_lock_sql, verify_session_safety_error, EXPECTED_SINGLETON_KEYS,
-    LEADER_BOOT_PROBE_KEY,
+    leader_lock_key, leader_lock_sql, leader_ownership_sql, same_database_endpoint,
+    verify_session_safety_error, EXPECTED_SINGLETON_KEYS, LEADER_LOCK_NAMESPACE,
+    LEADER_LOCK_PREFIX,
 };
 pub use leader_pg::{LeaderError, PgLeaderElection, SESSION_PROBE_SQL};
 pub use list_query::{

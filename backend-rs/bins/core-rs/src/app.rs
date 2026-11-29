@@ -7,9 +7,9 @@
 //! 1. request id (validated header or UUIDv4) attached to the request and echoed on the response;
 //! 2. the body-parser limit for the path is enforced before routing (Express parses before the
 //!    router);
-//! 3. the mounted route is looked up in [`crate::routes::mounted_routes`] — unregistered core
-//!    routes answer `501 NOT_IMPLEMENTED_ROUTE` so the parity harness can classify them, unknown
-//!    paths answer Express's 404 page;
+//! 3. the mounted route is looked up in [`crate::routes::mounted_routes`] — a path outside the
+//!    inventory answers Express's 404 page, and every inventory route has a handler (a deferred
+//!    handler returns its own precise `501`);
 //! 4. the mTLS channel guard (CN table) runs for every `/internal/*` route; `/health` has no CN
 //!    check;
 //! 5. the policy is authorised (authentication, principal guard, authorities);
@@ -48,6 +48,7 @@ pub async fn dispatch(
         logging::logged_path(request.path()),
     );
     meta.peer = http::peer_ip(&request);
+    meta.set_edge_cn(crate::auth::edge_common_name(&request));
 
     let response = if let Some(error) = http::declared_body_error(&request) {
         http::error_response(&request, error)
@@ -63,9 +64,7 @@ async fn route(state: &AppState, request: &HttpRequest, payload: Payload) -> Htt
     // Express serves HEAD from a GET handler.
     let lookup_method = if method == "HEAD" { "GET" } else { method };
     let Some(route) = routes::find(lookup_method, request.path()) else {
-        if request.path().starts_with("/internal/") || request.path().starts_with("/api/") {
-            return http::not_implemented_response(request.path());
-        }
+        // Every inventory route is mounted; a path outside it gets the same 404 Express serves.
         return http::not_found_response(method, request.path());
     };
 
@@ -95,7 +94,7 @@ async fn route(state: &AppState, request: &HttpRequest, payload: Payload) -> Htt
                     ),
                 );
             };
-            routes::auth::me(state, principal)
+            routes::auth::me_authenticated(state, principal).await
         }
         Handler::Custom(handler) => handler(state, request, principal.as_ref(), payload).await,
     }
@@ -104,8 +103,8 @@ async fn route(state: &AppState, request: &HttpRequest, payload: Payload) -> Htt
 #[cfg(test)]
 mod tests {
     #[test]
-    fn unported_prefixes_are_distinguished_from_unknown_paths() {
-        // The classification the dispatcher uses for the two fallbacks.
+    fn unmatched_paths_are_not_classified_by_prefix() {
+        // The dispatcher has no prefix-based 501 fallback; every inventory route is mounted.
         assert!("/internal/admin/merchants".starts_with("/internal/"));
         assert!("/api/public/links".starts_with("/api/"));
         assert!(!"/favicon.ico".starts_with("/internal/"));

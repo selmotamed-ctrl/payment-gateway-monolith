@@ -1,0 +1,2078 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/engine/specImporter/specSchema.ts IntegrationSpecSchema rendered by z.toJSONSchema(..., {io:'input', target:'draft-2020-12'}), plus core-back/engine/specImporter/TranscriptBuilder.ts buildTranscriptKit({generatedAt: 2026-01-01T00:00:00.000Z}): filename, contentType, specVersion, vocabulary and the markdown transcript (SHA-256 and byte length).",
+  "specVersion": "1.0",
+  "filename": "ai-integration-transcript-generic.md",
+  "contentType": "text/markdown",
+  "jsonSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "spec_version": {
+        "type": "string",
+        "const": "1.0"
+      },
+      "gateway": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_-]+$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "operator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "country": {
+            "default": "LY",
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 2
+          },
+          "aliases": {
+            "default": [],
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "DIRECT",
+              "AGGREGATOR",
+              "NATIVE_ADAPTER",
+              "INTERNAL"
+            ]
+          },
+          "risk_class": {
+            "default": "NORMAL",
+            "type": "string",
+            "enum": [
+              "NORMAL",
+              "HIGH"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "operator",
+          "kind"
+        ],
+        "additionalProperties": false,
+        "description": "Identity of the gateway / provider."
+      },
+      "environments": {
+        "minItems": 1,
+        "maxItems": 2,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "env": {
+              "type": "string",
+              "enum": [
+                "SANDBOX",
+                "LIVE"
+              ]
+            },
+            "base_urls": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "additionalProperties": {
+                "type": "string",
+                "maxLength": 500
+              }
+            },
+            "allowed_hosts": {
+              "default": [],
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "inbound_ip_allowlist": {
+              "default": [],
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 64
+              }
+            },
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "env"
+          ],
+          "additionalProperties": false,
+          "description": "One environment (sandbox / live) and its hosts."
+        }
+      },
+      "auth": {
+        "minItems": 1,
+        "maxItems": 2,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "env": {
+              "type": "string",
+              "enum": [
+                "SANDBOX",
+                "LIVE"
+              ]
+            },
+            "method": {
+              "type": "string",
+              "enum": [
+                "NONE",
+                "API_KEY",
+                "PERMANENT_TOKEN",
+                "TOKEN_ENDPOINT",
+                "REFRESH_TOKEN",
+                "USERNAME_PASSWORD",
+                "BASIC",
+                "REQUEST_SIGNATURE",
+                "OAUTH2_CLIENT_CREDENTIALS",
+                "MUTUAL_TLS"
+              ]
+            },
+            "apply": {
+              "type": "string",
+              "enum": [
+                "HEADER",
+                "QUERY",
+                "BODY"
+              ]
+            },
+            "header_name": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "query_name": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "body_name": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "token_endpoint": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "refresh_url": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "refresh_period_ms": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 86400000
+            },
+            "signature_header": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "timestamp_header": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "signature_algorithm": {
+              "type": "string",
+              "enum": [
+                "HMAC_SHA256",
+                "HMAC_SHA512"
+              ]
+            },
+            "refresh_config": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "additionalProperties": {}
+            }
+          },
+          "required": [
+            "env",
+            "method",
+            "apply"
+          ],
+          "additionalProperties": false,
+          "description": "How the platform authenticates to the gateway."
+        }
+      },
+      "required_credentials": {
+        "default": [],
+        "maxItems": 40,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "is_secret": {
+              "default": true,
+              "type": "boolean"
+            },
+            "encoding": {
+              "type": "string",
+              "enum": [
+                "UTF8",
+                "HEX",
+                "BASE64"
+              ]
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "type": {
+              "default": "HEADER",
+              "type": "string",
+              "enum": [
+                "HEADER",
+                "QUERY",
+                "BODY",
+                "CERTIFICATE"
+              ]
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "additionalProperties": false,
+          "description": "A credential the admin must supply after the import."
+        }
+      },
+      "settings": {
+        "default": {},
+        "type": "object",
+        "properties": {
+          "amount_scale": {
+            "default": 1,
+            "anyOf": [
+              {
+                "type": "number",
+                "const": 1
+              },
+              {
+                "type": "number",
+                "const": 100
+              },
+              {
+                "type": "number",
+                "const": 1000
+              }
+            ]
+          },
+          "amount_precision": {
+            "default": 2,
+            "anyOf": [
+              {
+                "type": "number",
+                "const": 0
+              },
+              {
+                "type": "number",
+                "const": 2
+              },
+              {
+                "type": "number",
+                "const": 3
+              }
+            ]
+          },
+          "amount_rounding": {
+            "default": "NONE",
+            "type": "string",
+            "enum": [
+              "NONE",
+              "NEAREST",
+              "UP",
+              "DOWN"
+            ]
+          },
+          "amount_format": {
+            "default": "STRING_DECIMAL",
+            "type": "string",
+            "enum": [
+              "STRING_DECIMAL",
+              "INTEGER_MINOR_UNITS",
+              "NUMBER"
+            ]
+          },
+          "reference_format": {
+            "default": {},
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "additionalProperties": {}
+          },
+          "session_ttl_seconds": {
+            "default": 1200,
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 86400
+          },
+          "otp_ttl_seconds": {
+            "default": 300,
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 3600
+          },
+          "otp_resend_cooldown_seconds": {
+            "default": 60,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600
+          },
+          "max_otp_attempts": {
+            "default": 3,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "supports_status_check": {
+            "default": true,
+            "type": "boolean"
+          },
+          "status_check_min_age_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          },
+          "supports_idempotency_key": {
+            "default": false,
+            "type": "boolean"
+          },
+          "supports_cancel": {
+            "default": true,
+            "type": "boolean"
+          },
+          "rate_limit_per_second": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "concurrency_cap": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 120000
+          },
+          "max_response_bytes": {
+            "default": 2097152,
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 10485760
+          },
+          "gateway_timezone": {
+            "default": "Africa/Tripoli",
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false,
+        "description": "The money and session settings of the gateway."
+      },
+      "rail": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_-]+$"
+          },
+          "name_ar": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "name_en": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "collection_mode": {
+            "type": "string",
+            "enum": [
+              "OTP_PULL",
+              "REDIRECT",
+              "EMBEDDED",
+              "PUSH_APPROVAL",
+              "QR_DISPLAY",
+              "PAY_CODE",
+              "DEEP_LINK",
+              "MANUAL",
+              "HYBRID"
+            ]
+          },
+          "sub_modes": {
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 40
+            }
+          },
+          "currency": {
+            "default": "LYD",
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 3
+          },
+          "capabilities": {
+            "default": {},
+            "type": "object",
+            "properties": {
+              "refund": {
+                "default": false,
+                "type": "boolean"
+              },
+              "partial_refund": {
+                "default": false,
+                "type": "boolean"
+              },
+              "void": {
+                "default": false,
+                "type": "boolean"
+              },
+              "capture": {
+                "default": false,
+                "type": "boolean"
+              },
+              "recurring": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "instructions_ar": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "instructions_en": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "code",
+          "name_ar",
+          "name_en",
+          "collection_mode"
+        ],
+        "additionalProperties": false,
+        "description": "The customer-facing rail."
+      },
+      "rail_fields": {
+        "default": [],
+        "maxItems": 40,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "PHONE",
+                "NUMBER",
+                "STRING",
+                "OTP",
+                "BIRTH_YEAR",
+                "CARD_NUMBER",
+                "PAN",
+                "WALLET_ID",
+                "FROM_LIST"
+              ]
+            },
+            "label_ar": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "label_en": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "placeholder_ar": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "placeholder_en": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "required": {
+              "default": true,
+              "type": "boolean"
+            },
+            "regex": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "min_length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4096
+            },
+            "max_length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4096
+            },
+            "sensitivity": {
+              "default": "NORMAL",
+              "type": "string",
+              "enum": [
+                "NORMAL",
+                "SENSITIVE",
+                "PAN"
+              ]
+            },
+            "options": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 120
+              }
+            },
+            "order_index": {
+              "default": 0,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            }
+          },
+          "required": [
+            "key",
+            "type",
+            "label_ar",
+            "label_en"
+          ],
+          "additionalProperties": false,
+          "description": "One customer form field of the rail."
+        }
+      },
+      "rail_route": {
+        "default": {},
+        "type": "object",
+        "properties": {
+          "credential_policy": {
+            "default": "PLATFORM",
+            "type": "string",
+            "enum": [
+              "PLATFORM",
+              "MERCHANT_REQUIRED",
+              "MERCHANT_OR_PLATFORM"
+            ]
+          },
+          "priority": {
+            "default": 100,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9999
+          },
+          "routing_strategy": {
+            "default": "EFFECTIVE_COST",
+            "type": "string",
+            "enum": [
+              "EFFECTIVE_COST",
+              "STRICT_PRIORITY",
+              "WEIGHTED"
+            ]
+          },
+          "weight": {
+            "default": 100,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "cost_model": {
+            "default": {},
+            "type": "object",
+            "properties": {
+              "calc_type": {
+                "default": "FLAT",
+                "type": "string",
+                "enum": [
+                  "FLAT",
+                  "PERCENTAGE",
+                  "TIERED",
+                  "HYBRID"
+                ]
+              },
+              "flat": {
+                "type": "string",
+                "maxLength": 24,
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "percent": {
+                "type": "string",
+                "maxLength": 24,
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "min": {
+                "type": "string",
+                "maxLength": 24,
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "max": {
+                "type": "string",
+                "maxLength": 24,
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "accrue_fee_at_confirm": {
+                "default": false,
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "mismatch_policy": {
+            "default": {},
+            "type": "object",
+            "properties": {
+              "tolerance_amount": {
+                "default": "0.0000",
+                "type": "string",
+                "maxLength": 24,
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "underpay_action": {
+                "default": "ACCEPT",
+                "type": "string",
+                "enum": [
+                  "ACCEPT",
+                  "INQUIRE",
+                  "REJECT"
+                ]
+              },
+              "overpay_action": {
+                "default": "ACCEPT",
+                "type": "string",
+                "enum": [
+                  "ACCEPT",
+                  "INQUIRE",
+                  "REJECT"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "min_amount": {
+            "default": "0.0001",
+            "type": "string",
+            "maxLength": 24,
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "max_amount": {
+            "type": "string",
+            "maxLength": 24,
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "daily_cap_amount": {
+            "type": "string",
+            "maxLength": 24,
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "scope": {
+            "default": {},
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "additionalProperties": {}
+          }
+        },
+        "additionalProperties": false,
+        "description": "How the rail routes to the gateway."
+      },
+      "crypto_profiles": {
+        "default": [],
+        "maxItems": 20,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "purpose": {
+              "type": "string",
+              "enum": [
+                "OUTBOUND_SIGN",
+                "INBOUND_VERIFY"
+              ]
+            },
+            "algorithm": {
+              "type": "string",
+              "enum": [
+                "HMAC_SHA256",
+                "HMAC_SHA512",
+                "RSA_SHA256",
+                "SHA256"
+              ]
+            },
+            "secret_key_ref": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "secret_key_encoding": {
+              "default": "UTF8",
+              "type": "string",
+              "enum": [
+                "UTF8",
+                "HEX",
+                "BASE64"
+              ]
+            },
+            "canonicalization_mode": {
+              "type": "string",
+              "enum": [
+                "SORTED_KEY_VALUE_AMP",
+                "SORTED_VALUES_HASH",
+                "TEMPLATE_STRING",
+                "JSON_CANONICAL",
+                "RAW_BODY",
+                "TIMESTAMP_DOT_RAW_BODY"
+              ]
+            },
+            "template_string": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "included_fields": {
+              "default": [],
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 80
+              }
+            },
+            "excluded_fields": {
+              "default": [],
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 80
+              }
+            },
+            "output_encoding": {
+              "default": "HEX_LOWER",
+              "type": "string",
+              "enum": [
+                "HEX_LOWER",
+                "HEX_UPPER",
+                "BASE64"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "purpose",
+            "algorithm",
+            "canonicalization_mode"
+          ],
+          "additionalProperties": false,
+          "description": "A signing / verification recipe."
+        }
+      },
+      "flows": {
+        "minItems": 1,
+        "maxItems": 20,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "type": "string",
+              "enum": [
+                "CREDENTIAL_CHECK",
+                "PRE_INITIATE",
+                "INITIATE",
+                "SUBMIT",
+                "VERIFY",
+                "CANCEL",
+                "REFUND",
+                "VOID",
+                "CAPTURE",
+                "SETTLEMENT_FETCH"
+              ]
+            },
+            "sub_mode": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "steps": {
+              "minItems": 1,
+              "maxItems": 30,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                  },
+                  "order_index": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "HTTP",
+                      "COMPUTE",
+                      "RENDER",
+                      "WAIT",
+                      "ASSERT",
+                      "BRANCH"
+                    ]
+                  },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "GET",
+                      "POST",
+                      "PUT",
+                      "PATCH",
+                      "DELETE"
+                    ]
+                  },
+                  "url_template": {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "content_type": {
+                    "type": "string",
+                    "enum": [
+                      "application/json",
+                      "application/x-www-form-urlencoded",
+                      "multipart/form-data",
+                      "application/xml",
+                      "text/xml",
+                      "text/plain"
+                    ]
+                  },
+                  "xml_template": {
+                    "type": "string",
+                    "maxLength": 8000
+                  },
+                  "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 500,
+                    "maximum": 120000
+                  },
+                  "side_effect": {
+                    "default": "READ_ONLY",
+                    "type": "string",
+                    "enum": [
+                      "READ_ONLY",
+                      "SENDS_NOTIFICATION",
+                      "MOVES_MONEY"
+                    ]
+                  },
+                  "retry_policy": {
+                    "default": "SAFE",
+                    "type": "string",
+                    "enum": [
+                      "SAFE",
+                      "SAFE_WITH_COOLDOWN",
+                      "NEVER"
+                    ]
+                  },
+                  "point_of_no_return": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "idempotency_config": {
+                    "default": {
+                      "mode": "NONE"
+                    },
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "default": "NONE",
+                        "type": "string",
+                        "enum": [
+                          "NONE",
+                          "HEADER",
+                          "BODY_FIELD"
+                        ]
+                      },
+                      "key_name": {
+                        "type": "string",
+                        "maxLength": 80
+                      },
+                      "source_template": {
+                        "type": "string",
+                        "maxLength": 200
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "compute": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "transforms": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "type": "string",
+                              "enum": [
+                                "scale",
+                                "MUL_INT",
+                                "DIV_DECIMAL",
+                                "round",
+                                "format_decimal",
+                                "to_int",
+                                "to_number",
+                                "to_string",
+                                "concat",
+                                "template",
+                                "lowercase",
+                                "uppercase",
+                                "trim",
+                                "pad_left",
+                                "pad_right",
+                                "substring",
+                                "mask",
+                                "prepend",
+                                "arabic_digits_to_ascii",
+                                "phone_normalize",
+                                "sort_keys",
+                                "values_only",
+                                "join_pairs",
+                                "format_date",
+                                "epoch_seconds",
+                                "epoch_millis",
+                                "uuid",
+                                "numeric_random",
+                                "base64_encode",
+                                "hex_lower",
+                                "hex_upper",
+                                "url_encode",
+                                "json_encode",
+                                "xml_escape",
+                                "sha256",
+                                "sha512",
+                                "hmac_sha256",
+                                "hmac_sha512",
+                                "rsa_sha256_sign"
+                              ]
+                            },
+                            "args": {
+                              "maxItems": 12,
+                              "type": "array",
+                              "items": {}
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ],
+                          "additionalProperties": false,
+                          "description": "One operation of the closed transform library."
+                        }
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "render": {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "SHOW_OTP_FORM",
+                          "HTTP_REDIRECT",
+                          "RENDER_EMBEDDED",
+                          "SHOW_QR_OR_CODE",
+                          "SHOW_PUSH_OR_TRANSFER"
+                        ]
+                      },
+                      "values": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "maxLength": 64
+                        },
+                        "additionalProperties": {}
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "wait": {
+                    "type": "object",
+                    "properties": {
+                      "duration_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 60000
+                      },
+                      "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 86400000
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "assertions": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "selector": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "op": {
+                          "type": "string",
+                          "enum": [
+                            "equals",
+                            "not_equals",
+                            "in",
+                            "exists",
+                            "matches"
+                          ]
+                        },
+                        "value": {}
+                      },
+                      "required": [
+                        "selector",
+                        "op"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "branch": {
+                    "type": "object",
+                    "properties": {
+                      "selector": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "op": {
+                        "type": "string",
+                        "enum": [
+                          "equals",
+                          "not_equals",
+                          "in",
+                          "exists",
+                          "matches"
+                        ]
+                      },
+                      "value": {},
+                      "then_step_id": {
+                        "type": "string",
+                        "maxLength": 80
+                      },
+                      "else_step_id": {
+                        "type": "string",
+                        "maxLength": 80
+                      }
+                    },
+                    "required": [
+                      "selector",
+                      "op"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "parameters": {
+                    "default": [],
+                    "maxItems": 64,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "place": {
+                          "type": "string",
+                          "enum": [
+                            "HEADERS",
+                            "QUERY",
+                            "PATH",
+                            "BODY",
+                            "FORM",
+                            "MULTIPART",
+                            "XML"
+                          ]
+                        },
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "GATEWAY_META",
+                            "ROUTE_META",
+                            "CREDENTIAL",
+                            "ATTEMPT",
+                            "CUSTOMER_FIELD",
+                            "STATE",
+                            "PREVIOUS_RESPONSE",
+                            "URLS",
+                            "CLIENT_CONTEXT",
+                            "CONSTANT",
+                            "NOW",
+                            "RANDOM",
+                            "COMPUTED",
+                            "CRYPTO_SIGNATURE"
+                          ]
+                        },
+                        "selector": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "constant_value": {},
+                        "crypto_profile": {
+                          "type": "string",
+                          "maxLength": 64
+                        },
+                        "transforms": {
+                          "maxItems": 32,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "op": {
+                                "type": "string",
+                                "enum": [
+                                  "scale",
+                                  "MUL_INT",
+                                  "DIV_DECIMAL",
+                                  "round",
+                                  "format_decimal",
+                                  "to_int",
+                                  "to_number",
+                                  "to_string",
+                                  "concat",
+                                  "template",
+                                  "lowercase",
+                                  "uppercase",
+                                  "trim",
+                                  "pad_left",
+                                  "pad_right",
+                                  "substring",
+                                  "mask",
+                                  "prepend",
+                                  "arabic_digits_to_ascii",
+                                  "phone_normalize",
+                                  "sort_keys",
+                                  "values_only",
+                                  "join_pairs",
+                                  "format_date",
+                                  "epoch_seconds",
+                                  "epoch_millis",
+                                  "uuid",
+                                  "numeric_random",
+                                  "base64_encode",
+                                  "hex_lower",
+                                  "hex_upper",
+                                  "url_encode",
+                                  "json_encode",
+                                  "xml_escape",
+                                  "sha256",
+                                  "sha512",
+                                  "hmac_sha256",
+                                  "hmac_sha512",
+                                  "rsa_sha256_sign"
+                                ]
+                              },
+                              "args": {
+                                "maxItems": 12,
+                                "type": "array",
+                                "items": {}
+                              }
+                            },
+                            "required": [
+                              "op"
+                            ],
+                            "additionalProperties": false,
+                            "description": "One operation of the closed transform library."
+                          }
+                        }
+                      },
+                      "required": [
+                        "place",
+                        "key",
+                        "source"
+                      ],
+                      "additionalProperties": false,
+                      "description": "One request parameter of a step."
+                    }
+                  },
+                  "outputs": {
+                    "default": [],
+                    "maxItems": 64,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        },
+                        "selector": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "transforms": {
+                          "maxItems": 32,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "op": {
+                                "type": "string",
+                                "enum": [
+                                  "scale",
+                                  "MUL_INT",
+                                  "DIV_DECIMAL",
+                                  "round",
+                                  "format_decimal",
+                                  "to_int",
+                                  "to_number",
+                                  "to_string",
+                                  "concat",
+                                  "template",
+                                  "lowercase",
+                                  "uppercase",
+                                  "trim",
+                                  "pad_left",
+                                  "pad_right",
+                                  "substring",
+                                  "mask",
+                                  "prepend",
+                                  "arabic_digits_to_ascii",
+                                  "phone_normalize",
+                                  "sort_keys",
+                                  "values_only",
+                                  "join_pairs",
+                                  "format_date",
+                                  "epoch_seconds",
+                                  "epoch_millis",
+                                  "uuid",
+                                  "numeric_random",
+                                  "base64_encode",
+                                  "hex_lower",
+                                  "hex_upper",
+                                  "url_encode",
+                                  "json_encode",
+                                  "xml_escape",
+                                  "sha256",
+                                  "sha512",
+                                  "hmac_sha256",
+                                  "hmac_sha512",
+                                  "rsa_sha256_sign"
+                                ]
+                              },
+                              "args": {
+                                "maxItems": 12,
+                                "type": "array",
+                                "items": {}
+                              }
+                            },
+                            "required": [
+                              "op"
+                            ],
+                            "additionalProperties": false,
+                            "description": "One operation of the closed transform library."
+                          }
+                        },
+                        "store_as": {
+                          "type": "string",
+                          "enum": [
+                            "STATE",
+                            "PUBLIC",
+                            "SETTLED_AMOUNT",
+                            "PROVIDER_FEE",
+                            "PROVIDER_REF",
+                            "NETWORK_REF"
+                          ]
+                        },
+                        "required": {
+                          "default": false,
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "store_as"
+                      ],
+                      "additionalProperties": false,
+                      "description": "One value extracted from the response."
+                    }
+                  },
+                  "status_rules": {
+                    "default": [],
+                    "maxItems": 40,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "selector": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "op": {
+                          "type": "string",
+                          "enum": [
+                            "equals",
+                            "not_equals",
+                            "in",
+                            "exists",
+                            "matches"
+                          ]
+                        },
+                        "value": {},
+                        "canonical_status": {
+                          "type": "string",
+                          "enum": [
+                            "AWAITING_CUSTOMER",
+                            "VERIFYING",
+                            "SUCCEEDED",
+                            "FAILED",
+                            "UNKNOWN"
+                          ]
+                        },
+                        "canonical_substatus": {
+                          "type": "string",
+                          "maxLength": 80
+                        },
+                        "canonical_error": {
+                          "type": "string",
+                          "maxLength": 80
+                        }
+                      },
+                      "required": [
+                        "selector",
+                        "op",
+                        "canonical_status"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Maps a gateway response value onto a canonical status."
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "type"
+                ],
+                "additionalProperties": false,
+                "description": "One step of a declarative flow."
+              }
+            }
+          },
+          "required": [
+            "phase",
+            "steps"
+          ],
+          "additionalProperties": false,
+          "description": "The steps of one flow phase."
+        }
+      },
+      "confirmation_channels": {
+        "default": [],
+        "maxItems": 20,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "WEBHOOK",
+                "RETURN_URL",
+                "BROWSER_CALLBACK",
+                "POLL",
+                "STATEMENT",
+                "OPERATOR"
+              ]
+            },
+            "path_token": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 120,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "crypto_profile": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "verify_method": {
+              "type": "string",
+              "enum": [
+                "HMAC_BODY",
+                "HASH_FIELDS",
+                "SORTED_VALUES_HASH",
+                "RSA",
+                "SHARED_TOKEN",
+                "IP_ONLY",
+                "NONE_PLUS_INQUIRY"
+              ]
+            },
+            "signature_header": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "timestamp_selector": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "timestamp_tolerance_sec": {
+              "default": 300,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 86400
+            },
+            "ip_allowlist": {
+              "default": [],
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 64
+              }
+            },
+            "body_format": {
+              "default": "JSON",
+              "type": "string",
+              "enum": [
+                "JSON",
+                "FORM",
+                "XML"
+              ]
+            },
+            "correlation_selector": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "dedupe_key_selector": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "event_map": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "additionalProperties": {
+                "type": "string",
+                "maxLength": 64
+              }
+            },
+            "must_inquire": {
+              "default": false,
+              "type": "boolean"
+            },
+            "ack_status": {
+              "default": 200,
+              "type": "integer",
+              "minimum": 200,
+              "maximum": 299
+            },
+            "ack_body_template": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          },
+          "required": [
+            "type",
+            "path_token",
+            "verify_method"
+          ],
+          "additionalProperties": false,
+          "description": "How the gateway calls us back (or how we poll)."
+        }
+      },
+      "error_maps": {
+        "default": [],
+        "maxItems": 100,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "gateway_code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "canonical_error": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "classification": {
+              "type": "string",
+              "enum": [
+                "RETRYABLE_OTP",
+                "TERMINAL_DECLINE",
+                "LIMIT_EXCEEDED",
+                "GATEWAY_FAULT",
+                "AMBIGUOUS"
+              ]
+            },
+            "retryable": {
+              "default": false,
+              "type": "boolean"
+            },
+            "counts_toward_lockout": {
+              "default": false,
+              "type": "boolean"
+            },
+            "counts_toward_breaker": {
+              "default": false,
+              "type": "boolean"
+            },
+            "customer_message_ar": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "customer_message_en": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "operator_hint": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "gateway_code",
+            "canonical_error",
+            "classification"
+          ],
+          "additionalProperties": false,
+          "description": "Maps a gateway error to a canonical error."
+        }
+      },
+      "status_rules": {
+        "default": [],
+        "maxItems": 100,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "type": "string",
+              "enum": [
+                "CREDENTIAL_CHECK",
+                "PRE_INITIATE",
+                "INITIATE",
+                "SUBMIT",
+                "VERIFY",
+                "CANCEL",
+                "REFUND",
+                "VOID",
+                "CAPTURE",
+                "SETTLEMENT_FETCH"
+              ]
+            },
+            "selector": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "equals",
+                "not_equals",
+                "in",
+                "exists",
+                "matches"
+              ]
+            },
+            "value": {},
+            "canonical_status": {
+              "type": "string",
+              "enum": [
+                "AWAITING_CUSTOMER",
+                "VERIFYING",
+                "SUCCEEDED",
+                "FAILED",
+                "UNKNOWN"
+              ]
+            },
+            "canonical_substatus": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "canonical_error": {
+              "type": "string",
+              "maxLength": 80
+            }
+          },
+          "required": [
+            "phase",
+            "selector",
+            "op",
+            "canonical_status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "test_vectors": {
+        "default": [],
+        "maxItems": 20,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "phase": {
+              "default": "INITIATE",
+              "type": "string",
+              "enum": [
+                "CREDENTIAL_CHECK",
+                "PRE_INITIATE",
+                "INITIATE",
+                "SUBMIT",
+                "VERIFY",
+                "CANCEL",
+                "REFUND",
+                "VOID",
+                "CAPTURE",
+                "SETTLEMENT_FETCH"
+              ]
+            },
+            "request": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "additionalProperties": {}
+            },
+            "response": {},
+            "expect": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "AWAITING_CUSTOMER",
+                    "VERIFYING",
+                    "SUCCEEDED",
+                    "FAILED",
+                    "UNKNOWN"
+                  ]
+                },
+                "extractions": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "additionalProperties": {}
+                },
+                "signature": {
+                  "type": "object",
+                  "properties": {
+                    "profile": {
+                      "type": "string",
+                      "maxLength": 64
+                    },
+                    "header": {
+                      "type": "string",
+                      "maxLength": 80
+                    },
+                    "expected": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048
+                    }
+                  },
+                  "required": [
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                "wire_amount": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "name",
+            "response"
+          ],
+          "additionalProperties": false,
+          "description": "A doc-derived request/response pair used to prove the spec offline."
+        }
+      }
+    },
+    "required": [
+      "spec_version",
+      "gateway",
+      "environments",
+      "auth",
+      "rail",
+      "flows"
+    ],
+    "additionalProperties": false,
+    "description": "The complete integration spec an external AI produces."
+  },
+  "vocabulary": {
+    "auth_methods": [
+      "NONE",
+      "API_KEY",
+      "PERMANENT_TOKEN",
+      "TOKEN_ENDPOINT",
+      "REFRESH_TOKEN",
+      "USERNAME_PASSWORD",
+      "BASIC",
+      "REQUEST_SIGNATURE",
+      "OAUTH2_CLIENT_CREDENTIALS",
+      "MUTUAL_TLS"
+    ],
+    "auth_apply": [
+      "HEADER",
+      "QUERY",
+      "BODY"
+    ],
+    "gateway_kinds": [
+      "DIRECT",
+      "AGGREGATOR",
+      "NATIVE_ADAPTER",
+      "INTERNAL"
+    ],
+    "environments": [
+      "SANDBOX",
+      "LIVE"
+    ],
+    "flow_phases": [
+      "CREDENTIAL_CHECK",
+      "PRE_INITIATE",
+      "INITIATE",
+      "SUBMIT",
+      "VERIFY",
+      "CANCEL",
+      "REFUND",
+      "VOID",
+      "CAPTURE",
+      "SETTLEMENT_FETCH"
+    ],
+    "step_types": [
+      "HTTP",
+      "COMPUTE",
+      "RENDER",
+      "WAIT",
+      "ASSERT",
+      "BRANCH"
+    ],
+    "step_methods": [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ],
+    "side_effects": [
+      "READ_ONLY",
+      "SENDS_NOTIFICATION",
+      "MOVES_MONEY"
+    ],
+    "retry_policies": [
+      "SAFE",
+      "SAFE_WITH_COOLDOWN",
+      "NEVER"
+    ],
+    "content_types": [
+      "application/json",
+      "application/x-www-form-urlencoded",
+      "multipart/form-data",
+      "application/xml",
+      "text/xml",
+      "text/plain"
+    ],
+    "parameter_places": [
+      "HEADERS",
+      "QUERY",
+      "PATH",
+      "BODY",
+      "FORM",
+      "MULTIPART",
+      "XML"
+    ],
+    "parameter_sources": [
+      "GATEWAY_META",
+      "ROUTE_META",
+      "CREDENTIAL",
+      "ATTEMPT",
+      "CUSTOMER_FIELD",
+      "STATE",
+      "PREVIOUS_RESPONSE",
+      "URLS",
+      "CLIENT_CONTEXT",
+      "CONSTANT",
+      "NOW",
+      "RANDOM",
+      "COMPUTED",
+      "CRYPTO_SIGNATURE"
+    ],
+    "output_stores": [
+      "STATE",
+      "PUBLIC",
+      "SETTLED_AMOUNT",
+      "PROVIDER_FEE",
+      "PROVIDER_REF",
+      "NETWORK_REF"
+    ],
+    "status_ops": [
+      "equals",
+      "not_equals",
+      "in",
+      "exists",
+      "matches"
+    ],
+    "canonical_statuses": [
+      "AWAITING_CUSTOMER",
+      "VERIFYING",
+      "SUCCEEDED",
+      "FAILED",
+      "UNKNOWN"
+    ],
+    "collection_modes": [
+      "OTP_PULL",
+      "REDIRECT",
+      "EMBEDDED",
+      "PUSH_APPROVAL",
+      "QR_DISPLAY",
+      "PAY_CODE",
+      "DEEP_LINK",
+      "MANUAL",
+      "HYBRID"
+    ],
+    "rail_field_types": [
+      "PHONE",
+      "NUMBER",
+      "STRING",
+      "OTP",
+      "BIRTH_YEAR",
+      "CARD_NUMBER",
+      "PAN",
+      "WALLET_ID",
+      "FROM_LIST"
+    ],
+    "sensitivity": [
+      "NORMAL",
+      "SENSITIVE",
+      "PAN"
+    ],
+    "credential_policies": [
+      "PLATFORM",
+      "MERCHANT_REQUIRED",
+      "MERCHANT_OR_PLATFORM"
+    ],
+    "routing_strategies": [
+      "EFFECTIVE_COST",
+      "STRICT_PRIORITY",
+      "WEIGHTED"
+    ],
+    "crypto_algorithms": [
+      "HMAC_SHA256",
+      "HMAC_SHA512",
+      "RSA_SHA256",
+      "SHA256"
+    ],
+    "crypto_purposes": [
+      "OUTBOUND_SIGN",
+      "INBOUND_VERIFY"
+    ],
+    "key_encodings": [
+      "UTF8",
+      "HEX",
+      "BASE64"
+    ],
+    "output_encodings": [
+      "HEX_LOWER",
+      "HEX_UPPER",
+      "BASE64"
+    ],
+    "canonicalization_modes": [
+      "SORTED_KEY_VALUE_AMP",
+      "SORTED_VALUES_HASH",
+      "TEMPLATE_STRING",
+      "JSON_CANONICAL",
+      "RAW_BODY",
+      "TIMESTAMP_DOT_RAW_BODY"
+    ],
+    "channel_types": [
+      "WEBHOOK",
+      "RETURN_URL",
+      "BROWSER_CALLBACK",
+      "POLL",
+      "STATEMENT",
+      "OPERATOR"
+    ],
+    "verify_methods": [
+      "HMAC_BODY",
+      "HASH_FIELDS",
+      "SORTED_VALUES_HASH",
+      "RSA",
+      "SHARED_TOKEN",
+      "IP_ONLY",
+      "NONE_PLUS_INQUIRY"
+    ],
+    "body_formats": [
+      "JSON",
+      "FORM",
+      "XML"
+    ],
+    "error_classifications": [
+      "RETRYABLE_OTP",
+      "TERMINAL_DECLINE",
+      "LIMIT_EXCEEDED",
+      "GATEWAY_FAULT",
+      "AMBIGUOUS"
+    ],
+    "amount_rounding": [
+      "NONE",
+      "NEAREST",
+      "UP",
+      "DOWN"
+    ],
+    "amount_formats": [
+      "STRING_DECIMAL",
+      "INTEGER_MINOR_UNITS",
+      "NUMBER"
+    ],
+    "transform_operations": [
+      "scale",
+      "MUL_INT",
+      "DIV_DECIMAL",
+      "round",
+      "format_decimal",
+      "to_int",
+      "to_number",
+      "to_string",
+      "concat",
+      "template",
+      "lowercase",
+      "uppercase",
+      "trim",
+      "pad_left",
+      "pad_right",
+      "substring",
+      "mask",
+      "prepend",
+      "arabic_digits_to_ascii",
+      "phone_normalize",
+      "sort_keys",
+      "values_only",
+      "join_pairs",
+      "format_date",
+      "epoch_seconds",
+      "epoch_millis",
+      "uuid",
+      "numeric_random",
+      "base64_encode",
+      "hex_lower",
+      "hex_upper",
+      "url_encode",
+      "json_encode",
+      "xml_escape",
+      "sha256",
+      "sha512",
+      "hmac_sha256",
+      "hmac_sha512",
+      "rsa_sha256_sign"
+    ]
+  },
+  "generatedAt": "2026-01-01T00:00:00.000Z",
+  "cases": [
+    {
+      "id": "spec-importer-generic",
+      "markdown": "# AI Integration Transcript — Payment Gateway Rail Onboarding\n\n> Generated by the platform on 2026-01-01T00:00:00.000Z.\n> **spec_version: `1.0`**\n> This file is self-contained. Hand it to the AI together with the provider's\n> documentation. You do NOT need to give the AI any live secret.\n\n---\n\n## 1. Your role\n\nYou are a meticulous integration engineer. You will be given a payment\nprovider's API documentation. You must produce **one** JSON document that\nimplements the provider as a rail of this platform, conforming EXACTLY to the\nJSON Schema in section 3.\n\nRules that must not be broken:\n\n1. Output **only** the JSON document, inside a single fenced ```json block.\n   No prose before or after it.\n2. Use **only** the closed sets in section 2. Never invent a field, an auth\n   method, a parameter source, a transform operation, a status, or a channel\n   type. The platform rejects anything outside them.\n3. Static configuration only. Never reference or embed a live secret: the\n   `required_credentials` manifest declares the credential *names* and\n   *types*, and the admin enters the real values later in the portal.\n4. Extract 2–3 **real request / response examples from the documentation** and\n   put them in `test_vectors`, together with what the platform must extract\n   from them. The platform runs these offline before any network call; they\n   are how you prove your selectors and your signing recipe are correct.\n5. Money is never a float. Amounts are decimal strings; the wire amount is\n   produced by `scale` + `to_int` (or `format_decimal`) transforms from\n   `settings.amount_scale`.\n6. A step that moves money (`side_effect: \"MOVES_MONEY\"`) must use\n   `retry_policy: \"NEVER\"` and `point_of_no_return: true`, unless the\n   provider documents an idempotency key (then set\n   `idempotency_config.mode` and `settings.supports_idempotency_key: true`).\n7. Every outbound URL must be `https://` and must be reachable through a host\n   listed in that environment's `allowed_hosts`. Use the `{base_name}`\n   placeholder for the host (e.g. `{api}/verify`), never a hand-written\n   private or loopback address.\n\n---\n\n## 2. The closed sets (the complete vocabulary)\n\n| Concept | Allowed values |\n| :--- | :--- |\n| `auth.method` | `NONE`, `API_KEY`, `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE`, `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS` |\n| `auth.apply` | `HEADER`, `QUERY`, `BODY` |\n| `gateway.kind` | `DIRECT`, `AGGREGATOR`, `NATIVE_ADAPTER`, `INTERNAL` |\n| `environments[].env` | `SANDBOX`, `LIVE` |\n| `flows[].phase` | `CREDENTIAL_CHECK`, `PRE_INITIATE`, `INITIATE`, `SUBMIT`, `VERIFY`, `CANCEL`, `REFUND`, `VOID`, `CAPTURE`, `SETTLEMENT_FETCH` |\n| `step.type` | `HTTP`, `COMPUTE`, `RENDER`, `WAIT`, `ASSERT`, `BRANCH` |\n| `step.method` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` |\n| `step.side_effect` | `READ_ONLY`, `SENDS_NOTIFICATION`, `MOVES_MONEY` |\n| `step.retry_policy` | `SAFE`, `SAFE_WITH_COOLDOWN`, `NEVER` |\n| `step.content_type` | `application/json`, `application/x-www-form-urlencoded`, `multipart/form-data`, `application/xml`, `text/xml`, `text/plain` |\n| `parameter.place` | `HEADERS`, `QUERY`, `PATH`, `BODY`, `FORM`, `MULTIPART`, `XML` |\n| `parameter.source` | `GATEWAY_META`, `ROUTE_META`, `CREDENTIAL`, `ATTEMPT`, `CUSTOMER_FIELD`, `STATE`, `PREVIOUS_RESPONSE`, `URLS`, `CLIENT_CONTEXT`, `CONSTANT`, `NOW`, `RANDOM`, `COMPUTED`, `CRYPTO_SIGNATURE` |\n| `output.store_as` | `STATE`, `PUBLIC`, `SETTLED_AMOUNT`, `PROVIDER_FEE`, `PROVIDER_REF`, `NETWORK_REF` |\n| `status_rule.op` | `equals`, `not_equals`, `in`, `exists`, `matches` |\n| `canonical_status` | `AWAITING_CUSTOMER`, `VERIFYING`, `SUCCEEDED`, `FAILED`, `UNKNOWN` |\n| `rail.collection_mode` | `OTP_PULL`, `REDIRECT`, `EMBEDDED`, `PUSH_APPROVAL`, `QR_DISPLAY`, `PAY_CODE`, `DEEP_LINK`, `MANUAL`, `HYBRID` |\n| `rail_field.type` | `PHONE`, `NUMBER`, `STRING`, `OTP`, `BIRTH_YEAR`, `CARD_NUMBER`, `PAN`, `WALLET_ID`, `FROM_LIST` |\n| `rail_field.sensitivity` | `NORMAL`, `SENSITIVE`, `PAN` |\n| `rail_route.credential_policy` | `PLATFORM`, `MERCHANT_REQUIRED`, `MERCHANT_OR_PLATFORM` |\n| `rail_route.routing_strategy` | `EFFECTIVE_COST`, `STRICT_PRIORITY`, `WEIGHTED` |\n| `crypto.algorithm` | `HMAC_SHA256`, `HMAC_SHA512`, `RSA_SHA256`, `SHA256` |\n| `crypto.purpose` | `OUTBOUND_SIGN`, `INBOUND_VERIFY` |\n| `crypto.secret_key_encoding` | `UTF8`, `HEX`, `BASE64` |\n| `crypto.output_encoding` | `HEX_LOWER`, `HEX_UPPER`, `BASE64` |\n| `crypto.canonicalization_mode` | `SORTED_KEY_VALUE_AMP`, `SORTED_VALUES_HASH`, `TEMPLATE_STRING`, `JSON_CANONICAL`, `RAW_BODY`, `TIMESTAMP_DOT_RAW_BODY` |\n| `confirmation_channel.type` | `WEBHOOK`, `RETURN_URL`, `BROWSER_CALLBACK`, `POLL`, `STATEMENT`, `OPERATOR` |\n| `confirmation_channel.verify_method` | `HMAC_BODY`, `HASH_FIELDS`, `SORTED_VALUES_HASH`, `RSA`, `SHARED_TOKEN`, `IP_ONLY`, `NONE_PLUS_INQUIRY` |\n| `confirmation_channel.body_format` | `JSON`, `FORM`, `XML` |\n| `error_map.classification` | `RETRYABLE_OTP`, `TERMINAL_DECLINE`, `LIMIT_EXCEEDED`, `GATEWAY_FAULT`, `AMBIGUOUS` |\n| `settings.amount_rounding` | `NONE`, `NEAREST`, `UP`, `DOWN` |\n| `settings.amount_format` | `STRING_DECIMAL`, `INTEGER_MINOR_UNITS`, `NUMBER` |\n| `transform.op` | `scale`, `MUL_INT`, `DIV_DECIMAL`, `round`, `format_decimal`, `to_int`, `to_number`, `to_string`, `concat`, `template`, `lowercase`, `uppercase`, `trim`, `pad_left`, `pad_right`, `substring`, `mask`, `prepend`, `arabic_digits_to_ascii`, `phone_normalize`, `sort_keys`, `values_only`, `join_pairs`, `format_date`, `epoch_seconds`, `epoch_millis`, `uuid`, `numeric_random`, `base64_encode`, `hex_lower`, `hex_upper`, `url_encode`, `json_encode`, `xml_escape`, `sha256`, `sha512`, `hmac_sha256`, `hmac_sha512`, `rsa_sha256_sign` |\n\n### 2.1 Parameter sources, explained\n\n| Source | What it resolves to |\n| :--- | :--- |\n| `GATEWAY_META` | A field of the gateway (`code`, `name`, `operator`, `country`). |\n| `ROUTE_META` | A field of the pinned route. |\n| `CREDENTIAL` | A value from `required_credentials`; `selector` is the credential key. |\n| `ATTEMPT` | The attempt: `reference`, `totalChargedAmount`, `requestedAmount`, `currency`, `env`, `subMode`. |\n| `CUSTOMER_FIELD` | A customer form input; `selector` is the `rail_fields[].key`. |\n| `STATE` | A value stored by an earlier step's `STATE` output. |\n| `PREVIOUS_RESPONSE` | A value from the previous HTTP response (never step 0). |\n| `URLS` | A named base URL of the environment (`selector` = the name, e.g. `return`). |\n| `CLIENT_CONTEXT` | `ip`, `userAgent` of the payer. |\n| `CONSTANT` | `constant_value`. |\n| `NOW` | The current time (use with a `format_date` / `epoch_seconds` transform). |\n| `RANDOM` | A random value (use with `uuid` / `numeric_random`). |\n| `COMPUTED` | A registered compute operation (advanced). |\n| `CRYPTO_SIGNATURE` | The signature produced by `crypto_profile`. |\n\n### 2.2 Transform operations, explained\n\nThe library is closed. The most used ones:\n\n| Operation | Args | Purpose |\n| :--- | :--- | :--- |\n| `scale` | `[factor]` | Multiply by the amount scale (e.g. `scale 1000` turns 100.0000 into 100.000). |\n| `to_int` | — | Drop the fraction (after `scale`), producing the integer minor units. |\n| `format_decimal` | `[places]` | Render a decimal with exactly N places (for a canonical `settled_amount`). |\n| `round` | `[mode, places?]` | `NONE\\|NEAREST\\|UP\\|DOWN`, optional places. |\n| `phone_normalize` | — | Normalise a Libyan / international phone number. |\n| `arabic_digits_to_ascii` | — | Convert ٠١٢ … to 012 … |\n| `template` | `[template]` | Interpolate `{{path}}` values. |\n| `format_date` | `[format, timezone?]` | `YYYYMMDDHHmm` etc. |\n| `epoch_seconds` / `epoch_millis` | — | Timestamps. |\n| `sort_keys` / `values_only` / `join_pairs` | — | Canonical strings for signatures. |\n| `hmac_sha256` / `hmac_sha512` / `sha256` / `sha512` / `rsa_sha256_sign` | — | Cryptographic recipes. |\n\nA monetary output (`SETTLED_AMOUNT`, `PROVIDER_FEE`) must never use\n`to_number`.\n\n---\n\n## 3. The JSON Schema (authoritative)\n\n```json\n{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"spec_version\": {\n      \"type\": \"string\",\n      \"const\": \"1.0\"\n    },\n    \"gateway\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"code\": {\n          \"type\": \"string\",\n          \"minLength\": 2,\n          \"maxLength\": 64,\n          \"pattern\": \"^[a-z0-9_-]+$\"\n        },\n        \"name\": {\n          \"type\": \"string\",\n          \"minLength\": 1,\n          \"maxLength\": 160\n        },\n        \"operator\": {\n          \"type\": \"string\",\n          \"minLength\": 1,\n          \"maxLength\": 160\n        },\n        \"country\": {\n          \"default\": \"LY\",\n          \"type\": \"string\",\n          \"minLength\": 2,\n          \"maxLength\": 2\n        },\n        \"aliases\": {\n          \"default\": [],\n          \"maxItems\": 20,\n          \"type\": \"array\",\n          \"items\": {\n            \"type\": \"string\",\n            \"maxLength\": 64\n          }\n        },\n        \"kind\": {\n          \"type\": \"string\",\n          \"enum\": [\n            \"DIRECT\",\n            \"AGGREGATOR\",\n            \"NATIVE_ADAPTER\",\n            \"INTERNAL\"\n          ]\n        },\n        \"risk_class\": {\n          \"default\": \"NORMAL\",\n          \"type\": \"string\",\n          \"enum\": [\n            \"NORMAL\",\n            \"HIGH\"\n          ]\n        }\n      },\n      \"required\": [\n        \"code\",\n        \"name\",\n        \"operator\",\n        \"kind\"\n      ],\n      \"additionalProperties\": false,\n      \"description\": \"Identity of the gateway / provider.\"\n    },\n    \"environments\": {\n      \"minItems\": 1,\n      \"maxItems\": 2,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"env\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"SANDBOX\",\n              \"LIVE\"\n            ]\n          },\n          \"base_urls\": {\n            \"default\": {},\n            \"type\": \"object\",\n            \"propertyNames\": {\n              \"type\": \"string\",\n              \"maxLength\": 40\n            },\n            \"additionalProperties\": {\n              \"type\": \"string\",\n              \"maxLength\": 500\n            }\n          },\n          \"allowed_hosts\": {\n            \"default\": [],\n            \"maxItems\": 20,\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\",\n              \"minLength\": 1,\n              \"maxLength\": 200\n            }\n          },\n          \"inbound_ip_allowlist\": {\n            \"default\": [],\n            \"maxItems\": 50,\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\",\n              \"maxLength\": 64\n            }\n          },\n          \"enabled\": {\n            \"default\": true,\n            \"type\": \"boolean\"\n          }\n        },\n        \"required\": [\n          \"env\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"One environment (sandbox / live) and its hosts.\"\n      }\n    },\n    \"auth\": {\n      \"minItems\": 1,\n      \"maxItems\": 2,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"env\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"SANDBOX\",\n              \"LIVE\"\n            ]\n          },\n          \"method\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"NONE\",\n              \"API_KEY\",\n              \"PERMANENT_TOKEN\",\n              \"TOKEN_ENDPOINT\",\n              \"REFRESH_TOKEN\",\n              \"USERNAME_PASSWORD\",\n              \"BASIC\",\n              \"REQUEST_SIGNATURE\",\n              \"OAUTH2_CLIENT_CREDENTIALS\",\n              \"MUTUAL_TLS\"\n            ]\n          },\n          \"apply\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"HEADER\",\n              \"QUERY\",\n              \"BODY\"\n            ]\n          },\n          \"header_name\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          },\n          \"query_name\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          },\n          \"body_name\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          },\n          \"token_endpoint\": {\n            \"type\": \"string\",\n            \"maxLength\": 500\n          },\n          \"refresh_url\": {\n            \"type\": \"string\",\n            \"maxLength\": 500\n          },\n          \"refresh_period_ms\": {\n            \"type\": \"integer\",\n            \"minimum\": 1000,\n            \"maximum\": 86400000\n          },\n          \"signature_header\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          },\n          \"timestamp_header\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          },\n          \"signature_algorithm\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"HMAC_SHA256\",\n              \"HMAC_SHA512\"\n            ]\n          },\n          \"refresh_config\": {\n            \"type\": \"object\",\n            \"propertyNames\": {\n              \"type\": \"string\",\n              \"maxLength\": 64\n            },\n            \"additionalProperties\": {}\n          }\n        },\n        \"required\": [\n          \"env\",\n          \"method\",\n          \"apply\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"How the platform authenticates to the gateway.\"\n      }\n    },\n    \"required_credentials\": {\n      \"default\": [],\n      \"maxItems\": 40,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"key\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 64\n          },\n          \"is_secret\": {\n            \"default\": true,\n            \"type\": \"boolean\"\n          },\n          \"encoding\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"UTF8\",\n              \"HEX\",\n              \"BASE64\"\n            ]\n          },\n          \"description\": {\n            \"type\": \"string\",\n            \"maxLength\": 300\n          },\n          \"type\": {\n            \"default\": \"HEADER\",\n            \"type\": \"string\",\n            \"enum\": [\n              \"HEADER\",\n              \"QUERY\",\n              \"BODY\",\n              \"CERTIFICATE\"\n            ]\n          }\n        },\n        \"required\": [\n          \"key\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"A credential the admin must supply after the import.\"\n      }\n    },\n    \"settings\": {\n      \"default\": {},\n      \"type\": \"object\",\n      \"properties\": {\n        \"amount_scale\": {\n          \"default\": 1,\n          \"anyOf\": [\n            {\n              \"type\": \"number\",\n              \"const\": 1\n            },\n            {\n              \"type\": \"number\",\n              \"const\": 100\n            },\n            {\n              \"type\": \"number\",\n              \"const\": 1000\n            }\n          ]\n        },\n        \"amount_precision\": {\n          \"default\": 2,\n          \"anyOf\": [\n            {\n              \"type\": \"number\",\n              \"const\": 0\n            },\n            {\n              \"type\": \"number\",\n              \"const\": 2\n            },\n            {\n              \"type\": \"number\",\n              \"const\": 3\n            }\n          ]\n        },\n        \"amount_rounding\": {\n          \"default\": \"NONE\",\n          \"type\": \"string\",\n          \"enum\": [\n            \"NONE\",\n            \"NEAREST\",\n            \"UP\",\n            \"DOWN\"\n          ]\n        },\n        \"amount_format\": {\n          \"default\": \"STRING_DECIMAL\",\n          \"type\": \"string\",\n          \"enum\": [\n            \"STRING_DECIMAL\",\n            \"INTEGER_MINOR_UNITS\",\n            \"NUMBER\"\n          ]\n        },\n        \"reference_format\": {\n          \"default\": {},\n          \"type\": \"object\",\n          \"propertyNames\": {\n            \"type\": \"string\",\n            \"maxLength\": 40\n          },\n          \"additionalProperties\": {}\n        },\n        \"session_ttl_seconds\": {\n          \"default\": 1200,\n          \"type\": \"integer\",\n          \"minimum\": 30,\n          \"maximum\": 86400\n        },\n        \"otp_ttl_seconds\": {\n          \"default\": 300,\n          \"type\": \"integer\",\n          \"minimum\": 30,\n          \"maximum\": 3600\n        },\n        \"otp_resend_cooldown_seconds\": {\n          \"default\": 60,\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 3600\n        },\n        \"max_otp_attempts\": {\n          \"default\": 3,\n          \"type\": \"integer\",\n          \"minimum\": 1,\n          \"maximum\": 10\n        },\n        \"supports_status_check\": {\n          \"default\": true,\n          \"type\": \"boolean\"\n        },\n        \"status_check_min_age_seconds\": {\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 86400\n        },\n        \"supports_idempotency_key\": {\n          \"default\": false,\n          \"type\": \"boolean\"\n        },\n        \"supports_cancel\": {\n          \"default\": true,\n          \"type\": \"boolean\"\n        },\n        \"rate_limit_per_second\": {\n          \"type\": \"integer\",\n          \"minimum\": 1,\n          \"maximum\": 1000\n        },\n        \"concurrency_cap\": {\n          \"type\": \"integer\",\n          \"minimum\": 1,\n          \"maximum\": 1000\n        },\n        \"timeout_ms\": {\n          \"default\": 15000,\n          \"type\": \"integer\",\n          \"minimum\": 1000,\n          \"maximum\": 120000\n        },\n        \"max_response_bytes\": {\n          \"default\": 2097152,\n          \"type\": \"integer\",\n          \"minimum\": 1024,\n          \"maximum\": 10485760\n        },\n        \"gateway_timezone\": {\n          \"default\": \"Africa/Tripoli\",\n          \"type\": \"string\",\n          \"maxLength\": 64\n        }\n      },\n      \"additionalProperties\": false,\n      \"description\": \"The money and session settings of the gateway.\"\n    },\n    \"rail\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"code\": {\n          \"type\": \"string\",\n          \"minLength\": 2,\n          \"maxLength\": 64,\n          \"pattern\": \"^[a-z0-9_-]+$\"\n        },\n        \"name_ar\": {\n          \"type\": \"string\",\n          \"minLength\": 1,\n          \"maxLength\": 160\n        },\n        \"name_en\": {\n          \"type\": \"string\",\n          \"minLength\": 1,\n          \"maxLength\": 160\n        },\n        \"collection_mode\": {\n          \"type\": \"string\",\n          \"enum\": [\n            \"OTP_PULL\",\n            \"REDIRECT\",\n            \"EMBEDDED\",\n            \"PUSH_APPROVAL\",\n            \"QR_DISPLAY\",\n            \"PAY_CODE\",\n            \"DEEP_LINK\",\n            \"MANUAL\",\n            \"HYBRID\"\n          ]\n        },\n        \"sub_modes\": {\n          \"maxItems\": 10,\n          \"type\": \"array\",\n          \"items\": {\n            \"type\": \"string\",\n            \"maxLength\": 40\n          }\n        },\n        \"currency\": {\n          \"default\": \"LYD\",\n          \"type\": \"string\",\n          \"minLength\": 3,\n          \"maxLength\": 3\n        },\n        \"capabilities\": {\n          \"default\": {},\n          \"type\": \"object\",\n          \"properties\": {\n            \"refund\": {\n              \"default\": false,\n              \"type\": \"boolean\"\n            },\n            \"partial_refund\": {\n              \"default\": false,\n              \"type\": \"boolean\"\n            },\n            \"void\": {\n              \"default\": false,\n              \"type\": \"boolean\"\n            },\n            \"capture\": {\n              \"default\": false,\n              \"type\": \"boolean\"\n            },\n            \"recurring\": {\n              \"default\": false,\n              \"type\": \"boolean\"\n            }\n          },\n          \"additionalProperties\": false\n        },\n        \"instructions_ar\": {\n          \"type\": \"string\",\n          \"maxLength\": 1000\n        },\n        \"instructions_en\": {\n          \"type\": \"string\",\n          \"maxLength\": 1000\n        }\n      },\n      \"required\": [\n        \"code\",\n        \"name_ar\",\n        \"name_en\",\n        \"collection_mode\"\n      ],\n      \"additionalProperties\": false,\n      \"description\": \"The customer-facing rail.\"\n    },\n    \"rail_fields\": {\n      \"default\": [],\n      \"maxItems\": 40,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"key\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 64,\n            \"pattern\": \"^[a-z][a-z0-9_]*$\"\n          },\n          \"type\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"PHONE\",\n              \"NUMBER\",\n              \"STRING\",\n              \"OTP\",\n              \"BIRTH_YEAR\",\n              \"CARD_NUMBER\",\n              \"PAN\",\n              \"WALLET_ID\",\n              \"FROM_LIST\"\n            ]\n          },\n          \"label_ar\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 160\n          },\n          \"label_en\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 160\n          },\n          \"placeholder_ar\": {\n            \"type\": \"string\",\n            \"maxLength\": 160\n          },\n          \"placeholder_en\": {\n            \"type\": \"string\",\n            \"maxLength\": 160\n          },\n          \"required\": {\n            \"default\": true,\n            \"type\": \"boolean\"\n          },\n          \"regex\": {\n            \"type\": \"string\",\n            \"maxLength\": 300\n          },\n          \"min_length\": {\n            \"type\": \"integer\",\n            \"minimum\": 0,\n            \"maximum\": 4096\n          },\n          \"max_length\": {\n            \"type\": \"integer\",\n            \"minimum\": 1,\n            \"maximum\": 4096\n          },\n          \"sensitivity\": {\n            \"default\": \"NORMAL\",\n            \"type\": \"string\",\n            \"enum\": [\n              \"NORMAL\",\n              \"SENSITIVE\",\n              \"PAN\"\n            ]\n          },\n          \"options\": {\n            \"maxItems\": 100,\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\",\n              \"maxLength\": 120\n            }\n          },\n          \"order_index\": {\n            \"default\": 0,\n            \"type\": \"integer\",\n            \"minimum\": 0,\n            \"maximum\": 1000\n          }\n        },\n        \"required\": [\n          \"key\",\n          \"type\",\n          \"label_ar\",\n          \"label_en\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"One customer form field of the rail.\"\n      }\n    },\n    \"rail_route\": {\n      \"default\": {},\n      \"type\": \"object\",\n      \"properties\": {\n        \"credential_policy\": {\n          \"default\": \"PLATFORM\",\n          \"type\": \"string\",\n          \"enum\": [\n            \"PLATFORM\",\n            \"MERCHANT_REQUIRED\",\n            \"MERCHANT_OR_PLATFORM\"\n          ]\n        },\n        \"priority\": {\n          \"default\": 100,\n          \"type\": \"integer\",\n          \"minimum\": 0,\n          \"maximum\": 9999\n        },\n        \"routing_strategy\": {\n          \"default\": \"EFFECTIVE_COST\",\n          \"type\": \"string\",\n          \"enum\": [\n            \"EFFECTIVE_COST\",\n            \"STRICT_PRIORITY\",\n            \"WEIGHTED\"\n          ]\n        },\n        \"weight\": {\n          \"default\": 100,\n          \"type\": \"integer\",\n          \"minimum\": 1,\n          \"maximum\": 1000\n        },\n        \"cost_model\": {\n          \"default\": {},\n          \"type\": \"object\",\n          \"properties\": {\n            \"calc_type\": {\n              \"default\": \"FLAT\",\n              \"type\": \"string\",\n              \"enum\": [\n                \"FLAT\",\n                \"PERCENTAGE\",\n                \"TIERED\",\n                \"HYBRID\"\n              ]\n            },\n            \"flat\": {\n              \"type\": \"string\",\n              \"maxLength\": 24,\n              \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n            },\n            \"percent\": {\n              \"type\": \"string\",\n              \"maxLength\": 24,\n              \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n            },\n            \"min\": {\n              \"type\": \"string\",\n              \"maxLength\": 24,\n              \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n            },\n            \"max\": {\n              \"type\": \"string\",\n              \"maxLength\": 24,\n              \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n            },\n            \"accrue_fee_at_confirm\": {\n              \"default\": false,\n              \"type\": \"boolean\"\n            }\n          },\n          \"additionalProperties\": false\n        },\n        \"mismatch_policy\": {\n          \"default\": {},\n          \"type\": \"object\",\n          \"properties\": {\n            \"tolerance_amount\": {\n              \"default\": \"0.0000\",\n              \"type\": \"string\",\n              \"maxLength\": 24,\n              \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n            },\n            \"underpay_action\": {\n              \"default\": \"ACCEPT\",\n              \"type\": \"string\",\n              \"enum\": [\n                \"ACCEPT\",\n                \"INQUIRE\",\n                \"REJECT\"\n              ]\n            },\n            \"overpay_action\": {\n              \"default\": \"ACCEPT\",\n              \"type\": \"string\",\n              \"enum\": [\n                \"ACCEPT\",\n                \"INQUIRE\",\n                \"REJECT\"\n              ]\n            }\n          },\n          \"additionalProperties\": false\n        },\n        \"min_amount\": {\n          \"default\": \"0.0001\",\n          \"type\": \"string\",\n          \"maxLength\": 24,\n          \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n        },\n        \"max_amount\": {\n          \"type\": \"string\",\n          \"maxLength\": 24,\n          \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n        },\n        \"daily_cap_amount\": {\n          \"type\": \"string\",\n          \"maxLength\": 24,\n          \"pattern\": \"^-?\\\\d+(\\\\.\\\\d+)?$\"\n        },\n        \"scope\": {\n          \"default\": {},\n          \"type\": \"object\",\n          \"propertyNames\": {\n            \"type\": \"string\",\n            \"maxLength\": 40\n          },\n          \"additionalProperties\": {}\n        }\n      },\n      \"additionalProperties\": false,\n      \"description\": \"How the rail routes to the gateway.\"\n    },\n    \"crypto_profiles\": {\n      \"default\": [],\n      \"maxItems\": 20,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"name\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 64\n          },\n          \"purpose\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"OUTBOUND_SIGN\",\n              \"INBOUND_VERIFY\"\n            ]\n          },\n          \"algorithm\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"HMAC_SHA256\",\n              \"HMAC_SHA512\",\n              \"RSA_SHA256\",\n              \"SHA256\"\n            ]\n          },\n          \"secret_key_ref\": {\n            \"type\": \"string\",\n            \"maxLength\": 120\n          },\n          \"secret_key_encoding\": {\n            \"default\": \"UTF8\",\n            \"type\": \"string\",\n            \"enum\": [\n              \"UTF8\",\n              \"HEX\",\n              \"BASE64\"\n            ]\n          },\n          \"canonicalization_mode\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"SORTED_KEY_VALUE_AMP\",\n              \"SORTED_VALUES_HASH\",\n              \"TEMPLATE_STRING\",\n              \"JSON_CANONICAL\",\n              \"RAW_BODY\",\n              \"TIMESTAMP_DOT_RAW_BODY\"\n            ]\n          },\n          \"template_string\": {\n            \"type\": \"string\",\n            \"maxLength\": 2000\n          },\n          \"included_fields\": {\n            \"default\": [],\n            \"maxItems\": 100,\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\",\n              \"maxLength\": 80\n            }\n          },\n          \"excluded_fields\": {\n            \"default\": [],\n            \"maxItems\": 100,\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\",\n              \"maxLength\": 80\n            }\n          },\n          \"output_encoding\": {\n            \"default\": \"HEX_LOWER\",\n            \"type\": \"string\",\n            \"enum\": [\n              \"HEX_LOWER\",\n              \"HEX_UPPER\",\n              \"BASE64\"\n            ]\n          }\n        },\n        \"required\": [\n          \"name\",\n          \"purpose\",\n          \"algorithm\",\n          \"canonicalization_mode\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"A signing / verification recipe.\"\n      }\n    },\n    \"flows\": {\n      \"minItems\": 1,\n      \"maxItems\": 20,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"phase\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"CREDENTIAL_CHECK\",\n              \"PRE_INITIATE\",\n              \"INITIATE\",\n              \"SUBMIT\",\n              \"VERIFY\",\n              \"CANCEL\",\n              \"REFUND\",\n              \"VOID\",\n              \"CAPTURE\",\n              \"SETTLEMENT_FETCH\"\n            ]\n          },\n          \"sub_mode\": {\n            \"type\": \"string\",\n            \"maxLength\": 40\n          },\n          \"steps\": {\n            \"minItems\": 1,\n            \"maxItems\": 30,\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"object\",\n              \"properties\": {\n                \"id\": {\n                  \"type\": \"string\",\n                  \"minLength\": 1,\n                  \"maxLength\": 80,\n                  \"pattern\": \"^[a-z0-9][a-z0-9_-]*$\"\n                },\n                \"order_index\": {\n                  \"default\": 0,\n                  \"type\": \"integer\",\n                  \"minimum\": 0,\n                  \"maximum\": 1000\n                },\n                \"type\": {\n                  \"type\": \"string\",\n                  \"enum\": [\n                    \"HTTP\",\n                    \"COMPUTE\",\n                    \"RENDER\",\n                    \"WAIT\",\n                    \"ASSERT\",\n                    \"BRANCH\"\n                  ]\n                },\n                \"method\": {\n                  \"type\": \"string\",\n                  \"enum\": [\n                    \"GET\",\n                    \"POST\",\n                    \"PUT\",\n                    \"PATCH\",\n                    \"DELETE\"\n                  ]\n                },\n                \"url_template\": {\n                  \"type\": \"string\",\n                  \"maxLength\": 500\n                },\n                \"content_type\": {\n                  \"type\": \"string\",\n                  \"enum\": [\n                    \"application/json\",\n                    \"application/x-www-form-urlencoded\",\n                    \"multipart/form-data\",\n                    \"application/xml\",\n                    \"text/xml\",\n                    \"text/plain\"\n                  ]\n                },\n                \"xml_template\": {\n                  \"type\": \"string\",\n                  \"maxLength\": 8000\n                },\n                \"timeout_ms\": {\n                  \"type\": \"integer\",\n                  \"minimum\": 500,\n                  \"maximum\": 120000\n                },\n                \"side_effect\": {\n                  \"default\": \"READ_ONLY\",\n                  \"type\": \"string\",\n                  \"enum\": [\n                    \"READ_ONLY\",\n                    \"SENDS_NOTIFICATION\",\n                    \"MOVES_MONEY\"\n                  ]\n                },\n                \"retry_policy\": {\n                  \"default\": \"SAFE\",\n                  \"type\": \"string\",\n                  \"enum\": [\n                    \"SAFE\",\n                    \"SAFE_WITH_COOLDOWN\",\n                    \"NEVER\"\n                  ]\n                },\n                \"point_of_no_return\": {\n                  \"default\": false,\n                  \"type\": \"boolean\"\n                },\n                \"idempotency_config\": {\n                  \"default\": {\n                    \"mode\": \"NONE\"\n                  },\n                  \"type\": \"object\",\n                  \"properties\": {\n                    \"mode\": {\n                      \"default\": \"NONE\",\n                      \"type\": \"string\",\n                      \"enum\": [\n                        \"NONE\",\n                        \"HEADER\",\n                        \"BODY_FIELD\"\n                      ]\n                    },\n                    \"key_name\": {\n                      \"type\": \"string\",\n                      \"maxLength\": 80\n                    },\n                    \"source_template\": {\n                      \"type\": \"string\",\n                      \"maxLength\": 200\n                    }\n                  },\n                  \"additionalProperties\": false\n                },\n                \"compute\": {\n                  \"type\": \"object\",\n                  \"properties\": {\n                    \"name\": {\n                      \"type\": \"string\",\n                      \"minLength\": 1,\n                      \"maxLength\": 80\n                    },\n                    \"transforms\": {\n                      \"maxItems\": 32,\n                      \"type\": \"array\",\n                      \"items\": {\n                        \"type\": \"object\",\n                        \"properties\": {\n                          \"op\": {\n                            \"type\": \"string\",\n                            \"enum\": [\n                              \"scale\",\n                              \"MUL_INT\",\n                              \"DIV_DECIMAL\",\n                              \"round\",\n                              \"format_decimal\",\n                              \"to_int\",\n                              \"to_number\",\n                              \"to_string\",\n                              \"concat\",\n                              \"template\",\n                              \"lowercase\",\n                              \"uppercase\",\n                              \"trim\",\n                              \"pad_left\",\n                              \"pad_right\",\n                              \"substring\",\n                              \"mask\",\n                              \"prepend\",\n                              \"arabic_digits_to_ascii\",\n                              \"phone_normalize\",\n                              \"sort_keys\",\n                              \"values_only\",\n                              \"join_pairs\",\n                              \"format_date\",\n                              \"epoch_seconds\",\n                              \"epoch_millis\",\n                              \"uuid\",\n                              \"numeric_random\",\n                              \"base64_encode\",\n                              \"hex_lower\",\n                              \"hex_upper\",\n                              \"url_encode\",\n                              \"json_encode\",\n                              \"xml_escape\",\n                              \"sha256\",\n                              \"sha512\",\n                              \"hmac_sha256\",\n                              \"hmac_sha512\",\n                              \"rsa_sha256_sign\"\n                            ]\n                          },\n                          \"args\": {\n                            \"maxItems\": 12,\n                            \"type\": \"array\",\n                            \"items\": {}\n                          }\n                        },\n                        \"required\": [\n                          \"op\"\n                        ],\n                        \"additionalProperties\": false,\n                        \"description\": \"One operation of the closed transform library.\"\n                      }\n                    }\n                  },\n                  \"required\": [\n                    \"name\"\n                  ],\n                  \"additionalProperties\": false\n                },\n                \"render\": {\n                  \"type\": \"object\",\n                  \"properties\": {\n                    \"action\": {\n                      \"type\": \"string\",\n                      \"enum\": [\n                        \"SHOW_OTP_FORM\",\n                        \"HTTP_REDIRECT\",\n                        \"RENDER_EMBEDDED\",\n                        \"SHOW_QR_OR_CODE\",\n                        \"SHOW_PUSH_OR_TRANSFER\"\n                      ]\n                    },\n                    \"values\": {\n                      \"type\": \"object\",\n                      \"propertyNames\": {\n                        \"type\": \"string\",\n                        \"maxLength\": 64\n                      },\n                      \"additionalProperties\": {}\n                    }\n                  },\n                  \"required\": [\n                    \"action\"\n                  ],\n                  \"additionalProperties\": false\n                },\n                \"wait\": {\n                  \"type\": \"object\",\n                  \"properties\": {\n                    \"duration_ms\": {\n                      \"type\": \"integer\",\n                      \"minimum\": 0,\n                      \"maximum\": 60000\n                    },\n                    \"timeout_ms\": {\n                      \"type\": \"integer\",\n                      \"minimum\": 0,\n                      \"maximum\": 86400000\n                    }\n                  },\n                  \"additionalProperties\": false\n                },\n                \"assertions\": {\n                  \"maxItems\": 20,\n                  \"type\": \"array\",\n                  \"items\": {\n                    \"type\": \"object\",\n                    \"properties\": {\n                      \"selector\": {\n                        \"type\": \"string\",\n                        \"minLength\": 1,\n                        \"maxLength\": 200\n                      },\n                      \"op\": {\n                        \"type\": \"string\",\n                        \"enum\": [\n                          \"equals\",\n                          \"not_equals\",\n                          \"in\",\n                          \"exists\",\n                          \"matches\"\n                        ]\n                      },\n                      \"value\": {}\n                    },\n                    \"required\": [\n                      \"selector\",\n                      \"op\"\n                    ],\n                    \"additionalProperties\": false\n                  }\n                },\n                \"branch\": {\n                  \"type\": \"object\",\n                  \"properties\": {\n                    \"selector\": {\n                      \"type\": \"string\",\n                      \"minLength\": 1,\n                      \"maxLength\": 200\n                    },\n                    \"op\": {\n                      \"type\": \"string\",\n                      \"enum\": [\n                        \"equals\",\n                        \"not_equals\",\n                        \"in\",\n                        \"exists\",\n                        \"matches\"\n                      ]\n                    },\n                    \"value\": {},\n                    \"then_step_id\": {\n                      \"type\": \"string\",\n                      \"maxLength\": 80\n                    },\n                    \"else_step_id\": {\n                      \"type\": \"string\",\n                      \"maxLength\": 80\n                    }\n                  },\n                  \"required\": [\n                    \"selector\",\n                    \"op\"\n                  ],\n                  \"additionalProperties\": false\n                },\n                \"parameters\": {\n                  \"default\": [],\n                  \"maxItems\": 64,\n                  \"type\": \"array\",\n                  \"items\": {\n                    \"type\": \"object\",\n                    \"properties\": {\n                      \"place\": {\n                        \"type\": \"string\",\n                        \"enum\": [\n                          \"HEADERS\",\n                          \"QUERY\",\n                          \"PATH\",\n                          \"BODY\",\n                          \"FORM\",\n                          \"MULTIPART\",\n                          \"XML\"\n                        ]\n                      },\n                      \"key\": {\n                        \"type\": \"string\",\n                        \"minLength\": 1,\n                        \"maxLength\": 120\n                      },\n                      \"source\": {\n                        \"type\": \"string\",\n                        \"enum\": [\n                          \"GATEWAY_META\",\n                          \"ROUTE_META\",\n                          \"CREDENTIAL\",\n                          \"ATTEMPT\",\n                          \"CUSTOMER_FIELD\",\n                          \"STATE\",\n                          \"PREVIOUS_RESPONSE\",\n                          \"URLS\",\n                          \"CLIENT_CONTEXT\",\n                          \"CONSTANT\",\n                          \"NOW\",\n                          \"RANDOM\",\n                          \"COMPUTED\",\n                          \"CRYPTO_SIGNATURE\"\n                        ]\n                      },\n                      \"selector\": {\n                        \"type\": \"string\",\n                        \"maxLength\": 200\n                      },\n                      \"constant_value\": {},\n                      \"crypto_profile\": {\n                        \"type\": \"string\",\n                        \"maxLength\": 64\n                      },\n                      \"transforms\": {\n                        \"maxItems\": 32,\n                        \"type\": \"array\",\n                        \"items\": {\n                          \"type\": \"object\",\n                          \"properties\": {\n                            \"op\": {\n                              \"type\": \"string\",\n                              \"enum\": [\n                                \"scale\",\n                                \"MUL_INT\",\n                                \"DIV_DECIMAL\",\n                                \"round\",\n                                \"format_decimal\",\n                                \"to_int\",\n                                \"to_number\",\n                                \"to_string\",\n                                \"concat\",\n                                \"template\",\n                                \"lowercase\",\n                                \"uppercase\",\n                                \"trim\",\n                                \"pad_left\",\n                                \"pad_right\",\n                                \"substring\",\n                                \"mask\",\n                                \"prepend\",\n                                \"arabic_digits_to_ascii\",\n                                \"phone_normalize\",\n                                \"sort_keys\",\n                                \"values_only\",\n                                \"join_pairs\",\n                                \"format_date\",\n                                \"epoch_seconds\",\n                                \"epoch_millis\",\n                                \"uuid\",\n                                \"numeric_random\",\n                                \"base64_encode\",\n                                \"hex_lower\",\n                                \"hex_upper\",\n                                \"url_encode\",\n                                \"json_encode\",\n                                \"xml_escape\",\n                                \"sha256\",\n                                \"sha512\",\n                                \"hmac_sha256\",\n                                \"hmac_sha512\",\n                                \"rsa_sha256_sign\"\n                              ]\n                            },\n                            \"args\": {\n                              \"maxItems\": 12,\n                              \"type\": \"array\",\n                              \"items\": {}\n                            }\n                          },\n                          \"required\": [\n                            \"op\"\n                          ],\n                          \"additionalProperties\": false,\n                          \"description\": \"One operation of the closed transform library.\"\n                        }\n                      }\n                    },\n                    \"required\": [\n                      \"place\",\n                      \"key\",\n                      \"source\"\n                    ],\n                    \"additionalProperties\": false,\n                    \"description\": \"One request parameter of a step.\"\n                  }\n                },\n                \"outputs\": {\n                  \"default\": [],\n                  \"maxItems\": 64,\n                  \"type\": \"array\",\n                  \"items\": {\n                    \"type\": \"object\",\n                    \"properties\": {\n                      \"name\": {\n                        \"type\": \"string\",\n                        \"minLength\": 1,\n                        \"maxLength\": 80\n                      },\n                      \"selector\": {\n                        \"type\": \"string\",\n                        \"maxLength\": 200\n                      },\n                      \"transforms\": {\n                        \"maxItems\": 32,\n                        \"type\": \"array\",\n                        \"items\": {\n                          \"type\": \"object\",\n                          \"properties\": {\n                            \"op\": {\n                              \"type\": \"string\",\n                              \"enum\": [\n                                \"scale\",\n                                \"MUL_INT\",\n                                \"DIV_DECIMAL\",\n                                \"round\",\n                                \"format_decimal\",\n                                \"to_int\",\n                                \"to_number\",\n                                \"to_string\",\n                                \"concat\",\n                                \"template\",\n                                \"lowercase\",\n                                \"uppercase\",\n                                \"trim\",\n                                \"pad_left\",\n                                \"pad_right\",\n                                \"substring\",\n                                \"mask\",\n                                \"prepend\",\n                                \"arabic_digits_to_ascii\",\n                                \"phone_normalize\",\n                                \"sort_keys\",\n                                \"values_only\",\n                                \"join_pairs\",\n                                \"format_date\",\n                                \"epoch_seconds\",\n                                \"epoch_millis\",\n                                \"uuid\",\n                                \"numeric_random\",\n                                \"base64_encode\",\n                                \"hex_lower\",\n                                \"hex_upper\",\n                                \"url_encode\",\n                                \"json_encode\",\n                                \"xml_escape\",\n                                \"sha256\",\n                                \"sha512\",\n                                \"hmac_sha256\",\n                                \"hmac_sha512\",\n                                \"rsa_sha256_sign\"\n                              ]\n                            },\n                            \"args\": {\n                              \"maxItems\": 12,\n                              \"type\": \"array\",\n                              \"items\": {}\n                            }\n                          },\n                          \"required\": [\n                            \"op\"\n                          ],\n                          \"additionalProperties\": false,\n                          \"description\": \"One operation of the closed transform library.\"\n                        }\n                      },\n                      \"store_as\": {\n                        \"type\": \"string\",\n                        \"enum\": [\n                          \"STATE\",\n                          \"PUBLIC\",\n                          \"SETTLED_AMOUNT\",\n                          \"PROVIDER_FEE\",\n                          \"PROVIDER_REF\",\n                          \"NETWORK_REF\"\n                        ]\n                      },\n                      \"required\": {\n                        \"default\": false,\n                        \"type\": \"boolean\"\n                      }\n                    },\n                    \"required\": [\n                      \"name\",\n                      \"store_as\"\n                    ],\n                    \"additionalProperties\": false,\n                    \"description\": \"One value extracted from the response.\"\n                  }\n                },\n                \"status_rules\": {\n                  \"default\": [],\n                  \"maxItems\": 40,\n                  \"type\": \"array\",\n                  \"items\": {\n                    \"type\": \"object\",\n                    \"properties\": {\n                      \"selector\": {\n                        \"type\": \"string\",\n                        \"minLength\": 1,\n                        \"maxLength\": 200\n                      },\n                      \"op\": {\n                        \"type\": \"string\",\n                        \"enum\": [\n                          \"equals\",\n                          \"not_equals\",\n                          \"in\",\n                          \"exists\",\n                          \"matches\"\n                        ]\n                      },\n                      \"value\": {},\n                      \"canonical_status\": {\n                        \"type\": \"string\",\n                        \"enum\": [\n                          \"AWAITING_CUSTOMER\",\n                          \"VERIFYING\",\n                          \"SUCCEEDED\",\n                          \"FAILED\",\n                          \"UNKNOWN\"\n                        ]\n                      },\n                      \"canonical_substatus\": {\n                        \"type\": \"string\",\n                        \"maxLength\": 80\n                      },\n                      \"canonical_error\": {\n                        \"type\": \"string\",\n                        \"maxLength\": 80\n                      }\n                    },\n                    \"required\": [\n                      \"selector\",\n                      \"op\",\n                      \"canonical_status\"\n                    ],\n                    \"additionalProperties\": false,\n                    \"description\": \"Maps a gateway response value onto a canonical status.\"\n                  }\n                }\n              },\n              \"required\": [\n                \"id\",\n                \"type\"\n              ],\n              \"additionalProperties\": false,\n              \"description\": \"One step of a declarative flow.\"\n            }\n          }\n        },\n        \"required\": [\n          \"phase\",\n          \"steps\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"The steps of one flow phase.\"\n      }\n    },\n    \"confirmation_channels\": {\n      \"default\": [],\n      \"maxItems\": 20,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"type\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"WEBHOOK\",\n              \"RETURN_URL\",\n              \"BROWSER_CALLBACK\",\n              \"POLL\",\n              \"STATEMENT\",\n              \"OPERATOR\"\n            ]\n          },\n          \"path_token\": {\n            \"type\": \"string\",\n            \"minLength\": 8,\n            \"maxLength\": 120,\n            \"pattern\": \"^[A-Za-z0-9_-]+$\"\n          },\n          \"crypto_profile\": {\n            \"type\": \"string\",\n            \"maxLength\": 64\n          },\n          \"verify_method\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"HMAC_BODY\",\n              \"HASH_FIELDS\",\n              \"SORTED_VALUES_HASH\",\n              \"RSA\",\n              \"SHARED_TOKEN\",\n              \"IP_ONLY\",\n              \"NONE_PLUS_INQUIRY\"\n            ]\n          },\n          \"signature_header\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          },\n          \"timestamp_selector\": {\n            \"type\": \"string\",\n            \"maxLength\": 120\n          },\n          \"timestamp_tolerance_sec\": {\n            \"default\": 300,\n            \"type\": \"integer\",\n            \"minimum\": 0,\n            \"maximum\": 86400\n          },\n          \"ip_allowlist\": {\n            \"default\": [],\n            \"maxItems\": 50,\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\",\n              \"maxLength\": 64\n            }\n          },\n          \"body_format\": {\n            \"default\": \"JSON\",\n            \"type\": \"string\",\n            \"enum\": [\n              \"JSON\",\n              \"FORM\",\n              \"XML\"\n            ]\n          },\n          \"correlation_selector\": {\n            \"type\": \"string\",\n            \"maxLength\": 160\n          },\n          \"dedupe_key_selector\": {\n            \"type\": \"string\",\n            \"maxLength\": 160\n          },\n          \"event_map\": {\n            \"default\": {},\n            \"type\": \"object\",\n            \"propertyNames\": {\n              \"type\": \"string\",\n              \"maxLength\": 64\n            },\n            \"additionalProperties\": {\n              \"type\": \"string\",\n              \"maxLength\": 64\n            }\n          },\n          \"must_inquire\": {\n            \"default\": false,\n            \"type\": \"boolean\"\n          },\n          \"ack_status\": {\n            \"default\": 200,\n            \"type\": \"integer\",\n            \"minimum\": 200,\n            \"maximum\": 299\n          },\n          \"ack_body_template\": {\n            \"type\": \"string\",\n            \"maxLength\": 2000\n          }\n        },\n        \"required\": [\n          \"type\",\n          \"path_token\",\n          \"verify_method\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"How the gateway calls us back (or how we poll).\"\n      }\n    },\n    \"error_maps\": {\n      \"default\": [],\n      \"maxItems\": 100,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"gateway_code\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 80\n          },\n          \"canonical_error\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 80\n          },\n          \"classification\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"RETRYABLE_OTP\",\n              \"TERMINAL_DECLINE\",\n              \"LIMIT_EXCEEDED\",\n              \"GATEWAY_FAULT\",\n              \"AMBIGUOUS\"\n            ]\n          },\n          \"retryable\": {\n            \"default\": false,\n            \"type\": \"boolean\"\n          },\n          \"counts_toward_lockout\": {\n            \"default\": false,\n            \"type\": \"boolean\"\n          },\n          \"counts_toward_breaker\": {\n            \"default\": false,\n            \"type\": \"boolean\"\n          },\n          \"customer_message_ar\": {\n            \"type\": \"string\",\n            \"maxLength\": 300\n          },\n          \"customer_message_en\": {\n            \"type\": \"string\",\n            \"maxLength\": 300\n          },\n          \"operator_hint\": {\n            \"type\": \"string\",\n            \"maxLength\": 500\n          }\n        },\n        \"required\": [\n          \"gateway_code\",\n          \"canonical_error\",\n          \"classification\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"Maps a gateway error to a canonical error.\"\n      }\n    },\n    \"status_rules\": {\n      \"default\": [],\n      \"maxItems\": 100,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"phase\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"CREDENTIAL_CHECK\",\n              \"PRE_INITIATE\",\n              \"INITIATE\",\n              \"SUBMIT\",\n              \"VERIFY\",\n              \"CANCEL\",\n              \"REFUND\",\n              \"VOID\",\n              \"CAPTURE\",\n              \"SETTLEMENT_FETCH\"\n            ]\n          },\n          \"selector\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 200\n          },\n          \"op\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"equals\",\n              \"not_equals\",\n              \"in\",\n              \"exists\",\n              \"matches\"\n            ]\n          },\n          \"value\": {},\n          \"canonical_status\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"AWAITING_CUSTOMER\",\n              \"VERIFYING\",\n              \"SUCCEEDED\",\n              \"FAILED\",\n              \"UNKNOWN\"\n            ]\n          },\n          \"canonical_substatus\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          },\n          \"canonical_error\": {\n            \"type\": \"string\",\n            \"maxLength\": 80\n          }\n        },\n        \"required\": [\n          \"phase\",\n          \"selector\",\n          \"op\",\n          \"canonical_status\"\n        ],\n        \"additionalProperties\": false\n      }\n    },\n    \"test_vectors\": {\n      \"default\": [],\n      \"maxItems\": 20,\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"name\": {\n            \"type\": \"string\",\n            \"minLength\": 1,\n            \"maxLength\": 120\n          },\n          \"phase\": {\n            \"default\": \"INITIATE\",\n            \"type\": \"string\",\n            \"enum\": [\n              \"CREDENTIAL_CHECK\",\n              \"PRE_INITIATE\",\n              \"INITIATE\",\n              \"SUBMIT\",\n              \"VERIFY\",\n              \"CANCEL\",\n              \"REFUND\",\n              \"VOID\",\n              \"CAPTURE\",\n              \"SETTLEMENT_FETCH\"\n            ]\n          },\n          \"request\": {\n            \"default\": {},\n            \"type\": \"object\",\n            \"propertyNames\": {\n              \"type\": \"string\",\n              \"maxLength\": 64\n            },\n            \"additionalProperties\": {}\n          },\n          \"response\": {},\n          \"expect\": {\n            \"default\": {},\n            \"type\": \"object\",\n            \"properties\": {\n              \"status\": {\n                \"type\": \"string\",\n                \"enum\": [\n                  \"AWAITING_CUSTOMER\",\n                  \"VERIFYING\",\n                  \"SUCCEEDED\",\n                  \"FAILED\",\n                  \"UNKNOWN\"\n                ]\n              },\n              \"extractions\": {\n                \"type\": \"object\",\n                \"propertyNames\": {\n                  \"type\": \"string\",\n                  \"maxLength\": 80\n                },\n                \"additionalProperties\": {}\n              },\n              \"signature\": {\n                \"type\": \"object\",\n                \"properties\": {\n                  \"profile\": {\n                    \"type\": \"string\",\n                    \"maxLength\": 64\n                  },\n                  \"header\": {\n                    \"type\": \"string\",\n                    \"maxLength\": 80\n                  },\n                  \"expected\": {\n                    \"type\": \"string\",\n                    \"minLength\": 1,\n                    \"maxLength\": 2048\n                  }\n                },\n                \"required\": [\n                  \"expected\"\n                ],\n                \"additionalProperties\": false\n              },\n              \"wire_amount\": {\n                \"type\": \"string\",\n                \"maxLength\": 64\n              }\n            },\n            \"additionalProperties\": false\n          }\n        },\n        \"required\": [\n          \"name\",\n          \"response\"\n        ],\n        \"additionalProperties\": false,\n        \"description\": \"A doc-derived request/response pair used to prove the spec offline.\"\n      }\n    }\n  },\n  \"required\": [\n    \"spec_version\",\n    \"gateway\",\n    \"environments\",\n    \"auth\",\n    \"rail\",\n    \"flows\"\n  ],\n  \"additionalProperties\": false,\n  \"description\": \"The complete integration spec an external AI produces.\"\n}\n```\n\n---\n\n## 4. Gold-standard examples\n\nThe admin did not select a shape, so both examples below are included (an OTP rail and a Redirect rail).\n\n```json\n{\n  \"spec_version\": \"1.0\",\n  \"gateway\": {\n    \"code\": \"acme-otp\",\n    \"name\": \"Acme OTP\",\n    \"operator\": \"Acme\",\n    \"country\": \"LY\",\n    \"aliases\": [\"acme\"],\n    \"kind\": \"DIRECT\"\n  },\n  \"environments\": [\n    {\n      \"env\": \"SANDBOX\",\n      \"base_urls\": { \"api\": \"https://sandbox.acme.ly\" },\n      \"allowed_hosts\": [\"sandbox.acme.ly\"]\n    },\n    {\n      \"env\": \"LIVE\",\n      \"base_urls\": { \"api\": \"https://api.acme.ly\" },\n      \"allowed_hosts\": [\"api.acme.ly\"]\n    }\n  ],\n  \"auth\": [\n    { \"env\": \"SANDBOX\", \"method\": \"REQUEST_SIGNATURE\", \"apply\": \"HEADER\", \"signature_header\": \"X-Signature\", \"timestamp_header\": \"X-Timestamp\", \"signature_algorithm\": \"HMAC_SHA256\" },\n    { \"env\": \"LIVE\", \"method\": \"REQUEST_SIGNATURE\", \"apply\": \"HEADER\", \"signature_header\": \"X-Signature\", \"timestamp_header\": \"X-Timestamp\", \"signature_algorithm\": \"HMAC_SHA256\" }\n  ],\n  \"required_credentials\": [\n    { \"key\": \"MID\", \"is_secret\": false, \"type\": \"HEADER\", \"description\": \"Merchant id issued by Acme\" },\n    { \"key\": \"MerchantSecretKey\", \"is_secret\": true, \"encoding\": \"HEX\", \"type\": \"HEADER\", \"description\": \"HMAC key, hex encoded\" }\n  ],\n  \"settings\": {\n    \"amount_scale\": 1000,\n    \"amount_precision\": 2,\n    \"amount_rounding\": \"NONE\",\n    \"amount_format\": \"INTEGER_MINOR_UNITS\",\n    \"session_ttl_seconds\": 1200,\n    \"otp_ttl_seconds\": 300,\n    \"otp_resend_cooldown_seconds\": 60,\n    \"max_otp_attempts\": 3,\n    \"supports_status_check\": true,\n    \"supports_cancel\": true\n  },\n  \"rail\": {\n    \"code\": \"acme-otp\",\n    \"name_ar\": \"أكمي\",\n    \"name_en\": \"Acme OTP\",\n    \"collection_mode\": \"OTP_PULL\",\n    \"capabilities\": { \"refund\": true, \"partial_refund\": false, \"void\": false, \"capture\": false, \"recurring\": false }\n  },\n  \"rail_fields\": [\n    { \"key\": \"phone\", \"type\": \"PHONE\", \"label_ar\": \"رقم الهاتف\", \"label_en\": \"Phone\", \"required\": true, \"min_length\": 9, \"max_length\": 15, \"sensitivity\": \"SENSITIVE\", \"order_index\": 0 },\n    { \"key\": \"otp\", \"type\": \"OTP\", \"label_ar\": \"رمز التحقق\", \"label_en\": \"OTP\", \"required\": true, \"min_length\": 4, \"max_length\": 6, \"sensitivity\": \"SENSITIVE\", \"order_index\": 1 }\n  ],\n  \"rail_route\": {\n    \"credential_policy\": \"PLATFORM\",\n    \"priority\": 100,\n    \"cost_model\": { \"calc_type\": \"PERCENTAGE\", \"percent\": \"1.5\" },\n    \"mismatch_policy\": { \"tolerance_amount\": \"0.0100\" },\n    \"min_amount\": \"1.0000\",\n    \"max_amount\": \"20000.0000\"\n  },\n  \"crypto_profiles\": [\n    {\n      \"name\": \"acme-sign\",\n      \"purpose\": \"OUTBOUND_SIGN\",\n      \"algorithm\": \"HMAC_SHA256\",\n      \"secret_key_ref\": \"MerchantSecretKey\",\n      \"secret_key_encoding\": \"HEX\",\n      \"canonicalization_mode\": \"SORTED_KEY_VALUE_AMP\",\n      \"excluded_fields\": [\"SecureHash\"],\n      \"output_encoding\": \"HEX_UPPER\"\n    }\n  ],\n  \"flows\": [\n    {\n      \"phase\": \"INITIATE\",\n      \"steps\": [\n        {\n          \"id\": \"verify-phone\",\n          \"order_index\": 0,\n          \"type\": \"HTTP\",\n          \"method\": \"POST\",\n          \"url_template\": \"{api}/verify\",\n          \"content_type\": \"application/x-www-form-urlencoded\",\n          \"side_effect\": \"SENDS_NOTIFICATION\",\n          \"retry_policy\": \"SAFE_WITH_COOLDOWN\",\n          \"point_of_no_return\": false,\n          \"parameters\": [\n            { \"place\": \"FORM\", \"key\": \"MID\", \"source\": \"CREDENTIAL\", \"selector\": \"MID\" },\n            { \"place\": \"FORM\", \"key\": \"Amount\", \"source\": \"ATTEMPT\", \"selector\": \"totalChargedAmount\", \"transforms\": [{ \"op\": \"scale\", \"args\": [1000] }, { \"op\": \"to_int\" }] },\n            { \"place\": \"FORM\", \"key\": \"Phone\", \"source\": \"CUSTOMER_FIELD\", \"selector\": \"phone\", \"transforms\": [{ \"op\": \"phone_normalize\", \"args\": [\"LOCAL_09\"] }] },\n            { \"place\": \"FORM\", \"key\": \"SecureHash\", \"source\": \"CRYPTO_SIGNATURE\", \"crypto_profile\": \"acme-sign\" },\n            { \"place\": \"HEADERS\", \"key\": \"X-Timestamp\", \"source\": \"NOW\" }\n          ],\n          \"outputs\": [\n            { \"name\": \"process_id\", \"selector\": \"process_id\", \"store_as\": \"STATE\", \"required\": true }\n          ],\n          \"status_rules\": [\n            { \"selector\": \"status\", \"op\": \"equals\", \"value\": \"PENDING\", \"canonical_status\": \"AWAITING_CUSTOMER\" }\n          ]\n        }\n      ]\n    },\n    {\n      \"phase\": \"SUBMIT\",\n      \"steps\": [\n        {\n          \"id\": \"confirm-otp\",\n          \"order_index\": 0,\n          \"type\": \"HTTP\",\n          \"method\": \"POST\",\n          \"url_template\": \"{api}/confirm\",\n          \"content_type\": \"application/x-www-form-urlencoded\",\n          \"side_effect\": \"MOVES_MONEY\",\n          \"retry_policy\": \"NEVER\",\n          \"point_of_no_return\": true,\n          \"parameters\": [\n            { \"place\": \"FORM\", \"key\": \"MID\", \"source\": \"CREDENTIAL\", \"selector\": \"MID\" },\n            { \"place\": \"FORM\", \"key\": \"ProcessId\", \"source\": \"STATE\", \"selector\": \"process_id\" },\n            { \"place\": \"FORM\", \"key\": \"Otp\", \"source\": \"CUSTOMER_FIELD\", \"selector\": \"otp\" }\n          ],\n          \"outputs\": [\n            { \"name\": \"transaction_id\", \"selector\": \"transaction_id\", \"store_as\": \"PROVIDER_REF\", \"required\": true },\n            { \"name\": \"settled_amount\", \"selector\": \"amount\", \"store_as\": \"SETTLED_AMOUNT\", \"transforms\": [{ \"op\": \"format_decimal\", \"args\": [4] }] }\n          ],\n          \"status_rules\": [\n            { \"selector\": \"status\", \"op\": \"equals\", \"value\": \"PAID\", \"canonical_status\": \"SUCCEEDED\" },\n            { \"selector\": \"status\", \"op\": \"equals\", \"value\": \"DECLINED\", \"canonical_status\": \"FAILED\", \"canonical_error\": \"TERMINAL_DECLINE\" }\n          ]\n        }\n      ]\n    }\n  ],\n  \"confirmation_channels\": [],\n  \"error_maps\": [\n    { \"gateway_code\": \"OTP_EXPIRED\", \"canonical_error\": \"RETRYABLE_OTP\", \"classification\": \"RETRYABLE_OTP\", \"retryable\": true, \"counts_toward_lockout\": true }\n  ],\n  \"status_rules\": [],\n  \"test_vectors\": [\n    {\n      \"name\": \"verify phone returns a process id\",\n      \"phase\": \"INITIATE\",\n      \"request\": { \"amount\": \"100.0000\", \"currency\": \"LYD\", \"phone\": \"0912345678\" },\n      \"response\": { \"status\": \"PENDING\", \"process_id\": \"PROC-1\" },\n      \"expect\": { \"status\": \"AWAITING_CUSTOMER\", \"extractions\": { \"process_id\": \"PROC-1\" }, \"wire_amount\": \"100000\" }\n    },\n    {\n      \"name\": \"confirm otp is paid\",\n      \"phase\": \"SUBMIT\",\n      \"request\": { \"amount\": \"100.0000\", \"currency\": \"LYD\", \"otp\": \"1234\" },\n      \"response\": { \"status\": \"PAID\", \"transaction_id\": \"TX-9\", \"amount\": \"100.0000\" },\n      \"expect\": { \"status\": \"SUCCEEDED\", \"extractions\": { \"settled_amount\": \"100.0000\" } }\n    }\n  ]\n}\n```\n\n---\n\n```json\n{\n  \"spec_version\": \"1.0\",\n  \"gateway\": {\n    \"code\": \"acme-redirect\",\n    \"name\": \"Acme Checkout\",\n    \"operator\": \"Acme\",\n    \"country\": \"LY\",\n    \"aliases\": [],\n    \"kind\": \"AGGREGATOR\"\n  },\n  \"environments\": [\n    { \"env\": \"SANDBOX\", \"base_urls\": { \"api\": \"https://sandbox.acme.ly\", \"return\": \"https://merchant.example.ly/pay/return\" }, \"allowed_hosts\": [\"sandbox.acme.ly\"] },\n    { \"env\": \"LIVE\", \"base_urls\": { \"api\": \"https://api.acme.ly\" }, \"allowed_hosts\": [\"api.acme.ly\"] }\n  ],\n  \"auth\": [\n    { \"env\": \"SANDBOX\", \"method\": \"API_KEY\", \"apply\": \"HEADER\", \"header_name\": \"Authorization\" },\n    { \"env\": \"LIVE\", \"method\": \"API_KEY\", \"apply\": \"HEADER\", \"header_name\": \"Authorization\" }\n  ],\n  \"required_credentials\": [\n    { \"key\": \"api_key\", \"is_secret\": true, \"type\": \"HEADER\", \"description\": \"Bearer API key\" },\n    { \"key\": \"webhook_secret\", \"is_secret\": true, \"type\": \"HEADER\", \"description\": \"HMAC key for the callback\" }\n  ],\n  \"settings\": {\n    \"amount_scale\": 100,\n    \"amount_precision\": 2,\n    \"amount_rounding\": \"NEAREST\",\n    \"amount_format\": \"INTEGER_MINOR_UNITS\",\n    \"session_ttl_seconds\": 1800,\n    \"supports_status_check\": true,\n    \"supports_cancel\": true\n  },\n  \"rail\": {\n    \"code\": \"acme-card\",\n    \"name_ar\": \"أكمي كارد\",\n    \"name_en\": \"Acme Card\",\n    \"collection_mode\": \"REDIRECT\",\n    \"capabilities\": { \"refund\": true, \"partial_refund\": true, \"void\": true, \"capture\": true, \"recurring\": false }\n  },\n  \"rail_fields\": [],\n  \"rail_route\": {\n    \"credential_policy\": \"PLATFORM\",\n    \"priority\": 50,\n    \"cost_model\": { \"calc_type\": \"FLAT\", \"flat\": \"0.8000\", \"accrue_fee_at_confirm\": true },\n    \"mismatch_policy\": { \"tolerance_amount\": \"0.0100\" },\n    \"min_amount\": \"1.0000\"\n  },\n  \"crypto_profiles\": [\n    {\n      \"name\": \"acme-webhook\",\n      \"purpose\": \"INBOUND_VERIFY\",\n      \"algorithm\": \"HMAC_SHA256\",\n      \"secret_key_ref\": \"webhook_secret\",\n      \"canonicalization_mode\": \"TIMESTAMP_DOT_RAW_BODY\",\n      \"output_encoding\": \"HEX_LOWER\"\n    }\n  ],\n  \"flows\": [\n    {\n      \"phase\": \"INITIATE\",\n      \"steps\": [\n        {\n          \"id\": \"create-payment\",\n          \"order_index\": 0,\n          \"type\": \"HTTP\",\n          \"method\": \"POST\",\n          \"url_template\": \"{api}/payments\",\n          \"content_type\": \"application/json\",\n          \"side_effect\": \"READ_ONLY\",\n          \"retry_policy\": \"SAFE\",\n          \"parameters\": [\n            { \"place\": \"BODY\", \"key\": \"amount\", \"source\": \"ATTEMPT\", \"selector\": \"totalChargedAmount\", \"transforms\": [{ \"op\": \"scale\", \"args\": [100] }, { \"op\": \"to_int\" }] },\n            { \"place\": \"BODY\", \"key\": \"currency\", \"source\": \"ATTEMPT\", \"selector\": \"currency\" },\n            { \"place\": \"BODY\", \"key\": \"reference\", \"source\": \"ATTEMPT\", \"selector\": \"reference\" },\n            { \"place\": \"BODY\", \"key\": \"return_url\", \"source\": \"URLS\", \"selector\": \"return\" }\n          ],\n          \"outputs\": [\n            { \"name\": \"redirect_url\", \"selector\": \"data.checkout_url\", \"store_as\": \"PUBLIC\", \"required\": true }\n          ],\n          \"status_rules\": [\n            { \"selector\": \"status\", \"op\": \"equals\", \"value\": \"created\", \"canonical_status\": \"AWAITING_CUSTOMER\" }\n          ]\n        },\n        {\n          \"id\": \"render-redirect\",\n          \"order_index\": 1,\n          \"type\": \"RENDER\",\n          \"render\": { \"action\": \"HTTP_REDIRECT\", \"values\": { \"url\": \"{{redirect_url}}\" } }\n        }\n      ]\n    },\n    {\n      \"phase\": \"VERIFY\",\n      \"steps\": [\n        {\n          \"id\": \"fetch-payment\",\n          \"order_index\": 0,\n          \"type\": \"HTTP\",\n          \"method\": \"GET\",\n          \"url_template\": \"{api}/payments/{reference}\",\n          \"side_effect\": \"READ_ONLY\",\n          \"retry_policy\": \"SAFE\",\n          \"parameters\": [\n            { \"place\": \"PATH\", \"key\": \"reference\", \"source\": \"ATTEMPT\", \"selector\": \"reference\" }\n          ],\n          \"outputs\": [\n            { \"name\": \"settled_amount\", \"selector\": \"amount\", \"store_as\": \"SETTLED_AMOUNT\", \"transforms\": [{ \"op\": \"format_decimal\", \"args\": [4] }] }\n          ],\n          \"status_rules\": [\n            { \"selector\": \"status\", \"op\": \"equals\", \"value\": \"paid\", \"canonical_status\": \"SUCCEEDED\" },\n            { \"selector\": \"status\", \"op\": \"equals\", \"value\": \"failed\", \"canonical_status\": \"FAILED\" },\n            { \"selector\": \"status\", \"op\": \"equals\", \"value\": \"pending\", \"canonical_status\": \"VERIFYING\" }\n          ]\n        }\n      ]\n    }\n  ],\n  \"confirmation_channels\": [\n    {\n      \"type\": \"WEBHOOK\",\n      \"path_token\": \"acme-webhook-token\",\n      \"crypto_profile\": \"acme-webhook\",\n      \"verify_method\": \"HMAC_BODY\",\n      \"signature_header\": \"X-Signature\",\n      \"timestamp_selector\": \"timestamp\",\n      \"timestamp_tolerance_sec\": 300,\n      \"body_format\": \"JSON\",\n      \"correlation_selector\": \"reference\",\n      \"dedupe_key_selector\": \"event_id\",\n      \"event_map\": { \"paid\": \"SUCCESS\", \"failed\": \"FAILED\" },\n      \"must_inquire\": false,\n      \"ack_status\": 200\n    }\n  ],\n  \"error_maps\": [\n    { \"gateway_code\": \"card_declined\", \"canonical_error\": \"TERMINAL_DECLINE\", \"classification\": \"TERMINAL_DECLINE\" }\n  ],\n  \"status_rules\": [],\n  \"test_vectors\": [\n    {\n      \"name\": \"create payment returns a checkout url\",\n      \"phase\": \"INITIATE\",\n      \"request\": { \"amount\": \"100.0000\", \"currency\": \"LYD\", \"reference\": \"PA-1\" },\n      \"response\": { \"status\": \"created\", \"data\": { \"checkout_url\": \"https://pay.acme.ly/abc\" } },\n      \"expect\": { \"status\": \"AWAITING_CUSTOMER\", \"extractions\": { \"redirect_url\": \"https://pay.acme.ly/abc\" }, \"wire_amount\": \"10000\" }\n    },\n    {\n      \"name\": \"the inquiry says paid\",\n      \"phase\": \"VERIFY\",\n      \"request\": { \"amount\": \"100.0000\", \"currency\": \"LYD\", \"reference\": \"PA-1\" },\n      \"response\": { \"status\": \"paid\", \"amount\": \"100.00\" },\n      \"expect\": { \"status\": \"SUCCEEDED\", \"extractions\": { \"settled_amount\": \"100.0000\" } }\n    }\n  ]\n}\n```\n\n---\n\n## 5. Your task\n\nPaste the provider's documentation below (PDF text, Markdown, a Postman\ncollection, or a cURL dump), and answer the two questions.\n\n### 5.1 Provider documentation\n\n```text\n<<< PASTE THE PROVIDER'S API DOCUMENTATION HERE >>>\n```\n\n### 5.2 Credential field names (names and types ONLY — never real secrets)\n\n```text\n<<< PASTE THE CREDENTIAL *NAMES* AND *TYPES* HERE, e.g.\nMID (public), MerchantSecretKey (secret, HEX), webhook_secret (secret, UTF8) >>>\n```\n\n### 5.3 What kind of rail is this?\n\n```text\n<<< OTP_PULL | REDIRECT | EMBEDDED | QR_DISPLAY | PUSH_APPROVAL | HYBRID >>>\n```\n\n### 5.4 The 2–3 documented request/response examples (for test_vectors)\n\n```text\n<<< PASTE THE DOCUMENTED REQUEST/RESPONSE PAIRS HERE >>>\n```\n\n---\n\n## 6. Self-check before you answer\n\n- [ ] `spec_version` is exactly `\"1.0\"`.\n- [ ] Every `auth.env` matches an `environments[].env`.\n- [ ] Every `base_urls` host is listed in that environment's `allowed_hosts`.\n- [ ] Every `rail_field.key` is snake_case and every `CUSTOMER_FIELD`\n      parameter points at one of them.\n- [ ] Every `CRYPTO_SIGNATURE` parameter names an existing `crypto_profiles[].name`.\n- [ ] Every `MOVES_MONEY` step has `retry_policy: \"NEVER\"` and\n      `point_of_no_return: true`.\n- [ ] `test_vectors` has at least two vectors, each with a request, the\n      documented response, and the expected `status` / `extractions`.\n- [ ] You used only the values from section 2.\n\nReturn the single ```json document now.\n",
+      "markdownBytes": 72802,
+      "markdownSha256": "1908be76f3027bf84aed4ff5b48ef2f2ce66286dcf441bdd00a8d03d27b3ce9a"
+    }
+  ]
+}

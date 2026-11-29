@@ -282,24 +282,22 @@ pub fn verify(paths: &PkiPaths, options: &VerifyOptions<'_>) -> Result<VerifyRep
     check_chain_file(paths, &root, &intermediate, &mut problems);
 
     // ---- leaves ----------------------------------------------------------
-    let expected = match options.expected {
+    // Every certificate the caller expects plus every leaf that is actually on disk. A stale
+    // certificate left behind under an old name must still be chain/expiry/revocation checked;
+    // otherwise `pki verify --file` reports a clean PKI while a deployable leaf is invalid.
+    let mut expected = match options.expected {
         Some(specs) => specs.to_vec(),
-        None => {
-            let mut specs = match inventory::read_inventory(paths) {
-                // Include revoked leaves: verify must report them, unlike renew/rotate.
-                Ok(Some(inventory)) => inventory.all_leaf_specs(),
-                _ => Vec::new(),
-            };
-            // A certificate that exists on disk but is missing from a stale inventory is still
-            // verified (and would be flagged if it is revoked or malformed).
-            for scanned in inventory::scan_leaf_specs(paths, None) {
-                if !specs.iter().any(|spec| spec.name == scanned.name) {
-                    specs.push(scanned);
-                }
-            }
-            specs
-        }
+        None => match inventory::read_inventory(paths) {
+            // Include revoked leaves: verify must report them, unlike renew/rotate.
+            Ok(Some(inventory)) => inventory.all_leaf_specs(),
+            _ => Vec::new(),
+        },
     };
+    for scanned in inventory::scan_leaf_specs(paths, None) {
+        if !expected.iter().any(|spec| spec.name == scanned.name) {
+            expected.push(scanned);
+        }
+    }
     for spec in &expected {
         let path = paths.cert_path(&spec.name);
         let Some(status) = read_optional(&path, &spec.name, &mut problems) else {
@@ -367,6 +365,31 @@ pub fn verify(paths: &PkiPaths, options: &VerifyOptions<'_>) -> Result<VerifyRep
                 );
             }
         }
+        if spec.kind != CertKind::Ca {
+            if status.is_ca {
+                problems.push(
+                    "NOT_A_LEAF",
+                    &spec.name,
+                    "certificate carries basicConstraints CA:TRUE and must not be deployed as a leaf"
+                        .to_owned(),
+                );
+            }
+            if status.eku_server != spec.kind.is_server()
+                || status.eku_client != spec.kind.is_client()
+            {
+                problems.push(
+                    "EKU_MISMATCH",
+                    &spec.name,
+                    format!(
+                        "extendedKeyUsage is serverAuth={} clientAuth={} but the catalogue expects serverAuth={} clientAuth={}",
+                        status.eku_server,
+                        status.eku_client,
+                        spec.kind.is_server(),
+                        spec.kind.is_client()
+                    ),
+                );
+            }
+        }
         if !revoked {
             expiry_problem(
                 &mut problems,
@@ -387,12 +410,35 @@ pub fn verify(paths: &PkiPaths, options: &VerifyOptions<'_>) -> Result<VerifyRep
             }
         }
         check_modes(paths, spec, &mut problems);
+        check_key(paths, spec, &status, &mut problems);
     }
 
-    for (name, key) in [
-        ("internal-ca", paths.root_key()),
-        ("intermediate-ca", paths.intermediate_key()),
+    for (name, key, status) in [
+        ("internal-ca", paths.root_key(), root.as_ref()),
+        (
+            "intermediate-ca",
+            paths.intermediate_key(),
+            intermediate.as_ref(),
+        ),
     ] {
+        let Some(status) = status else {
+            continue;
+        };
+        // The root key is intentionally exported offline and removed; its absence is not a
+        // problem. The intermediate key is required to issue and renew leaves.
+        if !key.is_file() {
+            if name == "intermediate-ca" {
+                problems.push(
+                    "KEY_MISSING",
+                    name,
+                    format!(
+                        "CA private key {} does not exist; 'pki issue' and 'pki renew' cannot run",
+                        key.display()
+                    ),
+                );
+            }
+            continue;
+        }
         if let Some(mode) = mode_of(&key) {
             if mode & 0o077 != 0 || mode != 0o600 {
                 problems.push(
@@ -404,6 +450,40 @@ pub fn verify(paths: &PkiPaths, options: &VerifyOptions<'_>) -> Result<VerifyRep
                     ),
                 );
             }
+        }
+        match std::fs::read_to_string(&key) {
+            Ok(pem) => match super::issue::key_matches_certificate(status, &pem) {
+                Ok(true) => {}
+                Ok(false) => problems.push(
+                    "KEY_MISMATCH",
+                    name,
+                    format!(
+                        "CA private key {} does not match {}",
+                        key.display(),
+                        paths
+                            .dir()
+                            .join(if name == "intermediate-ca" {
+                                "intermediate-ca.crt"
+                            } else {
+                                "internal-ca.crt"
+                            })
+                            .display()
+                    ),
+                ),
+                Err(error) => problems.push(
+                    "KEY_INVALID",
+                    name,
+                    format!(
+                        "CA private key {} cannot be loaded: {error:#}",
+                        key.display()
+                    ),
+                ),
+            },
+            Err(error) => problems.push(
+                "KEY_INVALID",
+                name,
+                format!("cannot read CA private key {}: {error}", key.display()),
+            ),
         }
     }
 
@@ -420,34 +500,34 @@ pub fn verify(paths: &PkiPaths, options: &VerifyOptions<'_>) -> Result<VerifyRep
             );
         }
     }
-    if !list.entries.is_empty() {
-        if !paths.crl().is_file() {
-            problems.push(
-                "CRL_MISSING",
-                "crl.pem",
-                "the revocation list is not empty but no signed CRL exists; run 'pgctl pki revoke --rebuild-crl'"
-                    .to_owned(),
-            );
-        } else {
-            if let Some(intermediate) = &intermediate {
-                if let Err(error) =
-                    revocation::verify_crl_signature(paths, intermediate, options.now)
-                {
-                    problems.push("CRL_SIGNATURE", "crl.pem", format!("{error:#}"));
-                }
-            }
-            for entry in &list.entries {
-                match revocation::crl_contains(paths, &entry.serial) {
-                    Ok(true) => {}
-                    Ok(false) => problems.push(
-                        "CRL_STALE",
-                        entry.name.as_deref().unwrap_or("crl.pem"),
-                        format!("serial {} is on the list but not in crl.pem", entry.serial),
-                    ),
-                    Err(error) => problems.push("CRL", "crl.pem", format!("{error:#}")),
-                }
+    if paths.crl().is_file() {
+        // Verify the CRL even when the list is empty: after a CA rotation an old CRL signed by the
+        // previous intermediate would otherwise stay undetected until PostgreSQL refused it.
+        if let Some(intermediate) = &intermediate {
+            if let Err(error) = revocation::verify_crl_signature(paths, intermediate, options.now) {
+                problems.push("CRL_SIGNATURE", "crl.pem", format!("{error:#}"));
             }
         }
+        for entry in &list.entries {
+            match revocation::crl_contains(paths, &entry.serial) {
+                Ok(true) => {}
+                Ok(false) => problems.push(
+                    "CRL_STALE",
+                    entry.name.as_deref().unwrap_or("crl.pem"),
+                    format!("serial {} is on the list but not in crl.pem", entry.serial),
+                ),
+                Err(error) => problems.push("CRL", "crl.pem", format!("{error:#}")),
+            }
+        }
+    } else {
+        // The storage plan always configures `ssl_crl_file`, so a fresh PKI without a CRL blocks
+        // PostgreSQL from starting even when nothing has been revoked yet.
+        problems.push(
+            "CRL_MISSING",
+            "crl.pem",
+            "no signed CRL exists; run 'pgctl pki init' (it publishes an empty one) or 'pgctl pki revoke'"
+                .to_owned(),
+        );
     }
 
     rows.sort_by(|left, right| left.name.cmp(&right.name));
@@ -488,11 +568,11 @@ fn check_chain_file(
     intermediate: &Option<CertificateStatus>,
     problems: &mut Problems,
 ) {
-    if root.is_none() || intermediate.is_none() {
+    let (Some(root), Some(intermediate)) = (root.as_ref(), intermediate.as_ref()) else {
         return;
-    }
+    };
     let path = paths.chain();
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(data) = std::fs::read(&path) else {
         problems.push(
             "CHAIN_MISSING",
             "ca-chain.crt",
@@ -500,12 +580,75 @@ fn check_chain_file(
         );
         return;
     };
-    if text.matches("BEGIN CERTIFICATE").count() < 2 {
+    let mut fingerprints = Vec::new();
+    let mut remaining = data.as_slice();
+    while let Ok((rest, pem)) = x509_parser::pem::parse_x509_pem(remaining) {
+        if let Ok(status) = inventory::parse_der(&pem.contents) {
+            fingerprints.push(status.fingerprint_sha256);
+        }
+        remaining = rest;
+    }
+    // A bundle with two certificates is not enough: they must be the current CA pair, otherwise a
+    // client that trusts ca-chain.crt cannot verify the leaves `pki verify` just called healthy.
+    let root_present = fingerprints
+        .iter()
+        .any(|fingerprint| fingerprint == &root.fingerprint_sha256);
+    let intermediate_present = fingerprints
+        .iter()
+        .any(|fingerprint| fingerprint == &intermediate.fingerprint_sha256);
+    if !root_present || !intermediate_present {
         problems.push(
-            "CHAIN_INCOMPLETE",
+            "CHAIN_MISMATCH",
             "ca-chain.crt",
-            "the bundle must contain the root and the intermediate certificate".to_owned(),
+            format!(
+                "the bundle must contain the current root (serial {}) and intermediate (serial {}) certificates",
+                root.serial, intermediate.serial
+            ),
         );
+    }
+}
+
+fn check_key(
+    paths: &PkiPaths,
+    spec: &CertificateSpec,
+    status: &CertificateStatus,
+    problems: &mut Problems,
+) {
+    let key = paths.key_path(&spec.name);
+    if !key.is_file() {
+        problems.push(
+            "KEY_MISSING",
+            &spec.name,
+            format!(
+                "private key {} does not exist; the service cannot complete a TLS handshake",
+                key.display()
+            ),
+        );
+        return;
+    }
+    match std::fs::read_to_string(&key) {
+        Ok(pem) => match super::issue::key_matches_certificate(status, &pem) {
+            Ok(true) => {}
+            Ok(false) => problems.push(
+                "KEY_MISMATCH",
+                &spec.name,
+                format!(
+                    "private key {} does not match {}",
+                    key.display(),
+                    paths.cert_path(&spec.name).display()
+                ),
+            ),
+            Err(error) => problems.push(
+                "KEY_INVALID",
+                &spec.name,
+                format!("private key {} cannot be loaded: {error:#}", key.display()),
+            ),
+        },
+        Err(error) => problems.push(
+            "KEY_INVALID",
+            &spec.name,
+            format!("cannot read private key {}: {error}", key.display()),
+        ),
     }
 }
 
@@ -775,6 +918,196 @@ mod tests {
                 .iter()
                 .any(|problem| problem.code == "KEY_MODE"));
         }
+        let _ = std::fs::remove_dir_all(paths.dir());
+    }
+
+    #[test]
+    fn a_missing_leaf_key_is_reported() {
+        let (paths, now) = setup("missing-key");
+        std::fs::remove_file(paths.key_path("admin-back-client")).expect("remove key");
+        let report = verify(
+            &paths,
+            &VerifyOptions {
+                within_days: 30,
+                now,
+                expected: Some(&specs()),
+            },
+        )
+        .expect("verify");
+        assert!(!report.ok);
+        assert!(report
+            .problems
+            .iter()
+            .any(|problem| problem.code == "KEY_MISSING" && problem.name == "admin-back-client"));
+        let _ = std::fs::remove_dir_all(paths.dir());
+    }
+
+    #[test]
+    fn mismatched_leaf_key_is_reported() {
+        let (paths, now) = setup("key-mismatch");
+        let other = temp_paths("key-mismatch-other");
+        create_ca(&other, CaOptions::default(), now).expect("ca");
+        let ca = load_ca(&other).expect("ca");
+        issue_leaf(
+            &other,
+            &ca,
+            &CertificateSpec::new("admin-back-client", "admin-back", CertKind::Client, 90),
+            now,
+            true,
+            0,
+        )
+        .expect("leaf");
+        std::fs::copy(
+            other.key_path("admin-back-client"),
+            paths.key_path("admin-back-client"),
+        )
+        .expect("copy key");
+        let report = verify(
+            &paths,
+            &VerifyOptions {
+                within_days: 30,
+                now,
+                expected: Some(&specs()),
+            },
+        )
+        .expect("verify");
+        assert!(report
+            .problems
+            .iter()
+            .any(|problem| problem.code == "KEY_MISMATCH" && problem.name == "admin-back-client"));
+        let _ = std::fs::remove_dir_all(paths.dir());
+        let _ = std::fs::remove_dir_all(other.dir());
+    }
+
+    #[test]
+    fn extra_certificates_are_chain_checked_even_with_an_expected_catalogue() {
+        let (paths, now) = setup("extra-leaf");
+        let foreign = temp_paths("extra-leaf-foreign");
+        create_ca(&foreign, CaOptions::default(), now).expect("ca");
+        let ca = load_ca(&foreign).expect("ca");
+        issue_leaf(
+            &foreign,
+            &ca,
+            &CertificateSpec::new("stray", "stray", CertKind::Client, 90),
+            now,
+            true,
+            0,
+        )
+        .expect("stray");
+        std::fs::copy(foreign.cert_path("stray"), paths.cert_path("stray"))
+            .expect("copy stray certificate");
+        let report = verify(
+            &paths,
+            &VerifyOptions {
+                within_days: 30,
+                now,
+                expected: Some(&specs()),
+            },
+        )
+        .expect("verify");
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|problem| problem.code == "CHAIN" && problem.name == "stray"),
+            "{:?}",
+            report.problems
+        );
+        let _ = std::fs::remove_dir_all(paths.dir());
+        let _ = std::fs::remove_dir_all(foreign.dir());
+    }
+
+    #[test]
+    fn eku_drift_from_the_catalogue_is_reported() {
+        let (paths, now) = setup("eku");
+        // The catalogue expects a server leaf while the file on disk is a client leaf.
+        let server_spec =
+            CertificateSpec::new("admin-back-client", "admin-back", CertKind::Server, 90);
+        let report = verify(
+            &paths,
+            &VerifyOptions {
+                within_days: 30,
+                now,
+                expected: Some(&[server_spec]),
+            },
+        )
+        .expect("verify");
+        assert!(report
+            .problems
+            .iter()
+            .any(|problem| problem.code == "EKU_MISMATCH" && problem.name == "admin-back-client"));
+        let _ = std::fs::remove_dir_all(paths.dir());
+    }
+
+    #[test]
+    fn the_chain_bundle_must_contain_the_current_ca_pair() {
+        let (paths, now) = setup("chain-content");
+        let root_only = std::fs::read(paths.root_cert()).expect("root");
+        std::fs::write(paths.chain(), root_only).expect("rewrite chain");
+        let report = verify(
+            &paths,
+            &VerifyOptions {
+                within_days: 30,
+                now,
+                expected: Some(&specs()),
+            },
+        )
+        .expect("verify");
+        assert!(report
+            .problems
+            .iter()
+            .any(|problem| problem.code == "CHAIN_MISMATCH" && problem.name == "ca-chain.crt"));
+        let _ = std::fs::remove_dir_all(paths.dir());
+    }
+
+    #[test]
+    fn a_crl_from_another_ca_is_rejected_even_when_nothing_is_revoked() {
+        let (paths, now) = setup("stale-crl");
+        let foreign = temp_paths("stale-crl-foreign");
+        create_ca(&foreign, CaOptions::default(), now).expect("ca");
+        let ca = load_ca(&foreign).expect("ca");
+        issue_leaf(
+            &foreign,
+            &ca,
+            &CertificateSpec::new("other", "other", CertKind::Client, 90),
+            now,
+            true,
+            0,
+        )
+        .expect("leaf");
+        revoke(&foreign, RevokeSelector::Name("other"), "", now).expect("revoke");
+        std::fs::copy(foreign.crl(), paths.crl()).expect("copy crl");
+        let report = verify(
+            &paths,
+            &VerifyOptions {
+                within_days: 30,
+                now,
+                expected: Some(&specs()),
+            },
+        )
+        .expect("verify");
+        assert!(report
+            .problems
+            .iter()
+            .any(|problem| problem.code == "CRL_SIGNATURE"));
+        let _ = std::fs::remove_dir_all(paths.dir());
+        let _ = std::fs::remove_dir_all(foreign.dir());
+    }
+
+    #[test]
+    fn an_exported_root_key_is_not_a_problem() {
+        let (paths, now) = setup("offline-root-verify");
+        std::fs::remove_file(paths.root_key()).expect("remove root key");
+        let report = verify(
+            &paths,
+            &VerifyOptions {
+                within_days: 30,
+                now,
+                expected: Some(&specs()),
+            },
+        )
+        .expect("verify");
+        assert!(report.ok, "{:?}", report.problems);
         let _ = std::fs::remove_dir_all(paths.dir());
     }
 

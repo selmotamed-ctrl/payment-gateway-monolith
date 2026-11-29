@@ -234,7 +234,7 @@ async fn request_id_is_echoed_or_regenerated() {
 }
 
 #[tokio::test]
-async fn unknown_paths_use_the_express_404_and_unported_routes_answer_501() {
+async fn unknown_paths_use_the_express_404_page() {
     let Some(state) = state_or_skip().await else {
         return;
     };
@@ -248,15 +248,15 @@ async fn unknown_paths_use_the_express_404_and_unported_routes_answer_501() {
         .starts_with("text/html"));
     assert!(response.body.contains("Cannot GET /nope"));
 
-    // Write routes are not mounted yet (P7); use one as the stable unported probe.
+    // The inventory has no POST on this path; Express serves its 404 page, not a 501.
     let response = call(&state, "POST", "/internal/admin/merchants", &[]).await;
-    assert_eq!(response.status, 501);
-    let body = response.json();
-    assert_eq!(body["code"], "NOT_IMPLEMENTED_ROUTE");
-    assert_eq!(body["path"], "/internal/admin/merchants");
+    assert_eq!(response.status, 404);
+    assert!(response
+        .body
+        .contains("Cannot POST /internal/admin/merchants"));
 
     let response = call(&state, "GET", "/api/public/links", &[]).await;
-    assert_eq!(response.status, 501);
+    assert_eq!(response.status, 404);
 }
 
 #[tokio::test]
@@ -313,7 +313,7 @@ async fn body_limits_follow_the_ts_parsers() {
     assert_eq!(response.status, 500, "Express raw() parity");
 
     // A body that fits is not refused by the guard. The TS inventory has no POST on this path,
-    // so it stays an unported route and still answers 501.
+    // so Express serves its 404 page.
     let response = call(
         &state,
         "POST",
@@ -324,7 +324,7 @@ async fn body_limits_follow_the_ts_parsers() {
         ],
     )
     .await;
-    assert_eq!(response.status, 501);
+    assert_eq!(response.status, 404);
 }
 
 #[tokio::test]
@@ -357,7 +357,27 @@ async fn session_double_check_happy_path_and_failures() {
     assert_eq!(body["platformName"], "Payment Gateway");
     assert_eq!(body["version"], "dev");
     assert_eq!(body["suspended"], false);
-    assert_eq!(body["communication"], Value::Null);
+    // DEV-040: the authenticated response now carries the read-only public communication status.
+    // The values depend on `platform_settings` and the environment, so the test pins the contract:
+    // five booleans plus a maintenance object (null once email delivery is configured).
+    let communication = &body["communication"];
+    assert!(communication.is_object(), "{communication}");
+    for key in [
+        "emailConfigured",
+        "smsConfigured",
+        "googleEnabled",
+        "registrationEnabled",
+        "passwordResetEnabled",
+    ] {
+        assert!(
+            communication[key].is_boolean(),
+            "{key} must be boolean: {communication}"
+        );
+    }
+    assert!(
+        communication["maintenance"].is_object() || communication["maintenance"].is_null(),
+        "maintenance must be an object or null: {communication}"
+    );
     assert_eq!(body["principal"]["kind"], "session");
     assert_eq!(body["principal"]["userId"], user.to_string());
     assert_eq!(body["principal"]["role"], "COMPLIANCE");

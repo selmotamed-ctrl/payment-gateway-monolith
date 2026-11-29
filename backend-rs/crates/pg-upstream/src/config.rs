@@ -88,15 +88,19 @@ impl Plane {
     }
 
     /// A merchant bearer token selects Sandbox only when it carries `pg_test_`.
+    ///
+    /// Accepts either the bare token or a full `Authorization` header value. A caller that has the
+    /// header in hand (`Bearer pg_test_…`) must not be classified as Live: that would send a
+    /// Sandbox request to the Live core pool with a Sandbox credential.
     #[must_use]
     pub fn from_bearer_token(token: &str) -> Self {
-        Self::from_token_prefix(token, SANDBOX_TOKEN_PREFIX)
+        Self::from_token_prefix(authorization_token(token), SANDBOX_TOKEN_PREFIX)
     }
 
     /// Checkout: a `sbx_` link key is the only public Sandbox marker.
     #[must_use]
     pub fn from_link_key(link_key: &str) -> Self {
-        Self::from_token_prefix(link_key, SANDBOX_LINK_PREFIX)
+        Self::from_token_prefix(link_key.trim(), SANDBOX_LINK_PREFIX)
     }
 
     #[must_use]
@@ -106,6 +110,18 @@ impl Plane {
         } else {
             Self::Live
         }
+    }
+}
+
+/// The credential of an `Authorization` header, or the value unchanged when it carries no scheme.
+///
+/// Port of `bearerOf` (`merchant-back/lib/corePools.ts`): `Bearer <token>` (any case) yields the
+/// token, and an API-token header that is already bare is returned as is.
+fn authorization_token(raw: &str) -> &str {
+    let value = raw.trim();
+    match value.find(char::is_whitespace) {
+        Some(index) if value[..index].eq_ignore_ascii_case("bearer") => value[index..].trim_start(),
+        _ => value,
     }
 }
 
@@ -305,8 +321,22 @@ mod tests {
     fn plane_detection_matches_the_token_prefixes() {
         assert_eq!(Plane::from_bearer_token("pg_test_123"), Plane::Sandbox);
         assert_eq!(Plane::from_bearer_token("pg_live_123"), Plane::Live);
+        // A full `Authorization` header must classify the same as the bare token.
+        assert_eq!(
+            Plane::from_bearer_token("Bearer pg_test_123"),
+            Plane::Sandbox
+        );
+        assert_eq!(
+            Plane::from_bearer_token("bearer pg_test_123"),
+            Plane::Sandbox
+        );
+        assert_eq!(Plane::from_bearer_token("Bearer pg_live_123"), Plane::Live);
+        assert_eq!(Plane::from_bearer_token("  pg_test_123  "), Plane::Sandbox);
+        // A non-bearer scheme is not a Sandbox credential.
+        assert_eq!(Plane::from_bearer_token("Basic pg_test_123"), Plane::Live);
+        assert_eq!(Plane::from_bearer_token(""), Plane::Live);
         assert_eq!(Plane::from_link_key("sbx_abc"), Plane::Sandbox);
-        assert_eq!(Plane::from_link_key("pl_abc"), Plane::Live);
+        assert_eq!(Plane::from_link_key(" pl_abc "), Plane::Live);
         assert_eq!(Plane::Live.as_str(), "LIVE");
         assert_eq!(Plane::Sandbox.as_str(), "SANDBOX");
     }

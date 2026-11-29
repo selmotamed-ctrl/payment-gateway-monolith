@@ -7,6 +7,13 @@
 /// Seconds in one day.
 pub const DAY_SECONDS: i64 = 86_400;
 
+/// Latest instant this tool will encode in a certificate or CRL (2100-01-01T00:00:00Z).
+///
+/// `rcgen::date_time_ymd` panics on an out-of-range calendar date, and the year conversion here
+/// truncates to `i32`; bounding the caller-supplied `--now` keeps an absurd value an error instead
+/// of a panic.
+pub const MAX_UNIX: i64 = 4_102_444_800;
+
 /// Convert days since the Unix epoch to a civil `(year, month, day)`.
 #[must_use]
 pub fn civil_from_days(days: i64) -> (i32, u8, u8) {

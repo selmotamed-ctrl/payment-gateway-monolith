@@ -1,0 +1,570 @@
+//! nftables ruleset rendering (D4-T03, S-SEC-17).
+//!
+//! The ruleset is rendered per host from the plan (chapter 7 §14): default drop inbound, allow
+//! loopback, established/related, ICMP essentials, SSH from the management allowlist, and the
+//! per-role service ports from the private addresses that legitimately reach them. Every rule
+//! carries a `pgctl-managed` comment so verification can tell our table from a stale one.
+//!
+//! Pure data: `pgctl firewall plan` prints it, `pgctl firewall apply` loads it atomically
+//! (`nft -f` of a complete table) with a 60 s auto-revert timer, then verifies it.
+
+#![forbid(unsafe_code)]
+
+use serde::Serialize;
+
+use pg_deploy_config::{PgctlConfig, Role};
+
+use crate::plan::{plan, Plan};
+
+/// Table name owned by pgctl.
+pub const FIREWALL_TABLE: &str = "pgctl";
+
+/// Marker every rule comment carries, so `verify` can prove the table is ours.
+pub const MANAGED_MARKER: &str = "pgctl-managed";
+
+/// Transport protocol of a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Proto {
+    /// TCP.
+    Tcp,
+    /// UDP.
+    Udp,
+}
+
+impl Proto {
+    /// nft keyword.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+        }
+    }
+}
+
+/// One allowed inbound port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FirewallRule {
+    /// Listener port.
+    pub port: u16,
+    /// Protocol.
+    pub proto: Proto,
+    /// Source CIDRs; empty means any source (a deliberate public vhost).
+    pub from: Vec<String>,
+    /// Why the rule exists.
+    pub comment: String,
+}
+
+/// One host's ruleset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FirewallPlan {
+    /// Node id.
+    pub host: String,
+    /// SSH address (for the apply step).
+    pub address: String,
+    /// Ordered rules (SSH first).
+    pub rules: Vec<FirewallRule>,
+    /// Rendered `nft` script.
+    pub ruleset: String,
+    /// Non-blocking notes (unrestricted SSH, public port, ...).
+    pub warnings: Vec<String>,
+}
+
+/// Render the firewall plan of every host in the document.
+#[must_use]
+pub fn plan_firewall(config: &PgctlConfig) -> Vec<FirewallPlan> {
+    let desired = plan(config);
+    let mut plans = Vec::new();
+    for host in &desired.hosts {
+        let mut warnings = Vec::new();
+        let mut rules = Vec::new();
+
+        // SSH: management allowlist. An empty allowlist is a warning, not a silent `any`.
+        let management = cidrs(&config.network.lan_allowlist);
+        if management.is_empty() {
+            warnings.push(format!(
+                "{}: network.lan_allowlist is empty; SSH is open to any source",
+                host.name
+            ));
+            rules.push(FirewallRule {
+                port: host.ssh_port,
+                proto: Proto::Tcp,
+                from: Vec::new(),
+                comment: "ssh (unrestricted: lan_allowlist is empty)".to_owned(),
+            });
+        } else {
+            rules.push(FirewallRule {
+                port: host.ssh_port,
+                proto: Proto::Tcp,
+                from: management.clone(),
+                comment: "ssh".to_owned(),
+            });
+        }
+
+        let mut push = |port: u16, from: Vec<String>, comment: &str| {
+            rules.push(FirewallRule {
+                port,
+                proto: Proto::Tcp,
+                from,
+                comment: comment.to_owned(),
+            });
+        };
+
+        let core_sources = private_sources(&desired, &[Role::Core]);
+        let edge_sources =
+            private_sources(&desired, &[Role::Admin, Role::Merchant, Role::Checkout]);
+        let backup_sources = private_sources(&desired, &[Role::Backup]);
+        let replica_sources = private_sources(&desired, &[Role::PgReplica]);
+        let local = vec!["127.0.0.1/32".to_owned(), "::1/128".to_owned()];
+
+        for role in &host.roles {
+            match role {
+                Role::Core => {
+                    let port = planned_port(&desired, host.name.as_str(), "pg-core-back")
+                        .unwrap_or(config.services.core.port);
+                    push(port, edge_sources.clone(), "core-back mTLS from edge hosts");
+                    if config.sandbox.enabled {
+                        let sandbox = planned_port(&desired, &host.name, "pg-core-sandbox")
+                            .unwrap_or(config.services.core.sandbox_port);
+                        push(
+                            sandbox,
+                            edge_sources.clone(),
+                            "sandbox core from edge hosts",
+                        );
+                    }
+                }
+                Role::Admin => {
+                    let port = planned_port(&desired, &host.name, "pg-admin-back")
+                        .unwrap_or(config.services.edges.admin.port);
+                    push(port, local.clone(), "admin-back from local nginx");
+                    push(
+                        config.services.edges.admin.nginx_port,
+                        management.clone(),
+                        "admin portal from the LAN allowlist",
+                    );
+                }
+                Role::Merchant => {
+                    let port = planned_port(&desired, &host.name, "pg-merchant-back")
+                        .unwrap_or(config.services.edges.merchant.port);
+                    push(port, local.clone(), "merchant-back from local nginx");
+                    public_ports(&mut push, config, Role::Merchant, &mut warnings, &host.name);
+                }
+                Role::Checkout => {
+                    let port = planned_port(&desired, &host.name, "pg-checkout-back")
+                        .unwrap_or(config.services.edges.checkout.port);
+                    push(port, local.clone(), "checkout-back from local nginx");
+                    public_ports(&mut push, config, Role::Checkout, &mut warnings, &host.name);
+                }
+                Role::FakeRails => {
+                    let port = planned_port(&desired, &host.name, "pg-fake-rails-back")
+                        .unwrap_or(config.services.fake_rails.port);
+                    push(port, local.clone(), "fake-rails-back from local nginx");
+                    push(
+                        config.services.fake_rails.nginx_port,
+                        management.clone(),
+                        "fake rails tester portal from the LAN allowlist",
+                    );
+                }
+                Role::Db | Role::PgPrimary | Role::PgReplica => {
+                    let port = planned_port(&desired, &host.name, "pg-postgres-primary")
+                        .or_else(|| planned_port(&desired, &host.name, "pg-postgres-replica"))
+                        .unwrap_or(config.database.port);
+                    let mut sources = core_sources.clone();
+                    sources.extend(backup_sources.clone());
+                    sources.extend(replica_sources.clone());
+                    sources.extend(local.clone());
+                    push(port, sources, "PostgreSQL from core, backup and replicas");
+                }
+                Role::Pgbouncer => {
+                    push(
+                        config.database.pgbouncer_port,
+                        core_sources.clone(),
+                        "PgBouncer from core hosts",
+                    );
+                }
+                Role::Redis => {
+                    let port =
+                        planned_port(&desired, &host.name, "pg-redis").unwrap_or(config.redis.port);
+                    let mut sources = core_sources.clone();
+                    sources.extend(backup_sources.clone());
+                    push(port, sources, "Redis from core and backup hosts");
+                }
+                Role::AuditDb | Role::LogDb => {
+                    let service = if *role == Role::AuditDb {
+                        "pg-audit-db"
+                    } else {
+                        "pg-log-db"
+                    };
+                    let port =
+                        planned_port(&desired, &host.name, service).unwrap_or(config.database.port);
+                    let mut sources = core_sources.clone();
+                    sources.extend(backup_sources.clone());
+                    push(port, sources, "audit/log database from core and backup");
+                }
+                Role::Backup => {
+                    push(
+                        config.services.backup.port,
+                        [core_sources.clone(), edge_sources.clone()].concat(),
+                        "backup daemon control plane",
+                    );
+                }
+                Role::ObjectStorage => {
+                    push(
+                        config.services.object_storage.port,
+                        [core_sources.clone(), backup_sources.clone()].concat(),
+                        "object storage daemon (mTLS)",
+                    );
+                }
+            }
+        }
+
+        drop(push);
+        let rules = normalize(rules);
+        let ruleset = render_ruleset(&rules);
+        plans.push(FirewallPlan {
+            host: host.name.clone(),
+            address: host.address.clone(),
+            rules,
+            ruleset,
+            warnings,
+        });
+    }
+    plans.sort_by(|left, right| left.host.cmp(&right.host));
+    plans
+}
+
+fn public_ports(
+    push: &mut impl FnMut(u16, Vec<String>, &str),
+    config: &PgctlConfig,
+    role: Role,
+    warnings: &mut Vec<String>,
+    host: &str,
+) {
+    let edge = match role {
+        Role::Merchant => &config.services.edges.merchant,
+        Role::Checkout => &config.services.edges.checkout,
+        _ => return,
+    };
+    if edge.public_host.is_some() {
+        push(edge.nginx_port, Vec::new(), "public HTTPS vhost");
+        push(80, Vec::new(), "public HTTP (redirect to HTTPS)");
+        warnings.push(format!(
+            "{host}: port 80/{} are open to any source (public vhost)",
+            edge.nginx_port
+        ));
+    }
+}
+
+fn planned_port(desired: &Plan, host: &str, service: &str) -> Option<u16> {
+    desired
+        .services
+        .iter()
+        .find(|candidate| candidate.host == host && candidate.name == service)
+        .map(|candidate| candidate.port)
+}
+
+fn private_sources(desired: &Plan, roles: &[Role]) -> Vec<String> {
+    let mut sources = Vec::new();
+    for host in &desired.hosts {
+        if host.roles.iter().any(|role| roles.contains(role)) {
+            let address = if host.private_ip.is_empty() {
+                &host.address
+            } else {
+                &host.private_ip
+            };
+            if let Some(cidr) = host_cidr(address) {
+                sources.push(cidr);
+            }
+        }
+    }
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
+/// `/32` for IPv4, `/128` for IPv6; `None` for a hostname (the planner validates literals).
+fn host_cidr(address: &str) -> Option<String> {
+    if address.parse::<std::net::Ipv4Addr>().is_ok() {
+        return Some(format!("{address}/32"));
+    }
+    if address.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some(format!("{address}/128"));
+    }
+    None
+}
+
+fn cidrs(values: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = values
+        .iter()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn normalize(mut rules: Vec<FirewallRule>) -> Vec<FirewallRule> {
+    let mut merged: Vec<FirewallRule> = Vec::new();
+    for rule in rules.drain(..) {
+        let mut from = rule.from;
+        from.sort();
+        from.dedup();
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|candidate| candidate.port == rule.port && candidate.proto == rule.proto)
+        {
+            if existing.from.is_empty() || from.is_empty() {
+                existing.from.clear();
+            } else {
+                existing.from.extend(from);
+                existing.from.sort();
+                existing.from.dedup();
+            }
+            if !existing.comment.contains(rule.comment.as_str()) {
+                existing.comment.push_str("; ");
+                existing.comment.push_str(&rule.comment);
+            }
+            continue;
+        }
+        merged.push(FirewallRule {
+            port: rule.port,
+            proto: rule.proto,
+            from,
+            comment: rule.comment,
+        });
+    }
+    merged.sort_by(|left, right| {
+        (left.proto, left.port, left.comment.as_str()).cmp(&(
+            right.proto,
+            right.port,
+            right.comment.as_str(),
+        ))
+    });
+    merged
+}
+
+/// Render the complete `nft` script for one host.
+#[must_use]
+pub fn render_ruleset(rules: &[FirewallRule]) -> String {
+    let mut text = format!(
+        "# {MANAGED_MARKER} by pgctl, do not edit\ntable inet {FIREWALL_TABLE} {{\n  chain input {{\n    type filter hook input priority filter; policy drop;\n    iif \"lo\" accept\n    ct state established,related accept\n    ip protocol icmp accept\n    ip6 nexthdr ipv6-icmp accept\n"
+    );
+    for rule in rules {
+        text.push_str(&render_rule(rule));
+    }
+    text.push_str(
+        "  }\n  chain forward {\n    type filter hook forward priority filter; policy drop;\n  }\n  chain output {\n    type filter hook output priority filter; policy accept;\n  }\n}\n",
+    );
+    text
+}
+
+fn render_rule(rule: &FirewallRule) -> String {
+    let mut lines = String::new();
+    let comment = format!("{MANAGED_MARKER} {}", rule.comment.replace('"', "'"));
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for source in &rule.from {
+        if source.contains(':') {
+            v6.push(source.clone());
+        } else {
+            v4.push(source.clone());
+        }
+    }
+    let families: [(&str, &Vec<String>); 2] = [("ip", &v4), ("ip6", &v6)];
+    for (family, sources) in families {
+        let mut line = format!("    {} dport {}", rule.proto.as_str(), rule.port);
+        if !sources.is_empty() {
+            line.push_str(&format!(" {family} saddr {{ {} }}", sources.join(", ")));
+        }
+        line.push_str(&format!(" accept comment \"{comment}\"\n"));
+        lines.push_str(&line);
+    }
+    if rule.from.is_empty() {
+        // One unrestricted line is enough; the v4/v6 pair above would duplicate it.
+        return format!(
+            "    {} dport {} accept comment \"{comment}\"\n",
+            rule.proto.as_str(),
+            rule.port
+        );
+    }
+    lines
+}
+
+/// Extract every `dport` with its protocol from `nft list` output, for verification.
+#[must_use]
+pub fn parse_rule_ports(listing: &str) -> Vec<(Proto, u16)> {
+    let mut ports = Vec::new();
+    for line in listing.lines() {
+        let proto = if line.contains("tcp dport") {
+            Proto::Tcp
+        } else if line.contains("udp dport") {
+            Proto::Udp
+        } else {
+            continue;
+        };
+        let Some(after) = line.split("dport").nth(1) else {
+            continue;
+        };
+        let number: String = after
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if let Ok(port) = number.parse::<u16>() {
+            ports.push((proto, port));
+        }
+    }
+    ports.sort();
+    ports.dedup();
+    ports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pg_deploy_config::{Environment, Host};
+
+    fn host(name: &str, roles: &[Role], address: &str, port: Option<u16>) -> Host {
+        Host {
+            name: name.to_owned(),
+            address: address.to_owned(),
+            roles: roles.to_vec(),
+            private_ip: address.to_owned(),
+            service_port: port,
+            ..Host::default()
+        }
+    }
+
+    fn config() -> PgctlConfig {
+        let mut config = PgctlConfig::new(Environment::Test);
+        config.hosts = vec![
+            host(
+                "db-1",
+                &[Role::PgPrimary, Role::Pgbouncer],
+                "10.0.0.21",
+                Some(5432),
+            ),
+            host("core-1", &[Role::Core], "10.0.0.11", Some(4000)),
+            host("admin-1", &[Role::Admin], "10.0.0.30", None),
+            host("merchant-1", &[Role::Merchant], "203.0.113.10", None),
+            host("checkout-1", &[Role::Checkout], "203.0.113.20", None),
+        ];
+        config.database.mode = pg_deploy_config::DatabaseMode::Managed;
+        config.database.host = Some("10.0.0.21".to_owned());
+        config.database.pgbouncer = true;
+        config.network.lan_allowlist = vec!["10.0.0.0/24".to_owned()];
+        config.services.edges.merchant.public_host = Some("merchant.example.ly".to_owned());
+        config.services.edges.checkout.public_host = Some("pay.example.ly".to_owned());
+        config
+    }
+
+    #[test]
+    fn every_host_gets_a_complete_default_drop_ruleset() {
+        let plans = plan_firewall(&config());
+        assert_eq!(plans.len(), 5);
+        for plan in &plans {
+            assert!(plan.ruleset.contains("table inet pgctl {"));
+            assert!(plan.ruleset.contains("policy drop;"));
+            assert!(plan.ruleset.contains("iif \"lo\" accept"));
+            assert!(plan.ruleset.contains("ct state established,related accept"));
+            assert!(plan.ruleset.contains("ip protocol icmp accept"));
+            assert!(plan.ruleset.contains("ip6 nexthdr ipv6-icmp accept"));
+            assert!(plan.ruleset.contains(MANAGED_MARKER));
+            assert!(plan.ruleset.contains("chain output"));
+            assert!(plan.ruleset.ends_with("}\n"));
+        }
+    }
+
+    #[test]
+    fn ssh_is_restricted_to_the_management_allowlist() {
+        let plans = plan_firewall(&config());
+        for plan in &plans {
+            assert!(
+                plan.ruleset
+                    .contains("tcp dport 22 ip saddr { 10.0.0.0/24 } accept"),
+                "{}",
+                plan.ruleset
+            );
+        }
+        let mut open = config();
+        open.network.lan_allowlist.clear();
+        let plan = &plan_firewall(&open)[0];
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("SSH is open to any source")));
+        assert!(plan.ruleset.contains("tcp dport 22 accept"));
+    }
+
+    #[test]
+    fn role_ports_only_accept_their_legitimate_sources() {
+        let plans = plan_firewall(&config());
+        let db = plans.iter().find(|plan| plan.host == "db-1").expect("db");
+        // PostgreSQL from the core box and loopback; never from the public merchant IP.
+        assert!(db
+            .ruleset
+            .contains("tcp dport 5432 ip saddr { 10.0.0.11/32, 127.0.0.1/32 }"));
+        assert!(!db.ruleset.contains("203.0.113.10"));
+        let core = plans
+            .iter()
+            .find(|plan| plan.host == "core-1")
+            .expect("core");
+        assert!(core.ruleset.contains(
+            "tcp dport 4000 ip saddr { 10.0.0.30/32, 203.0.113.10/32, 203.0.113.20/32 }"
+        ));
+        let admin = plans
+            .iter()
+            .find(|plan| plan.host == "admin-1")
+            .expect("admin");
+        assert!(admin
+            .ruleset
+            .contains("tcp dport 4101 ip saddr { 127.0.0.1/32 }"));
+        assert!(admin
+            .ruleset
+            .contains("tcp dport 8443 ip saddr { 10.0.0.0/24 }"));
+    }
+
+    #[test]
+    fn public_vhosts_are_open_and_warned_about() {
+        let plans = plan_firewall(&config());
+        let merchant = plans
+            .iter()
+            .find(|plan| plan.host == "merchant-1")
+            .expect("merchant");
+        assert!(merchant.ruleset.contains("tcp dport 443 accept"));
+        assert!(merchant.ruleset.contains("tcp dport 80 accept"));
+        assert!(merchant
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("public vhost")));
+    }
+
+    #[test]
+    fn rendering_is_deterministic_and_rules_are_deduplicated() {
+        let first = plan_firewall(&config());
+        let second = plan_firewall(&config());
+        assert_eq!(first, second);
+        // `Db` and `PgPrimary` on one host produce one PostgreSQL rule, not two.
+        let db = first.iter().find(|plan| plan.host == "db-1").expect("db");
+        let count = db.rules.iter().filter(|rule| rule.port == 5432).count();
+        assert_eq!(count, 1, "{:?}", db.rules);
+    }
+
+    #[test]
+    fn rule_ports_round_trip_through_a_listing() {
+        let listing = "\
+table inet pgctl {
+\tchain input {
+\t\ttcp dport 22 ip saddr { 10.0.0.0/24 } accept comment \"pgctl-managed ssh\"
+\t\ttcp dport 4000 accept comment \"pgctl-managed core\"
+\t\tudp dport 5353 accept comment \"pgctl-managed mdns\"
+\t}
+}";
+        assert_eq!(
+            parse_rule_ports(listing),
+            vec![(Proto::Tcp, 22), (Proto::Tcp, 4000), (Proto::Udp, 5353)]
+        );
+    }
+}

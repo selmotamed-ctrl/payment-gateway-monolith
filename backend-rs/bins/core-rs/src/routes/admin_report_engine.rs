@@ -44,6 +44,7 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod audit;
 mod autocomplete;
 pub mod model;
 pub(crate) mod writes;

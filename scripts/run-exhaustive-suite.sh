@@ -82,6 +82,20 @@ fi
 step "Full core-back regression suite"
 (cd core-back && bun test --parallel=1)
 
+step "T-EX-11  Rust port workspace (P0/P4/P9 gates)"
+(
+  cd backend-rs
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo deny check
+  cargo test --workspace
+)
+bun backend-rs/tools/codegen/gen.ts --check
+bun backend-rs/tools/route-inventory/index.ts --check
+bun backend-rs/tools/golden/check.ts
+bun backend-rs/tools/seed-snapshot/gen.ts --check
+bun backend-rs/tools/report-transcripts/gen.ts --check
+
 if [[ "$DEPLOY" == "1" ]]; then
   step "Local deployment"
   exec "$ROOT/scripts/deploy-localhost.sh"

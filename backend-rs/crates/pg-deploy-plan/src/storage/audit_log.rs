@@ -309,7 +309,7 @@ fn tier_steps(
             0o640,
             "postgres",
             "postgres",
-            super::render::pg_hba(postgres, &sources, &[]),
+            super::render::pg_hba(postgres, &sources, &[], false),
             RestartPolicy::Reload,
             Vec::new(),
         ));

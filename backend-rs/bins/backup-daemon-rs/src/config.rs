@@ -71,6 +71,8 @@ pub struct Config {
     pub primary_s3_bucket: String,
     pub primary_s3_access_key: String,
     pub primary_s3_secret_key: String,
+    /// SigV4 region. MinIO ignores it; AWS/R2 need the bucket's region.
+    pub primary_s3_region: String,
     pub core_s3_prefix: String,
     pub audit_s3_prefix: String,
     pub secondary_ssh_target: Option<String>,
@@ -421,6 +423,7 @@ impl Config {
             primary_s3_bucket: primary_s3_bucket_value.clone(),
             primary_s3_access_key,
             primary_s3_secret_key,
+            primary_s3_region: reader.non_empty("BACKUP_PRIMARY_S3_REGION", "us-east-1"),
             core_s3_prefix: reader.optional("BACKUP_CORE_S3_PREFIX").unwrap_or_else(|| {
                 if primary_s3_bucket_value.is_empty() {
                     String::new()

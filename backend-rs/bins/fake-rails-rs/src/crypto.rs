@@ -1,7 +1,15 @@
-//! HMAC/HMAC-SHA512/SHA-256 signing recipes, secret derivation, OTP derivation and the portal
-//! HS256 JWT. Ported from `engine/crypto/FakeCryptoSigner.ts` and `lib/jwt.ts`.
+//! HMAC/HMAC-SHA512/SHA-256/RSA-SHA256 signing recipes, secret derivation, OTP derivation and the
+//! portal HS256 JWT. Ported from `engine/crypto/FakeCryptoSigner.ts` and `lib/jwt.ts`.
+//!
+//! `RSA_SHA256` uses the `openssl` CLI (present on the deploy hosts and on every machine that
+//! already needs `zstd`/`curl` for the backup daemon). The private key is written to a mode-0600
+//! temporary file, never passed on the command line, and removed on every path.
 
 #![forbid(unsafe_code)]
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -371,6 +379,165 @@ pub fn sha384_base64(data: &[u8]) -> String {
     STANDARD.encode(Sha384::digest(data))
 }
 
+fn temp_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "fake-rails-{label}-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ))
+}
+
+/// Writes key/signature material to a private file. The caller removes it.
+fn write_private_file(bytes: &[u8], label: &str) -> ApiResult<PathBuf> {
+    let path = temp_path(label);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|error| ApiError::new(500, "RSA_TEMP_FILE", error.to_string()))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&path);
+            ApiError::new(500, "RSA_TEMP_FILE", error.to_string())
+        })?;
+    Ok(path)
+}
+
+fn remove_quietly(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+/// Runs `openssl <args>` with `stdin` and returns stdout. A non-zero exit becomes a 502 so the
+/// caller sees a clear signing failure instead of an empty signature.
+fn run_openssl(args: &[String], stdin: &[u8]) -> ApiResult<Vec<u8>> {
+    let mut child = Command::new("openssl")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            ApiError::new(
+                502,
+                "RSA_OPENSSL_MISSING",
+                format!("RSA_SHA256 signing needs the openssl CLI: {error}"),
+            )
+        })?;
+    if let Some(mut input) = child.stdin.take() {
+        input
+            .write_all(stdin)
+            .map_err(|error| ApiError::new(502, "RSA_SIGNING_FAILED", error.to_string()))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| ApiError::new(502, "RSA_SIGNING_FAILED", error.to_string()))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(ApiError::new(
+            502,
+            "RSA_SIGNING_FAILED",
+            detail.trim().chars().take(300).collect::<String>(),
+        ));
+    }
+    Ok(output.stdout)
+}
+
+/// `openssl dgst -sha256 -sign <key>`; returns the raw PKCS#1 v1.5 signature.
+pub fn rsa_sha256_sign(canonical: &str, key: &[u8]) -> ApiResult<Vec<u8>> {
+    let key_path = write_private_file(key, "rsa-key")?;
+    let key_pem = key.starts_with(b"-----BEGIN");
+    let mut args = vec!["dgst".to_owned(), "-sha256".to_owned(), "-sign".to_owned()];
+    args.push(key_path.to_string_lossy().into_owned());
+    if !key_pem {
+        args.push("-keyform".to_owned());
+        args.push("DER".to_owned());
+    }
+    let outcome = run_openssl(&args, canonical.as_bytes());
+    remove_quietly(&key_path);
+    outcome
+}
+
+/// `openssl dgst -sha256 -verify <public key>`; the public half is derived from the private key
+/// when necessary, matching Node's `createVerify(<private key>)`.
+pub fn rsa_sha256_verify(
+    canonical: &str,
+    key: &[u8],
+    expected: &str,
+    encoding: OutputEncoding,
+) -> ApiResult<bool> {
+    let key_path = write_private_file(key, "rsa-key")?;
+    let signature = match encoding {
+        OutputEncoding::Base64 => STANDARD.decode(expected).map_err(|_| {
+            ApiError::new(
+                400,
+                "INVALID_SIGNATURE",
+                "the signature is not valid base64",
+            )
+        }),
+        OutputEncoding::HexLower | OutputEncoding::HexUpper => {
+            hex_decode(expected).ok_or_else(|| {
+                ApiError::new(400, "INVALID_SIGNATURE", "the signature is not valid hex")
+            })
+        }
+    };
+    let signature = match signature {
+        Ok(signature) => signature,
+        Err(error) => {
+            remove_quietly(&key_path);
+            return Err(error);
+        }
+    };
+    let signature_path = write_private_file(&signature, "rsa-signature")?;
+    let public_path = temp_path("rsa-public");
+    // Derive the public key; a supplied public key already works with `-pubout` in OpenSSL 3.
+    let key_in = key_path.to_string_lossy().into_owned();
+    let public_out = public_path.to_string_lossy().into_owned();
+    let derived = Command::new("openssl")
+        .args([
+            "pkey",
+            "-in",
+            key_in.as_str(),
+            "-pubout",
+            "-out",
+            public_out.as_str(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    let verify_key = if derived {
+        public_path.as_path()
+    } else {
+        key_path.as_path()
+    };
+    let args = vec![
+        "dgst".to_owned(),
+        "-sha256".to_owned(),
+        "-verify".to_owned(),
+        verify_key.to_string_lossy().into_owned(),
+        "-signature".to_owned(),
+        signature_path.to_string_lossy().into_owned(),
+    ];
+    let outcome = run_openssl(&args, canonical.as_bytes());
+    remove_quietly(&signature_path);
+    remove_quietly(&public_path);
+    remove_quietly(&key_path);
+    match outcome {
+        Ok(_) => Ok(true),
+        // A verification failure exits non-zero; that is a false result, not a server error.
+        Err(error) if error.code == "RSA_SIGNING_FAILED" => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn sign(
     recipe: &SigningRecipe,
     payload: &Value,
@@ -402,11 +569,10 @@ pub fn sign(
             &Sha256::digest(canonical.as_bytes()),
             recipe.output_encoding,
         )),
-        CryptoAlgorithm::RsaSha256 => Err(ApiError::new(
-            501,
-            "UNSUPPORTED_SIGNING_ALGORITHM",
-            "RSA_SHA256 signing is not implemented in the Rust port",
-        )),
+        CryptoAlgorithm::RsaSha256 => {
+            let signature = rsa_sha256_sign(&canonical, &key)?;
+            Ok(encode_output(&signature, recipe.output_encoding))
+        }
     }
 }
 
@@ -433,8 +599,23 @@ pub fn verify(
     raw_body: Option<&str>,
     timestamp: Option<&str>,
 ) -> bool {
+    let canonical = canonicalize(
+        recipe.canonicalization_mode,
+        payload,
+        &CanonicalizeOptions {
+            raw_body,
+            timestamp,
+            template: recipe.template_string.as_deref(),
+            included_fields: recipe.included_fields.as_deref(),
+            excluded_fields: recipe.excluded_fields.as_deref(),
+        },
+    );
     if recipe.algorithm == CryptoAlgorithm::RsaSha256 {
-        return false;
+        let Ok(key) = secret_bytes(&recipe.secret, recipe.secret_key_encoding) else {
+            return false;
+        };
+        return rsa_sha256_verify(&canonical, &key, expected, recipe.output_encoding)
+            .unwrap_or(false);
     }
     match sign(recipe, payload, raw_body, timestamp) {
         Ok(computed) => constant_time_eq(&computed, expected),
@@ -646,6 +827,62 @@ mod tests {
         assert_eq!(payload["role"], json!("FAKE_RAILS_TESTER"));
         assert!(verify_jwt(&token, "another-secret-another-secret-00").is_none());
         assert!(verify_jwt("garbage", "jwt-secret-for-the-test-0123456789").is_none());
+    }
+
+    #[test]
+    fn rsa_sha256_signs_and_verifies_when_openssl_is_available() {
+        let version = std::process::Command::new("openssl")
+            .arg("version")
+            .output();
+        if version
+            .map(|output| !output.status.success())
+            .unwrap_or(true)
+        {
+            eprintln!("openssl is not available; skipping the RSA_SHA256 test");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "fake-rails-rsa-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let key_path = dir.join("key.pem");
+        let generated = std::process::Command::new("openssl")
+            .args([
+                "genpkey",
+                "-algorithm",
+                "RSA",
+                "-pkeyopt",
+                "rsa_keygen_bits:2048",
+                "-out",
+            ])
+            .arg(&key_path)
+            .status()
+            .expect("openssl genpkey");
+        assert!(generated.success());
+        let pem = std::fs::read_to_string(&key_path).expect("key");
+        let recipe = SigningRecipe {
+            algorithm: CryptoAlgorithm::RsaSha256,
+            canonicalization_mode: CanonicalizationMode::SortedKeyValueAmp,
+            secret: pem,
+            secret_key_encoding: SecretEncoding::Utf8,
+            output_encoding: OutputEncoding::Base64,
+            template_string: None,
+            included_fields: None,
+            excluded_fields: None,
+        };
+        let payload = json!({"amount": "10.00", "reference": "PG-1"});
+        let signature = sign(&recipe, &payload, None, None).expect("rsa sign");
+        assert!(verify(&recipe, &payload, &signature, None, None));
+        assert!(!verify(
+            &recipe,
+            &json!({"amount": "99.00", "reference": "PG-1"}),
+            &signature,
+            None,
+            None
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

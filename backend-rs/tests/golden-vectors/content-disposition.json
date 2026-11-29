@@ -1,0 +1,146 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/contentDisposition.ts contentDisposition(kind, fileName, fallbackName): RFC 6266 header value. The name is cleaned (control characters -> space, last path segment, trim, 200 chars), rendered as printable ASCII with quotes/backslashes/control/path separators replaced by '_' and runs of '_' collapsed. filename* carries the RFC 5987 UTF-8 form only when it differs from the ASCII name; a name with no ASCII letter or digit in its stem falls back to fallbackName plus the plain extension.",
+  "cases": [
+    {
+      "id": "cd-01-plain",
+      "kind": "attachment",
+      "fileName": "report.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"report.pdf\""
+    },
+    {
+      "id": "cd-02-arabic",
+      "kind": "attachment",
+      "fileName": "تقرير-فبراير.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download.pdf\"; filename*=UTF-8''%D8%AA%D9%82%D8%B1%D9%8A%D8%B1-%D9%81%D8%A8%D8%B1%D8%A7%D9%8A%D8%B1.pdf"
+    },
+    {
+      "id": "cd-03-quotes",
+      "kind": "attachment",
+      "fileName": "my \"final\" report.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"my _final_ report.pdf\"; filename*=UTF-8''my%20%22final%22%20report.pdf"
+    },
+    {
+      "id": "cd-04-colons",
+      "kind": "attachment",
+      "fileName": "state:2026-01-02?.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"state_2026-01-02_.pdf\"; filename*=UTF-8''state%3A2026-01-02%3F.pdf"
+    },
+    {
+      "id": "cd-05-windows-path",
+      "kind": "attachment",
+      "fileName": "C:\\temp\\evidence.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"evidence.pdf\""
+    },
+    {
+      "id": "cd-06-unix-path",
+      "kind": "attachment",
+      "fileName": "/var/tmp/evidence.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"evidence.pdf\""
+    },
+    {
+      "id": "cd-07-controls",
+      "kind": "attachment",
+      "fileName": "line\nbreak\tand\u0000nul.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"line break and nul.pdf\""
+    },
+    {
+      "id": "cd-08-empty",
+      "kind": "attachment",
+      "fileName": "",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download\""
+    },
+    {
+      "id": "cd-09-null",
+      "kind": "attachment",
+      "fileName": null,
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download\""
+    },
+    {
+      "id": "cd-10-dots",
+      "kind": "attachment",
+      "fileName": "..",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download\"; filename*=UTF-8''.."
+    },
+    {
+      "id": "cd-11-only-symbols",
+      "kind": "attachment",
+      "fileName": "\"\"\"***\"\"\"",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download\"; filename*=UTF-8''%22%22%22%2A%2A%2A%22%22%22"
+    },
+    {
+      "id": "cd-12-extension-only",
+      "kind": "attachment",
+      "fileName": "تقرير.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download.pdf\"; filename*=UTF-8''%D8%AA%D9%82%D8%B1%D9%8A%D8%B1.pdf"
+    },
+    {
+      "id": "cd-13-emoji",
+      "kind": "attachment",
+      "fileName": "report-😀-v2.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"report-_-v2.pdf\"; filename*=UTF-8''report-%F0%9F%98%80-v2.pdf"
+    },
+    {
+      "id": "cd-14-inline",
+      "kind": "inline",
+      "fileName": "preview.html",
+      "fallbackName": "download",
+      "expected": "inline; filename=\"preview.html\""
+    },
+    {
+      "id": "cd-15-fallback",
+      "kind": "attachment",
+      "fileName": "***",
+      "fallbackName": "statement",
+      "expected": "attachment; filename=\"statement\"; filename*=UTF-8''%2A%2A%2A"
+    },
+    {
+      "id": "cd-16-long",
+      "kind": "attachment",
+      "fileName": "اااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااااx.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"_x\"; filename*=UTF-8''%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7%D8%A7x"
+    },
+    {
+      "id": "cd-17-longer",
+      "kind": "attachment",
+      "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+    },
+    {
+      "id": "cd-18-spaces",
+      "kind": "attachment",
+      "fileName": "  spaced name .pdf  ",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"spaced name .pdf\""
+    },
+    {
+      "id": "cd-19-only-backslash",
+      "kind": "attachment",
+      "fileName": "\\",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download\""
+    },
+    {
+      "id": "cd-20-only-forward-slash",
+      "kind": "attachment",
+      "fileName": "/",
+      "fallbackName": "download",
+      "expected": "attachment; filename=\"download\""
+    }
+  ]
+}

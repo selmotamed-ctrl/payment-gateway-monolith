@@ -35,6 +35,7 @@ hkdf.workspace = true
 aes-gcm.workspace = true
 hex.workspace = true
 tempfile.workspace = true
+nix.workspace = true
 pg-config.workspace = true
 pg-mtls.workspace = true
 

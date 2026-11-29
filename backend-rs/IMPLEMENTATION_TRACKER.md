@@ -3,7 +3,7 @@
 > Live work log for the Rust/ntex port. Any agent can resume from here.
 > Plan: `design/14-rust-port/porting_to_ntex_rust.md` and chapters 1-9.
 > Canonical tracking part: `project-design/parts/09-future-and-unimplemented/05-rust-ntex-port.md`.
-> Last updated: 2026-11-29 (session 4, P8/P9/P10/S wave).
+> Last updated: 2026-11-29 (session 6, full deviation/code audit + verification).
 
 ## 1. How to resume
 
@@ -30,13 +30,16 @@
 ## 3. Environment facts
 
 - Rust 1.100.1 installed via rustup (`~/.cargo/bin`). Workspace pins `rust-version = "1.97"`.
-- No cmake, NASM or clang on this host, so `aws-lc-rs` cannot build. **DEV-001**: RustCrypto
-  (`sha2`, `hmac`, `hkdf`, `aes-gcm`, `subtle`, `rand`) replaces `aws-lc-rs` for hashes/HMAC/AES.
-  Wire formats and algorithms are unchanged.
-- Workspace lives at `backend-rs/` (not yet wired into root CI/scripts).
+- The workspace standardised on `ring`/RustCrypto (`sha2`, `hmac`, `hkdf`, `aes-gcm`, `subtle`,
+  `rand`) rather than `aws-lc-rs` (**DEV-001**); cmake/clang/nasm are available for other build
+  scripts but the crypto choice does not depend on them. Wire formats and algorithms are unchanged
+  and covered by golden vectors.
+- Workspace lives at `backend-rs/` and is wired into root CI/scripts (`rs:check`, `rs:test`,
+  `rs:nextest`, `rs:build`, `rs:deny`, `rs:parity`, the exhaustive suite and the `rust`/`rust-tools`
+  CI jobs).
 - Crate versions are the plan's pinned versions (`ntex` 4.11.1, `sqlx` 0.9.1, `rust_decimal` 1.43,
-  `rustls` 0.23.46, ...). `sqlx` is a dependency but no live database is required for the current
-  foundation code.
+  `rustls` 0.23.46, ...). `sqlx` is runtime-checked; CI provides PostgreSQL 18 and Redis so the
+  live suites run instead of skipping (`REQUIRE_DB_TESTS=1`).
 
 ## 4. Status
 
@@ -51,7 +54,7 @@ documented, behaviour deferred; `TODO` not started.
 | P0-T03 TS WORKER_DISABLED | DONE | env keys, runtime filter + `/health`, external-drain boot guard, tests |
 | P0-T04 route inventory tools | DONE | 611 core + 544 edge routes, 605 error groups, 8 env schemas; `--check` green |
 | P0-T05 codegen | DONE | 123 models / 131 enums / metadata + report catalog; `--check` green |
-| P0-T06 golden vectors | DONE | 148 TS-generated cases; all 8 Rust golden suites pass (pgos1 framing fixed) |
+| P0-T06 golden vectors | DONE | 25 TS-generated vector files / 1,311 cases; Rust consumers for sessions, API tokens, MFA, audit hashes, transforms, cursors, screening, templates, spec schema, PGBKv2 and Redis messages; the original 8 files are byte-identical |
 | P0-T07 ntex mTLS spike | DONE | real-cert test: health/PUT/GET with allowed CN, wrong CN 403 exact daemon body, no cert rejected by TLS 1.3 handshake; catch-all pattern fixed from `{tail:.*}` to `{tail}*` |
 | P0-T08 baselines | DONE | BL-1 363/1030/632/581 posts/s at 1/8/32/128 posters, D1-D5 pass; BL-2 27/27 + perf bounds; BL-3..9 unavailable (documented) |
 | P0-T09 allocator benchmark | DONE | mimalloc chosen: +15-31% JSON ops, -17% RSS; jemalloc unbuildable (no make) |
@@ -210,7 +213,7 @@ cases, 1 STR report, 87 notices, 59 audit rows, 64 KYB documents, 3 revalidation
 objects; the post-seed audit reported 0 invariant/database violations and 0.0000 drift, and the
 second run with the same key was skipped. See §6b below for the command list.
 
-### 5e. P6-T07 worker ports and 28/28 registration (2026-11-29)
+### 5e. P6-T07 worker ports and 24/28 registration (2026-11-29)
 
 The four missing ports are now concrete and wired in `bins/core-rs/src/worker_runtime.rs`:
 
@@ -319,6 +322,12 @@ modules.
 
 Still open (unchanged by this wave):
 
+**UPDATE (2026-11-29, session 6):** the following are closed by §5h — the AML `/validate` with a
+context, template staging writes, `generate-output`, filing-adapter address checks and every
+`pg-gov-exec` reporting subject family. The only authoring 501 left is the derived
+`/sample-context` (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). The parity harness, multi-host lab,
+Playwright and cutover items remain open.
+
 - The regulatory **authoring routes** are mostly wired: `/report-schemas/validate` (XML),
   `/compile`, `/simulate` (XML/DOCX/XLSX, generated and template-backed), `/workbook/preview` and
   `/template/analyze` (body or stored template). Still 501: `/validate` with a `context`, the
@@ -335,6 +344,66 @@ Still open (unchanged by this wave):
   to end (`ring`/`libmimalloc-sys` build scripts use spawn features it does not support) and
   `blaze test` fails on std/tokio internals, so it is used only for pure-library checks (for
   example `blaze check -p pg-report-engine`). Cargo remains the verification source of truth.
+
+### 5h. Session 6 (2026-11-29) — full audit, gap closure and verification
+
+The coordinator ran a 21-agent read/audit/write wave over every crate, binary, route family,
+worker, deviation and the design task catalogue. Agents were forbidden to run cargo; the
+coordinator owned every build, test, lint and gate. The wave produced real fixes, not only
+documents:
+
+- **Foundation.** Percent-decoded database credentials/database; unknown `sslmode` fails closed;
+  redacted `Debug` for URLs/key material; PAN/CVV redaction in the API envelope; strict core
+  booleans; leader-election namespace `pgw:worker:` with held-key re-verification, a random boot
+  probe and endpoint comparison; exact CORS origins; invalid cursor dates fall back to OFFSET;
+  JS-compatible canonical numbers and key order; duplicate audit ids skip.
+- **Money path.** Single-writer `FINALIZING` claim with release on a failed slot commit; one
+  `FinalizeUnit` transaction seam; zero-commission merchant-direct finalize; INTERNAL suspense to
+  TREASURY; six unsupported scenario templates fail closed; cursor sealed with the vault; resolved
+  merchant route lookup; 1,000-concurrent-confirm regression.
+- **Workers and governance.** Production `EngineInquiry`/screening/vault ports, inbound retry path,
+  RECONCILIATION_RUN/REFUND_INQUIRY/ADJUSTMENT_EXECUTION handlers, read-model projector, audit
+  outbox mirror, pinned webhook fail-closed, stale-worker monitor; every `pg-gov-exec` dispatcher
+  subject family now executes; retention uses `pgw_retention_purge`; audit-shipper timestamps are
+  explicit UTC.
+- **Edges.** Admin sandbox merchant-selector precedence and mirror leak, merchant POS plane, report
+  budget anchoring, exact JSON content type, shared IPv6 `/56` limiter key, draft-6 `RateLimit-*`/
+  `Retry-After`, return/certificate headers.
+- **Egress/object store.** Credential CA replaces the trust store for mTLS, HTTPS token endpoint,
+  unresolved path templates rejected, multipart content-type injection guard, refresh token kept,
+  remote-vault plaintext refused with bounded reads, blocking DNS off the async thread, redacted
+  gateway errors, pgos1 zero-frame/oversize guards, zeroizing DEKs, parent-directory fsync.
+- **Report engine/search.** Query-safety/reference/type layers, header/footer CSS sanitization,
+  `COMPUTE_COLUMN` null-as-zero, merchant bundle assets and execution URLs, `::timestamp`/type casts
+  for JS string literals (fixes SQLSTATE 42883), all 21 global-search providers and the TS grouped
+  `{query,groups,total,tookMs,partial}` response, a real loopback mock gateway server, and AML
+  XML/XLSX/validate/generate-output authoring.
+- **Backup/deploy.** Backup S3 (in-process SigV4 via curl), SSH/rclone vaults, continuous
+  `pg_receivewal`, object-storage backup + KEK escrow + drill decryption, live PG18 PITR lab and an
+  advisory-file guard that makes simultaneous stale-instance takeovers safe; pgctl D5 execution,
+  nftables plan/apply/verify, secrets store/rotation, per-role TLS/HBA, `local status|smoke` and the
+  config importer (97 untyped `[extra]` keys remain).
+- **Security.** Plain-HTTP production refusal, verified edge-CN trust for forwarded IPs, the
+  authenticated `auth/me` communication status, startup chrome reconciliation, and the central
+  dispatcher now authenticates through `authenticate_request` (API-token IP allow-list and trusted
+  edge address), enforces `merchant_scope`, and checks MFA before authorities; a CRL-aware mTLS
+  verifier and certificate hot reload remain (documented gaps).
+- **Golden vectors.** 25 files / 1,311 cases; 16 new files and Rust consumers listed in `PARITY.md`.
+- **CI/gates.** Rust CI now runs PostgreSQL 18 + Redis, migrations, nextest, doc tests, `cargo
+  deny`, `REQUIRE_DB_TESTS=1`, and the exhaustive suite plus the report-transcript gate.
+
+Still open after this wave: 24/28 workers (the four monitor/verification adapters), the
+system-principal refund resolution path (`REFUND_INQUIRY` stays dry-run), `age`-encrypted secrets,
+mTLS CRL enforcement/certificate reload, 97 untyped config keys, the multi-host/parity replay/
+Playwright labs, D6 cutover, and the two-host object-storage restore drill.
+
+Verification: `cargo nextest run --workspace` **4,164 passed / 2 skipped / 0 failed** against
+PostgreSQL 18 (`:55432`, schema 46) and Redis (`:56379`); `cargo test --workspace --doc`;
+`cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
+`cargo build --release --workspace`; `cargo deny check`; codegen, route inventory, golden, seed
+snapshot, report transcript and per-route parity `--check`; project-design build/check; `git diff
+--check`. The `backend-rs/.config/nextest.toml` serial group keeps the audit-retention and
+1,000-confirm tests out of the parallel database window.
 
 ## 6. Verification window
 
@@ -376,6 +445,35 @@ suites are included in that run. `core-back` (TypeScript) `bun run typecheck` an
 security-regression tests pass; the DB-backed schema-gate test prints `SKIP` when no database is
 reachable. `project-design` build/check and `git diff --check` pass.
 
+### Session-6 audit verification (2026-11-29)
+
+Against a fresh PostgreSQL 18.6 cluster (`:55432`, all 51 migrations, schema 46) and Redis
+(`:56379`):
+
+```
+cd backend-rs
+cargo fmt --all --check                                      # clean
+cargo clippy --workspace --all-targets -- -D warnings        # 0 errors
+DATABASE_URL=... AUDIT_DATABASE_URL=... LOG_DATABASE_URL=... \
+  STORAGE_TEST_REDIS_URL=... REQUIRE_DB_TESTS=1 SCHEMA_GATE_DB_TESTS=1 EXECUTION_PLANE=LIVE \
+  cargo nextest run --workspace --no-fail-fast               # 4,164 passed, 2 skipped, 0 failed
+cargo test --workspace --doc                                 # pass
+cargo build --release --workspace                            # all nine binaries
+cargo deny check                                             # advisories/bans/licenses/sources ok
+bun tools/codegen/gen.ts --check                             # 123 models / 131 enums / schema 46
+bun tools/route-inventory/index.ts --check                   # 611 core + 419/106/19 edge routes
+bun tools/golden/check.ts                                    # 25 files / 1,311 cases
+bun tools/seed-snapshot/gen.ts --check                       # 10 snapshots
+bun tools/report-transcripts/gen.ts --check                  # 31 artefacts
+bun tools/parity/parity-md.ts --check --strict                # 1,150 ported / 2 deferred
+```
+
+The audit migrations `20261129130000_audit_database_bootstrap`/`_130100_audit_integrity` and
+`20261129130000_log_database_bootstrap`/`_130100_log_default_partitions_and_alerts` were applied to
+the scratch audit/log databases; re-running `migrate audit deploy`/`migrate log deploy` is
+idempotent. Project-design build/check and `git diff --check` pass. The two skipped tests are the
+opt-in live labs (no lab credentials in this environment).
+
 ### P9-T06 verification (2026-11-29)
 
 The workspace `rust` checkout currently also carries uncommitted work from other agents
@@ -404,19 +502,19 @@ is not wired yet (main.rs is owned by another active agent); the library entry p
 
 | Phase | Status | Notes |
 | :--- | :--- | :--- |
-| P0 foundations + tooling | DONE except P0-T03/T07-live/T08/T09/T10/T11/T12 | codegen, inventory, golden vectors wired; mTLS proven in ntex daemon; baselines/parity harness pending |
+| P0 foundations + tooling | DONE except P0-T11/T12 | codegen, inventory, 25 golden files / 1,311 cases, CI with PostgreSQL 18 + Redis + nextest + deny; baselines BL-1/BL-2; P0-T11 fixture is partial, P0-T12 dependency advisories are partial (GAP-081) |
 | P1 object storage pilot | DONE (P1-T04 blocked on pgctl shipping) | daemon live, golden pgos1 interop |
-| P2 edges | IN PROGRESS (wave 2) | checkout/merchant/admin full proxies + translations |
+| P2 edges | DONE | checkout 19/19, merchant 106/106, admin 419/419 + sandbox catch-all |
 | P3 core skeleton | DONE | pools/UoW/audit/leader/listQuery/auth/route shell/health; replica router, Redis invalidation, domain routes wired |
-| P4 read routes | DONE | all 323 GETs mounted (two transcripts and SMS-adjacent GETs included); final POS SSE live |
-| P5 money path | PARTIAL (HTTP routes mounted) | guard, flow engine, ledger, egress and checkout initiate/confirm/inbound are wired; remaining: full fake-rail journey coverage, SSE realtime bus, exact confirm parity tests |
-| P6 workers | DONE (28/28) | Outbox, AuditShipper, Inbox, Expiry, Poll, Checkpoint, Monitor, remaining automations, 6 compliance (KYB scan + regulatory report + anchor enabled by their ports), 5 lifecycle, 4 platform |
-| P7 write routes | PARTIAL (all 223 POST/28 PATCH/24 PUT/12 DELETE mounted) | commerce/finance/AML/catalog/users/settings/sandbox/report studio implemented; some authoring legs return a precise 501 (XSD/XLSX/DOCX renderers, asset ZIP, gateway AI transcript) |
-| P8 report/compliance/sandbox/academy | PARTIAL | executor/compiler/transform runtime green; host chrome resolver, asset bundles and transcript builders; regulatory XML/XLSX/DOCX authoring |
-| P9 fake rails/backup/seeds/CLIs | PARTIAL | Fake Rails and backup daemons done; base + **complete** synthetic seeder (06-09 + object-storage enrichment); remaining: the `core-rs seed synthetic` CLI wiring owned by the coordinator |
-| P10 cutover | PARTIAL | Prisma-compatible migrator (`db/`, checksums, live tests) and schema checks; introspection codegen, audit/log migrations and cutover remain |
-| D deploy engine | PARTIAL (D0-D5) | release/SSH/install/PKI/storage plans; execution, D6 and labs remain |
-| S compatible hardening | TODO | needs numbered TS+Rust items |
+| P4 read routes | DONE | all 611 unique inventory routes mounted; generated ledger 1,150 ported / 2 deferred / 0 live-rs |
+| P5 money path | DONE (port level) | guard, flow engine, ledger, egress, checkout initiate/confirm/inbound; single `FinalizeUnit` claim, zero-commission merchant-direct, cursor sealing, 1,000-concurrent confirm; fake-rail journey replay remains |
+| P6 workers | PARTIAL (24/28) | Outbox, AuditShipper, Inbox, Expiry, Poll, Checkpoint, Monitor, 6 compliance, 5 lifecycle, 4 platform; four adapters remain (credential verifier, route-health probe, backup/object-storage/communication/certificate monitor checks) |
+| P7 write routes | DONE (port level) | all 223 POST/28 PATCH/24 PUT/12 DELETE mounted; commerce/finance/AML/catalog/users/settings/sandbox/report studio/AML XML+XLSX output implemented; only derived AML `sample-context` is deferred |
+| P8 report/compliance/sandbox/academy | DONE (port level) | executor/compiler/transform runtime, verifier layers, host chrome, asset bundles, transcripts, regulatory XML/XLSX/DOCX authoring; derived `sample-context` remains |
+| P9 fake rails/backup/seeds/CLIs | DONE | Fake Rails, object storage and backup daemons complete (S3/SSH/WAL streaming/object escrow/PITR lab); base + complete synthetic seeder, CLIs and the 51-migration migrator |
+| P10 cutover | PARTIAL | Prisma-compatible migrator, schema checks, audit/log migrations and the parity ledger; dual-DB replay/live cutover remain |
+| D deploy engine | PARTIAL (D0-D5 done) | release/SSH/install/PKI/storage/nftables/secrets/service credentials/`local status|smoke`; D6 cutover and the multi-host lab remain |
+| S compatible hardening | DONE (track S) | schema gate, PAN guard, MFA re-check, authenticated `auth/me`, plain-HTTP production refusal, edge-CN trust, retention definer, redaction; CRL-at-handshake and cert reload remain |
 | E evolution | TODO | after P10 |
 
 ## 6c. Waves
@@ -533,3 +631,15 @@ coordinator. Use `[dependencies] name = { workspace = true }` only for crates al
   `/template/analyze` (body or stored template), and fixed a flaky PKI serial assertion.
   Remaining: context `/validate`, template staging writes, output generation, filing address
   pinning, reporting approval execution, parity replay, labs, cutover.
+- 2026-11-29 (session 6): 21-agent audit of every crate/binary/route/worker/deviation. Closed the
+  full route surface (611 core; 1,150 ported / 2 deferred), every `pg-gov-exec` subject family,
+  AML XML/XLSX/validate/generate-output, search's 21 providers and grouped response, the mock
+  gateway HTTP server, backup S3/SSH/`pg_receivewal`/object-storage escrow + drill, pgctl D5,
+  production worker ports and the money-path finalize seam. Security: URL redaction, strict
+  booleans, exact CORS, leader namespace/probe, plain-HTTP production refusal, edge-CN trust.
+  Generated 16 new golden files (25 total / 1,311 cases) and added Rust consumers. Full gate:
+  nextest 4,164 passed / 2 skipped, clippy clean, doc tests, release build, `cargo deny`, codegen/
+  inventory/golden/seed/transcript/parity `--check`, project-design build/check, diff check.
+  Remaining: 24/28 workers, system-principal refund resolution, `age` secrets, CRL enforcement/
+  cert reload, 97 untyped config keys, multi-host/parity/Playwright labs, D6, two-host object
+  storage drill.

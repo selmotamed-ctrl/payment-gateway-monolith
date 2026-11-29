@@ -6,14 +6,19 @@
  * (`edge-routes.json`, three services). Three duplicate method+path rows in the inventory are
  * aliases of the same route and are collapsed into one row with an alias note.
  *
- * Status values (exactly these three):
+ * Status values (exactly these five):
  *   live-rs   the Rust implementation serves the route in a deployed release
- *   scaffold  the Rust binary has the route as a health/config stub (today: `/health` only)
+ *   ported    the Rust route is mounted and covered by tests, but no Rust deployment has served
+ *             it yet (the honest status until a cutover proves it live)
+ *   scaffold  the Rust route is only a health/config stub
+ *   deferred  the route is mounted but deliberately answers a documented 501 because a dependency
+ *             is missing; the note says which dependency
  *   todo      not ported; the Rust service answers 501 or has no route
  *
- * `--check` fails when a route has no status entry, when a status value is unknown, or when the
- * generated markdown differs from the file on disk. `--seed-status` adds missing entries as
- * `todo` without changing existing ones, which keeps the ledger reviewable in a diff.
+ * `--check` fails when a route has no status entry, when a status value is unknown, when a
+ * `deferred` entry has no note, or when the generated markdown differs from the file on disk.
+ * `--seed-status` adds missing entries as `todo` without changing existing ones, which keeps the
+ * ledger reviewable in a diff.
  *
  * Run:
  *   bun backend-rs/tools/parity/parity-md.ts --check
@@ -32,8 +37,14 @@ const INVENTORY_DIR = path.join(REPO_ROOT, "backend-rs", "tests", "golden-vector
 const DEFAULT_STATUS = path.join(import.meta.dir, "status.json");
 const DEFAULT_OUTPUT = path.join(import.meta.dir, "PARITY.md");
 
-export type RouteStatus = "live-rs" | "scaffold" | "todo";
-export const ROUTE_STATUSES: readonly RouteStatus[] = ["live-rs", "scaffold", "todo"];
+export type RouteStatus = "live-rs" | "ported" | "scaffold" | "deferred" | "todo";
+export const ROUTE_STATUSES: readonly RouteStatus[] = [
+  "live-rs",
+  "ported",
+  "scaffold",
+  "deferred",
+  "todo",
+];
 
 export interface InventoryRoute {
   method: string;
@@ -136,6 +147,9 @@ const validateStatuses = (file: StatusFile, source: string): string[] => {
     if (!isStatus(value)) {
       problems.push(`${source}: ${key} has invalid status ${JSON.stringify(value)}`);
     }
+    if (value === "deferred" && !file.notes?.[key]) {
+      problems.push(`${source}: ${key} is deferred but has no note explaining the missing dependency`);
+    }
   }
   if (file.notes) {
     for (const [key, value] of Object.entries(file.notes)) {
@@ -190,7 +204,9 @@ export const generateMarkdown = (rows: RouteRow[], file: StatusFile): string => 
   lines.push("");
   lines.push(
     "Status comes from `backend-rs/tools/parity/status.json`. `live-rs` = served by Rust in a deployed release; " +
-      "`scaffold` = health/config stub only; `todo` = not ported (Rust answers 501 or has no route).",
+      "`ported` = mounted in the Rust binary and covered by its tests (not yet proven live); " +
+      "`scaffold` = health/config stub only; `deferred` = mounted but deliberately answering a documented 501; " +
+      "`todo` = not ported (Rust answers 501 or has no route).",
   );
   lines.push("");
   lines.push("## Summary");
@@ -202,14 +218,18 @@ export const generateMarkdown = (rows: RouteRow[], file: StatusFile): string => 
   }
   lines.push(`| **total** | **${rows.length}** |`);
   lines.push("");
-  lines.push("| Service | Rust target | Routes | live-rs | scaffold | todo |");
-  lines.push("| :--- | :--- | ---: | ---: | ---: | ---: |");
+  const statusHeaders = ROUTE_STATUSES.map((status) => ` ${status} |`).join("");
+  const statusDivider = ROUTE_STATUSES.map(() => " ---: |").join("");
+  lines.push(`| Service | Rust target | Routes |${statusHeaders}`);
+  lines.push(`| :--- | :--- | ---: |${statusDivider}`);
   for (const service of services) {
     const countsFor = byService.get(service)!;
     const total = [...countsFor.values()].reduce((sum, value) => sum + value, 0);
+    const statusCells = ROUTE_STATUSES.map(
+      (status) => ` ${countsFor.get(status) ?? 0} |`,
+    ).join("");
     lines.push(
-      `| \`${service}\` | \`${RUST_TARGET[service] ?? service}\` | ${total} | ` +
-        `${countsFor.get("live-rs") ?? 0} | ${countsFor.get("scaffold") ?? 0} | ${countsFor.get("todo") ?? 0} |`,
+      `| \`${service}\` | \`${RUST_TARGET[service] ?? service}\` | ${total} |${statusCells}`,
     );
   }
   lines.push("");
@@ -241,19 +261,13 @@ const mergeSeedStatuses = (rows: RouteRow[], file: StatusFile | null): StatusFil
   for (const row of rows) {
     const key = statusKey(row.service, row.method, row.path);
     const existing = file?.statuses[key];
-    statuses[key] =
-      existing ?? (row.path === "/health" ? "scaffold" : "todo");
+    statuses[key] = existing ?? "todo";
   }
   const notes: Record<string, string> = {};
   for (const row of rows) {
     const key = statusKey(row.service, row.method, row.path);
     const existing = file?.notes?.[key];
     if (existing) notes[key] = existing;
-    else if (row.path === "/health") {
-      notes[key] = row.service === "core"
-        ? "core-rs /health (health/config scaffold)"
-        : `${row.rustTarget} /health (edge scaffold)`;
-    }
   }
   const sortedStatuses: Record<string, RouteStatus> = {};
   for (const key of Object.keys(statuses).sort()) sortedStatuses[key] = statuses[key]!;
@@ -262,7 +276,7 @@ const mergeSeedStatuses = (rows: RouteRow[], file: StatusFile | null): StatusFil
   return {
     version: 1,
     description:
-      "Per-route parity ledger: live-rs | scaffold | todo. Generated/checked by backend-rs/tools/parity/parity-md.ts.",
+      "Per-route parity ledger: live-rs | ported | scaffold | deferred | todo. Generated/checked by backend-rs/tools/parity/parity-md.ts.",
     generatedFrom: [
       "backend-rs/tests/golden-vectors/route-inventory/routes.json",
       "backend-rs/tests/golden-vectors/route-inventory/edge-routes.json",
@@ -318,7 +332,9 @@ export const runParityMd = (options: ParityMdOptions = {}): ParityMdResult => {
   const problems = file ? validateStatuses(file, statusFile) : [];
   const missing = missingStatuses(rows, file);
   const stale = staleStatuses(rows, file);
-  const counts: Record<RouteStatus, number> = { "live-rs": 0, scaffold: 0, todo: 0 };
+  const counts = Object.fromEntries(
+    ROUTE_STATUSES.map((status) => [status, 0]),
+  ) as Record<RouteStatus, number>;
   if (file) {
     for (const row of rows) counts[statusFor(row, file)] += 1;
   }
@@ -489,7 +505,7 @@ const main = async (): Promise<number> => {
     if (!options.quiet) {
       console.log(
         `routes ${result.rows}, statuses ${result.statuses} ` +
-          `(live-rs ${result.counts["live-rs"]}, scaffold ${result.counts.scaffold}, todo ${result.counts.todo})` +
+          `(${ROUTE_STATUSES.map((status) => `${status} ${result.counts[status]}`).join(", ")})` +
           (result.wroteStatus ? " — status.json written" : "") +
           (result.wroteMarkdown ? " — PARITY.md written" : "") +
           (options.check ? " — up to date" : ""),

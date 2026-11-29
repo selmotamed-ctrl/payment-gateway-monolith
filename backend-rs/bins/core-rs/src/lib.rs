@@ -15,9 +15,9 @@
 //! | [`health`] | `core-back/index.ts:111-153` and the channel health handlers |
 //! | [`routes`] | `core-back/api/index.ts` router mounts and every route policy |
 //!
-//! Not ported in P3 (see `bins/core-rs/README.md`): domain routes, workers, the Sandbox user
-//! mirror, the communication bootstrap, the plane-fence boot check and the report chrome
-//! reconciliation.
+//! The report chrome default reconciliation is implemented in
+//! [`routes::report_host::startup`] as a best-effort helper; `serve()` must call it after
+//! `AppState::connect` (see that module's docs for the exact one-line call).
 
 #![forbid(unsafe_code)]
 #![recursion_limit = "512"]

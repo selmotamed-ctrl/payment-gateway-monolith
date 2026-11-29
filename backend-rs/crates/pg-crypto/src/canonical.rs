@@ -156,7 +156,7 @@ pub fn canonicalize(
                 input.included_fields.as_deref(),
                 input.excluded_fields.as_deref(),
             );
-            let value = sorted_object(&Value::Object(filtered));
+            let value = normalize_numbers(&sorted_object(&Value::Object(filtered)));
             Ok(serde_json::to_string(&value).unwrap_or_else(|_| "null".to_owned()))
         }
         CanonicalizationMode::MypayRawBody | CanonicalizationMode::RawBody => input
@@ -231,8 +231,66 @@ fn canonical_value(value: &Value) -> String {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
         Value::Bool(value) => value.to_string(),
-        Value::Number(number) => number.to_string(),
-        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_owned()),
+        Value::Number(number) => js_number_text(number),
+        other => {
+            let normalized = normalize_numbers(other);
+            // JS enumerates canonical array indices first even in a nested object literal.
+            let ordered = match normalized {
+                Value::Object(map) => Value::Object(reorder_array_indices(map)),
+                other => other,
+            };
+            serde_json::to_string(&ordered).unwrap_or_else(|_| "null".to_owned())
+        }
+    }
+}
+
+/// Largest integer JS represents exactly.
+const JS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
+
+/// The integral value as an `i64` when JS would print it without a fractional part.
+fn integral_i64(value: f64) -> Option<i64> {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < JS_MAX_SAFE_INTEGER {
+        Some(value as i64)
+    } else {
+        None
+    }
+}
+
+/// `String(number)` in JavaScript. `serde_json` keeps the lexical `1.0`; JS renders the same
+/// number as `1`, which changes every HMAC computed over a numeric field.
+fn js_number_text(number: &serde_json::Number) -> String {
+    if let Some(value) = number.as_i64() {
+        return value.to_string();
+    }
+    if let Some(value) = number.as_u64() {
+        return value.to_string();
+    }
+    match number.as_f64() {
+        Some(value) => match integral_i64(value) {
+            Some(integer) => integer.to_string(),
+            None => format!("{value}"),
+        },
+        None => number.to_string(),
+    }
+}
+
+/// Recursively turn integral floats into integers so `JSON.stringify` renders `1`, not `1.0`.
+/// Object key order is preserved (the `preserve_order` feature is enabled workspace-wide).
+fn normalize_numbers(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(normalize_numbers).collect()),
+        Value::Object(map) => {
+            let mut output = Map::with_capacity(map.len());
+            for (key, entry) in map {
+                output.insert(key.clone(), normalize_numbers(entry));
+            }
+            Value::Object(output)
+        }
+        Value::Number(number) => match number.as_f64().and_then(integral_i64) {
+            Some(integer) => Value::from(integer),
+            None => value.clone(),
+        },
+        other => other.clone(),
     }
 }
 
@@ -418,5 +476,22 @@ mod tests {
         // U+FFFD (UTF-16 FF FD) sorts after U+1F600 (D83D DE00).
         assert_eq!(js_utf16_cmp("\u{1F600}", "\u{FFFD}"), Ordering::Less);
         assert_eq!(js_utf16_cmp("\u{FFFD}", "\u{1F600}"), Ordering::Greater);
+    }
+
+    #[test]
+    fn integral_numbers_render_like_javascript() {
+        // TS: String(10.0) === "10" and JSON.stringify(10.0) === "10".
+        let input = CanonicalizationInput {
+            fields: fields(json!({"amount": 10.0, "rate": 1.5, "list": [2.0]})),
+            ..CanonicalizationInput::default()
+        };
+        assert_eq!(
+            canonicalize(CanonicalizationMode::SortedKeyValueAmp, &input).expect("skv"),
+            "amount=10&list=[2]&rate=1.5"
+        );
+        assert_eq!(
+            canonicalize(CanonicalizationMode::JsonCanonical, &input).expect("json"),
+            r#"{"amount":10,"list":[2],"rate":1.5}"#
+        );
     }
 }

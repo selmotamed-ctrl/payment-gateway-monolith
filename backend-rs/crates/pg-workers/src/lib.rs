@@ -50,8 +50,8 @@ pub mod remaining_workers;
 pub mod runtime;
 
 pub use cases::{
-    CaseKind, CaseMetadata, CaseTypeDefinition, KeyedCaseInput, KeyedCaseResult, MonitorPriority,
-    SystemAudit,
+    set_system_audit_outbox_enabled, system_audit_outbox_enabled, CaseKind, CaseMetadata,
+    CaseTypeDefinition, KeyedCaseInput, KeyedCaseResult, MonitorPriority, SystemAudit,
 };
 pub use checkpoint::{
     should_auto_repair, AutoRepairPolicy, AutoRepairVerdict, CheckpointCandidate, CheckpointConfig,
@@ -89,8 +89,10 @@ pub use notices::{
     NOTICE_ADDRESS_AAD,
 };
 pub use outbox::{
-    DrainOutcome, NoopConsumer, OutboxBacklogStats, OutboxConsumer, OutboxEnvelope,
-    OutboxParkedEvent, OutboxRegistry, OutboxRelayConfig, OutboxRelayCounters, OutboxRelayWorker,
+    aggregate_attempt_transitions, apply_attempt_read_model_deltas, rebuild_attempt_read_models,
+    AttemptReadModelDeltas, AttemptReadModelProjector, DrainOutcome, MerchantDailyDelta,
+    NoopConsumer, OutboxBacklogStats, OutboxConsumer, OutboxEnvelope, OutboxParkedEvent,
+    OutboxRegistry, OutboxRelayConfig, OutboxRelayCounters, OutboxRelayWorker, RouteDailyDelta,
     DEFAULT_KNOWN_TOPICS, DEFAULT_OUTBOX_MAX_ATTEMPTS, OUTBOX_UNKNOWN_TOPIC_ERROR,
 };
 pub use poll::{compute_backoff_delay_seconds, PollConfig, PollPolicy, PollWorker};

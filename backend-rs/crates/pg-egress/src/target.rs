@@ -340,6 +340,9 @@ pub fn validate_target_with(
         return Err(EgressError::InvalidUrlCharacters);
     }
     assert_no_dot_segments(url)?;
+    if let Some(parameter) = unresolved_template_parameter(url) {
+        return Err(EgressError::UnresolvedUrlTemplate(parameter.to_owned()));
+    }
 
     let parsed = Url::parse(url).map_err(|_| EgressError::MalformedUrl)?;
     let secure = parsed.scheme() == "https";
@@ -462,6 +465,34 @@ fn assert_no_dot_segments(url: &str) -> Result<(), EgressError> {
     Ok(())
 }
 
+/// The first unresolved `{{key}}` / `{key}` path placeholder.
+///
+/// `compileUrl` substitutes both forms from its `parameters` map and refuses a missing key with
+/// `MISSING_URL_PARAMETER` (`compileUrl.ts:106-117`). This request type carries no parameter map,
+/// so a placeholder must be substituted by the caller; sending it literally would call another
+/// endpoint with braces in the path.
+fn unresolved_template_parameter(url: &str) -> Option<&str> {
+    let open = url.find('{')?;
+    let rest = &url[open..];
+    let (inner, closing) = match rest.strip_prefix("{{") {
+        Some(double) => (double, "}}"),
+        None => (&rest[1..], "}"),
+    };
+    let end = inner.find(closing)?;
+    let key = &inner[..end];
+    if key.is_empty() {
+        return None;
+    }
+    if key
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        Some(key)
+    } else {
+        None
+    }
+}
+
 fn normalize_allowlist_entry(value: &str) -> String {
     let trimmed = value.trim();
     let without_root = trimmed.strip_suffix('.').unwrap_or(trimmed);
@@ -580,6 +611,28 @@ mod tests {
         );
         // The query is not a path and may contain dots.
         assert!(validate("https://gateway.example/a?next=../b").is_ok());
+    }
+
+    #[test]
+    fn an_unresolved_path_parameter_is_rejected_instead_of_sent_literally() {
+        assert_eq!(
+            validate("https://gateway.example/pay/{{order}}").expect_err("double brace"),
+            EgressError::UnresolvedUrlTemplate("order".to_owned())
+        );
+        assert_eq!(
+            validate("https://gateway.example/pay/{id}").expect_err("single brace"),
+            EgressError::UnresolvedUrlTemplate("id".to_owned())
+        );
+        assert_eq!(
+            validate("https://gateway.example/pay?next={merchant}").expect_err("query"),
+            EgressError::UnresolvedUrlTemplate("merchant".to_owned())
+        );
+        assert_eq!(
+            EgressError::UnresolvedUrlTemplate("order".to_owned()).code(),
+            "MISSING_URL_PARAMETER"
+        );
+        // A brace pair whose contents are not a parameter name is left to the URL parser.
+        assert!(validate("https://gateway.example/pay?meta={a:b}").is_ok());
     }
 
     #[test]

@@ -153,15 +153,18 @@ impl PinnedWebhookSender for HttpPinnedWebhookSender {
                 request.deadline_ms.max(request.timeout_ms).max(1),
             ))
             .redirect(reqwest::redirect::Policy::none());
-        if let Some(target) = &request.target {
-            if let Ok(address) = target.address.parse::<SocketAddr>() {
-                // Pin every connection for this host to the validated address; the Host header and
-                // TLS server name still come from the URL.
-                builder = builder.resolve(&host, address);
-            }
-            if !target.secure && request.allow_insecure {
-                // The URL already carries http://; no TLS override is needed.
-            }
+        let Some(target) = &request.target else {
+            return Err("webhook target is missing; refusing an unpinned connection".to_owned());
+        };
+        let address = target.address.parse::<SocketAddr>().map_err(|_| {
+            "webhook target address is not a socket address; refusing an unpinned connection"
+                .to_owned()
+        })?;
+        // Pin every connection for this host to the validated address; the Host header and TLS
+        // server name still come from the URL.
+        builder = builder.resolve(&host, address);
+        if !target.secure && request.allow_insecure {
+            // The URL already carries http://; no TLS override is needed.
         }
         let client = builder
             .build()

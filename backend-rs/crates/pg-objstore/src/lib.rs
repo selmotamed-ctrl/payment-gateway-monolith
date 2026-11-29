@@ -25,4 +25,4 @@ pub use sdk::{
     retention_until, validate_stage, ConfidentialityTier, GcCandidate, GcDecision, NamespacePolicy,
     StageError, StorageHolderType, StorageNamespace, StorageObjectStatus,
 };
-pub use sniff::{detect_mime, is_executable, DetectedKind};
+pub use sniff::{detect_mime, detect_mime_type, is_executable, DetectedKind};

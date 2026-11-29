@@ -16,6 +16,7 @@
 //! | `POST /commission-profiles`, `/commission-profiles/:id/expire` | `admin.ts:18808`, `:18895` |
 //! | `POST /velocity-rules`, `/velocity-rules/:id/deactivate` | `admin.ts:19075`, `:18996` |
 //! | `POST /gateway-inquiries/:id/{cancel,run-now,retry}` | `admin.ts:11998`, `:12051`, `:12097` |
+//! | `GET /gateways/ai-transcript`, `POST /gateways/spec-{verify,import}` | `admin.ts:12889`, `:12932`, `:12939` (implemented in `admin_writes/spec_importer.rs` on top of `pg-spec-importer`) |
 //!
 //! Preserved contracts:
 //!
@@ -36,13 +37,13 @@
 //! - every money/percentage value is `rust_decimal::Decimal` parsed from the zod regex; the stored
 //!   percentage is a fraction (`0.030000` = 3%) exactly as TS stores it.
 //!
-//! ## Documented deferrals (precise reasons)
+//! ## Implemented AI onboarding path
 //!
-//! - `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, `POST /gateways/spec-import`:
-//!   the 3,089-line `core-back/engine/specImporter/{specSchema,specValidator,SpecSimulator,
-//!   SpecMaterializer,TranscriptBuilder}.ts` has no Rust port and no committed transcript artefact
-//!   (the kit embeds `generatedAt`), so a faithful answer cannot be produced here. They answer
-//!   `501 NOT_IMPLEMENTED_ROUTE` with the reason.
+//! `GET /gateways/ai-transcript`, `POST /gateways/spec-verify` and `POST /gateways/spec-import`
+//! are implemented in `admin_writes/spec_importer.rs` on top of `pg-spec-importer`: the transcript
+//! embeds the committed `z.toJSONSchema` artefact, verify runs the four layers, and import
+//! re-verifies inside one transaction, writes the DRAFT/PAUSED rows, seals the credentials, runs
+//! the post-commit credential probe and audits `GATEWAY_SPEC_IMPORTED`. They are not 501 stubs.
 //!
 //! Deviation candidates (also reported to the coordinator): validation returns the first zod issue
 //! instead of the full issue list; a malformed UUID path segment is `400 INVALID_BODY` rather than
@@ -59,9 +60,9 @@
 //!
 //! ## Dry run, suite, credential check and route probe
 //!
-//! [`mock_gateway`] is the port of `MockGatewayServer.ts` (see its module documentation). It is
-//! reached through `#[path]` because `lib.rs` is registered by the coordinator; the crate-level
-//! `pub mod mock_gateway;` replaces the `#[path]` declaration without touching this module.
+//! [`mock_gateway`] is the port of `MockGatewayServer.ts` (see its module documentation). It is a
+//! crate-level public module (`pub mod mock_gateway;` in `lib.rs`) and also provides the real
+//! loopback HTTP server for the P8-T06 harness.
 //!
 //! - `POST /gateway-versions/:vid/dry-run` walks the eight engine phases, materialises the stored
 //!   flow of each phase through `PgFlowProvider`, executes the steps with `StepExecutor` and the
@@ -6982,6 +6983,70 @@ async fn record_credential_verdict(
         .map_err(db)?;
     }
     Ok(())
+}
+
+/// Runs the post-import credential probe and returns the TS `credentialCheck` body.
+///
+/// The TS import route calls `platform.credentialCheck.verify(..., { gatewayVersionId })` after the
+/// draft is committed and catches every failure as `{status: "FAILING", reason}`. This helper does
+/// the same: the draft is never lost, the verdict is recorded on the credential set, and the HTTP
+/// response stays `201`.
+pub(crate) async fn probe_credential_set_for_import(
+    state: &AppState,
+    credential_set_id: Uuid,
+    gateway_id: Uuid,
+    gateway_version_id: Uuid,
+) -> Value {
+    let env: Option<String> =
+        match sqlx::query_scalar("SELECT env::text FROM credential_sets WHERE id = $1")
+            .bind(credential_set_id)
+            .fetch_optional(&state.pools.main)
+            .await
+        {
+            Ok(env) => env,
+            Err(error) => {
+                return json!({
+                    "status": "FAILING",
+                    "reason": format!("The credential set could not be loaded: {error}"),
+                })
+            }
+        };
+    let Some(env) = env else {
+        return json!({
+            "status": "FAILING",
+            "reason": "The credential set does not exist",
+        });
+    };
+    let verdict = match credential_verdict(
+        state,
+        credential_set_id,
+        gateway_id,
+        &env,
+        Some(&gateway_version_id.to_string()),
+    )
+    .await
+    {
+        Ok(verdict) => verdict,
+        Err(error) => {
+            return json!({ "status": "FAILING", "reason": error.message });
+        }
+    };
+    if let Err(error) =
+        record_credential_verdict(&state.pools.main, credential_set_id, &verdict).await
+    {
+        return json!({ "status": "FAILING", "reason": error.message });
+    }
+    match &verdict.reason {
+        Some(reason) => json!({
+            "status": verdict.status,
+            "method": verdict.method,
+            "reason": reason,
+        }),
+        None => json!({
+            "status": verdict.status,
+            "method": verdict.method,
+        }),
+    }
 }
 
 /// One route-health probe (`RouteHealthProbeResult`).

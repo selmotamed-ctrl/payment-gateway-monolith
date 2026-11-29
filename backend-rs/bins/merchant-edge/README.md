@@ -205,8 +205,11 @@ process environment.
 - **404**: `{"code":"NOT_FOUND","message":"No route matches <METHOD> <path>"}`.
 - **Limiters**: one shared fixed-window map per process (not per ntex worker). Auth failures are
   counted per account+IP and per account ceiling (5×), successful requests are released
-  (`skipSuccessfulRequests`). 429 bodies are the TS messages; uploads/API/external also carry
-  `RateLimit-Limit`/`RateLimit-Remaining` (+`Retry-After` when refused).
+  (`skipSuccessfulRequests`). 429 bodies are the TS messages. Limiters keyed by address use
+  `ipKeyGenerator(ip)` (IPv4 exact, IPv6 grouped by `/56`). Refusals from a
+  `standardHeaders: true` limiter carry the draft-6 set
+  `RateLimit-Policy`/`-Limit`/`-Remaining`/`-Reset` plus `Retry-After`; the per-account failure
+  limiters and the per-address external ceiling are `standardHeaders: false` and carry none.
 - **Sessions**: `pg_merchant_session`, `Path=/api/v1/merchant`, `HttpOnly; SameSite=Strict`,
   `Secure` unless disabled, `Max-Age=43200`. Cookie-authenticated unsafe methods need
   `x-pg-csrf: 1`; login/MFA/register/verify-identity/google are exempt; an explicit
@@ -233,7 +236,12 @@ process environment.
   `/internal/sandbox/fake-rails/*`; list/create routes keep `/internal/merchant*` **on the
   sandbox pool**. `/mirror/*` always uses `/internal/merchant*` on the sandbox pool and relays
   the raw body with `content-type`/`content-disposition`. An unset sandbox pool is
-  `503 SANDBOX_NODE_UNAVAILABLE`; there is no fallback to Live.
+  `503 SANDBOX_NODE_UNAVAILABLE`; there is no fallback to Live. A `/mirror/pos/screens/:code/stream`
+  relay stays on the sandbox pool (the plane is explicit, never inferred from the credential, so a
+  merchant session JWT cannot silently stream Live data into the Studio).
+- **Body limit**: 2 MiB (`MAX_JSON_BODY_BYTES`) for every JSON route, except the exact
+  `^/api/v1/merchant/sandbox/mirror/report-engine(/|$)` namespace which gets 24 MiB — a lookalike
+  path such as `report-engineers` keeps the portal budget.
 - **SSE/streams**: POS screen streams and dispute attachment downloads stream through with
   `content-type` (from core), `cache-control: no-cache, no-transform`, `connection: keep-alive`,
   `x-accel-buffering: no`; `MAX_STREAMS_PER_IP` limits concurrent streams; the upstream is
@@ -254,7 +262,7 @@ exact path/method/query/headers/body the edge would send:
 | `tests/inventory.rs` | exact coverage of the 106 merchant entries of `edge-routes.json` (105 API + `/health`) and no invented route except the documented `/sandbox/{*rest}` wildcard |
 | inline `#[cfg(test)]` | `api/contract.ts` (mappers), `lib/zReady` (validation/transforms), `lib/authLimiters.ts` (failure-only budgets), `lib/coreInternalClient.ts` (pool selection, header safety, JSON parsing), `api/sandboxProxy.ts` (`proxyPath`), `api/upload.ts` (magic/size/type) |
 
-`cargo test -p merchant-edge` runs 153 tests (103 library, 1 binary, 49 integration).
+`cargo test -p merchant-edge` runs 160 tests (106 library, 1 binary, 53 integration).
 
 ## Deviations from the TypeScript edge
 
@@ -297,7 +305,10 @@ in `backend-rs/DEVIATIONS.md`; this file is the P2-T04 report).
     TLS is pinned to 1.3 in both directions.
 15. **`CORE_RESPONSE_TOO_LARGE` message** is the exact TS text
     ("Core response exceeded the edge size limit") instead of the pool's size-annotated variant.
-16. **`ipKeyGenerator` IPv6 grouping** is /56 as in express-rate-limit v8; IPv4 keys are plain.
+16. **`ipKeyGenerator` IPv6 grouping** is /56 as in express-rate-limit v8 and shared with the
+    admin/checkout edges (`pg_edge::rate_limit::ip_key`, masked address without a `/56` suffix);
+    IPv4 keys are plain. The `RateLimit-*`/`Retry-After` set is emitted on the 429 only, not on
+    every response like `express-rate-limit`.
 
 ## Missing dependencies
 

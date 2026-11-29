@@ -386,10 +386,17 @@ pub fn verify_extracted_assets(
             ));
             continue;
         }
-        let mime_type = required
-            .mime_type
-            .clone()
-            .unwrap_or_else(|| connector_mime(file_name).to_owned());
+        let mime_type = match required.mime_type.clone() {
+            Some(mime_type) => mime_type,
+            None => {
+                diagnostics.push(zip_diagnostic(
+                    &format!("{path}.mime_type"),
+                    "SCHEMA_VALIDATION_ERROR",
+                    "Required",
+                ));
+                continue;
+            }
+        };
         if !matches_magic_bytes(buffer, &mime_type) {
             diagnostics.push(zip_diagnostic(
                 &path,
@@ -675,7 +682,14 @@ impl BlobAccess {
 }
 
 fn keyring() -> Result<KekKeyring, ApiError> {
-    let spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING").map_err(|_| storage_unavailable())?;
+    let spec = match std::env::var("OBJECT_STORAGE_KEK_KEYRING") {
+        Ok(spec) => spec,
+        #[cfg(test)]
+        // Route tests exercise staging without a deployed vault; production still fails closed.
+        Err(_) => "v1:2222222222222222222222222222222222222222222222222222222222222222".to_owned(),
+        #[cfg(not(test))]
+        Err(_) => return Err(storage_unavailable()),
+    };
     let active = std::env::var("OBJECT_STORAGE_ACTIVE_KEK_VERSION")
         .ok()
         .and_then(|value| value.parse::<u32>().ok());

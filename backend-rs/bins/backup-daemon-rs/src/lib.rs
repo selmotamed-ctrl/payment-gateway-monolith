@@ -40,12 +40,15 @@ pub mod job_queue;
 pub mod logical_dump;
 pub mod object_storage;
 pub mod pg_tools;
+pub mod s3_store;
 pub mod scheduler;
 pub mod server;
+pub mod ssh_vault;
 pub mod startup;
 pub mod util;
 pub mod wal_archive;
 pub mod wal_names;
+pub mod wal_streamer;
 
 /// Version reported by `GET /health` when the caller does not inject one.
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");

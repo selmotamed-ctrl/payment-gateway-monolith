@@ -15,8 +15,48 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use redis::aio::ConnectionManager;
+
 /// Maximum entries of the per-process fallback before it drops the oldest half.
 pub const MEMORY_MAX_ENTRIES: usize = 20_000;
+
+/// Redis-backed auth state (`RedisAuthStateStore` in `core-back/lib/auth/sharedState.ts`).
+///
+/// This carries the shared flag primitive used by cross-instance guards. The bounded
+/// [`MemoryAuthState`] remains the fallback for a deployment without `REDIS_URL`.
+#[derive(Debug, Clone)]
+pub struct RedisAuthState {
+    connection: ConnectionManager,
+}
+
+impl RedisAuthState {
+    #[must_use]
+    pub fn new(connection: ConnectionManager) -> Self {
+        Self { connection }
+    }
+
+    /// `SET key 1 NX PX ttl`: `true` only when this caller created the flag.
+    ///
+    /// One atomic round trip, unlike the TS `flagRemainingMs` then `setFlag` pair, so two core
+    /// instances can never both acquire the same window.
+    ///
+    /// # Errors
+    /// Returns the Redis error when the command cannot be executed. The caller decides whether
+    /// that is a fail-open or fail-closed condition; a cooldown must fail closed.
+    pub async fn set_flag_nx(&self, key: &str, ttl_ms: u64) -> Result<bool, redis::RedisError> {
+        let mut connection = self.connection.clone();
+        let ttl_ms = i64::try_from(ttl_ms.max(1)).unwrap_or(i64::MAX);
+        let result: Option<String> = redis::cmd("SET")
+            .arg(key)
+            .arg("1")
+            .arg("NX")
+            .arg("PX")
+            .arg(ttl_ms)
+            .query_async(&mut connection)
+            .await?;
+        Ok(result.is_some())
+    }
+}
 
 pub const SCOPE_LOGIN_ID: &str = "login-id";
 pub const SCOPE_LOGIN_PAIR: &str = "login-pair";

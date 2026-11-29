@@ -36,9 +36,23 @@ pub const HOP_BY_HOP_HEADERS: [&str; 10] = [
 
 /// Response headers the edge relays to its client.
 ///
-/// Port of the relay loops (`admin-back/api/forward.ts:103`, `:150`;
-/// `merchant-back/api/sandboxProxy.ts:148`).
+/// Port of the JSON forwarder's relay loop (`admin-back/api/forward.ts` `coreForward`):
+/// `x-pg-served-by` and `x-pg-min-lsn` only.
 pub const RELAYED_RESPONSE_HEADERS: [&str; 2] = ["x-pg-served-by", "x-pg-min-lsn"];
+
+/// Response headers the edge relays for a byte-for-byte (raw) forward.
+///
+/// Port of the raw forwarder's relay loop (`admin-back/api/forward.ts` `coreForwardRaw`). The two
+/// extra headers carry the media type and download filename, so a route that returns an export,
+/// a report or an object-storage asset must use these; relaying only
+/// [`RELAYED_RESPONSE_HEADERS`] would serve a CSV or PDF as an untyped body with no filename.
+pub const RAW_RELAYED_RESPONSE_HEADERS: [&str; 5] = [
+    "content-type",
+    "content-disposition",
+    "x-content-sha256",
+    "x-pg-served-by",
+    "x-pg-min-lsn",
+];
 
 /// An ordered, case-insensitive header list that keeps the wire order stable.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -283,7 +297,29 @@ pub fn prepare_request_headers(
 /// Select the two response headers an edge relays to its client.
 #[must_use]
 pub fn relay_headers(response: &HeaderSet) -> Vec<(String, String)> {
-    RELAYED_RESPONSE_HEADERS
+    select_relay_headers(response, &RELAYED_RESPONSE_HEADERS)
+}
+
+/// Select the five response headers a raw (byte-for-byte) forward relays.
+#[must_use]
+pub fn relay_raw_headers(response: &HeaderSet) -> Vec<(String, String)> {
+    select_relay_headers(response, &RAW_RELAYED_RESPONSE_HEADERS)
+}
+
+/// Select the relayed headers from an `http::HeaderMap` (the executor's response type).
+#[must_use]
+pub fn relay_from_header_map(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    select_relay_from_header_map(headers, &RELAYED_RESPONSE_HEADERS)
+}
+
+/// Select the raw-forward relayed headers from an `http::HeaderMap`.
+#[must_use]
+pub fn relay_raw_from_header_map(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    select_relay_from_header_map(headers, &RAW_RELAYED_RESPONSE_HEADERS)
+}
+
+fn select_relay_headers(response: &HeaderSet, names: &[&str]) -> Vec<(String, String)> {
+    names
         .iter()
         .filter_map(|name| {
             response
@@ -293,10 +329,11 @@ pub fn relay_headers(response: &HeaderSet) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Select the relayed headers from an `http::HeaderMap` (the executor's response type).
-#[must_use]
-pub fn relay_from_header_map(headers: &http::HeaderMap) -> Vec<(String, String)> {
-    RELAYED_RESPONSE_HEADERS
+fn select_relay_from_header_map(
+    headers: &http::HeaderMap,
+    names: &[&str],
+) -> Vec<(String, String)> {
+    names
         .iter()
         .filter_map(|name| {
             headers
@@ -477,15 +514,34 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_relay_headers_are_selected() {
+    fn raw_relay_keeps_the_media_type_and_download_name() {
         let response = HeaderSet::from_pairs(&[
+            ("content-type", "text/csv; charset=utf-8"),
+            ("content-disposition", "attachment; filename=\"export.csv\""),
+            ("x-content-sha256", "abc123"),
             ("x-pg-served-by", "core-1"),
             ("x-pg-min-lsn", "0/16B6C50"),
-            ("x-request-id", "req-1"),
-            ("content-type", "application/json"),
+            ("x-request-id", "req-3"),
+            ("set-cookie", "session=leak"),
         ]);
+        let relayed = relay_raw_headers(&response);
+        assert_eq!(relayed.len(), 5);
+        assert!(relayed.contains(&(
+            "content-type".to_owned(),
+            "text/csv; charset=utf-8".to_owned()
+        )));
+        assert!(relayed.contains(&(
+            "content-disposition".to_owned(),
+            "attachment; filename=\"export.csv\"".to_owned()
+        )));
+        assert!(relayed.contains(&("x-content-sha256".to_owned(), "abc123".to_owned())));
+        assert!(!relayed.iter().any(|(name, _)| name == "x-request-id"));
+        assert!(!relayed.iter().any(|(name, _)| name == "set-cookie"));
+
+        // The JSON forwarder still relays only the two trace headers.
+        let json = relay_headers(&response);
         assert_eq!(
-            relay_headers(&response),
+            json,
             vec![
                 ("x-pg-served-by".to_owned(), "core-1".to_owned()),
                 ("x-pg-min-lsn".to_owned(), "0/16B6C50".to_owned()),
@@ -494,23 +550,24 @@ mod tests {
 
         let mut map = http::HeaderMap::new();
         map.insert(
-            "x-pg-served-by",
-            "core-2".parse::<http::HeaderValue>().expect("value"),
+            "content-type",
+            "application/pdf"
+                .parse::<http::HeaderValue>()
+                .expect("value"),
         );
         map.insert(
-            "x-pg-min-lsn",
-            "1/2".parse::<http::HeaderValue>().expect("value"),
+            "content-disposition",
+            "attachment; filename=\"report.pdf\""
+                .parse::<http::HeaderValue>()
+                .expect("value"),
         );
         map.insert(
             "x-request-id",
-            "req-2".parse::<http::HeaderValue>().expect("value"),
+            "req-4".parse::<http::HeaderValue>().expect("value"),
         );
-        assert_eq!(
-            relay_from_header_map(&map),
-            vec![
-                ("x-pg-served-by".to_owned(), "core-2".to_owned()),
-                ("x-pg-min-lsn".to_owned(), "1/2".to_owned()),
-            ]
-        );
+        let raw = relay_raw_from_header_map(&map);
+        assert_eq!(raw.len(), 2);
+        assert_eq!(raw[0].0, "content-type");
+        assert!(relay_from_header_map(&map).is_empty());
     }
 }

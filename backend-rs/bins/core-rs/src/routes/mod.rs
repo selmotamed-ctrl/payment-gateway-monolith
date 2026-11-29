@@ -250,9 +250,11 @@ pub async fn authorize(
     let principal = match route.policy.authn {
         Authn::None => None,
         Authn::Session | Authn::ApiToken | Authn::SessionOrApiToken => {
+            // `authenticate_request` supplies the client IP for an API token's allow-list and the
+            // verified edge CN for a forwarded address; `authenticate(headers, …)` cannot.
             let principal = state
                 .auth
-                .authenticate(request.headers(), chrono::Utc::now())
+                .authenticate_request(request, chrono::Utc::now())
                 .await?;
             if route.policy.authn == Authn::ApiToken
                 && principal.kind != pg_domain_auth::PrincipalKind::ApiToken
@@ -278,6 +280,20 @@ pub async fn authorize(
                     .map_err(crate::auth::api_error)?;
             }
         }
+        // S-SEC-02: a merchant-shaped principal must carry its merchant binding even when the
+        // handler does not pass a resource id.
+        if route.policy.merchant_scope == pg_http::ScopeRule::Required {
+            let _ = common::require_merchant_scope(Some(principal))?;
+        }
+        // S-SEC-04 runs before the authority check so an incomplete second factor cannot be used
+        // to probe which authorities a route requires.
+        crate::security::mfa::require_route_mfa(
+            &state.auth,
+            request,
+            principal,
+            chrono::Utc::now(),
+        )
+        .await?;
         principal
             .require_authorities(
                 &route
@@ -288,15 +304,6 @@ pub async fn authorize(
                     .collect::<Vec<_>>(),
             )
             .map_err(crate::auth::api_error)?;
-        // S-SEC-04: a staff session (and the sensitive merchant families) must prove it completed
-        // the second factor, not only at login. API tokens are exempt inside the helper.
-        crate::security::mfa::require_route_mfa(
-            &state.auth,
-            request,
-            principal,
-            chrono::Utc::now(),
-        )
-        .await?;
     }
     Ok(principal)
 }

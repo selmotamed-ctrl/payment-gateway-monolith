@@ -131,24 +131,35 @@ impl FlowStore for MemoryStore {
         patch: AttemptPatch,
     ) -> Result<Attempt, StoreError> {
         let now = self.clock.now();
+        let release_claim = patch.clear_substatus;
         let mut state = self
             .inner
             .lock()
             .map_err(|_| StoreError::Backend("store lock poisoned".to_owned()))?;
-        let attempt = state
-            .attempts
-            .get_mut(attempt_id)
-            .ok_or_else(|| StoreError::NotFound(attempt_id.to_owned()))?;
-        if let Some(expected) = patch.expected_status {
-            if attempt.status != expected {
-                return Err(StoreError::StateConflict {
-                    expected: expected.as_str().to_owned(),
-                    observed: attempt.status.as_str().to_owned(),
-                });
+        {
+            let attempt = state
+                .attempts
+                .get_mut(attempt_id)
+                .ok_or_else(|| StoreError::NotFound(attempt_id.to_owned()))?;
+            if let Some(expected) = patch.expected_status {
+                if attempt.status != expected {
+                    return Err(StoreError::StateConflict {
+                        expected: expected.as_str().to_owned(),
+                        observed: attempt.status.as_str().to_owned(),
+                    });
+                }
             }
+            patch.apply(attempt, now);
         }
-        patch.apply(attempt, now);
-        Ok(attempt.clone())
+        // Clearing the `FINALIZING` marker releases the claim, exactly like the database row.
+        if release_claim {
+            state.finalize_claims.remove(attempt_id);
+        }
+        state
+            .attempts
+            .get(attempt_id)
+            .cloned()
+            .ok_or_else(|| StoreError::NotFound(attempt_id.to_owned()))
     }
 
     async fn claim_finalize(
@@ -160,12 +171,22 @@ impl FlowStore for MemoryStore {
             .inner
             .lock()
             .map_err(|_| StoreError::Backend("store lock poisoned".to_owned()))?;
-        let attempt = state
-            .attempts
-            .get(attempt_id)
-            .ok_or_else(|| StoreError::NotFound(attempt_id.to_owned()))?;
-        if attempt.status != expected_status {
-            return Ok(false);
+        let claimed = state.finalize_claims.contains(attempt_id);
+        {
+            let attempt = state
+                .attempts
+                .get_mut(attempt_id)
+                .ok_or_else(|| StoreError::NotFound(attempt_id.to_owned()))?;
+            if attempt.status != expected_status {
+                return Ok(false);
+            }
+            // The database claim is `substatus = 'FINALIZING'` and refuses to claim twice while the
+            // marker is present; the in-memory store models both halves so an engine test sees the
+            // production single-writer rule.
+            if claimed || attempt.substatus.as_deref() == Some("FINALIZING") {
+                return Ok(false);
+            }
+            attempt.substatus = Some("FINALIZING".to_owned());
         }
         Ok(state.finalize_claims.insert(attempt_id.to_owned()))
     }
@@ -261,6 +282,7 @@ pub struct MemorySlots {
     releases: Mutex<Vec<String>>,
     commits: Mutex<u32>,
     reservations: Mutex<u32>,
+    failures: Mutex<u32>,
 }
 
 impl Default for MemorySlots {
@@ -278,6 +300,14 @@ impl MemorySlots {
             releases: Mutex::new(Vec::new()),
             commits: Mutex::new(0),
             reservations: Mutex::new(0),
+            failures: Mutex::new(0),
+        }
+    }
+
+    /// Makes the next `commit` fail, as the database does when its transaction rolls back.
+    pub fn fail_next_commit(&self) {
+        if let Ok(mut failures) = self.failures.lock() {
+            *failures += 1;
         }
     }
 
@@ -362,6 +392,21 @@ impl SlotStore for MemorySlots {
     }
 
     async fn commit(&self, attempt: &Attempt) -> Result<SlotCommit, StoreError> {
+        let injected = self
+            .failures
+            .lock()
+            .map(|mut failures| {
+                if *failures > 0 {
+                    *failures -= 1;
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if injected {
+            return Err(StoreError::Backend("slot commit failed".to_owned()));
+        }
         let Some(link_id) = attempt.link_id.clone() else {
             return Ok(SlotCommit::committed());
         };

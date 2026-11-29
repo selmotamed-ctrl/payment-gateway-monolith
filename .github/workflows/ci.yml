@@ -53,13 +53,48 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Seed snapshots are current (P9-T05)
         run: bun backend-rs/tools/seed-snapshot/gen.ts --check
+      - name: Report authoring transcripts are current (P8-T01)
+        run: bun backend-rs/tools/report-transcripts/gen.ts --check
+      - name: Route parity ledger and PARITY.md are current (P0-T10)
+        run: bun backend-rs/tools/parity/parity-md.ts --check --strict
 
   rust:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: backend-rs
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_DB: payment_gateway_monolith_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
+      AUDIT_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_audit_test
+      LOG_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_log_test
+      STORAGE_TEST_REDIS_URL: redis://127.0.0.1:56379
+      SCHEMA_GATE_DB_TESTS: "1"
+      REQUIRE_DB_TESTS: "1"
+      EXECUTION_PLANE: LIVE
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
@@ -70,12 +105,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend-rs
+      - name: Install cargo-nextest and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --workspace
+      - name: Dependency policy
+        run: cargo deny check
+      - name: Create the audit and log databases
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE payment_gateway_audit_test'
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE payment_gateway_log_test'
+      - name: Apply migrations to the test databases
+        run: |
+          cargo run -p core-rs -- migrate deploy
+          cargo run -p core-rs -- migrate audit deploy
+          cargo run -p core-rs -- migrate log deploy
+      - name: Test (all targets, live PostgreSQL + Redis)
+        run: cargo nextest run --workspace --no-fail-fast
+      - name: Doc tests
+        run: cargo test --workspace --doc
 
   ui:
     runs-on: ubuntu-latest

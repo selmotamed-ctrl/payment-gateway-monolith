@@ -302,6 +302,7 @@ pub enum MetaValue {
 
 /// `SearchResultItem` (`SearchHit` in the port).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub id: String,
     pub title: String,
@@ -387,6 +388,60 @@ pub struct SearchResponse {
     pub total: usize,
     /// True when at least one provider failed (`allSettled` rejected).
     pub partial: bool,
+}
+
+/// One provider group of the TS `GlobalSearchResponse` (`SearchResultGroup`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchGroup {
+    /// The provider wire type (`type` in the TS response).
+    #[serde(rename = "type")]
+    pub search_type: SearchType,
+    /// The provider's ranked, sanitised items. The group carries no score or provider on each hit.
+    pub items: Vec<SearchHit>,
+    /// True when the provider produced more than `limit` candidates (`rankAndSliceCandidates`).
+    pub truncated: bool,
+}
+
+/// The exact TS `GlobalSearchResponse` shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSearchResponse {
+    pub query: String,
+    /// Only providers with at least one item, in registry execution order.
+    pub groups: Vec<SearchGroup>,
+    /// The sum of every group's item count, not the candidate count.
+    pub total: usize,
+    /// `Math.max(1, Math.round(performance.now() - startedAt))`.
+    pub took_ms: u64,
+    /// True only when at least one provider query failed.
+    pub partial: bool,
+}
+
+impl GlobalSearchResponse {
+    /// Builds the response from groups.
+    #[must_use]
+    pub fn new(
+        query: impl Into<String>,
+        groups: Vec<SearchGroup>,
+        took_ms: u64,
+        partial: bool,
+    ) -> Self {
+        let total = groups.iter().map(|group| group.items.len()).sum();
+        Self {
+            query: query.into(),
+            groups,
+            total,
+            took_ms,
+            partial,
+        }
+    }
+
+    /// True when no provider returned an item.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
 }
 
 impl SearchResponse {

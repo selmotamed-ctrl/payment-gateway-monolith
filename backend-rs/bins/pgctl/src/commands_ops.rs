@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pg_deploy_config::{load_toml_file, Host, ImplKind, PgctlConfig};
@@ -103,9 +104,36 @@ pub struct HostSteps {
     pub steps: Vec<Step>,
 }
 
-/// Steps for installing one Rust service.
+/// One `LoadCredential` file the install step must write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialFile {
+    /// File name under `/etc/pg/credentials/<service>/`.
+    pub name: String,
+    /// Mode (0400).
+    pub mode: u32,
+    /// Content (certificate, key or secret value). Never printed by `Step::render`.
+    pub data: Vec<u8>,
+}
+
+/// Steps for installing one Rust service (test-only credential-free form).
+#[cfg(test)]
 #[must_use]
 pub fn install_steps(service: &PlannedService, unit: &str) -> Vec<Step> {
+    install_steps_with_credentials(service, unit, &[])
+}
+
+/// Steps for installing one Rust service, writing its `LoadCredential` files first.
+///
+/// systemd refuses to start a unit whose `LoadCredential=` path is missing, so the credentials are
+/// uploaded (0400, root-owned) before `enable --now` and verified after. The caller resolves the
+/// bytes from the PKI directory and the secrets store; [`install_steps`] is the credential-free
+/// form used by the dry-run tests.
+#[must_use]
+pub fn install_steps_with_credentials(
+    service: &PlannedService,
+    unit: &str,
+    credentials: &[CredentialFile],
+) -> Vec<Step> {
     let name = &service.name;
     let unit_path = format!("/etc/systemd/system/{}.service", service.systemd_unit);
     let mut steps = vec![
@@ -137,6 +165,24 @@ pub fn install_steps(service: &PlannedService, unit: &str) -> Vec<Step> {
         0o644,
         unit.as_bytes().to_vec(),
     ));
+    for credential in credentials {
+        let remote = format!("/etc/pg/credentials/{name}/{}", credential.name);
+        steps.push(Step::upload(
+            "upload-credential",
+            format!("upload {remote} (LoadCredential {})", credential.name),
+            remote,
+            credential.mode,
+            credential.data.clone(),
+        ));
+    }
+    if !credentials.is_empty() {
+        steps.push(Step::script(
+            "verify-credentials",
+            "verify every LoadCredential file exists, is root-owned and is not group/world readable",
+            true,
+            credential_check_script(name, credentials),
+        ));
+    }
     steps.push(Step::script(
         "daemon-reload",
         "systemctl daemon-reload",
@@ -165,6 +211,105 @@ pub fn install_steps(service: &PlannedService, unit: &str) -> Vec<Step> {
         ),
     ));
     steps
+}
+
+fn credential_check_script(service: &str, credentials: &[CredentialFile]) -> String {
+    let mut script = String::from("set -euo pipefail\n");
+    for credential in credentials {
+        let path = format!("/etc/pg/credentials/{service}/{}", credential.name);
+        script.push_str("test -s ");
+        script.push_str(&pg_deploy_plan::storage::render::shell_quote(&path));
+        script.push_str("\ntest \"$(stat -c '%U:%a' ");
+        script.push_str(&pg_deploy_plan::storage::render::shell_quote(&path));
+        script.push_str(")\" = \"root:");
+        script.push_str(&format!("{:o}", credential.mode));
+        script.push_str("\"\n");
+    }
+    script
+}
+
+/// Map a `LoadCredential` file name to its secret-store name.
+#[must_use]
+pub fn credential_secret_name(file: &str) -> Option<&'static str> {
+    match file {
+        "kms_master_key" => Some("KMS_MASTER_KEY"),
+        "backup_encryption_key" => Some("BACKUP_ENCRYPTION_KEY_HEX"),
+        "fake_rails_jwt_secret" => Some("FAKE_RAILS_JWT_SECRET"),
+        "fake_rails_seeder_token" => Some("FAKE_RAILS_SEEDER_TOKEN"),
+        "fake_rails_control_token" => Some("FAKE_RAILS_CONTROL_TOKEN"),
+        "object_storage_kek_keyring" => Some("OBJECT_STORAGE_KEK_KEYRING"),
+        _ => None,
+    }
+}
+
+/// Resolve every `LoadCredential` file of a service from the PKI directory and the secret store.
+///
+/// Fail closed: a missing certificate, an unmapped credential or an absent secret is an error, so
+/// a unit is never installed with a `LoadCredential=` path that systemd cannot read.
+pub fn resolve_credentials(
+    config: &PgctlConfig,
+    service: &str,
+    secrets_path: Option<&Path>,
+) -> Result<Vec<CredentialFile>, String> {
+    let wanted = pg_deploy_plan::credentials_for(service);
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pki_dir = util::expand_tilde(Path::new(&config.tls.pki_dir));
+    let store_path = secrets_path
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("PGCTL_SECRETS_FILE").map(PathBuf::from));
+    let mut store: Option<BTreeMap<String, String>> = None;
+    let mut files = Vec::with_capacity(wanted.len());
+    for credential in wanted {
+        let file = credential
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let data = if file.ends_with(".crt") || file.ends_with(".key") || file == "crl.pem" {
+            let path = pki_dir.join(&file);
+            std::fs::read(&path).map_err(|error| {
+                format!(
+                    "credential {} needs {}: {error} (run `pgctl pki issue` first)",
+                    credential.id,
+                    path.display()
+                )
+            })?
+        } else {
+            let name = credential_secret_name(&file).ok_or_else(|| {
+                format!(
+                    "credential {} ({file}) has no secret mapping",
+                    credential.id
+                )
+            })?;
+            if store.is_none() {
+                let path = store_path.as_deref().ok_or_else(|| {
+                    format!(
+                        "credential {} needs secret {name}; pass --secrets <PATH> (mode 0600)",
+                        credential.id
+                    )
+                })?;
+                let loaded = crate::secrets::SecretStore::load(path)?;
+                store = Some(loaded.values);
+            }
+            let values = store.as_ref().ok_or_else(|| "secret store".to_owned())?;
+            let value = values.get(name).ok_or_else(|| {
+                format!(
+                    "credential {} needs secret {name}, which is not in the store",
+                    credential.id
+                )
+            })?;
+            value.as_bytes().to_vec()
+        };
+        files.push(CredentialFile {
+            name: file,
+            mode: 0o400,
+            data,
+        });
+    }
+    Ok(files)
 }
 
 /// Steps for pushing a rendered artefact to every host that consumes it.
@@ -441,23 +586,36 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
         ));
     }
     let unit = render_systemd_unit(service);
-    let steps = install_steps(service, &unit);
+    // Fail closed before any connection: systemd refuses a unit whose LoadCredential is missing,
+    // so the certificate/secret files are resolved (and refused when absent) here.
+    let credentials = match resolve_credentials(&config, &args.name, args.secrets.as_deref()) {
+        Ok(credentials) => credentials,
+        Err(message) => return Report::failure(message),
+    };
+    let steps = install_steps_with_credentials(service, &unit, &credentials);
     let host = service.host.clone();
     if !args.execute {
         let mut lines = vec![format!(
-            "install {} on {} ({} steps, dry run)",
+            "install {} on {} ({} steps, {} credential file(s), dry run)",
             args.name,
             host,
-            steps.len()
+            steps.len(),
+            credentials.len()
         )];
         for step in &steps {
             lines.push(format!("  {:<20} {}", step.id, step.description));
             lines.push(format!("  {:<20} {}", "", step.render()));
         }
-        lines.push(format!(
-            "note: install the LoadCredential files under /etc/pg/credentials/{}/ before --execute (pki/secrets, D4)",
-            args.name
-        ));
+        for credential in &credentials {
+            lines.push(format!(
+                "  {:<20} /etc/pg/credentials/{}/{} ({:04o}, {} bytes)",
+                "credential",
+                args.name,
+                credential.name,
+                credential.mode,
+                credential.data.len()
+            ));
+        }
         return Report::ok(lines);
     }
     let known = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
@@ -852,6 +1010,24 @@ mod tests {
         config
             .hosts
             .push(host("obj-1", Role::ObjectStorage, "10.0.0.60"));
+        // The install resolves the LoadCredential files before it prints anything.
+        let pki = dir.path().join("pki");
+        std::fs::create_dir_all(&pki).expect("pki");
+        for file in [
+            "internal-ca.crt",
+            "object-storage-daemon.crt",
+            "object-storage-daemon.key",
+        ] {
+            std::fs::write(pki.join(file), format!("fixture {file}")).expect("pki file");
+        }
+        config.tls.pki_dir = pki.display().to_string();
+        let secrets = dir.path().join("secrets.env");
+        crate::util::write_atomic(
+            &secrets,
+            b"OBJECT_STORAGE_KEK_KEYRING=fixture-kek-Qm7vR2xL9pT4\n",
+            0o600,
+        )
+        .expect("secrets");
         let config_path = dir.path().join("pgctl.toml");
         std::fs::write(&config_path, toml::to_string_pretty(&config).expect("toml"))
             .expect("config");
@@ -862,13 +1038,43 @@ mod tests {
             "--file",
             config_path.to_str().unwrap_or_default(),
             "pg-object-storage-daemon",
+            "--secrets",
+            secrets.to_str().unwrap_or_default(),
         ]));
         assert_eq!(report.exit, 0, "{report:?}");
         let text = report.stdout.join("\n");
         assert!(text.contains("create-credentials-dir"));
+        assert!(text.contains("upload-credential"));
         assert!(text.contains("LoadCredential"));
         assert!(text.contains("systemctl enable --now pg-object-storage-daemon"));
         assert!(text.contains("dry run"));
+        // Values never appear, only names and sizes.
+        assert!(!text.contains("fixture-kek"));
+    }
+
+    #[test]
+    fn service_install_fails_closed_without_credentials() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = config();
+        config.services.object_storage.implementation = ImplKind::Rs;
+        config
+            .hosts
+            .push(host("obj-1", Role::ObjectStorage, "10.0.0.60"));
+        config.tls.pki_dir = dir.path().join("missing-pki").display().to_string();
+        let config_path = dir.path().join("pgctl.toml");
+        std::fs::write(&config_path, toml::to_string_pretty(&config).expect("toml"))
+            .expect("config");
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "service",
+            "install",
+            "--file",
+            config_path.to_str().unwrap_or_default(),
+            "pg-object-storage-daemon",
+            "--execute",
+        ]));
+        assert_eq!(report.exit, 1, "{report:?}");
+        assert!(report.stderr.join("\n").contains("pgctl pki issue"));
     }
 
     #[test]

@@ -5,20 +5,21 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkerHealth {
     pub name: String,
     pub running: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_run_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The TS `WorkerHealthView` field is `lastTickAt` (not `lastRunAt`), and it is always present
+    /// on the wire as an ISO string or `null`.
+    pub last_tick_at: Option<String>,
     pub last_success_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     #[serde(default)]
     pub leader: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QueueHealth {
     pub enabled: bool,
     pub queued: u64,
@@ -73,13 +74,10 @@ impl CoreHealth {
         }
     }
 
-    /// Re-evaluate `msg`/`status` from worker health, like the TS health builder.
+    /// Re-evaluate `msg`/`status` like the TS `/health` handler: a disabled worker runtime or a
+    /// degraded/unreachable queue is degraded; per-worker errors are informational only.
     pub fn refresh_status(&mut self) {
-        let degraded = self.queue.degraded
-            || self
-                .workers
-                .iter()
-                .any(|worker| worker.running && worker.last_error.is_some());
+        let degraded = !self.queue.enabled || self.queue.degraded;
         self.msg = if degraded { "DEGRADED" } else { "OK" }.to_owned();
         self.status = if degraded { "degraded" } else { "ok" }.to_owned();
     }
@@ -114,22 +112,69 @@ impl EdgeHealth {
 mod tests {
     use super::*;
 
+    fn healthy_queue(enabled: bool) -> QueueHealth {
+        QueueHealth {
+            enabled,
+            queued: 0,
+            oldest_queued_age_ms: 0,
+            threshold_ms: 300_000,
+            degraded: false,
+            error: None,
+        }
+    }
+
     #[test]
-    fn worker_error_degrades() {
+    fn worker_errors_are_informational() {
+        // `core-back/index.ts`: "per-worker health (informational; does not change status)".
         let mut health = CoreHealth::healthy(
             "r1",
             "c1",
             vec![WorkerHealth {
                 name: "PollWorker".to_owned(),
                 running: true,
-                last_run_at: None,
+                last_tick_at: None,
                 last_success_at: None,
                 last_error: Some("boom".to_owned()),
                 leader: false,
             }],
         );
+        health.queue = healthy_queue(true);
+        health.refresh_status();
+        assert_eq!(health.status, "ok");
+        assert_eq!(health.msg, "OK");
+    }
+
+    #[test]
+    fn disabled_workers_or_a_degraded_queue_are_degraded() {
+        let mut health = CoreHealth::healthy("r1", "c1", Vec::new());
+        health.refresh_status();
+        assert_eq!(health.status, "degraded", "queue disabled");
+
+        health.queue = healthy_queue(true);
+        health.queue.degraded = true;
         health.refresh_status();
         assert_eq!(health.status, "degraded");
-        assert_eq!(health.msg, "DEGRADED");
+    }
+
+    #[test]
+    fn wire_names_are_camel_case_like_the_ts_health_payload() {
+        let queue = serde_json::to_value(healthy_queue(true)).expect("queue");
+        assert!(queue.get("oldestQueuedAgeMs").is_some());
+        assert!(queue.get("oldest_queued_age_ms").is_none());
+        assert!(queue.get("thresholdMs").is_some());
+        let worker = serde_json::to_value(WorkerHealth {
+            name: "PollWorker".to_owned(),
+            running: true,
+            last_tick_at: None,
+            last_success_at: None,
+            last_error: None,
+            leader: false,
+        })
+        .expect("worker");
+        assert!(worker.get("lastTickAt").is_some());
+        assert_eq!(worker["lastTickAt"], serde_json::Value::Null);
+        assert!(worker.get("lastError").is_some());
+        assert_eq!(worker["lastError"], serde_json::Value::Null);
+        assert!(worker.get("lastRunAt").is_none());
     }
 }

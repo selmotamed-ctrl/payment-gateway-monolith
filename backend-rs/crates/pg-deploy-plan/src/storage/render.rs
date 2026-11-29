@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 
 use super::settings::{
-    ClamavSettings, PgbouncerSettings, PostgresSettings, RedisEngine, RedisSettings,
+    ClamavSettings, ClientCertMode, PgbouncerSettings, PostgresSettings, RedisEngine, RedisSettings,
 };
 
 /// Header every managed file carries (chapter 7 §9).
@@ -130,13 +130,34 @@ pub fn postgres_conf(
 ///
 /// `app_sources` and `replication_sources` are IPv4/IPv6 literals; the planner validates them
 /// before rendering. There is deliberately no plain `host` rule.
+///
+/// Client certificates (D4-T02, S-SEC-06):
+/// - the **owner** role always gets `clientcert=verify-full` (migrations and maintenance connect
+///   directly with the owner certificate, so its CN can be checked);
+/// - the **app** role gets `clientcert=verify-full` unless a PgBouncer fronts it. One pooler
+///   certificate cannot match every pooled role, so the pooled rule degrades to `verify-ca`
+///   (chain verified, CN not matched) and the planner emits a `TLS_DOWNGRADE` warning;
+/// - loopback keeps `verify-ca`: a local `psql` is already on the host, and demanding a per-role
+///   client certificate there would lock out maintenance;
+/// - replication stays SCRAM-only: `pg_basebackup` has no client certificate.
 #[must_use]
 pub fn pg_hba(
     settings: &PostgresSettings,
     app_sources: &[String],
     replication_sources: &[String],
+    pooler_enabled: bool,
 ) -> String {
-    let client_cert = settings.client_cert.hba_suffix();
+    let owner_cert = settings.client_cert.hba_suffix();
+    let app_cert = match settings.client_cert {
+        ClientCertMode::VerifyFull if pooler_enabled => ClientCertMode::VerifyCa.hba_suffix(),
+        other => other.hba_suffix(),
+    };
+    let loopback_cert = match settings.client_cert {
+        ClientCertMode::Off => ClientCertMode::Off.hba_suffix(),
+        _ => ClientCertMode::VerifyCa.hba_suffix(),
+    };
+    let owner = &settings.roles.owner;
+    let app = &settings.roles.app;
     let mut lines = vec![
         "# managed by pgctl, do not edit".to_owned(),
         "# hostssl only: plaintext TCP is never allowed (S-SEC-06)".to_owned(),
@@ -145,20 +166,23 @@ pub fn pg_hba(
     for address in ["127.0.0.1", "::1"] {
         let mask = if address.contains(':') { "128" } else { "32" };
         lines.push(format!(
-            "hostssl all             all             {address}/{mask}            scram-sha-256{client_cert}"
+            "hostssl all             all             {address}/{mask}            scram-sha-256{loopback_cert}"
         ));
     }
     for source in app_sources {
         let mask = if source.contains(':') { "128" } else { "32" };
         lines.push(format!(
-            "hostssl all             all             {source}/{mask}            scram-sha-256{client_cert}"
+            "hostssl all             {owner:<15} {source}/{mask}            scram-sha-256{owner_cert}"
+        ));
+        lines.push(format!(
+            "hostssl all             {app:<15} {source}/{mask}            scram-sha-256{app_cert}"
         ));
     }
     let replication_role = &settings.roles.replication;
     for source in replication_sources {
         let mask = if source.contains(':') { "128" } else { "32" };
         lines.push(format!(
-            "hostssl replication     {replication_role}             {source}/{mask}            scram-sha-256"
+            "hostssl replication     {replication_role:<15} {source}/{mask}            scram-sha-256"
         ));
     }
     lines.push(String::new());
@@ -1084,12 +1108,26 @@ mod tests {
             &pg(),
             &["10.0.0.11".to_owned(), "10.0.0.21".to_owned()],
             &["10.0.0.22".to_owned()],
+            false,
         );
         assert!(!text.lines().any(|line| line.starts_with("host ")));
-        assert!(text.contains("hostssl all             all             10.0.0.11/32"));
+        assert!(text.contains("hostssl all             gw_core_user    10.0.0.11/32"));
+        assert!(text.contains("hostssl all             pgw_app_login   10.0.0.11/32"));
         assert!(text.contains("hostssl replication     gw_replicator"));
+        // Direct deployment: the owner and the app role both match the certificate CN.
+        assert!(text.contains("clientcert=verify-full"));
+        // Loopback stays verify-ca (local maintenance), so the file still contains it.
         assert!(text.contains("clientcert=verify-ca"));
         assert!(!text.contains("10.0.0.99"));
+
+        // A pooler cannot present a per-role certificate: the app rule degrades to verify-ca.
+        let pooled = pg_hba(&pg(), &["10.0.0.11".to_owned()], &[], true);
+        assert!(pooled.contains(
+            "hostssl all             pgw_app_login   10.0.0.11/32            scram-sha-256 clientcert=verify-ca"
+        ));
+        assert!(pooled.contains(
+            "hostssl all             gw_core_user    10.0.0.11/32            scram-sha-256 clientcert=verify-full"
+        ));
     }
 
     #[test]

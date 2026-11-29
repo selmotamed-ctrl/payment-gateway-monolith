@@ -1243,6 +1243,12 @@ async fn retention_deletes_only_rows_before_the_cutoff_and_respects_the_dry_run(
         .await
         .expect("detail change");
     }
+    // Deterministic count: clear only audit rows older than this test's old row, so a parallel
+    // test that is writing current audit rows is not affected.
+    let _ = sqlx::query("SELECT pgw_retention_purge('audit_log'::regclass, $1, 100000)")
+        .bind(old + chrono::Duration::days(1))
+        .execute(&pool)
+        .await;
     let old_audit = Uuid::now_v7();
     let new_audit = Uuid::now_v7();
     for (id, created_at) in [(old_audit, old), (new_audit, started)] {

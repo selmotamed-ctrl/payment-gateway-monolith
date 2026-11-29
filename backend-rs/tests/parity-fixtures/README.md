@@ -3,17 +3,19 @@
 Inputs for `backend-rs/tools/parity/replay.ts` and the P0-T11 database fixture helper.
 
 ```
-reads/
-  checkout.json      4 GET cases (payer link, attempt log, return redirect, certificate)
-  merchant.json      3 GET cases (payments, links, wallets)
-  admin.json         3 GET cases (dashboard overview, merchants, rails)
-generated/           optional output of `replay.ts --seed-from-inventory` (not committed)
-db/                  optional COMPACT pg_dump + manifest (CI artefact, not committed)
+reads/              edge read replay (10 curated cases, fake core)
+core-reads/         core read replay against a running TS/Rust core (mTLS)
+writes/             dual-database write scenarios (captured variables + db rules)
+generated/          optional output of `replay.ts --seed-from-inventory` (not committed)
+db/                 optional COMPACT pg_dump + manifest (CI artefact, not committed)
 ```
 
-The 10 read cases are the deterministic smoke set. They run against the fake core in
-`replay.ts` and are compared between the TS edge and the edge under test
-(`--ts-vs-ts` for the harness self-check).
+`reads/` is the deterministic edge smoke set for `replay.ts` (fake core).
+`core-reads/` is consumed by `read-replay.ts --surface core`: both cores must point at the same
+restored COMPACT fixture, and the runner only sends GET/HEAD.
+`writes/` is consumed by `write-replay.ts`: one ordered scenario, run once against A and once
+against B, then compared response-by-response and database-by-database. Adapt the template paths
+to the seeded link before a real run.
 
 ## Fixture format
 

@@ -123,12 +123,35 @@ impl PoolTuning {
 }
 
 /// One configured pool.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PoolSpec {
     pub kind: PoolKind,
     /// The URL exactly as configured (never logged; `DatabaseUrl::redacted` is used instead).
     pub url: String,
     pub tuning: PoolTuning,
+}
+
+impl std::fmt::Debug for PoolSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `DatabaseConfig`/`CoreConfig` derive Debug; never let a password reach a log line.
+        f.debug_struct("PoolSpec")
+            .field("kind", &self.kind)
+            .field("url", &redacted_url(&self.url))
+            .field("tuning", &self.tuning)
+            .finish()
+    }
+}
+
+fn redacted_url(raw: &str) -> String {
+    match url::Url::parse(raw) {
+        Ok(mut parsed) => {
+            if parsed.password().is_some() {
+                let _ = parsed.set_password(Some("[REDACTED]"));
+            }
+            parsed.to_string()
+        }
+        Err(_) => "<invalid-url>".to_owned(),
+    }
 }
 
 impl PoolSpec {
@@ -143,9 +166,9 @@ impl PoolSpec {
 
     /// sqlx connection options (password applied, UTC pinned through `after_connect`).
     ///
-    /// Private on purpose: sqlx's `Debug` prints the password, so the options never leave this
-    /// crate. [`connect_pool`] is the only consumer.
-    fn connect_options(&self) -> Result<PgConnectOptions, DbError> {
+    /// Crate-private on purpose: sqlx's `Debug` prints the password, so the options never leave
+    /// this crate. [`connect_pool`] and the leader-election probe are the only consumers.
+    pub(crate) fn connect_options(&self) -> Result<PgConnectOptions, DbError> {
         let parsed = self.database_url()?;
         let mut options = parsed.connect_options()?;
         if let Some(password) = parsed.password() {
@@ -286,7 +309,7 @@ impl EndpointIdentity {
         Some(Self {
             host,
             port: parsed.port().unwrap_or(5432),
-            database: parsed.path().trim_start_matches('/').to_owned(),
+            database: crate::url::percent_decode(parsed.path().trim_start_matches('/')),
         })
     }
 
@@ -365,5 +388,20 @@ mod tests {
         };
         let endpoint = EndpointIdentity::from_spec(&spec).expect("endpoint");
         assert_eq!(endpoint.display(), "127.0.0.1:6432/payment_gateway_prod");
+    }
+
+    #[test]
+    fn debug_never_prints_the_password() {
+        let spec = PoolSpec {
+            kind: PoolKind::Main,
+            url: "postgresql://user:super-secret@db:5432/app".to_owned(),
+            tuning: PoolTuning::default(),
+        };
+        let rendered = format!("{spec:?}");
+        assert!(!rendered.contains("super-secret"), "{rendered}");
+        assert!(rendered.contains("REDACTED"), "{rendered}");
+        let parsed = spec.database_url().expect("url");
+        let rendered = format!("{parsed:?}");
+        assert!(!rendered.contains("super-secret"), "{rendered}");
     }
 }

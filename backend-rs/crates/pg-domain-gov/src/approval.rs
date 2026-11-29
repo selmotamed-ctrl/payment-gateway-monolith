@@ -285,9 +285,12 @@ pub struct ApprovalOutcome {
     pub rejection_reason: Option<String>,
 }
 
-/// Enforce pending + unexpired + maker ≠ checker + checker authority + domain role, then decide.
+/// Enforce pending + (approve) unexpired + maker ≠ checker + checker authority + domain role, then
+/// decide.
 ///
-/// `rejection_reason` is required for [`ApprovalDecision::Reject`] and ignored for an approval.
+/// `rejection_reason` is required for [`ApprovalDecision::Reject`] and ignored for an approval. The
+/// pending/expiry pair mirrors the admin routes: both decisions need a DRAFT or PENDING_REVIEW row,
+/// but only the approve route checks `expiresAt`.
 pub fn decide(
     request: &ApprovalRequest,
     decision: ApprovalDecision,
@@ -343,12 +346,18 @@ pub fn decide_with(
             state: request.state,
         });
     }
-    // 7. Unexpired.
-    if request.is_expired(now) {
+    // 7. Unexpired, for an approval. The approve route refuses an expired request; the reject
+    // route does not check `expiresAt` (rejecting an expired request is harmless and keeps the
+    // queue clean), so a rejection must still be decidable after expiry.
+    if decision == ApprovalDecision::Approve && request.is_expired(now) {
         return Err(GovError::ApprovalExpired);
     }
-    // 8. The checker owns the subject's domain.
-    ensure_checker_role(request.subject_type, checker.role)?;
+    // 8. The checker owns the subject's domain. Only an approval executes the subject, and the TS
+    // reject route never calls `assertDomainChecker`: a rejection executes nothing, so any
+    // `approval:check` holder may send an approval back.
+    if decision == ApprovalDecision::Approve {
+        ensure_checker_role(request.subject_type, checker.role)?;
+    }
 
     match decision {
         ApprovalDecision::Approve => Ok(ApprovalOutcome {
@@ -358,7 +367,10 @@ pub fn decide_with(
         }),
         ApprovalDecision::Reject => {
             let reason = rejection_reason.map(str::trim).unwrap_or("");
-            if reason.is_empty() {
+            // The TS reject route validates `reason: z.string().min(2).max(2000)` before the
+            // transaction (`admin.ts:7371-7379`), so a one-character reason is a 400 `INVALID_BODY`,
+            // never a recorded decision. `.encode_utf16().count()` is Zod's `String#length`.
+            if reason.encode_utf16().count() < 2 {
                 return Err(GovError::RejectionReasonRequired);
             }
             Ok(ApprovalOutcome {
@@ -461,6 +473,18 @@ mod tests {
             None
         )
         .is_ok());
+
+        // A rejection executes nothing, so the domain role is not required (the TS reject route
+        // never reaches `assertDomainChecker`); FINANCE may reject an AML approval.
+        let rejected = decide(
+            &request,
+            ApprovalDecision::Reject,
+            &finance_checker(),
+            at(2026, 11, 28),
+            Some("belongs to another team"),
+        )
+        .expect("a non-domain checker may reject");
+        assert_eq!(rejected.decision_state, ApprovalState::Rejected);
     }
 
     #[test]
@@ -495,6 +519,18 @@ mod tests {
         .expect_err("expired");
         assert_eq!(error, GovError::ApprovalExpired);
         assert_eq!(error.code(), "APPROVAL_EXPIRED");
+
+        // The reject route does not test `expiresAt`: an expired request can still be rejected
+        // (the housekeeping worker closes whatever nobody rejects).
+        let outcome = decide(
+            &request,
+            ApprovalDecision::Reject,
+            &finance_checker(),
+            at(2026, 11, 28),
+            Some("superseded by a newer request"),
+        )
+        .expect("a rejection is allowed after expiry");
+        assert_eq!(outcome.decision_state, ApprovalState::Rejected);
     }
 
     #[test]
@@ -526,6 +562,16 @@ mod tests {
             Some("   "),
         )
         .expect_err("blank reason");
+        assert_eq!(error, GovError::RejectionReasonRequired);
+        // The TS route's Zod schema is `min(2)`, so a one-character reason is invalid there too.
+        let error = decide(
+            &request,
+            ApprovalDecision::Reject,
+            &checker,
+            at(2026, 11, 28),
+            Some("?"),
+        )
+        .expect_err("one-character reason");
         assert_eq!(error, GovError::RejectionReasonRequired);
 
         let outcome = decide(

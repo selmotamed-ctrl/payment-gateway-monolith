@@ -58,6 +58,9 @@ pub struct WorkerStalenessCheck {
     multiplier: f64,
     ignore: Vec<String>,
     priority: MonitorPriority,
+    /// Workers this process must register (a missing singleton is a liveness gap the staleness
+    /// check would otherwise never see, because a worker that never registered cannot be stale).
+    expected: Vec<String>,
 }
 
 impl WorkerStalenessCheck {
@@ -67,7 +70,16 @@ impl WorkerStalenessCheck {
             multiplier: if multiplier > 0.0 { multiplier } else { 3.0 },
             ignore,
             priority,
+            expected: Vec::new(),
         }
+    }
+
+    /// Adds the workers that must be registered in this process (the audit shipper when a
+    /// dedicated audit database is configured).
+    #[must_use]
+    pub fn with_expected(mut self, expected: Vec<String>) -> Self {
+        self.expected = expected;
+        self
     }
 
     #[must_use]
@@ -131,6 +143,19 @@ impl WorkerStalenessCheck {
                 ),
                 self.priority,
             ));
+        }
+        // A worker that never registered cannot be stale: assert the expected singletons exist.
+        for name in &self.expected {
+            if snapshot.get(name).is_none() {
+                findings.push(MonitorFinding::keyed(
+                    name,
+                    "Expected worker is not registered",
+                    &format!(
+                        "{name} must run in this process but is absent from the worker registry; its work is not being done."
+                    ),
+                    MonitorPriority::P1,
+                ));
+            }
         }
         findings
     }
@@ -1339,6 +1364,12 @@ pub struct StandardChecksConfig {
     pub certificate_reader: Option<Arc<dyn CertificateValidityReader>>,
     pub redis_probe: Option<Arc<dyn ServiceProbe>>,
     pub redis_timeout_ms: Option<u64>,
+    /// `UNKNOWN_ATTEMPT_CASE_SLA_HOURS`: register the stale-UNKNOWN money-path check when set.
+    pub unknown_attempt_case_sla_hours: Option<i64>,
+    /// Register the unscheduled-refund money-path check (the TypeScript registers it always).
+    pub unscheduled_refund: bool,
+    /// Singleton workers that must be registered (the audit shipper on a dedicated audit database).
+    pub expected_workers: Vec<String>,
 }
 
 /// Builds the phase-1 check list from configuration (no environment reads), mirroring
@@ -1347,11 +1378,14 @@ pub struct StandardChecksConfig {
 pub fn create_standard_platform_checks(
     config: StandardChecksConfig,
 ) -> Vec<Arc<dyn PlatformMonitorCheck>> {
-    let mut checks: Vec<Arc<dyn PlatformMonitorCheck>> = vec![Arc::new(WorkerStalenessCheck::new(
-        config.worker_stale_multiplier.unwrap_or(3.0),
-        config.worker_stale_ignore,
-        MonitorPriority::P1,
-    ))];
+    let mut checks: Vec<Arc<dyn PlatformMonitorCheck>> = vec![Arc::new(
+        WorkerStalenessCheck::new(
+            config.worker_stale_multiplier.unwrap_or(3.0),
+            config.worker_stale_ignore,
+            MonitorPriority::P1,
+        )
+        .with_expected(config.expected_workers),
+    )];
     if let Some(max_age_ms) = config.checkpoint_max_age_ms {
         checks.push(Arc::new(CheckpointStalenessCheck::new(
             max_age_ms,
@@ -1401,6 +1435,12 @@ pub fn create_standard_platform_checks(
             probe,
             config.redis_timeout_ms.unwrap_or(2_000),
         )));
+    }
+    if let Some(hours) = config.unknown_attempt_case_sla_hours {
+        checks.push(Arc::new(StaleUnknownCheck::new(hours, 50)));
+    }
+    if config.unscheduled_refund {
+        checks.push(Arc::new(UnscheduledRefundCheck::new(15, 50)));
     }
     checks
 }
@@ -1455,6 +1495,17 @@ mod tests {
         assert_eq!(findings[0].key.as_deref(), Some("PollWorker"));
         assert!(findings[0].detail.contains("consecutive failures 4"));
         assert!(findings[0].detail.contains("last error: boom"));
+    }
+
+    #[test]
+    fn an_expected_worker_that_never_registered_is_reported() {
+        let snapshot = WorkerSnapshot::new();
+        let check = WorkerStalenessCheck::new(3.0, Vec::new(), MonitorPriority::P1)
+            .with_expected(vec!["AuditShipperWorker".to_owned()]);
+        let findings = check.findings_with(now(), &snapshot);
+        assert!(findings
+            .iter()
+            .any(|finding| finding.key.as_deref() == Some("AuditShipperWorker")));
     }
 
     #[test]

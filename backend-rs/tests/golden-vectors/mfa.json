@@ -1,0 +1,176 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/auth/index.ts hashMfaCode = hex HMAC-SHA256(mfaKey, `${userId}:${code}`) with mfaKey = HKDF-SHA256(utf8(KMS_MASTER_KEY), salt 'payment-gateway-core', info 'mfa-challenge', 32). Constants: 5 attempts, 300000 ms TTL, 900000 ms lock cooldown, 900000 ms issue window, 5 issues per window. Codes are inputs; code generation is random and not vectorised.",
+  "notes": [
+    "The generator installs dummy DATABASE_URL / mTLS paths / KMS_MASTER_KEY only for the module import; no connection is opened."
+  ],
+  "masterKey": "0123456789abcdef0123456789abcdef",
+  "mfaKeyHex": "05c08e27c89d1bfdd86ef3e859087610b05661b0ab7a7fd1c2f9679fa860f26e",
+  "maxAttempts": 5,
+  "ttlMs": 300000,
+  "lockCooldownMs": 900000,
+  "issueWindowMs": 900000,
+  "maxIssuesPerWindow": 5,
+  "cases": [
+    {
+      "id": "mfa-01",
+      "userId": "user-1",
+      "code": "000000",
+      "hash": "dab248c1f1f0160889999bdedf0afd80ae448820978ab379f7b0c8fde737af3d",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-02",
+      "userId": "user-1",
+      "code": "000001",
+      "hash": "3019d770aaba3ca62a857dc2d4ceba85eb6144632ced043cff0d2ba17353ae9e",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-03",
+      "userId": "user-1",
+      "code": "123456",
+      "hash": "d85a81d71b74616ad28b9bdb79553e8baf91f5f82c35c2780945ddf8084b5854",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-04",
+      "userId": "user-1",
+      "code": "654321",
+      "hash": "a3b7dfc33abec7abc9ef83bbd9467684d3bdf36ba207adc59995414fc8ea4f7a",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-05",
+      "userId": "user-1",
+      "code": "999999",
+      "hash": "4e91880d8f11e27b4d1f7e8ea945185f563982f81df3e33a494d149d25c5c3e8",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-06",
+      "userId": "مستخدم-2",
+      "code": "000000",
+      "hash": "af6a8e16ac24c23f913b09a66b4c95981b6e83ab242fe40689a63a55a63d3c47",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-07",
+      "userId": "مستخدم-2",
+      "code": "000001",
+      "hash": "fe11bd2c786e92cefbc6069e01a74ab1735b85078d90119ff35ed447330b8fdf",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-08",
+      "userId": "مستخدم-2",
+      "code": "123456",
+      "hash": "c8478d31850ae682581a205c637c8a67d8d4974856a70cd3a2c3c8aeb3731bea",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-09",
+      "userId": "مستخدم-2",
+      "code": "654321",
+      "hash": "79accdf34cfa1a2b37e3ae808952dfe9067ecadf4757ff71ad71d27d040599c7",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-10",
+      "userId": "مستخدم-2",
+      "code": "999999",
+      "hash": "f7608259b57cd0883b05e3ca996dbec02b8ed00ccc41cb2f00a91f475817b05e",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-11",
+      "userId": "",
+      "code": "000000",
+      "hash": "15dbffb549ed58b2556ea45ffac0839bc7fb3f47a568e68aa65052a7cda9f5f2",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-12",
+      "userId": "",
+      "code": "000001",
+      "hash": "997ffe181deca1557619d8330918cf0e1eafba94432747fe6e29039158854cf0",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-13",
+      "userId": "",
+      "code": "123456",
+      "hash": "bcd38622a93c157947775f0f5c5020e311f8142231e91d046629779e90c7d25f",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-14",
+      "userId": "",
+      "code": "654321",
+      "hash": "28518648424c345638f313678c9f32c5c5d73d674d26bd01441ce1904fba561f",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-15",
+      "userId": "",
+      "code": "999999",
+      "hash": "28fec0c844ade37683b95ae3e07b67a7afc739f3a5ec48bb2fb76a92e5be478f",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-16",
+      "userId": "user-😀",
+      "code": "000000",
+      "hash": "23648f14443a0668be7127af59f8ba1243c7d71288b5259108905f219589e55b",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-17",
+      "userId": "user-😀",
+      "code": "000001",
+      "hash": "6b1531ad69980b5a7dfa9b86f390b76ccd09e38833fcb722abedd40ebaa2a75b",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-18",
+      "userId": "user-😀",
+      "code": "123456",
+      "hash": "20a04c7bfa194b8e3dfb4a6b60bfdd786efc0e78c24cd348915db8771184d0e0",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-19",
+      "userId": "user-😀",
+      "code": "654321",
+      "hash": "7e280bad4c35e0dbed039b6a2a70bbb841a7a27a3a65b81d9546f9f3ad4b621d",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    },
+    {
+      "id": "mfa-20",
+      "userId": "user-😀",
+      "code": "999999",
+      "hash": "4549d2c9cea98c3c0ab80e61254e548360339ea99f20e826cdb2d4b4c611e9b5",
+      "verifies": true,
+      "wrongCodeVerifies": false
+    }
+  ]
+}

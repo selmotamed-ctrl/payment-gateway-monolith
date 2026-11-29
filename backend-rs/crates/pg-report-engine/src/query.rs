@@ -212,10 +212,18 @@ fn hint_for_column(column: &CatalogColumn) -> SqlTypeHint {
 /// An explicit cast for an enum-typed bind: the adapter binds text, so PostgreSQL must convert it
 /// exactly like it converts an untyped literal (`'LIVE'::"Environment"`). Text/uuid/timestamp/numeric
 /// binds are sent as their Rust type and need no cast.
-fn enum_cast(hint: &SqlTypeHint) -> Result<String, CompileError> {
+fn type_cast(hint: &SqlTypeHint) -> Result<String, CompileError> {
     match hint {
         SqlTypeHint::Enum(name) => Ok(format!("::{}", quote_ident(name)?)),
-        _ => Ok(String::new()),
+        // A literal `"2026-01-01"` is a JS string; PostgreSQL must coerce it to the column's
+        // type instead of rejecting `timestamp >= text` (SQLSTATE 42883).
+        SqlTypeHint::Timestamp => Ok("::timestamp".to_owned()),
+        SqlTypeHint::Date => Ok("::date".to_owned()),
+        SqlTypeHint::Uuid => Ok("::uuid".to_owned()),
+        SqlTypeHint::Numeric => Ok("::numeric".to_owned()),
+        SqlTypeHint::Integer => Ok("::bigint".to_owned()),
+        SqlTypeHint::Boolean => Ok("::boolean".to_owned()),
+        SqlTypeHint::Text | SqlTypeHint::Auto => Ok(String::new()),
     }
 }
 
@@ -904,7 +912,7 @@ impl<'a> DatasetCompiler<'a> {
                 }
                 let (field_column, _) =
                     self.column_for(select.table_alias.as_deref(), &select.column)?;
-                let key_cast = enum_cast(&hint_for_column(field_column))?;
+                let key_cast = type_cast(&hint_for_column(field_column))?;
                 let mut branches = Vec::with_capacity(case_map.len());
                 for (key, value) in case_map {
                     let numeric = matches!(value, Value::Number(_));
@@ -1101,7 +1109,7 @@ impl<'a> DatasetCompiler<'a> {
         let alias = object.get("table_alias").and_then(Value::as_str);
         let (catalog_column, _) = self.column_for(alias, column)?;
         let hint = hint_for_column(catalog_column);
-        let cast = enum_cast(&hint)?;
+        let cast = type_cast(&hint)?;
         let column_sql = self.resolve_column_sql(alias, column)?;
         let op = object
             .get("op")
@@ -1378,7 +1386,7 @@ mod tests {
         assert!(compiled.sql.contains("(\"pa\".\"status\" IS NULL)"));
         assert!(compiled
             .sql
-            .contains("WHERE ((\"pa\".\"merchant_id\" = $1) AND ("));
+            .contains("WHERE ((\"pa\".\"merchant_id\" = $1::uuid) AND ("));
     }
 
     #[test]

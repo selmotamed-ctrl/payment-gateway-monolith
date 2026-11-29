@@ -86,15 +86,20 @@ impl ObjectStorageDaemonConfig {
         let any_tls = configured.iter().any(|value| *value);
         let all_tls = configured.iter().all(|value| *value);
 
-        let explicit_require = env.get_non_empty("OBJECT_STORAGE_REQUIRE_MTLS");
+        let explicit_require = env.get("OBJECT_STORAGE_REQUIRE_MTLS");
         let node_env = env.get_non_empty("NODE_ENV");
         let require_mtls = match require_mtls_override {
             Some(value) => value,
             None => match explicit_require {
-                Some(raw) => crate::parse_bool(&raw).ok_or_else(|| ObjectStorageConfigError {
-                    code: "OBJECT_STORAGE_REQUIRE_MTLS_INVALID",
-                    message: "must be one of true, 1, yes, on, false, 0, no, off".to_owned(),
-                })?,
+                // TS `bool(value, true)`: a present-but-blank setting falls back to `true`, never
+                // to the NODE_ENV default. The vault stays fail-closed.
+                Some(raw) if raw.trim().is_empty() => true,
+                Some(raw) => {
+                    crate::parse_daemon_bool(&raw).ok_or_else(|| ObjectStorageConfigError {
+                        code: "OBJECT_STORAGE_REQUIRE_MTLS_INVALID",
+                        message: "must be one of true, 1, yes, on, false, 0, no, off".to_owned(),
+                    })?
+                }
                 None => node_env.as_deref() == Some("production"),
             },
         };
@@ -195,5 +200,20 @@ mod tests {
             config.allowed_client_cns,
             vec!["object-storage-client", "backup-daemon", "backup-client"]
         );
+    }
+
+    #[test]
+    fn blank_require_mtls_stays_fail_closed() {
+        // `bool(value, true)` in the TS daemon config: a blank explicit value means true.
+        let env = Env::default().with_value("OBJECT_STORAGE_REQUIRE_MTLS", "");
+        let error = ObjectStorageDaemonConfig::from_env(&env).expect_err("mTLS stays required");
+        assert_eq!(error.code, "OBJECT_STORAGE_DAEMON_MTLS_REQUIRED");
+    }
+
+    #[test]
+    fn daemon_boolean_spellings_are_accepted() {
+        let env = Env::default().with_value("OBJECT_STORAGE_REQUIRE_MTLS", "off");
+        let config = ObjectStorageDaemonConfig::from_env(&env).expect("valid");
+        assert!(!config.require_mtls);
     }
 }

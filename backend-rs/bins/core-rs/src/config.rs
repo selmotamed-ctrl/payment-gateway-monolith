@@ -253,7 +253,7 @@ impl CoreConfig {
                 return Err(ConfigError::new(
                     key,
                     format!(
-                        "Unable to read {label} from '{}'. Run 'bun run generate-mtls-certs' before starting core-back.",
+                        "Unable to read {label} from '{}'. Run 'pgctl pki dev' (Rust) or 'bun run generate-mtls-certs' (legacy TS) before starting core-rs.",
                         path.display()
                     ),
                 ));

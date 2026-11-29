@@ -23,6 +23,13 @@ pub const RELAY_RESPONSE_HEADERS: [&str; 5] = [
     "x-pg-min-lsn",
 ];
 
+/// The `Access-Control-Allow-Methods` value a preflight advertises.
+///
+/// The TypeScript edges install `cors` with only `origin` and `credentials` set, so it always
+/// answers with its default method list. It never echoes `Access-Control-Request-Method`; echoing
+/// it would advertise (and therefore permit in a browser) any method a caller names.
+pub const CORS_ALLOW_METHODS: &str = "GET,HEAD,PUT,PATCH,POST,DELETE";
+
 /// The status of a forwarded call.
 #[must_use]
 pub fn relay_status(relay: bool, core_status: u16, declared_status: Option<u16>) -> u16 {
@@ -78,27 +85,25 @@ impl CorsAllowList {
     /// Headers of a successful preflight (`Origin` + `Access-Control-Request-Method` present).
     ///
     /// Empty when CORS is off or the origin is not allowed. `access-control-allow-credentials` is
-    /// never produced.
+    /// never produced. `Access-Control-Allow-Methods` is the fixed [`CORS_ALLOW_METHODS`] list, not
+    /// the caller's `Access-Control-Request-Method`: the TypeScript `cors` middleware advertises a
+    /// constant list, and echoing the request would let any method through.
     #[must_use]
     pub fn preflight(
         &self,
         origin: Option<&str>,
-        requested_method: Option<&str>,
+        _requested_method: Option<&str>,
         requested_headers: Option<&str>,
     ) -> Vec<(String, String)> {
         let Some(origin) = self.allow_origin(origin) else {
             return Vec::new();
         };
-        let methods = requested_method
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("GET,HEAD,PUT,PATCH,POST,DELETE");
         let mut headers = vec![
             ("access-control-allow-origin".to_owned(), origin),
             ("vary".to_owned(), "Origin".to_owned()),
             (
                 "access-control-allow-methods".to_owned(),
-                methods.to_owned(),
+                CORS_ALLOW_METHODS.to_owned(),
             ),
         ];
         if let Some(requested) = requested_headers
@@ -164,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_echoes_the_request_and_never_allows_credentials() {
+    fn preflight_advertises_the_fixed_method_list_not_the_requested_method() {
         let list = CorsAllowList::from_csv(Some("https://a.example"));
         let headers = list.preflight(
             Some("https://a.example"),
@@ -177,7 +182,7 @@ mod tests {
         )));
         assert!(headers.contains(&(
             "access-control-allow-methods".to_owned(),
-            "PATCH".to_owned()
+            CORS_ALLOW_METHODS.to_owned()
         )));
         assert!(headers.contains(&(
             "access-control-allow-headers".to_owned(),
@@ -186,15 +191,26 @@ mod tests {
         assert!(!headers
             .iter()
             .any(|(name, _)| name == "access-control-allow-credentials"));
+
+        // A caller naming an unusual method must not widen the advertised list.
+        let trace = list.preflight(Some("https://a.example"), Some("TRACE"), None);
+        assert!(trace.contains(&(
+            "access-control-allow-methods".to_owned(),
+            CORS_ALLOW_METHODS.to_owned()
+        )));
+        assert!(!trace
+            .iter()
+            .any(|(_, value)| value.eq_ignore_ascii_case("TRACE")));
+        assert_eq!(CORS_ALLOW_METHODS, "GET,HEAD,PUT,PATCH,POST,DELETE");
     }
 
     #[test]
-    fn preflight_defaults_methods_when_missing() {
+    fn preflight_without_a_requested_method_still_advertises_the_list() {
         let list = CorsAllowList::from_csv(Some("https://a.example"));
         let headers = list.preflight(Some("https://a.example"), None, None);
         assert!(headers.contains(&(
             "access-control-allow-methods".to_owned(),
-            "GET,HEAD,PUT,PATCH,POST,DELETE".to_owned()
+            CORS_ALLOW_METHODS.to_owned()
         )));
         assert!(!headers
             .iter()

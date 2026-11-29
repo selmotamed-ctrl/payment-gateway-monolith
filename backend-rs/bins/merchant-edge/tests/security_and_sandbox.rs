@@ -568,6 +568,50 @@ async fn a_token_minted_for_another_channel_is_refused_before_core() {
 }
 
 #[tokio::test]
+async fn api_rate_limit_refusals_carry_the_draft6_headers() {
+    // `merchant-back/api/protected/index.ts` uses `standardHeaders: true`, which
+    // `express-rate-limit` 8.7.1 normalises to draft-6.
+    let harness = Harness::with_config(|config| config.api_rate_limit_max = 1);
+    let first = harness
+        .send(authenticated("GET", "/api/v1/merchant/wallets"))
+        .await;
+    assert_ne!(first.status, 429);
+    let refused = harness
+        .send(authenticated("GET", "/api/v1/merchant/wallets"))
+        .await;
+    assert_eq!(refused.status, 429);
+    assert_eq!(refused.header("ratelimit-policy"), Some("1;w=60"));
+    assert_eq!(refused.header("ratelimit-limit"), Some("1"));
+    assert_eq!(refused.header("ratelimit-remaining"), Some("0"));
+    assert!(refused.header("ratelimit-reset").is_some());
+    assert!(refused.header("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn the_external_per_address_ceiling_emits_no_rate_limit_headers() {
+    // `merchant-back/api/external/index.ts` sets `standardHeaders: false` on the coarse
+    // per-address ceiling, so it emits no `RateLimit-*` and no `Retry-After`.
+    let harness = Harness::with_config(|config| config.external_rate_limit_max = 1);
+    let mut last = None;
+    for index in 0..=5u8 {
+        let token = format!("pg_live_{}{}", char::from(b'A' + index), "A".repeat(42));
+        last = Some(
+            harness
+                .send(
+                    IncomingRequest::synthetic("GET", "/api/v1/external/payments/ref-1")
+                        .with_header("authorization", &format!("Bearer {token}")),
+                )
+                .await,
+        );
+    }
+    let refused = last.expect("response");
+    assert_eq!(refused.status, 429);
+    assert_eq!(refused.header("ratelimit-limit"), None);
+    assert_eq!(refused.header("ratelimit-policy"), None);
+    assert_eq!(refused.header("retry-after"), None);
+}
+
+#[tokio::test]
 async fn the_external_budget_is_per_token_and_address() {
     let harness = Harness::with_config(|config| config.external_rate_limit_max = 2);
     let call = |token: &str| {
@@ -703,6 +747,46 @@ async fn the_mirror_forwards_to_the_live_merchant_router_on_the_sandbox_pool() {
         Some("attachment; filename=\"x.csv\"")
     );
     assert_eq!(response.body_bytes(), Some(b"id,amount\n1,2\n".as_slice()));
+}
+
+#[tokio::test]
+async fn the_mirror_pos_stream_stays_on_the_sandbox_pool() {
+    // `merchant-back/api/sandboxProxy.ts` passes `targetUrls` (the Sandbox pool) to
+    // `proxyCoreStream`. A merchant session JWT has no `pg_test_` prefix, so a plane inferred
+    // from the credential would silently stream Live data into the Sandbox Studio.
+    let harness = Harness::with_sandbox();
+    let response = harness
+        .send(authenticated(
+            "GET",
+            "/api/v1/merchant/sandbox/mirror/pos/screens/SCREEN1/stream",
+        ))
+        .await;
+    assert_eq!(response.status, 200);
+    let call = harness.last_call().expect("call");
+    assert_eq!(call.plane, pg_upstream::Plane::Sandbox);
+    assert_eq!(call.path, "/internal/merchant/pos/screens/SCREEN1/stream");
+    assert_eq!(call.header("x-execution-plane"), Some("SANDBOX"));
+    assert_eq!(call.header("x-sandbox-proxy"), Some("merchant-back"));
+}
+
+#[tokio::test]
+async fn the_live_pos_stream_never_uses_the_sandbox_pool() {
+    // `coreProxyStream` in `merchant-back/api/forward.ts` passes no `targetUrls`: the Live POS
+    // stream stays on Live even when the caller presents a `pg_test_` API token.
+    let harness = Harness::with_sandbox();
+    let response = harness
+        .send(
+            IncomingRequest::synthetic("GET", "/api/v1/merchant/pos/screens/SCREEN1/stream")
+                .with_header(
+                    "authorization",
+                    &format!("Bearer pg_test_{}", "A".repeat(43)),
+                ),
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    let call = harness.last_call().expect("call");
+    assert_eq!(call.plane, pg_upstream::Plane::Live);
+    assert_eq!(call.header("x-execution-plane"), None);
 }
 
 #[tokio::test]

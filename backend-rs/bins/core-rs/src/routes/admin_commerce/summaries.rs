@@ -494,10 +494,6 @@ async fn account_lines(
         .fetch_all(pool)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, FROM, pool)
-        .await
-        .map_err(common::list_error)?;
-
     let mut lines = Vec::with_capacity(rows.len());
     let mut source_rows: Vec<Vec<pg_db::CursorValue>> = Vec::new();
     for row in &rows {
@@ -548,8 +544,15 @@ async fn account_lines(
     }
     let net = total_debit - total_credit;
 
-    let mut response =
-        pg_db::list_response("lines", Value::Array(lines), total, &built, &source_rows);
+    // `listAccountLines` always returns the filtered line count (the groupBy total), even when the
+    // client sent `includeTotal=false`.
+    let mut response = pg_db::list_response(
+        "lines",
+        Value::Array(lines),
+        Some(line_count),
+        &built,
+        &source_rows,
+    );
     if let Value::Object(map) = &mut response {
         map.insert(
             "totals".to_owned(),

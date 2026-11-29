@@ -26,9 +26,11 @@
 #![forbid(unsafe_code)]
 
 pub mod assets;
+pub mod startup;
 pub mod verify;
 
 pub use assets::{stage_merchant_assets, stage_staff_assets};
+pub use startup::reconcile_report_chrome_defaults_best_effort;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -629,6 +631,21 @@ pub fn execution_api_error(error: &ExecutionError) -> ApiError {
                     "REPORT_READONLY_VIOLATION",
                     "The report query attempted a write",
                 )
+            } else if database
+                .sqlstate
+                .as_deref()
+                .is_some_and(|code| code.len() == 5 && code.starts_with("42"))
+            {
+                // TS `toReportExecutionError`: a `42xxx` SQLSTATE is a compile/undefined-object
+                // failure, not a server fault.
+                ApiError::new(
+                    422,
+                    "REPORT_COMPILE_ERROR",
+                    "The report query could not be compiled for execution",
+                )
+                .with_details(json!({
+                    "reason": format!("SQLSTATE_{}", database.sqlstate.as_deref().unwrap_or_default()),
+                }))
             } else {
                 ApiError::new(500, "REPORT_QUERY_FAILED", "The report query failed")
                     .with_details(json!({ "reason": database.to_string() }))

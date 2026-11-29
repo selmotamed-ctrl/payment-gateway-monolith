@@ -9,12 +9,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use pg_flow_engine::adapters::{
-    EgressAdapterConfig, PgCaseSink, PgEgressAdapter, PgFlowProvider, PgFlowStore, PgLedgerAdapter,
-    PgSlotStore, PgTransitionSink, PgVaultAdapter,
+    EgressAdapterConfig, PgCaseSink, PgEgressAdapter, PgFinalizeUnit, PgFlowProvider, PgFlowStore,
+    PgLedgerAdapter, PgSlotStore, PgTransitionSink, PgVaultAdapter,
 };
 use pg_flow_engine::clock::{OsRng, SystemClock};
 use pg_flow_engine::engine::{RailEngine, RailEngineOptions};
@@ -31,9 +31,14 @@ pub struct CheckoutPorts {
     pub flow: Arc<PgFlowProvider>,
     pub egress: Arc<PgEgressAdapter>,
     pub ledger: Arc<PgLedgerAdapter>,
+    /// One-transaction finalize seam (claim + slot + ledger + status), TS `transactionRunner(finalize)`.
+    pub finalizer: Arc<PgFinalizeUnit>,
     pub vault: Arc<PgVaultAdapter>,
     pub transitions: Arc<PgTransitionSink>,
     pub cases: Arc<PgCaseSink>,
+    /// Return-inquiry cooldown; Redis when configured, process-local only when `REDIS_URL` is
+    /// absent. [`Self::set_return_inquiry`] installs the deployment store before requests start.
+    return_inquiry: OnceLock<Arc<dyn super::return_cooldown::ReturnInquiryCooldown>>,
     pub clock: Arc<SystemClock>,
     pub rng: Arc<OsRng>,
     allow_insecure_http: bool,
@@ -91,20 +96,51 @@ impl CheckoutPorts {
             vault.clone(),
             egress_config,
         ));
+        let store = Arc::new(PgFlowStore::new(pool.clone()).with_context_cipher(vault.clone()));
+        let slots = Arc::new(PgSlotStore::new(pool.clone()));
+        let ledger = Arc::new(PgLedgerAdapter::new(pool.clone()));
+        let finalizer = Arc::new(PgFinalizeUnit::new(
+            pool.clone(),
+            store.clone(),
+            slots.clone(),
+            Some(ledger.clone()),
+        ));
         Arc::new(Self {
-            store: Arc::new(PgFlowStore::new(pool.clone())),
-            slots: Arc::new(PgSlotStore::new(pool.clone())),
+            store,
+            slots,
             flow: Arc::new(PgFlowProvider::new(pool.clone())),
-            ledger: Arc::new(PgLedgerAdapter::new(pool.clone())),
+            ledger,
+            finalizer,
             cases: Arc::new(PgCaseSink::new(pool.clone())),
             transitions: Arc::new(PgTransitionSink::new(256)),
             clock: Arc::new(SystemClock),
             rng: Arc::new(OsRng),
+            return_inquiry: OnceLock::new(),
             egress,
             vault,
             pool,
             allow_insecure_http,
             fake_rails_hosts,
+        })
+    }
+
+    /// Install the deployment return-inquiry cooldown. Called once from `AppState::connect`
+    /// before the listener or any handler exists; hand-built test state keeps the process-local
+    /// fallback.
+    pub(crate) fn set_return_inquiry(
+        &self,
+        store: Arc<dyn super::return_cooldown::ReturnInquiryCooldown>,
+    ) {
+        let _ = self.return_inquiry.set(store);
+    }
+
+    /// The cooldown store. A state that was never configured uses the documented process-local
+    /// fallback (tests and non-Redis deployments).
+    #[must_use]
+    pub(crate) fn return_inquiry(&self) -> &Arc<dyn super::return_cooldown::ReturnInquiryCooldown> {
+        self.return_inquiry.get_or_init(|| {
+            Arc::new(super::return_cooldown::ProcessReturnInquiryCooldown::default())
+                as Arc<dyn super::return_cooldown::ReturnInquiryCooldown>
         })
     }
 

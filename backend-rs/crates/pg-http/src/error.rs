@@ -53,13 +53,15 @@ impl ApiError {
         self
     }
 
+    /// The wire envelope. S-SEC-07: the message and every structured detail are passed through the
+    /// PAN/CVV redactor, exactly like `toErrorEnvelope` in the TS error module.
     #[must_use]
     pub fn to_envelope(&self) -> ErrorEnvelope {
         ErrorEnvelope {
             code: self.code.clone(),
-            message: self.message.clone(),
+            message: crate::redact::redact_pan_text(&self.message),
             reference: self.reference.clone(),
-            details: self.details.clone(),
+            details: self.details.as_ref().map(crate::redact::redact_pan_value),
         }
     }
 
@@ -74,11 +76,14 @@ impl ApiError {
 
     #[must_use]
     pub fn invalid_body(details: Value) -> Self {
-        Self::new(400, "INVALID_BODY", "Invalid request body").with_details(details)
+        // `parseOrThrow` in `core-back/lib/error/index.ts`.
+        Self::new(400, "INVALID_BODY", "Invalid request data").with_details(details)
     }
 
     #[must_use]
     pub fn validation_failed(details: Value) -> Self {
+        // Core routes use this wording for `VALIDATION_FAILED`; the edges carry their own
+        // "Request payload failed validation" constructor in `bins/*-edge/src/error.rs`.
         Self::new(400, "VALIDATION_FAILED", "Validation failed").with_details(details)
     }
 
@@ -201,5 +206,28 @@ mod tests {
     fn sqlstate_mapping() {
         assert_eq!(prisma_code_for_sqlstate("23505"), Some("P2002"));
         assert_eq!(prisma_code_for_sqlstate("08006"), None);
+    }
+
+    #[test]
+    fn messages_match_the_typescript_error_helpers() {
+        assert_eq!(
+            ApiError::invalid_body(serde_json::json!([])).message,
+            "Invalid request data"
+        );
+        assert_eq!(
+            ApiError::validation_failed(serde_json::json!([])).message,
+            "Validation failed"
+        );
+    }
+
+    #[test]
+    fn pan_never_reaches_the_wire_envelope() {
+        let error = ApiError::new(400, "INVALID_BODY", "card 4111 1111 1111 1111").with_details(
+            serde_json::json!({ "cardNumber": "4111111111111111", "path": ["cardNumber"] }),
+        );
+        let json = error.to_json();
+        assert!(!json.contains("4111"), "{json}");
+        assert!(json.contains("[REDACTED_PAN]"), "{json}");
+        assert!(json.contains("[REDACTED]"), "{json}");
     }
 }

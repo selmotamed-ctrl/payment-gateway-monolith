@@ -124,7 +124,10 @@ impl RouteResponse {
 }
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
-pub type SyncObjectStorage = Arc<dyn Fn() -> BoxFuture<'static, Vec<String>> + Send + Sync>;
+/// Copies the shared vault's blobs, checks ACTIVE-row parity, records the manifest and escrows the
+/// KEKs. Returns the storage tiers that now hold the object backup; an error fails the backup run.
+pub type SyncObjectStorage =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<Vec<String>, String>> + Send + Sync>;
 
 pub struct ServerOptions {
     pub config: Arc<Config>,
@@ -857,7 +860,38 @@ pub async fn handle(state: &Arc<HandlerState>, request: RouteRequest) -> RouteRe
                     match engine.trigger_backup(target, kind).await {
                         Ok(mut result) => {
                             if let Some(sync) = sync {
-                                result.storage_targets.extend(sync().await);
+                                match sync().await {
+                                    Ok(extra) => result.storage_targets.extend(extra),
+                                    Err(error) => {
+                                        let completed = (clock)();
+                                        let message = crate::config::redact_text(&error, &secrets)
+                                            .chars()
+                                            .take(2000)
+                                            .collect::<String>();
+                                        let _ = catalog
+                                            .update_run(
+                                                &job_id,
+                                                RunPatch {
+                                                    status: Some("FAILED".to_owned()),
+                                                    completed_at: Some(completed.to_rfc3339_opts(
+                                                        SecondsFormat::Millis,
+                                                        true,
+                                                    )),
+                                                    duration_ms: Some(
+                                                        completed
+                                                            .timestamp_millis()
+                                                            .saturating_sub(started_ms)
+                                                            .max(0)
+                                                            as u64,
+                                                    ),
+                                                    error_message: Some(message),
+                                                    ..RunPatch::default()
+                                                },
+                                            )
+                                            .await;
+                                        return;
+                                    }
+                                }
                             }
                             let completed = (clock)();
                             let _ = catalog

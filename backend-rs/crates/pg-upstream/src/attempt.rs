@@ -79,7 +79,7 @@ impl<'a> AttemptLoop<'a> {
             pool,
             replay_after_send: RetryPolicy::may_replay_after_send(
                 method,
-                idempotency_key.is_some(),
+                RetryPolicy::replay_key_present(idempotency_key),
                 options,
             ),
             max_attempts: policy.attempts_for_request(method, idempotency_key, options),
@@ -289,14 +289,48 @@ mod tests {
     }
 
     #[test]
-    fn post_with_an_idempotency_key_is_replayed() {
+    fn a_post_with_an_idempotency_key_is_not_replayed_by_default() {
+        // TS `retryAttemptsFor` gives a keyed POST one attempt: core has no replay store
+        // (GAP-034), so a retry could start a duplicate backup, drill or refund.
         let pool = make_pool(&["https://a", "https://b"]);
         let mut call =
             AttemptLoop::new(&pool, CoreMethod::Post, Some("order-12345678"), defaults());
+        assert_eq!(call.max_attempts(), 1);
+        call.next_node(0).expect("node");
+        assert_eq!(call.record_response(503, 0), AttemptDecision::Accept);
+        assert!(call.next_node(0).is_none());
+    }
+
+    #[test]
+    fn a_post_is_replayed_when_the_caller_explicitly_opts_in() {
+        let pool = make_pool(&["https://a", "https://b"]);
+        let options = RetryOptions {
+            retry_idempotent: Some(true),
+            ..RetryOptions::default()
+        };
+        let mut call = AttemptLoop::new(&pool, CoreMethod::Post, Some("order-12345678"), options);
         assert_eq!(call.max_attempts(), 2);
         call.next_node(0).expect("first");
         assert_eq!(call.record_response(503, 0), AttemptDecision::Retry);
         assert!(call.next_node(0).is_some());
+    }
+
+    #[test]
+    fn a_malformed_idempotency_key_does_not_replay_a_post() {
+        // The header is dropped by `build_core_headers` when it does not match the pattern, and
+        // the key never widens the budget either way.
+        for unusable in ["short", "has space", "bad/slash"] {
+            let pool = make_pool(&["https://a", "https://b"]);
+            let mut call = AttemptLoop::new(&pool, CoreMethod::Post, Some(unusable), defaults());
+            assert_eq!(call.max_attempts(), 1, "{unusable:?}");
+            call.next_node(0).expect("node");
+            assert_eq!(
+                call.record_response(503, 0),
+                AttemptDecision::Accept,
+                "{unusable:?}"
+            );
+            assert!(call.next_node(0).is_none(), "{unusable:?}");
+        }
     }
 
     #[test]

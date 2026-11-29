@@ -717,6 +717,45 @@ fn uuid_array(body: &Value, key: &str, max_items: usize) -> Result<Vec<Uuid>, Ap
         .collect()
 }
 
+/// `z.array(z.string().min(1).max(max_len)).max(max_items)`.
+///
+/// [`string_array`] only bounds the number of items; `affectedServices` also bounds each entry, and
+/// the TS schema REJECTS an empty or over-long value. Dropping it silently would make an incident
+/// record claim fewer affected services than the caller sent.
+fn bounded_string_array(
+    body: &Value,
+    key: &str,
+    max_items: usize,
+    max_len: usize,
+) -> Result<Vec<String>, ApiError> {
+    let items = string_array(body, key, max_items)?;
+    if items
+        .iter()
+        .any(|value| value.is_empty() || value.chars().count() > max_len)
+    {
+        return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+    }
+    Ok(items)
+}
+
+/// `z.array(z.enum(allowed)).max(max_items)`.
+///
+/// The operator-case write bodies declare their checklist as a zod enum, so an unknown item is a
+/// `400`. Filtering it out silently would accept a request TS rejects and drop evidence the
+/// operator believed they submitted.
+fn enum_string_array(
+    body: &Value,
+    key: &str,
+    allowed: &[&str],
+    max_items: usize,
+) -> Result<Vec<String>, ApiError> {
+    let items = string_array(body, key, max_items)?;
+    if items.iter().any(|value| !allowed.contains(&value.as_str())) {
+        return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+    }
+    Ok(items)
+}
+
 fn optional_uuid(body: &Value, key: &str) -> Result<Option<Uuid>, ApiError> {
     match body.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -5344,6 +5383,19 @@ async fn open_join_request_for_document(
         .transpose()
 }
 
+/// The `kybDocument.update` of `POST /kyb-documents/:id/review` (`admin.ts:4450`).
+///
+/// `review_notes` and `duplicate_justification` are guarded by a presence flag (`$9`, `$10`)
+/// because Prisma never writes an `undefined` field: a review that omits one of them keeps the
+/// previous value. Binding NULL unconditionally would erase reviewer evidence.
+const KYB_REVIEW_UPDATE_SQL: &str = "UPDATE kyb_documents SET status = $2::\"KybDocumentStatus\", reviewed_by = $3, reviewed_at = $4,
+        status_changed_at = $4, rejection_reason_code = $5,
+        review_notes = CASE WHEN $9::boolean THEN $6::text ELSE review_notes END,
+        duplicate_justification = CASE WHEN $10::boolean THEN $7::text ELSE duplicate_justification END,
+        expires_on = $8,
+        expired_at = CASE WHEN $2::text = 'ACCEPTED' THEN NULL ELSE expired_at END, updated_at = $4
+     WHERE id = $1 RETURNING id, status::text AS status, expires_on";
+
 /// `POST /kyb-documents/:id/review` (`admin.ts:4378`).
 async fn kyb_review_inner(
     state: &AppState,
@@ -5500,24 +5552,26 @@ async fn kyb_review_inner(
             .await?;
         }
     }
-    let row = sqlx::query(
-        "UPDATE kyb_documents SET status = $2::\"KybDocumentStatus\", reviewed_by = $3, reviewed_at = $4,
-            status_changed_at = $4, rejection_reason_code = $5, review_notes = $6,
-            duplicate_justification = $7, expires_on = $8,
-            expired_at = CASE WHEN $2::text = 'ACCEPTED' THEN NULL ELSE expired_at END, updated_at = $4
-         WHERE id = $1 RETURNING id, status::text AS status, expires_on",
-    )
-    .bind(id)
-    .bind(&decision)
-    .bind(actor.id)
-    .bind(naive(now))
-    .bind(if decision == "REJECTED" { reason_code.as_deref() } else { None })
-    .bind(notes.as_deref())
-    .bind(duplicate_justification.as_deref())
-    .bind(expires_on)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error)?;
+    let row = sqlx::query(KYB_REVIEW_UPDATE_SQL)
+        .bind(id)
+        .bind(&decision)
+        .bind(actor.id)
+        .bind(naive(now))
+        .bind(if decision == "REJECTED" {
+            reason_code.as_deref()
+        } else {
+            None
+        })
+        .bind(notes.as_deref())
+        .bind(duplicate_justification.as_deref())
+        .bind(expires_on)
+        // Prisma skips an `undefined` field, so a review that omits `notes` / `duplicateJustification`
+        // must leave the stored value alone instead of clearing evidence (admin.ts:4458-4459).
+        .bind(body.get("notes").is_some())
+        .bind(body.get("duplicateJustification").is_some())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
     audit(
         &mut tx,
         state,
@@ -6288,18 +6342,17 @@ async fn case_resolve_inner(
     }
     let resolution_code = enum_field(&body, "resolutionCode", RESOLUTION_CODES, false)?;
     let reference = optional_text(&body, "reference", 1, 191)?;
-    let checklist: Vec<String> = string_array(&body, "checklist", 10)?
-        .into_iter()
-        .filter(|entry| {
-            matches!(
-                entry.as_str(),
-                "EVIDENCE_REVIEWED"
-                    | "ATTEMPT_STATUS_VERIFIED"
-                    | "OUTCOME_DOCUMENTED"
-                    | "CHECKER_REQUIREMENT_CONFIRMED"
-            )
-        })
-        .collect();
+    let checklist: Vec<String> = enum_string_array(
+        &body,
+        "checklist",
+        &[
+            "EVIDENCE_REVIEWED",
+            "ATTEMPT_STATUS_VERIFIED",
+            "OUTCOME_DOCUMENTED",
+            "CHECKER_REQUIREMENT_CONFIRMED",
+        ],
+        10,
+    )?;
     let actor = actor(request, principal)?;
     let pool = pool(state);
     let case_row = fetch_case(&pool, id).await?.ok_or_else(|| {
@@ -6532,18 +6585,17 @@ async fn case_bulk_state_inner(
     let state_next = enum_field(&body, "state", &["OPEN", "IN_PROGRESS"], true)?
         .unwrap_or_else(|| "IN_PROGRESS".to_owned());
     let reason = optional_text(&body, "reason", 0, 500)?;
-    let checklist: Vec<String> = string_array(&body, "checklist", 10)?
-        .into_iter()
-        .filter(|entry| {
-            matches!(
-                entry.as_str(),
-                "CASE_SCOPE_CONFIRMED"
-                    | "STATE_IMPACT_REVIEWED"
-                    | "SLA_IMPACT_REVIEWED"
-                    | "NOTIFICATION_PLANNED"
-            )
-        })
-        .collect();
+    let checklist: Vec<String> = enum_string_array(
+        &body,
+        "checklist",
+        &[
+            "CASE_SCOPE_CONFIRMED",
+            "STATE_IMPACT_REVIEWED",
+            "SLA_IMPACT_REVIEWED",
+            "NOTIFICATION_PLANNED",
+        ],
+        10,
+    )?;
     let actor = actor(request, principal)?;
     let pool = pool(state);
     let rows = sqlx::query(
@@ -6644,18 +6696,17 @@ async fn case_bulk_assign_inner(
     let ids = case_ids(&body).await?;
     let assignee = optional_uuid(&body, "assigneeUserId")?;
     let reason = optional_text(&body, "reason", 0, 500)?;
-    let checklist: Vec<String> = string_array(&body, "checklist", 10)?
-        .into_iter()
-        .filter(|entry| {
-            matches!(
-                entry.as_str(),
-                "ASSIGNEE_VERIFIED"
-                    | "WORKLOAD_REVIEWED"
-                    | "NOTIFICATION_PLANNED"
-                    | "CASE_SCOPE_CONFIRMED"
-            )
-        })
-        .collect();
+    let checklist: Vec<String> = enum_string_array(
+        &body,
+        "checklist",
+        &[
+            "ASSIGNEE_VERIFIED",
+            "WORKLOAD_REVIEWED",
+            "NOTIFICATION_PLANNED",
+            "CASE_SCOPE_CONFIRMED",
+        ],
+        10,
+    )?;
     let actor = actor(request, principal)?;
     let pool = pool(state);
     if let Some(assignee) = assignee {
@@ -6748,18 +6799,17 @@ async fn case_bulk_inquire_inner(
     reject_unknown_keys(&body, &["caseIds", "reason", "checklist"])?;
     let ids = case_ids(&body).await?;
     let reason = optional_text(&body, "reason", 0, 500)?;
-    let checklist: Vec<String> = string_array(&body, "checklist", 10)?
-        .into_iter()
-        .filter(|entry| {
-            matches!(
-                entry.as_str(),
-                "ELIGIBILITY_REVIEWED"
-                    | "ATTEMPT_STATUS_VERIFIED"
-                    | "GATEWAY_SUPPORT_CONFIRMED"
-                    | "INQUIRY_SCOPE_CONFIRMED"
-            )
-        })
-        .collect();
+    let checklist: Vec<String> = enum_string_array(
+        &body,
+        "checklist",
+        &[
+            "ELIGIBILITY_REVIEWED",
+            "ATTEMPT_STATUS_VERIFIED",
+            "GATEWAY_SUPPORT_CONFIRMED",
+            "INQUIRY_SCOPE_CONFIRMED",
+        ],
+        10,
+    )?;
     let actor = actor(request, principal)?;
     let pool = pool(state);
     let rows = sqlx::query(
@@ -7455,10 +7505,7 @@ async fn incident_create_inner(
         .unwrap_or_else(|| "PLATFORM".to_owned());
     let detected_at = optional_instant(&body, "detectedAt")?.unwrap_or_else(now_utc);
     let commander = optional_uuid(&body, "commanderUserId")?;
-    let services: Vec<String> = string_array(&body, "affectedServices", 100)?
-        .into_iter()
-        .filter(|value| !value.is_empty() && value.chars().count() <= 120)
-        .collect();
+    let services: Vec<String> = bounded_string_array(&body, "affectedServices", 100, 120)?;
     let merchant_ids = uuid_array(&body, "affectedMerchantIds", 500)?;
     let attempt_ids = uuid_array(&body, "affectedAttemptIds", 500)?;
     let regulators_notified = optional_bool(&body, "regulatorsNotified")?.unwrap_or(false);
@@ -7580,12 +7627,7 @@ async fn incident_patch_inner(
         None
     };
     let services = if body.get("affectedServices").is_some() {
-        Some(
-            string_array(&body, "affectedServices", 100)?
-                .into_iter()
-                .filter(|value| !value.is_empty() && value.chars().count() <= 120)
-                .collect::<Vec<_>>(),
-        )
+        Some(bounded_string_array(&body, "affectedServices", 100, 120)?)
     } else {
         None
     };
@@ -9269,5 +9311,105 @@ mod tests {
             category_of("SOMETHING").map(IncidentCategory::as_str),
             Ok("OTHER")
         );
+    }
+
+    #[test]
+    fn affected_services_are_validated_not_silently_dropped() {
+        // `z.array(z.string().min(1).max(120)).max(100)`: an absent key is `[]`.
+        assert_eq!(
+            bounded_string_array(&json!({}), "affectedServices", 100, 120).ok(),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            bounded_string_array(
+                &json!({ "affectedServices": ["checkout", "core"] }),
+                "affectedServices",
+                100,
+                120,
+            )
+            .ok(),
+            Some(vec!["checkout".to_owned(), "core".to_owned()])
+        );
+        // An empty or over-long entry is a 400 in TS; filtering it out would record fewer
+        // affected services than the caller sent.
+        assert!(bounded_string_array(
+            &json!({ "affectedServices": [""] }),
+            "affectedServices",
+            100,
+            120,
+        )
+        .is_err());
+        let boundary = "a".repeat(120);
+        assert!(bounded_string_array(
+            &json!({ "affectedServices": [boundary] }),
+            "affectedServices",
+            100,
+            120,
+        )
+        .is_ok());
+        let over_long = "a".repeat(121);
+        assert!(bounded_string_array(
+            &json!({ "affectedServices": [over_long] }),
+            "affectedServices",
+            100,
+            120,
+        )
+        .is_err());
+        // The item count bound is still enforced.
+        let too_many = vec!["svc"; 101];
+        assert!(bounded_string_array(
+            &json!({ "affectedServices": too_many }),
+            "affectedServices",
+            100,
+            120,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn operator_case_checklists_reject_unknown_items_like_the_ts_enum() {
+        let allowed = ["EVIDENCE_REVIEWED", "ATTEMPT_STATUS_VERIFIED"];
+        assert_eq!(
+            enum_string_array(
+                &json!({ "checklist": ["EVIDENCE_REVIEWED"] }),
+                "checklist",
+                &allowed,
+                10,
+            )
+            .ok(),
+            Some(vec!["EVIDENCE_REVIEWED".to_owned()])
+        );
+        // `z.array(z.enum(...))` answers 400; dropping the typo silently would let a caller think
+        // the evidence was recorded.
+        assert!(enum_string_array(
+            &json!({ "checklist": ["EVIDENCE_REVIEWED", "TYPO"] }),
+            "checklist",
+            &allowed,
+            10,
+        )
+        .is_err());
+        assert_eq!(
+            enum_string_array(&json!({}), "checklist", &allowed, 10).ok(),
+            Some(Vec::new())
+        );
+        // `json!` has no `[expr; n]` repeat form; build the array first.
+        let too_many_items = vec!["EVIDENCE_REVIEWED"; 11];
+        assert!(enum_string_array(
+            &json!({ "checklist": too_many_items }),
+            "checklist",
+            &allowed,
+            10,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn kyb_review_keeps_evidence_columns_the_body_omits() {
+        // Prisma skips an `undefined` field (`admin.ts:4458-4459`), so the update must keep the
+        // stored note and duplicate justification instead of binding NULL over them.
+        assert!(KYB_REVIEW_UPDATE_SQL.contains("review_notes = CASE WHEN $9::boolean"));
+        assert!(KYB_REVIEW_UPDATE_SQL.contains("duplicate_justification = CASE WHEN $10::boolean"));
+        assert!(!KYB_REVIEW_UPDATE_SQL.contains("review_notes = $6"));
+        assert!(!KYB_REVIEW_UPDATE_SQL.contains("duplicate_justification = $7"));
     }
 }

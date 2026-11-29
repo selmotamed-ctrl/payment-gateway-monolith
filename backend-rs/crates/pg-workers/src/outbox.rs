@@ -22,11 +22,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use parking_lot::Mutex;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{Connection, PgConnection, PgPool, Row};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -176,17 +177,18 @@ impl std::fmt::Debug for OutboxRegistry {
 }
 
 impl OutboxRegistry {
-    /// The TypeScript defaults: known topics without side effects, `attempt.transitioned` as the
-    /// (not yet ported) batch projector.
+    /// The TypeScript defaults: known topics without side effects and the real
+    /// `attempt.transitioned` read-model projector.
     #[must_use]
     pub fn new() -> Self {
         let mut registry = Self::default();
         for topic in DEFAULT_KNOWN_TOPICS {
             registry.known.insert((*topic).to_owned());
         }
-        registry
-            .batch
-            .insert("attempt.transitioned".to_owned(), Arc::new(NoopConsumer));
+        registry.batch.insert(
+            "attempt.transitioned".to_owned(),
+            Arc::new(AttemptReadModelProjector),
+        );
         registry
     }
 
@@ -874,6 +876,398 @@ impl Worker for OutboxRelayWorker {
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+// attempt.transitioned read-model projector (`outboxWorkers.ts:75-357`)
+// ------------------------------------------------------------------------------------------------
+
+/// One merchant/day/currency delta (`MerchantDailyDelta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MerchantDailyDelta {
+    pub merchant_id: Uuid,
+    pub day: NaiveDate,
+    pub currency: String,
+    pub attempt_count: i32,
+    pub success_count: i32,
+    pub failure_count: i32,
+    pub gross_amount: Decimal,
+    pub net_amount: Decimal,
+    pub success_amount: Decimal,
+    pub success_net_amount: Decimal,
+}
+
+/// One route/day/currency delta (`RouteDailyDelta`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteDailyDelta {
+    pub route_id: Uuid,
+    pub day: NaiveDate,
+    pub currency: String,
+    pub attempt_count: i32,
+    pub success_count: i32,
+    pub volume_amount: Decimal,
+}
+
+/// The folded deltas of one batch (`AttemptReadModelDeltas`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttemptReadModelDeltas {
+    pub merchants: Vec<MerchantDailyDelta>,
+    pub routes: Vec<RouteDailyDelta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptKind {
+    Success,
+    Failure,
+    Open,
+}
+
+fn attempt_status_kind(status: Option<&str>) -> AttemptKind {
+    match status {
+        Some("SUCCEEDED") => AttemptKind::Success,
+        Some("FAILED" | "EXPIRED" | "CANCELLED" | "BLOCKED") => AttemptKind::Failure,
+        _ => AttemptKind::Open,
+    }
+}
+
+fn payload_money(payload: &Value, key: &str) -> Decimal {
+    match payload.get(key) {
+        Some(Value::String(text)) => text.parse::<Decimal>().unwrap_or(Decimal::ZERO),
+        Some(Value::Number(number)) => number
+            .to_string()
+            .parse::<Decimal>()
+            .unwrap_or(Decimal::ZERO),
+        _ => Decimal::ZERO,
+    }
+}
+
+/// `payload.occurredAt`'s calendar day (UTC), or today when absent/malformed.
+fn payload_day(payload: &Value) -> NaiveDate {
+    payload
+        .get("occurredAt")
+        .and_then(Value::as_str)
+        .and_then(|text| {
+            let day: String = text.chars().take(10).collect();
+            NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()
+        })
+        .unwrap_or_else(|| Utc::now().date_naive())
+}
+
+/// Folds `attempt.transitioned` events into one delta per read-model key
+/// (`aggregateAttemptTransitions`, `outboxWorkers.ts:141-214`). Pure; the keys are sorted so
+/// concurrent relays lock the read-model rows in the same order.
+#[must_use]
+pub fn aggregate_attempt_transitions(events: &[OutboxEnvelope]) -> AttemptReadModelDeltas {
+    let mut merchants: BTreeMap<(Uuid, NaiveDate, String), MerchantDailyDelta> = BTreeMap::new();
+    let mut routes: BTreeMap<(Uuid, NaiveDate, String), RouteDailyDelta> = BTreeMap::new();
+    for event in events {
+        let payload = &event.payload;
+        let merchant_id = payload
+            .get("merchantId")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .or(event.merchant_id);
+        let route_id = payload
+            .get("routeId")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok());
+        let currency: String = payload
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("LYD")
+            .chars()
+            .take(3)
+            .collect();
+        let kind = attempt_status_kind(payload.get("status").and_then(Value::as_str));
+        let day = payload_day(payload);
+        let amount = payload_money(payload, "totalChargedAmount");
+        let net = payload_money(payload, "netMerchantAmount");
+        let created = payload
+            .get("event")
+            .and_then(Value::as_str)
+            .unwrap_or("created")
+            == "created";
+        let success = kind == AttemptKind::Success;
+        let failure = kind == AttemptKind::Failure;
+        if !created && !success && !failure {
+            continue;
+        }
+        if let Some(merchant_id) = merchant_id {
+            let key = (merchant_id, day, currency.clone());
+            let row = merchants.entry(key).or_insert_with(|| MerchantDailyDelta {
+                merchant_id,
+                day,
+                currency: currency.clone(),
+                attempt_count: 0,
+                success_count: 0,
+                failure_count: 0,
+                gross_amount: Decimal::ZERO,
+                net_amount: Decimal::ZERO,
+                success_amount: Decimal::ZERO,
+                success_net_amount: Decimal::ZERO,
+            });
+            if created {
+                row.attempt_count += 1;
+                row.gross_amount += amount;
+                row.net_amount += net;
+            }
+            if success {
+                row.success_count += 1;
+                row.success_amount += amount;
+                row.success_net_amount += net;
+            }
+            if failure {
+                row.failure_count += 1;
+            }
+        }
+        if let Some(route_id) = route_id {
+            let key = (route_id, day, currency.clone());
+            let row = routes.entry(key).or_insert_with(|| RouteDailyDelta {
+                route_id,
+                day,
+                currency,
+                attempt_count: 0,
+                success_count: 0,
+                volume_amount: Decimal::ZERO,
+            });
+            if created {
+                row.attempt_count += 1;
+            }
+            if success {
+                row.success_count += 1;
+                row.volume_amount += amount;
+            }
+        }
+    }
+    AttemptReadModelDeltas {
+        merchants: merchants.into_values().collect(),
+        routes: routes.into_values().collect(),
+    }
+}
+
+fn fixed4_money(value: Decimal) -> String {
+    value
+        .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+        .to_string()
+}
+
+/// Applies the folded deltas with ONE `INSERT ... SELECT FROM unnest(...) ON CONFLICT DO UPDATE`
+/// per read model (`applyAttemptReadModelDeltas`, `outboxWorkers.ts:222-282`).
+pub async fn apply_attempt_read_model_deltas(
+    conn: &mut PgConnection,
+    deltas: &AttemptReadModelDeltas,
+) -> Result<(), WorkerError> {
+    if !deltas.merchants.is_empty() {
+        let merchant_ids: Vec<Uuid> = deltas.merchants.iter().map(|row| row.merchant_id).collect();
+        let days: Vec<String> = deltas
+            .merchants
+            .iter()
+            .map(|row| row.day.format("%Y-%m-%d").to_string())
+            .collect();
+        let currencies: Vec<String> = deltas
+            .merchants
+            .iter()
+            .map(|row| row.currency.clone())
+            .collect();
+        let attempt_counts: Vec<i32> = deltas
+            .merchants
+            .iter()
+            .map(|row| row.attempt_count)
+            .collect();
+        let success_counts: Vec<i32> = deltas
+            .merchants
+            .iter()
+            .map(|row| row.success_count)
+            .collect();
+        let failure_counts: Vec<i32> = deltas
+            .merchants
+            .iter()
+            .map(|row| row.failure_count)
+            .collect();
+        let gross: Vec<String> = deltas
+            .merchants
+            .iter()
+            .map(|row| fixed4_money(row.gross_amount))
+            .collect();
+        let net: Vec<String> = deltas
+            .merchants
+            .iter()
+            .map(|row| fixed4_money(row.net_amount))
+            .collect();
+        let success_amount: Vec<String> = deltas
+            .merchants
+            .iter()
+            .map(|row| fixed4_money(row.success_amount))
+            .collect();
+        let success_net: Vec<String> = deltas
+            .merchants
+            .iter()
+            .map(|row| fixed4_money(row.success_net_amount))
+            .collect();
+        sqlx::query(
+            "INSERT INTO rm_merchant_daily_stats
+               (merchant_id, day, currency, attempt_count, success_count, failure_count,
+                gross_amount, net_amount, success_amount, success_net_amount, updated_at)
+             SELECT t.merchant_id, t.day::date, t.currency, t.attempt_count, t.success_count, t.failure_count,
+                    t.gross_amount::numeric, t.net_amount::numeric, t.success_amount::numeric,
+                    t.success_net_amount::numeric, now()
+             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::int[], $6::int[],
+                         $7::text[], $8::text[], $9::text[], $10::text[])
+               AS t(merchant_id, day, currency, attempt_count, success_count, failure_count,
+                    gross_amount, net_amount, success_amount, success_net_amount)
+             ORDER BY t.merchant_id, t.day, t.currency
+             ON CONFLICT (merchant_id, day, currency) DO UPDATE SET
+               attempt_count = rm_merchant_daily_stats.attempt_count + EXCLUDED.attempt_count,
+               success_count = rm_merchant_daily_stats.success_count + EXCLUDED.success_count,
+               failure_count = rm_merchant_daily_stats.failure_count + EXCLUDED.failure_count,
+               gross_amount = rm_merchant_daily_stats.gross_amount + EXCLUDED.gross_amount,
+               net_amount = rm_merchant_daily_stats.net_amount + EXCLUDED.net_amount,
+               success_amount = rm_merchant_daily_stats.success_amount + EXCLUDED.success_amount,
+               success_net_amount = rm_merchant_daily_stats.success_net_amount + EXCLUDED.success_net_amount,
+               updated_at = now()",
+        )
+        .bind(&merchant_ids)
+        .bind(&days)
+        .bind(&currencies)
+        .bind(&attempt_counts)
+        .bind(&success_counts)
+        .bind(&failure_counts)
+        .bind(&gross)
+        .bind(&net)
+        .bind(&success_amount)
+        .bind(&success_net)
+        .execute(&mut *conn)
+        .await
+        .map_err(relay_error)?;
+    }
+    if !deltas.routes.is_empty() {
+        let route_ids: Vec<Uuid> = deltas.routes.iter().map(|row| row.route_id).collect();
+        let days: Vec<String> = deltas
+            .routes
+            .iter()
+            .map(|row| row.day.format("%Y-%m-%d").to_string())
+            .collect();
+        let currencies: Vec<String> = deltas
+            .routes
+            .iter()
+            .map(|row| row.currency.clone())
+            .collect();
+        let attempt_counts: Vec<i32> = deltas.routes.iter().map(|row| row.attempt_count).collect();
+        let success_counts: Vec<i32> = deltas.routes.iter().map(|row| row.success_count).collect();
+        let volumes: Vec<String> = deltas
+            .routes
+            .iter()
+            .map(|row| fixed4_money(row.volume_amount))
+            .collect();
+        sqlx::query(
+            "INSERT INTO rm_route_daily_volumes
+               (route_id, day, currency, attempt_count, success_count, volume_amount, updated_at)
+             SELECT t.route_id, t.day::date, t.currency, t.attempt_count, t.success_count,
+                    t.volume_amount::numeric, now()
+             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::int[], $6::text[])
+               AS t(route_id, day, currency, attempt_count, success_count, volume_amount)
+             ORDER BY t.route_id, t.day, t.currency
+             ON CONFLICT (route_id, day, currency) DO UPDATE SET
+               attempt_count = rm_route_daily_volumes.attempt_count + EXCLUDED.attempt_count,
+               success_count = rm_route_daily_volumes.success_count + EXCLUDED.success_count,
+               volume_amount = rm_route_daily_volumes.volume_amount + EXCLUDED.volume_amount,
+               updated_at = now()",
+        )
+        .bind(&route_ids)
+        .bind(&days)
+        .bind(&currencies)
+        .bind(&attempt_counts)
+        .bind(&success_counts)
+        .bind(&volumes)
+        .execute(&mut *conn)
+        .await
+        .map_err(relay_error)?;
+    }
+    Ok(())
+}
+
+/// `projectAttemptTransitions` (`outboxWorkers.ts:284`): the batch consumer registered for
+/// `attempt.transitioned`.
+#[derive(Debug, Default)]
+pub struct AttemptReadModelProjector;
+
+#[async_trait]
+impl OutboxConsumer for AttemptReadModelProjector {
+    async fn consume(
+        &self,
+        conn: &mut PgConnection,
+        events: &[OutboxEnvelope],
+    ) -> Result<(), WorkerError> {
+        let deltas = aggregate_attempt_transitions(events);
+        apply_attempt_read_model_deltas(conn, &deltas).await
+    }
+}
+
+/// Rebuilds both read models from `payment_attempts` for a UTC day range (inclusive)
+/// (`rebuildAttemptReadModels`, `outboxWorkers.ts:301-357`). Used after bulk loads.
+pub async fn rebuild_attempt_read_models(
+    conn: &mut PgConnection,
+    from_day: NaiveDate,
+    to_day: NaiveDate,
+) -> Result<(), WorkerError> {
+    let mut tx = conn.begin().await.map_err(relay_error)?;
+    sqlx::query("DELETE FROM rm_merchant_daily_stats WHERE day BETWEEN $1::date AND $2::date")
+        .bind(from_day)
+        .bind(to_day)
+        .execute(&mut *tx)
+        .await
+        .map_err(relay_error)?;
+    sqlx::query("DELETE FROM rm_route_daily_volumes WHERE day BETWEEN $1::date AND $2::date")
+        .bind(from_day)
+        .bind(to_day)
+        .execute(&mut *tx)
+        .await
+        .map_err(relay_error)?;
+    let facts = "WITH facts AS (
+          SELECT merchant_id, route_id, currency, (created_at)::date AS day,
+                 1 AS attempt_count, 0 AS success_count, 0 AS failure_count,
+                 total_charged_amount AS gross_amount, net_merchant_amount AS net_amount,
+                 0::numeric AS success_amount, 0::numeric AS success_net_amount
+          FROM payment_attempts
+          WHERE created_at >= $1::date AND created_at < ($2::date + 1)
+          UNION ALL
+          SELECT merchant_id, route_id, currency, (COALESCE(terminal_at, updated_at))::date AS day,
+                 0, CASE WHEN status = 'SUCCEEDED' THEN 1 ELSE 0 END,
+                 CASE WHEN status IN ('FAILED', 'EXPIRED', 'CANCELLED', 'BLOCKED') THEN 1 ELSE 0 END,
+                 0, 0,
+                 CASE WHEN status = 'SUCCEEDED' THEN total_charged_amount ELSE 0 END,
+                 CASE WHEN status = 'SUCCEEDED' THEN net_merchant_amount ELSE 0 END
+          FROM payment_attempts
+          WHERE status IN ('SUCCEEDED', 'FAILED', 'EXPIRED', 'CANCELLED', 'BLOCKED')
+            AND COALESCE(terminal_at, updated_at) >= $1::date
+            AND COALESCE(terminal_at, updated_at) < ($2::date + 1)
+        )";
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{facts} INSERT INTO rm_merchant_daily_stats
+           (merchant_id, day, currency, attempt_count, success_count, failure_count,
+            gross_amount, net_amount, success_amount, success_net_amount, updated_at)
+         SELECT merchant_id, day, currency, SUM(attempt_count), SUM(success_count), SUM(failure_count),
+                SUM(gross_amount), SUM(net_amount), SUM(success_amount), SUM(success_net_amount), now()
+         FROM facts GROUP BY merchant_id, day, currency"
+    )))
+    .bind(from_day)
+    .bind(to_day)
+    .execute(&mut *tx)
+    .await
+    .map_err(relay_error)?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{facts} INSERT INTO rm_route_daily_volumes
+           (route_id, day, currency, attempt_count, success_count, volume_amount, updated_at)
+         SELECT route_id, day, currency, SUM(attempt_count), SUM(success_count), SUM(success_amount), now()
+         FROM facts GROUP BY route_id, day, currency"
+    )))
+    .bind(from_day)
+    .bind(to_day)
+    .execute(&mut *tx)
+    .await
+    .map_err(relay_error)?;
+    tx.commit().await.map_err(relay_error)?;
+    Ok(())
+}
+
 /// Enqueues one event (`lib/storageEngine/outbox.ts:21`). Used by the expiry/poll workers.
 pub async fn enqueue_outbox_event(
     conn: &mut PgConnection,
@@ -921,6 +1315,7 @@ pub const RELAY_PRUNE_SQL: &str = "DELETE FROM outbox_events
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     struct Failing;
     #[async_trait]
@@ -1047,5 +1442,101 @@ mod tests {
     fn error_text_is_bounded() {
         let text = error_text("x".repeat(5_000));
         assert_eq!(text.chars().count(), MAX_ERROR_LENGTH);
+    }
+
+    fn event(payload: Value) -> OutboxEnvelope {
+        OutboxEnvelope {
+            id: String::new(),
+            topic: "attempt.transitioned".to_owned(),
+            aggregate_type: "PAYMENT_ATTEMPT".to_owned(),
+            aggregate_id: Uuid::now_v7().to_string(),
+            merchant_id: None,
+            payload,
+        }
+    }
+
+    #[test]
+    fn the_projector_folds_creation_and_outcome_like_the_typescript() {
+        let merchant = Uuid::from_u128(7);
+        let route = Uuid::from_u128(8);
+        let events = vec![
+            event(serde_json::json!({
+                "event": "created",
+                "merchantId": merchant,
+                "routeId": route,
+                "currency": "LYD",
+                "status": "CREATED",
+                "totalChargedAmount": "10.0000",
+                "netMerchantAmount": "9.7000",
+                "occurredAt": "2026-11-28T10:00:00.000Z",
+            })),
+            event(serde_json::json!({
+                "event": "terminal",
+                "merchantId": merchant,
+                "routeId": route,
+                "currency": "LYD",
+                "status": "SUCCEEDED",
+                "totalChargedAmount": "10.0000",
+                "netMerchantAmount": "9.7000",
+                "occurredAt": "2026-11-28T10:01:00.000Z",
+            })),
+            event(serde_json::json!({
+                "event": "terminal",
+                "merchantId": merchant,
+                "currency": "USD",
+                "status": "FAILED",
+                "totalChargedAmount": "5.0000",
+                "occurredAt": "2026-11-28T10:02:00.000Z",
+            })),
+        ];
+        let deltas = aggregate_attempt_transitions(&events);
+        assert_eq!(deltas.merchants.len(), 2);
+        let lyd = deltas
+            .merchants
+            .iter()
+            .find(|row| row.currency == "LYD")
+            .expect("LYD row");
+        assert_eq!(lyd.attempt_count, 1);
+        assert_eq!(lyd.success_count, 1);
+        assert_eq!(lyd.failure_count, 0);
+        assert_eq!(
+            lyd.gross_amount,
+            Decimal::from_str("10.0000").expect("decimal")
+        );
+        assert_eq!(
+            lyd.success_amount,
+            Decimal::from_str("10.0000").expect("decimal")
+        );
+        let usd = deltas
+            .merchants
+            .iter()
+            .find(|row| row.currency == "USD")
+            .expect("USD row");
+        assert_eq!(usd.failure_count, 1);
+        assert_eq!(usd.success_count, 0);
+        assert_eq!(deltas.routes.len(), 1);
+        assert_eq!(deltas.routes[0].attempt_count, 1);
+        assert_eq!(deltas.routes[0].success_count, 1);
+        assert_eq!(
+            deltas.routes[0].volume_amount,
+            Decimal::from_str("10.0000").expect("decimal")
+        );
+    }
+
+    #[test]
+    fn an_open_transition_folds_nothing() {
+        let deltas = aggregate_attempt_transitions(&[event(serde_json::json!({
+            "event": "terminal",
+            "status": "VERIFYING",
+            "merchantId": Uuid::from_u128(9),
+        }))]);
+        assert!(deltas.merchants.is_empty());
+        assert!(deltas.routes.is_empty());
+    }
+
+    #[test]
+    fn the_registry_projects_instead_of_acknowledging() {
+        let registry = OutboxRegistry::new();
+        assert!(registry.batch.contains_key("attempt.transitioned"));
     }
 }

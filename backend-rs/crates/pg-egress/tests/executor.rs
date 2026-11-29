@@ -599,6 +599,70 @@ async fn a_five_hundred_is_retried_only_when_the_side_effect_is_safe() {
 }
 
 #[tokio::test]
+async fn a_body_placed_api_key_is_serialized_once_and_before_signing() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let server = TestServer::http(handler(move |_request| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            return TestResponse::json(503, &serde_json::json!({ "retry": true }));
+        }
+        ok_json()
+    }))
+    .await;
+    let client = client_for(&server);
+    let credentials = GatewayCredentials::from_pairs([("apiKey", "key-123")]);
+    let mut auth = GatewayAuthConfig::new(ApiConsumerAuth::parse("API_KEY").expect("api key"));
+    auth.placement = pg_egress::AuthPlacement::Body;
+
+    client
+        .request(
+            &context(&auth, &credentials),
+            EgressRequest::new(Method::POST, server.url("/pay"))
+                .with_body(RequestBody::Json(serde_json::json!({ "amount": "1.00" })))
+                .with_retry_policy(RetryPolicy::Safe)
+                .with_retry_delay(Duration::ZERO),
+        )
+        .await
+        .expect("retried");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "a safe 503 is retried");
+    for request in &requests {
+        // The key is injected into the structured body *before* serialization, so it is part of
+        // the bytes a request signature would cover, and a retry never appends it twice.
+        assert_eq!(request.text(), r#"{"amount":"1.00","api_key":"key-123"}"#);
+        assert_eq!(request.header("content-type"), Some("application/json"));
+    }
+}
+
+#[tokio::test]
+async fn a_plaintext_token_endpoint_is_refused_outside_the_fake_rails_relaxation() {
+    let server = TestServer::http(echo_handler()).await;
+    // The allowlist and port permit HTTP for the *gateway* (development), but this policy is not
+    // the scoped Fake Rails relaxation, so the token endpoint must still be HTTPS.
+    let mut policy = EgressPolicy::new(HostAllowlist::new(&[TEST_HOST]));
+    policy.allow_insecure_http = true;
+    policy.extra_ports.push(server.port);
+    // A public answer keeps the main URL acceptable without `allow_private_hosts`.
+    let resolver: Arc<dyn Resolver + Send + Sync> =
+        Arc::new(StaticResolver::new().with(TEST_HOST, &["93.184.216.34"]));
+    let client = EgressClient::new(EgressConfig::new(policy, resolver)).expect("client");
+    let credentials = GatewayCredentials::new();
+    let mut auth = GatewayAuthConfig::new(ApiConsumerAuth::OAuth2ClientCredentials);
+    auth.token_endpoint = Some(server.url("/token"));
+
+    let error = client
+        .request(
+            &context(&auth, &credentials),
+            EgressRequest::new(Method::GET, server.url("/pay")),
+        )
+        .await
+        .expect_err("plaintext token endpoint");
+    assert_eq!(error.code(), "INSECURE_URL");
+    assert_eq!(server.request_count(), 0, "nothing was contacted");
+}
+
+#[tokio::test]
 async fn xml_dtd_json_depth_and_non_json_bodies_are_handled() {
     let server = TestServer::http(handler(|request| match request.path.as_str() {
         "/dtd" => TestResponse::text(
@@ -969,6 +1033,79 @@ async fn a_refresh_token_grant_persists_the_rotated_token() {
     assert_eq!(rotations[0].environment, "SANDBOX");
     assert_eq!(rotations[1].refresh_token, "refresh-2");
     assert!(!format!("{:?}", rotations[0]).contains("refresh-1"));
+}
+
+#[tokio::test]
+async fn a_refresh_token_survives_a_token_answer_that_omits_it() {
+    let token_calls = Arc::new(AtomicUsize::new(0));
+    let token_counter = token_calls.clone();
+    let server = TestServer::http(handler(move |request| {
+        if request.path.starts_with("/token") {
+            let issued = token_counter.fetch_add(1, Ordering::SeqCst) + 1;
+            if issued == 1 {
+                return TestResponse::json(
+                    200,
+                    &serde_json::json!({
+                        "access_token": "tok-1",
+                        "new_refresh_token": "refresh-1",
+                        "expires_in": 3600
+                    }),
+                );
+            }
+            // A provider that rotates only on the first grant: the second answer carries no
+            // refresh token, so the client must keep the one it already has.
+            return TestResponse::json(
+                200,
+                &serde_json::json!({ "access_token": "tok-2", "expires_in": 3600 }),
+            );
+        }
+        if request.header("authorization") == Some("Bearer tok-1") {
+            return TestResponse::json(401, &serde_json::json!({ "error": "expired" }));
+        }
+        ok_json()
+    }))
+    .await;
+    let clock = ManualClock::new(1_700_000_000_000);
+    let client = client_for(&server).with_clock(clock.as_clock());
+    let credentials = GatewayCredentials::from_pairs([("refresh_token", "refresh-0")]);
+    let mut auth = GatewayAuthConfig::new(ApiConsumerAuth::RefreshToken);
+    auth.refresh_url = Some(server.url("/token"));
+
+    client
+        .request(
+            &context(&auth, &credentials),
+            EgressRequest::new(Method::GET, server.url("/pay")),
+        )
+        .await
+        .expect("first grant and 401 refresh");
+    assert_eq!(token_calls.load(Ordering::SeqCst), 2);
+
+    // The cached access token (tok-2) was issued without a refresh token. Once it expires the
+    // previous rotated token must still be used instead of failing with REFRESH_TOKEN_MISSING.
+    clock.advance(3_600_000);
+    client
+        .request(
+            &context(&auth, &credentials),
+            EgressRequest::new(Method::GET, server.url("/pay")),
+        )
+        .await
+        .expect("refresh after a non-rotating answer");
+    assert_eq!(token_calls.load(Ordering::SeqCst), 3);
+
+    let token_requests: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/token")
+        .collect();
+    assert_eq!(
+        token_requests[1].text(),
+        "grant_type=refresh_token&refresh_token=refresh-1"
+    );
+    assert_eq!(
+        token_requests[2].text(),
+        "grant_type=refresh_token&refresh_token=refresh-1",
+        "the refresh token is carried across a non-rotating answer"
+    );
 }
 
 #[tokio::test]

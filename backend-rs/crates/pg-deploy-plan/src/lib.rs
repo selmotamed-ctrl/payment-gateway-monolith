@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod diff;
+pub mod firewall;
 pub mod plan;
 pub mod route;
 pub mod storage;
@@ -30,6 +31,10 @@ pub mod systemd;
 pub mod verify;
 
 pub use diff::{plan_diff, ChangeKind, PlanDiff, RestartPlan, ServiceDiff, ServiceView};
+pub use firewall::{
+    parse_rule_ports, plan_firewall, render_ruleset, FirewallPlan, FirewallRule, Proto,
+    FIREWALL_TABLE, MANAGED_MARKER,
+};
 pub use plan::{
     check_kind_for, plan, plan_codes, role_order, slug, CorePool, Plan, PlanWarning, Plane,
     PlannedHost, PlannedService,

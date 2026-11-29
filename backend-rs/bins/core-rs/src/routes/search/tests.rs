@@ -123,11 +123,11 @@ async fn call_search(
 }
 
 fn providers(body: &Value) -> Vec<&str> {
-    body["items"]
+    body["groups"]
         .as_array()
-        .expect("items")
+        .expect("groups")
         .iter()
-        .filter_map(|item| item["provider"].as_str())
+        .filter_map(|group| group["type"].as_str())
         .collect()
 }
 
@@ -151,14 +151,14 @@ async fn merchant_and_user_hits_are_ranked_with_their_scores() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["partial"], false);
     assert_eq!(body["total"], 2);
-    let items = body["items"].as_array().expect("items");
-    assert_eq!(items[0]["provider"], "merchant");
-    assert_eq!(items[0]["score"], 900, "primary exact");
-    assert_eq!(items[0]["id"], merchant.to_string(), "{body}");
-    assert_eq!(items[0]["merchantId"], merchant.to_string());
-    assert_eq!(items[1]["provider"], "user");
-    assert_eq!(items[1]["score"], 750, "exact-field prefix");
-    assert_eq!(items[1]["id"], user.to_string(), "{body}");
+    let groups = body["groups"].as_array().expect("groups");
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["type"], "merchant");
+    assert_eq!(groups[0]["items"][0]["id"], merchant.to_string(), "{body}");
+    assert_eq!(groups[0]["items"][0]["merchantId"], merchant.to_string());
+    assert!(groups[0]["items"][0].get("score").is_none());
+    assert_eq!(groups[1]["type"], "user");
+    assert_eq!(groups[1]["items"][0]["id"], user.to_string(), "{body}");
 
     // Without `merchant:read` the merchant provider is silently skipped.
     let user_only = principal(user, "COMPLIANCE", &["security:read"]);
@@ -231,10 +231,11 @@ async fn an_unknown_term_returns_an_empty_non_partial_response() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["items"].as_array().map(Vec::len), Some(0));
+    assert_eq!(body["groups"].as_array().map(Vec::len), Some(0));
     assert_eq!(body["total"], 0);
     assert_eq!(body["partial"], false);
     assert_eq!(body["query"], body["query"].as_str().expect("query"));
+    assert!(body["tookMs"].as_u64().is_some_and(|value| value >= 1));
     cleanup(&state, None, user).await;
 }
 
@@ -293,26 +294,52 @@ async fn validation_authority_and_staff_rules_are_enforced() {
 }
 
 #[tokio::test]
-async fn an_explicitly_requested_unported_provider_marks_the_response_partial() {
+async fn the_approval_provider_returns_a_real_row_and_status_filter() {
     let Some(state) = state_or_skip().await else {
         return;
     };
     let user = insert_user(&state, &format!("{}@search.local", Uuid::new_v4()), &[]).await;
+    let approval = Uuid::new_v4();
+    let subject = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO approval_requests
+             (id, updated_at, subject_type, subject_id, payload_diff_json, maker_user_id, state)
+         VALUES ($1, now(), 'TEST_SUBJECT', $2, '{}'::jsonb, $3, 'PENDING_REVIEW')",
+    )
+    .bind(approval)
+    .bind(&subject)
+    .bind(user)
+    .execute(&state.pools.main)
+    .await
+    .expect("insert approval");
     let caller = principal(user, "COMPLIANCE", &["approval:read"]);
+
     let (status, body) = call_search(
         &state,
         Some(&caller),
-        &json!({ "query": "approval-test", "types": ["approval"] }),
+        &json!({ "query": subject.clone(), "types": ["approval"] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["partial"], false);
+    assert_eq!(providers(&body), vec!["approval"]);
+    assert_eq!(body["groups"][0]["items"][0]["id"], approval.to_string());
+    assert_eq!(body["groups"][0]["items"][0]["status"], "PENDING_REVIEW");
+
+    // `status:` filters on the provider's own enum, and an unmatched status yields no group.
+    let (status, body) = call_search(
+        &state,
+        Some(&caller),
+        &json!({ "query": format!("status:APPROVED {subject}"), "types": ["approval"] }),
     )
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["total"], 0);
-    assert_eq!(body["partial"], true);
 
-    // The default (no explicit types) is not reported partial for unported providers.
-    let (status, body) =
-        call_search(&state, Some(&caller), &json!({ "query": "approval-test" })).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["partial"], false);
+    sqlx::query("DELETE FROM approval_requests WHERE id = $1")
+        .bind(approval)
+        .execute(&state.pools.main)
+        .await
+        .expect("delete approval");
     cleanup(&state, None, user).await;
 }

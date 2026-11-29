@@ -582,7 +582,148 @@ impl WebhookService {
     }
 }
 
-/// Minimal HTTP/1.1 POST (plain HTTP only, no redirects, capped response).
+fn validate_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
+    for (key, value) in headers {
+        if key.is_empty()
+            || key
+                .bytes()
+                .any(|byte| byte == b'\r' || byte == b'\n' || byte == b':')
+            || value.bytes().any(|byte| byte == b'\r' || byte == b'\n')
+        {
+            return Err(format!("invalid webhook header '{key}'"));
+        }
+    }
+    Ok(())
+}
+
+fn curl_post_args(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    response_path: &std::path::Path,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
+    let parsed = url::Url::parse(url).map_err(|error| error.to_string())?;
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "the curl transport only handles https, not '{}'",
+            parsed.scheme()
+        ));
+    }
+    if parsed.host_str().is_none() {
+        return Err("webhook URL has no host".to_owned());
+    }
+    validate_headers(headers)?;
+    let seconds = timeout.as_secs().max(1).to_string();
+    let connect = timeout.as_secs().clamp(1, 10).to_string();
+    let mut args = vec![
+        "--silent".to_owned(),
+        "--show-error".to_owned(),
+        "--max-time".to_owned(),
+        seconds,
+        "--connect-timeout".to_owned(),
+        connect,
+        // TLS only, no downgrade and no redirect to another host.
+        "--proto".to_owned(),
+        "=https".to_owned(),
+        "--tlsv1.3".to_owned(),
+        "--max-redirs".to_owned(),
+        "0".to_owned(),
+        "--request".to_owned(),
+        "POST".to_owned(),
+        "--output".to_owned(),
+        response_path.to_string_lossy().into_owned(),
+        "--write-out".to_owned(),
+        "%{http_code}".to_owned(),
+    ];
+    for (key, value) in headers {
+        args.push("--header".to_owned());
+        args.push(format!("{key}: {value}"));
+    }
+    args.push("--data-binary".to_owned());
+    args.push("@-".to_owned());
+    args.push(url.to_owned());
+    Ok(args)
+}
+
+async fn https_post(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: &str,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let response_path = std::env::temp_dir().join(format!(
+        "fake-rails-webhook-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let args = curl_post_args(url, headers, &response_path, timeout)?;
+    let child = tokio::process::Command::new("curl")
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&response_path).await;
+            return Err(format!(
+                "HTTPS webhook delivery needs the curl CLI (or a TLS client): {error}"
+            ));
+        }
+    };
+    let write_result = match child.stdin.take() {
+        Some(mut input) => input
+            .write_all(body.as_bytes())
+            .await
+            .map_err(|error| error.to_string()),
+        None => Ok(()),
+    };
+    if let Err(error) = write_result {
+        let _ = tokio::fs::remove_file(&response_path).await;
+        return Err(format!("webhook body could not be written: {error}"));
+    }
+    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            let _ = tokio::fs::remove_file(&response_path).await;
+            return Err(error.to_string());
+        }
+        Err(_) => {
+            let _ = tokio::fs::remove_file(&response_path).await;
+            return Err(format!(
+                "webhook request timed out after {}ms",
+                timeout.as_millis()
+            ));
+        }
+    };
+    let status_text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let response = tokio::fs::File::open(&response_path).await;
+    let mut response_body = String::new();
+    if let Ok(file) = response {
+        let mut limited = file.take(64 * 1024);
+        let mut bytes = Vec::new();
+        if limited.read_to_end(&mut bytes).await.is_ok() {
+            response_body = String::from_utf8_lossy(&bytes).into_owned();
+        }
+    }
+    let _ = tokio::fs::remove_file(&response_path).await;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "curl failed: {}",
+            detail.trim().chars().take(300).collect::<String>()
+        ));
+    }
+    let status = status_text
+        .parse::<u16>()
+        .map_err(|_| format!("curl did not report an HTTP status (got '{status_text}')"))?;
+    Ok((status, response_body))
+}
+
+/// Minimal HTTP/1.1 POST: plain HTTP over `tokio::net::TcpStream`, HTTPS through the `openssl`
+/// compatible `curl` CLI (TLS 1.3, no redirects, capped response).
 pub async fn http_post(
     url: &str,
     headers: &BTreeMap<String, String>,
@@ -590,12 +731,16 @@ pub async fn http_post(
     timeout: Duration,
 ) -> Result<(u16, String), String> {
     let parsed = url::Url::parse(url).map_err(|error| error.to_string())?;
+    if parsed.scheme() == "https" {
+        return https_post(url, headers, body, timeout).await;
+    }
     if parsed.scheme() != "http" {
         return Err(format!(
-            "unsupported webhook scheme '{}': the Rust port only delivers plain HTTP",
+            "unsupported webhook scheme '{}': only http and https are delivered",
             parsed.scheme()
         ));
     }
+    validate_headers(headers)?;
     let host = parsed
         .host_str()
         .ok_or("webhook URL has no host")?
@@ -709,6 +854,49 @@ mod tests {
         ] {
             assert!(!webhook_target_allowed(bad, &allowed), "{bad}");
         }
+    }
+
+    #[test]
+    fn curl_transport_is_tls_only_and_never_follows_redirects() {
+        let args = curl_post_args(
+            "https://hook.lab.internal:9443/a?b=1",
+            &BTreeMap::from([("X-Test".to_owned(), "value".to_owned())]),
+            std::path::Path::new("/tmp/response"),
+            Duration::from_secs(5),
+        )
+        .expect("args");
+        let pairs: Vec<(&str, &str)> = args
+            .windows(2)
+            .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+            .collect();
+        assert!(pairs.contains(&("--proto", "=https")));
+        assert!(pairs.contains(&("--max-redirs", "0")));
+        assert!(args.contains(&"--tlsv1.3".to_owned()));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("https://hook.lab.internal:9443/a?b=1")
+        );
+        assert!(curl_post_args(
+            "http://hook.lab.internal/a",
+            &BTreeMap::new(),
+            std::path::Path::new("/tmp/response"),
+            Duration::from_secs(5),
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn header_injection_is_rejected_before_connecting() {
+        let headers = BTreeMap::from([("X-Test".to_owned(), "ok\r\nInjected: 1".to_owned())]);
+        let error = http_post(
+            "http://127.0.0.1:9/hook",
+            &headers,
+            "{}",
+            Duration::from_millis(200),
+        )
+        .await
+        .expect_err("header injection");
+        assert!(error.contains("invalid webhook header"), "{error}");
     }
 
     #[test]

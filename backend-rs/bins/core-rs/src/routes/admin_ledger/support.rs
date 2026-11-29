@@ -417,7 +417,11 @@ pub(super) fn gl_account_shard(request: &HttpRequest) -> Result<(Uuid, i64), Api
 /// The `:id` of `GET /internal/admin/audit-logs/:id` (`z.object({ id: /^[A-Za-z0-9_-]+$/ })`).
 pub(super) fn audit_log_id(request: &HttpRequest) -> Result<Uuid, ApiError> {
     let segments = path_segments(request);
-    let value = segments.last().copied().unwrap_or_default();
+    audit_log_uuid(segments.last().copied().unwrap_or_default())
+}
+
+/// `idSchema` shape check, then the uuid cast the route needs.
+fn audit_log_uuid(value: &str) -> Result<Uuid, ApiError> {
     let valid = !value.is_empty()
         && value.len() <= 64
         && value
@@ -434,9 +438,15 @@ pub(super) fn audit_log_id(request: &HttpRequest) -> Result<Uuid, ApiError> {
             ),
         );
     }
-    // The column is a native uuid. `idSchema` only checks the character pattern, so a
-    // pattern-valid but non-uuid id reaches Prisma's uuid validation and surfaces a 500 in TS.
-    Uuid::parse_str(value).map_err(|_| ApiError::server_error())
+    // The column is a native uuid. `idSchema` only checks the character pattern; a pattern-valid
+    // but non-uuid id is a missing audit entry, so DEV-076 answers 404 instead of Prisma's 500.
+    Uuid::parse_str(value).map_err(|_| {
+        ApiError::new(
+            404,
+            "AUDIT_LOG_NOT_FOUND",
+            "The audit log entry does not exist",
+        )
+    })
 }
 
 /// A `Money4`/`Decimal` sum accumulator of one journal entry.
@@ -756,6 +766,28 @@ mod tests {
         assert!(!is_uuid_pattern("018f0b4e7a7b70008000000000000000"));
         assert!(!is_uuid_pattern("018f0b4e-7a7b-7000-8000-00000000000g"));
         assert!(!is_uuid_pattern(""));
+    }
+
+    #[test]
+    fn audit_log_ids_are_400_for_bad_characters_and_404_for_bad_uuids() {
+        let pattern = audit_log_uuid("not an id").expect_err("spaces are invalid");
+        assert_eq!(pattern.status, 400);
+        assert_eq!(pattern.code, "INVALID_BODY");
+
+        // `idSchema` is the broad `^[A-Za-z0-9_-]+$`; this value passes it, but it is
+        // not parseable as a UUID, so DEV-076 maps it to the route's 404.
+        let missing = audit_log_uuid("018f0b4e-7a7b-7000-8000-00000000000g")
+            .expect_err("shape-valid but not a UUID");
+        assert_eq!(missing.status, 404);
+        assert_eq!(missing.code, "AUDIT_LOG_NOT_FOUND");
+
+        // A hyphenless UUID is a valid simple-form UUID (`Uuid::parse_str` accepts it),
+        // not a bad shape. The helper returns it; the route's row lookup decides 404 when
+        // the id is unknown.
+        let simple =
+            audit_log_uuid("018f0b4e7a7b70008000000000000000").expect("simple UUID form is valid");
+        assert_eq!(simple.to_string(), "018f0b4e-7a7b-7000-8000-000000000000");
+        assert!(audit_log_uuid("018f0b4e-7a7b-7000-8000-000000000000").is_ok());
     }
 
     #[test]

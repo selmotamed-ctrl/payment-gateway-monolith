@@ -95,6 +95,12 @@ pub enum Command {
     },
     /// Push a rendered artefact to its hosts (dry-run by default).
     Push(PushArgs),
+    /// Render, apply and verify the nftables ruleset (D4-T03).
+    Firewall {
+        /// `pgctl firewall <command>`.
+        #[command(subcommand)]
+        command: FirewallCommand,
+    },
     /// Build, sign and verify release artefacts.
     Release {
         /// `pgctl release <command>`.
@@ -106,6 +112,12 @@ pub enum Command {
         /// `pgctl pki <command>`.
         #[command(subcommand)]
         command: PkiCommand,
+    },
+    /// Manage the secrets store (D4-T04).
+    Secrets {
+        /// `pgctl secrets <command>`.
+        #[command(subcommand)]
+        command: SecretsCommand,
     },
     /// Local development stack.
     Local {
@@ -156,6 +168,12 @@ pub struct ImportArgs {
     /// Where to write the generated `pgctl.toml` (mode 0600).
     #[arg(long, value_name = "PATH")]
     pub out: PathBuf,
+    /// Write the extracted secret values to this file (mode 0600) instead of only naming them.
+    ///
+    /// Opt-in: without it no secret value is ever written. Move the file into the encrypted
+    /// store (`secrets.age`) and delete it afterwards.
+    #[arg(long, value_name = "PATH")]
+    pub secrets_out: Option<PathBuf>,
 }
 
 /// `pgctl plan`.
@@ -187,12 +205,15 @@ pub struct ProvisionPlanArgs {
     /// fresh (install/clone) or update (converge); defaults to update.
     #[arg(long, value_name = "MODE", default_value = "update")]
     pub mode: String,
-    /// Refused until the provisioner executor is wired (D1/D5); the plan is still printed.
+    /// Converge the hosts instead of only printing the plan (D5 executor).
     #[arg(long)]
     pub execute: bool,
     /// Write the JSON plan to this path as well.
     #[arg(long, value_name = "PATH")]
     pub out: Option<PathBuf>,
+    /// Connection and secret-store settings for `--execute`.
+    #[command(flatten)]
+    pub exec: ProvisionExecArgs,
 }
 
 /// `pgctl provision apply`.
@@ -210,6 +231,76 @@ pub struct ProvisionApplyArgs {
     /// Write the JSON plan to this path as well.
     #[arg(long, value_name = "PATH")]
     pub out: Option<PathBuf>,
+    /// Connection and secret-store settings.
+    #[command(flatten)]
+    pub exec: ProvisionExecArgs,
+}
+
+/// Connection settings shared by `provision plan --execute` and `provision apply`.
+#[derive(Debug, Clone, Args)]
+pub struct ProvisionExecArgs {
+    /// Secrets store (`NAME=value`, mode 0600); every `secret:<name>` in the plan resolves here.
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
+    /// Pinned host keys file (`pgctl hosts enrol` writes it).
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Directory for the per-host lock files.
+    #[arg(long, value_name = "PATH")]
+    pub state_dir: Option<PathBuf>,
+    /// Environment variable holding the sudo password (never an argv value).
+    #[arg(long, value_name = "ENV", default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
+    /// Per-step timeout in seconds.
+    #[arg(long, value_name = "SECONDS", default_value_t = 900)]
+    pub timeout_seconds: u64,
+}
+
+/// `pgctl firewall …` (D4-T03).
+#[derive(Debug, Subcommand)]
+pub enum FirewallCommand {
+    /// Render the ruleset for every host (no remote changes).
+    Plan(FirewallPlanArgs),
+    /// Load the ruleset with a 60 s auto-revert guard (dry-run by default).
+    Apply(FirewallApplyArgs),
+    /// Compare the live table with the rendered ruleset.
+    Verify(FirewallVerifyArgs),
+}
+
+/// `pgctl firewall plan`.
+#[derive(Debug, Args)]
+pub struct FirewallPlanArgs {
+    /// Configuration (or the global `--config`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Write every host's ruleset to this file.
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+}
+
+/// `pgctl firewall apply`.
+#[derive(Debug, Args)]
+pub struct FirewallApplyArgs {
+    /// Configuration (or the global `--config`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Actually load the ruleset (default: print the plan).
+    #[arg(long)]
+    pub execute: bool,
+    /// SSH and sudo settings.
+    #[command(flatten)]
+    pub exec: ProvisionExecArgs,
+}
+
+/// `pgctl firewall verify`.
+#[derive(Debug, Args)]
+pub struct FirewallVerifyArgs {
+    /// Configuration (or the global `--config`).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// SSH settings.
+    #[command(flatten)]
+    pub exec: ProvisionExecArgs,
 }
 
 /// `pgctl release …`.
@@ -332,6 +423,9 @@ pub struct ServiceInstallArgs {
     /// Environment variable holding the sudo password (never argv).
     #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
     pub sudo_password_env: String,
+    /// Secrets store used for the `LoadCredential` files (default: `$PGCTL_SECRETS_FILE`).
+    #[arg(long, value_name = "PATH")]
+    pub secrets: Option<PathBuf>,
 }
 
 /// `pgctl deploy`.
@@ -619,8 +713,96 @@ pub enum LocalCommand {
         #[arg(long, value_name = "PROFILE")]
         profile: Option<String>,
     },
-    /// Run the HTTP smoke test (not implemented in this build).
-    Smoke,
+    /// Probe every loopback service listener and exit non-zero when one is down.
+    Smoke {
+        /// `pgctl.toml` (or the global `--config`).
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Per-listener connect timeout in milliseconds.
+        #[arg(long, value_name = "MS", default_value_t = 1500)]
+        timeout_ms: u64,
+    },
+    /// Print the loopback listener table without failing.
+    Status {
+        /// `pgctl.toml` (or the global `--config`).
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Per-listener connect timeout in milliseconds.
+        #[arg(long, value_name = "MS", default_value_t = 1500)]
+        timeout_ms: u64,
+    },
+}
+
+/// `pgctl secrets …` (D4-T04).
+#[derive(Debug, Subcommand)]
+pub enum SecretsCommand {
+    /// Create an empty 0600 store (or keep the existing one).
+    Init(SecretsInitArgs),
+    /// List names and fingerprints; never values.
+    List(SecretsStoreArgs),
+    /// Store a value read from stdin (never argv).
+    Set(SecretsSetArgs),
+    /// Print a fingerprint, or the value with `--reveal`.
+    Get(SecretsGetArgs),
+    /// Generate and store a new value.
+    Rotate(SecretsRotateArgs),
+    /// Validate permissions and report weak values.
+    Check(SecretsStoreArgs),
+}
+
+/// A command that only needs the store path.
+#[derive(Debug, Args)]
+pub struct SecretsStoreArgs {
+    /// Store file (default: `$PGCTL_SECRETS_FILE` or `~/.config/pgctl/secrets.env`).
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+}
+
+/// `pgctl secrets init`.
+#[derive(Debug, Args)]
+pub struct SecretsInitArgs {
+    /// Store file (default: `$PGCTL_SECRETS_FILE` or `~/.config/pgctl/secrets.env`).
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+    /// Replace an existing store (destroys its values).
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// `pgctl secrets set`.
+#[derive(Debug, Args)]
+pub struct SecretsSetArgs {
+    /// Store file.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+    /// Secret name (`DB_PASSWORD`).
+    #[arg(value_name = "NAME")]
+    pub name: String,
+}
+
+/// `pgctl secrets get`.
+#[derive(Debug, Args)]
+pub struct SecretsGetArgs {
+    /// Store file.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+    /// Secret name.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+    /// Print the value itself (explicit opt-in; it may end up in a shell history).
+    #[arg(long)]
+    pub reveal: bool,
+}
+
+/// `pgctl secrets rotate`.
+#[derive(Debug, Args)]
+pub struct SecretsRotateArgs {
+    /// Store file.
+    #[arg(long, value_name = "PATH")]
+    pub store: Option<PathBuf>,
+    /// Secret name.
+    #[arg(value_name = "NAME")]
+    pub name: String,
 }
 
 /// `pgctl lab …`.

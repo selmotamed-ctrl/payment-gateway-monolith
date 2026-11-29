@@ -11,10 +11,10 @@ use pg_domain_flow::{
     VisibleRoute,
 };
 use pg_flow_engine::{
-    Assertion, AttemptPatch, CallbackVerification, ClientAction, ConfirmOptions,
-    CredentialResolver, EgressError, FlowPhase, FlowStep, FlowStore, HttpMethod, InitiateOptions,
-    OutputStore, ParameterPlace, ParameterSource, RetryPolicy, Settlement, SideEffect, StatusRule,
-    StepOutput, StepParameter,
+    codes, Assertion, AttemptPatch, CallbackVerification, ClientAction, ConfirmOptions,
+    CredentialResolver, EgressError, EngineError, FlowPhase, FlowStep, FlowStore, HttpMethod,
+    InitiateOptions, OutputStore, ParameterPlace, ParameterSource, RetryPolicy, Settlement,
+    SideEffect, StatusRule, StepOutput, StepParameter,
 };
 use serde_json::{json, Map, Value};
 use support::*;
@@ -859,6 +859,224 @@ async fn a_safe_read_only_step_retries_a_5xx_answer() {
         .expect("initiate");
     assert_eq!(harness.egress.count(), 2);
     assert_eq!(harness.clock.sleeps(), vec![250]);
+}
+
+#[tokio::test]
+async fn a_concurrent_second_finalizer_cannot_settle_the_slot_twice() {
+    let harness = otp_harness();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+
+    // A first finalizer has claimed the row and has not finished: the database keeps the
+    // `FINALIZING` marker, so a concurrent verified callback must not claim it again.
+    assert!(harness
+        .store
+        .claim_finalize("attempt-1", PaymentStatus::AwaitingCustomer)
+        .await
+        .expect("first claim"));
+
+    let error = harness
+        .engine
+        .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+        .await
+        .expect_err("second finalizer");
+    assert_eq!(error.code, "ATTEMPT_FINALIZE_CONFLICT");
+    assert_eq!(harness.slots.commits(), 0);
+    assert_eq!(harness.ledger.confirmations().len(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_slot_commit_releases_the_finalize_claim_for_a_retry() {
+    let harness = otp_harness();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+
+    // The slot commit's transaction rolls back, so nothing was settled and the claim is released.
+    harness.slots.fail_next_commit();
+    let error = harness
+        .engine
+        .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+        .await
+        .expect_err("commit failure");
+    assert_eq!(error.status, 500);
+
+    harness
+        .egress
+        .enqueue_json("/confirm", 200, confirmed("ORD-1", "100.0000"));
+    let retried = harness
+        .engine
+        .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+        .await
+        .expect("retry settles");
+    assert_eq!(retried.status, PaymentStatus::Succeeded);
+    assert_eq!(harness.slots.commits(), 1);
+    assert_eq!(harness.ledger.confirmations().len(), 1);
+}
+
+#[tokio::test]
+async fn a_posting_failure_after_the_slot_commit_keeps_the_claim_and_never_settles_twice() {
+    let harness = otp_harness();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+
+    // The slot commit succeeds, then the journal posting fails. Nothing rolls the slot back, so the
+    // claim must be kept: a retry that claimed again would commit a second slot for the payment.
+    harness
+        .ledger
+        .fail_next(EngineError::new(500, "LEDGER_DOWN", "temporary"));
+    let error = harness
+        .engine
+        .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+        .await
+        .expect_err("posting fails");
+    assert_eq!(error.code, "LEDGER_DOWN");
+    assert_eq!(harness.slots.commits(), 1);
+
+    harness
+        .egress
+        .enqueue_json("/confirm", 200, confirmed("ORD-1", "100.0000"));
+    let second = harness
+        .engine
+        .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+        .await
+        .expect_err("claim held");
+    assert_eq!(second.code, "ATTEMPT_FINALIZE_CONFLICT");
+    assert_eq!(harness.slots.commits(), 1);
+    assert_eq!(harness.ledger.confirmations().len(), 0);
+}
+
+#[tokio::test]
+async fn a_zero_commission_merchant_direct_confirmation_finalizes_without_a_posting() {
+    let harness = otp_harness();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+
+    // TS `postPaymentConfirmation` returns `null` when the merchant-direct template has no line;
+    // the engine must finalize the attempt instead of failing it.
+    harness.ledger.fail_next(EngineError::new(
+        409,
+        codes::MERCHANT_DIRECT_ZERO_COMMISSION,
+        "no journal to post",
+    ));
+    let settled = harness
+        .engine
+        .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+        .await
+        .expect("finalizes");
+    assert_eq!(settled.status, PaymentStatus::Succeeded);
+    assert!(harness.ledger.confirmations().is_empty());
+    let attempt = harness
+        .store
+        .load_attempt("attempt-1")
+        .await
+        .expect("load")
+        .expect("attempt");
+    assert_eq!(attempt.status, PaymentStatus::Succeeded);
+    assert!(attempt.ledger_entry_id.is_none());
+    assert_eq!(harness.slots.commits(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_thousand_concurrent_confirms_settle_the_slot_exactly_once() {
+    const CONCURRENT_CONFIRMS: usize = 1_000;
+    let harness = otp_harness();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+    // Every racer needs an answer for its SUBMIT step.
+    for _ in 0..CONCURRENT_CONFIRMS {
+        harness
+            .egress
+            .enqueue_json("/confirm", 200, confirmed("ORD-1", "100.0000"));
+    }
+
+    let engine = std::sync::Arc::new(harness.engine);
+    let mut tasks = Vec::with_capacity(CONCURRENT_CONFIRMS);
+    for _ in 0..CONCURRENT_CONFIRMS {
+        let engine = engine.clone();
+        tasks.push(tokio::spawn(async move {
+            engine
+                .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+                .await
+        }));
+    }
+    let mut successes = 0;
+    for task in tasks {
+        match task.await.expect("task") {
+            Ok(result) => {
+                assert_eq!(result.status, PaymentStatus::Succeeded);
+                successes += 1;
+            }
+            Err(error) => assert_eq!(error.code, "ATTEMPT_FINALIZE_CONFLICT", "{error}"),
+        }
+    }
+    assert!(successes >= 1, "at least one caller reports the settlement");
+    assert_eq!(harness.slots.commits(), 1, "the slot is committed once");
+    assert_eq!(
+        harness.ledger.confirmations().len(),
+        1,
+        "one confirmation posting"
+    );
+    let attempt = harness
+        .store
+        .load_attempt("attempt-1")
+        .await
+        .expect("load")
+        .expect("attempt");
+    assert_eq!(attempt.status, PaymentStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn confirm_without_finalize_stops_before_the_slot_commit() {
+    let harness = otp_harness();
+    script_otp_success(&harness.egress);
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+
+    let result = harness
+        .engine
+        .confirm(
+            "attempt-1",
+            &otp("123456"),
+            ConfirmOptions::default().without_finalize(),
+        )
+        .await
+        .expect("phase");
+    // The verified phase ran, but the finalize (claim, slot, posting, status) belongs to the
+    // caller's `PgFinalizeUnit::finalize_success` transaction.
+    assert_eq!(result.status, PaymentStatus::Authorizing);
+    assert_eq!(harness.slots.commits(), 0);
+    assert!(harness.ledger.confirmations().is_empty());
+    let attempt = harness
+        .store
+        .load_attempt("attempt-1")
+        .await
+        .expect("load")
+        .expect("attempt");
+    assert_eq!(attempt.status, PaymentStatus::Authorizing);
+    assert!(!matches!(attempt.substatus.as_deref(), Some("FINALIZING")));
 }
 
 #[tokio::test]

@@ -23,9 +23,11 @@ Requirements:
 - `core-back/node_modules` installed (`bun install` in `core-back`) — the generator imports
   `decimal.js` from there.
 - `core-back/generated/prisma/client.ts` present (`bun run migrate-generate` in `core-back`).
-- No `DATABASE_URL`, certificates or running services: the generator imports only pure modules.
-  It sets `KMS_MASTER_KEY` / clears `KMS_KEYS_JSON` **inside its own process** for the env-mode
-  vault case.
+- No real `DATABASE_URL`, certificates or running services. The generator imports only pure
+  modules for the first eight files; the auth/realtime builders install placeholder
+  `DATABASE_URL` / mTLS paths / `KMS_MASTER_KEY` **inside its own process** (the database points at
+  `127.0.0.1:9`) because those modules validate the environment at import time. No connection is
+  opened. It also sets `KMS_MASTER_KEY` / clears `KMS_KEYS_JSON` for the env-mode vault case.
 
 Options:
 
@@ -37,7 +39,7 @@ Options:
 
 `check.ts` regenerates into `mkdtemp()` with `reuse-from` pointed at the committed directory,
 compares bytes, validates the header (`generatedBy`, `contract`, non-empty `cases`), and the id
-sorting and uniqueness of the eight files this generator owns. Other vector families in the same
+sorting and uniqueness of every file this generator owns. Other vector families in the same
 directory (for example `route-inventory/`, owned by `tools/route-inventory`) are left untouched.
 
 Field names are **camelCase** in every file except the nested `pgos1` `metadata` object, which uses
@@ -68,8 +70,31 @@ structs (not to `ObjectCryptoMetadata`).
 | `webhooks.json` | 6 | 4,456 B | `core-back/lib/webhooks/standardWebhooks.ts` |
 | `canonical.json` | 17 | 5,227 B | `core-back/engine/crypto/CryptoEngine.ts` (`canonicalize`) |
 | `pgos1.json` | 5 | 575,484 B | `core-back/lib/objectStorageSdk/crypto.ts` (`encryptBufferToPgos1`) |
+| `content-disposition.json` | 20 | 6,912 B | `core-back/lib/contentDisposition.ts` |
+| `screening.json` | 860 | 148,008 B | `core-back/engine/guards/ScreeningProvider.ts` |
+| `audit-hash.json` | 19 | 9,423 B | `core-back/lib/storageEngine/auditAndLogAdapters.ts` |
+| `cursor.json` | 15 | 7,409 B | `core-back/lib/listQuery.ts` |
+| `transforms.json` | 46 | 12,842 B | `core-back/engine/transforms/TransformPipeline.ts` |
+| `report-transforms.json` | 11 | 15,412 B | `core-back/lib/reportEngineSdk/compiler/TransformPipelineExecutor.ts` |
+| `bcrypt.json` | 14 | 4,444 B | `bcryptjs` |
+| `fake-rails-prng.json` | 8 | 8,113 B | `fake-rails-back/engine/chaos/prng.ts` |
+| `zod-transforms.json` | 60 | 15,289 B | `core-back/lib/zReady/index.ts` |
+| `academy-exam.json` | 10 | 4,947 B | `core-back/engine/academy/examEngine.ts` |
+| `session-jwt.json` | 10 | 8,303 B | `core-back/lib/auth/index.ts` |
+| `api-token.json` | 33 | 6,854 B | `core-back/lib/auth/index.ts`, `api/middleware/authDoubleCheck.ts` |
+| `mfa.json` | 20 | 5,365 B | `core-back/lib/auth/{index,mfaChallenges}.ts` |
+| `templates.json` | 23 | 13,785 B | `core-back/lib/communication/templates.ts`, `engine/compliance/tippingOff.ts` |
+| `spec-importer-schema.json` | 1 | 140,214 B | `core-back/engine/specImporter/{specSchema,TranscriptBuilder}.ts` |
+| `pgbkv2.json` | 4 | 3,492 B | `deploy/backup-daemon/src/cryptoEnvelope.ts` |
+| `redis-messages.json` | 9 | 2,630 B | `core-back/lib/storageEngine/redisCacheAndVelocityAdapter.ts`, `lib/realtimeBus.ts` |
 
-Total: 148 cases, 627,925 bytes.
+Total: 1,311 cases, 1,041,367 bytes.
+
+The last seventeen files are the chapter-8 additions. Four of them (`session-jwt`, `api-token`, `mfa`,
+`redis-messages`) import modules that validate the core environment at module load; the generator
+installs placeholder `DATABASE_URL` / mTLS paths / `KMS_MASTER_KEY` **inside its own process** and
+never opens a connection. `bcrypt`, `fake-rails-prng` and `zod-transforms` are pure but currently
+have no public Rust crate API to assert them (see `RUST_CONSUMERS.md`).
 
 ### `fnv-shares.json`
 
@@ -137,6 +162,42 @@ snake_case `metadata` (`kek_version`, `wrapped_dek`, `dek_nonce`, `stream_prefix
 `chunk_count`, `plaintext_sha256`, `plaintext_size`) and `frameLengths` (the `u32be` value of every
 frame, in order). Top-level `keyring`, `activeKekVersion`, `objectId`.
 
+### Chapter-8 additions
+
+- `content-disposition.json` — RFC 6266/5987 header values for ASCII, Arabic, emoji, paths,
+  control characters, quote/backslash injection, extension-only names and the 200-char cap.
+- `screening.json` — 40 normalisation cases and 820 name pairs (Arabic variants, transliterations,
+  token overlap, Levenshtein).
+- `audit-hash.json` — 7 chained rows (null/nested/array/unicode JSON), 4 PostgreSQL `jsonb::text`
+  rows and 8 `stableJson` values.
+- `cursor.json` — 7 base64url keyset tokens (text/Arabic/number/bool/date/Decimal/mixed) and 8
+  query outcomes, including every rejection path (`>2048`, bad base64/JSON/arity/wrapper).
+- `transforms.json` — 46 cases covering all 39 operations with fixed clock/RNG/secrets and a fixed
+  1024-bit RSA key (the key is in `rsaKeyPem`).
+- `report-transforms.json` — COMPUTE_COLUMN (all six formulas), INNER/LEFT/FULL joins, SUM/COUNT
+  pivots, asset comparison (missing/duplicate/tolerance/output fields) and a two-step chain.
+- `bcrypt.json` — `$2a$`/`$2b$` hashes at cost 10 for empty, ASCII, Arabic, emoji, 72-byte and
+  73-byte passwords; `compareSync` true/false.
+- `fake-rails-prng.json` — mulberry32 draws, ints, picks, chances and weighted draws for numeric
+  and string seeds.
+- `zod-transforms.json` — `zPhone` output/regex, `zNationalId` and `zPassportNumber` for 20 inputs
+  each, including Arabic-Indic digits.
+- `academy-exam.json` — seed/shuffle/pick for two blueprints × two attempts × seen/unseen, plus a
+  fixed question state with opaque option ids.
+- `session-jwt.json` — HKDF session key, three valid channel tokens, no-channel verification,
+  wrong-channel, expired, tampered, wrong issuer, wrong audience and malformed outcomes.
+- `api-token.json` — SHA-256 token hashes, fingerprint, authority arrays/maps, IPv4/IPv6 CIDR
+  matching, allow-list outcomes and merchant-sensitive paths.
+- `mfa.json` — HKDF MFA key, limits and 20 `userId`/code HMAC hashes (Arabic and emoji ids).
+- `templates.json` — all 16 code-owned EN/AR rows captured from `ensureCommunicationTemplates`,
+  extracted variables, rendered bodies, four tipping-off outcomes and two redaction outcomes.
+- `spec-importer-schema.json` — the `z.toJSONSchema` integration-spec schema, vocabulary, filename,
+  transcript markdown, byte length and SHA-256 at `generatedAt = 2026-01-01T00:00:00.000Z`.
+- `pgbkv2.json` — envelope constants, master/payload/manifest HKDF keys, catalog `signText` HMAC
+  and a signed manifest with its exact stable-JSON payload.
+- `redis-messages.json` — the velocity Lua source (byte length and SHA-1), failure policies and
+  parser outcomes, and the realtime attempt/POS topics.
+
 ## Layout
 
 ```
@@ -144,11 +205,12 @@ backend-rs/tools/golden/
   generate.ts          generator (imports the real TS modules)
   check.ts             drift check (temp dir + byte compare)
   lib/inputs.ts        deterministic inputs (strings, decimals, dates, fields, payload sizes)
+  lib/extra-vectors.ts chapter-8 builders (real TS modules, dynamic auth imports)
   lib/io.ts            vector file render/write/reuse helpers
   README.md            this file
   RUST_CONSUMERS.md    exact assertions each Rust test must make
 backend-rs/tests/golden-vectors/
-  canonical.json ... pgos1.json   the eight files above
+  canonical.json ... pgbkv2.json   every file in the table above
   route-inventory/                owned by backend-rs/tools/route-inventory (not this generator)
 ```
 

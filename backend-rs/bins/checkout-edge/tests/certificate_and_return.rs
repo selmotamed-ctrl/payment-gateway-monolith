@@ -77,6 +77,13 @@ async fn certificate_verification_is_rate_limited() {
         second.json()["message"],
         "Too many certificate verification requests, please retry later"
     );
+    // `checkout-back/api/public/certificate.ts` uses `standardHeaders: true`, which
+    // `express-rate-limit` 8.7.1 normalises to draft-6.
+    assert_eq!(second.header("ratelimit-policy"), Some("1;w=60"));
+    assert_eq!(second.header("ratelimit-limit"), Some("1"));
+    assert_eq!(second.header("ratelimit-remaining"), Some("0"));
+    assert!(second.header("ratelimit-reset").is_some());
+    assert!(second.header("retry-after").is_some());
 }
 
 #[ntex::test]

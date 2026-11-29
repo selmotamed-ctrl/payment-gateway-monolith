@@ -65,14 +65,30 @@ pub fn parse_ip(raw: &str) -> Option<IpAddr> {
     })
 }
 
+/// Collapse an IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) to the IPv4 address it names.
+///
+/// Port of the `::ffff:` branch in `normalizeIp`. A dual-stack listener (`[::]`) reports an IPv4
+/// peer in the mapped form, and `ipnet` matches families exactly: without this, a loopback peer
+/// arriving as `::ffff:127.0.0.1` would not be inside `127.0.0.0/8`, every forwarded header would
+/// be ignored, and the limiter keys would not match the TypeScript edge's.
+#[must_use]
+pub fn normalize_peer(peer: IpAddr) -> IpAddr {
+    match peer {
+        IpAddr::V6(address) => address.to_ipv4_mapped().map_or(peer, IpAddr::V4),
+        IpAddr::V4(_) => peer,
+    }
+}
+
 #[must_use]
 pub fn is_trusted_proxy(trusted: &[IpNet], peer: IpAddr) -> bool {
+    let peer = normalize_peer(peer);
     trusted.iter().any(|network| network.contains(&peer))
 }
 
 /// Resolve the client address of a proxied request.
 ///
-/// Port of `resolveClientIp(req, trustedProxyCidrs)`.
+/// Port of `resolveClientIp(req, trustedProxyCidrs)`. The peer is normalised first, so an
+/// IPv4-mapped IPv6 socket address is judged (and returned) as its IPv4 address.
 #[must_use]
 pub fn resolve_client_ip(
     peer: IpAddr,
@@ -80,6 +96,7 @@ pub fn resolve_client_ip(
     x_real_ip: Option<&str>,
     x_real_client_ip: Option<&str>,
 ) -> IpAddr {
+    let peer = normalize_peer(peer);
     if !is_trusted_proxy(trusted, peer) {
         return peer;
     }
@@ -180,6 +197,39 @@ mod tests {
             Some("10.0.0.2"),
         );
         assert_eq!(resolved, ip("203.0.113.50"));
+    }
+
+    #[test]
+    fn ipv4_mapped_peers_are_normalised_before_the_trust_check() {
+        let trusted = loopback_trust();
+        let mapped = |value: &str| value.parse::<IpAddr>().expect("mapped ip");
+
+        // A dual-stack (`[::]`) listener reports an IPv4 loopback peer as `::ffff:127.0.0.1`.
+        // It must be trusted, exactly like a plain `127.0.0.1` peer.
+        assert!(is_trusted_proxy(&trusted, mapped("::ffff:127.0.0.1")));
+        assert_eq!(
+            resolve_client_ip(
+                mapped("::ffff:127.0.0.1"),
+                &trusted,
+                Some("203.0.113.9"),
+                None
+            ),
+            ip("203.0.113.9")
+        );
+
+        // An untrusted mapped peer is returned as the IPv4 address, so the forwarded
+        // `x-real-client-ip` and every limiter key match `normalizeIp` in the TypeScript edge.
+        assert_eq!(
+            resolve_client_ip(
+                mapped("::ffff:198.51.100.1"),
+                &trusted,
+                Some("10.0.0.1"),
+                None
+            ),
+            ip("198.51.100.1")
+        );
+        assert_eq!(normalize_peer(mapped("::1")), ip("::1"));
+        assert_eq!(normalize_peer(ip("192.0.2.7")), ip("192.0.2.7"));
     }
 
     #[test]

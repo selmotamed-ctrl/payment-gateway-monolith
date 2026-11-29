@@ -1,0 +1,714 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "core-back/lib/zReady/index.ts zPhone / zNationalId / zPassportNumber: phoneRegex `^(?:(?:(?:00|\\+)?218)|0)?([9][1-5][0-9]{7})$` with the transform returning the 9-digit local part; nationalId `^[12][0-9]{11}$`; passport `^[A-Z0-9a-z]{8}$`. safeParse outcomes carry the output or the Zod issue code/message/path.",
+  "cases": [
+    {
+      "id": "zod-national-id-01",
+      "schema": "national-id",
+      "input": "",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-02",
+      "schema": "national-id",
+      "input": "0912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-03",
+      "schema": "national-id",
+      "input": "912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-04",
+      "schema": "national-id",
+      "input": "+218912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-05",
+      "schema": "national-id",
+      "input": "00218912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-06",
+      "schema": "national-id",
+      "input": "218912345678",
+      "success": true,
+      "output": "218912345678"
+    },
+    {
+      "id": "zod-national-id-07",
+      "schema": "national-id",
+      "input": "+218 91 234 5678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-08",
+      "schema": "national-id",
+      "input": "092345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-09",
+      "schema": "national-id",
+      "input": "09123456789",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-10",
+      "schema": "national-id",
+      "input": "0712345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-11",
+      "schema": "national-id",
+      "input": "١٢٣٤٥٦٧٨٩٠",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-12",
+      "schema": "national-id",
+      "input": "123456789012",
+      "success": true,
+      "output": "123456789012"
+    },
+    {
+      "id": "zod-national-id-13",
+      "schema": "national-id",
+      "input": "223456789012",
+      "success": true,
+      "output": "223456789012"
+    },
+    {
+      "id": "zod-national-id-14",
+      "schema": "national-id",
+      "input": "323456789012",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-15",
+      "schema": "national-id",
+      "input": "AB12CD34",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-16",
+      "schema": "national-id",
+      "input": "ab12cd34",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-17",
+      "schema": "national-id",
+      "input": "ABC12345",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-18",
+      "schema": "national-id",
+      "input": "ABCD123",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-19",
+      "schema": "national-id",
+      "input": "ABCD12345",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-national-id-20",
+      "schema": "national-id",
+      "input": "12345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid national id",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-01",
+      "schema": "passport",
+      "input": "",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-02",
+      "schema": "passport",
+      "input": "0912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-03",
+      "schema": "passport",
+      "input": "912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-04",
+      "schema": "passport",
+      "input": "+218912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-05",
+      "schema": "passport",
+      "input": "00218912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-06",
+      "schema": "passport",
+      "input": "218912345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-07",
+      "schema": "passport",
+      "input": "+218 91 234 5678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-08",
+      "schema": "passport",
+      "input": "092345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-09",
+      "schema": "passport",
+      "input": "09123456789",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-10",
+      "schema": "passport",
+      "input": "0712345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-11",
+      "schema": "passport",
+      "input": "١٢٣٤٥٦٧٨٩٠",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-12",
+      "schema": "passport",
+      "input": "123456789012",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-13",
+      "schema": "passport",
+      "input": "223456789012",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-14",
+      "schema": "passport",
+      "input": "323456789012",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-15",
+      "schema": "passport",
+      "input": "AB12CD34",
+      "success": true,
+      "output": "AB12CD34"
+    },
+    {
+      "id": "zod-passport-16",
+      "schema": "passport",
+      "input": "ab12cd34",
+      "success": true,
+      "output": "ab12cd34"
+    },
+    {
+      "id": "zod-passport-17",
+      "schema": "passport",
+      "input": "ABC12345",
+      "success": true,
+      "output": "ABC12345"
+    },
+    {
+      "id": "zod-passport-18",
+      "schema": "passport",
+      "input": "ABCD123",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-19",
+      "schema": "passport",
+      "input": "ABCD12345",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "invalid passport number",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-passport-20",
+      "schema": "passport",
+      "input": "12345678",
+      "success": true,
+      "output": "12345678"
+    },
+    {
+      "id": "zod-phone-01",
+      "schema": "phone",
+      "input": "",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-02",
+      "schema": "phone",
+      "input": "0912345678",
+      "success": true,
+      "output": "912345678"
+    },
+    {
+      "id": "zod-phone-03",
+      "schema": "phone",
+      "input": "912345678",
+      "success": true,
+      "output": "912345678"
+    },
+    {
+      "id": "zod-phone-04",
+      "schema": "phone",
+      "input": "+218912345678",
+      "success": true,
+      "output": "912345678"
+    },
+    {
+      "id": "zod-phone-05",
+      "schema": "phone",
+      "input": "00218912345678",
+      "success": true,
+      "output": "912345678"
+    },
+    {
+      "id": "zod-phone-06",
+      "schema": "phone",
+      "input": "218912345678",
+      "success": true,
+      "output": "912345678"
+    },
+    {
+      "id": "zod-phone-07",
+      "schema": "phone",
+      "input": "+218 91 234 5678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-08",
+      "schema": "phone",
+      "input": "092345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-09",
+      "schema": "phone",
+      "input": "09123456789",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-10",
+      "schema": "phone",
+      "input": "0712345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-11",
+      "schema": "phone",
+      "input": "١٢٣٤٥٦٧٨٩٠",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-12",
+      "schema": "phone",
+      "input": "123456789012",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-13",
+      "schema": "phone",
+      "input": "223456789012",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-14",
+      "schema": "phone",
+      "input": "323456789012",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-15",
+      "schema": "phone",
+      "input": "AB12CD34",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-16",
+      "schema": "phone",
+      "input": "ab12cd34",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-17",
+      "schema": "phone",
+      "input": "ABC12345",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-18",
+      "schema": "phone",
+      "input": "ABCD123",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-19",
+      "schema": "phone",
+      "input": "ABCD12345",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    },
+    {
+      "id": "zod-phone-20",
+      "schema": "phone",
+      "input": "12345678",
+      "success": false,
+      "issues": [
+        {
+          "code": "invalid_format",
+          "message": "Phone Invalid",
+          "path": []
+        }
+      ]
+    }
+  ]
+}

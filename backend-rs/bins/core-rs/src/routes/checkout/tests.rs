@@ -825,7 +825,9 @@ async fn return_info_reads_by_reference_and_rejects_unknown_tokens() {
     let Some(state) = state_or_skip().await else {
         return;
     };
-    let fixture = insert_attempt(&state, "VERIFYING").await;
+    // GET and POST share `handleReturn`: a settled attempt short-circuits the inquiry (no egress),
+    // so this fixture exercises the reference read without a gateway round trip.
+    let fixture = insert_attempt(&state, "SUCCEEDED").await;
     let found = get(
         &state,
         RETURN_PATH,
@@ -836,7 +838,7 @@ async fn return_info_reads_by_reference_and_rejects_unknown_tokens() {
     let body = found.json();
     assert_eq!(body["attemptId"], fixture.attempt.to_string());
     assert_eq!(body["reference"], fixture.reference);
-    assert_eq!(body["status"], "VERIFYING");
+    assert_eq!(body["status"], "SUCCEEDED");
     assert_eq!(
         body["redirect"],
         format!("/pay/{}/status", fixture.reference)

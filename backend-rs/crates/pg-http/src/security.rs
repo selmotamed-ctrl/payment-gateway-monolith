@@ -1,6 +1,8 @@
 //! Edge security headers (chapter 2 §2).
 //!
-//! Same in all three edges; `Cache-Control: no-store` unless the handler set one.
+//! `security_headers()` is the admin/merchant set (CORP `same-origin`). Checkout intentionally
+//! uses `cross-origin` for payer resources, as its TS `lib/security/index.ts` does, so its server
+//! keeps its own table. `Cache-Control: no-store` unless the handler set one.
 
 #![forbid(unsafe_code)]
 
@@ -50,12 +52,14 @@ pub struct CorsPolicy {
 impl CorsPolicy {
     #[must_use]
     pub fn from_csv(raw: Option<&str>) -> Self {
+        // `allowedOrigins()` in the TS edges trims and strips trailing slashes before matching.
         Self {
             allowed_origins: raw
                 .map(|value| {
                     value
                         .split(',')
                         .map(str::trim)
+                        .map(|origin| origin.trim_end_matches('/'))
                         .filter(|origin| !origin.is_empty())
                         .map(str::to_owned)
                         .collect()
@@ -69,13 +73,12 @@ impl CorsPolicy {
         !self.allowed_origins.is_empty()
     }
 
-    /// `None` means "do not emit CORS headers"; `Some("*")` for an explicit wildcard.
+    /// `None` means "do not emit CORS headers". Matching is exact, like
+    /// `allowedOrigins().includes(origin)` in the edges: a configured `*` is only returned when
+    /// the request `Origin` is literally `*`, never as a wildcard.
     #[must_use]
     pub fn allow_origin(&self, origin: Option<&str>) -> Option<String> {
         let origin = origin?;
-        if self.allowed_origins.iter().any(|entry| entry == "*") {
-            return Some("*".to_owned());
-        }
         self.allowed_origins
             .iter()
             .any(|entry| entry == origin)
@@ -102,5 +105,26 @@ mod tests {
         );
         assert_eq!(policy.allow_origin(Some("https://b.example")), None);
         assert!(!CorsPolicy::default().is_enabled());
+    }
+
+    #[test]
+    fn trailing_slashes_are_stripped_like_the_ts_edges() {
+        let policy = CorsPolicy::from_csv(Some(" https://a.example/ , https://b.example/// "));
+        assert_eq!(
+            policy.allow_origin(Some("https://a.example")),
+            Some("https://a.example".to_owned())
+        );
+        assert_eq!(
+            policy.allow_origin(Some("https://b.example")),
+            Some("https://b.example".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_configured_star_is_not_a_wildcard() {
+        // TS compares the Origin against the list with `includes`; `*` never matches a real Origin.
+        let policy = CorsPolicy::from_csv(Some("*"));
+        assert_eq!(policy.allow_origin(Some("https://evil.example")), None);
+        assert_eq!(policy.allow_origin(Some("*")), Some("*".to_owned()));
     }
 }

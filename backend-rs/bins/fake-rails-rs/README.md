@@ -190,11 +190,14 @@ XLSX writer.
 
 Not implemented / deviations from the TS service:
 
-1. **HTTPS webhook delivery**: the outbound client is plain HTTP/1.1 over `tokio::net::TcpStream`
-   (no TLS client dependency is allowed). `https://` targets are queued and then failed with a
-   clear "unsupported webhook scheme" error; they are never silently marked sent.
-2. **`RSA_SHA256` signing** returns `501 UNSUPPORTED_SIGNING_ALGORITHM`. No webhook profile uses it;
-   HMAC-SHA256/SHA512/SHA256 are implemented.
+1. **HTTPS webhook delivery** uses the `curl` CLI (TLS 1.3, no redirects, no protocol downgrade,
+   capped response) because the crate's pinned dependency set has no HTTP client. A host without
+   `curl` gets a clear failure; the delivery is never silently marked sent. Plain HTTP still uses
+   the in-process `tokio::net::TcpStream` client.
+2. **`RSA_SHA256` signing** uses the `openssl` CLI (`dgst -sha256 -sign`); the private key is
+   written to a mode-0600 temporary file, never placed on argv, and removed after signing. The
+   verify path derives the public key and uses `openssl dgst -verify`. Nodes without `openssl`
+   return `502 RSA_OPENSSL_MISSING`.
 3. **`SOCKET_RESET_MID_STREAM`** cannot destroy the socket from the router, so it returns the same
    499 status with `Connection: close` and an empty body instead of a TCP RST.
 4. **SSE transport** is a real streamed `text/event-stream` (ready frame, events, 15 s pings). The
@@ -210,8 +213,9 @@ Not implemented / deviations from the TS service:
    table-level `UNIQUE(rail_code, identifier)` is not rebuilt into the partial unique indexes;
    fresh stores and TS v2 stores (which already have the partial indexes) work. Columns added by
    later TS versions are migrated idempotently.
-10. **XLSX numeric cells** are inline strings (values are byte-identical text, not numeric cells);
-    the ZIP/OOXML parts open in Excel/LibreOffice.
+10. **XLSX numeric cells** match TS: `amount` and `fee` are real numeric cells (`<v>`), every other
+    column is an inline string, and a non-numeric amount falls back to text. The ZIP/OOXML parts
+    open in Excel/LibreOffice.
 11. **Push notifications/payer device apps** are simulated (portal/hosted actions); the emulator
     emits `deep_link`, `qr_payload` and `pay_code` but does not run a real push channel (TS is the
     same; the payer UI lives in `fake-rails-front`).

@@ -12,12 +12,30 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 
 use crate::catalog::{BackupRun, CatalogStore, RunPatch};
-use crate::command_runner::BoxFuture;
 use crate::config::{redact_text, Config};
 use crate::cron::next_cron_run;
 use crate::drill::{sign_drill_report, DrillReport, DrillRunOptions, DrillRunner};
 use crate::engine::{BackupEngine, BackupKind, BackupTarget};
 use crate::job_queue::{JobKind, JobQueue, JobSpec};
+use crate::server::SyncObjectStorage;
+
+/// The scheduler accepts both the current `Result` hook and a legacy `Vec` hook so a mixed
+/// inventory (an older binary crate linked against a newer server module) cannot fail to compile.
+trait SyncResult {
+    fn into_sync_result(self) -> Result<Vec<String>, String>;
+}
+
+impl SyncResult for Vec<String> {
+    fn into_sync_result(self) -> Result<Vec<String>, String> {
+        Ok(self)
+    }
+}
+
+impl SyncResult for Result<Vec<String>, String> {
+    fn into_sync_result(self) -> Result<Vec<String>, String> {
+        self
+    }
+}
 
 pub const SCHEDULED_JOBS: [ScheduledJob; 3] =
     [ScheduledJob::Full, ScheduledJob::Delta, ScheduledJob::Drill];
@@ -55,8 +73,6 @@ pub struct SchedulerState {
     pub next_delta_at: Option<String>,
     pub next_drill_at: Option<String>,
 }
-
-pub type SyncObjectStorage = Arc<dyn Fn() -> BoxFuture<'static, Vec<String>> + Send + Sync>;
 
 struct ScheduleInner {
     crons: [String; 3],
@@ -364,8 +380,33 @@ async fn run_backup(
     match engine.trigger_backup(BackupTarget::All, kind).await {
         Ok(mut result) => {
             if let Some(sync) = sync_object_storage {
-                let extra = sync().await;
-                result.storage_targets.extend(extra);
+                match sync().await.into_sync_result() {
+                    Ok(extra) => result.storage_targets.extend(extra),
+                    Err(error) => {
+                        let completed = clock();
+                        let _ = catalog
+                            .update_run(
+                                &id,
+                                RunPatch {
+                                    status: Some("FAILED".to_owned()),
+                                    completed_at: Some(format_instant(completed)),
+                                    duration_ms: Some(
+                                        (completed - started_at).num_milliseconds().max(0) as u64,
+                                    ),
+                                    storage_targets: Some(Vec::new()),
+                                    error_message: Some(
+                                        redact_text(&error, &config.secret_values())
+                                            .chars()
+                                            .take(2000)
+                                            .collect(),
+                                    ),
+                                    ..RunPatch::default()
+                                },
+                            )
+                            .await;
+                        return;
+                    }
+                }
             }
             let completed = clock();
             let _ =

@@ -1,21 +1,27 @@
 //! `pgctl provision plan|apply` — the D5 storage provisioner surface.
 //!
-//! The planner is pure (`pg_deploy_plan::storage`), so this module only loads the document,
-//! parses the target/mode and prints the redacted JSON plan. `--execute` and `provision apply`
-//! are deliberately refused until the D1 service/SSH integration is wired: the plan is still
-//! printed, so an operator can review exactly what would run.
+//! The planner is pure (`pg_deploy_plan::storage`): it renders files, SQL, packages and service
+//! actions from the document. `--execute` (and `provision apply`) converge the hosts through the
+//! D5 executor (`crate::provision_exec`): host-key-pinned SSH, hash-verified uploads, secrets
+//! resolved from a 0600 store, convergence markers, and a fail-closed stop on the first error.
 
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use pg_deploy_config::PgctlConfig;
 use pg_deploy_plan::storage::{
     load_storage_file, plan_storage, ProvisionMode, ProvisionPlan, ProvisionTarget,
 };
 
-use crate::cli::{Cli, ProvisionApplyArgs, ProvisionCommand, ProvisionPlanArgs};
+use crate::cli::{Cli, ProvisionApplyArgs, ProvisionCommand, ProvisionExecArgs, ProvisionPlanArgs};
 use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
+use crate::provision_exec::{
+    apply_host, ensure_secrets, plan_secret_refs, ApplyOptions, HostReport, RemoteActuator, Secrets,
+};
 use crate::redact;
+use crate::ssh::{HostLock, KnownHosts, RemoteRunner, SshTarget};
 use crate::util;
 
 /// `pgctl provision …`.
@@ -35,6 +41,7 @@ fn run_plan(cli: &Cli, args: &ProvisionPlanArgs, apply: bool) -> Report {
         &args.mode,
         args.execute || apply,
         args.out.as_deref(),
+        &args.exec,
     )
 }
 
@@ -46,6 +53,7 @@ fn run_apply(cli: &Cli, args: &ProvisionApplyArgs) -> Report {
         &args.mode,
         true,
         args.out.as_deref(),
+        &args.exec,
     )
 }
 
@@ -56,6 +64,7 @@ fn execute(
     mode: &str,
     execute: bool,
     out: Option<&Path>,
+    exec: &ProvisionExecArgs,
 ) -> Report {
     let Some(path) = file.or_else(|| cli.config.clone()) else {
         return Report::usage(
@@ -81,7 +90,6 @@ fn execute(
     };
     let plan = plan_storage(&loaded.config, &loaded.overrides, target, mode);
     let json = plan.to_json_pretty();
-    let stdout = vec![json.clone()];
     let mut stderr: Vec<String> = plan
         .findings
         .iter()
@@ -96,24 +104,248 @@ fn execute(
         stderr.push(format!("wrote {}", out.display()));
     }
     if execute {
-        stderr.push(format!(
-            "{} {} plan is ready ({} host(s), {} step(s)); provisioner execution is refused until the D1 service/SSH integration lands — nothing was changed",
-            plan.environment,
-            plan.target,
-            plan.hosts.len(),
-            plan.step_count()
-        ));
-        return Report {
-            exit: EXIT_PRECONDITION,
-            stdout,
-            stderr,
-        };
+        return execute_plan(&plan, &loaded.config, exec, cli, json, stderr);
     }
     Report {
         exit: exit_for(&plan),
+        stdout: vec![json],
+        stderr,
+    }
+}
+
+/// Converge every host of the plan, in order, stopping at the first failure.
+fn execute_plan(
+    plan: &ProvisionPlan,
+    config: &PgctlConfig,
+    args: &ProvisionExecArgs,
+    cli: &Cli,
+    plan_json: String,
+    mut stderr: Vec<String>,
+) -> Report {
+    if !plan.is_applicable() {
+        for finding in plan.findings.iter().filter(|finding| finding.is_error()) {
+            stderr.push(redact::redact_line(&finding.to_string()));
+        }
+        stderr.push("the plan has blocking findings; nothing was changed".to_owned());
+        return Report {
+            exit: EXIT_FAILURE,
+            stdout: vec![plan_json],
+            stderr,
+        };
+    }
+
+    let refs = plan_secret_refs(plan);
+    let secrets = match load_secrets(args, &refs) {
+        Ok(secrets) => secrets,
+        Err(message) => {
+            stderr.push(message);
+            return Report {
+                exit: EXIT_PRECONDITION,
+                stdout: vec![plan_json],
+                stderr,
+            };
+        }
+    };
+    if let Err(error) = ensure_secrets(&refs, &secrets) {
+        stderr.push(error.to_string());
+        stderr.push("nothing was changed".to_owned());
+        return Report {
+            exit: EXIT_PRECONDITION,
+            stdout: vec![plan_json],
+            stderr,
+        };
+    }
+
+    let known_path = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
+    let known = match KnownHosts::load(&known_path) {
+        Ok(known) => known,
+        Err(error) => {
+            return Report::failure(format!("{}: {error}", known_path.display()));
+        }
+    };
+    let state = args.state_dir.clone().unwrap_or_else(default_state_dir);
+    let sudo_fallback = std::env::var(&args.sudo_password_env)
+        .ok()
+        .filter(|password| !password.is_empty());
+    let options = ApplyOptions {
+        dry_run: false,
+        timeout: Duration::from_secs(args.timeout_seconds.max(1)),
+    };
+
+    let mut reports: Vec<HostReport> = Vec::new();
+    for host_plan in &plan.hosts {
+        let Some(host) = config
+            .hosts
+            .iter()
+            .find(|candidate| candidate.name == host_plan.id)
+        else {
+            stderr.push(format!(
+                "host '{}' in the provision plan is not in pgctl.toml hosts[]",
+                host_plan.id
+            ));
+            return Report {
+                exit: EXIT_FAILURE,
+                stdout: vec![plan_json],
+                stderr,
+            };
+        };
+        let sudo = host
+            .sudo_password
+            .as_deref()
+            .and_then(|reference| reference.strip_prefix("secret:"))
+            .and_then(|name| secrets.get(name).map(str::to_owned))
+            .or_else(|| sudo_fallback.clone());
+        let lock = match HostLock::acquire(&state, &host_plan.id) {
+            Ok(lock) => lock,
+            Err(error) => {
+                stderr.push(format!("{}: {error}", host_plan.id));
+                return Report {
+                    exit: EXIT_FAILURE,
+                    stdout: vec![plan_json],
+                    stderr,
+                };
+            }
+        };
+        let ssh = SshTarget::from_host(host);
+        let mut runner = match RemoteRunner::connect(&ssh, &known, sudo, false) {
+            Ok(runner) => runner,
+            Err(error) => {
+                stderr.push(format!("{}: {error}", host_plan.id));
+                return Report {
+                    exit: EXIT_FAILURE,
+                    stdout: vec![plan_json],
+                    stderr,
+                };
+            }
+        };
+        let outcome = {
+            let mut actuator = RemoteActuator::new(&mut runner);
+            apply_host(plan, host_plan, &mut actuator, &secrets, &options)
+        };
+        let _ = runner.close();
+        drop(lock);
+        match outcome {
+            Ok(report) => reports.push(report),
+            Err(failure) => {
+                stderr.push(redact::redact_line(&failure.to_string()));
+                stderr.push(format!(
+                    "{} stopped at {}; nothing after this step was applied",
+                    failure.host, failure.step
+                ));
+                return Report {
+                    exit: EXIT_FAILURE,
+                    stdout: vec![plan_json, reports_json(&reports)],
+                    stderr,
+                };
+            }
+        }
+        stderr.extend(
+            reports
+                .last()
+                .filter(|report| !report.restarts.is_empty())
+                .map(|report| {
+                    report
+                        .restarts
+                        .iter()
+                        .map(|entry| format!("restart policy {}: {entry}", report.host))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        );
+    }
+
+    let mut stdout = vec![plan_json];
+    if cli.json {
+        stdout.push(reports_json(&reports));
+    } else {
+        for report in &reports {
+            stdout.push(format!(
+                "{}: {} changed, {} skipped{}",
+                report.host,
+                report.changed.len(),
+                report.skipped.len(),
+                if report.facts.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} fact(s)", report.facts.len())
+                }
+            ));
+            for (step, value) in &report.facts {
+                stdout.push(format!("  fact {step} = {value}"));
+            }
+        }
+        let secrets_note = if secrets.is_empty() {
+            "no secrets".to_owned()
+        } else {
+            format!("{} secret(s) resolved", secrets.len())
+        };
+        stdout.push(format!(
+            "{} {} converged ({secrets_note} from {})",
+            plan.environment,
+            plan.target,
+            args.secrets
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "the environment".to_owned())
+        ));
+    }
+    Report {
+        exit: EXIT_OK,
         stdout,
         stderr,
     }
+}
+
+fn reports_json(reports: &[HostReport]) -> String {
+    let hosts: Vec<serde_json::Value> = reports
+        .iter()
+        .map(|report| {
+            serde_json::json!({
+                "host": &report.host,
+                "changed": &report.changed,
+                "skipped": &report.skipped,
+                "facts": &report.facts,
+                "restarts": &report.restarts,
+                "converged": report.is_converged(),
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({ "hosts": hosts }))
+        .unwrap_or_else(|_| "{}".to_owned())
+}
+
+fn load_secrets(args: &ProvisionExecArgs, refs: &[String]) -> Result<Secrets, String> {
+    let path = args
+        .secrets
+        .clone()
+        .or_else(|| std::env::var_os("PGCTL_SECRETS_FILE").map(PathBuf::from));
+    match path {
+        Some(path) => Secrets::load(&path).map_err(|error| error.to_string()),
+        None if refs.is_empty() => Ok(Secrets::default()),
+        None => Err(format!(
+            "this plan needs {} secret(s) ({}); pass --secrets <PATH> with a 0600 NAME=value file",
+            refs.len(),
+            refs.join(", ")
+        )),
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn default_known_hosts() -> PathBuf {
+    std::env::var_os("PGCTL_KNOWN_HOSTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config/pgctl/known_hosts"))
+}
+
+fn default_state_dir() -> PathBuf {
+    std::env::var_os("PGCTL_STATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state/pgctl"))
 }
 
 fn exit_for(plan: &ProvisionPlan) -> u8 {
@@ -205,7 +437,7 @@ mode = "managed"
     }
 
     #[test]
-    fn fresh_mode_changes_the_plan_and_execute_is_refused_with_the_plan() {
+    fn fresh_mode_changes_the_plan_and_execute_without_secrets_fails_closed() {
         let dir = temp_document();
         let path = dir.path().join("pgctl.toml");
         let update = crate::commands::execute(&cli(&[
@@ -233,6 +465,8 @@ mode = "managed"
         assert_ne!(update.stdout[0], fresh.stdout[0]);
         assert!(fresh.stdout[0].contains("pgdg-repository"));
 
+        // `--execute` now converges the plan, so it refuses before opening SSH when a
+        // `secret:<name>` cannot be resolved. Nothing is changed.
         let refused = crate::commands::execute(&cli(&[
             "pgctl",
             "provision",
@@ -248,11 +482,11 @@ mode = "managed"
         assert!(refused
             .stderr
             .iter()
-            .any(|line| line.contains("refused until the D1")));
+            .any(|line| line.contains("secret") && line.contains("--secrets")));
     }
 
     #[test]
-    fn provision_apply_is_refused() {
+    fn provision_apply_is_refused_without_a_secrets_store() {
         let dir = temp_document();
         let path = dir.path().join("pgctl.toml");
         let report = crate::commands::execute(&cli(&[
@@ -262,13 +496,44 @@ mode = "managed"
             "--file",
             path.to_str().unwrap_or_default(),
             "--target",
-            "redis",
+            "postgres",
         ]));
         assert_eq!(report.exit, EXIT_PRECONDITION);
         assert!(report
             .stderr
             .iter()
-            .any(|line| line.contains("refused until the D1")));
+            .any(|line| line.contains("secret") || line.contains("--secrets")));
+    }
+
+    #[test]
+    fn a_secrets_store_must_be_private_and_complete() {
+        let dir = temp_document();
+        let path = dir.path().join("pgctl.toml");
+        let secrets = dir.path().join("secrets.env");
+        std::fs::write(&secrets, "pg_db_password=abc\n").expect("secrets");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o644))
+                .expect("mode");
+        }
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "provision",
+            "apply",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--target",
+            "postgres",
+            "--secrets",
+            secrets.to_str().unwrap_or_default(),
+        ]));
+        // World-readable store: refused before any connection.
+        assert_eq!(report.exit, EXIT_PRECONDITION);
+        assert!(report
+            .stderr
+            .iter()
+            .any(|line| line.contains("0600") || line.contains("not in the store")));
     }
 
     #[test]

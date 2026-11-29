@@ -294,6 +294,9 @@ impl RetentionWorker {
         cutoff: NaiveDateTime,
         summary: &mut RetentionSummary,
     ) -> Result<(), WorkerError> {
+        if table == StandaloneTable::AuditLog {
+            return self.purge_audit_log(cutoff, summary).await;
+        }
         let select_sql = format!(
             "SELECT id FROM {} WHERE {} ORDER BY {} LIMIT ${}",
             table.table(),
@@ -334,15 +337,6 @@ impl RetentionWorker {
                 tx.commit().await.map_err(retention_error)?;
                 return Ok(());
             }
-            if table == StandaloneTable::AuditLog {
-                // `audit_log` is append-only (GAP-013). The retention purge is the one sanctioned
-                // DELETE: the trigger accepts it only inside a transaction that declares it
-                // (transaction-local, never session).
-                sqlx::query("SELECT set_config('pgw.audit_retention', 'on', true)")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(retention_error)?;
-            }
             let deleted = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM {} WHERE id = ANY($1::uuid[])",
                 table.table()
@@ -368,6 +362,66 @@ impl RetentionWorker {
         }
         warn!(
             table = table.table(),
+            "retention worker: the batch bound of the tick is reached"
+        );
+        Ok(())
+    }
+
+    /// Purges `audit_log` through the SECURITY DEFINER `pgw_retention_purge` function
+    /// (S-DB-02). The application role no longer holds DELETE and the old
+    /// `pgw.audit_retention` bypass is closed; the function checks the allowlist, runs as
+    /// `pgw_retention` (the only role the trigger accepts) and records `retention_runs`.
+    async fn purge_audit_log(
+        &self,
+        cutoff: NaiveDateTime,
+        summary: &mut RetentionSummary,
+    ) -> Result<(), WorkerError> {
+        let limit = self.config.batch_size.clamp(1, 100_000);
+        for _ in 0..self.config.max_batches_per_table.max(1) {
+            let mut tx = self.pool.begin().await.map_err(retention_error)?;
+            if self.config.dry_run {
+                let total: i64 = sqlx::query_scalar(
+                    "SELECT count(*)::bigint FROM audit_log WHERE created_at < $1",
+                )
+                .bind(cutoff)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(retention_error)?;
+                tx.commit().await.map_err(retention_error)?;
+                add_count(
+                    summary,
+                    StandaloneTable::AuditLog,
+                    u64::try_from(total.max(0)).unwrap_or(0),
+                );
+                return Ok(());
+            }
+            let deleted: i64 = sqlx::query_scalar(
+                "SELECT pgw_retention_purge('audit_log'::regclass,
+                                             ($1::timestamp AT TIME ZONE 'UTC'),
+                                             $2::int)",
+            )
+            .bind(cutoff)
+            .bind(i32::try_from(limit).unwrap_or(i32::MAX))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(retention_error)?;
+            tx.commit().await.map_err(retention_error)?;
+            let deleted = u64::try_from(deleted.max(0)).unwrap_or(0);
+            add_count(summary, StandaloneTable::AuditLog, deleted);
+            if deleted > 0 {
+                info!(
+                    table = "audit_log",
+                    rows = deleted,
+                    dry_run = self.config.dry_run,
+                    "retention worker: purged the expired rows"
+                );
+            }
+            if deleted < u64::try_from(self.config.batch_size).unwrap_or(1) {
+                return Ok(());
+            }
+        }
+        warn!(
+            table = "audit_log",
             "retention worker: the batch bound of the tick is reached"
         );
         Ok(())

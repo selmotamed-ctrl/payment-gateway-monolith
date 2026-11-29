@@ -1,0 +1,49 @@
+{
+  "$comment": "Core read replay (surface=core). Both cores must point at the same restored COMPACT fixture; the runner only reads. Replace LINKKEYPARITY01 with a seeded link key for a real run.",
+  "name": "core merchant reads",
+  "surface": "core",
+  "cases": [
+    {
+      "name": "merchant payments",
+      "method": "GET",
+      "path": "/internal/merchant/payments?page=1&pageSize=20",
+      "headers": {
+        "accept": "application/json",
+        "authorization": "Bearer {{PARITY_MERCHANT_TOKEN}}",
+        "x-edge-service": "merchant-back",
+        "x-request-id": "parity-core-merchant-0001"
+      },
+      "expectStatus": [200],
+      "normalize": {
+        "unorderedPaths": ["items"],
+        "dropPaths": ["items/*/id", "items/*/createdAt", "items/*/updatedAt"]
+      },
+      "notes": "List envelope; items are ordered by a business key, ids and clocks are normalised."
+    },
+    {
+      "name": "merchant payment links",
+      "method": "GET",
+      "path": "/internal/merchant/links?page=1&pageSize=20",
+      "headers": {
+        "accept": "application/json",
+        "authorization": "Bearer {{PARITY_MERCHANT_TOKEN}}",
+        "x-edge-service": "merchant-back",
+        "x-request-id": "parity-core-merchant-0002"
+      },
+      "expectStatus": [200]
+    },
+    {
+      "name": "merchant wallets",
+      "method": "GET",
+      "path": "/internal/merchant/wallets",
+      "headers": {
+        "accept": "application/json",
+        "authorization": "Bearer {{PARITY_MERCHANT_TOKEN}}",
+        "x-edge-service": "merchant-back",
+        "x-request-id": "parity-core-merchant-0003"
+      },
+      "expectStatus": [200],
+      "notes": "Money strings must compare exactly."
+    }
+  ]
+}

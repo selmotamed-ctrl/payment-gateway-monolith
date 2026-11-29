@@ -680,7 +680,7 @@ pub fn create_backup_engine(
             let repository = match &deps.repository {
                 Some(repository) => Arc::clone(repository),
                 None => Arc::new(
-                    crate::artifacts::build_repository(&config, runner.as_ref())
+                    crate::artifacts::build_repository(&config, Arc::clone(&runner))
                         .map_err(|error| EngineError::Configuration(error.to_string()))?,
                 ),
             };

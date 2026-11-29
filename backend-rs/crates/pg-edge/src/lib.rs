@@ -19,15 +19,16 @@ pub mod error;
 pub mod headers;
 pub mod limits;
 pub mod multipart;
+pub mod rate_limit;
 pub mod relay;
 pub mod session_cookie;
 pub mod sse;
 pub mod upload;
 
 pub use client_ip::{
-    digest_key_part, is_trusted_proxy, normalize_ip_string, parse_cidr, parse_cidr_list, parse_ip,
-    resolve_client_ip, resolve_client_ip_from_headers, TRUSTED_PROXY_DEFAULT, X_REAL_CLIENT_IP,
-    X_REAL_IP,
+    digest_key_part, is_trusted_proxy, normalize_ip_string, normalize_peer, parse_cidr,
+    parse_cidr_list, parse_ip, resolve_client_ip, resolve_client_ip_from_headers,
+    TRUSTED_PROXY_DEFAULT, X_REAL_CLIENT_IP, X_REAL_IP,
 };
 pub use error::{EdgeError, EdgeErrorBody, UploadKind};
 pub use headers::{
@@ -45,7 +46,10 @@ pub use multipart::{
     extract_boundary, scan_multipart, MultipartError, MultipartLimits, MultipartMetadata,
     MultipartScanner, PartMetadata, DEFAULT_MAX_HEADER_BYTES, DEFAULT_MAX_PARTS,
 };
-pub use relay::{relay_status, CorsAllowList, RELAY_RESPONSE_HEADERS};
+pub use rate_limit::{
+    allowed_headers, ip_key, standard_headers, throttled_headers, IPV6_KEY_PREFIX_BITS,
+};
+pub use relay::{relay_status, CorsAllowList, CORS_ALLOW_METHODS, RELAY_RESPONSE_HEADERS};
 pub use session_cookie::{
     assert_session_shape, capture_session_token, cookie_session_decision, is_auth_exempt_path,
     read_session_cookie, require_audience, session_cookie_value_valid, CookieDecision,

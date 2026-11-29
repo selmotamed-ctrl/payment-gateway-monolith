@@ -114,9 +114,11 @@ pub async fn append_audit_records(
             .fetch_all(&mut *connection)
             .await?;
 
+    let mut seen: std::collections::HashSet<Uuid> = existing.into_iter().collect();
     let mut appended = Vec::new();
     for record in records {
-        if existing.contains(&record.id) {
+        // Skip rows that already exist and duplicates inside the same batch (TS `skipDuplicates`).
+        if !seen.insert(record.id) {
             continue;
         }
         let sql = format!(
@@ -192,11 +194,11 @@ pub async fn enqueue_audit_outbox(
     Ok(())
 }
 
-/// Verify the chain of the rows returned by a query (`verify_audit_chain()` in SQL, or a sample).
+/// Link check: the first row whose `prev_hash` differs from the previous row's `row_hash`.
 ///
-/// Returns the first broken row id when a link does not match. Hashing is recomputed in SQL so the
-/// text form of `jsonb` is the database's own (`before_json::text`), which is what the trigger
-/// hashed.
+/// This is the cheap full-chain pre-check; it does **not** recompute `row_hash`. The audit anchor
+/// worker must run `verify_chain_segment` (which recomputes the nine-field SHA-256) for the
+/// tamper-evidence guarantee.
 pub async fn first_broken_chain_row(
     connection: &mut PgConnection,
 ) -> Result<Option<Uuid>, DbError> {

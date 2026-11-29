@@ -642,4 +642,134 @@ mod tests {
         let _third = HostLock::acquire(dir.path(), "core-1").expect("third");
         assert!(dir.path().join("core-1.lock").is_file());
     }
+
+    /// A real `sshd` on loopback: key pinning, authentication and command execution through the
+    /// russh transport (D1-T03, DEV-031). No container is required; a CI container can set the
+    /// same variable and run the test unchanged.
+    ///
+    /// Enable with `PGCTL_LAB_SSHD=1 cargo test --bin pgctl ssh::tests::a_real_sshd -- --nocapture`.
+    /// It is skipped (not failed) when the flag, `sshd` or `ssh-keygen` is absent, so the regular
+    /// suite stays hermetic.
+    #[test]
+    fn a_real_sshd_pins_its_key_and_runs_a_command() {
+        if std::env::var("PGCTL_LAB_SSHD").as_deref() != Ok("1") {
+            eprintln!("PGCTL_LAB_SSHD=1 not set; skipping the sshd lab");
+            return;
+        }
+        let sshd = std::process::Command::new("sshd").arg("-h").output();
+        if sshd.is_err() {
+            eprintln!("sshd is not installed; skipping the sshd lab");
+            return;
+        }
+        let keygen = std::process::Command::new("ssh-keygen").arg("-?").output();
+        if keygen.is_err() {
+            eprintln!("ssh-keygen is not installed; skipping the sshd lab");
+            return;
+        }
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_else(|_| "pgctl".to_owned());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host_key = dir.path().join("host_ed25519");
+        let client_key = dir.path().join("client_ed25519");
+        for key in [&host_key, &client_key] {
+            let status = std::process::Command::new("ssh-keygen")
+                .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+                .arg(key)
+                .status()
+                .expect("ssh-keygen");
+            assert!(status.success(), "ssh-keygen failed for {}", key.display());
+        }
+        let authorized = dir.path().join("authorized_keys");
+        std::fs::copy(client_key.with_extension("pub"), &authorized).expect("authorized_keys");
+        // A free port: bind, read, drop. The window is acceptable for a lab test.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let config = dir.path().join("sshd_config");
+        std::fs::write(
+            &config,
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {host}\nPidFile {pid}\nAuthorizedKeysFile {authorized}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\nPermitRootLogin no\nAllowUsers {user}\nLogLevel ERROR\n",
+                host = host_key.display(),
+                pid = dir.path().join("sshd.pid").display(),
+                authorized = authorized.display(),
+            ),
+        )
+        .expect("sshd_config");
+        let mut child = std::process::Command::new("sshd")
+            .args(["-D", "-e", "-f"])
+            .arg(&config)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .expect("start sshd");
+        // Wait for the listener (up to ~5 s); do not sleep blindly for long.
+        let mut ready = false;
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("sshd did not start on 127.0.0.1:{port}");
+        }
+        let target = SshTarget {
+            name: "sshd-lab".to_owned(),
+            address: "127.0.0.1".to_owned(),
+            port,
+            user: user.clone(),
+            key_path: Some(client_key),
+            sudo_reference: None,
+        };
+        let run = || {
+            let mut transport =
+                RusshTransport::connect(&target, None, true).expect("unpinned connect");
+            let key = transport.server_key().expect("server key");
+            assert!(key.fingerprint.starts_with("SHA256:"));
+            let output = transport
+                .run(&CommandSpec::new(
+                    "bash",
+                    vec![
+                        "-euo".to_owned(),
+                        "pipefail".to_owned(),
+                        "-c".to_owned(),
+                        "echo pgctl-sshd-lab".to_owned(),
+                    ],
+                    Duration::from_secs(20),
+                ))
+                .expect("run");
+            assert!(output.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains("pgctl-sshd-lab"));
+            let mismatch = RusshTransport::connect(
+                &target,
+                Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()),
+                false,
+            );
+            assert!(
+                mismatch.is_err(),
+                "a wrong pinned fingerprint must refuse the host"
+            );
+            let mut pinned = RusshTransport::connect(&target, Some(key.fingerprint), false)
+                .expect("pinned connect");
+            assert!(pinned
+                .run(&CommandSpec::new(
+                    "bash",
+                    vec!["-c".to_owned(), "true".to_owned()],
+                    Duration::from_secs(20),
+                ))
+                .expect("pinned run")
+                .success());
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
 }

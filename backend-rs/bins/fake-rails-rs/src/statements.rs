@@ -1,7 +1,9 @@
 //! Settlement statements (CSV / JSON) and the dependency-free XLSX writer.
 //!
 //! TS: `api/portal/statements.ts` and `engine/statements/xlsx.ts`. The XLSX is a store-only ZIP with
-//! the OOXML parts, byte-compatible in spirit (a single flat sheet).
+//! the OOXML parts, byte-compatible in spirit (a single flat sheet). Amount and fee are numeric
+//! cells (`Number(line.amount)` in TS), so a spreadsheet can sum them; every other column is an
+//! inline string.
 
 #![forbid(unsafe_code)]
 
@@ -416,7 +418,53 @@ fn column_name(index: usize) -> String {
     name
 }
 
-fn sheet_xml(rows: &[Vec<String>]) -> String {
+/// A spreadsheet cell. Numbers are written as real numeric cells, exactly like the TS writer
+/// (`typeof value === "number" && Number.isFinite(value)`); everything else is an inline string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cell {
+    Text(String),
+    Number(f64),
+}
+
+impl From<String> for Cell {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for Cell {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+/// JavaScript's `String(number)` for the magnitudes a money cell uses. Rust's `Display` differs
+/// from JavaScript only in exponent notation (`1e21` vs `1e+21`) and for `-0`, neither of which a
+/// settlement amount produces; the fallback keeps the output valid XML anyway.
+fn number_text(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    format!("{value}")
+}
+
+fn cell_xml(reference: &str, cell: &Cell) -> String {
+    match cell {
+        Cell::Number(value) if value.is_finite() => {
+            format!("<c r=\"{reference}\"><v>{}</v></c>", number_text(*value))
+        }
+        Cell::Number(value) => format!(
+            "<c r=\"{reference}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
+            escape_xml(&value.to_string())
+        ),
+        Cell::Text(text) => format!(
+            "<c r=\"{reference}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
+            escape_xml(text)
+        ),
+    }
+}
+
+fn sheet_xml(rows: &[Vec<Cell>]) -> String {
     let body = rows
         .iter()
         .enumerate()
@@ -426,10 +474,7 @@ fn sheet_xml(rows: &[Vec<String>]) -> String {
                 .enumerate()
                 .map(|(column_index, value)| {
                     let reference = format!("{}{}", column_name(column_index), row_index + 1);
-                    format!(
-                        "<c r=\"{reference}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-                        escape_xml(value)
-                    )
+                    cell_xml(&reference, value)
                 })
                 .collect::<Vec<_>>()
                 .join("");
@@ -442,8 +487,19 @@ fn sheet_xml(rows: &[Vec<String>]) -> String {
     )
 }
 
+/// Builds a sheet of text-only cells (the original API).
 #[must_use]
 pub fn build_xlsx(sheet_name: &str, rows: &[Vec<String>]) -> Vec<u8> {
+    let cells: Vec<Vec<Cell>> = rows
+        .iter()
+        .map(|row| row.iter().cloned().map(Cell::Text).collect())
+        .collect();
+    build_xlsx_cells(sheet_name, &cells)
+}
+
+/// Builds a sheet with typed cells; numbers become `<v>` numeric cells.
+#[must_use]
+pub fn build_xlsx_cells(sheet_name: &str, rows: &[Vec<Cell>]) -> Vec<u8> {
     let entries = vec![
         ZipEntry {
             name: "[Content_Types].xml".to_owned(),
@@ -473,29 +529,38 @@ pub fn build_xlsx(sheet_name: &str, rows: &[Vec<String>]) -> Vec<u8> {
     zip(&entries)
 }
 
+/// Parses a money string the way JavaScript's `Number(value)` does for a settlement line. A
+/// non-numeric or non-finite value stays text, matching the TS writer's finite check.
+fn money_cell(value: &str) -> Cell {
+    match value.trim().parse::<f64>() {
+        Ok(number) if number.is_finite() => Cell::Number(number),
+        _ => Cell::Text(value.to_owned()),
+    }
+}
+
 #[must_use]
 pub fn statement_xlsx(gateway_code: &str, lines: &[StatementLine]) -> Vec<u8> {
-    let mut rows = vec![vec![
-        "provider_reference".to_owned(),
-        "our_reference".to_owned(),
-        "amount".to_owned(),
-        "fee".to_owned(),
-        "currency".to_owned(),
-        "status".to_owned(),
-        "settled_at".to_owned(),
+    let mut rows: Vec<Vec<Cell>> = vec![vec![
+        Cell::Text("provider_reference".to_owned()),
+        Cell::Text("our_reference".to_owned()),
+        Cell::Text("amount".to_owned()),
+        Cell::Text("fee".to_owned()),
+        Cell::Text("currency".to_owned()),
+        Cell::Text("status".to_owned()),
+        Cell::Text("settled_at".to_owned()),
     ]];
     rows.extend(lines.iter().map(|line| {
         vec![
-            line.provider_reference.clone(),
-            line.our_reference.clone(),
-            line.amount.clone(),
-            line.fee.clone(),
-            line.currency.clone(),
-            line.status.clone(),
-            line.settled_at.clone(),
+            Cell::Text(line.provider_reference.clone()),
+            Cell::Text(line.our_reference.clone()),
+            money_cell(&line.amount),
+            money_cell(&line.fee),
+            Cell::Text(line.currency.clone()),
+            Cell::Text(line.status.clone()),
+            Cell::Text(line.settled_at.clone()),
         ]
     }));
-    build_xlsx(&format!("{gateway_code} settlement"), &rows)
+    build_xlsx_cells(&format!("{gateway_code} settlement"), &rows)
 }
 
 #[cfg(test)]
@@ -600,6 +665,31 @@ mod tests {
         assert!(text.contains("xl/workbook.xml"));
         assert!(text.contains("xl/worksheets/sheet1.xml"));
         assert!(text.contains("sheetData"));
+    }
+
+    #[test]
+    fn statement_amount_and_fee_are_numeric_cells() {
+        let lines = vec![StatementLine {
+            provider_reference: "FK-1".to_owned(),
+            our_reference: "R-1".to_owned(),
+            amount: "10.5000".to_owned(),
+            fee: "0.1000".to_owned(),
+            currency: "LYD".to_owned(),
+            status: "PAID".to_owned(),
+            settled_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        }];
+        let bytes = statement_xlsx("edfali", &lines);
+        let text = String::from_utf8_lossy(&bytes);
+        // C2 = amount, D2 = fee; no `t="inlineStr"` on either.
+        assert!(text.contains("<c r=\"C2\"><v>10.5</v></c>"), "{text}");
+        assert!(text.contains("<c r=\"D2\"><v>0.1</v></c>"), "{text}");
+        // The references stay strings.
+        assert!(text.contains("<c r=\"A2\" t=\"inlineStr\"><is><t>FK-1</t></is></c>"));
+        // A non-numeric amount falls back to text instead of an invalid `<v>`.
+        let mut broken = lines.clone();
+        broken[0].amount = "not-a-number".to_owned();
+        let text = String::from_utf8_lossy(&statement_xlsx("edfali", &broken)).into_owned();
+        assert!(text.contains("t=\"inlineStr\"><is><t>not-a-number</t></is></c>"));
     }
 
     #[test]

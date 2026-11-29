@@ -290,24 +290,12 @@ fn range_error(key: &str, min: u64, max: u64) -> ConfigError {
 
 /// `express-rate-limit`'s `ipKeyGenerator`: IPv6 addresses are grouped by /56 so a single client
 /// cannot rotate addresses inside its own prefix to evade a limit.
+///
+/// Delegates to [`pg_edge::rate_limit::ip_key`] so the three edges produce the same key string
+/// (compressed address, no `/56` suffix, exactly what `ipKeyGenerator` returns).
 #[must_use]
 pub fn rate_limit_ip_key(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(address) => address.to_string(),
-        IpAddr::V6(address) => {
-            let mut segments = address.segments();
-            // Zero every bit after the first 56. /56 covers exactly the first three 16-bit
-            // groups plus the high byte of the fourth.
-            for (index, segment) in segments.iter_mut().enumerate() {
-                match index {
-                    0..=2 => {}
-                    3 => *segment &= 0xff00,
-                    _ => *segment = 0,
-                }
-            }
-            format!("{}/56", std::net::Ipv6Addr::from(segments))
-        }
-    }
+    pg_edge::rate_limit::ip_key(&ip.to_string())
 }
 
 #[cfg(test)]
@@ -419,7 +407,13 @@ mod tests {
         let first: IpAddr = "2001:db8:1:2::1".parse().expect("ip");
         let second: IpAddr = "2001:db8:1:2:ffff::9".parse().expect("ip");
         assert_eq!(rate_limit_ip_key(first), rate_limit_ip_key(second));
-        assert_eq!(rate_limit_ip_key(first), "2001:db8:1::/56");
+        // `ipKeyGenerator` returns the masked address without a `/56` suffix, and the three
+        // edges share the implementation so the key string is identical.
+        assert_eq!(rate_limit_ip_key(first), "2001:db8:1::");
+        assert_eq!(
+            rate_limit_ip_key(first),
+            pg_edge::rate_limit::ip_key("2001:db8:1:2::1")
+        );
         let other: IpAddr = "2001:db8:2::1".parse().expect("ip");
         assert_ne!(rate_limit_ip_key(first), rate_limit_ip_key(other));
         let v4: IpAddr = "203.0.113.9".parse().expect("ip");

@@ -22,17 +22,15 @@
 //! an error log.
 //!
 //! **Deferred pieces (hand-off notes; `bin/core-rs` ownership is outside this module).**
-//! The XSD compiler/blueprint validator, XML/DOCX/XLSX simulation (generated or template-backed),
-//! workbook preview, and template analysis/download (`/template/analyze` with a body or the stored
-//! object) are wired. The rest are not:
+//! The XSD compiler/blueprint validator, schema create/update with a compiled XSD or a staged
+//! XLSX template, XML/DOCX/XLSX validation previews with a `context`, XML/DOCX/XLSX simulation
+//! (generated or template-backed), workbook preview, template upload/PUT/analysis/download and
+//! `/generate-output` are wired. The rest are not:
 //!
-//! - `/validate` with a `context` still answers `REPORT_SCHEMA_RENDERER_NOT_PORTED`, and the
-//!   staging writes `/template/upload` + `PUT /template` answer
-//!   `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED` until the object-store stage/bind helper is
-//!   wired.
-//! - `/generate-output` answers `501 REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`.
-//! - `/report-schemas/:id/sample-context` supports the stored `SCHEMA` source; the derived context
-//!   builder (`buildCanonicalReportContext`) is not ported (`REPORT_CONTEXT_BUILDER_NOT_PORTED`).
+//! - `/report-schemas/:id/sample-context` supports the stored `SCHEMA` source; the derived
+//!   `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` sources still answer
+//!   `REPORT_CONTEXT_BUILDER_NOT_PORTED`, although `pg-compliance` now carries the canonical
+//!   builder `/generate-output` uses.
 //! - Filing dispatch validates the endpoint and refuses every non-public resolved address, but the
 //!   connection is not pinned to the checked address (no `pg-egress`), so a name that re-resolves
 //!   between the check and the connection is still a residual SSRF window.
@@ -88,6 +86,11 @@ const MAX_NOTE_CHARS: usize = 2_000;
 const FILING_RESPONSE_CHARS: usize = 4_000;
 /// The default object-storage staging TTL (24 h, `OBJECT_STORAGE_STAGING_TTL_MS`).
 const DEFAULT_STAGING_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// `MAX_COMPRESSED_BYTES`: a workbook template archive may not exceed 20 MB.
+const XLSX_TEMPLATE_MAX_BYTES: usize = 20_000_000;
+/// The claimed MIME type of a workbook template upload.
+const XLSX_TEMPLATE_MIME: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const AML_DISPOSITION_OPEN_CASE_STATUSES: [&str; 5] = [
     "OPEN",
@@ -1782,59 +1785,77 @@ struct StagedObject {
     original_filename: Option<String>,
 }
 
-/// `routeClient.stageUpload` for the AML evidence namespace: validate, seal, insert STAGING,
-/// then write the ciphertext to the vault (a blob failure leaves the row for the GC worker).
-async fn stage_aml_evidence(
-    state: &AppState,
-    principal: &Principal,
-    bytes: &[u8],
+/// A staged object request. The AML evidence path and the regulatory-template/output paths share
+/// the same seal → STAGING row → vault write sequence; only the namespace, actor and metadata
+/// differ.
+struct StageRequest<'a> {
+    namespace: StorageNamespace,
+    actor_type: &'a str,
+    actor_id: &'a str,
+    authorities: &'a [String],
+    bytes: &'a [u8],
     filename: String,
     claimed_mime: Option<String>,
     owner_merchant_id: Option<Uuid>,
     metadata: Value,
+}
+
+/// `routeClient.stageUpload` / `workerClient.stageSystemGenerated`: validate, seal, insert STAGING,
+/// then write the ciphertext to the vault (a blob failure leaves the row for the GC worker).
+async fn stage_object(
+    state: &AppState,
+    request: StageRequest<'_>,
 ) -> Result<StagedObject, ApiError> {
-    let namespace = StorageNamespace::AmlCaseAttachments;
+    let StageRequest {
+        namespace,
+        actor_type,
+        actor_id,
+        authorities,
+        bytes,
+        filename,
+        claimed_mime,
+        owner_merchant_id,
+        metadata,
+    } = request;
     let policy = namespace.policy();
     let detected = detected_mime(bytes, claimed_mime.as_deref(), Some(filename.as_str()))?;
-    validate_stage(
-        namespace,
-        &detected,
-        bytes.len() as u64,
-        &principal.authorities,
-    )
-    .map_err(|error| match error {
-        pg_objstore::StageError::EmptyPayload => ApiError::new(
-            400,
-            "STORAGE_EMPTY_PAYLOAD",
-            "Cannot stage an empty 0-byte file",
-        ),
-        pg_objstore::StageError::TooLarge { size, max } => ApiError::new(
-            413,
-            "STORAGE_SIZE_EXCEEDED",
-            format!(
-                "Payload size {size} exceeds max allowed {max} for namespace {}",
-                namespace.as_str()
+    validate_stage(namespace, &detected, bytes.len() as u64, authorities).map_err(|error| {
+        match error {
+            pg_objstore::StageError::EmptyPayload => ApiError::new(
+                400,
+                "STORAGE_EMPTY_PAYLOAD",
+                "Cannot stage an empty 0-byte file",
             ),
-        ),
-        pg_objstore::StageError::MimeNotAllowed {
-            detected,
-            namespace,
-        } => ApiError::new(
-            415,
-            "STORAGE_MIME_FORBIDDEN",
-            format!("Detected MIME type \"{detected}\" is not permitted in namespace {namespace}"),
-        ),
-        pg_objstore::StageError::AuthorityRequired(required) => ApiError::new(
-            403,
-            "STORAGE_ACCESS_DENIED",
-            format!("Actor lacks required authority \"{required}\""),
-        ),
+            pg_objstore::StageError::TooLarge { size, max } => ApiError::new(
+                413,
+                "STORAGE_SIZE_EXCEEDED",
+                format!(
+                    "Payload size {size} exceeds max allowed {max} for namespace {}",
+                    namespace.as_str()
+                ),
+            ),
+            pg_objstore::StageError::MimeNotAllowed {
+                detected,
+                namespace,
+            } => ApiError::new(
+                415,
+                "STORAGE_MIME_FORBIDDEN",
+                format!(
+                    "Detected MIME type \"{detected}\" is not permitted in namespace {namespace}"
+                ),
+            ),
+            pg_objstore::StageError::AuthorityRequired(required) => ApiError::new(
+                403,
+                "STORAGE_ACCESS_DENIED",
+                format!("Actor lacks required authority \"{required}\""),
+            ),
+        }
     })?;
 
     let keyring = storage_keyring()?;
     let object_id = pg_types::new_v7();
     let (sealed, crypto) = seal_pgos1(object_id, bytes, &keyring, None).map_err(|error| {
-        tracing::error!(object = %object_id, error = %error, "evidence could not be sealed");
+        tracing::error!(object = %object_id, error = %error, "object could not be sealed");
         ApiError::new(
             503,
             "STORAGE_OBJECT_UNAVAILABLE",
@@ -1851,11 +1872,6 @@ async fn stage_aml_evidence(
         "NOT_REQUIRED"
     };
     let filename = filename.chars().take(255).collect::<String>();
-    let actor_id = principal
-        .user_id
-        .clone()
-        .or_else(|| principal.token_id.clone())
-        .unwrap_or_else(|| "anonymous".to_owned());
     let wrapped_dek = base64_decode(&crypto.wrapped_dek).ok_or_else(ApiError::server_error)?;
     let dek_nonce = base64_decode(&crypto.dek_nonce).ok_or_else(ApiError::server_error)?;
     let stream_prefix = base64_decode(&crypto.stream_prefix).ok_or_else(ApiError::server_error)?;
@@ -1871,8 +1887,8 @@ async fn stage_aml_evidence(
           av_scan_status, metadata, staging_expires_at, created_at, updated_at) \
          VALUES ($1::uuid, $2::text::\"StorageBucketTier\", $3::text::\"StorageNamespace\", $4, \
                  'STAGING'::\"StorageObjectStatus\", $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                 $15::uuid, 'ADMIN', $16, $17, $18, NULL, $19::text::\"StorageAvScanStatus\", \
-                 $20::jsonb, $21, $21, $21)",
+                 $15::uuid, $16, $17, $18, $19, NULL, $20::text::\"StorageAvScanStatus\", \
+                 $21::jsonb, $22, $22, $22)",
     )
     .bind(object_id)
     .bind(bucket.as_str())
@@ -1889,7 +1905,8 @@ async fn stage_aml_evidence(
     .bind(&dek_nonce)
     .bind(&stream_prefix)
     .bind(owner_merchant_id)
-    .bind(&actor_id)
+    .bind(actor_type)
+    .bind(actor_id)
     .bind(policy.required_authority)
     .bind(confidentiality_tier(policy.confidentiality_tier))
     .bind(av_scan_status)
@@ -1921,6 +1938,50 @@ async fn stage_aml_evidence(
         av_scan_status: av_scan_status.to_owned(),
         original_filename: Some(filename),
     })
+}
+
+/// `workerClient.stageSystemGenerated` holds `['*']`. `pg_objstore::validate_stage` compares the
+/// held list against the namespace's required authorities literally, so expand the wildcard to
+/// those authorities for a system actor.
+fn system_stage_authorities(namespace: StorageNamespace) -> Vec<String> {
+    namespace
+        .policy()
+        .required_authorities
+        .iter()
+        .map(|authority| (*authority).to_owned())
+        .collect()
+}
+
+/// `routeClient.stageUpload` for the AML evidence namespace.
+async fn stage_aml_evidence(
+    state: &AppState,
+    principal: &Principal,
+    bytes: &[u8],
+    filename: String,
+    claimed_mime: Option<String>,
+    owner_merchant_id: Option<Uuid>,
+    metadata: Value,
+) -> Result<StagedObject, ApiError> {
+    let actor_id = principal
+        .user_id
+        .clone()
+        .or_else(|| principal.token_id.clone())
+        .unwrap_or_else(|| "anonymous".to_owned());
+    stage_object(
+        state,
+        StageRequest {
+            namespace: StorageNamespace::AmlCaseAttachments,
+            actor_type: "ADMIN",
+            actor_id: &actor_id,
+            authorities: principal.authorities.as_slice(),
+            bytes,
+            filename,
+            claimed_mime,
+            owner_merchant_id,
+            metadata,
+        },
+    )
+    .await
 }
 
 fn confidentiality_tier(tier: pg_objstore::ConfidentialityTier) -> &'static str {
@@ -3328,11 +3389,153 @@ fn compile_workbook(definition_text: &str) -> Result<Value, ApiError> {
     Ok(workbook)
 }
 
-/// `buildSchemaValidation` without a rendered preview (the renderer is not ported).
+/// `compileXsdForAdmin`: the XSD compiler's own code is preserved (400).
+fn compile_xml_definition(definition_text: &str) -> Result<Value, ApiError> {
+    let compiled = pg_compliance::xml::compile_schema(definition_text)
+        .map_err(|error| ApiError::new(400, error.code(), error.to_string()))?;
+    serde_json::to_value(&compiled).map_err(|_| ApiError::server_error())
+}
+
+/// `assertXlsxTemplateSafe`: no VBA project anywhere in the archive and at most 20 MB.
+fn assert_xlsx_template_safe(bytes: &[u8]) -> Result<(), ApiError> {
+    if bytes
+        .windows(b"vbaProject.bin".len())
+        .any(|window| window == b"vbaProject.bin")
+        || bytes
+            .windows(b"xl/vbaProject.bin".len())
+            .any(|window| window == b"xl/vbaProject.bin")
+    {
+        return Err(ApiError::new(
+            400,
+            "REPORT_SCHEMA_TEMPLATE_MACRO",
+            "Macro-bearing workbooks are not allowed",
+        ));
+    }
+    assert_xlsx_template_size(bytes.len())
+}
+
+/// The size half of `assertXlsxTemplateSafe` (the archive limit is checked before analysis).
+fn assert_xlsx_template_size(len: usize) -> Result<(), ApiError> {
+    if len > XLSX_TEMPLATE_MAX_BYTES {
+        return Err(ApiError::new(
+            413,
+            "REPORT_SCHEMA_TEMPLATE_TOO_LARGE",
+            "The workbook template exceeds 20 MB",
+        ));
+    }
+    Ok(())
+}
+
+/// `assertWorkbookAnalysisSafe`: any analysis issue makes the template unsafe.
+fn analyze_xlsx_template_safe(bytes: &[u8]) -> Result<pg_office::XlsxTemplateAnalysis, ApiError> {
+    let analysis =
+        pg_office::analyze_workbook_template(bytes).map_err(|_| ApiError::server_error())?;
+    if !analysis.issues.is_empty() {
+        return Err(ApiError::new(
+            400,
+            "REPORT_SCHEMA_TEMPLATE_UNSAFE",
+            "The workbook template failed its validation",
+        )
+        .with_details(json!({ "issues": analysis.issues })));
+    }
+    Ok(analysis)
+}
+
+/// A staged workbook template: its object id, the plaintext digest and the analysis to return.
+struct PreparedTemplate {
+    object_id: Uuid,
+    sha256: String,
+    analysis: pg_office::XlsxTemplateAnalysis,
+}
+
+/// Decode, guard, analyse and stage a workbook template in the shared regulatory-report vault
+/// (`stageXlsxTemplate` with `workerClient.stageSystemGenerated`).
+async fn prepare_xlsx_template(
+    state: &AppState,
+    actor_id: Uuid,
+    metadata: Value,
+    template_base64: &str,
+) -> Result<PreparedTemplate, ApiError> {
+    let bytes = base64_decode(template_base64).ok_or_else(|| {
+        ApiError::new(
+            400,
+            "REPORT_SCHEMA_TEMPLATE_INVALID_BASE64",
+            "templateBase64 is not valid base64",
+        )
+    })?;
+    assert_xlsx_template_safe(&bytes)?;
+    let analysis = analyze_xlsx_template_safe(&bytes)?;
+    let sha256 = pg_crypto::sha256_hex(&bytes);
+    let system_authorities = system_stage_authorities(StorageNamespace::RegulatoryReports);
+    let actor_id_text = actor_id.to_string();
+    let staged = stage_object(
+        state,
+        StageRequest {
+            namespace: StorageNamespace::RegulatoryReports,
+            actor_type: "SYSTEM_WORKER",
+            actor_id: &actor_id_text,
+            authorities: system_authorities.as_slice(),
+            bytes: &bytes,
+            filename: "workbook-template.xlsx".to_owned(),
+            claimed_mime: Some(XLSX_TEMPLATE_MIME.to_owned()),
+            owner_merchant_id: None,
+            metadata,
+        },
+    )
+    .await?;
+    Ok(PreparedTemplate {
+        object_id: staged.id,
+        sha256,
+        analysis,
+    })
+}
+
+/// `schemaTemplateBytes`: the stored object, otherwise the legacy encrypted column.
+async fn stored_template_bytes(
+    state: &AppState,
+    object_id: Option<Uuid>,
+    ciphertext: Option<&str>,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    if let Some(object_id) = object_id {
+        let bytes =
+            crate::routes::admin_aml::read_schema_template_bytes(&state.pools.main, object_id)
+                .await?;
+        return Ok(Some(bytes));
+    }
+    let Some(ciphertext) = ciphertext else {
+        return Ok(None);
+    };
+    let plain = context_decrypt("reporting-xlsx", ciphertext)?;
+    Ok(base64_decode(&plain))
+}
+
+/// `buildSchemaValidation` without a rendered preview (test helper).
+#[cfg(test)]
 fn validate_schema_definition(
     format: &str,
     definition_text: &str,
     mapping: &Value,
+) -> Result<Value, ApiError> {
+    validate_schema_definition_with_preview(format, definition_text, mapping, None)
+}
+
+/// The preview issue shape of `buildSchemaValidation`: `{ severity, path, message }` (the raw
+/// renderer's `rule` field is dropped at this layer, exactly like TypeScript).
+fn preview_issue(path: &str, message: &str) -> Value {
+    json!({ "severity": "error", "path": path, "message": message })
+}
+
+/// `buildSchemaValidation`: static definition checks plus, when a `context` is supplied, the
+/// rendered preview and its issues.
+///
+/// The route projects a binary preview to `{ contentBase64 }` and an XML preview to
+/// `{ content, validation }`; this function returns that projected shape (the internal
+/// `{ buffer, issues }` object never reaches the wire in TypeScript).
+fn validate_schema_definition_with_preview(
+    format: &str,
+    definition_text: &str,
+    mapping: &Value,
+    context: Option<&Value>,
 ) -> Result<Value, ApiError> {
     match format {
         "DOCX" => {
@@ -3345,17 +3548,36 @@ fn validate_schema_definition(
                 .get("tables")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
+            let mut issues: Vec<Value> = Vec::new();
+            let mut valid = true;
+            let mut preview = Value::Null;
+            if let Some(context) = context {
+                let schema: pg_office::DocxNarrativeSchema =
+                    serde_json::from_value(compiled.clone())
+                        .map_err(|_| ApiError::server_error())?;
+                let render_context = docx_render_context(&schema, context);
+                let (buffer, render_issues) =
+                    pg_office::render_regulatory_docx(&schema, &render_context)
+                        .map_err(|_| ApiError::server_error())?;
+                issues.extend(
+                    render_issues
+                        .iter()
+                        .map(|issue| preview_issue(&issue.path, &issue.message)),
+                );
+                valid = issues.is_empty();
+                preview = json!({ "contentBase64": base64_encode(&buffer) });
+            }
             Ok(json!({
-                "valid": true,
-                "issues": [],
+                "valid": valid,
+                "issues": issues,
                 "compiled": compiled,
-                "preview": Value::Null,
+                "preview": preview,
                 "summary": { "sections": sections, "tables": tables },
             }))
         }
         "XLSX" => {
             let compiled = compile_workbook(definition_text)?;
-            let issues = validate_workbook_definition(&compiled);
+            let mut issues = validate_workbook_definition(&compiled);
             let has_error = issues
                 .iter()
                 .any(|issue| issue.get("severity").and_then(Value::as_str) == Some("error"));
@@ -3363,23 +3585,42 @@ fn validate_schema_definition(
                 .get("sheets")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
+            let mut valid = !has_error;
+            let mut preview = Value::Null;
+            if let Some(context) = context {
+                let schema: pg_office::WorkbookSchema = serde_json::from_value(compiled.clone())
+                    .map_err(|_| ApiError::server_error())?;
+                let render_context = workbook_render_context(&schema, context);
+                let (buffer, render_issues) =
+                    pg_office::render_regulatory_workbook(&schema, &render_context, None, None)
+                        .map_err(|_| ApiError::server_error())?;
+                let mapped: Vec<Value> = render_issues
+                    .iter()
+                    .map(|issue| preview_issue(&issue.path, &issue.message))
+                    .collect();
+                valid = valid && mapped.is_empty();
+                issues.extend(mapped);
+                preview = json!({ "contentBase64": base64_encode(&buffer) });
+            }
             Ok(json!({
-                "valid": !has_error,
+                "valid": valid,
                 "issues": issues,
                 "compiled": compiled,
-                "preview": Value::Null,
+                "preview": preview,
                 "summary": { "sheets": sheets },
             }))
         }
         "XML" => {
-            let compiled = pg_compliance::xml::compile_schema(definition_text)
+            let compiled_schema = pg_compliance::xml::compile_schema(definition_text)
                 .map_err(|error| ApiError::new(400, error.code(), error.to_string()))?;
             let blueprint = pg_compliance::generator::Blueprint::from_value(mapping);
-            let issues = pg_compliance::generator::validate_blueprint(&compiled, &blueprint);
+            let mut issues =
+                pg_compliance::generator::validate_blueprint(&compiled_schema, &blueprint);
             let has_error = issues
                 .iter()
                 .any(|issue| issue.get("severity").and_then(Value::as_str) == Some("error"));
-            let compiled = serde_json::to_value(&compiled).map_err(|_| ApiError::server_error())?;
+            let compiled =
+                serde_json::to_value(&compiled_schema).map_err(|_| ApiError::server_error())?;
             let paths = compiled
                 .get("paths")
                 .and_then(Value::as_object)
@@ -3388,11 +3629,33 @@ fn validate_schema_definition(
                 .get("codeLists")
                 .and_then(Value::as_object)
                 .map_or(0, serde_json::Map::len);
+            let mut valid = !has_error;
+            let mut preview = Value::Null;
+            if let Some(context) = context {
+                let content =
+                    pg_compliance::generator::generate(&compiled_schema, &blueprint, context)
+                        .map_err(|_| ApiError::server_error())?;
+                let validation = pg_compliance::generator::validate_xml_with_blueprint(
+                    &compiled_schema,
+                    &blueprint,
+                    &content,
+                );
+                issues.extend(
+                    validation
+                        .issues
+                        .iter()
+                        .map(|issue| preview_issue(&issue.path, &issue.message)),
+                );
+                valid = valid && validation.valid;
+                let validation =
+                    serde_json::to_value(&validation).map_err(|_| ApiError::server_error())?;
+                preview = json!({ "content": content, "validation": validation });
+            }
             Ok(json!({
-                "valid": !has_error,
+                "valid": valid,
                 "issues": issues,
                 "compiled": compiled,
-                "preview": Value::Null,
+                "preview": preview,
                 "summary": { "paths": paths, "codeLists": code_lists },
             }))
         }
@@ -3589,17 +3852,12 @@ async fn schema_create_impl(
     let sample_context = optional_record(&body, "sampleContext")?;
     let template = optional_str(&body, "templateBase64", 0, 20_000_000)?;
     let notes = optional_str(&body, "notes", 0, 4000)?;
-    if template.is_some() && format != "XLSX" {
+    let template_supplied = template.as_deref().is_some_and(|value| !value.is_empty());
+    if template_supplied && format != "XLSX" {
         return Err(ApiError::new(
             400,
             "REPORT_SCHEMA_TEMPLATE_NOT_XLSX",
             "Only an XLSX schema can hold a workbook template",
-        ));
-    }
-    if template.as_deref().is_some_and(|value| !value.is_empty()) {
-        return Err(not_ported(
-            "REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED",
-            "The XLSX template analyzer is not linked into this service build",
         ));
     }
     let actor = actor_from_request(principal, request)?;
@@ -3607,10 +3865,12 @@ async fn schema_create_impl(
     let compiled = match format.as_str() {
         "DOCX" => compile_docx_definition(&definition_text)?,
         "XLSX" => compile_workbook(&definition_text)?,
+        "XML" => compile_xml_definition(&definition_text)?,
         _ => {
-            return Err(not_ported(
-                "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-                "The XSD compiler is not linked into this service build",
+            return Err(invalid_field(
+                "format",
+                "invalid_value",
+                "Invalid report format",
             ))
         }
     };
@@ -3635,64 +3895,105 @@ async fn schema_create_impl(
         ));
     }
 
-    let mut transaction = state
-        .pools
-        .main
-        .begin()
+    // `stageXlsxTemplate` runs outside the transaction; a failed write discards the staged object.
+    let prepared_template = match template.as_deref() {
+        Some(template) if template_supplied => Some(
+            prepare_xlsx_template(
+                state,
+                actor.id,
+                json!({ "schemaCode": schema_code, "version": version }),
+                template,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
+
+    let write = async {
+        let mut transaction = state
+            .pools
+            .main
+            .begin()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let schema_id = pg_types::new_v7();
+        sqlx::query(
+            "INSERT INTO regulatory_report_schemas \
+             (id, created_at, updated_at, authority, report_type, report_code, format, schema_code, \
+              name, version, revision, status, definition_text, definition_sha256, mapping_sha256, \
+              template_ciphertext, template_object_id, template_sha256, compiled_definition_json, \
+              mapping_blueprint_json, sample_context_json, notes, created_by_user_id) \
+             VALUES ($1::uuid, $2, $2, $3, $4::text::\"ReportingType\", $5, $6::text::\"ReportOutputFormat\", $7, \
+                     $8, $9, 1, 'DRAFT'::\"RegulatorySchemaStatus\", $10, $11, $12, NULL, $13::uuid, $14, \
+                     $15::jsonb, $16::jsonb, $17::jsonb, $18, $19::uuid)",
+        )
+        .bind(schema_id)
+        .bind(now_naive())
+        .bind(&authority)
+        .bind(&report_type)
+        .bind(&report_code)
+        .bind(&format)
+        .bind(&schema_code)
+        .bind(&name)
+        .bind(version)
+        .bind(&definition_text)
+        .bind(&definition_sha256)
+        .bind(&mapping_sha256)
+        .bind(prepared_template.as_ref().map(|template| template.object_id))
+        .bind(prepared_template.as_ref().map(|template| template.sha256.clone()))
+        .bind(&compiled)
+        .bind(&mapping_value)
+        .bind(sample_context.map(Value::Object))
+        .bind(&notes)
+        .bind(actor.id)
+        .execute(&mut *transaction)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let schema_id = pg_types::new_v7();
-    sqlx::query(
-        "INSERT INTO regulatory_report_schemas \
-         (id, created_at, updated_at, authority, report_type, report_code, format, schema_code, \
-          name, version, revision, status, definition_text, definition_sha256, mapping_sha256, \
-          template_ciphertext, template_object_id, template_sha256, compiled_definition_json, \
-          mapping_blueprint_json, sample_context_json, notes, created_by_user_id) \
-         VALUES ($1::uuid, $2, $2, $3, $4::text::\"ReportingType\", $5, $6::text::\"ReportOutputFormat\", $7, \
-                 $8, $9, 1, 'DRAFT'::\"RegulatorySchemaStatus\", $10, $11, $12, NULL, NULL, NULL, \
-                 $13::jsonb, $14::jsonb, $15::jsonb, $16, $17::uuid)",
-    )
-    .bind(schema_id)
-    .bind(now_naive())
-    .bind(&authority)
-    .bind(&report_type)
-    .bind(&report_code)
-    .bind(&format)
-    .bind(&schema_code)
-    .bind(&name)
-    .bind(version)
-    .bind(&definition_text)
-    .bind(&definition_sha256)
-    .bind(&mapping_sha256)
-    .bind(&compiled)
-    .bind(&mapping_value)
-    .bind(sample_context.map(Value::Object))
-    .bind(&notes)
-    .bind(actor.id)
-    .execute(&mut *transaction)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    write_support::write_audit_on(
-        &mut transaction,
-        &actor,
-        audit_enabled(state),
-        "REGULATORY_REPORT_SCHEMA_SAVED",
-        "REGULATORY_REPORT_SCHEMA",
-        &schema_id.to_string(),
-        json!({}),
-        json!({
-            "schemaCode": schema_code,
-            "reportCode": report_code,
-            "version": version,
-            "format": format,
-            "definitionSha256": definition_sha256,
-        }),
-    )
-    .await?;
-    transaction
-        .commit()
-        .await
-        .map_err(crate::routes::common::database_error)?;
+        write_support::write_audit_on(
+            &mut transaction,
+            &actor,
+            audit_enabled(state),
+            "REGULATORY_REPORT_SCHEMA_SAVED",
+            "REGULATORY_REPORT_SCHEMA",
+            &schema_id.to_string(),
+            json!({}),
+            json!({
+                "schemaCode": schema_code,
+                "reportCode": report_code,
+                "version": version,
+                "format": format,
+                "definitionSha256": definition_sha256,
+            }),
+        )
+        .await?;
+        if let Some(template) = &prepared_template {
+            bind_object(
+                &mut transaction,
+                template.object_id,
+                "REG_REPORT_SCHEMA",
+                &schema_id.to_string(),
+                &actor.id.to_string(),
+                "REGULATORY_REPORT_SCHEMA_TEMPLATE_UPLOADED",
+                true,
+            )
+            .await?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        Ok::<Uuid, ApiError>(schema_id)
+    }
+    .await;
+    let schema_id = match write {
+        Ok(schema_id) => schema_id,
+        Err(error) => {
+            if let Some(template) = &prepared_template {
+                discard_staged(&state.pools.main, template.object_id).await;
+            }
+            return Err(error);
+        }
+    };
     let row = load_schema_row(&state.pools.main, schema_id).await?;
     created(json!({ "schema": schema_row(&row)? }))
 }
@@ -3747,19 +4048,23 @@ async fn schema_update_impl(
     };
     let sample_context = optional_record(&body, "sampleContext")?.map(Value::Object);
     let notes = optional_str(&body, "notes", 0, 4000)?;
-    if optional_str(&body, "templateBase64", 0, 20_000_000)?.is_some() {
-        return Err(not_ported(
-            "REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED",
-            "The XLSX template analyzer is not linked into this service build",
+    let template = optional_str(&body, "templateBase64", 0, 20_000_000)?;
+    if format != "XLSX" && template.is_some() {
+        return Err(ApiError::new(
+            400,
+            "REPORT_SCHEMA_TEMPLATE_NOT_XLSX",
+            "Only an XLSX schema can hold a workbook template",
         ));
     }
     let compiled = match format.as_str() {
         "DOCX" => compile_docx_definition(&definition_text)?,
         "XLSX" => compile_workbook(&definition_text)?,
+        "XML" => compile_xml_definition(&definition_text)?,
         _ => {
-            return Err(not_ported(
-                "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-                "The XSD compiler is not linked into this service build",
+            return Err(invalid_field(
+                "format",
+                "invalid_value",
+                "Invalid report format",
             ))
         }
     };
@@ -3767,59 +4072,124 @@ async fn schema_update_impl(
     let mapping_sha256 =
         pg_crypto::sha256_hex(pg_types::js_object_order_string(&mapping).as_bytes());
     let actor = actor_from_request(principal, request)?;
+    let template_supplied = template.is_some();
+    let old_template_object_id: Option<Uuid> = opt_get(&row, "template_object_id")?;
+    let prepared_template = match template.as_deref() {
+        Some(value) if !value.is_empty() => Some(
+            prepare_xlsx_template(
+                state,
+                actor.id,
+                json!({ "schemaId": id, "revision": revision.saturating_add(1) }),
+                value,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
 
-    let mut transaction = state
-        .pools
-        .main
-        .begin()
+    let new_object_id = prepared_template
+        .as_ref()
+        .map(|template| template.object_id);
+    let new_sha256 = prepared_template
+        .as_ref()
+        .map(|template| template.sha256.clone());
+    let write = async {
+        let mut transaction = state
+            .pools
+            .main
+            .begin()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE regulatory_report_schemas SET \
+               name = COALESCE($2, name), definition_text = $3, definition_sha256 = $4, \
+               mapping_sha256 = $5, mapping_blueprint_json = $6::jsonb, \
+               compiled_definition_json = $7::jsonb, compiled_from_sha256 = $4, \
+               revision = revision + 1, \
+               sample_context_json = COALESCE($8::jsonb, sample_context_json), \
+               notes = COALESCE($9, notes), template_ciphertext = NULL, \
+               template_object_id = CASE WHEN $10 THEN $11::uuid ELSE template_object_id END, \
+               template_sha256 = CASE WHEN $10 THEN $12 ELSE template_sha256 END, \
+               template_binding_json = CASE WHEN $10 THEN 'null'::jsonb ELSE template_binding_json END, \
+               updated_at = now() \
+             WHERE id = $1 \
+             RETURNING {SCHEMA_PROJECTION}"
+        )))
+        .bind(id)
+        .bind(name)
+        .bind(&definition_text)
+        .bind(&definition_sha256)
+        .bind(&mapping_sha256)
+        .bind(&mapping)
+        .bind(&compiled)
+        .bind(sample_context)
+        .bind(notes)
+        .bind(template_supplied)
+        .bind(new_object_id)
+        .bind(new_sha256)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(crate::routes::common::database_error)?;
-    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE regulatory_report_schemas SET \
-           name = COALESCE($2, name), definition_text = $3, definition_sha256 = $4, \
-           mapping_sha256 = $5, mapping_blueprint_json = $6::jsonb, \
-           compiled_definition_json = $7::jsonb, compiled_from_sha256 = $4, \
-           revision = revision + 1, \
-           sample_context_json = COALESCE($8::jsonb, sample_context_json), \
-           notes = COALESCE($9, notes), template_ciphertext = NULL, updated_at = now() \
-         WHERE id = $1 \
-         RETURNING {SCHEMA_PROJECTION}"
-    )))
-    .bind(id)
-    .bind(name)
-    .bind(&definition_text)
-    .bind(&definition_sha256)
-    .bind(&mapping_sha256)
-    .bind(&mapping)
-    .bind(&compiled)
-    .bind(sample_context)
-    .bind(notes)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(crate::routes::common::database_error)?;
-    write_support::write_audit_on(
-        &mut transaction,
-        &actor,
-        audit_enabled(state),
-        "REGULATORY_REPORT_SCHEMA_UPDATED",
-        "REGULATORY_REPORT_SCHEMA",
-        &id.to_string(),
-        json!({
-            "revision": revision,
-            "definitionSha256": opt_get::<String>(&row, "definition_sha256")?,
-            "mappingSha256": opt_get::<String>(&row, "mapping_sha256")?,
-        }),
-        json!({
-            "revision": get::<i32>(&updated, "revision")?,
-            "definitionSha256": definition_sha256,
-            "mappingSha256": mapping_sha256,
-        }),
-    )
-    .await?;
-    transaction
-        .commit()
-        .await
-        .map_err(crate::routes::common::database_error)?;
+        if prepared_template.is_some() || (template_supplied && old_template_object_id.is_some()) {
+            if let Some(object_id) = old_template_object_id {
+                release_object_on(
+                    &mut transaction,
+                    object_id,
+                    "REG_REPORT_SCHEMA",
+                    &id.to_string(),
+                    &actor.id.to_string(),
+                    "REGULATORY_REPORT_SCHEMA_TEMPLATE_REPLACED",
+                )
+                .await?;
+            }
+        }
+        if let Some(template) = &prepared_template {
+            bind_object(
+                &mut transaction,
+                template.object_id,
+                "REG_REPORT_SCHEMA",
+                &id.to_string(),
+                &actor.id.to_string(),
+                "REGULATORY_REPORT_SCHEMA_TEMPLATE_UPLOADED",
+                true,
+            )
+            .await?;
+        }
+        write_support::write_audit_on(
+            &mut transaction,
+            &actor,
+            audit_enabled(state),
+            "REGULATORY_REPORT_SCHEMA_UPDATED",
+            "REGULATORY_REPORT_SCHEMA",
+            &id.to_string(),
+            json!({
+                "revision": revision,
+                "definitionSha256": opt_get::<String>(&row, "definition_sha256")?,
+                "mappingSha256": opt_get::<String>(&row, "mapping_sha256")?,
+            }),
+            json!({
+                "revision": get::<i32>(&updated, "revision")?,
+                "definitionSha256": definition_sha256,
+                "mappingSha256": mapping_sha256,
+            }),
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        Ok::<PgRow, ApiError>(updated)
+    }
+    .await;
+    let updated = match write {
+        Ok(updated) => updated,
+        Err(error) => {
+            if let Some(template) = &prepared_template {
+                discard_staged(&state.pools.main, template.object_id).await;
+            }
+            return Err(error);
+        }
+    };
     ok(json!({ "schema": schema_row(&updated)? }))
 }
 
@@ -3995,13 +4365,13 @@ async fn schema_validate_impl(
         .map(Value::Object)
         .unwrap_or_else(|| json!({}));
     let _ = optional_record(&body, "sampleContext")?;
-    if optional_record(&body, "context")?.is_some() {
-        return Err(not_ported(
-            "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-            "Schema previews need the office renderer, which is not linked into this service build",
-        ));
-    }
-    let result = validate_schema_definition(&format, &definition_text, &mapping)?;
+    let context = optional_record(&body, "context")?.map(Value::Object);
+    let result = validate_schema_definition_with_preview(
+        &format,
+        &definition_text,
+        &mapping,
+        context.as_ref(),
+    )?;
     ok(result)
 }
 
@@ -4036,12 +4406,6 @@ async fn schema_validate_one_impl(
             get::<Value>(&row, "mapping_blueprint_json").unwrap_or_else(|_| json!({}))
         });
     let _ = optional_record(&body, "sampleContext")?;
-    if optional_record(&body, "context")?.is_some() {
-        return Err(not_ported(
-            "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-            "Schema previews need the office renderer, which is not linked into this service build",
-        ));
-    }
     if definition_text.is_empty() {
         return Err(ApiError::new(
             400,
@@ -4049,7 +4413,13 @@ async fn schema_validate_one_impl(
             "format and definitionText are required",
         ));
     }
-    let result = validate_schema_definition(&format, &definition_text, &mapping)?;
+    let context = optional_record(&body, "context")?.map(Value::Object);
+    let result = validate_schema_definition_with_preview(
+        &format,
+        &definition_text,
+        &mapping,
+        context.as_ref(),
+    )?;
     ok(result)
 }
 
@@ -4290,14 +4660,12 @@ fn workbook_render_context(
     }
     render
 }
-/// Reads the stored XLSX template for a schema row (`schemaTemplateBytes`).
+/// Reads the stored XLSX template for a schema row (`schemaTemplateBytes`, object or legacy
+/// ciphertext).
 async fn schema_template_bytes(state: &AppState, row: &PgRow) -> Result<Option<Vec<u8>>, ApiError> {
-    let Some(object_id) = opt_get::<Uuid>(row, "template_object_id")? else {
-        return Ok(None);
-    };
-    let bytes =
-        crate::routes::admin_aml::read_schema_template_bytes(&state.pools.main, object_id).await?;
-    Ok(Some(bytes))
+    let object_id: Option<Uuid> = opt_get(row, "template_object_id")?;
+    let ciphertext: Option<String> = opt_get(row, "template_ciphertext")?;
+    stored_template_bytes(state, object_id, ciphertext.as_deref()).await
 }
 
 /// Renders a compiled XLSX schema, using its stored template when one is bound.
@@ -4514,18 +4882,54 @@ async fn schema_template_analyze_impl(
     ok(json!({ "analysis": analysis }))
 }
 
+/// Which template write called the shared implementation (`POST /template/upload` or
+/// `PUT /template`). They differ only in the audit action and whether the analysis is returned.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TemplateWriteKind {
+    Upload,
+    Put,
+}
+
 async fn schema_template_upload_impl(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
-    let _ = reporting_authority(principal)?;
+    schema_template_write_impl(
+        state,
+        request,
+        principal,
+        payload,
+        TemplateWriteKind::Upload,
+    )
+    .await
+}
+
+async fn schema_template_put_impl(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    schema_template_write_impl(state, request, principal, payload, TemplateWriteKind::Put).await
+}
+
+/// `POST /report-schemas/:id/template/upload` and `PUT /report-schemas/:id/template`: stage a
+/// safe workbook, bind it to the schema and release the previous object.
+async fn schema_template_write_impl(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    payload: Payload,
+    kind: TemplateWriteKind,
+) -> Result<HttpResponse, ApiError> {
+    let principal = reporting_authority(principal)?;
     let id = path_id(request, "/internal/admin/aml/report-schemas/", 0)?;
     let body = optional_object(&read_json(payload).await?)?;
     reject_unknown(&body, &["templateBase64", "templateBinding"])?;
-    let _ = require_str(&body, "templateBase64", 0, 20_000_000)?;
-    let _ = optional_record(&body, "templateBinding")?;
+    let template_base64 = require_str(&body, "templateBase64", 0, 20_000_000)?;
+    let binding = optional_record(&body, "templateBinding")?;
     let row = load_schema_row(&state.pools.main, id).await?;
     let format: String = get(&row, "format")?;
     if format != "XLSX" {
@@ -4542,20 +4946,109 @@ async fn schema_template_upload_impl(
             "Only a DRAFT schema can change its template",
         ));
     }
-    Err(not_ported(
-        "REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED",
-        "The XLSX template analyzer is not linked into this service build",
-    ))
-}
+    let revision: i32 = get(&row, "revision")?;
+    let previous_sha256: Option<String> = opt_get(&row, "template_sha256")?;
+    let previous_object_id: Option<Uuid> = opt_get(&row, "template_object_id")?;
+    let actor = actor_from_request(principal, request)?;
+    let prepared = prepare_xlsx_template(
+        state,
+        actor.id,
+        json!({ "schemaId": id, "revision": revision.saturating_add(1) }),
+        &template_base64,
+    )
+    .await?;
 
-async fn schema_template_put_impl(
-    state: &AppState,
-    request: &HttpRequest,
-    principal: Option<&Principal>,
-    payload: Payload,
-) -> Result<HttpResponse, ApiError> {
-    // The PUT and the upload route share the workbook analysis path.
-    schema_template_upload_impl(state, request, principal, payload).await
+    let write = async {
+        let mut transaction = state
+            .pools
+            .main
+            .begin()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE regulatory_report_schemas SET template_ciphertext = NULL, \
+               template_object_id = $2::uuid, template_sha256 = $3, \
+               template_binding_json = $4::jsonb, revision = revision + 1, updated_at = now() \
+             WHERE id = $1 RETURNING {SCHEMA_PROJECTION}"
+        )))
+        .bind(id)
+        .bind(prepared.object_id)
+        .bind(&prepared.sha256)
+        .bind(Some(binding.map(Value::Object).unwrap_or(Value::Null)))
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        if let Some(object_id) = previous_object_id {
+            release_object_on(
+                &mut transaction,
+                object_id,
+                "REG_REPORT_SCHEMA",
+                &id.to_string(),
+                &actor.id.to_string(),
+                "REGULATORY_REPORT_SCHEMA_TEMPLATE_REPLACED",
+            )
+            .await?;
+        }
+        bind_object(
+            &mut transaction,
+            prepared.object_id,
+            "REG_REPORT_SCHEMA",
+            &id.to_string(),
+            &actor.id.to_string(),
+            "REGULATORY_REPORT_SCHEMA_TEMPLATE_UPLOADED",
+            true,
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        Ok::<PgRow, ApiError>(updated)
+    }
+    .await;
+    let updated = match write {
+        Ok(updated) => updated,
+        Err(error) => {
+            discard_staged(&state.pools.main, prepared.object_id).await;
+            return Err(error);
+        }
+    };
+
+    let (action, after) = match kind {
+        TemplateWriteKind::Upload => (
+            "REGULATORY_REPORT_SCHEMA_TEMPLATE_UPLOADED",
+            json!({
+                "templateSha256": prepared.sha256,
+                "analysis": {
+                    "sheets": prepared.analysis.sheets.len(),
+                    "namedRanges": prepared.analysis.named_ranges.len(),
+                    "issues": prepared.analysis.issues.len(),
+                },
+            }),
+        ),
+        TemplateWriteKind::Put => (
+            "REGULATORY_REPORT_SCHEMA_TEMPLATE_UPDATED",
+            json!({ "templateSha256": prepared.sha256 }),
+        ),
+    };
+    write_audit_only(
+        state,
+        &actor,
+        action,
+        "REGULATORY_REPORT_SCHEMA",
+        &id.to_string(),
+        json!({ "templateSha256": previous_sha256 }),
+        after,
+    )
+    .await?;
+
+    match kind {
+        TemplateWriteKind::Upload => ok(json!({
+            "schema": schema_row(&updated)?,
+            "analysis": prepared.analysis,
+        })),
+        TemplateWriteKind::Put => ok(json!({ "schema": schema_row(&updated)? })),
+    }
 }
 
 async fn schema_template_delete_impl(
@@ -4732,7 +5225,7 @@ async fn schema_sample_context_impl(
     let _ = include_pii;
     Err(not_ported(
         "REPORT_CONTEXT_BUILDER_NOT_PORTED",
-        "The canonical report context builder is not linked into this service build",
+        "The derived sample-context sources are not implemented in this service build",
     ))
 }
 
@@ -5769,24 +6262,898 @@ async fn report_payload_update_impl(
     }))
 }
 
+/* --------------------------------------------- regulatory output generation */
+
+/// A schema row resolved for one output format (rule binding first, then the default binding).
+struct GenerationSchema {
+    id: Uuid,
+    status: String,
+    version: i32,
+    compiled: Value,
+    mapping: Value,
+    template_object_id: Option<Uuid>,
+    template_ciphertext: Option<String>,
+    template_binding: Option<Value>,
+}
+
+/// One generated artefact before it is stored.
+struct GeneratedOutput {
+    format: String,
+    text: Option<String>,
+    bytes: Vec<u8>,
+    sha256: String,
+    validation_status: String,
+    errors: Vec<Value>,
+    schema_id: Option<Uuid>,
+    schema_version: Option<i32>,
+}
+
+/// `validationStatus(schemaStatus, valid)`.
+fn output_validation_status(schema_status: &str, valid: bool) -> &'static str {
+    if !valid {
+        "INVALID"
+    } else if schema_status == "CONFIRMED" {
+        "VALIDATED"
+    } else {
+        "PROVISIONAL_SCHEMA"
+    }
+}
+
+fn generation_extension(format: &str) -> &'static str {
+    match format {
+        "XML" => "xml",
+        "DOCX" => "docx",
+        _ => "xlsx",
+    }
+}
+
+fn generation_content_type(format: &str) -> &'static str {
+    match format {
+        "XML" => "application/xml",
+        "DOCX" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+}
+
+fn generation_cipher_key(format: &str) -> &'static str {
+    match format {
+        "XML" => "reporting-xml",
+        "DOCX" => "reporting-docx",
+        _ => "reporting-xlsx",
+    }
+}
+
+/// `ensureBaselineReportingSchemas`: every provisional CBL baseline exists and has a default
+/// binding. The inserts are idempotent and race-safe (the seed key is unique).
+async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(), ApiError> {
+    for seed in pg_compliance::baseline_schemas::seeds() {
+        let mut schema_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM regulatory_report_schemas WHERE seed_key = $1")
+                .bind(&seed.seed_key)
+                .fetch_optional(pool)
+                .await
+                .map_err(crate::routes::common::database_error)?;
+        if schema_id.is_none() {
+            let definition_sha256 = pg_crypto::sha256_hex(seed.definition_text.as_bytes());
+            let mapping_sha256 =
+                pg_crypto::sha256_hex(pg_types::js_object_order_string(&seed.mapping).as_bytes());
+            schema_id = sqlx::query_scalar(
+                "INSERT INTO regulatory_report_schemas \
+                 (id, created_at, updated_at, authority, report_type, report_code, format, \
+                  schema_code, name, version, revision, status, definition_text, \
+                  definition_sha256, mapping_sha256, compiled_definition_json, \
+                  mapping_blueprint_json, seed_key) \
+                 VALUES ($1::uuid, $2, $2, $3, $4::text::\"ReportingType\", $5, \
+                         $6::text::\"ReportOutputFormat\", $7, $8, $9, 1, \
+                         $10::text::\"RegulatorySchemaStatus\", $11, $12, $13, $14::jsonb, \
+                         $15::jsonb, $16) \
+                 ON CONFLICT (seed_key) DO NOTHING RETURNING id",
+            )
+            .bind(pg_types::new_v7())
+            .bind(now_naive())
+            .bind(&seed.authority)
+            .bind(&seed.report_type)
+            .bind(&seed.report_code)
+            .bind(&seed.format)
+            .bind(&seed.schema_code)
+            .bind(&seed.name)
+            .bind(seed.version)
+            .bind(&seed.status)
+            .bind(&seed.definition_text)
+            .bind(&definition_sha256)
+            .bind(&mapping_sha256)
+            .bind(&seed.compiled)
+            .bind(&seed.mapping)
+            .bind(&seed.seed_key)
+            .fetch_optional(pool)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+            if schema_id.is_none() {
+                schema_id = sqlx::query_scalar(
+                    "SELECT id FROM regulatory_report_schemas WHERE seed_key = $1",
+                )
+                .bind(&seed.seed_key)
+                .fetch_optional(pool)
+                .await
+                .map_err(crate::routes::common::database_error)?;
+            }
+        }
+        let Some(schema_id) = schema_id else {
+            return Err(ApiError::server_error());
+        };
+        sqlx::query(
+            "INSERT INTO regulatory_schema_default_bindings \
+             (id, created_at, updated_at, authority, report_type, report_code, format, schema_id) \
+             VALUES ($1::uuid, $2, $2, $3, $4::text::\"ReportingType\", $5, \
+                     $6::text::\"ReportOutputFormat\", $7::uuid) \
+             ON CONFLICT (authority, report_type, report_code, format) DO NOTHING",
+        )
+        .bind(pg_types::new_v7())
+        .bind(now_naive())
+        .bind(&seed.authority)
+        .bind(&seed.report_type)
+        .bind(&seed.report_code)
+        .bind(&seed.format)
+        .bind(schema_id)
+        .execute(pool)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    }
+    Ok(())
+}
+
+/// A schema row resolved by `schemaFor`: the rule binding wins over the authority default.
+async fn load_generation_schema(
+    pool: &PgPool,
+    report: &ReportDb,
+    format: &str,
+    rule_id: Option<&str>,
+) -> Result<Option<GenerationSchema>, ApiError> {
+    let row = if let Some(rule_id) = rule_id.and_then(|value| Uuid::parse_str(value).ok()) {
+        sqlx::query(
+            "SELECT s.id, s.status::text AS status, s.version, s.compiled_definition_json, \
+                    s.mapping_blueprint_json, s.template_object_id, s.template_ciphertext, \
+                    s.template_binding_json \
+             FROM regulatory_rule_schema_bindings b \
+             JOIN regulatory_report_schemas s ON s.id = b.schema_id \
+             WHERE b.rule_id = $1::uuid AND b.format::text = $2 \
+             LIMIT 1",
+        )
+        .bind(rule_id)
+        .bind(format)
+        .fetch_optional(pool)
+        .await
+        .map_err(crate::routes::common::database_error)?
+    } else {
+        None
+    };
+    let row = match row {
+        Some(row) => Some(row),
+        None => sqlx::query(
+            "SELECT s.id, s.status::text AS status, s.version, s.compiled_definition_json, \
+                    s.mapping_blueprint_json, s.template_object_id, s.template_ciphertext, \
+                    s.template_binding_json \
+             FROM regulatory_schema_default_bindings b \
+             JOIN regulatory_report_schemas s ON s.id = b.schema_id \
+             WHERE b.authority = $1 AND b.report_type::text = $2 AND b.report_code = $3 \
+               AND b.format::text = $4 \
+             LIMIT 1",
+        )
+        .bind(&report.authority)
+        .bind(&report.report_type)
+        .bind(report.report_code.clone().unwrap_or_default())
+        .bind(format)
+        .fetch_optional(pool)
+        .await
+        .map_err(crate::routes::common::database_error)?,
+    };
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(GenerationSchema {
+        id: get(&row, "id")?,
+        status: get(&row, "status")?,
+        version: get(&row, "version")?,
+        compiled: get(&row, "compiled_definition_json")?,
+        mapping: get(&row, "mapping_blueprint_json")?,
+        template_object_id: opt_get(&row, "template_object_id")?,
+        template_ciphertext: opt_get(&row, "template_ciphertext")?,
+        template_binding: opt_get(&row, "template_binding_json")?,
+    }))
+}
+
+fn row_text(row: &PgRow, name: &str) -> Result<Value, ApiError> {
+    Ok(opt_get::<String>(row, name)?.map_or(Value::Null, Value::String))
+}
+
+fn row_uuid_text(row: &PgRow, name: &str) -> Result<Value, ApiError> {
+    Ok(opt_get::<Uuid>(row, name)?.map_or(Value::Null, |value| Value::String(value.to_string())))
+}
+
+fn row_timestamp(row: &PgRow, name: &str) -> Result<Value, ApiError> {
+    Ok(opt_get::<NaiveDateTime>(row, name)?
+        .map_or(Value::Null, |value| Value::String(iso_naive(value))))
+}
+
+/// `String(prisma.Decimal)` (decimal.js trims trailing fractional zeros).
+fn row_decimal_js(row: &PgRow, name: &str) -> Result<Value, ApiError> {
+    Ok(
+        opt_get::<rust_decimal::Decimal>(row, name)?.map_or(Value::Null, |value| {
+            Value::String(DecimalJs(value).to_string())
+        }),
+    )
+}
+
+/// `loadSettings`: the latest effective goAML platform settings.
+async fn load_report_settings(pool: &PgPool) -> Result<Map<String, Value>, ApiError> {
+    let keys = [
+        "goaml.rentity_id",
+        "goaml.rentity_branch",
+        "goaml.submission_code",
+        "goaml.local_currency_code",
+        "goaml.reporting_person_name",
+        "goaml.reporting_person_email",
+    ];
+    let rows = sqlx::query(
+        "SELECT DISTINCT ON (key) key, value_json FROM platform_settings \
+         WHERE key = ANY($1::text[]) \
+         ORDER BY key, effective_from DESC, version DESC",
+    )
+    .bind(
+        keys.iter()
+            .map(|key| (*key).to_owned())
+            .collect::<Vec<String>>(),
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let mut settings = Map::new();
+    for row in &rows {
+        let key: String = get(row, "key")?;
+        settings.insert(
+            key,
+            opt_get::<Value>(row, "value_json")?.unwrap_or(Value::Null),
+        );
+    }
+    Ok(settings)
+}
+
+/// `loadAttempt`: the joined payment attempt/customer/merchant/rail/gateway row.
+async fn load_attempt_context(pool: &PgPool, attempt_id: &str) -> Result<Option<Value>, ApiError> {
+    let Ok(attempt_id) = Uuid::parse_str(attempt_id) else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT a.id, a.reference, a.created_at, a.status::text AS status, a.substatus, \
+                a.requested_amount, a.total_charged_amount, a.settled_amount, a.currency, \
+                a.provider_reference, a.gateway_reference, a.network_reference, \
+                a.merchant_id, a.payer_phone, a.payer_name, \
+                m.legal_name, m.trade_name, m.registration_no, m.tax_id, m.business_category, \
+                m.country, m.status::text AS merchant_status, m.kyb_status::text AS kyb_status, \
+                m.risk_tier::text AS risk_tier, m.contact_phone, m.contact_email, \
+                r.code AS rail_code, r.name_en AS rail_name, \
+                r.collection_mode::text AS collection_mode, \
+                g.code AS gateway_code, g.name AS gateway_name \
+         FROM payment_attempts a \
+         JOIN merchants m ON m.id = a.merchant_id \
+         JOIN rails r ON r.id = a.rail_id \
+         JOIN rail_routes rr ON rr.id = a.route_id \
+         JOIN gateways g ON g.id = rr.gateway_id \
+         WHERE a.id = $1::uuid",
+    )
+    .bind(attempt_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(json!({
+        "id": get::<Uuid>(&row, "id")?.to_string(),
+        "reference": row_text(&row, "reference")?,
+        "createdAt": row_timestamp(&row, "created_at")?,
+        "status": row_text(&row, "status")?,
+        "substatus": row_text(&row, "substatus")?,
+        "requestedAmount": row_decimal_js(&row, "requested_amount")?,
+        "totalChargedAmount": row_decimal_js(&row, "total_charged_amount")?,
+        "settledAmount": row_decimal_js(&row, "settled_amount")?,
+        "currency": row_text(&row, "currency")?,
+        "providerReference": row_text(&row, "provider_reference")?,
+        "gatewayReference": row_text(&row, "gateway_reference")?,
+        "networkReference": row_text(&row, "network_reference")?,
+        "merchantId": row_uuid_text(&row, "merchant_id")?,
+        "payerPhone": row_text(&row, "payer_phone")?,
+        "payerName": row_text(&row, "payer_name")?,
+        "merchantStatus": row_text(&row, "merchant_status")?,
+        "kybStatus": row_text(&row, "kyb_status")?,
+        "riskTier": row_text(&row, "risk_tier")?,
+        "contactPhone": row_text(&row, "contact_phone")?,
+        "contactEmail": row_text(&row, "contact_email")?,
+        "railCode": row_text(&row, "rail_code")?,
+        "railName": row_text(&row, "rail_name")?,
+        "collectionMode": row_text(&row, "collection_mode")?,
+        "gatewayCode": row_text(&row, "gateway_code")?,
+        "gatewayName": row_text(&row, "gateway_name")?,
+    })))
+}
+
+/// `loadMerchant`.
+async fn load_merchant_context(
+    pool: &PgPool,
+    merchant_id: &str,
+) -> Result<Option<Value>, ApiError> {
+    let Ok(merchant_id) = Uuid::parse_str(merchant_id) else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT id, legal_name, trade_name, registration_no, tax_id, business_category, country, \
+                status::text AS status, kyb_status::text AS kyb_status, \
+                risk_tier::text AS risk_tier, contact_phone, contact_email, \
+                payout_bank_details_json \
+         FROM merchants WHERE id = $1::uuid",
+    )
+    .bind(merchant_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(json!({
+        "id": get::<Uuid>(&row, "id")?.to_string(),
+        "legalName": row_text(&row, "legal_name")?,
+        "tradeName": row_text(&row, "trade_name")?,
+        "registrationNo": row_text(&row, "registration_no")?,
+        "taxId": row_text(&row, "tax_id")?,
+        "businessCategory": row_text(&row, "business_category")?,
+        "country": row_text(&row, "country")?,
+        "status": row_text(&row, "status")?,
+        "kybStatus": row_text(&row, "kyb_status")?,
+        "riskTier": row_text(&row, "risk_tier")?,
+        "contactPhone": row_text(&row, "contact_phone")?,
+        "contactEmail": row_text(&row, "contact_email")?,
+        "payoutBankDetailsJson": opt_get::<Value>(&row, "payout_bank_details_json")?
+            .unwrap_or(Value::Null),
+    })))
+}
+
+/// `loadWallet`.
+async fn load_wallet_context(
+    pool: &PgPool,
+    merchant_id: &str,
+    currency: &str,
+) -> Result<Option<Value>, ApiError> {
+    let Ok(merchant_id) = Uuid::parse_str(merchant_id) else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT id, currency, status::text AS status FROM wallets \
+         WHERE merchant_id = $1::uuid AND currency = $2 \
+         ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(merchant_id)
+    .bind(currency)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(json!({
+        "id": get::<Uuid>(&row, "id")?.to_string(),
+        "currency": row_text(&row, "currency")?,
+        "status": row_text(&row, "status")?,
+    })))
+}
+
+/// `loadAmlCase`.
+async fn load_aml_case_context(pool: &PgPool, case_id: Uuid) -> Result<Option<Value>, ApiError> {
+    let row = sqlx::query(
+        "SELECT id, subject_type::text AS subject_type, subject_id, trigger_reason, \
+                severity::text AS severity, status::text AS status, resolution_notes \
+         FROM aml_cases WHERE id = $1::uuid",
+    )
+    .bind(case_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(json!({
+        "id": get::<Uuid>(&row, "id")?.to_string(),
+        "subjectType": row_text(&row, "subject_type")?,
+        "subjectId": row_text(&row, "subject_id")?,
+        "triggerReason": row_text(&row, "trigger_reason")?,
+        "severity": row_text(&row, "severity")?,
+        "status": row_text(&row, "status")?,
+        "resolutionNotes": row_text(&row, "resolution_notes")?,
+    })))
+}
+
+/// `buildCanonicalReportContext` with the database rows the write module owns.
+async fn build_generation_context(
+    state: &AppState,
+    report: &ReportDb,
+    payload: &Value,
+) -> Result<Value, ApiError> {
+    let pool = &state.pools.main;
+    let settings = load_report_settings(pool).await?;
+    let attempt = if report.subject_type == "PAYMENT_ATTEMPT" {
+        load_attempt_context(pool, &report.subject_id).await?
+    } else {
+        None
+    };
+    let merchant_id = attempt
+        .as_ref()
+        .and_then(|attempt| attempt.get("merchantId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            payload
+                .get("merchantId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    let merchant = match &merchant_id {
+        Some(merchant_id) => load_merchant_context(pool, merchant_id).await?,
+        None => None,
+    };
+    let currency = attempt
+        .as_ref()
+        .and_then(|attempt| attempt.get("currency"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            payload
+                .get("currency")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "LYD".to_owned());
+    let wallet = match merchant
+        .as_ref()
+        .and_then(|merchant| merchant.get("id"))
+        .and_then(Value::as_str)
+    {
+        Some(merchant_id) => load_wallet_context(pool, merchant_id, &currency).await?,
+        None => None,
+    };
+    let aml_case = match report.aml_case_id {
+        Some(case_id) => load_aml_case_context(pool, case_id).await?,
+        None => None,
+    };
+    let report_context = pg_compliance::context::ReportContextReport {
+        id: report.id.to_string(),
+        report_type: report.report_type.clone(),
+        report_code: report.report_code.clone(),
+        authority: report.authority.clone(),
+        period_start: report.period_start.map(iso_naive),
+        period_end: report.period_end.map(iso_naive),
+        period_key: report.period_key.clone(),
+        due_at: report.due_at.map(iso_naive),
+        required_output_formats: report.required_output_formats.clone(),
+    };
+    Ok(pg_compliance::context::build_canonical_value(
+        &report_context,
+        payload,
+        &settings,
+        attempt.as_ref(),
+        merchant.as_ref(),
+        wallet.as_ref(),
+        aml_case.as_ref(),
+    ))
+}
+
+/// Render one output from the stored schema. The canonical context is built by the caller.
+async fn generate_output_one(
+    state: &AppState,
+    schema: Option<&GenerationSchema>,
+    format: &str,
+    context: &Value,
+) -> Result<GeneratedOutput, ApiError> {
+    let Some(schema) = schema else {
+        let empty: Vec<u8> = Vec::new();
+        let sha256 = pg_crypto::sha256_hex(&empty);
+        return Ok(GeneratedOutput {
+            format: format.to_owned(),
+            text: (format == "XML").then(String::new),
+            sha256,
+            bytes: empty,
+            validation_status: "NOT_GENERATED".to_owned(),
+            errors: vec![json!({
+                "path": "/",
+                "rule": "schema",
+                "message": format!("No {format} schema is configured for this report"),
+            })],
+            schema_id: None,
+            schema_version: None,
+        });
+    };
+    match format {
+        "XML" => {
+            let compiled: pg_compliance::xml::CompiledSchema =
+                serde_json::from_value(schema.compiled.clone()).map_err(|_| {
+                    ApiError::new(
+                        409,
+                        "REPORT_SCHEMA_NOT_COMPILED",
+                        "The XSD schema has not been compiled yet",
+                    )
+                })?;
+            let blueprint = pg_compliance::generator::Blueprint::from_value(&schema.mapping);
+            let text = pg_compliance::generator::generate(&compiled, &blueprint, context)
+                .map_err(|_| ApiError::server_error())?;
+            let validation =
+                pg_compliance::generator::validate_xml_with_blueprint(&compiled, &blueprint, &text);
+            let errors =
+                serde_json::to_value(&validation.issues).map_err(|_| ApiError::server_error())?;
+            let bytes = text.as_bytes().to_vec();
+            let sha256 = pg_crypto::sha256_hex(&bytes);
+            Ok(GeneratedOutput {
+                format: format.to_owned(),
+                text: Some(text),
+                sha256,
+                bytes,
+                validation_status: output_validation_status(&schema.status, validation.valid)
+                    .to_owned(),
+                errors: errors.as_array().cloned().unwrap_or_default(),
+                schema_id: Some(schema.id),
+                schema_version: Some(schema.version),
+            })
+        }
+        "DOCX" => {
+            let narrative: pg_office::DocxNarrativeSchema =
+                serde_json::from_value(schema.compiled.clone()).map_err(|_| {
+                    ApiError::new(
+                        409,
+                        "REPORT_SCHEMA_NOT_COMPILED",
+                        "The DOCX schema has not been compiled yet",
+                    )
+                })?;
+            let render_context = docx_render_context(&narrative, context);
+            let (bytes, issues) = pg_office::render_regulatory_docx(&narrative, &render_context)
+                .map_err(|_| ApiError::server_error())?;
+            let errors = serde_json::to_value(&issues).map_err(|_| ApiError::server_error())?;
+            let sha256 = pg_crypto::sha256_hex(&bytes);
+            Ok(GeneratedOutput {
+                format: format.to_owned(),
+                text: None,
+                bytes,
+                sha256,
+                validation_status: output_validation_status(&schema.status, issues.is_empty())
+                    .to_owned(),
+                errors: errors.as_array().cloned().unwrap_or_default(),
+                schema_id: Some(schema.id),
+                schema_version: Some(schema.version),
+            })
+        }
+        _ => {
+            let workbook: pg_office::WorkbookSchema =
+                serde_json::from_value(schema.compiled.clone()).map_err(|_| {
+                    ApiError::new(
+                        409,
+                        "REPORT_SCHEMA_NOT_COMPILED",
+                        "The XLSX schema has not been compiled yet",
+                    )
+                })?;
+            let render_context = workbook_render_context(&workbook, context);
+            let template = stored_template_bytes(
+                state,
+                schema.template_object_id,
+                schema.template_ciphertext.as_deref(),
+            )
+            .await?;
+            let (bytes, issues) = if let Some(template_bytes) = template {
+                let template =
+                    pg_office::WorkbookTemplate::parse(&template_bytes).map_err(|_| {
+                        ApiError::new(
+                            409,
+                            "REPORT_SCHEMA_TEMPLATE_UNREADABLE",
+                            "The workbook template cannot be read",
+                        )
+                    })?;
+                let binding: Option<pg_office::XlsxTemplateBinding> = match &schema.template_binding
+                {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(serde_json::from_value(value.clone()).map_err(|_| {
+                        ApiError::new(
+                            409,
+                            "REPORT_SCHEMA_TEMPLATE_BINDING_INVALID",
+                            "The workbook template binding is invalid",
+                        )
+                    })?),
+                };
+                pg_office::render_regulatory_workbook(
+                    &workbook,
+                    &render_context,
+                    Some(&template),
+                    binding.as_ref(),
+                )
+            } else {
+                pg_office::render_regulatory_workbook(&workbook, &render_context, None, None)
+            }
+            .map_err(|_| ApiError::server_error())?;
+            let errors = serde_json::to_value(&issues).map_err(|_| ApiError::server_error())?;
+            let sha256 = pg_crypto::sha256_hex(&bytes);
+            Ok(GeneratedOutput {
+                format: format.to_owned(),
+                text: None,
+                bytes,
+                sha256,
+                validation_status: output_validation_status(&schema.status, issues.is_empty())
+                    .to_owned(),
+                errors: errors.as_array().cloned().unwrap_or_default(),
+                schema_id: Some(schema.id),
+                schema_version: Some(schema.version),
+            })
+        }
+    }
+}
+
+/// True when the shared vault is configured; otherwise outputs use the legacy encrypted column
+/// exactly like `ReportGenerationService` without an `objectStorage` dependency.
+fn object_storage_configured() -> bool {
+    std::env::var("OBJECT_STORAGE_KEK_KEYRING")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+/// `ReportGenerationService.store`: stage, lock the current revision and write/replace/supersede.
+async fn store_generated_output(
+    state: &AppState,
+    report_id: Uuid,
+    payload_sha256: &str,
+    output: &GeneratedOutput,
+    allow_regenerate: bool,
+) -> Result<(), ApiError> {
+    let is_xml = output.format == "XML";
+    let payload = if is_xml {
+        output.text.clone().unwrap_or_default()
+    } else {
+        base64_encode(&output.bytes)
+    };
+    let current = sqlx::query(
+        "SELECT id, validation_status::text AS validation_status, storage_object_id \
+         FROM regulatory_report_outputs \
+         WHERE report_id = $1 AND format = $2::text::\"ReportOutputFormat\" \
+           AND superseded_at IS NULL \
+         ORDER BY revision DESC LIMIT 1",
+    )
+    .bind(report_id)
+    .bind(&output.format)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    if let Some(current) = &current {
+        let validation_status: String = get(current, "validation_status")?;
+        if !allow_regenerate && validation_status == "VALIDATED" {
+            return Ok(());
+        }
+    }
+
+    let has_content = output.validation_status != "NOT_GENERATED" && !output.bytes.is_empty();
+    let staged = if has_content && object_storage_configured() {
+        let system_authorities = system_stage_authorities(StorageNamespace::RegulatoryReports);
+        Some(
+            stage_object(
+                state,
+                StageRequest {
+                    namespace: StorageNamespace::RegulatoryReports,
+                    actor_type: "SYSTEM_WORKER",
+                    actor_id: "report-generation-service",
+                    authorities: system_authorities.as_slice(),
+                    bytes: &output.bytes,
+                    filename: format!(
+                        "report-{report_id}.{}",
+                        generation_extension(&output.format)
+                    ),
+                    claimed_mime: Some(generation_content_type(&output.format).to_owned()),
+                    owner_merchant_id: None,
+                    metadata: json!({
+                        "reportId": report_id,
+                        "format": output.format.clone(),
+                        "sha256": output.sha256.clone(),
+                    }),
+                },
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let content_ciphertext = if staged.is_none() {
+        Some(context_encrypt(
+            generation_cipher_key(&output.format),
+            &payload,
+        )?)
+    } else {
+        None
+    };
+    let validation_errors = if output.errors.is_empty() {
+        None
+    } else {
+        Some(Value::Array(output.errors.clone()))
+    };
+    let now = now_naive();
+
+    let write = async {
+        let mut transaction = state
+            .pools
+            .main
+            .begin()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let locked = sqlx::query(
+            "SELECT id, validation_status::text AS validation_status, storage_object_id \
+             FROM regulatory_report_outputs \
+             WHERE report_id = $1 AND format = $2::text::\"ReportOutputFormat\" \
+               AND superseded_at IS NULL \
+             ORDER BY revision DESC LIMIT 1 FOR UPDATE",
+        )
+        .bind(report_id)
+        .bind(&output.format)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        let mut target_id: Option<Uuid> = None;
+        if let Some(current) = locked {
+            let current_id: Uuid = get(&current, "id")?;
+            let current_status: String = get(&current, "validation_status")?;
+            if !allow_regenerate && current_status == "VALIDATED" {
+                return Ok::<bool, ApiError>(false);
+            }
+            let current_object: Option<Uuid> = opt_get(&current, "storage_object_id")?;
+            if let Some(object_id) = current_object {
+                release_object_on(
+                    &mut transaction,
+                    object_id,
+                    "REG_REPORT_OUTPUT",
+                    &current_id.to_string(),
+                    "report-generation-service",
+                    if allow_regenerate {
+                        "REGULATORY_REPORT_OUTPUT_REGENERATED"
+                    } else {
+                        "REGULATORY_REPORT_OUTPUT_REPLACED"
+                    },
+                )
+                .await?;
+            }
+            if allow_regenerate {
+                sqlx::query(
+                    "UPDATE regulatory_report_outputs SET superseded_at = $2, updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(current_id)
+                .bind(now)
+                .execute(&mut *transaction)
+                .await
+                .map_err(crate::routes::common::database_error)?;
+            } else {
+                sqlx::query(
+                    "UPDATE regulatory_report_outputs SET schema_id = $2::uuid, \
+                            schema_version = $3, content_ciphertext = $4, \
+                            storage_object_id = $5::uuid, content_sha256 = $6, \
+                            payload_sha256 = $7, \
+                            validation_status = $8::text::\"ReportOutputValidationStatus\", \
+                            validation_errors_json = $9::jsonb, generated_at = $10, \
+                            updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(current_id)
+                .bind(output.schema_id)
+                .bind(output.schema_version)
+                .bind(&content_ciphertext)
+                .bind(staged.as_ref().map(|object| object.id))
+                .bind(&output.sha256)
+                .bind(payload_sha256)
+                .bind(&output.validation_status)
+                .bind(validation_errors.clone())
+                .bind(now)
+                .execute(&mut *transaction)
+                .await
+                .map_err(crate::routes::common::database_error)?;
+                target_id = Some(current_id);
+            }
+        }
+        if target_id.is_none() {
+            let latest: Option<i32> = sqlx::query_scalar(
+                "SELECT revision FROM regulatory_report_outputs \
+                 WHERE report_id = $1 AND format = $2::text::\"ReportOutputFormat\" \
+                 ORDER BY revision DESC LIMIT 1",
+            )
+            .bind(report_id)
+            .bind(&output.format)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+            let revision = latest.unwrap_or(0).saturating_add(1);
+            let created_id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO regulatory_report_outputs \
+                 (id, created_at, updated_at, report_id, format, revision, schema_id, \
+                  schema_version, content_ciphertext, content_sha256, payload_sha256, \
+                  validation_status, validation_errors_json, generated_at, storage_object_id) \
+                 VALUES ($1::uuid, $2, $2, $3::uuid, $4::text::\"ReportOutputFormat\", $5, \
+                         $6::uuid, $7, $8, $9, $10, \
+                         $11::text::\"ReportOutputValidationStatus\", $12::jsonb, $13, $14::uuid)",
+            )
+            .bind(created_id)
+            .bind(now)
+            .bind(report_id)
+            .bind(&output.format)
+            .bind(revision)
+            .bind(output.schema_id)
+            .bind(output.schema_version)
+            .bind(&content_ciphertext)
+            .bind(&output.sha256)
+            .bind(payload_sha256)
+            .bind(&output.validation_status)
+            .bind(validation_errors)
+            .bind(now)
+            .bind(staged.as_ref().map(|object| object.id))
+            .execute(&mut *transaction)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+            target_id = Some(created_id);
+        }
+        if let (Some(object), Some(target_id)) = (&staged, target_id) {
+            bind_object(
+                &mut transaction,
+                object.id,
+                "REG_REPORT_OUTPUT",
+                &target_id.to_string(),
+                "report-generation-service",
+                "REGULATORY_REPORT_OUTPUT_GENERATED",
+                true,
+            )
+            .await?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        Ok::<bool, ApiError>(true)
+    }
+    .await;
+    match write {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            if let Some(object) = &staged {
+                discard_staged(&state.pools.main, object.id).await;
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if let Some(object) = &staged {
+                discard_staged(&state.pools.main, object.id).await;
+            }
+            Err(error)
+        }
+    }
+}
+
 async fn report_generate_output_impl(
     state: &AppState,
     request: &HttpRequest,
     principal: Option<&Principal>,
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
-    let _ = reporting_authority(principal)?;
+    let principal = reporting_authority(principal)?;
     let id = path_id(request, "/internal/admin/aml/reports/", 0)?;
     let body = optional_object(&read_json(payload).await?)?;
     reject_unknown(&body, &["formats", "allowRegenerate"])?;
-    if report_formats(&body, "formats", 3)?.is_some_and(|formats| formats.is_empty()) {
+    let requested_formats = report_formats(&body, "formats", 3)?;
+    if requested_formats
+        .as_ref()
+        .is_some_and(|formats| formats.is_empty())
+    {
         return Err(invalid_field(
             "formats",
             "too_small",
             "Array must contain at least 1 element(s)",
         ));
     }
-    let _ = bool_default(&body, "allowRegenerate", false)?;
+    let allow_regenerate = bool_default(&body, "allowRegenerate", false)?;
     let report = load_report(&state.pools.main, id).await?;
     if report.status != "DRAFT" && report.status != "PENDING_CHECKER" {
         return Err(conflict(
@@ -5794,10 +7161,52 @@ async fn report_generate_output_impl(
             "Outputs can only be generated for a draft or pending report",
         ));
     }
-    Err(not_ported(
-        "REGULATORY_OUTPUT_GENERATOR_NOT_PORTED",
-        "Report output generation needs the compliance generator and office renderer",
-    ))
+    let payload_value = read_report_payload(Some(report.payload_ciphertext.as_str()))?;
+    ensure_baseline_reporting_schemas(&state.pools.main).await?;
+    let rule_id = if report.subject_type == "REPORTING_RULE" {
+        Some(report.subject_id.clone())
+    } else {
+        payload_value
+            .get("ruleId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let formats = requested_formats.unwrap_or_else(|| report.required_output_formats.clone());
+    let context = build_generation_context(state, &report, &payload_value).await?;
+    let payload_sha256 =
+        pg_crypto::sha256_hex(pg_types::js_object_order_string(&payload_value).as_bytes());
+    let mut results = Vec::with_capacity(formats.len());
+    let mut audit_entries = Vec::with_capacity(formats.len());
+    for format in &formats {
+        let schema =
+            load_generation_schema(&state.pools.main, &report, format, rule_id.as_deref()).await?;
+        let output = generate_output_one(state, schema.as_ref(), format, &context).await?;
+        store_generated_output(state, report.id, &payload_sha256, &output, allow_regenerate)
+            .await?;
+        audit_entries.push(json!({
+            "format": output.format.clone(),
+            "validationStatus": output.validation_status.clone(),
+            "sha256": output.sha256.clone(),
+        }));
+        results.push(json!({
+            "format": output.format,
+            "validationStatus": output.validation_status,
+            "sha256": output.sha256,
+            "errors": output.errors,
+        }));
+    }
+    let actor = actor_from_request(principal, request)?;
+    write_audit_only(
+        state,
+        &actor,
+        "REGULATORY_REPORT_OUTPUT_GENERATED",
+        "REGULATORY_REPORT",
+        &report.id.to_string(),
+        json!({}),
+        Value::Array(audit_entries),
+    )
+    .await?;
+    ok(json!({ "outputs": results }))
 }
 
 async fn report_request_approval_impl(
@@ -7672,6 +9081,117 @@ mod tests {
             .expect_err("invalid XSD is refused");
         assert_eq!(broken.status, 400);
         assert_eq!(broken.code, "XSD_ROOT_INVALID");
+    }
+
+    #[test]
+    fn xml_validation_with_a_context_renders_and_validates_the_preview() {
+        let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified"><xs:element name="Report"><xs:complexType><xs:sequence><xs:element name="Amount" type="xs:decimal"/></xs:sequence></xs:complexType></xs:element></xs:schema>"#;
+        let mapping = json!({
+            "fieldBindings": [{
+                "xsdPath": "/Report/Amount",
+                "sourceKind": "CONSTANT",
+                "constantValue": "12.5"
+            }]
+        });
+        let context = json!({});
+        let result = validate_schema_definition_with_preview("XML", xsd, &mapping, Some(&context))
+            .expect("preview");
+        assert_eq!(result["preview"]["validation"]["valid"], true, "{result}");
+        assert!(result["issues"].as_array().is_some_and(Vec::is_empty));
+        assert_eq!(result["valid"], true, "{result}");
+        let content = result["preview"]["content"].as_str().expect("content");
+        assert!(content.contains("<Amount>12.5</Amount>"), "{content}");
+    }
+
+    #[test]
+    fn docx_validation_with_a_context_reports_render_issues_and_the_preview() {
+        let definition = json!({
+            "schemaVersion": 1,
+            "mode": "DOCX",
+            "title": "Incident",
+            "sections": [{ "key": "summary", "title": "Summary", "required": true }]
+        });
+        let result = validate_schema_definition_with_preview(
+            "DOCX",
+            &definition.to_string(),
+            &json!({}),
+            Some(&json!({ "narrative": {} })),
+        )
+        .expect("preview");
+        assert_eq!(result["valid"], false);
+        assert!(result["preview"]["contentBase64"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()));
+        let issues = result["issues"].as_array().expect("issues");
+        let issue = issues
+            .iter()
+            .find(|issue| issue["path"] == "/narrative/summary");
+        assert!(issue.is_some_and(|issue| issue["severity"] == "error"));
+    }
+
+    #[test]
+    fn xlsx_validation_with_a_context_renders_the_generated_workbook() {
+        let definition = json!({
+            "schemaVersion": 1,
+            "mode": "GENERATED",
+            "sheets": [{
+                "name": "Payments",
+                "order": 1,
+                "columns": [{ "key": "reference", "header": "Reference", "type": "string" }],
+                "rows": { "repeatOver": "transactions" }
+            }]
+        });
+        let result = validate_schema_definition_with_preview(
+            "XLSX",
+            &definition.to_string(),
+            &json!({}),
+            Some(&json!({ "transactions": [{ "reference": "T-1" }] })),
+        )
+        .expect("preview");
+        assert_eq!(result["valid"], true);
+        assert!(result["preview"]["contentBase64"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()));
+        assert_eq!(result["summary"]["sheets"], 1);
+    }
+
+    #[test]
+    fn xlsx_template_guards_match_the_typescript_checks() {
+        let macro_error =
+            assert_xlsx_template_safe(b"PK\x03\x04vbaProject.bin").expect_err("macro");
+        assert_eq!(macro_error.status, 400);
+        assert_eq!(macro_error.code, "REPORT_SCHEMA_TEMPLATE_MACRO");
+        assert!(assert_xlsx_template_safe(b"PK\x03\x04sheet").is_ok());
+        let oversize_error =
+            assert_xlsx_template_size(XLSX_TEMPLATE_MAX_BYTES + 1).expect_err("size");
+        assert_eq!(oversize_error.status, 413);
+        assert_eq!(oversize_error.code, "REPORT_SCHEMA_TEMPLATE_TOO_LARGE");
+        let unsafe_template = analyze_xlsx_template_safe(b"not a workbook").expect_err("unsafe");
+        assert_eq!(unsafe_template.status, 400);
+        assert_eq!(unsafe_template.code, "REPORT_SCHEMA_TEMPLATE_UNSAFE");
+    }
+
+    #[test]
+    fn system_stage_authorities_satisfy_the_regulatory_namespace_policy() {
+        let authorities = system_stage_authorities(StorageNamespace::RegulatoryReports);
+        assert!(authorities.contains(&"compliance:reports:read".to_owned()));
+        assert!(pg_objstore::validate_stage(
+            StorageNamespace::RegulatoryReports,
+            "application/zip",
+            10,
+            &authorities
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn output_validation_status_matches_the_generation_service() {
+        assert_eq!(output_validation_status("CONFIRMED", true), "VALIDATED");
+        assert_eq!(
+            output_validation_status("PROVISIONAL", true),
+            "PROVISIONAL_SCHEMA"
+        );
+        assert_eq!(output_validation_status("CONFIRMED", false), "INVALID");
     }
 
     #[test]

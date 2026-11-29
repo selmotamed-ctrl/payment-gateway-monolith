@@ -16,7 +16,7 @@ use std::path::Path;
 use pg_deploy_config::{PgctlConfig, Role};
 use serde::Serialize;
 
-use crate::util::sanitize_component;
+use crate::util::{expand_tilde, sanitize_component};
 
 use super::catalog::{topology_specs, CertificateSpec};
 use super::issue::PkiPaths;
@@ -157,6 +157,12 @@ fn postgres_install(host: &str) -> BTreeMap<String, String> {
         ("server_cert".to_owned(), format!("{directory}/server.crt")),
         ("server_key".to_owned(), format!("{directory}/server.key")),
         ("ca_file".to_owned(), format!("{directory}/ca.crt")),
+        // The guidance sets `ssl_ca_file = ca-chain.crt`; the bundle must actually be installed
+        // or a client chain that relies on the intermediate cannot be built.
+        (
+            "ca_chain_file".to_owned(),
+            format!("{directory}/ca-chain.crt"),
+        ),
         ("crl_file".to_owned(), format!("{directory}/crl.pem")),
     ])
 }
@@ -173,6 +179,10 @@ fn pgbouncer_install() -> BTreeMap<String, String> {
             "/etc/pgbouncer/tls/server.key".to_owned(),
         ),
         ("ca_file".to_owned(), "/etc/pgbouncer/tls/ca.crt".to_owned()),
+        (
+            "ca_chain_file".to_owned(),
+            "/etc/pgbouncer/tls/ca-chain.crt".to_owned(),
+        ),
         (
             "crl_file".to_owned(),
             "/etc/pgbouncer/tls/crl.pem".to_owned(),
@@ -192,6 +202,10 @@ fn redis_install() -> BTreeMap<String, String> {
             "/etc/redis/tls/server.key".to_owned(),
         ),
         ("ca_file".to_owned(), "/etc/redis/tls/ca.crt".to_owned()),
+        (
+            "ca_chain_file".to_owned(),
+            "/etc/redis/tls/ca-chain.crt".to_owned(),
+        ),
         ("crl_file".to_owned(), "/etc/redis/tls/crl.pem".to_owned()),
     ])
 }
@@ -218,9 +232,11 @@ fn host_roles(config: &PgctlConfig, role: Role) -> Vec<&pg_deploy_config::Host> 
 /// `dir_override` replaces `[tls].pki_dir` (used by `pgctl pki storage --dir` and tests).
 #[must_use]
 pub fn plan_for_config(config: &PgctlConfig, dir_override: Option<&Path>) -> StorageTlsPlan {
+    // `tls.pki_dir` accepts `~/...` in the CLI paths, so the storage plan must expand it too or
+    // libpq/Redis get literal `~` paths in `sslrootcert`/`ca-chain.crt`.
     let dir = dir_override
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| std::path::PathBuf::from(&config.tls.pki_dir));
+        .unwrap_or_else(|| expand_tilde(Path::new(&config.tls.pki_dir)));
     let paths = PkiPaths::new(dir);
     let pki_dir = path_text(paths.dir());
     let specs = topology_specs(config, config.tls.leaf_days.max(1));
@@ -499,6 +515,25 @@ mod tests {
         assert_eq!(
             postgres.install.get("server_cert").map(String::as_str),
             Some("/etc/postgresql/18/db-1/tls/server.crt")
+        );
+        assert_eq!(
+            postgres.install.get("ca_chain_file").map(String::as_str),
+            Some("/etc/postgresql/18/db-1/tls/ca-chain.crt"),
+            "the provisioner must install the bundle the guidance names"
+        );
+        assert_eq!(
+            plan.pgbouncer[0]
+                .install
+                .get("ca_chain_file")
+                .map(String::as_str),
+            Some("/etc/pgbouncer/tls/ca-chain.crt")
+        );
+        assert_eq!(
+            plan.redis[0]
+                .install
+                .get("ca_chain_file")
+                .map(String::as_str),
+            Some("/etc/redis/tls/ca-chain.crt")
         );
         assert!(postgres.client_settings.contains("sslmode=verify-full"));
         assert!(postgres.client_settings.contains("sslrootcert="));

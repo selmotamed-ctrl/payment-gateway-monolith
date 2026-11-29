@@ -173,9 +173,9 @@ pub enum ClientCertMode {
     /// No client certificate (TS coexistence).
     Off,
     /// Certificate signed by the internal CA, hostname not checked.
-    #[default]
     VerifyCa,
     /// Certificate signed by the internal CA, CN must match the database user.
+    #[default]
     VerifyFull,
 }
 
@@ -350,7 +350,7 @@ impl Default for PostgresSettings {
             ha: HaMode::None,
             tls: TlsVerify::VerifyFull,
             // One PgBouncer certificate cannot match two pooled roles under verify-full.
-            client_cert: ClientCertMode::VerifyCa,
+            client_cert: ClientCertMode::VerifyFull,
             replica_rebuild: false,
             roles: PgRoles::default(),
             database: "payment_gateway_prod".to_owned(),
@@ -1370,11 +1370,21 @@ pub fn validate_storage(
             "no client certificate: any role with the password can connect; enable verify-ca after D4-T02",
         ));
     }
+    if postgres.client_cert == ClientCertMode::VerifyFull {
+        findings.push(ProvisionFinding::warning(
+            codes::PKI_LEAF_REQUIRED,
+            "storage.postgres.client_cert",
+            format!(
+                "verify-full compares the client certificate CN with the database user: issue '{}' and '{}' leaves (CN = role) with `pgctl pki issue` before clients connect",
+                postgres.roles.owner, postgres.roles.app
+            ),
+        ));
+    }
     if postgres.client_cert == ClientCertMode::VerifyFull && settings.pgbouncer.enabled {
         findings.push(ProvisionFinding::warning(
             codes::TLS_DOWNGRADE,
             "storage.postgres.client_cert",
-            "PgBouncer presents one server certificate as its client certificate to PostgreSQL, so clientcert=verify-full cannot match both pooled roles; use verify-ca or a per-role pooler",
+            "PgBouncer presents one certificate for every pooled role, so the app-role hostssl rule degrades to clientcert=verify-ca (the owner role keeps verify-full); issue a per-role pooler or connect the app role directly to keep verify-full",
         ));
     }
     for (field, reference) in [

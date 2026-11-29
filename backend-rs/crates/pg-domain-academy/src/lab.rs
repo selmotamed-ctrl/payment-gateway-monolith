@@ -14,8 +14,9 @@
 //!   `wrongSelected` counts only ids that are options of the task; selecting an id in
 //!   `criticalWrong` is a critical error;
 //! - `ledger`: `(matchedLines - extraCells) / expectedLines`; an expected line matches when the
-//!   entered cell equals its amount exactly; a non-empty, unparseable or non-zero cell on a
-//!   non-expected account is an extra cell;
+//!   entered cell equals its amount exactly; a non-empty, unparseable or non-zero cell for a
+//!   non-expected account **of the task's `accounts` grid** is an extra cell (a cell the lab does
+//!   not offer is ignored, like `scoreLedger` iterating `task.accounts`);
 //! - `order`: the exact sequence earns full marks; otherwise `rightPositions / length` rounded
 //!   DOWN to one decimal place, and items beyond the expected length subtract from the hit count;
 //! - `checklist`: `rightItems / items`; ticking an id in `criticalWrong` that should not be ticked
@@ -797,7 +798,9 @@ pub fn score_task(task: &LabTask, answer: Option<&TaskAnswer>, hint_used: bool) 
             critical_wrong,
             ..
         } => score_multi(points, options, critical_wrong, answer, hint),
-        LabTask::Ledger { expected, .. } => score_ledger(points, expected, answer, hint),
+        LabTask::Ledger {
+            accounts, expected, ..
+        } => score_ledger(points, accounts, expected, answer, hint),
         LabTask::Order { correct_order, .. } => score_order(points, correct_order, answer, hint),
         LabTask::Checklist {
             items,
@@ -881,6 +884,7 @@ fn score_multi(
 
 fn score_ledger(
     points: i64,
+    accounts: &[String],
     expected: &[ExpectedLine],
     answer: Option<&TaskAnswer>,
     hint: bool,
@@ -900,10 +904,15 @@ fn score_ledger(
     let expected_accounts: BTreeSet<&str> =
         expected.iter().map(|line| line.account.as_str()).collect();
     let mut extra = 0_usize;
-    for (account, cell) in cells {
+    // `scoreLedger` scans `task.accounts`, not the submitted object: a cell for an account the lab
+    // does not offer is not part of the grid and is ignored (`labScoring.ts:168-178`).
+    for account in accounts {
         if expected_accounts.contains(account.as_str()) {
             continue;
         }
+        let Some(cell) = cells.get(account) else {
+            continue;
+        };
         for side in [Side::Dr, Side::Cr] {
             let text = cell_value(cell, side);
             if text.trim().is_empty() {
@@ -1157,7 +1166,7 @@ mod tests {
     }
 
     fn ledger_task(points: i64) -> LabTask {
-        LabTask::ledger(
+        let mut task = LabTask::ledger(
             "t3",
             points,
             vec![
@@ -1172,7 +1181,13 @@ mod tests {
                     amount: "10".to_owned(),
                 },
             ],
-        )
+        );
+        // The shipped labs list every account of the journal grid; scoring only counts cells of
+        // these accounts (`scoreLedger` iterates `task.accounts`).
+        if let LabTask::Ledger { accounts, .. } = &mut task {
+            *accounts = vec!["CASH".to_owned(), "REVENUE".to_owned(), "OTHER".to_owned()];
+        }
+        task
     }
 
     fn checklist_task(points: i64) -> LabTask {
@@ -1378,6 +1393,35 @@ mod tests {
         let zero = score_task(&task, Some(&TaskAnswer::ledger(cells)), false);
         assert_eq!(zero.score, Score4::from_points(10));
         assert_eq!(zero.detail.extra_cells, Some(0));
+
+        // A cell for an account the task does not offer is not part of the grid: `scoreLedger`
+        // iterates `task.accounts`, so it must not cost a point (the TS ignores it too).
+        let cells = BTreeMap::from([
+            (
+                "CASH".to_owned(),
+                LedgerCell {
+                    dr: Some("10".to_owned()),
+                    cr: None,
+                },
+            ),
+            (
+                "REVENUE".to_owned(),
+                LedgerCell {
+                    dr: None,
+                    cr: Some("10".to_owned()),
+                },
+            ),
+            (
+                "OFF_GRID".to_owned(),
+                LedgerCell {
+                    dr: Some("99".to_owned()),
+                    cr: None,
+                },
+            ),
+        ]);
+        let off_grid = score_task(&task, Some(&TaskAnswer::ledger(cells)), false);
+        assert_eq!(off_grid.score, Score4::from_points(10));
+        assert_eq!(off_grid.detail.extra_cells, Some(0));
     }
 
     #[test]

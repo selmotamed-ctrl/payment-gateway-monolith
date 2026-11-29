@@ -88,6 +88,46 @@ pub fn server_error_response(request: &HttpRequest) -> HttpResponse {
     error_response(request, ApiError::server_error())
 }
 
+/// Run a handler future, converting a panic into the same `500 SERVER_ERROR` envelope Express's
+/// error handler produces for a thrown handler error.
+///
+/// ntex does not wrap the default service in `catch_unwind`: a panicking handler unwinds the worker
+/// future and the client sees a dropped connection instead of a response. A panic message may quote
+/// request data, so it is PAN-redacted before it is logged.
+///
+/// # Wiring (coordinator)
+///
+/// `src/app.rs` should wrap the routed future:
+///
+/// ```ignore
+/// let response = http::catch_panic(&request, route(state.as_ref(), &request, payload)).await;
+/// ```
+pub async fn catch_panic<F>(request: &HttpRequest, future: F) -> HttpResponse
+where
+    F: std::future::Future<Output = HttpResponse>,
+{
+    use futures_util::FutureExt;
+    match std::panic::AssertUnwindSafe(future).catch_unwind().await {
+        Ok(response) => response,
+        Err(payload) => {
+            let message = panic_message(payload.as_ref());
+            tracing::error!(
+                message = %crate::security::pan::redact_text(&message),
+                "request handler panicked"
+            );
+            server_error_response(request)
+        }
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&'static str>()
+        .map(|value| (*value).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "request handler panicked".to_owned())
+}
+
 /// What kind of body a path accepts (chapter 2 §2 table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyLimit {
@@ -238,24 +278,49 @@ pub fn parse_json_body_for_path(path: &str, body: &[u8]) -> Result<serde_json::V
     Ok(value)
 }
 
-/// `clientIp(request)`: `x-real-client-ip` first, then the socket address.
+/// The edge-reported client address, honoured only for a verified edge channel.
+///
+/// S-SEC-05: `x-real-client-ip` is authoritative only when the caller has already passed the mTLS
+/// CN table. Every mounted `/internal/*` path names an edge CN (`pg_mtls::allowed_channel_cns`), so
+/// only there is the header read; on `/api/*` and `/health` it is ignored. The value must also parse
+/// as an IP address, so a malformed header cannot become a header-controlled rate-limit or
+/// allow-list key.
+#[must_use]
+pub fn forwarded_client_ip(request: &HttpRequest) -> Option<String> {
+    // The CN check (not just the path prefix) is the trust anchor: a plain-HTTP development
+    // request has no certificate and therefore no trusted forwarded address.
+    let common_name = crate::auth::edge_common_name(request)?;
+    let address = crate::auth::forwarded_ip_from_header(request.headers())?;
+    // Record the edge identity next to the client address. This is the operational audit trail;
+    // persisting the CN in `http_access_logs`/`audit_outbox` needs a schema column (reported).
+    tracing::debug!(
+        edge_cn = %common_name,
+        client_ip = %address,
+        "trusted edge-forwarded client address"
+    );
+    Some(address)
+}
+
+/// `clientIp(request)`: the edge-forwarded address when it is trusted, else the socket peer.
 #[must_use]
 pub fn client_ip(request: &HttpRequest) -> Option<String> {
-    if let Some(forwarded) = request
-        .headers()
-        .get("x-real-client-ip")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-    {
-        return Some(forwarded.to_owned());
-    }
+    forwarded_client_ip(request).or_else(|| socket_peer_ip(request))
+}
+
+/// The raw socket peer (never the forwarded header).
+#[must_use]
+pub fn socket_peer_ip(request: &HttpRequest) -> Option<String> {
     request.peer_addr().map(|address| address.ip().to_string())
 }
 
-/// Log-only peer address (the TS logger uses `request.ip`, never the forwarded header).
+/// The address the request is attributed to (TS `request.ip` with `trust proxy`).
+///
+/// Named for compatibility with the existing audit callers; it returns
+/// [`client_ip`] now. Before, it returned the socket peer, so the console line and
+/// `http_access_logs.client_ip` recorded the edge address instead of the payer/merchant one.
 #[must_use]
 pub fn peer_ip(request: &HttpRequest) -> Option<String> {
-    request.peer_addr().map(|address| address.ip().to_string())
+    client_ip(request)
 }
 
 /// Response content length as the logger prints it.
@@ -277,6 +342,9 @@ pub struct RequestMeta {
     pub method: String,
     pub path: String,
     pub peer: Option<String>,
+    /// The verified edge CN of the request (S-SEC-05), when the caller presented a channel
+    /// certificate. Set by the dispatcher before [`finish`].
+    pub edge_cn: Option<String>,
     /// S-OPS-01 `actorId`: set by the dispatcher once the principal is resolved.
     pub actor_id: Option<uuid::Uuid>,
     /// S-OPS-01 `dbQueries`: set by a handler/driver that counts SQL statements.
@@ -297,10 +365,16 @@ impl RequestMeta {
             method: method.to_owned(),
             path: path.to_owned(),
             peer: None,
+            edge_cn: None,
             actor_id: None,
             db_queries: 0,
             db_duration_ms: 0,
         }
+    }
+
+    /// Record the verified edge CN with the request (S-SEC-05).
+    pub fn set_edge_cn(&mut self, edge_cn: Option<String>) {
+        self.edge_cn = edge_cn;
     }
 
     /// Record the authenticated actor and optional SQL counters before [`finish`].
@@ -314,6 +388,19 @@ impl RequestMeta {
         self.db_queries = queries.max(0);
         self.db_duration_ms = duration_ms.max(0);
     }
+}
+
+/// The access-log `routePattern` of a request: the matched policy template (`/internal/admin/merchants/:id`),
+/// `None` for an unmounted path. `HEAD` is served by the `GET` policy, like Express.
+#[must_use]
+pub fn access_log_route_pattern(method: &str, path: &str) -> Option<String> {
+    let lookup = if method.eq_ignore_ascii_case("HEAD") {
+        "GET"
+    } else {
+        method
+    };
+    crate::routes::find(lookup, path)
+        .map(|route| crate::security::pan::redact_text(&route.policy.path))
 }
 
 /// Finish a response: echo the request id, print the request line, queue the access-log row.
@@ -332,6 +419,19 @@ pub fn finish(
     let duration_ms = meta.started.elapsed_ms();
     // S-SEC-07: a PAN-shaped query value must not reach the console or the access log.
     let logged_path = crate::security::pan::redact_text(&meta.path);
+    // `accessLogSink` stores the matched route template (`req.route?.path`), never the concrete
+    // URL: merchant/user ids and other path parameters must not be copied into the log database.
+    let route_pattern =
+        access_log_route_pattern(&meta.method, &meta.path).unwrap_or_else(|| logged_path.clone());
+    // S-SEC-05: the console attribution shows the verified edge CN next to the forwarded client
+    // address. The access-log row keeps the IP alone (the log schema has a 45-char `client_ip` and
+    // no CN column); persisting the CN needs a schema/logging change, reported separately.
+    let client_display = match (meta.peer.as_deref(), meta.edge_cn.as_deref()) {
+        (Some(address), Some(common_name)) => Some(format!("{address} via {common_name}")),
+        (Some(address), None) => Some(address.to_owned()),
+        (None, Some(common_name)) => Some(format!("via {common_name}")),
+        (None, None) => None,
+    };
     let line = logging::format_request_line(&RequestLine {
         started_at: meta.started.at,
         short: &meta.short,
@@ -340,7 +440,7 @@ pub fn finish(
         status,
         duration_ms,
         content_length: response_length(&response),
-        client_ip: meta.peer.as_deref(),
+        client_ip: client_display.as_deref(),
         colour: false,
     });
     logging::emit_request_line(status, &line);
@@ -350,7 +450,7 @@ pub fn finish(
             request_id: meta.request_id.0.clone(),
             channel: logging::access_log_channel(&meta.path),
             method: meta.method.clone(),
-            route_pattern: logged_path,
+            route_pattern,
             status_code: i32::from(status),
             duration_ms,
             db_queries: meta.db_queries,
@@ -379,24 +479,6 @@ pub fn not_found_response(method: &str, path: &str) -> HttpResponse {
     HttpResponse::builder(StatusCode::NOT_FOUND)
         .content_type("text/html; charset=utf-8")
         .body(body)
-}
-
-/// The scaffold's answer for a core route that P4+ has not ported yet.
-///
-/// TS serves these routes today; answering 501 with a stable code lets the parity harness classify
-/// them instead of misreading the Express 404.
-#[must_use]
-pub fn not_implemented_response(path: &str) -> HttpResponse {
-    HttpResponse::builder(StatusCode::NOT_IMPLEMENTED)
-        .content_type("application/json; charset=utf-8")
-        .body(
-            serde_json::json!({
-                "code": "NOT_IMPLEMENTED_ROUTE",
-                "message": "This route is not ported yet",
-                "path": path,
-            })
-            .to_string(),
-        )
 }
 
 #[cfg(test)]
@@ -527,6 +609,55 @@ mod tests {
             br#"{"customerFields":{"card_number":"4111111111111111"}}"#,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn a_forwarded_address_needs_a_verified_edge_certificate() {
+        // A `TestRequest` has no peer certificate, so the header is never trusted even on an
+        // internal path. The channel table is covered by `auth::edge_channel`; a real mTLS request
+        // reaches this function only after `require_channel_identity` has proven the CN.
+        let internal = ntex::web::test::TestRequest::default()
+            .uri("/internal/admin/merchants")
+            .header("x-real-client-ip", "10.1.2.3")
+            .to_http_request();
+        assert_eq!(forwarded_client_ip(&internal), None);
+
+        let public = ntex::web::test::TestRequest::default()
+            .uri("/api/public/links")
+            .header("x-real-client-ip", "10.1.2.3")
+            .to_http_request();
+        assert_eq!(forwarded_client_ip(&public), None);
+    }
+
+    #[test]
+    fn access_log_keeps_the_route_template() {
+        let path = "/internal/admin/merchants/0b7f8f36-5f4e-4f1d-9d6f-6a3f0e1d2c3b";
+        assert_eq!(
+            access_log_route_pattern("GET", path).as_deref(),
+            Some("/internal/admin/merchants/:id")
+        );
+        // HEAD is served by the GET policy.
+        assert_eq!(
+            access_log_route_pattern("HEAD", "/health").as_deref(),
+            Some("/health")
+        );
+        assert_eq!(access_log_route_pattern("GET", "/not-mounted"), None);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_becomes_a_500_envelope() {
+        let request = ntex::web::test::TestRequest::default()
+            .uri("/internal/admin/merchants")
+            .to_http_request();
+        attach_request_id(&request, &RequestId::from_incoming(Some("panic-test-1")));
+        let response = catch_panic(&request, async { panic!("boom in the handler") }).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = ntex::web::test::read_body(response).await;
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert!(body.contains("SERVER_ERROR"));
+        assert!(body.contains("panic-test-1"));
+        // The envelope never echoes the panic message.
+        assert!(!body.contains("boom in the handler"));
     }
 
     #[test]

@@ -33,12 +33,18 @@ code:
   - backend-rs/crates/pg-report-engine
   - backend-rs/crates/pg-compliance
   - backend-rs/crates/pg-office
+  - backend-rs/crates/pg-spec-importer
   - backend-rs/crates/pg-search
   - backend-rs/crates/pg-deploy-config
   - backend-rs/crates/pg-deploy-plan
   - backend-rs/tools/codegen
   - backend-rs/tools/golden
   - backend-rs/tools/route-inventory
+  - backend-rs/tools/seed-snapshot
+  - backend-rs/tools/report-transcripts
+  - backend-rs/tools/parity
+  - backend-rs/.config/nextest.toml
+  - backend-rs/deny.toml
   - backend-rs/bins/object-storage-daemon-rs
   - backend-rs/bins/core-rs
   - backend-rs/bins/admin-edge
@@ -95,13 +101,14 @@ tests:
   - backend-rs/crates/pg-flow-engine/tests/**
   - backend-rs/crates/pg-workers/tests/**
 gaps:
-  - Every core inventory route is mounted (610/610 unique; the inventory repeats one merchants GET), but some authoring legs return precise 501s: report host chrome/assets, gateway AI transcript/spec import, credential/route probes, XSD authoring/compile/simulate and regulatory XML/XLSX/DOCX output.
-  - P5 money-path HTTP routes are mounted and wire `pg-guard`/`pg-flow-engine`/`pg-ledger`; full fake-rail journey parity, the Redis realtime SSE bus, shadow replay and exact confirm/inbound vectors are still verification work.
-  - P6 registers 24 of the 28 TS workers (12 earlier, 6 compliance, 5 lifecycle, 4 platform minus duplicates); KYB scan content, regulatory report cipher/generator, audit anchor signer and AuditShipper ports remain.
-  - P7 `pg-gov-exec` executes commerce + finance subjects; regulatory report/filing adapter/reporting rule/backup policy/gateway version/legal hold approval branches return 501 until their route owners land them.
-  - P8 has the report executor/compiler/transforms, Studio writes, the byte-exact authoring/migration transcripts and asset bundles; chrome resolution and `SERVER_PDF` remain. The `pg-compliance`/`pg-office` authoring crates exist and the XSD validate/compile pair is wired; the previews, template lifecycle and output generator still return 501. P9 has base + synthetic seeder slices and the business CLIs/migrator, but generators 06-09 and object-storage enrichment remain.
-  - P10 cutover, the parity/shadow harness, the two-machine/object-storage labs and `cargo deny`/`cargo sqlx prepare` CI gates are not done.
-  - D5 provisioner execution is refused until D1 converges; D5-T06 HA, D5-T07 observability, D6 and the deploy stress/lab runs remain.
+  - All 611 unique core inventory routes are mounted (the inventory repeats one merchants GET); the generated ledger reports 1,150 ported, 2 deferred, 0 scaffold and 0 live-rs. The only authoring 501 is the derived AML `/sample-context` source (`REPORT_CONTEXT_BUILDER_NOT_PORTED`); the stored-schema source is implemented. `SERVER_PDF` is the TS-parity optional mode.
+  - P5 money-path HTTP routes are mounted and wire `pg-guard`/`pg-flow-engine`/`pg-ledger` through one `FinalizeUnit` transaction seam; full fake-rail journey parity, dual-DB shadow replay and exact confirm/inbound vectors remain verification work.
+  - P6 registers 24 of the 28 TS workers (17 base + 6 compliance + 5 lifecycle, with four adapters still unregistered: credential verifier, route-health credential probe, and the backup/object-storage/communication/certificate monitor checks). The system-principal refund resolution path is not registered; `REFUND_INQUIRY` stays dry-run.
+  - P7 `pg-gov-exec` executes every dispatcher subject family (commerce, finance, AML rule/case/screening, reporting rule/schema/binding, regulatory report, filing adapter, storage legal hold, gateway version); `PLATFORM_SETTING` is intentionally non-executable like TS.
+  - P8 has the report executor/compiler/transforms/verifier, Studio writes, byte-exact authoring/migration transcripts, chrome resolution, asset bundles and execution URLs; `pg-compliance`/`pg-office` XML/XLSX/DOCX authoring, validation, template staging and output generation are wired. Only the derived report context builder remains.
+  - P10 cutover, the parity/shadow replay, the multi-host and two-host object-storage labs and Playwright are not done. `cargo deny` is a CI gate; `cargo sqlx prepare` is not used (sqlx is runtime-checked).
+  - D5 provisioner execution, nftables, secrets store/rotation, per-role TLS/HBA and `local status|smoke` are implemented; D6 cutover, D5-T06 HA, D5-T07 observability and the deploy stress/lab runs remain. 97 config keys are still untyped under `[extra]`.
+  - mTLS enforces client certificates but not CRLs at handshake, and a renewed certificate requires a restart; both are documented in `DEVIATIONS.md`.
   - S-DB-01/S-SEC-03/S-SEC-04/S-SEC-07/S-OPS-01/04/05 are ported and wired in Rust and patched in TS. S-DB-02 (retention role/purge) is a Rust-only 51st migration; the TS deploy does not apply it yet. S-SEC-02 (fail-closed merchant scope) is implemented by the Rust `require_merchant_scope` contract but route adoption should be re-audited.
 ---
 
@@ -114,77 +121,92 @@ gaps:
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-29): **144 test targets / 3,859 tests pass with 0 failures**,
-`cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean, all
-nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot/report-transcript
-`--check` gates pass.
+Current Rust tree (verified 2026-11-29): **4,164 tests pass with 0 failures (2 live-lab tests
+skipped)**, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check`
+are clean, all nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot/
+report-transcript/parity `--check` gates pass.
 
-- **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 605 error
-  groups, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131 enums / metadata /
-  report catalog); 148 TypeScript-generated golden vectors across FNV, vault, webhooks,
-  CryptoEngine canonicalisation, decimal.js/Money4, JS key order/dates and `pgos1`; baselines
-  BL-1/BL-2; mimalloc; `WORKER_DISABLED` in the TS core; real mTLS proven with the internal CA.
+- **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 607 error
+  groups, 1,232 call sites, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131
+  enums / metadata / report catalog); 25 TypeScript-generated golden vector files / 1,311 cases
+  across FNV, vault, webhooks, CryptoEngine canonicalisation, decimal.js/Money4, JS key order/dates,
+  `pgos1`, sessions, API tokens, MFA, audit hashes, transforms, cursors, screening, templates,
+  PGBKv2 and Redis messages; baselines BL-1/BL-2; mimalloc; `WORKER_DISABLED` in the TS core; real
+  mTLS proven with the internal CA.
 - **P1 object-storage daemon complete.** All six `/v1/*` routes, `fsck`, ntex/rustls mTLS with peer
   CN/SAN authorization, bounded bodies and TS error bodies.
-- **P2 edges complete.** `checkout-edge` 19/19 routes (179 tests), `merchant-edge` 107/107 (153
+- **P2 edges complete.** `checkout-edge` 19/19 routes (179 tests), `merchant-edge` 106/106 (153
   tests), `admin-edge` 419/419 + sandbox catch-all (102 tests): mTLS pools, contract translation,
   uploads/limits, sandbox mirror, SSE and raw inbound compression.
-- **P4 complete.** `core-rs` mounts **610 unique inventory routes** (all GETs and the write
+- **P4 complete.** `core-rs` mounts **611 unique inventory routes** (all GETs and the write
   surface), with `routes-policy.json` generated from the table and
   `bins/core-rs/tests/inventory_parity.rs` proving every mounted route exists in the TypeScript
-  inventory. The only inventory duplicate is the historical double registration of
-  `GET /internal/admin/merchants`.
+  inventory. The generated per-route ledger reports 1,150 `ported`, 2 `deferred`, 0 `scaffold`,
+  0 `todo` and 0 `live-rs` (no deployed Rust release yet).
 - **P5 money-path HTTP routes mounted.** `pg-guard` (22-stage guard transaction, form/screening/
   AML/velocity, 69 tests), `pg-flow-engine` (157 tests), `pg-ledger` (36 + 15 live tests),
   `pg-egress` (102 tests) and the checkout initiate/confirm/resend/cancel/client-event/return/
   sandbox/inbound routes are wired through `CheckoutPorts`; the engine cancel path matches
-  `cancelAttemptAtomically`.
+  `cancelAttemptAtomically`. Finalize runs through one `FinalizeUnit` transaction seam (claim,
+  ledger, outbox, status) with the cursor sealed by the vault.
 - **P6 24 of 28 workers registered.** Runtime + OutboxRelay, InboundInbox, ExpirySweeper, Poll,
   LedgerCheckpoint, PlatformMonitor, JournalPartition, JoinRequestExpiry, ExpiryHousekeeping,
   StatementSchedule, ConsistencyAudit, Retention, LedgerInvariant, LedgerShardScaler,
   ObjectStorageMaintenance, GatewayHealth, CommissionNetting, KybExpiry, PeriodicScreening,
   OutboxNotification, BackgroundJob, ExpiryNotice, Deadline and MerchantWebhook. The binary starts
-  them after listen and stops them on shutdown.
+  them after listen and stops them on shutdown. Remaining adapters: credential verifier,
+  route-health credential probe, and the backup/object-storage/communication/certificate monitor
+  checks.
 - **P7 write surface mounted.** Merchant auth/onboarding/commerce/account/POS SSE; admin commerce,
   finance/ledger, AML/reporting, catalog, operations (join/KYB/cases/incidents), settings/system/
-  backups/object-storage/academy and sandbox writes; `pg-gov-exec` executes commerce + finance
-  approval subjects (approve/reject/extend routes).
+  backups/object-storage/academy and sandbox writes; `pg-gov-exec` executes every dispatcher
+  subject family (commerce, finance, AML rule/case/screening, reporting rule/schema/binding,
+  regulatory report, filing adapter, storage legal hold, gateway version);
+  `PLATFORM_SETTING` is intentionally non-executable like TS.
 - **P8 report executor.** `pg-report-engine` read-only executor, query compiler, transforms,
-  mock preview and the admin/merchant Studio verify/save/publish/archive/clone/chrome routes.
-  The admin, merchant and chrome authoring transcripts, the three admin migration prompts and the
-  31 committed transcript artefacts reproduce the TypeScript bytes byte for byte
+  verifier (authority/PII inference, reference and safety layers), mock preview and the
+  admin/merchant Studio verify/save/publish/archive/clone/chrome/asset routes. The admin, merchant
+  and chrome authoring transcripts, the three admin migration prompts and the 31 committed
+  transcript artefacts reproduce the TypeScript bytes byte for byte
   (`tools/report-transcripts/gen.ts --check`, `tests/report_transcripts.rs`).
-  `pg-compliance` also carries the generic XSD→XML generator/blueprint validator and the seven
+  `pg-compliance` carries the generic XSD→XML generator/blueprint validator and the seven
   provisional CBL schemas; `pg-office` carries the XLSX template analyzer, workbook renderer and
-  DOCX renderer. The XSD compiler/blueprint validator, XML/DOCX/XLSX simulation (generated or
-  template-backed), workbook preview and template analysis (body or stored object) are wired. The
-  remaining AML **authoring** legs still answer 501: `/validate` with a `context`, the template
-  staging writes (`template/upload`, `PUT template`), `generate-output`
-  (`REPORT_SCHEMA_RENDERER_NOT_PORTED`, `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`,
-  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`) and derived `sample-context`
-  (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). Filing dispatch refuses non-public addresses but does not
-  pin the connection to the checked address until `pg-egress` is wired.
+  DOCX renderer. AML XML create/update, XLSX template stage/bind/release, `/validate` (including
+  context previews) and `generate-output` are wired. The only remaining AML authoring 501 is the
+  derived `/sample-context` source (`REPORT_CONTEXT_BUILDER_NOT_PORTED`); the `SCHEMA` source is
+  implemented. Filing adapters enforce public-address checks and maker-checker before dispatch.
 - **P9/P10 seeds and migrator.** Base seeders with committed snapshots + idempotent DB test,
   synthetic seeder vertical slice (89 tests + DB audit), the 51-entry Prisma-compatible migrator
   (50 imported Prisma migrations plus the Rust-only `20261129160000_retention_role_and_purge`)
-  verified against Prisma 7.10, separate audit/log migration histories with checksums, and the
-  `migrate`/`schema`/`seed`/`admin`/`cases`/`audit`/`ledger`/`comms` CLI wiring.
+  verified against Prisma 7.10, separate audit/log migration histories with checksums
+  (`20261129130000/130100`), and the `migrate`/`schema`/`seed`/`admin`/`cases`/`audit`/`ledger`/
+  `comms` CLI wiring.
 - **Track S hardening ported and wired.** `security::pan` rejects PAN/CVV on inbound bodies and
   redacts error/log values; `security::ops`/`metrics` provide one request id, level filtering and
   HTTP metrics; `security::schema_gate` refuses a database outside `[N-1, N]` at boot before any
   worker or listener; `security::mfa` re-checks `users.mfaRequired` in the central authoriser for
-  staff and sensitive merchant routes (API tokens exempt); `/internal/admin/auth/me` is an
-  authenticated policy; `security::authz` is a tested contract. The matching TypeScript S patches
-  type-check and pass their 25 targeted security tests (the DB-backed schema-gate test skips when
-  the database is unreachable).
-- **P9 daemons complete.** Fake Rails and the backup daemon as before.
-- **D0-D5 complete as libraries.** `pgctl` config/plan/release/SSH/install/route table/workers push/
-  rollback/watch, PKI and storage provisioners as deterministic plans; execution, D5-T06/T07 and
-  the deploy labs remain.
+  staff and sensitive merchant routes (API tokens exempt) before authorities are checked;
+  `/internal/admin/auth/me` is authenticated and returns the public communication status;
+  `security::transport` refuses plain HTTP in a deployed/production configuration; the dispatcher
+  authenticates through `authenticate_request` (API-token IP allow-list and trusted forwarded
+  address) and enforces `ScopeRule::Required`; `security::authz` is a tested contract. The matching
+  TypeScript S patches type-check and pass their 25 targeted security tests.
+- **P9 daemons complete.** Fake Rails: SQLite/WAL, 20 rails, chaos, portal/JWT/SSE, accounts/
+  clearing/statements, SDK/hosted, seeder, control, CIDR/webhook allowlists, HTTPS webhooks,
+  RSA-SHA256 signing and numeric XLSX amounts. Backup: mTLS control/WAL planes, queue/idempotency/
+  scheduler/catalog/PGBKv2, pg-native full/delta/WAL, S3 (SigV4 over curl) and SSH/rclone
+  repositories, continuous `pg_receivewal`, object-storage backup + KEK escrow + drill decryption,
+  restore drills and a live PostgreSQL 18 PITR lab.
+- **D0-D5 complete.** `pgctl` config/plan/release/SSH/install/route table/workers push/rollback/
+  watch, PKI, storage provisioners (plan + execution), nftables plan/apply/verify, secrets store/
+  rotation, per-role TLS/HBA, `local status|smoke`; 97 config keys remain untyped under `[extra]`.
+  D6 cutover and the multi-host lab remain.
 
-Verification on this tree: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
-warnings`, `cargo test --workspace`, `cargo build --release --workspace`, the three tool `--check`
-gates and `git diff --check`.
+Verification on this tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --
+-D warnings`; `cargo nextest run --workspace` (4,164 passed, 2 skipped) with live PostgreSQL 18 and
+Redis; `cargo test --workspace --doc`; `cargo build --release --workspace`; codegen, route
+inventory, golden, seed snapshot, report transcript and per-route parity `--check`;
+`cargo deny check`; `bun scripts/project-design/build.ts --check`; `git diff --check`.
 
 ## 2. Program
 

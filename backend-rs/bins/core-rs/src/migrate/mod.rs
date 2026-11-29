@@ -258,12 +258,26 @@ pub struct RehearseArgs {
     pub json: bool,
 }
 
+/// Which shipped history `migrate lint` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum HistoryKind {
+    /// `db/migrations` (Prisma, `_prisma_migrations`).
+    Core,
+    /// `db/audit/migrations` (`schema_migrations`).
+    Audit,
+    /// `db/log/migrations` (`schema_migrations`).
+    Log,
+}
+
 /// `migrate lint`.
 #[derive(Debug, Args)]
 pub struct LintArgs {
-    /// Migration history directory.
+    /// Migration history directory (overrides --history).
     #[arg(long)]
     pub dir: Option<PathBuf>,
+    /// Shipped history: core (default), audit or log.
+    #[arg(long, value_enum)]
+    pub history: Option<HistoryKind>,
     /// Baseline file (default: `lint-baseline.json` next to the history directory).
     #[arg(long)]
     pub baseline: Option<PathBuf>,
@@ -610,7 +624,16 @@ async fn run_status(
 }
 
 fn run_lint(args: &LintArgs) -> Result<(), MigrateError> {
-    let history = load_history(args.dir.as_deref())?;
+    let history = match (args.dir.as_deref(), args.history) {
+        (Some(dir), _) => MigrationHistory::load(dir)?,
+        (None, Some(HistoryKind::Audit)) => {
+            MigrationHistory::load(auditlog::ProvisioningDatabase::Audit.default_dir())?
+        }
+        (None, Some(HistoryKind::Log)) => {
+            MigrationHistory::load(auditlog::ProvisioningDatabase::Log.default_dir())?
+        }
+        (None, Some(HistoryKind::Core)) | (None, None) => MigrationHistory::load_default()?,
+    };
     // Catch an edited imported migration even on a fresh checkout, before a database comparison.
     if let Some(manifest) = history
         .dir
@@ -1004,11 +1027,35 @@ mod tests {
     fn lint_default_history_passes_and_verifies_the_manifest() {
         let args = LintArgs {
             dir: None,
+            history: None,
             baseline: None,
             show_all: false,
             json: false,
         };
         run_lint(&args).expect("the shipped history must pass with its baseline");
+    }
+
+    #[test]
+    fn audit_and_log_histories_lint_with_their_own_baselines() {
+        for history in [HistoryKind::Audit, HistoryKind::Log] {
+            let args = LintArgs {
+                dir: None,
+                history: Some(history),
+                baseline: None,
+                show_all: false,
+                json: false,
+            };
+            run_lint(&args).unwrap_or_else(|error| {
+                panic!(
+                    "{} history lint: {error}",
+                    if history == HistoryKind::Audit {
+                        "audit"
+                    } else {
+                        "log"
+                    }
+                )
+            });
+        }
     }
 
     #[test]

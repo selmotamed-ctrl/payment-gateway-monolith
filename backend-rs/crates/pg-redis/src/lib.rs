@@ -33,9 +33,10 @@ pub mod timestamp;
 pub mod velocity;
 
 pub use auth_state::{
-    pair_value, retry_after_seconds, MemoryAuthState, ThrottlePolicy, INCR_WINDOW_LUA,
-    LOGIN_IDENTIFIER_POLICY, LOGIN_IP_POLICY, LOGIN_PAIR_POLICY, MEMORY_MAX_ENTRIES, MFA_IP_POLICY,
-    SCOPE_LOGIN_ID, SCOPE_LOGIN_IP, SCOPE_LOGIN_PAIR, SCOPE_MFA_IP, THROTTLE_WINDOW_MS,
+    pair_value, retry_after_seconds, MemoryAuthState, RedisAuthState, ThrottlePolicy,
+    INCR_WINDOW_LUA, LOGIN_IDENTIFIER_POLICY, LOGIN_IP_POLICY, LOGIN_PAIR_POLICY,
+    MEMORY_MAX_ENTRIES, MFA_IP_POLICY, SCOPE_LOGIN_ID, SCOPE_LOGIN_IP, SCOPE_LOGIN_PAIR,
+    SCOPE_MFA_IP, THROTTLE_WINDOW_MS,
 };
 pub use bus::{
     attempt_event_from_payload, attempt_transition_envelope, next_backoff, pos_event_from_payload,

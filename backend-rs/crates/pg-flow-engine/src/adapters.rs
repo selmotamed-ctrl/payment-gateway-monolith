@@ -37,6 +37,7 @@
 #![forbid(unsafe_code)]
 
 pub mod egress;
+pub mod finalize;
 pub mod ledger;
 pub mod provider;
 pub mod sinks;
@@ -49,11 +50,12 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub use egress::{BoundEgress, EgressAdapterConfig, PgCredentialResolver, PgEgressAdapter};
+pub use finalize::{PgFinalizeTransaction, PgFinalizeUnit};
 pub use ledger::{PgLedgerAdapter, ScenarioTemplate};
 pub use provider::PgFlowProvider;
 pub use sinks::{PgCaseSink, PgTransitionSink};
 pub use slots::PgSlotStore;
-pub use store::{PgFlowStore, FLOW_CURSOR_PREFIX};
+pub use store::{PgFlowStore, FINALIZING_SUBSTATUS, FLOW_CURSOR_KEY, FLOW_CURSOR_PREFIX};
 pub use vault::PgVaultAdapter;
 
 /// A PostgreSQL read of a Prisma `timestamp without time zone`.

@@ -661,6 +661,15 @@ mod tests {
         assert_eq!(unknown.status, StatusCode::NOT_FOUND);
         let traversal = handle_route(&state, request("PUT", "/v1/blobs/HOT/../escape", b"x")).await;
         assert_eq!(traversal.status, StatusCode::BAD_REQUEST);
+        // The same attempt percent-encoded must not reach the filesystem either.
+        for path in [
+            "/v1/blobs/HOT/%2e%2e%2fescape",
+            "/v1/blobs/HOT/..%2fescape",
+            "/v1/blobs/HOT/%2e%2e/escape",
+        ] {
+            let encoded = handle_route(&state, request("PUT", path, b"x")).await;
+            assert_eq!(encoded.status, StatusCode::BAD_REQUEST, "{path}");
+        }
     }
 
     #[test]

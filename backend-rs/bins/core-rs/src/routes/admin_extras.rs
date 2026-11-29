@@ -31,7 +31,7 @@ mod support;
 mod writes;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use ntex::web::types::Payload;
 use ntex::web::HttpRequest;

@@ -119,6 +119,9 @@ to a similar path.
   The Sandbox pool (`SANDBOX_CORE_BACK_URLS`) is separate, carries
   `x-execution-plane: SANDBOX` + `x-sandbox-proxy: admin-back`, and never falls back to Live
   (`503 SANDBOX_NODE_UNAVAILABLE`).
+- **Sandbox proxy**: `targetPath` rewrites of `api/sandboxProxy.ts`. Control calls carry
+  `x-sandbox-merchant-id` resolved as header → query → body (the TS spread order, so the caller
+  header wins); the `/mirror/*` relay of the same router sends only the two plane headers.
 - **Uploads**: raw bytes with `x-upload-filename` (URI-encoded), `x-upload-content-type`
   (magic-byte detected), `x-upload-sha256`, `x-upload-size`, `x-upload-metadata` (base64url JSON),
   and `x-statement-source-id` for reconciliation.
@@ -165,7 +168,7 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 cargo fmt -p admin-edge --check
 ```
 
-102 tests currently cover:
+107 tests currently cover:
 
 - the complete translation table (`contract_tests.rs`: each mapper only emits core keys and always
   emits required ones; unsupported decisions and missing canonical fields; legacy aliases),
@@ -179,8 +182,11 @@ cargo fmt -p admin-edge --check
 - 4 MiB vs 24 MB report-engine limits (including a declared length above 24 MB),
 - 404 body, malformed JSON, unknown-key rejection before core,
 - admin/auth/backup/search limiters and failure-only account limits,
+- IPv6 `/56` limiter key grouping (two hosts of one prefix share the budget, another prefix does
+  not) and the draft-6 `RateLimit-*`/`Retry-After` headers on the admin and auth refusals,
 - cookie mode, CSRF, logout and `Set-Cookie`,
-- sandbox path rewrite, Sandbox-only pool/headers, mirror relay, fail-closed without a node,
+- sandbox path rewrite, Sandbox-only pool/headers, mirror relay, the header → query → body
+  `x-sandbox-merchant-id` precedence (and no selector on `/mirror/*`), fail-closed without a node,
 - multipart uploads (`x-upload-*`, raw bytes, signature mismatch, upload limiter),
 - `relayStatus` (202) vs declared 201,
 - bulk approval reject and bulk user patch fan-out,
@@ -202,9 +208,13 @@ The fake core is an in-process `NodeSender`; no PostgreSQL, Redis or real core i
    exactly (`CORE_*` fallbacks, reference/details preserved).
 4. **Query parser**: flat keys and repeated keys (array) only; qs bracket expansion is not
    reproduced. A repeated key becomes an array and is then dropped by `scalarQuery`, like TS.
-5. **Rate-limit plumbing**: fixed windows are process-wide like TS; IPv6 addresses are not grouped
-   by `/56`; `RateLimit*` headers are not emitted (a `Retry-After` header is). Search/academy use a
-   true sliding window.
+5. **Rate-limit plumbing**: fixed windows are process-wide like TS and keyed on
+   `ipKeyGenerator(ip)` — IPv4 exact, IPv6 grouped by `/56` (`pg_edge::rate_limit::ip_key`), so an
+   IPv6 client cannot rotate hosts inside its prefix. Refusals carry the `express-rate-limit`
+   `standardHeaders: true` draft-6 set (`RateLimit-Policy`/`-Limit`/`-Remaining`/`-Reset` plus
+   `Retry-After`); the two per-account failure limiters, configured with `standardHeaders: false`,
+   carry none. The `RateLimit-*` headers are only emitted on the 429, not on every response like
+   `express-rate-limit` does. Search/academy are hand-written buckets with `Retry-After` only.
 6. **Middleware order**: LAN guard, cookie handling and the limiters run before JSON body parsing;
    TS parses JSON first. Limits and error bodies are identical, but an unauthenticated oversized
    body gets `401/403` here and `413` in TS.

@@ -58,6 +58,7 @@ pub mod compute;
 pub mod crypto_profile;
 pub mod engine;
 pub mod error;
+pub mod finalize;
 pub mod jsregex;
 pub mod materialize;
 pub mod ports;
@@ -81,6 +82,10 @@ pub use engine::{
     TRUSTED_SUCCESS_OBSERVED,
 };
 pub use error::{codes, EngineError};
+pub use finalize::{
+    build_confirmation_posting, finalize_success_with, held_escrow_posting, idempotent_commit,
+    FinalizeOutcome, FinalizeUnit,
+};
 pub use jsregex::{JsRegex, RegexError};
 pub use materialize::{
     import_gateway_flow, materialize_flow, resolve_url_template, to_mime_content_type,

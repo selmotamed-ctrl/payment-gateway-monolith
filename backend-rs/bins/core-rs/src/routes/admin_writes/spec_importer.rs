@@ -11,9 +11,9 @@
 //!
 //! The import re-verifies the spec inside the transaction (the Double-Check Rule), writes ONE DRAFT
 //! gateway version exactly like `SpecMaterializer.ts` (same snapshot hash, version numbering,
-//! DRAFT/PAUSED rows, sealed credential entries) and audits `GATEWAY_SPEC_IMPORTED` after the
-//! commit. The live credential probe is NOT run here: the credential set stays `UNTESTED` until an
-//! operator runs `POST /credential-sets/:id/verify` (see the module README/DEV note).
+//! DRAFT/PAUSED rows, sealed credential entries), runs the post-commit credential probe exactly
+//! like the TS route, returns its `credentialCheck` verdict and audits `GATEWAY_SPEC_IMPORTED`.
+//! A failing probe never loses the draft; the credential set is recorded `FAILING`.
 
 #![forbid(unsafe_code)]
 
@@ -132,7 +132,7 @@ async fn ai_transcript_inner(
             ));
         }
     }
-    let rail_kind = match query.non_empty("railKind") {
+    let rail_kind = match query.get("railKind") {
         None => None,
         Some(raw) => Some(pg_spec_importer::transcript::RailKind::parse(raw).ok_or_else(|| {
             invalid_body(
@@ -162,7 +162,12 @@ async fn spec_verify_inner(
     let checker = CoreCollision {
         pool: &state.pools.main,
     };
-    let options = simulator_options(Some(&checker));
+    let prechecked = collision_precheck(&checker, &spec).await?;
+    let static_checker = prechecked.map(|result| StaticCollision { result });
+    let options = match static_checker.as_ref() {
+        Some(checker) => simulator_options_static(checker),
+        None => simulator_options(Some(&checker)),
+    };
     let report = simulate_spec(&spec, &options).await;
     let body = serde_json::to_value(&report).map_err(|_| ApiError::server_error())?;
     Ok(common::json_ok(&body))
@@ -210,7 +215,12 @@ async fn spec_import_inner(
     let checker = CoreCollision {
         pool: &state.pools.main,
     };
-    let options = simulator_options(Some(&checker));
+    let prechecked = collision_precheck(&checker, &spec).await?;
+    let static_checker = prechecked.map(|result| StaticCollision { result });
+    let options = match static_checker.as_ref() {
+        Some(checker) => simulator_options_static(checker),
+        None => simulator_options(Some(&checker)),
+    };
     let import = MaterializeInput {
         spec,
         credentials_values: parsed.credentials_values,
@@ -234,7 +244,22 @@ async fn spec_import_inner(
     };
     tx.commit().await.map_err(db)?;
 
-    // The audit row is written after the draft is safely committed, like the TS route.
+    // The live probe runs AFTER the draft is safely committed: a failing probe marks the
+    // credential set FAILING, it never loses the imported draft (TS admin.ts:12939).
+    let credential_check = match result.credential_set_id {
+        Some(credential_set_id) => Some(
+            super::catalog::probe_credential_set_for_import(
+                state,
+                credential_set_id,
+                result.gateway_id,
+                result.gateway_version_id,
+            )
+            .await,
+        ),
+        None => None,
+    };
+
+    // The audit row is written after the draft and the probe, like the TS route.
     let mut connection = state.pools.main.acquire().await.map_err(db)?;
     write_audit_on(
         &mut connection,
@@ -254,6 +279,9 @@ async fn spec_import_inner(
 
     let mut response = serde_json::to_value(&result).map_err(|_| ApiError::server_error())?;
     if let Value::Object(ref mut fields) = response {
+        if let Some(credential_check) = credential_check {
+            fields.insert("credentialCheck".to_owned(), credential_check);
+        }
         fields.insert(
             "nextStep".to_owned(),
             Value::String(
@@ -316,6 +344,49 @@ impl CollisionChecker for CoreCollision<'_> {
             rail_code_exists: rail.is_some(),
             version_count: version_count.unwrap_or(0),
         })
+    }
+}
+
+/// A collision result already read from the database.
+///
+/// `simulate_spec` used to hide a collision-query failure with `.ok()` and report Layer 4 as
+/// passed. The routes now run the query first (`collision_precheck`), return `500 DATABASE_ERROR`
+/// on failure exactly like the TS throw, and hand the simulator this infallible checker.
+struct StaticCollision {
+    result: CollisionResult,
+}
+
+#[async_trait]
+impl CollisionChecker for StaticCollision {
+    async fn check(
+        &self,
+        _spec: &pg_spec_importer::IntegrationSpec,
+    ) -> Result<CollisionResult, String> {
+        Ok(self.result.clone())
+    }
+}
+
+async fn collision_precheck(
+    checker: &CoreCollision<'_>,
+    raw_spec: &Value,
+) -> Result<Option<CollisionResult>, ApiError> {
+    let Ok(parsed) = pg_spec_importer::decode_integration_spec(raw_spec) else {
+        // Layer 1 already fails, so the TS simulator never invokes the collision checker.
+        return Ok(None);
+    };
+    checker.check(&parsed).await.map(Some).map_err(|error| {
+        tracing::error!(error = %error, "spec collision pre-check failed");
+        ApiError::new(500, "DATABASE_ERROR", "The database is unavailable")
+    })
+}
+
+fn simulator_options_static<'a>(checker: &'a StaticCollision) -> SimulateOptions<'a> {
+    SimulateOptions {
+        collision_checker: Some(checker),
+        secrets: BTreeMap::new(),
+        compute_registry: None,
+        clock: Some(Arc::new(SystemClock)),
+        rng: Some(Arc::new(OsRng)),
     }
 }
 
@@ -987,42 +1058,43 @@ fn require_spec(map: &Map<String, Value>) -> Result<Value, ApiError> {
 }
 
 fn validate_credentials_values(map: &Map<String, Value>) -> Result<(), ApiError> {
-    let Some(value) = map
-        .get("credentialsValues")
-        .or_else(|| map.get("credentials_values"))
-    else {
-        return Ok(());
-    };
-    let Some(record) = value.as_object() else {
-        return Err(invalid_body(
-            &["credentialsValues"],
-            "invalid_type",
-            "Invalid input: expected record, received non-object",
-        ));
-    };
-    for (key, value) in record {
-        if key.encode_utf16().count() > 64 {
+    // The zod schema declares BOTH aliases as optional keys, so an invalid second alias is a 400
+    // even when the first alias is valid.
+    for field in ["credentialsValues", "credentials_values"] {
+        let Some(value) = map.get(field) else {
+            continue;
+        };
+        let Some(record) = value.as_object() else {
             return Err(invalid_body(
-                &["credentialsValues", key],
-                "too_big",
-                "Too big: expected string to have <=64 characters",
+                &[field],
+                "invalid_type",
+                "Invalid input: expected record, received non-object",
             ));
-        }
-        match value {
-            Value::String(text) if text.encode_utf16().count() <= 4096 => {}
-            Value::String(_) => {
+        };
+        for (key, value) in record {
+            if key.encode_utf16().count() > 64 {
                 return Err(invalid_body(
-                    &["credentialsValues", key],
+                    &[field, key],
                     "too_big",
-                    "Too big: expected string to have <=4096 characters",
-                ))
+                    "Too big: expected string to have <=64 characters",
+                ));
             }
-            _ => {
-                return Err(invalid_body(
-                    &["credentialsValues", key],
-                    "invalid_type",
-                    "Invalid input: expected string, received non-string",
-                ))
+            match value {
+                Value::String(text) if text.encode_utf16().count() <= 4096 => {}
+                Value::String(_) => {
+                    return Err(invalid_body(
+                        &[field, key],
+                        "too_big",
+                        "Too big: expected string to have <=4096 characters",
+                    ))
+                }
+                _ => {
+                    return Err(invalid_body(
+                        &[field, key],
+                        "invalid_type",
+                        "Invalid input: expected string, received non-string",
+                    ))
+                }
             }
         }
     }
@@ -1123,6 +1195,23 @@ mod tests {
     use pg_spec_importer::ImportMode;
 
     #[test]
+    fn the_three_ai_onboarding_routes_are_mounted() {
+        let routes = routes();
+        let paths: Vec<(&str, &str)> = routes
+            .iter()
+            .map(|route| (route.policy.method.as_str(), route.policy.path.as_str()))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                ("GET", "/internal/admin/gateways/ai-transcript"),
+                ("POST", "/internal/admin/gateways/spec-verify"),
+                ("POST", "/internal/admin/gateways/spec-import"),
+            ]
+        );
+    }
+
+    #[test]
     fn the_spec_mode_is_closed() {
         assert_eq!(ImportMode::parse("CREATE_NEW"), ImportMode::CreateNew);
         assert_eq!(ImportMode::parse("NEW_VERSION"), ImportMode::NewVersion);
@@ -1157,6 +1246,16 @@ mod tests {
         assert!(validate_credentials_values(&map).is_ok());
         map.insert("credentialsValues".to_owned(), json!({ "MID": 1 }));
         assert!(validate_credentials_values(&map).is_err());
+    }
+
+    #[test]
+    fn both_credential_aliases_are_validated() {
+        let mut map = Map::new();
+        map.insert("credentialsValues".to_owned(), json!({ "MID": "x" }));
+        map.insert("credentials_values".to_owned(), json!({ "SECRET": 1 }));
+        assert!(validate_credentials_values(&map).is_err());
+        map.insert("credentials_values".to_owned(), json!({ "SECRET": "y" }));
+        assert!(validate_credentials_values(&map).is_ok());
     }
 
     #[test]

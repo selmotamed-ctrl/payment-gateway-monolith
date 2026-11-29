@@ -113,7 +113,8 @@ pub struct PgNativeEngine {
     clock: Clock,
     policy: Option<Arc<dyn Fn() -> PolicyView + Send + Sync>>,
     dumper: LogicalDumper,
-    wal_archive: WalArchive,
+    wal_archive: Arc<WalArchive>,
+    streamers: Vec<Arc<crate::wal_streamer::WalStreamer>>,
 }
 
 impl PgNativeEngine {
@@ -136,7 +137,7 @@ impl PgNativeEngine {
                 Box::new(move || clock())
             },
         });
-        let wal_archive = WalArchive::new(
+        let wal_archive = Arc::new(WalArchive::new(
             Arc::clone(&repository),
             master.clone(),
             PathBuf::from(&config.staging_dir),
@@ -145,7 +146,38 @@ impl PgNativeEngine {
                 let clock = Arc::clone(&clock);
                 Box::new(move || clock())
             },
-        );
+        ));
+        // Continuous WAL: one supervised `pg_receivewal` per cluster. The independent
+        // `archive_command` push stays the durable path; this one cuts RPO to seconds.
+        let mut streamers = Vec::new();
+        if config.wal_streaming_enabled {
+            let mut clusters = vec![(
+                PgCluster::Core,
+                WalTarget::PostgresCore,
+                config.pg_replication_slot.clone(),
+            )];
+            if is_audit_dedicated_cluster(&config) {
+                clusters.push((
+                    PgCluster::Audit,
+                    WalTarget::AuditDb,
+                    config.pg_audit_replication_slot.clone(),
+                ));
+            }
+            for (cluster, target, slot) in clusters {
+                streamers.push(Arc::new(crate::wal_streamer::WalStreamer::new(
+                    crate::wal_streamer::WalStreamerOptions {
+                        config: Arc::clone(&config),
+                        runner: Arc::clone(&runner),
+                        archive: Arc::clone(&wal_archive),
+                        cluster,
+                        target,
+                        slot,
+                        spool_dir: PathBuf::from(&config.wal_spool_dir).join(target.as_str()),
+                        clock: Arc::clone(&clock),
+                    },
+                )));
+            }
+        }
         Ok(Self {
             policy: deps.get_policy,
             config,
@@ -155,6 +187,7 @@ impl PgNativeEngine {
             clock,
             dumper,
             wal_archive,
+            streamers,
         })
     }
 
@@ -200,6 +233,24 @@ impl PgNativeEngine {
             .await
             .map_err(EngineError::Other)?;
         Ok(result.stdout.trim().to_owned())
+    }
+
+    /// Bytes behind the primary for a streamer's replication slot, read from
+    /// `pg_replication_slots.restart_lsn` (visible to every role, unlike `pg_stat_replication`,
+    /// and it follows the receiver's flush position). `None` when it cannot be determined (slot
+    /// not created yet, primary unreachable).
+    async fn stream_lag_bytes(&self, cluster: PgCluster, slot: &str) -> Option<u64> {
+        let escaped = slot.replace('\'', "''");
+        let sql = format!(
+            "SELECT COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::bigint::text \
+             FROM pg_replication_slots WHERE slot_name = '{escaped}';"
+        );
+        let value = self.scalar(cluster, &sql).await.ok()?;
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        trimmed.parse::<i64>().ok().map(|bytes| bytes.max(0) as u64)
     }
 
     /// "Now" according to the PRIMARY: manifest times are compared with recovery targets, which are
@@ -1227,6 +1278,20 @@ impl BackupEngine for PgNativeEngine {
                     .await,
                 );
             }
+            for streamer in &self.streamers {
+                let status = streamer.status();
+                let lag = self
+                    .stream_lag_bytes(streamer.cluster(), streamer.slot())
+                    .await;
+                targets.push(crate::engine::wal_stream_health_target(
+                    &status.target,
+                    status.running,
+                    status.started_at.as_deref(),
+                    status.last_error.as_deref(),
+                    lag,
+                    self.config.stream_alert_bytes,
+                ));
+            }
             let wal = wal_health_for(&self.config, self.runner.as_ref()).await;
             let healthy = targets.iter().all(|target| target.healthy)
                 && wal.archive_lag_seconds <= u64::from(self.config.alert_lag_seconds);
@@ -1377,7 +1442,16 @@ impl BackupEngine for PgNativeEngine {
         let mut value =
             serde_json::to_value(self.wal_archive.state()).unwrap_or_else(|_| json!({}));
         if let Value::Object(map) = &mut value {
-            map.insert("streams".to_owned(), json!([]));
+            map.insert(
+                "streams".to_owned(),
+                serde_json::to_value(
+                    self.streamers
+                        .iter()
+                        .map(|streamer| streamer.status())
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap_or_else(|_| json!([])),
+            );
             map.insert(
                 "mirror".to_owned(),
                 json!({
@@ -1397,12 +1471,20 @@ impl BackupEngine for PgNativeEngine {
     fn start(&self) -> EngineFuture<'_, ()> {
         Box::pin(async {
             self.wal_archive.mirror.start(30_000);
+            for streamer in &self.streamers {
+                streamer.start().await.map_err(EngineError::Configuration)?;
+            }
             Ok(())
         })
     }
 
     fn stop(&self) -> EngineFuture<'_, ()> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            for streamer in &self.streamers {
+                streamer.stop().await;
+            }
+            Ok(())
+        })
     }
 
     fn supports_wal_ingest(&self) -> bool {

@@ -3,13 +3,13 @@
 Rust/ntex port of the payment-gateway backend. The plan is `design/14-rust-port/porting_to_ntex_rust.md`.
 
 **Status: 2026-11-29 milestone.** The object-storage, Fake Rails and backup daemons and all three
-edges are complete. `core-rs` mounts every unique inventory route (610/610: all GETs and all write
-verbs), including the checkout money path, governance approvals, merchant/admin/sandbox writes and
-Report Studio writes. A few authoring legs return a precise `501` where a renderer/transport is not
-ported yet (report host chrome/assets, gateway AI transcript/spec import, XSD/XLSX/DOCX output).
-The guard, ledger, flow, egress, governance, report-executor and seeder/migrator libraries are in
-place; 24 of the 28 workers are registered. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and
-`DEVIATIONS.md`.
+edges are complete. `core-rs` mounts every unique inventory route (611/611: all GETs and all write
+verbs), including the checkout money path, governance approvals, merchant/admin/sandbox writes,
+Report Studio writes, AML XML/XLSX authoring and global search. The generated per-route ledger
+reports 1,150 `ported`, 2 `deferred` (the derived AML `sample-context` source; the stored-schema
+source is implemented) and 0 `live-rs` until a Rust deployment proves the routes. The guard, ledger,
+flow, egress, governance, report-executor and seeder/migrator libraries are in place; 24 of the 28
+workers are registered. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and `DEVIATIONS.md`.
 
 ## Layout
 
@@ -23,7 +23,7 @@ crates/
 bins/
   core-rs admin-edge merchant-edge checkout-edge fake-rails-rs backup-daemon-rs
   wal-fetch object-storage-daemon-rs pgctl
-tests/  golden-vectors/ (148 TS-generated cases; route/error/env inventories)
+tests/  golden-vectors/ (25 TS-generated files / 1,311 cases; route/error/env inventories)
 tools/  codegen, golden vectors, route inventory, parity harness
 db/     Prisma-compatible migration history (`core-rs migrate`)
 ```
@@ -37,13 +37,27 @@ cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --workspace
+cargo deny check
+```
+
+The CI-equivalent database run uses a throwaway PostgreSQL 18 + Redis (the suite fails rather than
+silently skipping when `REQUIRE_DB_TESTS=1` is set):
+
+```bash
+DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test \
+AUDIT_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_audit_test \
+LOG_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_log_test \
+STORAGE_TEST_REDIS_URL=redis://127.0.0.1:56379 \
+SCHEMA_GATE_DB_TESTS=1 REQUIRE_DB_TESTS=1 EXECUTION_PLANE=LIVE \
+cargo nextest run --workspace --no-fail-fast
+cargo test --workspace --doc
 ```
 
 Business CLIs: `core-rs migrate deploy|status|rehearse|lint`, `schema check-sql-objects|version`,
 `seed base|fake-rails`, `admin create|dev-users`, `cases backfill`, `audit legacy-evidence|
-currency-mismatch`.
+currency-mismatch|spec-hashes`.
 
-Root shortcuts: `bun run rs:check`, `bun run rs:test`, `bun run rs:build`.
+Root shortcuts: `bun run rs:check`, `bun run rs:test`, `bun run rs:build`, `bun run rs:parity`.
 
 Parity tooling (run from the repository root):
 
@@ -52,8 +66,10 @@ bun backend-rs/tools/route-inventory/index.ts --check   # P0-T04 inventories
 bun backend-rs/tools/golden/check.ts                    # P0-T06 cross-language vectors
 ```
 
-The eight golden suites live in `crates/{pg-crypto,pg-types,pg-objstore}/tests/golden_*.rs` and
-open payloads produced by the real TypeScript code.
+The 25 vector files live in `tests/golden-vectors/`; the Rust consumers are listed in `PARITY.md`
+(sessions, API tokens, MFA, audit hashes, transforms, cursors, screening, templates, spec schema,
+PGBKv2 and Redis messages, plus the original eight). `tools/golden/check.ts` re-generates every file
+from the TypeScript code and fails on drift.
 
 ## Run the object-storage daemon
 

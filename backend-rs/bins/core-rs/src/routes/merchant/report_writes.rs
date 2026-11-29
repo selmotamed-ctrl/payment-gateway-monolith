@@ -5631,6 +5631,7 @@ mod db_tests {
         let (request, payload, ()) = test::TestRequest::default()
             .method(Method::POST)
             .uri(path)
+            .header("content-type", "application/json")
             .payload(body.to_string())
             .to_http_parts();
         (request, Payload(payload))
@@ -5648,7 +5649,11 @@ mod db_tests {
             }
             Err(error) => (
                 error.status,
-                json!({ "code": error.code, "message": error.message }),
+                json!({
+                    "code": error.code,
+                    "message": error.message,
+                    "details": error.details,
+                }),
             ),
         }
     }
@@ -5733,6 +5738,16 @@ mod db_tests {
         };
         let user = insert_user(&state).await;
         let merchant = insert_merchant(&state).await;
+        let _storage_guard = crate::routes::admin_extras::tests::STORAGE_ENV_LOCK
+            .lock()
+            .await;
+        let previous_root = std::env::var("OBJECT_STORAGE_ROOT_DIR").ok();
+        let previous_keyring = std::env::var("OBJECT_STORAGE_KEK_KEYRING").ok();
+        let previous_daemon = std::env::var("OBJECT_STORAGE_DAEMON_URL").ok();
+        let root = std::env::temp_dir().join(format!("pg-report-assets-{}", Uuid::new_v4()));
+        std::env::set_var("OBJECT_STORAGE_ROOT_DIR", &root);
+        std::env::set_var("OBJECT_STORAGE_KEK_KEYRING", KEK);
+        std::env::remove_var("OBJECT_STORAGE_DAEMON_URL");
         let code = format!("asset-report-{}", Uuid::new_v4().simple());
         let principal = principal(
             user,
@@ -5889,8 +5904,7 @@ mod db_tests {
         assert_eq!(published_bundle, Some(bundle_id));
 
         // The stored archive decrypts and extracts (the publish/execute read path).
-        let root = std::env::temp_dir().join(format!("pg-report-assets-{}", Uuid::new_v4()));
-        let store = FsBlobStore::new(root).await.expect("fs store");
+        let store = FsBlobStore::new(root.clone()).await.expect("fs store");
         store.ensure_layout().await.expect("layout");
         let access = host_assets::BlobAccess::Fs(Box::new(store));
         let keyring = KekKeyring::parse(KEK, Some(1)).expect("keyring");
@@ -5916,13 +5930,26 @@ mod db_tests {
             eprintln!("SKIP: the report read-only line is not configured for the execution leg");
         } else {
             assert_eq!(status, 200, "{executed}");
-            let url = executed["bundle"]["assetDataUrls"]["brand"]
+            let url = executed["assetDataUrls"]["brand"]
                 .as_str()
                 .unwrap_or_default();
             assert!(url.starts_with("data:image/png;base64,"), "{url}");
         }
 
         cleanup(&state, user, merchant, &[bundle_id], &[], &[object_id]).await;
+        match previous_root {
+            Some(value) => std::env::set_var("OBJECT_STORAGE_ROOT_DIR", value),
+            None => std::env::remove_var("OBJECT_STORAGE_ROOT_DIR"),
+        }
+        match previous_keyring {
+            Some(value) => std::env::set_var("OBJECT_STORAGE_KEK_KEYRING", value),
+            None => std::env::remove_var("OBJECT_STORAGE_KEK_KEYRING"),
+        }
+        match previous_daemon {
+            Some(value) => std::env::set_var("OBJECT_STORAGE_DAEMON_URL", value),
+            None => std::env::remove_var("OBJECT_STORAGE_DAEMON_URL"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

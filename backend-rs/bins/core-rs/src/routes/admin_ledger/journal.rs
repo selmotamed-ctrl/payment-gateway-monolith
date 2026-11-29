@@ -510,14 +510,6 @@ async fn list_account_lines(
         .fetch_all(pool)
         .await
         .map_err(sqlx_error)?;
-    let total = count_unless_skipped(
-        &built,
-        "journal_lines jl INNER JOIN journal_entries je ON je.id = jl.entry_id",
-        pool,
-    )
-    .await
-    .map_err(db_error)?;
-
     let mut lines = Vec::with_capacity(rows.len());
     let mut source_rows = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -565,7 +557,15 @@ async fn list_account_lines(
     }
     let net = total_debit - total_credit;
 
-    let mut response = list_response("lines", Value::Array(lines), total, &built, &source_rows);
+    // `listAccountLines` always returns the filtered line count: it is the groupBy total, not a
+    // separate `countUnlessSkipped` value, so `includeTotal=false` never nulls it.
+    let mut response = list_response(
+        "lines",
+        Value::Array(lines),
+        Some(line_count),
+        &built,
+        &source_rows,
+    );
     if let Value::Object(map) = &mut response {
         map.insert(
             "totals".to_owned(),

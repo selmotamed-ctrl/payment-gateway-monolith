@@ -17,7 +17,7 @@ use crate::util;
 
 use super::inventory::{self, CertificateStatus};
 use super::issue::PkiPaths;
-use super::timeutil::{format_unix_rfc3339, ymd_from_unix, DAY_SECONDS};
+use super::timeutil::{format_unix_rfc3339, ymd_from_unix, DAY_SECONDS, MAX_UNIX};
 
 /// Revocation-list schema version.
 pub const REVOCATION_VERSION: u32 = 1;
@@ -282,8 +282,9 @@ pub fn revoke(
     if added {
         regenerate_crl(paths, &list, now)?;
         save_list(paths, &list)?;
-    } else if !paths.crl().is_file() {
-        // The list says revoked but no CRL exists (e.g. files copied around): rebuild it.
+    } else {
+        // Re-sign on every idempotent revoke: a missing, expired or foreign CRL is repaired by
+        // the same command an operator already runs, without changing the list or CRL number.
         regenerate_crl(paths, &list, now)?;
     }
 
@@ -298,6 +299,19 @@ pub fn revoke(
 
 /// Sign the CRL for the current list.
 pub fn regenerate_crl(paths: &PkiPaths, list: &RevocationList, now: i64) -> Result<()> {
+    // `ymd_from_unix` truncates to i32 and `rcgen::date_time_ymd` panics on an invalid date, so an
+    // out-of-range `--now` or a hand-edited revoked.json must be an error, not a crash.
+    if !(0..=MAX_UNIX).contains(&now) {
+        bail!("cannot sign a CRL for an out-of-range instant (use a Unix instant between 1970 and 2100)");
+    }
+    for entry in &list.entries {
+        if !(0..=MAX_UNIX).contains(&entry.revoked_at_unix) {
+            bail!(
+                "revocation entry {} has an out-of-range instant",
+                entry.serial
+            );
+        }
+    }
     let ca = super::issue::load_ca(paths)?;
     let issuer_key = KeyPair::from_pem(&ca.intermediate_key_pem)
         .context("the intermediate CA key cannot be loaded")?;
@@ -361,6 +375,26 @@ pub fn verify_crl_signature(paths: &PkiPaths, issuer: &CertificateStatus, now: i
         }
     }
     Ok(())
+}
+
+/// Whether `crl.pem` is missing, unreadable, or past its `nextUpdate`.
+///
+/// `pki renew` uses this to repair the file without rewriting it on every no-op run: a CRL is a
+/// deployed artefact (`ssl_crl_file`), so an expired or absent one is a real breakage.
+pub fn crl_is_expired(paths: &PkiPaths, now: i64) -> Result<bool> {
+    let path = paths.crl();
+    if !path.is_file() {
+        return Ok(true);
+    }
+    let data = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let pem = x509_parser::pem::parse_x509_pem(&data)
+        .map_err(|error| anyhow::anyhow!("cannot parse {}: {error}", path.display()))?
+        .1;
+    let (_, crl) = x509_parser::parse_x509_crl(&pem.contents)
+        .map_err(|error| anyhow::anyhow!("invalid CRL {}: {error}", path.display()))?;
+    Ok(crl
+        .next_update()
+        .is_none_or(|next_update| next_update.timestamp() < now))
 }
 
 /// Whether `crl.pem` exists and lists `serial` (used by `verify` and tests).
@@ -561,6 +595,22 @@ mod tests {
         .expect("revoke");
         assert!(outcome.added);
         assert!(crl_contains(&paths, &intermediate.serial).expect("crl"));
+        let _ = std::fs::remove_dir_all(paths.dir());
+    }
+
+    #[test]
+    fn crl_expiry_is_reported_for_the_renewal_path() {
+        let (paths, now) = setup("crl-expiry");
+        assert!(
+            !crl_is_expired(&paths, now).expect("crl"),
+            "the CA publishes a current CRL"
+        );
+        assert!(
+            crl_is_expired(&paths, now + i64::from(CRL_DAYS + 1) * DAY_SECONDS).expect("crl"),
+            "a CRL past nextUpdate must be re-signed"
+        );
+        std::fs::remove_file(paths.crl()).expect("remove crl");
+        assert!(crl_is_expired(&paths, now).expect("crl"));
         let _ = std::fs::remove_dir_all(paths.dir());
     }
 

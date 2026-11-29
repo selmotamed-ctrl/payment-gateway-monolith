@@ -1,0 +1,65 @@
+{
+  "$comment": "Dual-DB write scenario template (surface=core). Adapt paths/bodies to the seeded link and the current checkout contract before a real run. Variables may be captured from earlier steps with `capture`.",
+  "name": "checkout otp happy path",
+  "surface": "core",
+  "variables": {
+    "LINK_KEY": "LNKPARITY01",
+    "PAYER_PHONE": "0910000001",
+    "OTP": "123456"
+  },
+  "steps": [
+    {
+      "name": "read link",
+      "method": "GET",
+      "path": "/internal/checkout/pay/{{LINK_KEY}}",
+      "headers": {
+        "accept": "application/json",
+        "x-edge-service": "checkout-back"
+      },
+      "expectStatus": [200]
+    },
+    {
+      "name": "initiate",
+      "method": "POST",
+      "path": "/internal/checkout/pay/{{LINK_KEY}}/initiate",
+      "headers": {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "x-edge-service": "checkout-back"
+      },
+      "body": {
+        "payer": { "phone": "{{PAYER_PHONE}}" }
+      },
+      "expectStatus": [200, 201],
+      "capture": {
+        "attempt_id": "attempt.id",
+        "attempt_reference": "attempt.reference"
+      }
+    },
+    {
+      "name": "confirm",
+      "method": "POST",
+      "path": "/internal/checkout/pay/{{LINK_KEY}}/confirm",
+      "headers": {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "x-edge-service": "checkout-back"
+      },
+      "body": {
+        "attemptId": "{{attempt_id}}",
+        "reference": "{{attempt_reference}}",
+        "otp": "{{OTP}}"
+      },
+      "expectStatus": [200]
+    }
+  ],
+  "dbRules": {
+    "tables": {
+      "payment_attempts": { "keys": ["merchant_id", "link_id", "idempotency_key"] },
+      "payment_links": { "keys": ["link_key"] },
+      "journal_entries": { "keys": ["ref_type", "ref_id"] },
+      "audit_log": { "keys": ["action", "entity_type", "actor_id"] },
+      "outbox_events": { "keys": ["topic", "aggregate_id", "event_type"] }
+    }
+  }
+}

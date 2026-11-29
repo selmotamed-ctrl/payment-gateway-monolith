@@ -96,7 +96,11 @@ impl KekKeyring {
         }
         let active = match active {
             Some(active) => active,
-            None => *keys.keys().next_back().expect("non-empty"),
+            None => keys
+                .keys()
+                .next_back()
+                .copied()
+                .ok_or_else(|| Pgos1Error::BadKeyring("keyring is empty".to_owned()))?,
         };
         if !keys.contains_key(&active) {
             return Err(Pgos1Error::BadKeyring(format!(
@@ -162,11 +166,11 @@ pub fn seal_pgos1(
     if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&chunk_size) {
         return Err(Pgos1Error::InvalidChunkSize(chunk_size));
     }
-    let mut dek = [0_u8; 32];
-    rand::rng().fill_bytes(&mut dek);
+    let mut dek = Zeroizing::new([0_u8; 32]);
+    rand::rng().fill_bytes(&mut dek[..]);
     let mut prefix = [0_u8; 7];
     rand::rng().fill_bytes(&mut prefix);
-    let cipher = Aes256Gcm::new_from_slice(&dek).map_err(|_| Pgos1Error::Crypto)?;
+    let cipher = Aes256Gcm::new_from_slice(&dek[..]).map_err(|_| Pgos1Error::Crypto)?;
 
     let chunks: Vec<&[u8]> = plaintext.chunks(chunk_size).collect();
     let chunk_count = chunks.len();
@@ -204,7 +208,7 @@ pub fn seal_pgos1(
         .encrypt(
             &dek_nonce_value,
             Payload {
-                msg: &dek,
+                msg: &dek[..],
                 aad: wrap_aad.as_bytes(),
             },
         )
@@ -247,25 +251,42 @@ pub fn decrypt_pgos1(
     let wrapped = base64_decode(&metadata.wrapped_dek)?;
     let wrap_aad = format!("dek:{object_id}:v{}", metadata.kek_version);
     let dek_nonce_value = Nonce::try_from(dek_nonce.as_slice()).map_err(|_| Pgos1Error::Crypto)?;
-    let dek = kek_cipher
-        .decrypt(
-            &dek_nonce_value,
-            Payload {
-                msg: &wrapped,
-                aad: wrap_aad.as_bytes(),
-            },
-        )
-        .map_err(|_| Pgos1Error::Crypto)?;
-    let cipher = Aes256Gcm::new_from_slice(&dek).map_err(|_| Pgos1Error::Crypto)?;
+    let dek = Zeroizing::new(
+        kek_cipher
+            .decrypt(
+                &dek_nonce_value,
+                Payload {
+                    msg: &wrapped,
+                    aad: wrap_aad.as_bytes(),
+                },
+            )
+            .map_err(|_| Pgos1Error::Crypto)?,
+    );
+    let cipher = Aes256Gcm::new_from_slice(&dek[..]).map_err(|_| Pgos1Error::Crypto)?;
     let prefix = base64_decode(&metadata.stream_prefix)?;
     if prefix.len() != 7 {
         return Err(Pgos1Error::Crypto);
     }
     let prefix: [u8; 7] = prefix.try_into().map_err(|_| Pgos1Error::Crypto)?;
 
+    // The writer refuses an empty payload, so a stream with no frame is corrupt rather than an
+    // empty object. Without this check a bare `pgos1` stream plus a matching empty SHA-256 would
+    // decrypt to zero bytes (the TS reader rejects it).
+    let chunk_count = usize::try_from(metadata.chunk_count).map_err(|_| Pgos1Error::Truncated)?;
+    if chunk_count == 0 || metadata.plaintext_size == 0 {
+        return Err(Pgos1Error::Truncated);
+    }
+    if u32::try_from(chunk_count).is_err() {
+        return Err(Pgos1Error::Truncated);
+    }
+
     let mut offset = MAGIC.len();
-    let mut plaintext = Vec::with_capacity(metadata.plaintext_size as usize);
-    for index in 0..metadata.chunk_count {
+    // A corrupt size must not reserve an unbounded buffer; the stream still bounds the real size.
+    let capacity = usize::try_from(metadata.plaintext_size)
+        .unwrap_or(usize::MAX)
+        .min(8 * 1024 * 1024);
+    let mut plaintext = Vec::with_capacity(capacity);
+    for index in 0..chunk_count {
         if offset + 4 > stream.len() {
             return Err(Pgos1Error::Truncated);
         }
@@ -282,7 +303,7 @@ pub fn decrypt_pgos1(
         }
         let sealed = &stream[offset..offset + sealed_len];
         offset += sealed_len;
-        let final_flag = index + 1 == metadata.chunk_count;
+        let final_flag = index + 1 == chunk_count;
         let nonce = Nonce::from(chunk_nonce(&prefix, index as u32, final_flag));
         let aad = chunk_aad(object_id, index as u32, final_flag);
         let chunk = cipher
@@ -336,12 +357,6 @@ fn base64_decode(value: &str) -> Result<Vec<u8>, Pgos1Error> {
     STANDARD.decode(value).map_err(|_| Pgos1Error::Crypto)
 }
 
-// Keep the zeroize intent visible for the DEK buffer.
-#[allow(dead_code)]
-fn wipe(mut bytes: Zeroizing<Vec<u8>>) {
-    bytes.clear();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,6 +403,33 @@ mod tests {
         assert_eq!(
             seal_pgos1(Uuid::new_v4(), b"", &keyring(), None).expect_err("empty"),
             Pgos1Error::EmptyPayload
+        );
+    }
+
+    #[test]
+    fn a_stream_with_no_frame_is_corrupt_not_empty() {
+        let id = Uuid::new_v4();
+        let (_, mut metadata) = seal_pgos1(id, b"hello", &keyring(), Some(4096)).expect("seal");
+        metadata.chunk_count = 0;
+        metadata.plaintext_size = 0;
+        metadata.plaintext_sha256 = hex::encode(Sha256::digest(b""));
+        assert_eq!(
+            decrypt_pgos1(id, b"pgos1", &keyring(), &metadata).expect_err("no frame"),
+            Pgos1Error::Truncated
+        );
+    }
+
+    #[test]
+    fn a_lying_plaintext_size_does_not_reserve_an_unbounded_buffer() {
+        let id = Uuid::new_v4();
+        let (sealed, mut metadata) =
+            seal_pgos1(id, b"hello", &keyring(), Some(4096)).expect("seal");
+        metadata.plaintext_size = u64::MAX;
+        // The stream still decrypts to five bytes and the size check rejects it; the reservation
+        // is capped, so a corrupt row cannot make the reader allocate petabytes.
+        assert_eq!(
+            decrypt_pgos1(id, &sealed, &keyring(), &metadata).expect_err("size"),
+            Pgos1Error::SizeMismatch
         );
     }
 }

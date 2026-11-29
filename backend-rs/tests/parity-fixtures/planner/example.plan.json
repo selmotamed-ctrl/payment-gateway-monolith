@@ -1,0 +1,114 @@
+{
+  "generator": "deploy/lib/hostPlanner.ts planHosts",
+  "source": "example.env",
+  "topology": "distributed",
+  "hosts": [
+    {
+      "key": "10.0.0.21:22",
+      "roles": [
+        "pg-primary",
+        "pgbouncer"
+      ],
+      "deployOrder": 1
+    },
+    {
+      "key": "10.0.0.11:22",
+      "roles": [
+        "core"
+      ],
+      "deployOrder": 2
+    },
+    {
+      "key": "10.0.0.60:22",
+      "roles": [
+        "fake-rails"
+      ],
+      "deployOrder": 3
+    },
+    {
+      "key": "10.0.0.30:22",
+      "roles": [
+        "admin"
+      ],
+      "deployOrder": 4
+    },
+    {
+      "key": "203.0.113.10:22",
+      "roles": [
+        "merchant"
+      ],
+      "deployOrder": 5
+    },
+    {
+      "key": "203.0.113.20:22",
+      "roles": [
+        "checkout"
+      ],
+      "deployOrder": 6
+    }
+  ],
+  "services": [
+    {
+      "name": "pg-admin-back",
+      "port": 4101,
+      "role": "admin",
+      "sshHost": "10.0.0.30",
+      "sshPort": 22,
+      "privateIp": "10.0.0.30",
+      "nodeId": "admin-1"
+    },
+    {
+      "name": "pg-checkout-back",
+      "port": 4103,
+      "role": "checkout",
+      "sshHost": "203.0.113.20",
+      "sshPort": 22,
+      "privateIp": "10.0.0.50",
+      "nodeId": "checkout-1"
+    },
+    {
+      "name": "pg-core-back",
+      "port": 4000,
+      "role": "core",
+      "sshHost": "10.0.0.11",
+      "sshPort": 22,
+      "privateIp": "10.0.0.11",
+      "nodeId": "core-1"
+    },
+    {
+      "name": "pg-core-sandbox",
+      "port": 4005,
+      "role": "core",
+      "sshHost": "10.0.0.11",
+      "sshPort": 22,
+      "privateIp": "10.0.0.11",
+      "nodeId": "sandbox-1"
+    },
+    {
+      "name": "pg-fake-rails-back",
+      "port": 4104,
+      "role": "fake-rails",
+      "sshHost": "10.0.0.60",
+      "sshPort": 22
+    },
+    {
+      "name": "pg-merchant-back",
+      "port": 4102,
+      "role": "merchant",
+      "sshHost": "203.0.113.10",
+      "sshPort": 22,
+      "privateIp": "10.0.0.40",
+      "nodeId": "merchant-1"
+    }
+  ],
+  "database": {
+    "host": "10.0.0.21",
+    "port": 5432,
+    "name": "payment_gateway_prod",
+    "user": "gw_core_user"
+  },
+  "backup": {
+    "enabled": false,
+    "daemonPort": 4090
+  }
+}

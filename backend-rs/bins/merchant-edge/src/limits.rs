@@ -12,7 +12,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -109,6 +108,13 @@ impl WindowLimiter {
         self.limit
     }
 
+    /// The window in whole seconds (`express-rate-limit` `ceil(windowMs / 1000)`), the `w=` of
+    /// `RateLimit-Policy`.
+    #[must_use]
+    pub fn window_seconds(&self) -> u64 {
+        self.window.as_secs().max(1)
+    }
+
     /// Current count of a key (diagnostics and tests; 0 when absent).
     #[must_use]
     pub fn count(&self, key: &str) -> u64 {
@@ -143,37 +149,31 @@ pub fn rate_limit_key(client_ip: &str, extra: &[&str]) -> String {
     }
 }
 
-/// The `ipKeyGenerator` normalisation.
+/// The `ipKeyGenerator` normalisation (shared with the admin and checkout edges).
 #[must_use]
 pub fn ip_key(client_ip: &str) -> String {
-    match pg_edge::parse_ip(client_ip) {
-        Some(IpAddr::V4(address)) => address.to_string(),
-        Some(IpAddr::V6(address)) => {
-            // /56: keep the first seven bytes and zero the rest.
-            let mut bytes = address.octets();
-            for byte in bytes.iter_mut().skip(7) {
-                *byte = 0;
-            }
-            std::net::Ipv6Addr::from(bytes).to_string()
-        }
-        None => client_ip.to_owned(),
-    }
+    pg_edge::rate_limit::ip_key(client_ip)
 }
 
-/// The `RateLimit-*` headers of a limited response (`standardHeaders: true`).
+/// The `express-rate-limit` draft-6 headers of a refused limiter.
+///
+/// `standard` mirrors the TS `standardHeaders` option: `true` emits
+/// `RateLimit-Policy`/`-Limit`/`-Remaining`/`-Reset` plus `Retry-After`, `false` emits nothing
+/// (the per-account failure limiters and the per-address external ceiling).
 #[must_use]
-pub fn rate_limit_headers(hit: LimitHit) -> Vec<(String, String)> {
-    let mut headers = vec![
-        ("ratelimit-limit".to_owned(), hit.limit.to_string()),
-        ("ratelimit-remaining".to_owned(), hit.remaining.to_string()),
-    ];
-    if !hit.allowed {
-        headers.push((
-            "retry-after".to_owned(),
-            hit.retry_after_seconds.to_string(),
-        ));
-    }
-    headers
+pub fn rate_limit_headers(
+    hit: LimitHit,
+    window_seconds: u64,
+    standard: bool,
+) -> Vec<(String, String)> {
+    pg_edge::rate_limit::standard_headers(
+        standard,
+        hit.limit,
+        hit.remaining,
+        hit.retry_after_seconds,
+        window_seconds,
+        !hit.allowed,
+    )
 }
 
 #[cfg(test)]
@@ -227,20 +227,59 @@ mod tests {
     }
 
     #[test]
-    fn limit_headers_include_retry_after_only_when_refused() {
-        let allowed = rate_limit_headers(LimitHit {
-            allowed: true,
-            limit: 20,
-            remaining: 19,
-            retry_after_seconds: 0,
-        });
-        assert_eq!(allowed.len(), 2);
-        let refused = rate_limit_headers(LimitHit {
-            allowed: false,
-            limit: 20,
-            remaining: 0,
-            retry_after_seconds: 42,
-        });
-        assert!(refused.contains(&("retry-after".to_owned(), "42".to_owned())));
+    fn limit_headers_match_the_ts_standard_headers_option() {
+        // `standardHeaders: true` on a refusal: the four RateLimit-* headers plus Retry-After.
+        let refused = rate_limit_headers(
+            LimitHit {
+                allowed: false,
+                limit: 20,
+                remaining: 0,
+                retry_after_seconds: 42,
+            },
+            900,
+            true,
+        );
+        assert_eq!(
+            refused,
+            vec![
+                ("ratelimit-policy".to_owned(), "20;w=900".to_owned()),
+                ("ratelimit-limit".to_owned(), "20".to_owned()),
+                ("ratelimit-remaining".to_owned(), "0".to_owned()),
+                ("ratelimit-reset".to_owned(), "42".to_owned()),
+                ("retry-after".to_owned(), "42".to_owned()),
+            ]
+        );
+        // An allowed request is not refused, so no Retry-After.
+        let allowed = rate_limit_headers(
+            LimitHit {
+                allowed: true,
+                limit: 20,
+                remaining: 19,
+                retry_after_seconds: 0,
+            },
+            900,
+            true,
+        );
+        assert_eq!(allowed.len(), 4);
+        assert!(!allowed.iter().any(|(name, _)| name == "retry-after"));
+        // `standardHeaders: false` emits nothing at all, not even Retry-After.
+        assert!(rate_limit_headers(
+            LimitHit {
+                allowed: false,
+                limit: 10,
+                remaining: 0,
+                retry_after_seconds: 5,
+            },
+            900,
+            false,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn the_window_in_seconds_is_ceil_of_the_millis() {
+        assert_eq!(WindowLimiter::new(60_000, 1, 10).window_seconds(), 60);
+        assert_eq!(WindowLimiter::new(900_000, 1, 10).window_seconds(), 900);
+        assert_eq!(WindowLimiter::new(1_500, 1, 10).window_seconds(), 1);
     }
 }

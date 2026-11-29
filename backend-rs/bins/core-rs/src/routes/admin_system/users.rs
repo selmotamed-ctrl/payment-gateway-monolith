@@ -123,6 +123,11 @@ fn user_row(row: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
     }))
 }
 
+/// `String(request.query.scope ?? "").trim().toLowerCase()`: the TS filter is case-insensitive.
+fn normalize_scope(raw: Option<String>) -> Option<String> {
+    raw.map(|scope| scope.to_ascii_lowercase())
+}
+
 fn scope_clause(built: &mut pg_db::BuiltListQuery, scope: Option<String>) {
     let clause = match scope.as_deref() {
         Some("admin") => Some("u.merchant_id IS NULL"),
@@ -164,7 +169,7 @@ pub async fn list_users(state: &AppState, request: &HttpRequest) -> Result<Value
         .map_err(crate::auth::db_error)?;
     scope_clause(
         &mut built,
-        Params::parse(request.query_string()).string("scope"),
+        normalize_scope(Params::parse(request.query_string()).string("scope")),
     );
     let sql = built.select_sql("users u", USER_SELECT);
     let rows = built
@@ -867,5 +872,22 @@ mod tests {
         assert_eq!(sanitised["rev"], 0);
         assert_eq!(sanitised["contentVersion"], "1.0.0");
         assert!(sanitised["badges"].as_array().is_some_and(Vec::is_empty));
+    }
+
+    #[test]
+    fn the_users_scope_filter_is_case_insensitive() {
+        assert_eq!(
+            normalize_scope(Some("ADMIN".to_owned())),
+            Some("admin".to_owned())
+        );
+        assert_eq!(
+            normalize_scope(Some("Merchant".to_owned())),
+            Some("merchant".to_owned())
+        );
+        assert_eq!(
+            normalize_scope(Some("other".to_owned())),
+            Some("other".to_owned())
+        );
+        assert_eq!(normalize_scope(None), None);
     }
 }

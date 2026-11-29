@@ -1590,7 +1590,9 @@ pub fn body_policy(route: &RouteDef, path: &str, config: &crate::config::EdgeCon
         | Action::DisputeAttachment
         | Action::SandboxUpload => BodyPolicy::Multipart,
         Action::SandboxProxy => {
-            if path.starts_with("/api/v1/merchant/sandbox/mirror/report-engine") {
+            // `^/api/v1/merchant/sandbox/mirror/report-engine(/|$)`: a lookalike such as
+            // `report-engineers` keeps the 2 MiB portal budget.
+            if is_mirror_report_engine(path) {
                 BodyPolicy::Json(REPORT_ENGINE_JSON_LIMIT)
             } else {
                 BodyPolicy::Json(config.max_json_body_bytes)
@@ -1642,6 +1644,41 @@ mod tests {
         // 76 forwarded protected routes + the `/sandbox/{*rest}` wildcard.
         assert_eq!(count(RouteGroup::Protected), 77);
         assert_eq!(ROUTES.iter().filter(|route| route.method == "*").count(), 1);
+    }
+
+    #[test]
+    fn the_report_engine_mirror_budget_matches_the_ts_path_regex() {
+        // `merchant-back/index.ts` selects the 24 MiB parser with
+        // `^/api/v1/merchant/sandbox/mirror/report-engine(/|$)`.
+        let config =
+            crate::config::EdgeConfig::for_embedding(vec!["https://core.test".to_owned()], None);
+        let route = ROUTES
+            .iter()
+            .find(|route| matches!(&route.action, Action::SandboxProxy))
+            .expect("sandbox wildcard");
+        for path in [
+            "/api/v1/merchant/sandbox/mirror/report-engine",
+            "/api/v1/merchant/sandbox/mirror/report-engine/specs",
+            "/api/v1/merchant/sandbox/mirror/report-engine/",
+        ] {
+            assert_eq!(
+                body_policy(route, path, &config),
+                BodyPolicy::Json(REPORT_ENGINE_JSON_LIMIT),
+                "{path}"
+            );
+        }
+        // A lookalike prefix must keep the ordinary portal budget, like the TS regex.
+        for path in [
+            "/api/v1/merchant/sandbox/mirror/report-engineers",
+            "/api/v1/merchant/sandbox/mirror/report-engines",
+            "/api/v1/merchant/sandbox/mirror/wallets",
+        ] {
+            assert_eq!(
+                body_policy(route, path, &config),
+                BodyPolicy::Json(config.max_json_body_bytes),
+                "{path}"
+            );
+        }
     }
 
     #[test]

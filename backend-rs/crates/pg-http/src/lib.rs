@@ -12,6 +12,7 @@ pub mod limits;
 pub mod policy;
 pub mod rate_limit;
 pub mod rate_policy;
+pub mod redact;
 pub mod request_id;
 pub mod responder;
 pub mod security;
@@ -25,6 +26,7 @@ pub use policy::{
 };
 pub use rate_limit::{FixedWindowLimiter, RateDecision};
 pub use rate_policy::{RateKey, RatePolicy};
+pub use redact::{is_pan_value, redact_pan_text, redact_pan_value, REDACTED_PAN};
 pub use request_id::{request_id_from_header, valid_request_id, RequestId};
 pub use security::{apply_security_headers, security_headers, SecurityHeaders};
 pub use validation::{Issue, ValidationError};

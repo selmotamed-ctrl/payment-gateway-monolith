@@ -51,6 +51,9 @@ const PAN_FIELD_NAMES: &[&str] = &[
     "cardnumber",
     "cardno",
     "cardnum",
+    // `redact.ts` treats the bare `card` key as card data (a nested `{ card: { number } }`
+    // object is refused before the inner value is even inspected).
+    "card",
     "cvv",
     "cvc",
     "cvv2",
@@ -67,25 +70,31 @@ const PAN_FIELD_NAMES: &[&str] = &[
 
 /// The byte ranges of PAN-shaped runs in a text (digit runs with ` -._` separators, 13–19 digits,
 /// Luhn-valid).
+///
+/// The scan starts at every digit so an invalid longer run (for example the `1` in
+/// `?x=1 3782…`) cannot hide a valid PAN that begins one character later. A candidate is capped at
+/// the 19 digits a PAN can have, which keeps the work linear in the input length: a body made of
+/// one long digit run is a routine fuzz case, and rescanning the whole run from every digit would
+/// be quadratic (seconds of CPU for a 1 MB body, a cheap denial of service).
 fn pan_ranges(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut ranges = Vec::new();
-    // Start at every digit so an invalid longer run (for example the `1` in `?x=1 3782…`)
-    // cannot hide a valid PAN that begins one character later.
     let mut start = 0;
     while start < bytes.len() {
         if !bytes[start].is_ascii_digit() {
             start += 1;
             continue;
         }
-        let mut digits = String::new();
+        let mut digits = [0_u8; 19];
+        let mut count = 0_usize;
         let mut end = start;
-        let mut last = start;
-        while end < bytes.len() {
+        let mut last_digit_end = start;
+        while end < bytes.len() && count < digits.len() {
             let byte = bytes[end];
             if byte.is_ascii_digit() {
-                digits.push(char::from(byte));
-                last = end;
+                digits[count] = byte - b'0';
+                count += 1;
+                last_digit_end = end + 1;
                 end += 1;
             } else if matches!(byte, b' ' | b'-' | b'.' | b'_')
                 && end + 1 < bytes.len()
@@ -96,12 +105,43 @@ fn pan_ranges(text: &str) -> Vec<(usize, usize)> {
                 break;
             }
         }
-        if (13..=19).contains(&digits.len()) && luhn_valid(&digits) {
-            ranges.push((start, last + 1));
+        if count >= 13 && luhn_digits(&digits[..count]) {
+            // Two starts inside one long run can both pass Luhn (for example the 20-digit
+            // "89444124316631467810" matches at 1 and at 6). Keep the ranges sorted and
+            // non-overlapping: `redact_text` slices between them, and an earlier implementation
+            // panicked on `text[cursor..start]` when a later range started before the cursor.
+            match ranges.last_mut() {
+                Some((_, previous_end)) if start <= *previous_end => {
+                    *previous_end = (*previous_end).max(last_digit_end);
+                }
+                _ => ranges.push((start, last_digit_end)),
+            }
         }
         start += 1;
     }
     ranges
+}
+
+/// Luhn check over ASCII digit values.
+#[must_use]
+fn luhn_digits(digits: &[u8]) -> bool {
+    if digits.is_empty() || digits.iter().any(|digit| *digit > 9) {
+        return false;
+    }
+    let mut sum = 0_u32;
+    let mut double = false;
+    for digit in digits.iter().rev() {
+        let mut value = u32::from(*digit);
+        if double {
+            value *= 2;
+            if value > 9 {
+                value -= 9;
+            }
+        }
+        sum += value;
+        double = !double;
+    }
+    sum.is_multiple_of(10)
 }
 
 /// Luhn check over an ASCII digit string.
@@ -111,20 +151,8 @@ pub fn luhn_valid(digits: &str) -> bool {
     if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
         return false;
     }
-    let mut sum = 0_u32;
-    let mut double = false;
-    for byte in bytes.iter().rev() {
-        let mut digit = u32::from(byte - b'0');
-        if double {
-            digit *= 2;
-            if digit > 9 {
-                digit -= 9;
-            }
-        }
-        sum += digit;
-        double = !double;
-    }
-    sum.is_multiple_of(10)
+    let values: Vec<u8> = bytes.iter().map(|byte| byte - b'0').collect();
+    luhn_digits(&values)
 }
 
 /// True when the whole string (ignoring spaces, hyphens, dots and underscores) is a PAN candidate.
@@ -172,17 +200,77 @@ pub fn guard_applies(path: &str) -> bool {
         || path.starts_with("/api/public")
 }
 
+/// Raw merchant uploads are evidence/document bytes, never card forms (`panGuard.ts:33-44`).
+///
+/// The TypeScript guard skips these paths outright: a PDF or a bank statement can legitimately
+/// contain a number that happens to pass the Luhn check, and a merchant must still be able to
+/// upload it.
+#[must_use]
+pub fn is_raw_upload(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    if path.ends_with("/onboarding/kyb-documents")
+        || path.ends_with("/reconciliation/upload")
+        || path.ends_with("/assets/upload")
+    {
+        return true;
+    }
+    // `/disputes/:id/attachments` and `/disputes/:id/evidence` (exactly one id segment).
+    if let Some((_, rest)) = path.split_once("/disputes/") {
+        let mut segments = rest.split('/');
+        let id = segments.next().unwrap_or_default();
+        let leaf = segments.next().unwrap_or_default();
+        let extra = segments.next();
+        if !id.is_empty() && matches!(leaf, "attachments" | "evidence") && extra.is_none() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Deepest JSON nesting the guard and the redactor inspect (`panGuard.ts:52`, `redact.ts:116`).
+const MAX_SCAN_DEPTH: usize = 32;
+
 /// Why and where a value was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanViolation {
     /// JSON-ish path of the offending key (`$.customer.card_number`).
     pub path: String,
+    /// Whether a field name or a value triggered the refusal.
+    pub reason: PanReason,
+}
+
+/// The two refusal reasons of `panGuard.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanReason {
+    /// A key names card data (`cvv`, `card_number`, …).
+    FieldName,
+    /// A value is (or contains) a Luhn-valid 13–19 digit run.
+    Value,
+}
+
+impl PanReason {
+    /// The TypeScript wire value (`FIELD_NAME` / `VALUE`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FieldName => "FIELD_NAME",
+            Self::Value => "VALUE",
+        }
+    }
 }
 
 impl PanViolation {
     fn field_name(path: &str) -> Self {
         Self {
             path: path.to_owned(),
+            reason: PanReason::FieldName,
+        }
+    }
+
+    fn value(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            reason: PanReason::Value,
         }
     }
 }
@@ -190,10 +278,14 @@ impl PanViolation {
 /// Find the first PAN/CVV field or value in a JSON document.
 #[must_use]
 pub fn scan_json(value: &Value) -> Option<PanViolation> {
-    scan_value(value, "$")
+    scan_value(value, "$", 0)
 }
 
-fn scan_value(value: &Value, path: &str) -> Option<PanViolation> {
+fn scan_value(value: &Value, path: &str, depth: usize) -> Option<PanViolation> {
+    if depth > MAX_SCAN_DEPTH {
+        // `panGuard.ts:52`: an arbitrarily deep body is refused rather than traversed.
+        return Some(PanViolation::value(path));
+    }
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -201,7 +293,7 @@ fn scan_value(value: &Value, path: &str) -> Option<PanViolation> {
                 if pan_field_name(key) {
                     return Some(PanViolation::field_name(&child_path));
                 }
-                if let Some(found) = scan_value(child, &child_path) {
+                if let Some(found) = scan_value(child, &child_path, depth + 1) {
                     return Some(found);
                 }
             }
@@ -210,19 +302,17 @@ fn scan_value(value: &Value, path: &str) -> Option<PanViolation> {
         Value::Array(items) => items
             .iter()
             .enumerate()
-            .find_map(|(index, child)| scan_value(child, &format!("{path}[{index}]"))),
+            .find_map(|(index, child)| scan_value(child, &format!("{path}[{index}]"), depth + 1)),
         Value::String(text) => {
-            if is_pan_value(text) {
-                Some(PanViolation::field_name(path))
+            if is_pan_value(text) || !pan_ranges(text).is_empty() {
+                Some(PanViolation::value(path))
             } else {
-                pan_ranges(text)
-                    .first()
-                    .map(|_| PanViolation::field_name(path))
+                None
             }
         }
         Value::Number(number) => {
             if is_pan_value(&number.to_string()) {
-                Some(PanViolation::field_name(path))
+                Some(PanViolation::value(path))
             } else {
                 None
             }
@@ -236,7 +326,7 @@ fn scan_value(value: &Value, path: &str) -> Option<PanViolation> {
 /// # Errors
 /// `400 PAN_NOT_ACCEPTED` with the offending path in `details`.
 pub fn assert_no_pan_json(path: &str, value: &Value) -> Result<(), ApiError> {
-    if !guard_applies(path) {
+    if !guard_applies(path) || is_raw_upload(path) {
         return Ok(());
     }
     if let Some(violation) = scan_json(value) {
@@ -245,20 +335,24 @@ pub fn assert_no_pan_json(path: &str, value: &Value) -> Result<(), ApiError> {
             PAN_NOT_ACCEPTED,
             "Card data is not accepted by this endpoint",
         )
-        .with_details(serde_json::json!({ "path": violation.path })));
+        .with_details(serde_json::json!({
+            "path": violation.path,
+            "reason": violation.reason.as_str(),
+        })));
     }
     Ok(())
 }
 
 /// Refuse a raw request body that contains card data.
 ///
-/// JSON and urlencoded bodies are parsed and scanned; a text body is scanned as text. A binary
-/// content type is not treated as card data (the caller's parser would reject it anyway).
+/// JSON and urlencoded bodies are parsed and scanned; any other body is scanned as text. Raw
+/// document uploads (`is_raw_upload`) are never scanned: their bytes are evidence, not a card
+/// form (`panGuard.ts` `RAW_UPLOAD_PATHS`).
 ///
 /// # Errors
 /// `400 PAN_NOT_ACCEPTED` when a candidate is found.
 pub fn guard_bytes(path: &str, content_type: Option<&str>, body: &[u8]) -> Result<(), ApiError> {
-    if !guard_applies(path) || body.is_empty() {
+    if !guard_applies(path) || body.is_empty() || is_raw_upload(path) {
         return Ok(());
     }
     let base = content_type
@@ -313,6 +407,14 @@ pub fn redact_text(text: &str) -> String {
 /// Redact PAN/CVV fields and PAN-shaped values from a JSON document (logs, step logs, errors).
 #[must_use]
 pub fn redact_json(value: &Value) -> Value {
+    redact_value(value, 0)
+}
+
+fn redact_value(value: &Value, depth: usize) -> Value {
+    if depth > MAX_SCAN_DEPTH {
+        // `redact.ts:116`: an over-deep document is replaced wholesale, never traversed further.
+        return Value::String(REDACTED_FIELD.to_owned());
+    }
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
@@ -320,12 +422,17 @@ pub fn redact_json(value: &Value) -> Value {
                     if pan_field_name(key) {
                         (key.clone(), Value::String(REDACTED_FIELD.to_owned()))
                     } else {
-                        (key.clone(), redact_json(child))
+                        (key.clone(), redact_value(child, depth + 1))
                     }
                 })
                 .collect(),
         ),
-        Value::Array(items) => Value::Array(items.iter().map(redact_json).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_value(item, depth + 1))
+                .collect(),
+        ),
         Value::String(text) => {
             if is_pan_value(text) {
                 Value::String(REDACTED_PAN.to_owned())
@@ -382,6 +489,8 @@ mod tests {
             "card_number",
             "cardNumber",
             "card-number",
+            "card",
+            "Card",
             "cvv",
             "cvc",
             "cvv2",
@@ -398,13 +507,20 @@ mod tests {
     #[test]
     fn a_nested_pan_or_cvv_field_is_a_violation() {
         let value = serde_json::json!({
-            "customer": { "name": "A", "card": { "number": "4111111111111111" } },
+            "customer": { "name": "A", "payment": { "number": "4111111111111111" } },
         });
         let found = scan_json(&value).expect("pan value");
         assert!(found.path.ends_with("number"));
+        assert_eq!(found.reason, PanReason::Value);
         let value = serde_json::json!({ "order": { "cvv": "123" } });
         let found = scan_json(&value).expect("cvv field");
         assert_eq!(found.path, "$.order.cvv");
+        assert_eq!(found.reason, PanReason::FieldName);
+        // `redact.ts` also refuses the bare `card` key, whatever it holds.
+        let found =
+            scan_json(&serde_json::json!({ "card": { "last4": "1234" } })).expect("card field");
+        assert_eq!(found.path, "$.card");
+        assert_eq!(found.reason, PanReason::FieldName);
     }
 
     #[test]
@@ -434,6 +550,99 @@ mod tests {
         );
         assert!(assert_no_pan_json("/internal/admin/report-engine/specs", &value).is_ok());
         assert!(assert_no_pan_json("/health", &value).is_ok());
+    }
+
+    #[test]
+    fn the_refusal_carries_the_reason() {
+        let error = assert_no_pan_json(
+            "/internal/checkout/pay",
+            &serde_json::json!({ "cvv": "123" }),
+        )
+        .expect_err("cvv");
+        let details = error.details.expect("details");
+        assert_eq!(details["path"], "$.cvv");
+        assert_eq!(details["reason"], "FIELD_NAME");
+
+        let error = assert_no_pan_json(
+            "/internal/merchant/links",
+            &serde_json::json!({ "note": "4111 1111 1111 1111" }),
+        )
+        .expect_err("value");
+        assert_eq!(error.details.expect("details")["reason"], "VALUE");
+    }
+
+    #[test]
+    fn raw_document_uploads_are_not_scanned() {
+        // The same bytes are refused on a JSON route and accepted on a document upload.
+        let body = br#"card_number=4111111111111111"#;
+        assert!(guard_bytes(
+            "/internal/merchant/disputes/abc/attachments",
+            Some("application/pdf"),
+            body,
+        )
+        .is_ok());
+        assert!(guard_bytes(
+            "/internal/merchant/onboarding/kyb-documents",
+            Some("application/octet-stream"),
+            body,
+        )
+        .is_ok());
+        assert!(assert_no_pan_json(
+            "/internal/merchant/onboarding/kyb-documents",
+            &serde_json::json!({ "card_number": "4111111111111111" }),
+        )
+        .is_ok());
+        assert!(guard_bytes(
+            "/internal/admin/reconciliation/upload",
+            Some("text/csv"),
+            body,
+        )
+        .is_ok());
+        // A nested path that only happens to contain `/disputes/` is still scanned.
+        assert!(guard_bytes(
+            "/internal/merchant/disputes/abc/attachments/extra",
+            Some("text/plain"),
+            body,
+        )
+        .is_err());
+        assert!(guard_bytes("/internal/merchant/links", Some("text/plain"), body,).is_err());
+    }
+
+    #[test]
+    fn over_deep_documents_are_refused_instead_of_traversed() {
+        let mut value = serde_json::json!("ok");
+        for _ in 0..(MAX_SCAN_DEPTH + 2) {
+            value = serde_json::json!({ "n": value });
+        }
+        let found = scan_json(&value).expect("depth");
+        assert_eq!(found.reason, PanReason::Value);
+        let redacted = redact_json(&value);
+        assert!(redacted.to_string().contains(REDACTED_FIELD));
+    }
+
+    #[test]
+    fn overlapping_matches_are_merged_and_never_panic() {
+        // One digit run with two Luhn-valid windows: (1, 20) and (6, 20). The redactor must not
+        // slice backwards (`text[cursor..start]` with start < cursor panics).
+        let text = "89444124316631467810";
+        let ranges = pan_ranges(text);
+        assert_eq!(ranges, vec![(1, 20)]);
+        assert_eq!(redact_text(text), format!("8{REDACTED_PAN}"));
+    }
+
+    #[test]
+    fn a_long_digit_run_does_not_hide_a_suffix_pan() {
+        // An invalid 20-digit run whose last 16 digits are a valid PAN must still be found.
+        let text = "99994111111111111111";
+        assert!(redact_text(text).contains(REDACTED_PAN));
+        // A body made of one long digit run stays linear (this would be quadratic before).
+        let body = "7".repeat(200_000);
+        let started = std::time::Instant::now();
+        assert!(!redact_text(&body).contains(REDACTED_PAN));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the PAN scan must stay linear on a long digit run"
+        );
     }
 
     #[test]

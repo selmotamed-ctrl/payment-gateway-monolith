@@ -526,7 +526,9 @@ impl CursorValue {
             Value::Number(number) => number.as_f64().map(Self::Number),
             Value::Object(map) => {
                 if let Some(Value::String(iso)) = map.get("d") {
-                    return Some(Self::Date(iso.clone()));
+                    // TS `decodeCursorValue` rejects an unparseable date and the builder then
+                    // falls back to OFFSET; never hand garbage to a `::timestamp` cast.
+                    return parse_date(iso, false).map(|_| Self::Date(iso.clone()));
                 }
                 if let Some(Value::String(text)) = map.get("n") {
                     if is_decimal_text(text) {
@@ -1362,6 +1364,12 @@ mod tests {
         assert_eq!(decode_cursor(&plan, &"A".repeat(3000)), None);
         let wrong_length = URL_SAFE_NO_PAD.encode(br#"["a","b"]"#);
         assert_eq!(decode_cursor(&plan, &wrong_length), None);
+        let bad_date = URL_SAFE_NO_PAD.encode(br#"[{"d":"not-a-date"}]"#);
+        assert_eq!(
+            decode_cursor(&plan, &bad_date),
+            None,
+            "an unparseable date must fall back to OFFSET, not reach a SQL cast"
+        );
     }
 
     #[test]

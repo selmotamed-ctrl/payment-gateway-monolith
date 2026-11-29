@@ -14,11 +14,13 @@
 //!
 //! ## Design notes
 //!
-//! - **No socket is opened.** `MockGatewayServer.start()` exists to be reachable over HTTP from the
-//!   TypeScript engine. The Rust flow engine reaches the gateway through [`EgressPort`], so
-//!   [`MockEgress`] dispatches the call **by flow phase** and returns the same body the mock would
-//!   serve over HTTP. No port is bound, no address is resolved and no request leaves the process,
-//!   which is what makes a dry run repeatable on an air-gapped host.
+//! - **A real loopback server exists when requested.** [`MockGatewayServer::start`] binds
+//!   `127.0.0.1:0` through `ntex` and serves the six TypeScript endpoints, so the gateway suite and
+//!   an external harness can exercise the mock over HTTP. The flow engine itself reaches the
+//!   gateway through [`EgressPort`], so [`MockEgress`] dispatches the call **by flow phase** and
+//!   returns the same body the HTTP server would serve. No request leaves the process unless a
+//!   caller explicitly starts [`MockGatewayServer`]; a dry run stays repeatable on an air-gapped
+//!   host.
 //! - **Deterministic outcomes.** The reference is `MOCK-` + the first 16 SHA-256 hex characters
 //!   (upper case) of `"{attemptId}:{env}:{totalChargedAmount}"`, the amount is rendered with four
 //!   decimals, and every scenario's outcome is a pure function of its name and the attempt. The only
@@ -470,6 +472,174 @@ impl MockHttpRequest {
 pub struct MockHttpResponse {
     pub status: u16,
     pub body: Value,
+}
+
+/// A real in-process HTTP server for the mock gateway (P8-T06).
+///
+/// The TypeScript `MockGatewayServer.start()` binds `127.0.0.1:0` with `Bun.serve` and serves
+/// `/pre-initiate`, `/initiate`, `/confirm`, `/inquire`, `/refund` and `/webhook`; the fifteen
+/// scenarios are selected by the request body (`scenario`, `context.scenario`, or the merchant
+/// reference/phone). This server does the same through `ntex`, so the flow engine, the gateway
+/// suite and an external harness can exercise the mock over real HTTP instead of an in-memory
+/// shortcut.
+///
+/// The bind is always loopback (`127.0.0.1`) and ephemeral (`:0`); the actual port is exposed by
+/// [`MockGatewayServer::port`]. Dropping the value sends the graceful-shutdown signal.
+pub struct MockGatewayServer {
+    base_url: String,
+    port: u16,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    join: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for MockGatewayServer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MockGatewayServer")
+            .field("base_url", &self.base_url)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MockGatewayServer {
+    /// Starts the loopback server on an ephemeral port.
+    ///
+    /// `ntex`'s `HttpServer::run` requires the ntex system, so call this from an ntex runtime
+    /// (`#[ntex::test]` or an `ntex::rt::System`). A bare `#[tokio::test]` panics with
+    /// "System is not running".
+    ///
+    /// # Errors
+    /// Returns the bind/`ntex` listener error. No task is spawned on failure.
+    pub async fn start(options: MockGatewayOptions) -> Result<Self, std::io::Error> {
+        if ntex::rt::System::try_current().is_none() {
+            return Err(std::io::Error::other(
+                "MockGatewayServer requires the ntex system; use #[ntex::test] or ntex::rt::System",
+            ));
+        }
+        // `MockGatewayOptions` is owned by the server task from here on; the caller can no
+        // longer mutate it. That matches `Bun.serve` (the options are captured at start).
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        let gateway = Arc::new(Mutex::new(MockGateway::new(options)));
+        let factory = Arc::clone(&gateway);
+        let server = ntex::web::HttpServer::new(async move |_| {
+            let gateway = Arc::clone(&factory);
+            ntex::web::App::new().default_service(ntex::web::to(
+                move |request: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                    let gateway = Arc::clone(&gateway);
+                    async move { mock_http_response(gateway, request, payload).await }
+                },
+            ))
+        })
+        .workers(1)
+        .listen(listener, ntex::SharedCfg::new("pg-core-mock-gateway"))?
+        .run();
+        let (shutdown, receiver) = tokio::sync::oneshot::channel();
+        let join = tokio::spawn(async move {
+            let mut server = server;
+            tokio::select! {
+                _ = &mut server => {}
+                _ = receiver => {
+                    server.stop(true).await;
+                }
+            }
+        });
+        Ok(Self {
+            base_url: format!("http://{address}"),
+            port: address.port(),
+            shutdown: Some(shutdown),
+            join: Some(join),
+        })
+    }
+
+    /// The `http://127.0.0.1:<port>` base URL.
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// The actual ephemeral port.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Graceful shutdown: stops accepting, drains the in-flight request, then joins the task.
+    pub async fn stop(mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.await;
+        }
+    }
+}
+
+impl Drop for MockGatewayServer {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            // The task owns the receiver; dropping the sender without a send would also stop it,
+            // but an explicit send lets the server drain instead of aborting on runtime shutdown.
+            let _ = shutdown.send(());
+        }
+    }
+}
+
+async fn mock_http_response(
+    gateway: Arc<Mutex<MockGateway>>,
+    request: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> ntex::web::HttpResponse {
+    let method = request.method().as_str().to_owned();
+    let path = request.path().to_owned();
+    let mut headers = BTreeMap::new();
+    for (name, value) in request.headers() {
+        if let Ok(value) = value.to_str() {
+            headers.insert(name.as_str().to_ascii_lowercase(), value.to_owned());
+        }
+    }
+    let body = if method == "GET" {
+        Value::Object(Map::new())
+    } else {
+        match crate::http::read_payload(payload, 256 * 1024).await {
+            Ok(bytes) if bytes.is_empty() => Value::Object(Map::new()),
+            Ok(bytes) => match serde_json::from_slice::<Value>(bytes.as_ref()) {
+                Ok(value) => value,
+                Err(_) => {
+                    return json_http_response(400, json!({ "error": "invalid_json" }));
+                }
+            },
+            Err(error) => {
+                return json_http_response(
+                    error.status,
+                    json!({ "error": error.code, "message": error.message }),
+                );
+            }
+        }
+    };
+    let response = {
+        let mut gateway = gateway.lock().await;
+        gateway
+            .dispatch(MockHttpRequest {
+                method,
+                path,
+                headers,
+                body,
+            })
+            .await
+    };
+    json_http_response(response.status, response.body)
+}
+
+fn json_http_response(status: u16, body: Value) -> ntex::web::HttpResponse {
+    let status = ntex::http::StatusCode::from_u16(status)
+        .unwrap_or(ntex::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"null".to_vec());
+    ntex::web::HttpResponse::builder(status)
+        .content_type("application/json; charset=utf-8")
+        .body(ntex::util::Bytes::from(bytes))
 }
 
 /// HMAC-SHA256 of `"{METHOD}\n{path}\n{body}"`, lower-case hex.
@@ -1445,6 +1615,90 @@ pub fn sandbox_gateway() -> MockGateway {
 mod tests {
     use super::*;
     use pg_flow_engine::HttpMethod;
+
+    // `HttpServer::run` needs the ntex system (`ntex::rt::System`); a bare `#[tokio::test]`
+    // leaves it unset and panics with "System is not running". `#[ntex::test]` starts it.
+    #[ntex::test]
+    async fn the_loopback_server_serves_the_six_endpoints_and_all_scenarios() {
+        // reqwest is built with `rustls-no-provider`; the mock only speaks HTTP but the client
+        // still constructs a TLS backend.
+        pg_mtls::install_crypto_provider();
+        let server = MockGatewayServer::start(MockGatewayOptions {
+            latency_ms: 0,
+            ..MockGatewayOptions::default()
+        })
+        .await
+        .expect("start mock gateway");
+        assert!(server.base_url().starts_with("http://127.0.0.1:"));
+        assert!(server.port() > 0);
+        let base = server.base_url().to_owned();
+        let client = reqwest::Client::new();
+
+        // Unknown endpoint: the TS `handle` answers 404 JSON.
+        let response = client
+            .post(format!("{base}/unknown"))
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("unknown request");
+        assert_eq!(response.status().as_u16(), 404);
+
+        // All fifteen scenarios are reachable over real HTTP through `/initiate`.
+        for scenario in MOCK_SCENARIOS {
+            let body = json!({
+                "attemptId": format!("http-{scenario}"),
+                "reference": format!("HTTP-{scenario}"),
+                "totalChargedAmount": CANONICAL_SANDBOX_AMOUNT,
+                "requestedAmount": CANONICAL_SANDBOX_AMOUNT,
+                "currency": "LYD",
+                "environment": "SANDBOX",
+                "scenario": scenario,
+                "context": { "scenario": scenario },
+                "amount": CANONICAL_SANDBOX_AMOUNT,
+                "phone": "+218910000000"
+            });
+            let response = client
+                .post(format!("{base}/initiate"))
+                .json(&body)
+                .send()
+                .await
+                .expect("initiate request");
+            let status = response.status().as_u16();
+            assert!(
+                matches!(status, 200 | 202 | 422),
+                "{scenario}: unexpected HTTP {status}"
+            );
+            let value: Value = response.json().await.expect("json body");
+            assert!(value.get("status").is_some(), "{scenario}: {value}");
+        }
+
+        // The remaining four endpoint shapes.
+        for path in ["/pre-initiate", "/inquire", "/refund", "/webhook"] {
+            let response = client
+                .post(format!("{base}{path}"))
+                .json(&json!({
+                    "attemptId": format!("endpoint-{path}"),
+                    "reference": format!("ENDPOINT-{path}"),
+                    "scenario": "HAPPY_PATH",
+                    "totalChargedAmount": CANONICAL_SANDBOX_AMOUNT,
+                    "currency": "LYD",
+                    "environment": "SANDBOX",
+                    "channel": "webhook",
+                    "amount": CANONICAL_SANDBOX_AMOUNT
+                }))
+                .send()
+                .await
+                .expect("endpoint request");
+            assert!(
+                matches!(response.status().as_u16(), 200 | 202 | 422 | 500),
+                "{path}: unexpected HTTP {}",
+                response.status().as_u16()
+            );
+        }
+
+        drop(client);
+        server.stop().await;
+    }
 
     #[test]
     fn the_fifteen_scenarios_are_the_ts_names_in_order() {

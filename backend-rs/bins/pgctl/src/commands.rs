@@ -107,7 +107,9 @@ pub fn execute(cli: &Cli) -> Report {
         }
         Command::Config { command } => match command {
             ConfigCommand::Validate(args) => run_validate(cli, &args.file),
-            ConfigCommand::Import(args) => run_import(cli, &args.env_file, &args.out),
+            ConfigCommand::Import(args) => {
+                run_import(cli, &args.env_file, &args.out, args.secrets_out.as_deref())
+            }
             ConfigCommand::Schema => {
                 Report::ok(json_schema_pretty().lines().map(str::to_owned).collect())
             }
@@ -129,13 +131,15 @@ pub fn execute(cli: &Cli) -> Report {
         Command::RouteTable(args) => crate::commands_ops::run_route_table(cli, args),
         Command::Workers { command } => crate::commands_ops::run_workers(cli, command),
         Command::Push(args) => crate::commands_ops::run_push(cli, args),
+        Command::Firewall { command } => crate::commands_firewall::run(cli, command),
         Command::Release { command } => match command {
             ReleaseCommand::Build(args) => crate::commands_release::run_release_build(cli, args),
             ReleaseCommand::Sign(args) => crate::commands_release::run_release_sign(cli, args),
             ReleaseCommand::Verify(args) => crate::commands_release::run_release_verify(cli, args),
         },
         Command::Pki { command } => crate::pki::commands::run(cli, command),
-        Command::Local { .. } => Report::not_implemented("pgctl local"),
+        Command::Secrets { command } => crate::commands_secrets::run(cli, command),
+        Command::Local { command } => crate::commands_local::run(cli, command),
         Command::Lab { .. } => Report::not_implemented("pgctl lab"),
         Command::Stress { .. } => Report::not_implemented("pgctl stress"),
     }
@@ -189,7 +193,7 @@ fn run_validate(cli: &Cli, path: &Path) -> Report {
     report
 }
 
-fn run_import(cli: &Cli, env_file: &Path, out: &Path) -> Report {
+fn run_import(cli: &Cli, env_file: &Path, out: &Path, secrets_out: Option<&Path>) -> Report {
     let env = match parse_env_file(env_file) {
         Ok(env) => env,
         Err(error) => {
@@ -238,6 +242,31 @@ fn run_import(cli: &Cli, env_file: &Path, out: &Path) -> Report {
         return Report::failure(redact::redact_line(&error.to_string()));
     }
 
+    // Opt-in secret values: a 0600 `NAME=value` file the operator moves into the encrypted store.
+    // Never printed, never part of the TOML. Written with `write_atomic` so a temporary file with
+    // the same mode exists for a moment at most.
+    let mut secrets_written = 0usize;
+    if let Some(path) = secrets_out {
+        let mut text = String::from(
+            "# pgctl secrets extracted from deploy.env; move into secrets.age and delete this file\n",
+        );
+        for key in &outcome.extracted_secrets {
+            if let Some(value) = env.get(key) {
+                if value.trim().is_empty() {
+                    continue;
+                }
+                text.push_str(key);
+                text.push('=');
+                text.push_str(value);
+                text.push('\n');
+                secrets_written += 1;
+            }
+        }
+        if let Err(error) = crate::util::write_atomic(path, text.as_bytes(), 0o600) {
+            return Report::failure(format!("{}: {error}", path.display()));
+        }
+    }
+
     let secret_names = outcome.extracted_secrets.len();
     let unmapped = outcome.unmapped.len();
     let empty_values = env.values().filter(|value| value.trim().is_empty()).count();
@@ -258,6 +287,8 @@ fn run_import(cli: &Cli, env_file: &Path, out: &Path) -> Report {
             serde_json::to_string_pretty(&serde_json::json!({
                 "ok": true,
                 "out": out.display().to_string(),
+                "secrets_out": secrets_out.map(|path| path.display().to_string()),
+                "secrets_written": secrets_written,
                 "mapped": mapped,
                 "unmapped": outcome.unmapped,
                 "extracted_secrets": outcome.extracted_secrets,
@@ -274,8 +305,15 @@ fn run_import(cli: &Cli, env_file: &Path, out: &Path) -> Report {
         ));
         if !outcome.unmapped.is_empty() {
             report.stdout.push(format!(
-                "unmapped keys were kept in [extra] for review: {}",
+                "{} key(s) have no typed home and were written verbatim under [extra]: {}",
+                outcome.unmapped.len(),
                 outcome.unmapped.join(", ")
+            ));
+        }
+        if let Some(path) = secrets_out {
+            report.stdout.push(format!(
+                "wrote {secrets_written} secret value(s) to {} (mode 0600); move them into secrets.age and delete the file",
+                path.display()
             ));
         }
         if !outcome.extracted_secrets.is_empty() {
@@ -718,7 +756,6 @@ DATABASE_URL=\"postgresql://gw_core_user:Kf9mQ2vLx7@10.0.0.21:5432/payment_gatew
     fn unimplemented_commands_exit_with_the_precondition_code() {
         for args in [
             vec!["pgctl", "local", "up"],
-            vec!["pgctl", "local", "smoke"],
             vec!["pgctl", "lab", "run"],
             vec!["pgctl", "stress", "list"],
         ] {
@@ -726,5 +763,9 @@ DATABASE_URL=\"postgresql://gw_core_user:Kf9mQ2vLx7@10.0.0.21:5432/payment_gatew
             assert_eq!(report.exit, EXIT_PRECONDITION, "{args:?}");
             assert!(report.stderr[0].contains("not implemented"), "{args:?}");
         }
+        // `local smoke` exists now; without a document it is a usage error, not "not implemented".
+        let report = execute(&cli(&["pgctl", "local", "smoke"]));
+        assert_eq!(report.exit, EXIT_USAGE);
+        assert!(report.stderr[0].contains("--file"), "{report:?}");
     }
 }

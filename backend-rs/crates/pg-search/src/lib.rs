@@ -42,6 +42,6 @@ pub use scope::{
     attempt_scoped_types, merchant_scoped_types, transaction_scoped_types, SearchScope,
 };
 pub use types::{
-    all_ordered, MetaValue, ProviderSpec, RankedHit, SearchHit, SearchResponse, SearchType,
-    PROVIDERS,
+    all_ordered, GlobalSearchResponse, MetaValue, ProviderSpec, RankedHit, SearchGroup, SearchHit,
+    SearchResponse, SearchType, PROVIDERS,
 };

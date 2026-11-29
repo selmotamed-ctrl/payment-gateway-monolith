@@ -717,7 +717,7 @@ async fn guard_in_tx(
         return Err(GuardError::merchant_not_found());
     };
     // Stage 6: the pinned route (or the resolved one for a caller that has no route yet).
-    let route = resolve_route(conn, input).await?;
+    let route = resolve_route(conn, input, merchant.id).await?;
     // Stage 7: the amounts the caller resolved from the commission profile and the cost model.
     let amounts = ResolvedAmounts::resolve(link.amount, input.amounts.as_ref())?;
     let currency = link.currency.clone();
@@ -1362,9 +1362,15 @@ async fn block(
 }
 
 /// The route of the request: the pinned one, or the first eligible one of the rail code.
+///
+/// The merchant is the one the guard resolved (the request's merchant, else the application's), not
+/// the id the caller passed: when the requested merchant does not exist and the application belongs
+/// to another one, the commission profile has to be looked up for the merchant that actually owns
+/// the link (TS `resolveRoute(tx, request, merchant.id, applicationId)`).
 async fn resolve_route(
     conn: &mut PgConnection,
     input: &GuardInput,
+    merchant_id: Uuid,
 ) -> Result<ResolvedRoute, GuardError> {
     let request_mode = input.mode.as_deref();
     if let Some(pinned) = input.pinned_route.as_ref() {
@@ -1377,7 +1383,7 @@ async fn resolve_route(
         conn,
         &input.rail_code,
         &input.env,
-        input.merchant_id,
+        merchant_id,
         input.application_id,
         requested,
     )

@@ -22,6 +22,21 @@ pub async fn run(pool: &PgPool, command: CasesCommand) -> Result<(), String> {
     }
 }
 
+/// `backfillOperatorCases.ts` overrides a missing backup case title with a human sentence.
+/// `case_metadata` produces `backup_failed: target`; the TypeScript backfill writes
+/// `Backup failed: target` / `Backup issue: target`.
+fn backup_title(code: &str, target: &str) -> Option<String> {
+    if !code.starts_with("BACKUP_") {
+        return None;
+    }
+    let label = if code == "BACKUP_FAILED" {
+        "Backup failed"
+    } else {
+        "Backup issue"
+    };
+    Some(format!("{label}: {target}"))
+}
+
 async fn backfill(pool: &PgPool) -> Result<(), String> {
     let rows = sqlx::query(
         "SELECT id, created_at, updated_at, case_number, attempt_id, reconciliation_item_id,
@@ -189,6 +204,7 @@ async fn backfill(pool: &PgPool) -> Result<(), String> {
         } else {
             title_text
                 .clone()
+                .or_else(|| backup_title(meta.case_type.code, &target))
                 .unwrap_or_else(|| meta.title_text.clone())
         };
         let reference = format!("CASE-{}-{case_number:05}", created_at.format("%Y"));
@@ -301,9 +317,24 @@ async fn backfill(pool: &PgPool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn case_reference_shape() {
         let reference = format!("CASE-{}-{:05}", 2026, 42);
         assert_eq!(reference, "CASE-2026-00042");
+    }
+
+    #[test]
+    fn backup_titles_match_the_typescript_backfill() {
+        assert_eq!(
+            backup_title("BACKUP_FAILED", "backup:nightly").as_deref(),
+            Some("Backup failed: backup:nightly")
+        );
+        assert_eq!(
+            backup_title("BACKUP_INCONSISTENT", "backup:nightly").as_deref(),
+            Some("Backup issue: backup:nightly")
+        );
+        assert_eq!(backup_title("ROUTE_HEALTH", "route:1"), None);
     }
 }
