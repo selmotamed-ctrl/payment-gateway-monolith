@@ -22,14 +22,15 @@
 //! an error log.
 //!
 //! **Deferred pieces (hand-off notes; `bin/core-rs` ownership is outside this module).**
-//! The XSD compiler and blueprint validator are wired (`/report-schemas/validate` for XML,
-//! `POST /report-schemas/:id/compile`); the renderer/generator legs are not:
+//! The XSD compiler/blueprint validator, XML/DOCX simulation and body-supplied XLSX template
+//! analysis are wired (`/report-schemas/validate` for XML, `/compile`, `/simulate` for XML/DOCX,
+//! `/template/analyze` with a base64 body); the rest are not:
 //!
-//! - XML/office previews with a `context` (`/validate` with `context`, `/simulate`,
-//!   `/workbook/preview`) and the XLSX template lifecycle (`/template/analyze`, `/template/upload`,
-//!   `/template`) still answer `501 REPORT_SCHEMA_RENDERER_NOT_PORTED` /
-//!   `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`; `/generate-output` answers
-//!   `501 REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`.
+//! - `/validate` with a `context`, `/workbook/preview`, XLSX simulation and the stored-template
+//!   paths (`/template/analyze` without a body, `/template/upload`, `/template`) still need the
+//!   canonical-context adapter and the object-store template reader; they answer
+//!   `REPORT_SCHEMA_RENDERER_NOT_PORTED` / `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`.
+//! - `/generate-output` answers `501 REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`.
 //! - `/report-schemas/:id/sample-context` supports the stored `SCHEMA` source; the derived context
 //!   builder (`buildCanonicalReportContext`) is not ported (`REPORT_CONTEXT_BUILDER_NOT_PORTED`).
 //! - Filing dispatch validates the endpoint and refuses every non-public resolved address, but the
@@ -52,6 +53,7 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use ntex::web::types::Payload;
 use ntex::web::{HttpRequest, HttpResponse};
@@ -4138,14 +4140,121 @@ async fn schema_simulate_impl(
     let id = path_id(request, "/internal/admin/aml/report-schemas/", 0)?;
     let body = optional_object(&read_json(payload).await?)?;
     reject_unknown(&body, &["context"])?;
-    if optional_record(&body, "context")?.is_none() {
+    let Some(context) = optional_record(&body, "context")? else {
         return Err(invalid_field("context", "invalid_type", "Required"));
+    };
+    let context = Value::Object(context);
+    let row = load_schema_row(&state.pools.main, id).await?;
+    let format: String = get(&row, "format")?;
+    let compiled: Value = get(&row, "compiled_definition_json")?;
+    let mapping: Value = get(&row, "mapping_blueprint_json")?;
+    match format.as_str() {
+        "XML" => {
+            let schema: pg_compliance::xml::CompiledSchema = serde_json::from_value(compiled)
+                .map_err(|_| {
+                    ApiError::new(
+                        409,
+                        "REPORT_SCHEMA_NOT_COMPILED",
+                        "The XSD schema has not been compiled yet",
+                    )
+                })?;
+            let blueprint = pg_compliance::generator::Blueprint::from_value(&mapping);
+            let content = pg_compliance::generator::generate(&schema, &blueprint, &context)
+                .map_err(|_| ApiError::server_error())?;
+            let validation = pg_compliance::generator::validate_xml_with_blueprint(
+                &schema, &blueprint, &content,
+            );
+            ok(json!({ "format": "XML", "content": content, "validation": validation }))
+        }
+        "DOCX" => {
+            let schema: pg_office::DocxNarrativeSchema =
+                serde_json::from_value(compiled).map_err(|_| {
+                    ApiError::new(
+                        409,
+                        "REPORT_SCHEMA_NOT_COMPILED",
+                        "The DOCX schema has not been compiled yet",
+                    )
+                })?;
+            let render_context = docx_render_context(&schema, &context);
+            let (buffer, issues) = pg_office::render_regulatory_docx(&schema, &render_context)
+                .map_err(|_| ApiError::server_error())?;
+            let issues: Vec<Value> = issues
+                .into_iter()
+                .map(|issue| {
+                    json!({
+                        "severity": "error",
+                        "path": issue.path,
+                        "message": issue.message,
+                    })
+                })
+                .collect();
+            ok(json!({
+                "format": "DOCX",
+                "contentBase64": pg_crypto::encode_output(&buffer, pg_crypto::OutputEncoding::Base64),
+                "validation": { "valid": issues.is_empty(), "issues": issues },
+            }))
+        }
+        _ => Err(not_ported(
+            "REGULATORY_OUTPUT_GENERATOR_NOT_PORTED",
+            "XLSX simulation needs the canonical report context adapter, which is not ported",
+        )),
     }
-    let _ = load_schema_row(&state.pools.main, id).await?;
-    Err(not_ported(
-        "REPORT_SCHEMA_RENDERER_NOT_PORTED",
-        "Schema simulation needs the XSD/office renderer, which is not linked into this service build",
-    ))
+}
+
+/// Builds [`pg_office::DocxRenderContext`] from the raw report context (`documentXml` in TS).
+fn docx_render_context(
+    schema: &pg_office::DocxNarrativeSchema,
+    context: &Value,
+) -> pg_office::DocxRenderContext {
+    use pg_office::DocxRenderContext;
+    let mut render = DocxRenderContext::default();
+    for section in &schema.sections {
+        let value = match section.context_path.as_deref() {
+            Some(path) => pg_compliance::generator::resolve_path(context, Some(path)),
+            None => context
+                .get("narrative")
+                .and_then(|narrative| narrative.get(&section.key)),
+        };
+        if let Some(value) = value {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                other if !other.is_null() => other.to_string(),
+                _ => String::new(),
+            };
+            if !text.trim().is_empty() {
+                render.sections.insert(section.key.clone(), text);
+            }
+        }
+    }
+    for table in &schema.tables {
+        let Some(Value::Array(rows)) =
+            pg_compliance::generator::resolve_path(context, Some(&table.rows_path)).cloned()
+        else {
+            continue;
+        };
+        let rows: Vec<std::collections::BTreeMap<String, String>> = rows
+            .iter()
+            .map(|row| {
+                table
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        let value = pg_compliance::generator::resolve_path(row, Some(&column.key));
+                        let text = match value {
+                            Some(Value::String(text)) => text.clone(),
+                            Some(other) if !other.is_null() => other.to_string(),
+                            _ => String::new(),
+                        };
+                        (column.key.clone(), text)
+                    })
+                    .collect()
+            })
+            .collect();
+        if !rows.is_empty() {
+            render.tables.insert(table.rows_path.clone(), rows);
+        }
+    }
+    render
 }
 
 async fn schema_workbook_preview_impl(
@@ -4186,7 +4295,7 @@ async fn schema_template_analyze_impl(
     let id = path_id(request, "/internal/admin/aml/report-schemas/", 0)?;
     let body = optional_object(&read_json(payload).await?)?;
     reject_unknown(&body, &["templateBase64"])?;
-    let _ = optional_str(&body, "templateBase64", 0, 20_000_000)?;
+    let template = optional_str(&body, "templateBase64", 0, 20_000_000)?;
     let row = load_schema_row(&state.pools.main, id).await?;
     let format: String = get(&row, "format")?;
     if format != "XLSX" {
@@ -4196,10 +4305,24 @@ async fn schema_template_analyze_impl(
             "Only an XLSX schema can hold a workbook template",
         ));
     }
-    Err(not_ported(
-        "REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED",
-        "The XLSX template analyzer is not linked into this service build",
-    ))
+    let Some(template) = template else {
+        return Err(not_ported(
+            "REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED",
+            "Reading a stored template needs the object-store adapter, which is not ported",
+        ));
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(template.as_bytes())
+        .map_err(|_| {
+            ApiError::new(
+                400,
+                "REPORT_SCHEMA_TEMPLATE_INVALID_BASE64",
+                "templateBase64 is not valid base64",
+            )
+        })?;
+    let analysis =
+        pg_office::analyze_workbook_template(&bytes).map_err(|_| ApiError::server_error())?;
+    ok(json!({ "analysis": analysis }))
 }
 
 async fn schema_template_upload_impl(
@@ -7360,6 +7483,45 @@ mod tests {
             .expect_err("invalid XSD is refused");
         assert_eq!(broken.status, 400);
         assert_eq!(broken.code, "XSD_ROOT_INVALID");
+    }
+
+    #[test]
+    fn docx_render_context_resolves_narrative_paths_and_table_rows() {
+        let schema: pg_office::DocxNarrativeSchema = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "mode": "DOCX",
+            "title": "Incident",
+            "sections": [
+                { "key": "summary", "title": "Summary", "headingLevel": 1 },
+                { "key": "reference", "title": "Reference", "headingLevel": 2, "contextPath": "report.id" }
+            ],
+            "tables": [{
+                "title": "Timeline",
+                "rowsPath": "timeline",
+                "columns": [
+                    { "key": "at", "header": "Time" },
+                    { "key": "event", "header": "Event" }
+                ]
+            }]
+        }))
+        .expect("schema");
+        let context = json!({
+            "narrative": { "summary": "A short summary" },
+            "report": { "id": "RPT-1" },
+            "timeline": [{ "at": "10:00", "event": "detected" }, { "at": "10:05", "event": "contained" }]
+        });
+        let render = docx_render_context(&schema, &context);
+        assert_eq!(
+            render.sections.get("summary").map(String::as_str),
+            Some("A short summary")
+        );
+        assert_eq!(
+            render.sections.get("reference").map(String::as_str),
+            Some("RPT-1")
+        );
+        let rows = render.tables.get("timeline").expect("timeline rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].get("event").map(String::as_str), Some("contained"));
     }
 
     #[test]

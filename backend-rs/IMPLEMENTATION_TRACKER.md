@@ -320,10 +320,11 @@ modules.
 Still open (unchanged by this wave):
 
 - The regulatory **authoring routes** are partially wired: the XSD compiler and blueprint validator
-  now serve `/report-schemas/validate` for XML and `POST /report-schemas/:id/compile`
-  (`REGULATORY_REPORT_SCHEMA_COMPILED`). XML/office previews with a `context` (`/simulate`,
-  `/workbook/preview`, `/validate` with `context`), the XLSX template lifecycle (`/template/*`)
-  and `/generate-output` still answer `REPORT_SCHEMA_RENDERER_NOT_PORTED`,
+  serve `/report-schemas/validate` for XML and `POST /report-schemas/:id/compile`; `/simulate`
+  renders XML and DOCX; `/template/analyze` accepts a base64 workbook body. XML/office previews
+  with a `context` (`/simulate` XLSX, `/workbook/preview`, `/validate` with `context`), the stored
+  template lifecycle (`/template/analyze` without a body, `/template/upload`, `/template`) and
+  `/generate-output` still answer `REPORT_SCHEMA_RENDERER_NOT_PORTED`,
   `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED` and `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`;
   derived `/sample-context` answers `REPORT_CONTEXT_BUILDER_NOT_PORTED`. The crates they need now
   exist; the handlers still need the schema/payload reads and response mapping.
@@ -364,7 +365,7 @@ The stopped wave-5 tree plus the repairs above was re-verified from a clean buil
 cd backend-rs
 cargo fmt --all --check                       # clean
 cargo clippy --workspace --all-targets -- -D warnings   # 0 warnings
-cargo test --workspace --no-fail-fast         # 144 targets, 3,857 tests, 0 failures
+cargo test --workspace --no-fail-fast         # 144 targets, 3,858 tests, 0 failures
 cargo build --release --workspace             # 9m15s, all nine binaries
 bun tools/codegen/gen.ts --check              # 123 models / 131 enums / schema 46
 bun tools/route-inventory/index.ts --check    # regenerated: 611 routes, +MFA_REQUIRED/+MERCHANT_SCOPE_REQUIRED
@@ -527,8 +528,9 @@ coordinator. Use `[dependencies] name = { workspace = true }` only for crates al
   into the request path and boot, the mock gateway + gateway probes, Redis realtime bus, the 51st
   retention migration and audit/log histories, `ledger`/`comms`/`seed synthetic` CLIs and the
   academy content move. Repaired the defects found on integration and re-ran the full gate:
-  fmt/clippy clean, 144 targets / 3,857 tests / 0 failures, release build, codegen, route inventory
-  (regenerated), golden, seed-snapshot and report-transcript `--check`. A follow-up wired the XSD
+  fmt/clippy clean, 144 targets / 3,858 tests / 0 failures, release build, codegen, route inventory
+  (regenerated), golden, seed-snapshot and report-transcript `--check`. Follow-ups wired the XSD
   compiler/blueprint validator into `/report-schemas/validate` (XML) and
-  `POST /report-schemas/:id/compile`. Remaining: previews/template/output 501s, filing address
-  pinning, reporting approval execution, parity replay, labs, cutover.
+  `POST /report-schemas/:id/compile`, plus XML/DOCX `/simulate` and body-supplied
+  `/template/analyze`, and fixed a flaky PKI serial assertion. Remaining: previews/stored-template/
+  output 501s, filing address pinning, reporting approval execution, parity replay, labs, cutover.

@@ -20503,7 +20503,7 @@ Real-PostgreSQL tests with a small archive: repair from archive plus live equals
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-29): **144 test targets / 3,857 tests pass with 0 failures**,
+Current Rust tree (verified 2026-11-29): **144 test targets / 3,858 tests pass with 0 failures**,
 `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean, all
 nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot/report-transcript
 `--check` gates pass.
@@ -20545,12 +20545,12 @@ nine release binaries build, and the codegen/route-inventory/golden/seed-snapsho
   (`tools/report-transcripts/gen.ts --check`, `tests/report_transcripts.rs`).
   `pg-compliance` also carries the generic XSD→XML generator/blueprint validator and the seven
   provisional CBL schemas; `pg-office` carries the XLSX template analyzer, workbook renderer and
-  DOCX renderer. The XSD compiler and blueprint validator are wired into
-  `/report-schemas/validate` for XML and `POST /report-schemas/:id/compile`. The remaining AML
-  **authoring** legs still answer 501: XML/office previews with a `context`, `simulate`,
-  `workbook/preview`, the XLSX `template/*` lifecycle, `generate-output`
+  DOCX renderer. The XSD compiler/blueprint validator, XML and DOCX `simulate`, and body-supplied
+  XLSX `template/analyze` are wired. The remaining AML **authoring** legs still answer 501:
+  `/validate` with a `context`, XLSX simulation, `workbook/preview`, the stored-template lifecycle
+  (`template/analyze` without a body, `template/upload`, `template`) and `generate-output`
   (`REPORT_SCHEMA_RENDERER_NOT_PORTED`, `REPORT_SCHEMA_TEMPLATE_ANALYZER_NOT_PORTED`,
-  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`) and derived `sample-context`
+  `REGULATORY_OUTPUT_GENERATOR_NOT_PORTED`) plus derived `sample-context`
   (`REPORT_CONTEXT_BUILDER_NOT_PORTED`). Filing dispatch refuses non-public addresses but does not
   pin the connection to the checked address until `pg-egress` is wired.
 - **P9/P10 seeds and migrator.** Base seeders with committed snapshots + idempotent DB test,

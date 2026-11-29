@@ -579,7 +579,14 @@ mod tests {
         );
         assert!(first.entry("core-back").is_some());
         let core = first.entry("core-back").expect("core");
-        assert_eq!(core.serial.len(), 32);
+        // Serial numbers are the minimal big-endian form, so a digest starting with a zero byte
+        // yields fewer than 32 hex characters.
+        assert!(
+            (1..=32).contains(&core.serial.len())
+                && core.serial.chars().all(|c| c.is_ascii_hexdigit()),
+            "serial {:?}",
+            core.serial
+        );
         assert_eq!(core.fingerprint_sha256.len(), 64);
         assert!(core.not_after.ends_with('Z'));
         assert!(core.roles.contains(&"core".to_owned()));
