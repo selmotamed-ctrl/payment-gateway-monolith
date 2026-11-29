@@ -1,0 +1,176 @@
+//! Shared checkout money-path wiring (P5-T06..T08).
+//!
+//! Builds the long-lived ports once (store, slots, provider, egress factory, ledger, vault,
+//! transition sink, case sink) and a per-attempt [`RailEngine`] whose egress/credential ports are
+//! bound to the attempt's pinned gateway version and credential set (`PgEgressAdapter::bind`).
+//!
+//! The wiring is intentionally thin: every adapter is the tested `pg-flow-engine` one; this module
+//! only chooses the process-wide configuration (env knobs) and the executor limits.
+
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use pg_flow_engine::adapters::{
+    EgressAdapterConfig, PgCaseSink, PgEgressAdapter, PgFlowProvider, PgFlowStore, PgLedgerAdapter,
+    PgSlotStore, PgTransitionSink, PgVaultAdapter,
+};
+use pg_flow_engine::clock::{OsRng, SystemClock};
+use pg_flow_engine::engine::{RailEngine, RailEngineOptions};
+use pg_flow_engine::ports::{Attempt, FlowStore};
+use pg_flow_engine::step::{StepExecutor, StepExecutorOptions};
+use pg_http::ApiError;
+use sqlx::PgPool;
+
+/// Long-lived checkout ports.
+pub struct CheckoutPorts {
+    pub pool: PgPool,
+    pub store: Arc<PgFlowStore>,
+    pub slots: Arc<PgSlotStore>,
+    pub flow: Arc<PgFlowProvider>,
+    pub egress: Arc<PgEgressAdapter>,
+    pub ledger: Arc<PgLedgerAdapter>,
+    pub vault: Arc<PgVaultAdapter>,
+    pub transitions: Arc<PgTransitionSink>,
+    pub cases: Arc<PgCaseSink>,
+    pub clock: Arc<SystemClock>,
+    pub rng: Arc<OsRng>,
+    allow_insecure_http: bool,
+    fake_rails_hosts: Vec<String>,
+}
+
+impl std::fmt::Debug for CheckoutPorts {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CheckoutPorts")
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("fake_rails_hosts", &self.fake_rails_hosts.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CheckoutPorts {
+    /// Build the process-wide ports from the main pool and the deployment env.
+    #[must_use]
+    pub fn new(pool: PgPool) -> Arc<Self> {
+        let allow_insecure_http = std::env::var("FAKE_RAILS_ALLOW_INSECURE_HTTP")
+            .ok()
+            .is_some_and(|value| truthy(&value));
+        let allow_private_hosts = std::env::var("ALLOW_PRIVATE_OUTBOUND_HOSTS")
+            .ok()
+            .is_some_and(|value| truthy(&value));
+        let allow_any_host = std::env::var("ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST")
+            .ok()
+            .is_some_and(|value| truthy(&value));
+        let fake_rails_hosts = std::env::var("FAKE_RAILS_ALLOWED_HOSTS")
+            .or_else(|_| std::env::var("ALLOW_FAKE_RAILS_HOSTS"))
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let egress_config = EgressAdapterConfig {
+            allow_insecure_http,
+            allow_private_hosts,
+            extra_ports: vec![4104, 8444, 4000, 4005],
+            allow_any_host,
+            trust_roots_pem: Vec::new(),
+            resolver: None,
+            connect_timeout: Duration::from_millis(5_000),
+            read_timeout: Duration::from_millis(30_000),
+            total_timeout: Duration::from_millis(30_000),
+        };
+        let vault = Arc::new(PgVaultAdapter::from_process_env());
+        let egress = Arc::new(PgEgressAdapter::new(
+            pool.clone(),
+            vault.clone(),
+            egress_config,
+        ));
+        Arc::new(Self {
+            store: Arc::new(PgFlowStore::new(pool.clone())),
+            slots: Arc::new(PgSlotStore::new(pool.clone())),
+            flow: Arc::new(PgFlowProvider::new(pool.clone())),
+            ledger: Arc::new(PgLedgerAdapter::new(pool.clone())),
+            cases: Arc::new(PgCaseSink::new(pool.clone())),
+            transitions: Arc::new(PgTransitionSink::new(256)),
+            clock: Arc::new(SystemClock),
+            rng: Arc::new(OsRng),
+            egress,
+            vault,
+            pool,
+            allow_insecure_http,
+            fake_rails_hosts,
+        })
+    }
+
+    /// Load one attempt through the flow store.
+    pub async fn load_attempt(&self, attempt_id: &str) -> Result<Option<Attempt>, ApiError> {
+        self.store.load_attempt(attempt_id).await.map_err(|error| {
+            tracing::error!(error = %error, "checkout attempt load failed");
+            ApiError::server_error()
+        })
+    }
+
+    /// Build the engine for one attempt. The egress and credential ports are bound to the attempt's
+    /// pinned gateway version/credential set; everything else is shared.
+    pub async fn engine(&self, attempt: &Attempt) -> Result<RailEngine, ApiError> {
+        let bound = self.egress.bind(attempt).await.map_err(|error| {
+            tracing::error!(error = %error, "checkout egress binding failed");
+            ApiError::server_error()
+        })?;
+        let bound = Arc::new(bound);
+        let executor = StepExecutor::new(bound.clone(), self.clock.clone(), self.rng.clone())
+            .with_options(StepExecutorOptions {
+                allowed_hosts: None,
+                allow_any_host: false,
+                allow_insecure_http: self.allow_insecure_http,
+                fake_rails_hosts: self.fake_rails_hosts.clone(),
+                literal_secrets: Vec::new(),
+                pan_field_names: vec![
+                    "cardNumber".to_owned(),
+                    "pan".to_owned(),
+                    "card_number".to_owned(),
+                    "cvv".to_owned(),
+                    "cvc".to_owned(),
+                ],
+                max_response_bytes: 2 * 1024 * 1024,
+                max_json_depth: 64,
+                default_timeout_ms: 30_000,
+                egress_policy: None,
+                resolver: None,
+            });
+        Ok(RailEngine::new(RailEngineOptions {
+            store: self.store.clone(),
+            slots: self.slots.clone(),
+            flow: self.flow.clone(),
+            executor: Arc::new(executor),
+            clock: self.clock.clone(),
+            vault: Some(self.vault.clone()),
+            ledger: Some(self.ledger.clone()),
+            credentials: Some(bound),
+            transition_sink: Some(self.transitions.clone()),
+            callback_verifier: None,
+            callback_inbox: None,
+            reconciliation: None,
+            cases: Some(self.cases.clone()),
+            reporting: None,
+            pan_field_names: vec![
+                "cardNumber".to_owned(),
+                "pan".to_owned(),
+                "card_number".to_owned(),
+            ],
+        }))
+    }
+}
+
+fn truthy(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}

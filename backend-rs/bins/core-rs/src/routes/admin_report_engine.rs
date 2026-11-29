@@ -48,7 +48,8 @@
 #![forbid(unsafe_code)]
 
 mod autocomplete;
-mod model;
+pub mod model;
+pub(crate) mod writes;
 
 #[cfg(test)]
 mod tests;
@@ -122,7 +123,7 @@ const AML_BYPASS_CHECKER_ROLES: &[&str] = &["MLRO", "SECURITY_ADMIN"];
 /// Routes owned by this module.
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    vec![
+    let mut routes = vec![
         get(
             "/internal/admin/report-engine/catalog",
             "core-back/api/internal/adminReportEngine.ts:1902",
@@ -213,7 +214,9 @@ pub fn routes() -> Vec<MountedRoute> {
             MERCHANT_OVERSIGHT,
             merchant_executions,
         ),
-    ]
+    ];
+    routes.extend(writes::routes());
+    routes
 }
 
 /// Register one `GET` policy and its handler.

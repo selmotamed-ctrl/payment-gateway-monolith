@@ -72,6 +72,7 @@ fn state_for(pool: &PgPool) -> AppState {
         leader: None,
         leader_probe: RwLock::new(LeaderProbe::default()),
         workers: WorkerRegistry::new(),
+        checkout: crate::routes::checkout::service::CheckoutPorts::new(pool.clone()),
         log_sink: None,
         started_at: Instant::now(),
     }

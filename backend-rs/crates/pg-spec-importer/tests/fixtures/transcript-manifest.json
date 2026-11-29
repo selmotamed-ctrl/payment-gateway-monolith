@@ -1,0 +1,44 @@
+{
+  "generic": {
+    "filename": "ai-integration-transcript-generic.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "markdownSha256": "1908be76f3027bf84aed4ff5b48ef2f2ce66286dcf441bdd00a8d03d27b3ce9a"
+  },
+  "OTP_PULL": {
+    "filename": "ai-integration-transcript-otp_pull.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "markdownSha256": "c233e5594368ff7ac72d057b36068c6a69c98a50b6dd16b9f8537b8ae0d2d778"
+  },
+  "REDIRECT": {
+    "filename": "ai-integration-transcript-redirect.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "markdownSha256": "5f6e8aa4a3b064173ba155d621f886090319d96de45bf3090906416bcc2e5476"
+  },
+  "EMBEDDED": {
+    "filename": "ai-integration-transcript-embedded.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "markdownSha256": "71cade26a93f7b9f83ea581ef766016a45b02e8662f630f305ef5a946e5e3547"
+  },
+  "QR_DISPLAY": {
+    "filename": "ai-integration-transcript-qr_display.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "markdownSha256": "8f7d8b863732db6e5f05bb94ef560c0d80ee0b5846a20e96801c62257db99b76"
+  },
+  "PUSH_APPROVAL": {
+    "filename": "ai-integration-transcript-push_approval.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "markdownSha256": "20584ee7ffede6c03bfcd7ee0da91c4a694f54681e1866abcbd14e9df51ac241"
+  },
+  "HYBRID": {
+    "filename": "ai-integration-transcript-hybrid.md",
+    "contentType": "text/markdown",
+    "specVersion": "1.0",
+    "markdownSha256": "98fe03cd92470143181dc10be04694ad8373e9de25815236ac6124059eca4d40"
+  }
+}

@@ -660,3 +660,172 @@ build-environment or internal-representation choices.
   not read env vars (the binary config layer owns `WORKER_*`, `RETENTION_DRY_RUN`,
   `CONSISTENCY_AUDIT_REPAIR`).
 - Item / approval: n/a — same schedules and data effects; explicit configuration boundary.
+
+## DEV-079 Checkout builds one RailEngine per attempt
+- Date / task: 2026-11-28 / P5-T06
+- TS source: `core-back/engine/runtime/platform.ts` (one engine per process with per-attempt bound egress)
+- What Rust does: `bins/core-rs/src/routes/checkout/service.rs` owns the shared ports (store, slots,
+  provider, egress factory, ledger, vault, transition sink, case sink). `engine(&attempt)` binds the
+  egress/credential ports to the attempt's pinned gateway version and credential set and constructs a
+  `RailEngine` for that request. The factories and caches (token cache, mTLS clients, flow-step cache)
+  are shared, so only the small engine struct is per attempt.
+- Item / approval: n/a — same transaction/behaviour; a measured per-request construction cost is
+  recorded in BENCHMARKS once the money path is live.
+
+## DEV-080 The attempt guard owns its SQL transaction
+- Date / task: 2026-11-28 / P5-T05
+- TS source: `core-back/engine/guards/AttemptGuardPipeline.ts`
+- What Rust does: `pg-guard` contains the pure rules (form/screening/AML/velocity) and the single
+  `run_guard` transaction (link lock, slot reserve, attempt/group/AML case creation, audit). The
+  checkout route only loads the pinned configuration and calls it.
+- Item / approval: n/a — same boundaries; the split keeps the SQL comparable to the TS method.
+
+## DEV-081 Executable governance is split by subject family
+- Date / task: 2026-11-28 / P7-T01
+- TS source: `core-back/engine/governance/GovernanceExecution.ts` (one 4,630-line module, 22 subjects)
+- What Rust does: `pg-gov-exec` keeps the dispatcher/checker table in `common.rs` and splits the
+  subject handlers into `commerce.rs` (merchant/wallet/application/POS/user/join/owner/commission/
+  velocity) and `finance.rs` (adjustment/AML case/operator case/shard repair/route health). A subject
+  with no executable handler yet returns `400 APPROVAL_SUBJECT_NOT_EXECUTABLE` instead of silently
+  recording the state change.
+- Item / approval: n/a — same dispatcher rules; the remaining subject families (regulatory reporting,
+  filing adapters, backup policy, gateway version, platform setting) land with their routes in P8 and
+  are rejected until then rather than executed incorrectly.
+
+## DEV-082 `lettre` and `bcrypt` are workspace dependencies
+- Date / task: 2026-11-28 / P6-T04, P7-T02/T09
+- TS source: `nodemailer` SMTP transport and `bcrypt` password hashing.
+- What Rust does: `lettre` 0.11 (`tokio1-rustls-tls`) sends email; `bcrypt` 0.19.3 (cost 12) hashes
+  passwords in the auth routes and the bootstrap CLIs. Both are already in the plan's crate table or
+  replace an equivalent Node dependency; no new algorithm is introduced.
+- Item / approval: n/a — build environment has no OpenSSL development requirement (rustls).
+
+
+## DEV-083 Guard error keeps SQLSTATE only for the replay decision
+- Date / task: 2026-11-29 / P5-T05
+- TS source: `engine/guards/AttemptGuardPipeline.ts`, `api/internal/checkout.ts:1285`
+- What Rust does: `GuardError` carries `sqlstate` so the initiate route can recognise `23505` and
+  serve the concurrent `(link, idempotency_key)` winner; every other SQLSTATE becomes the generic
+  `500 SERVER_ERROR` the TS handler would produce. `run_guard` joins the caller's transaction and
+  never commits.
+- Item / approval: n/a — same observable replay body.
+
+## DEV-084 Checkout inquiry/return cooldowns are per-process
+- Date / task: 2026-11-29 / P5-T06
+- TS source: `checkout.ts:1794` return-inquiry cooldown
+- What Rust does: a bounded process-local map enforces the 10 s cooldown; multi-instance core may
+  inquire once per instance in the window. The response bodies/statuses are the TS ones.
+- Item / approval: n/a — a shared Redis key is a later hardening item.
+
+## DEV-085 Report engine execution is wired, host chrome/assets are not
+- Date / task: 2026-11-29 / P8-T01/T02
+- TS source: `PostgresReadOnlyExecutor.ts`, `ReportExecutor.ts`, `QueryAstToSqlCompiler.ts`,
+  `TransformPipelineExecutor.ts`, admin/merchant Studio hosts
+- What Rust does: `pg-report-engine` implements the read-only executor (REPEATABLE READ, statement/
+  lock/idle timeouts, rollback), compiler (all scalar/aggregate/where/join/scope/window forms),
+  transforms (39 ops, precision 40), mock preview, chrome variables and `verificationSha256`; 165
+  tests pass including a live PostgreSQL pool. Studio routes verify/save/publish/archive/clone/chrome
+  against the same artefacts. The host chrome resolver, asset bundles (no ZIP reader in the
+  workspace), admin transcript and `SERVER_PDF` remain explicit 501s.
+- Item / approval: n/a — phase scope; the SQL text differs only by explicit enum casts (`$n::"Enum"`).
+
+## DEV-086 Migrator writes Prisma-compatible rows but inserts after success
+- Date / task: 2026-11-29 / P10-T01
+- TS source: `core-back/prisma/migrations`, Prisma 7.10 `_prisma_migrations`
+- What Rust does: `backend-rs/db/` holds the 50 migrations verbatim; the migrator writes the exact
+  Prisma row shape (padded SHA-256 checksum, UUID v4 id, `applied_steps_count = 1`), refuses dirty or
+  changed checksums, and uses the session advisory lock. Transactional success leaves no dirty row
+  because the row is recorded after the script commits; Prisma records the in-progress row first.
+  Verified against a real Prisma 7.10 deploy: 50 rows/checksums/schema match.
+- Item / approval: n/a — same end state for a successful deploy; a failed script is never left
+  masquerading as clean.
+
+## DEV-087 Seeders reuse committed snapshots
+- Date / task: 2026-11-29 / P9-T05/T06 (completed 2026-11-29)
+- TS source: `prisma/{seed,seedBlueprints,platformSettingsSeed,seedFakeRails}.ts`,
+  `prisma/syntheticSeeder/**`
+- What Rust does: the base seeder embeds committed JSON snapshots generated by
+  `backend-rs/tools/seed-snapshot/gen.ts` (checksum-verified at run time, `--check` in the gate) so
+  values cannot drift by transcription. The synthetic seeder is a complete port: generators 01-09
+  (including reconciliation/settlement sweeps, refunds/disputes/cash-outs/manual adjustments,
+  AML/governance queues and operator cases), the topological writer for all 56 collections, the
+  invariant suite, the Vault pass, the Fake Rails sync, the reconciliation statement attachment and
+  the KYB object-storage enrichment (preview PDFs, owner documents, revalidations, review dates).
+  The pre-write audit fails the run before any row and the post-seed audit is real SQL over every
+  generated table.
+- Item / approval: n/a — identical data, one generator at a time.
+
+## DEV-090 Synthetic seeder enrichment uses the routed vault client
+- Date / task: 2026-11-29 / P9-T06
+- TS source: `prisma/syntheticSeeder/sync/{enrichKybDocuments,attachReconciliationStatements}.ts`
+- What Rust does: `synthetic_seed::objstore` builds the same client the routes use
+  (`OBJECT_STORAGE_DAEMON_URL` mTLS, otherwise `OBJECT_STORAGE_ROOT_DIR`, otherwise the development
+  root with the `DATABASE_URL`-derived dev KEK; production refuses the local fallback). It stages
+  the STAGING row before the pgos1 blob, binds the `KYB_DOCUMENT`/`RECON_RUN` lock and promotes
+  with the namespace retention; an INFECTED synthetic document is quarantined like a live scan.
+  Two observable differences: the generator-08 notice channel is the first matching template
+  channel (TS picks one at random; every generated row still matches a real template), and the
+  DB-gated test intentionally leaves its `storage_objects`/locks behind because
+  `storage_object_locks` is append-only and the synthetic objects are tagged
+  `metadata.synthetic = true` instead of being deleted.
+- Item / approval: n/a — same vault semantics; recorded for the parity harness.
+
+## DEV-088 Gateway suite results are deterministic, not a mock server
+- Date / task: 2026-11-29 / P7-T07
+- TS source: `MockGatewayServer`, `GoLiveGateValidator`
+- What Rust does: the 15-scenario gateway suite returns the fixed per-scenario results the TS mock
+  produces, without opening a fake listener; the go-live gates, evidence rows and audit are real.
+- Item / approval: n/a — same report for the same input.
+
+## DEV-089 Additional routes keep their precise 501 instead of a fake success
+- Date / task: 2026-11-29 / P7/P8
+- What Rust does: gateway AI transcript/spec verify/import, credential/route probes, report asset
+  ZIPs, XSD authoring/compile/simulate, and regulatory XML/XLSX/DOCX output answer
+  `501 NOT_IMPLEMENTED_ROUTE` with `{artifact, dependency}` until the renderer/transport exists.
+  No money, case or audit state is changed by a refused authoring request.
+- Item / approval: n/a — fail closed.
+
+## DEV-090 KYB document bytes come from the vault row, not a dropped ciphertext column
+- Date / task: 2026-11-29 / P6 worker ports
+- TS source: `core-back/lib/objectStorageSdk/index.ts:743-812` (`readForScan`, `applyScanVerdict`)
+- What TS does: reads `storageObject` by id, decrypts with the in-process object-storage SDK and
+  writes the AV verdict into the same row inside one transaction.
+- What Rust does: `worker_ports::kyb::ObjectStorageKybContentSource` reads the same row through
+  `pg_objstore` (`RemoteMtlsBlobStore` or `FsBlobStore` + `KekKeyring`, `pgos1`) and reproduces the
+  guards, promotion and quarantine SQL. A document without `storage_object_id` is searched by its
+  shared `storage_key`; the pre-v36 `kyb_documents.content_ciphertext` column was dropped by schema
+  36, so no byte source remains and the worker reports "no shared object-storage content".
+- Item / approval: n/a — same observable verdict; the legacy path fails closed.
+
+## DEV-091 Baseline report outputs are rendered by a fixed writer, not the generic XSD engine
+- Date / task: 2026-11-29 / P6 worker ports
+- TS source: `ReportGenerationService.ts`, `XsdXmlGenerator.ts`, `baselineSchemas.ts`
+- What TS does: compiles the stored XSD AST, resolves mapping blueprints (including code maps and
+  transforms) and renders any schema; PORTAL/PDF/DOCX renderers are separate modules.
+- What Rust does: the four provisional baselines (STR/LTR XML, PSP-M/AML-Q/AML-A XLSX + LTR
+  supporting workbook) are rendered by `pg_compliance::baseline` (fixed goAML shape) and
+  `pg_office::render_workbook` (`rust_xlsxwriter`). XML validation is a safe parse plus the
+  provisional-schema state, not a full XSD validation; a DOCX or an unbounded custom schema stores a
+  `NOT_GENERATED` output with an explicit error.
+- Item / approval: n/a — the provisional schemas cannot file (`REPORT_SCHEMA_NOT_CONFIRMED`); a
+  confirmed custom schema still needs the generic generator (P8 follow-up).
+
+## DEV-092 AuditShipperWorker is a cluster singleton
+- Date / task: 2026-11-29 / P6 AuditShipper
+- TS source: `core-back/lib/storageEngine/outboxWorkers.ts:972-1166`
+- What TS does: every core node starts the shipper; a `lease_until` claim makes the batches safe.
+- What Rust does: the same lease claim, append and mark, registered as a singleton (`worker:
+  AuditShipperWorker` advisory lock) to keep the append order obvious. The lease still makes a
+  manual second shipper safe, and the row id is the append idempotency key.
+- Item / approval: n/a — observable effect is identical; the singleton is an operational choice.
+
+## DEV-093 `rust_xlsxwriter` 0.104 is a workspace dependency
+- Date / task: 2026-11-29 / P8-T03
+- TS source: `core-back/lib/xlsx/regulatoryWorkbook.ts` (`xlsx`/ExcelJS output)
+- What the plan said: XLSX rendering was a later step; no crate was pinned.
+- What Rust does: `pg-office::render_workbook` uses `rust_xlsxwriter` 0.104 (already present in the
+  build image cache). A numeric cell keeps its exact decimal string through the pipeline and is
+  converted to the Excel number only at the cell boundary, exactly like the TypeScript workbook
+  (Excel stores an IEEE double); money arithmetic never sees an `f64`.
+- Item / approval: coordinator permission for the workspace dependency; recorded here.
+

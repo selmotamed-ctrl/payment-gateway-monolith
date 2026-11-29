@@ -1,11 +1,12 @@
 //! Body limits (chapter 2 §2).
 //!
 //! Core raw-body routes are matched before JSON parsing; report-engine JSON routes get 24 MB and
-//! every other JSON route 1 MB. Limits are decimal MB like Express `bytes` defaults written by TS.
+//! every other JSON route 1 MB. Limits use the binary MB of the `bytes` package Express/body-parser
+//! uses (`1mb` = 1,048,576 bytes), so the TS limit strings are reproduced exactly.
 
 #![forbid(unsafe_code)]
 
-pub const MB: u64 = 1_000_000;
+pub const MB: u64 = 1024 * 1024;
 
 pub const MAX_JSON_BODY_BYTES_DEFAULT: u64 = MB;
 pub const REPORT_ENGINE_JSON_LIMIT: u64 = 24 * MB;

@@ -29,6 +29,7 @@
 
 mod catalog;
 mod progress;
+mod writes;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +60,7 @@ const EXPORT_CHECKLIST: &[&str] = &[
 /// Routes owned by this module.
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    vec![
+    let mut routes = vec![
         route(
             "/internal/admin/academy/progress",
             "core-back/api/internal/academy.ts:116",
@@ -85,7 +86,9 @@ pub fn routes() -> Vec<MountedRoute> {
             "core-back/api/internal/academy.ts:220",
             team_export,
         ),
-    ]
+    ];
+    routes.extend(writes::routes());
+    routes
 }
 
 fn route(path: &str, ts_origin: &str, handler: CustomHandler) -> MountedRoute {

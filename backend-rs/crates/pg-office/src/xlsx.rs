@@ -396,6 +396,117 @@ fn validate_sheet_name(name: &str) -> Result<(), OfficeError> {
     Ok(())
 }
 
+/// Renders the workbook to the bytes Excel opens (`rust_xlsxwriter`).
+///
+/// The workbook is validated first ([`validate_workbook`]), so an unknown column or a missing
+/// required cell fails before any bytes are produced. Sheets are written in `order`; the header row
+/// is frozen and the column widths come from the declared `width` (default 24).
+///
+/// A `number` cell carries its exact decimal string through the pipeline; only the final Excel cell
+/// conversion is `f64`, exactly like the TypeScript writer (Excel itself stores an IEEE double). The
+/// canonical value of a report output stays the encrypted decimal text.
+///
+/// # Errors
+/// [`OfficeError`] for an invalid workbook or a writer failure.
+pub fn render_workbook(sheets: &[XlsxSheet]) -> Result<Vec<u8>, OfficeError> {
+    use rust_xlsxwriter::{Format, Workbook};
+
+    validate_workbook(sheets)?;
+    let mut ordered: Vec<&XlsxSheet> = sheets.iter().collect();
+    ordered.sort_by_key(|sheet| sheet.order);
+
+    let mut workbook = Workbook::new();
+    let header = Format::new().set_bold();
+    for sheet in ordered {
+        let worksheet = workbook.add_worksheet();
+        worksheet
+            .set_name(sheet.name.as_str())
+            .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
+        for (index, _column) in sheet.columns.iter().enumerate() {
+            let column = u16::try_from(index).map_err(|_| {
+                OfficeError::XlsxRender("a sheet has more than 65535 columns".to_owned())
+            })?;
+            worksheet
+                .write_string_with_format(0, column, column_header(sheet, index), &header)
+                .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
+            worksheet
+                .set_column_width(column, f64::from(column_width(sheet, index)))
+                .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
+        }
+        worksheet
+            .set_freeze_panes(1, 0)
+            .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
+        for (row_index, row) in sheet.rows.iter().enumerate() {
+            let row_index = u32::try_from(row_index + 1)
+                .map_err(|_| OfficeError::XlsxRender("a sheet has too many rows".to_owned()))?;
+            for (column_index, column) in sheet.columns.iter().enumerate() {
+                let column_index = u16::try_from(column_index).map_err(|_| {
+                    OfficeError::XlsxRender("a sheet has more than 65535 columns".to_owned())
+                })?;
+                let Some(cell) = row.get(&column.key) else {
+                    continue;
+                };
+                if cell.kind == XlsxCellKind::Empty || cell.text.is_empty() {
+                    continue;
+                }
+                let written = match cell.kind {
+                    XlsxCellKind::Number => match cell.text.trim().parse::<f64>() {
+                        Ok(number) => worksheet.write_number(row_index, column_index, number),
+                        Err(_) => {
+                            worksheet.write_string(row_index, column_index, cell.text.as_str())
+                        }
+                    },
+                    XlsxCellKind::Boolean => worksheet.write_boolean(
+                        row_index,
+                        column_index,
+                        cell.text.eq_ignore_ascii_case("true"),
+                    ),
+                    XlsxCellKind::Text | XlsxCellKind::Date | XlsxCellKind::Empty => {
+                        worksheet.write_string(row_index, column_index, cell.text.as_str())
+                    }
+                };
+                written.map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
+            }
+        }
+        if !sheet.totals.is_empty() {
+            let total_row = u32::try_from(sheet.rows.len() + 1)
+                .map_err(|_| OfficeError::XlsxRender("a sheet has too many rows".to_owned()))?;
+            for total in &sheet.totals {
+                let index = sheet
+                    .columns
+                    .iter()
+                    .position(|column| column.key == total.column)
+                    .unwrap_or(0);
+                let column_index = u16::try_from(index).map_err(|_| {
+                    OfficeError::XlsxRender("a sheet has more than 65535 columns".to_owned())
+                })?;
+                worksheet
+                    .write_string_with_format(total_row, column_index, "TOTAL", &header)
+                    .map_err(|error| OfficeError::XlsxRender(error.to_string()))?;
+            }
+        }
+    }
+    workbook
+        .save_to_buffer()
+        .map_err(|error| OfficeError::XlsxRender(error.to_string()))
+}
+
+fn column_header(sheet: &XlsxSheet, index: usize) -> &str {
+    sheet
+        .columns
+        .get(index)
+        .map(|column| column.header.as_str())
+        .unwrap_or_default()
+}
+
+fn column_width(sheet: &XlsxSheet, index: usize) -> u16 {
+    sheet
+        .columns
+        .get(index)
+        .and_then(|column| column.width)
+        .unwrap_or(24)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,5 +683,40 @@ mod tests {
         assert!(!XlsxColumnType::Text.is_numeric());
         assert_eq!(XLSX_SCHEMA_VERSION, 1);
         assert_eq!(MAX_SHEET_NAME_CHARS, 31);
+    }
+
+    #[test]
+    fn the_renderer_writes_a_real_xlsx_workbook() {
+        let sheets = vec![payments_sheet(), {
+            let mut summary = XlsxSheet::new(
+                "Summary",
+                0,
+                vec![
+                    XlsxColumn::new("metric", "Metric", XlsxColumnType::Text).required(),
+                    XlsxColumn::new("value", "Value", XlsxColumnType::Number),
+                ],
+            );
+            summary.rows = vec![XlsxRow::new()
+                .with("metric", XlsxCell::text("Attempts"))
+                .with("value", XlsxCell::number("120"))];
+            summary
+        }];
+        let bytes = render_workbook(&sheets).expect("workbook renders");
+        assert!(bytes.starts_with(b"PK"), "an xlsx is a zip container");
+        assert!(bytes.len() > 2_000, "the workbook has content");
+    }
+
+    #[test]
+    fn the_renderer_refuses_an_invalid_workbook_before_writing() {
+        let mut sheet = payments_sheet();
+        sheet.rows.push(
+            XlsxRow::new()
+                .with("attempts", XlsxCell::number("1"))
+                .with("unknown", XlsxCell::text("x")),
+        );
+        assert!(matches!(
+            render_workbook(&[sheet]),
+            Err(OfficeError::UnknownColumn { .. })
+        ));
     }
 }

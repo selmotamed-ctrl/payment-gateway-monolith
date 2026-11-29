@@ -35,18 +35,18 @@ use pg_http::ApiError;
 const MONEY_SCALE: u32 = 4;
 
 /// One commission profile with the pricing columns `buildBreakdown` reads.
-struct ProfileFees {
-    calc_type: String,
-    flat_fee: Decimal,
-    percentage_rate: Decimal,
-    min_fee: Decimal,
-    max_fee: Option<Decimal>,
-    tiers_json: Option<Value>,
-    rounding_mode: Option<String>,
+pub(super) struct ProfileFees {
+    pub(super) calc_type: String,
+    pub(super) flat_fee: Decimal,
+    pub(super) percentage_rate: Decimal,
+    pub(super) min_fee: Decimal,
+    pub(super) max_fee: Option<Decimal>,
+    pub(super) tiers_json: Option<Value>,
+    pub(super) rounding_mode: Option<String>,
 }
 
 /// `CommissionBreakdown`.
-struct Breakdown {
+pub(super) struct Breakdown {
     commission: String,
     payer_surcharge: String,
     total_charged: String,
@@ -55,6 +55,11 @@ struct Breakdown {
 }
 
 impl Breakdown {
+    #[must_use]
+    pub(super) fn api_json(&self) -> Value {
+        self.json()
+    }
+
     fn json(&self) -> Value {
         json!({
             "commission": self.commission,
@@ -234,7 +239,7 @@ pub(super) fn pay_link<'a>(
     })
 }
 
-async fn load_rail_fields(
+pub(super) async fn load_rail_fields(
     pool: &PgPool,
     rail_ids: &[Uuid],
 ) -> Result<Vec<(Uuid, Value)>, ApiError> {
@@ -286,7 +291,7 @@ async fn load_rail_fields(
         .collect()
 }
 
-async fn load_profile_fees(
+pub(super) async fn load_profile_fees(
     pool: &PgPool,
     visible: &VisibleResult,
 ) -> Result<std::collections::HashMap<Uuid, ProfileFees>, ApiError> {
@@ -418,7 +423,7 @@ fn fallback_breakdown(link: &super::LoadedLink) -> Breakdown {
 }
 
 /// `buildBreakdown` (`checkout.ts:479`).
-fn build_breakdown(link: &super::LoadedLink, fees: &ProfileFees) -> Breakdown {
+pub(super) fn build_breakdown(link: &super::LoadedLink, fees: &ProfileFees) -> Breakdown {
     let amount = link
         .amount
         .round_dp_with_strategy(MONEY_SCALE, RoundingStrategy::MidpointAwayFromZero);

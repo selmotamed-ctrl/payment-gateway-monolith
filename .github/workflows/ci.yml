@@ -48,6 +48,11 @@ jobs:
         run: bun backend-rs/tools/golden/check.ts
       - name: Generated Prisma types are current (P0-T05)
         run: bun backend-rs/tools/codegen/gen.ts --check
+      - name: Install core-back (seed snapshot generator imports the TS seed sources)
+        working-directory: core-back
+        run: bun install --frozen-lockfile
+      - name: Seed snapshots are current (P9-T05)
+        run: bun backend-rs/tools/seed-snapshot/gen.ts --check
 
   rust:
     runs-on: ubuntu-latest

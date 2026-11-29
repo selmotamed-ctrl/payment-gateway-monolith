@@ -10,9 +10,12 @@
 //! - [`incidents`] — the incident state machine, postmortem rules and responders (`incidents.ts`).
 //! - [`context`] — the canonical report context with camelCase serde names and the
 //!   gateway/environment/currency totals.
+//! - [`baseline`] — the four provisional CBL baseline returns: context construction and the
+//!   STR/LTR goAML XML writer (the PSP-M/AML-Q/AML-A workbooks are rendered by `pg-office`).
 //!
-//! Deliberately not here yet: the XSD→XML generator (bindings/blueprints), the XLSX/DOCX writers
-//! (structures live in `pg-office`), filing adapters and the rule evaluator (P8-T03 follow-ups).
+//! Deliberately not here yet: the generic XSD→XML generator (bindings/blueprints), the XLSX/DOCX
+//! writers (structures and renderer live in `pg-office`), filing adapters and the rule evaluator
+//! (P8-T03 follow-ups).
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -20,12 +23,17 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+pub mod baseline;
 pub mod context;
 pub mod gate;
 pub mod incidents;
 pub mod periods;
 pub mod xml;
 
+pub use baseline::{
+    build_context, context_json, funds_code, payload_transactions, render_xml, transaction_rows,
+    BaselineError, BaselineKind, LTR_NAMESPACE, STR_NAMESPACE,
+};
 pub use context::{
     money4, Aggregates, AmlCaseContext, CanonicalReportContext, CurrencyTotals, GatewayTotals,
     InstitutionContext, MerchantContext, ReportContextReport, SummaryRow, TransactionContext,

@@ -60,6 +60,7 @@ mod settings;
 mod storage;
 mod system;
 mod users;
+mod writes;
 
 use pg_http::{Authn, Channel, Policy};
 
@@ -111,7 +112,7 @@ fn route(
 /// Routes owned by this module.
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    vec![
+    let mut routes = vec![
         route(
             "GET",
             "/internal/admin/stats/recent-activity",
@@ -266,7 +267,9 @@ pub fn routes() -> Vec<MountedRoute> {
             STORAGE_AUTHORITIES,
             Handler::Custom(storage::access_logs_handler),
         ),
-    ]
+    ];
+    routes.extend(writes::routes());
+    routes
 }
 
 #[cfg(test)]
@@ -410,9 +413,8 @@ mod tests {
     #[test]
     fn every_route_is_a_get_with_an_exact_ts_origin() {
         let routes = routes();
-        assert_eq!(routes.len(), 22);
-        for route in &routes {
-            assert_eq!(route.policy.method, "GET");
+        assert_eq!(routes.len(), 25);
+        for route in routes.iter().filter(|route| route.policy.method == "GET") {
             assert_eq!(route.policy.channel, pg_http::Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);
             assert_eq!(route.guard, PrincipalGuard::Staff);

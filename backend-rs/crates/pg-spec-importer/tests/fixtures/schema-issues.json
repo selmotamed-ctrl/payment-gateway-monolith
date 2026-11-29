@@ -1,0 +1,4993 @@
+[
+  {
+    "name": "valid",
+    "success": true,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "data": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "country": "LY",
+        "aliases": [],
+        "kind": "DIRECT",
+        "risk_class": "NORMAL"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ],
+          "inbound_ip_allowlist": [],
+          "enabled": true
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ],
+          "inbound_ip_allowlist": [],
+          "enabled": true
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "required_credentials": [],
+      "settings": {
+        "amount_scale": 1,
+        "amount_precision": 2,
+        "amount_rounding": "NONE",
+        "amount_format": "STRING_DECIMAL",
+        "reference_format": {},
+        "session_ttl_seconds": 1200,
+        "otp_ttl_seconds": 300,
+        "otp_resend_cooldown_seconds": 60,
+        "max_otp_attempts": 3,
+        "supports_status_check": true,
+        "supports_idempotency_key": false,
+        "supports_cancel": true,
+        "timeout_ms": 15000,
+        "max_response_bytes": 2097152,
+        "gateway_timezone": "Africa/Tripoli"
+      },
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL",
+        "currency": "LYD",
+        "capabilities": {
+          "refund": false,
+          "partial_refund": false,
+          "void": false,
+          "capture": false,
+          "recurring": false
+        }
+      },
+      "rail_fields": [],
+      "rail_route": {
+        "credential_policy": "PLATFORM",
+        "priority": 100,
+        "routing_strategy": "EFFECTIVE_COST",
+        "weight": 100,
+        "cost_model": {
+          "calc_type": "FLAT",
+          "accrue_fee_at_confirm": false
+        },
+        "mismatch_policy": {
+          "tolerance_amount": "0.0000",
+          "underpay_action": "ACCEPT",
+          "overpay_action": "ACCEPT"
+        },
+        "min_amount": "0.0001",
+        "scope": {}
+      },
+      "crypto_profiles": [],
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "order_index": 0,
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "side_effect": "READ_ONLY",
+              "retry_policy": "SAFE",
+              "point_of_no_return": false,
+              "idempotency_config": {
+                "mode": "NONE"
+              },
+              "parameters": [],
+              "outputs": [],
+              "status_rules": []
+            }
+          ]
+        }
+      ],
+      "confirmation_channels": [],
+      "error_maps": [],
+      "status_rules": [],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "request": {},
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": []
+  },
+  {
+    "name": "missing_gateway",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_type",
+        "path": [
+          "gateway"
+        ],
+        "message": "Invalid input: expected object, received undefined"
+      }
+    ]
+  },
+  {
+    "name": "bad_spec_version",
+    "success": false,
+    "input": {
+      "spec_version": "2.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "spec_version"
+        ],
+        "message": "Invalid input: expected \"1.0\""
+      }
+    ]
+  },
+  {
+    "name": "unknown_root_key",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "extra": 1
+    },
+    "issues": [
+      {
+        "code": "unrecognized_keys",
+        "path": [],
+        "message": "Unrecognized key: \"extra\""
+      }
+    ]
+  },
+  {
+    "name": "gateway_code_uppercase",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "Acme",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_format",
+        "path": [
+          "gateway",
+          "code"
+        ],
+        "message": "must be a lowercase slug"
+      }
+    ]
+  },
+  {
+    "name": "gateway_code_short",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "a",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "gateway",
+          "code"
+        ],
+        "message": "Too small: expected string to have >=2 characters"
+      }
+    ]
+  },
+  {
+    "name": "gateway_unknown_key",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT",
+        "bogus": true
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "unrecognized_keys",
+        "path": [
+          "gateway"
+        ],
+        "message": "Unrecognized key: \"bogus\""
+      }
+    ]
+  },
+  {
+    "name": "gateway_missing_name",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_type",
+        "path": [
+          "gateway",
+          "name"
+        ],
+        "message": "Invalid input: expected string, received undefined"
+      }
+    ]
+  },
+  {
+    "name": "country_long",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT",
+        "country": "LBY"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_big",
+        "path": [
+          "gateway",
+          "country"
+        ],
+        "message": "Too big: expected string to have exactly 2 characters"
+      }
+    ]
+  },
+  {
+    "name": "environments_empty",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "environments"
+        ],
+        "message": "Too small: expected array to have >=1 items"
+      }
+    ]
+  },
+  {
+    "name": "environment_bad_url",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "http://insecure.example"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "custom",
+        "path": [
+          "environments",
+          0,
+          "base_urls",
+          "api"
+        ],
+        "message": "must be an absolute https:// URL"
+      }
+    ]
+  },
+  {
+    "name": "environment_url_private",
+    "success": true,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://127.0.0.1"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "data": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "country": "LY",
+        "aliases": [],
+        "kind": "DIRECT",
+        "risk_class": "NORMAL"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://127.0.0.1"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ],
+          "inbound_ip_allowlist": [],
+          "enabled": true
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ],
+          "inbound_ip_allowlist": [],
+          "enabled": true
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "required_credentials": [],
+      "settings": {
+        "amount_scale": 1,
+        "amount_precision": 2,
+        "amount_rounding": "NONE",
+        "amount_format": "STRING_DECIMAL",
+        "reference_format": {},
+        "session_ttl_seconds": 1200,
+        "otp_ttl_seconds": 300,
+        "otp_resend_cooldown_seconds": 60,
+        "max_otp_attempts": 3,
+        "supports_status_check": true,
+        "supports_idempotency_key": false,
+        "supports_cancel": true,
+        "timeout_ms": 15000,
+        "max_response_bytes": 2097152,
+        "gateway_timezone": "Africa/Tripoli"
+      },
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL",
+        "currency": "LYD",
+        "capabilities": {
+          "refund": false,
+          "partial_refund": false,
+          "void": false,
+          "capture": false,
+          "recurring": false
+        }
+      },
+      "rail_fields": [],
+      "rail_route": {
+        "credential_policy": "PLATFORM",
+        "priority": 100,
+        "routing_strategy": "EFFECTIVE_COST",
+        "weight": 100,
+        "cost_model": {
+          "calc_type": "FLAT",
+          "accrue_fee_at_confirm": false
+        },
+        "mismatch_policy": {
+          "tolerance_amount": "0.0000",
+          "underpay_action": "ACCEPT",
+          "overpay_action": "ACCEPT"
+        },
+        "min_amount": "0.0001",
+        "scope": {}
+      },
+      "crypto_profiles": [],
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "order_index": 0,
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "side_effect": "READ_ONLY",
+              "retry_policy": "SAFE",
+              "point_of_no_return": false,
+              "idempotency_config": {
+                "mode": "NONE"
+              },
+              "parameters": [],
+              "outputs": [],
+              "status_rules": []
+            }
+          ]
+        }
+      ],
+      "confirmation_channels": [],
+      "error_maps": [],
+      "status_rules": [],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "request": {},
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": []
+  },
+  {
+    "name": "environment_missing_base_urls",
+    "success": true,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "data": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "country": "LY",
+        "aliases": [],
+        "kind": "DIRECT",
+        "risk_class": "NORMAL"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {},
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ],
+          "inbound_ip_allowlist": [],
+          "enabled": true
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ],
+          "inbound_ip_allowlist": [],
+          "enabled": true
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "required_credentials": [],
+      "settings": {
+        "amount_scale": 1,
+        "amount_precision": 2,
+        "amount_rounding": "NONE",
+        "amount_format": "STRING_DECIMAL",
+        "reference_format": {},
+        "session_ttl_seconds": 1200,
+        "otp_ttl_seconds": 300,
+        "otp_resend_cooldown_seconds": 60,
+        "max_otp_attempts": 3,
+        "supports_status_check": true,
+        "supports_idempotency_key": false,
+        "supports_cancel": true,
+        "timeout_ms": 15000,
+        "max_response_bytes": 2097152,
+        "gateway_timezone": "Africa/Tripoli"
+      },
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL",
+        "currency": "LYD",
+        "capabilities": {
+          "refund": false,
+          "partial_refund": false,
+          "void": false,
+          "capture": false,
+          "recurring": false
+        }
+      },
+      "rail_fields": [],
+      "rail_route": {
+        "credential_policy": "PLATFORM",
+        "priority": 100,
+        "routing_strategy": "EFFECTIVE_COST",
+        "weight": 100,
+        "cost_model": {
+          "calc_type": "FLAT",
+          "accrue_fee_at_confirm": false
+        },
+        "mismatch_policy": {
+          "tolerance_amount": "0.0000",
+          "underpay_action": "ACCEPT",
+          "overpay_action": "ACCEPT"
+        },
+        "min_amount": "0.0001",
+        "scope": {}
+      },
+      "crypto_profiles": [],
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "order_index": 0,
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "side_effect": "READ_ONLY",
+              "retry_policy": "SAFE",
+              "point_of_no_return": false,
+              "idempotency_config": {
+                "mode": "NONE"
+              },
+              "parameters": [],
+              "outputs": [],
+              "status_rules": []
+            }
+          ]
+        }
+      ],
+      "confirmation_channels": [],
+      "error_maps": [],
+      "status_rules": [],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "request": {},
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": []
+  },
+  {
+    "name": "environment_bad_env",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "STAGING",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "environments",
+          0,
+          "env"
+        ],
+        "message": "Invalid option: expected one of \"SANDBOX\"|\"LIVE\""
+      }
+    ]
+  },
+  {
+    "name": "auth_empty",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "auth"
+        ],
+        "message": "Too small: expected array to have >=1 items"
+      }
+    ]
+  },
+  {
+    "name": "auth_bad_method",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "OAUTH",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "auth",
+          0,
+          "method"
+        ],
+        "message": "Invalid option: expected one of \"NONE\"|\"API_KEY\"|\"PERMANENT_TOKEN\"|\"TOKEN_ENDPOINT\"|\"REFRESH_TOKEN\"|\"USERNAME_PASSWORD\"|\"BASIC\"|\"REQUEST_SIGNATURE\"|\"OAUTH2_CLIENT_CREDENTIALS\"|\"MUTUAL_TLS\""
+      }
+    ]
+  },
+  {
+    "name": "auth_missing_apply",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "auth",
+          0,
+          "apply"
+        ],
+        "message": "Invalid option: expected one of \"HEADER\"|\"QUERY\"|\"BODY\""
+      }
+    ]
+  },
+  {
+    "name": "auth_token_endpoint_http",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "TOKEN_ENDPOINT",
+          "apply": "HEADER",
+          "token_endpoint": "http://x.example"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "custom",
+        "path": [
+          "auth",
+          0,
+          "token_endpoint"
+        ],
+        "message": "must be an absolute https:// URL"
+      }
+    ]
+  },
+  {
+    "name": "credential_key_too_long",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "required_credentials": [
+        {
+          "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_big",
+        "path": [
+          "required_credentials",
+          0,
+          "key"
+        ],
+        "message": "Too big: expected string to have <=64 characters"
+      }
+    ]
+  },
+  {
+    "name": "credential_empty_key",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "required_credentials": [
+        {
+          "key": ""
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "required_credentials",
+          0,
+          "key"
+        ],
+        "message": "Too small: expected string to have >=1 characters"
+      }
+    ]
+  },
+  {
+    "name": "credential_bad_type",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "required_credentials": [
+        {
+          "key": "a",
+          "type": "FILE"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "required_credentials",
+          0,
+          "type"
+        ],
+        "message": "Invalid option: expected one of \"HEADER\"|\"QUERY\"|\"BODY\"|\"CERTIFICATE\""
+      }
+    ]
+  },
+  {
+    "name": "settings_bad_scale",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "settings": {
+        "amount_scale": 10000
+      }
+    },
+    "issues": [
+      {
+        "code": "invalid_union",
+        "path": [
+          "settings",
+          "amount_scale"
+        ],
+        "message": "Invalid input"
+      }
+    ]
+  },
+  {
+    "name": "settings_scale_not_int",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "settings": {
+        "amount_scale": 100.5
+      }
+    },
+    "issues": [
+      {
+        "code": "invalid_union",
+        "path": [
+          "settings",
+          "amount_scale"
+        ],
+        "message": "Invalid input"
+      }
+    ]
+  },
+  {
+    "name": "settings_ttl_small",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "settings": {
+        "session_ttl_seconds": 1
+      }
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "settings",
+          "session_ttl_seconds"
+        ],
+        "message": "Too small: expected number to be >=30"
+      }
+    ]
+  },
+  {
+    "name": "rail_missing",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_type",
+        "path": [
+          "rail"
+        ],
+        "message": "Invalid input: expected object, received undefined"
+      }
+    ]
+  },
+  {
+    "name": "rail_bad_collection",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "CASH"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "rail",
+          "collection_mode"
+        ],
+        "message": "Invalid option: expected one of \"OTP_PULL\"|\"REDIRECT\"|\"EMBEDDED\"|\"PUSH_APPROVAL\"|\"QR_DISPLAY\"|\"PAY_CODE\"|\"DEEP_LINK\"|\"MANUAL\"|\"HYBRID\""
+      }
+    ]
+  },
+  {
+    "name": "rail_currency_long",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL",
+        "currency": "LYDD"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_big",
+        "path": [
+          "rail",
+          "currency"
+        ],
+        "message": "Too big: expected string to have exactly 3 characters"
+      }
+    ]
+  },
+  {
+    "name": "rail_field_bad_regex",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "rail_fields": [
+        {
+          "key": "Phone",
+          "type": "PHONE",
+          "label_ar": "ه",
+          "label_en": "P"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_format",
+        "path": [
+          "rail_fields",
+          0,
+          "key"
+        ],
+        "message": "must be snake_case"
+      }
+    ]
+  },
+  {
+    "name": "rail_field_bad_type",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "rail_fields": [
+        {
+          "key": "phone",
+          "type": "EMAIL",
+          "label_ar": "ه",
+          "label_en": "P"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "rail_fields",
+          0,
+          "type"
+        ],
+        "message": "Invalid option: expected one of \"PHONE\"|\"NUMBER\"|\"STRING\"|\"OTP\"|\"BIRTH_YEAR\"|\"CARD_NUMBER\"|\"PAN\"|\"WALLET_ID\"|\"FROM_LIST\""
+      }
+    ]
+  },
+  {
+    "name": "rail_route_bad_decimal",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "rail_route": {
+        "min_amount": "1,5"
+      }
+    },
+    "issues": [
+      {
+        "code": "invalid_format",
+        "path": [
+          "rail_route",
+          "min_amount"
+        ],
+        "message": "must be a decimal string"
+      }
+    ]
+  },
+  {
+    "name": "rail_route_cost_bad_type",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "rail_route": {
+        "cost_model": {
+          "calc_type": "MAGIC"
+        }
+      }
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "rail_route",
+          "cost_model",
+          "calc_type"
+        ],
+        "message": "Invalid option: expected one of \"FLAT\"|\"PERCENTAGE\"|\"TIERED\"|\"HYBRID\""
+      }
+    ]
+  },
+  {
+    "name": "crypto_profile_bad_algorithm",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "crypto_profiles": [
+        {
+          "name": "p",
+          "purpose": "OUTBOUND_SIGN",
+          "algorithm": "MD5",
+          "canonicalization_mode": "RAW_BODY"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "crypto_profiles",
+          0,
+          "algorithm"
+        ],
+        "message": "Invalid option: expected one of \"HMAC_SHA256\"|\"HMAC_SHA512\"|\"RSA_SHA256\"|\"SHA256\""
+      }
+    ]
+  },
+  {
+    "name": "crypto_profile_missing_canon",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "crypto_profiles": [
+        {
+          "name": "p",
+          "purpose": "OUTBOUND_SIGN",
+          "algorithm": "SHA256"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "crypto_profiles",
+          0,
+          "canonicalization_mode"
+        ],
+        "message": "Invalid option: expected one of \"SORTED_KEY_VALUE_AMP\"|\"SORTED_VALUES_HASH\"|\"TEMPLATE_STRING\"|\"JSON_CANONICAL\"|\"RAW_BODY\"|\"TIMESTAMP_DOT_RAW_BODY\""
+      }
+    ]
+  },
+  {
+    "name": "flows_empty",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "flows"
+        ],
+        "message": "Too small: expected array to have >=1 items"
+      }
+    ]
+  },
+  {
+    "name": "flow_zero_steps",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": []
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "flows",
+          0,
+          "steps"
+        ],
+        "message": "Too small: expected array to have >=1 items"
+      }
+    ]
+  },
+  {
+    "name": "flow_bad_phase",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "CONFIRM",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "phase"
+        ],
+        "message": "Invalid option: expected one of \"CREDENTIAL_CHECK\"|\"PRE_INITIATE\"|\"INITIATE\"|\"SUBMIT\"|\"VERIFY\"|\"CANCEL\"|\"REFUND\"|\"VOID\"|\"CAPTURE\"|\"SETTLEMENT_FETCH\""
+      }
+    ]
+  },
+  {
+    "name": "step_bad_type",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "SLEEP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "type"
+        ],
+        "message": "Invalid option: expected one of \"HTTP\"|\"COMPUTE\"|\"RENDER\"|\"WAIT\"|\"ASSERT\"|\"BRANCH\""
+      }
+    ]
+  },
+  {
+    "name": "step_bad_id",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "Verify Phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_format",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "id"
+        ],
+        "message": "must be a slug"
+      }
+    ]
+  },
+  {
+    "name": "step_http_bad_method",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "HEAD",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "method"
+        ],
+        "message": "Invalid option: expected one of \"GET\"|\"POST\"|\"PUT\"|\"PATCH\"|\"DELETE\""
+      }
+    ]
+  },
+  {
+    "name": "step_timeout_small",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "timeout_ms": 10
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "timeout_ms"
+        ],
+        "message": "Too small: expected number to be >=500"
+      }
+    ]
+  },
+  {
+    "name": "step_parameter_bad_place",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "parameters": [
+                {
+                  "place": "COOKIE",
+                  "key": "a",
+                  "source": "ATTEMPT"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "parameters",
+          0,
+          "place"
+        ],
+        "message": "Invalid option: expected one of \"HEADERS\"|\"QUERY\"|\"PATH\"|\"BODY\"|\"FORM\"|\"MULTIPART\"|\"XML\""
+      }
+    ]
+  },
+  {
+    "name": "step_parameter_bad_source",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "parameters": [
+                {
+                  "place": "BODY",
+                  "key": "a",
+                  "source": "MAGIC"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "parameters",
+          0,
+          "source"
+        ],
+        "message": "Invalid option: expected one of \"GATEWAY_META\"|\"ROUTE_META\"|\"CREDENTIAL\"|\"ATTEMPT\"|\"CUSTOMER_FIELD\"|\"STATE\"|\"PREVIOUS_RESPONSE\"|\"URLS\"|\"CLIENT_CONTEXT\"|\"CONSTANT\"|\"NOW\"|\"RANDOM\"|\"COMPUTED\"|\"CRYPTO_SIGNATURE\""
+      }
+    ]
+  },
+  {
+    "name": "step_parameter_bad_transform",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "parameters": [
+                {
+                  "place": "BODY",
+                  "key": "a",
+                  "source": "ATTEMPT",
+                  "transforms": [
+                    {
+                      "op": "explode"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "parameters",
+          0,
+          "transforms",
+          0,
+          "op"
+        ],
+        "message": "Invalid option: expected one of \"scale\"|\"MUL_INT\"|\"DIV_DECIMAL\"|\"round\"|\"format_decimal\"|\"to_int\"|\"to_number\"|\"to_string\"|\"concat\"|\"template\"|\"lowercase\"|\"uppercase\"|\"trim\"|\"pad_left\"|\"pad_right\"|\"substring\"|\"mask\"|\"prepend\"|\"arabic_digits_to_ascii\"|\"phone_normalize\"|\"sort_keys\"|\"values_only\"|\"join_pairs\"|\"format_date\"|\"epoch_seconds\"|\"epoch_millis\"|\"uuid\"|\"numeric_random\"|\"base64_encode\"|\"hex_lower\"|\"hex_upper\"|\"url_encode\"|\"json_encode\"|\"xml_escape\"|\"sha256\"|\"sha512\"|\"hmac_sha256\"|\"hmac_sha512\"|\"rsa_sha256_sign\""
+      }
+    ]
+  },
+  {
+    "name": "step_output_bad_store",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "outputs": [
+                {
+                  "name": "a",
+                  "store_as": "NOWHERE"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "outputs",
+          0,
+          "store_as"
+        ],
+        "message": "Invalid option: expected one of \"STATE\"|\"PUBLIC\"|\"SETTLED_AMOUNT\"|\"PROVIDER_FEE\"|\"PROVIDER_REF\"|\"NETWORK_REF\""
+      }
+    ]
+  },
+  {
+    "name": "step_status_bad_canonical",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify",
+              "status_rules": [
+                {
+                  "selector": "s",
+                  "op": "equals",
+                  "canonical_status": "PAID"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "flows",
+          0,
+          "steps",
+          0,
+          "status_rules",
+          0,
+          "canonical_status"
+        ],
+        "message": "Invalid option: expected one of \"AWAITING_CUSTOMER\"|\"VERIFYING\"|\"SUCCEEDED\"|\"FAILED\"|\"UNKNOWN\""
+      }
+    ]
+  },
+  {
+    "name": "channel_bad_token",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "confirmation_channels": [
+        {
+          "type": "WEBHOOK",
+          "path_token": "short",
+          "verify_method": "HMAC_BODY"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "confirmation_channels",
+          0,
+          "path_token"
+        ],
+        "message": "Too small: expected string to have >=8 characters"
+      }
+    ]
+  },
+  {
+    "name": "channel_bad_type",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "confirmation_channels": [
+        {
+          "type": "EMAIL",
+          "path_token": "abcdefgh",
+          "verify_method": "HMAC_BODY"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "confirmation_channels",
+          0,
+          "type"
+        ],
+        "message": "Invalid option: expected one of \"WEBHOOK\"|\"RETURN_URL\"|\"BROWSER_CALLBACK\"|\"POLL\"|\"STATEMENT\"|\"OPERATOR\""
+      }
+    ]
+  },
+  {
+    "name": "channel_ack_out_of_range",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "confirmation_channels": [
+        {
+          "type": "WEBHOOK",
+          "path_token": "abcdefgh",
+          "verify_method": "HMAC_BODY",
+          "ack_status": 99
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "confirmation_channels",
+          0,
+          "ack_status"
+        ],
+        "message": "Too small: expected number to be >=200"
+      }
+    ]
+  },
+  {
+    "name": "error_map_bad_classification",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ],
+      "error_maps": [
+        {
+          "gateway_code": "x",
+          "canonical_error": "y",
+          "classification": "WHATEVER"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "error_maps",
+          0,
+          "classification"
+        ],
+        "message": "Invalid option: expected one of \"RETRYABLE_OTP\"|\"TERMINAL_DECLINE\"|\"LIMIT_EXCEEDED\"|\"GATEWAY_FAULT\"|\"AMBIGUOUS\""
+      }
+    ]
+  },
+  {
+    "name": "test_vector_bad_expect_status",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "PAID"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_value",
+        "path": [
+          "test_vectors",
+          0,
+          "expect",
+          "status"
+        ],
+        "message": "Invalid option: expected one of \"AWAITING_CUSTOMER\"|\"VERIFYING\"|\"SUCCEEDED\"|\"FAILED\"|\"UNKNOWN\""
+      }
+    ]
+  },
+  {
+    "name": "test_vector_missing_response",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "v1",
+          "phase": "INITIATE",
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "invalid_type",
+        "path": [
+          "test_vectors",
+          0,
+          "response"
+        ],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      }
+    ]
+  },
+  {
+    "name": "test_vector_no_name",
+    "success": false,
+    "input": {
+      "spec_version": "1.0",
+      "gateway": {
+        "code": "acme-otp",
+        "name": "Acme OTP",
+        "operator": "Acme",
+        "kind": "DIRECT"
+      },
+      "environments": [
+        {
+          "env": "SANDBOX",
+          "base_urls": {
+            "api": "https://sandbox.acme.ly"
+          },
+          "allowed_hosts": [
+            "sandbox.acme.ly"
+          ]
+        },
+        {
+          "env": "LIVE",
+          "base_urls": {
+            "api": "https://api.acme.ly"
+          },
+          "allowed_hosts": [
+            "api.acme.ly"
+          ]
+        }
+      ],
+      "auth": [
+        {
+          "env": "SANDBOX",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        },
+        {
+          "env": "LIVE",
+          "method": "API_KEY",
+          "apply": "HEADER"
+        }
+      ],
+      "rail": {
+        "code": "acme-otp",
+        "name_ar": "أكمي",
+        "name_en": "Acme OTP",
+        "collection_mode": "OTP_PULL"
+      },
+      "flows": [
+        {
+          "phase": "INITIATE",
+          "steps": [
+            {
+              "id": "verify-phone",
+              "type": "HTTP",
+              "method": "POST",
+              "url_template": "{api}/verify"
+            }
+          ]
+        }
+      ],
+      "test_vectors": [
+        {
+          "name": "",
+          "phase": "INITIATE",
+          "response": {
+            "ok": true
+          },
+          "expect": {
+            "status": "AWAITING_CUSTOMER"
+          }
+        }
+      ]
+    },
+    "issues": [
+      {
+        "code": "too_small",
+        "path": [
+          "test_vectors",
+          0,
+          "name"
+        ],
+        "message": "Too small: expected string to have >=1 characters"
+      }
+    ]
+  },
+  {
+    "name": "not_an_object",
+    "success": false,
+    "input": "string",
+    "issues": [
+      {
+        "code": "invalid_type",
+        "path": [],
+        "message": "Invalid input: expected object, received string"
+      }
+    ]
+  }
+]

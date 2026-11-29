@@ -20,13 +20,16 @@ pub mod admin_merchant360;
 pub mod admin_operations;
 pub mod admin_report_engine;
 pub mod admin_system;
+pub mod admin_writes;
 pub mod auth;
 pub mod checkout;
 pub mod common;
 pub mod health;
 pub mod merchant;
+pub mod report_host;
 pub mod sandbox;
 pub mod search;
+pub mod write_support;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -167,6 +170,7 @@ pub fn mounted_routes() -> Vec<MountedRoute> {
     routes.extend(admin_extras::routes());
     routes.extend(sandbox::routes());
     routes.extend(search::routes());
+    routes.extend(admin_writes::routes());
     routes
 }
 

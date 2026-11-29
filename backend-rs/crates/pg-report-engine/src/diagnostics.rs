@@ -160,6 +160,9 @@ pub mod codes {
 
     // Chrome selection.
     pub const SPECIFIC_CHROME_CODE: &str = "SPECIFIC_CHROME_CODE";
+
+    // Execution (the executor's own advisory warnings).
+    pub const DATASET_TRUNCATED: &str = "DATASET_TRUNCATED";
 }
 
 #[cfg(test)]

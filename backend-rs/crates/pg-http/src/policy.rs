@@ -261,7 +261,7 @@ mod tests {
         )
         .authorities(&["cashout:write"])
         .merchant_scope(ScopeRule::Required)
-        .body(BodyRule::Json { limit: 1_000_000 })
+        .body(BodyRule::Json { limit: 1_048_576 })
         .audit(AuditRule::Write)
     }
 

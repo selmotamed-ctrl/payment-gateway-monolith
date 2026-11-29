@@ -29,7 +29,9 @@ use pg_http::limits::{
     json_limit_for, raw_body_limit_for, REPORT_ENGINE_JSON_LIMIT, URLENCODED_LIMIT,
 };
 use pg_http::request_id::REQUEST_ID_HEADER;
-use pg_http::{ApiError, RequestId};
+use pg_http::RequestId;
+
+pub use pg_http::ApiError;
 
 use crate::logging::{self, AccessLogRecord, AccessLogSink, RequestLine, Started};
 
@@ -369,7 +371,7 @@ mod tests {
         );
         assert_eq!(
             body_limit_for("/internal/checkout/inbound/foo", Some("application/json")),
-            BodyLimit::Raw(25_000_000)
+            BodyLimit::Raw(26_214_400)
         );
         assert_eq!(
             body_limit_for("/internal/admin/merchants", Some("application/json")),

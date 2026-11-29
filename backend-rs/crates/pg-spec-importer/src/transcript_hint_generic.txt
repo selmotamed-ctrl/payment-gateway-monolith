@@ -1,0 +1,1 @@
+The admin did not select a shape, so both examples below are included (an OTP rail and a Redirect rail).

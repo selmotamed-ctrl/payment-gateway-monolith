@@ -17,11 +17,13 @@
 //! | [`remaining_workers`] | `JournalPartitionWorker`, `JoinRequestExpiryWorker`, `ExpiryHousekeepingWorker`, `StatementScheduleWorker`, `ConsistencyAuditWorker`, `RetentionWorker` |
 //! | [`cron`] | `lib/cron.ts` (five-field cron in `Africa/Tripoli`) |
 //! | [`notices`] | `lib/automationNotices.ts` (bilingual notice outbox) |
+//! | [`lifecycle_workers`] | `OutboxNotificationWorker`, `BackgroundJobWorker`, `ExpiryNoticeWorker`, `DeadlineWorker`, `MerchantWebhookWorker`, `AuditShipperWorker` |
+//! | [`compliance_workers`] | `PeriodicScreeningWorker`, `KybExpiryWorker`, `KybScanWorker`, `RegulatoryReportWorker`, `AuditChainAnchorWorker`, `CommissionNettingWorker` |
+//! | [`platform_workers`] | `LedgerInvariantWorker`, `LedgerShardScalerWorker`, `ObjectStorageMaintenanceWorker`, `GatewayHealthWorker` |
 //!
-//! Still not ported here (P6 remainder): `AuditShipperWorker`, `BackgroundJobWorker` and its handlers,
-//! the notification/webhook workers, the deadline/KYB/expiry-notice families, the compliance
-//! workers, `ObjectStorageMaintenance`, `GatewayHealth`, `LedgerShardScaler`, `PeriodicScreening`,
-//! `CommissionNetting` and the full operator-case catalogue/API. See `README.md`.
+//! All 28 workers of `productionRuntime.ts` are present. The binary injects the ports it owns
+//! (object vault, gateway inquiry, callback handler, KYB scanner/content, report cipher/generator,
+//! audit anchor signer, notification transport, webhook sender).
 //!
 //! Money is `rust_decimal::Decimal`; no floating point type is used for money. Secrets, ciphertext
 //! and webhook payload bodies are never logged.
@@ -30,16 +32,19 @@
 
 pub mod cases;
 pub mod checkpoint;
+pub mod compliance_workers;
 pub mod cron;
 pub mod db;
 pub mod expiry;
 pub mod health;
 pub mod inbox;
 pub mod leader;
+pub mod lifecycle_workers;
 pub mod monitor;
 pub mod monitor_checks;
 pub mod notices;
 pub mod outbox;
+pub mod platform_workers;
 pub mod poll;
 pub mod remaining_workers;
 pub mod runtime;

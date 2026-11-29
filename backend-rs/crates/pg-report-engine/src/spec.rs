@@ -18,6 +18,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// The merchant scope is part of the report descriptor surface (`report_host` and the writer import
+/// it from here, as the TypeScript module does).
+pub use crate::query::MerchantScope;
+
 /// `REPORT_DESCRIPTOR` — the only accepted `spec_kind`.
 pub const SPEC_KIND: &str = "REPORT_DESCRIPTOR";
 

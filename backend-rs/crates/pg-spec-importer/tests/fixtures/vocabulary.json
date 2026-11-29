@@ -1,0 +1,267 @@
+{
+  "auth_methods": [
+    "NONE",
+    "API_KEY",
+    "PERMANENT_TOKEN",
+    "TOKEN_ENDPOINT",
+    "REFRESH_TOKEN",
+    "USERNAME_PASSWORD",
+    "BASIC",
+    "REQUEST_SIGNATURE",
+    "OAUTH2_CLIENT_CREDENTIALS",
+    "MUTUAL_TLS"
+  ],
+  "auth_apply": [
+    "HEADER",
+    "QUERY",
+    "BODY"
+  ],
+  "gateway_kinds": [
+    "DIRECT",
+    "AGGREGATOR",
+    "NATIVE_ADAPTER",
+    "INTERNAL"
+  ],
+  "environments": [
+    "SANDBOX",
+    "LIVE"
+  ],
+  "flow_phases": [
+    "CREDENTIAL_CHECK",
+    "PRE_INITIATE",
+    "INITIATE",
+    "SUBMIT",
+    "VERIFY",
+    "CANCEL",
+    "REFUND",
+    "VOID",
+    "CAPTURE",
+    "SETTLEMENT_FETCH"
+  ],
+  "step_types": [
+    "HTTP",
+    "COMPUTE",
+    "RENDER",
+    "WAIT",
+    "ASSERT",
+    "BRANCH"
+  ],
+  "step_methods": [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE"
+  ],
+  "side_effects": [
+    "READ_ONLY",
+    "SENDS_NOTIFICATION",
+    "MOVES_MONEY"
+  ],
+  "retry_policies": [
+    "SAFE",
+    "SAFE_WITH_COOLDOWN",
+    "NEVER"
+  ],
+  "content_types": [
+    "application/json",
+    "application/x-www-form-urlencoded",
+    "multipart/form-data",
+    "application/xml",
+    "text/xml",
+    "text/plain"
+  ],
+  "parameter_places": [
+    "HEADERS",
+    "QUERY",
+    "PATH",
+    "BODY",
+    "FORM",
+    "MULTIPART",
+    "XML"
+  ],
+  "parameter_sources": [
+    "GATEWAY_META",
+    "ROUTE_META",
+    "CREDENTIAL",
+    "ATTEMPT",
+    "CUSTOMER_FIELD",
+    "STATE",
+    "PREVIOUS_RESPONSE",
+    "URLS",
+    "CLIENT_CONTEXT",
+    "CONSTANT",
+    "NOW",
+    "RANDOM",
+    "COMPUTED",
+    "CRYPTO_SIGNATURE"
+  ],
+  "output_stores": [
+    "STATE",
+    "PUBLIC",
+    "SETTLED_AMOUNT",
+    "PROVIDER_FEE",
+    "PROVIDER_REF",
+    "NETWORK_REF"
+  ],
+  "status_ops": [
+    "equals",
+    "not_equals",
+    "in",
+    "exists",
+    "matches"
+  ],
+  "canonical_statuses": [
+    "AWAITING_CUSTOMER",
+    "VERIFYING",
+    "SUCCEEDED",
+    "FAILED",
+    "UNKNOWN"
+  ],
+  "collection_modes": [
+    "OTP_PULL",
+    "REDIRECT",
+    "EMBEDDED",
+    "PUSH_APPROVAL",
+    "QR_DISPLAY",
+    "PAY_CODE",
+    "DEEP_LINK",
+    "MANUAL",
+    "HYBRID"
+  ],
+  "rail_field_types": [
+    "PHONE",
+    "NUMBER",
+    "STRING",
+    "OTP",
+    "BIRTH_YEAR",
+    "CARD_NUMBER",
+    "PAN",
+    "WALLET_ID",
+    "FROM_LIST"
+  ],
+  "sensitivity": [
+    "NORMAL",
+    "SENSITIVE",
+    "PAN"
+  ],
+  "credential_policies": [
+    "PLATFORM",
+    "MERCHANT_REQUIRED",
+    "MERCHANT_OR_PLATFORM"
+  ],
+  "routing_strategies": [
+    "EFFECTIVE_COST",
+    "STRICT_PRIORITY",
+    "WEIGHTED"
+  ],
+  "crypto_algorithms": [
+    "HMAC_SHA256",
+    "HMAC_SHA512",
+    "RSA_SHA256",
+    "SHA256"
+  ],
+  "crypto_purposes": [
+    "OUTBOUND_SIGN",
+    "INBOUND_VERIFY"
+  ],
+  "key_encodings": [
+    "UTF8",
+    "HEX",
+    "BASE64"
+  ],
+  "output_encodings": [
+    "HEX_LOWER",
+    "HEX_UPPER",
+    "BASE64"
+  ],
+  "canonicalization_modes": [
+    "SORTED_KEY_VALUE_AMP",
+    "SORTED_VALUES_HASH",
+    "TEMPLATE_STRING",
+    "JSON_CANONICAL",
+    "RAW_BODY",
+    "TIMESTAMP_DOT_RAW_BODY"
+  ],
+  "channel_types": [
+    "WEBHOOK",
+    "RETURN_URL",
+    "BROWSER_CALLBACK",
+    "POLL",
+    "STATEMENT",
+    "OPERATOR"
+  ],
+  "verify_methods": [
+    "HMAC_BODY",
+    "HASH_FIELDS",
+    "SORTED_VALUES_HASH",
+    "RSA",
+    "SHARED_TOKEN",
+    "IP_ONLY",
+    "NONE_PLUS_INQUIRY"
+  ],
+  "body_formats": [
+    "JSON",
+    "FORM",
+    "XML"
+  ],
+  "error_classifications": [
+    "RETRYABLE_OTP",
+    "TERMINAL_DECLINE",
+    "LIMIT_EXCEEDED",
+    "GATEWAY_FAULT",
+    "AMBIGUOUS"
+  ],
+  "amount_rounding": [
+    "NONE",
+    "NEAREST",
+    "UP",
+    "DOWN"
+  ],
+  "amount_formats": [
+    "STRING_DECIMAL",
+    "INTEGER_MINOR_UNITS",
+    "NUMBER"
+  ],
+  "transform_operations": [
+    "scale",
+    "MUL_INT",
+    "DIV_DECIMAL",
+    "round",
+    "format_decimal",
+    "to_int",
+    "to_number",
+    "to_string",
+    "concat",
+    "template",
+    "lowercase",
+    "uppercase",
+    "trim",
+    "pad_left",
+    "pad_right",
+    "substring",
+    "mask",
+    "prepend",
+    "arabic_digits_to_ascii",
+    "phone_normalize",
+    "sort_keys",
+    "values_only",
+    "join_pairs",
+    "format_date",
+    "epoch_seconds",
+    "epoch_millis",
+    "uuid",
+    "numeric_random",
+    "base64_encode",
+    "hex_lower",
+    "hex_upper",
+    "url_encode",
+    "json_encode",
+    "xml_escape",
+    "sha256",
+    "sha512",
+    "hmac_sha256",
+    "hmac_sha512",
+    "rsa_sha256_sign"
+  ]
+}

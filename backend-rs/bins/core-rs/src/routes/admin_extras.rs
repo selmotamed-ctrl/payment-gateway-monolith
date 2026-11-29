@@ -28,6 +28,7 @@ mod inbound;
 mod platform;
 mod storage;
 mod support;
+mod writes;
 
 #[cfg(test)]
 mod tests;
@@ -138,7 +139,7 @@ fn route(
 /// Routes owned by this module.
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    vec![
+    let mut routes = vec![
         route(
             "/internal/admin/assets/:id/content",
             "core-back/api/internal/admin.ts:16982",
@@ -271,8 +272,10 @@ pub fn routes() -> Vec<MountedRoute> {
             &["settings:read"],
             checkout_support_summary_export,
         ),
-    ]
+    ];
+    routes.extend(writes::routes());
+    routes
 }
 
 /// The number of routes this module mounts (asserted by the tests and the hand-off report).
-pub const ROUTE_COUNT: usize = 22;
+pub const ROUTE_COUNT: usize = 28;

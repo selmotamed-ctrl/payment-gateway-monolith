@@ -79,7 +79,9 @@ pub struct AppState {
     pub leader: Option<Arc<PgLeaderElection>>,
     pub leader_probe: RwLock<LeaderProbe>,
     pub workers: WorkerRegistry,
+    /// Shared checkout money-path ports (P5).
     pub log_sink: Option<Arc<AccessLogSink>>,
+    pub checkout: Arc<crate::routes::checkout::service::CheckoutPorts>,
     pub started_at: Instant,
 }
 
@@ -167,6 +169,7 @@ impl AppState {
         });
 
         let auth = AuthService::new(main.clone(), master_key, config.execution_plane, redis);
+        let checkout = crate::routes::checkout::service::CheckoutPorts::new(main.clone());
 
         Ok(Arc::new(Self {
             config: Arc::new(config),
@@ -180,6 +183,7 @@ impl AppState {
             leader,
             leader_probe: RwLock::new(probe),
             workers: WorkerRegistry::new(),
+            checkout,
             log_sink,
             started_at: Instant::now(),
         }))

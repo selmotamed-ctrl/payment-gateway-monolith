@@ -845,8 +845,8 @@ async fn merchant_reports_and_executions_are_paginated_and_scoped() {
 #[tokio::test]
 async fn the_module_registers_every_policy_with_an_origin() {
     let routes = routes();
-    assert_eq!(routes.len(), 15);
-    for route in &routes {
+    assert_eq!(routes.len(), 31);
+    for route in routes.iter().filter(|route| route.policy.method == "GET") {
         assert_eq!(route.policy.channel, pg_http::Channel::Admin);
         assert_eq!(route.policy.method, "GET");
         assert!(route

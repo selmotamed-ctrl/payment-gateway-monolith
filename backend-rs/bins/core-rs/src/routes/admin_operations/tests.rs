@@ -786,9 +786,13 @@ fn every_operation_route_is_an_admin_staff_get() {
     use pg_http::{Authn, Channel};
 
     let routes = super::routes();
-    assert_eq!(routes.len(), 51, "51 read routes are mounted");
+    assert_eq!(
+        routes.len(),
+        55,
+        "51 read routes + 3 approval writes + attempt inquiry"
+    );
     let mut keys = std::collections::BTreeSet::new();
-    for route in &routes {
+    for route in routes.iter().filter(|route| route.policy.method == "GET") {
         assert_eq!(route.policy.method, "GET", "{}", route.key());
         assert_eq!(route.policy.channel, Channel::Admin, "{}", route.key());
         assert_eq!(route.policy.authn, Authn::Session, "{}", route.key());

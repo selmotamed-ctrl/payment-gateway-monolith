@@ -451,7 +451,7 @@ async fn cleanup_attempt(state: &AppState, fixture: &AttemptFixture) {
 #[test]
 fn policies_cover_the_eight_new_routes_and_the_channel_health() {
     let routes = super::routes();
-    assert_eq!(routes.len(), 8);
+    assert_eq!(routes.len(), 18);
     let expected = [
         CERTIFICATE_PATH,
         PAY_PATH,
@@ -478,7 +478,11 @@ fn policies_cover_the_eight_new_routes_and_the_channel_health() {
         .iter()
         .map(|route| route.policy.path.clone())
         .collect();
-    assert_eq!(all.len(), 8, "duplicate checkout policy");
+    assert_eq!(
+        all.len(),
+        16,
+        "18 routes over 16 unique paths (GET+POST return, GET+POST sandbox accounts)"
+    );
     // The ninth inventory GET is the channel health mounted centrally by the shell.
     assert!(crate::routes::find("GET", "/internal/checkout/health").is_some());
 }

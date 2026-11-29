@@ -2,11 +2,14 @@
 
 Rust/ntex port of the payment-gateway backend. The plan is `design/14-rust-port/porting_to_ntex_rust.md`.
 
-**Status: 2026-11-28 milestone.** The object-storage, Fake Rails and backup daemons and all three
-edges are complete. `core-rs` mounts 315 routes (all reads except nine GETs); the write/money HTTP
-surface, the remaining workers and seeds/CLIs still answer `501 NOT_IMPLEMENTED_ROUTE`. The ledger,
-flow and egress libraries are complete with DB/egress/ledger adapters; `pgctl` covers D0-D5 as
-libraries/plans. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and `DEVIATIONS.md`.
+**Status: 2026-11-29 milestone.** The object-storage, Fake Rails and backup daemons and all three
+edges are complete. `core-rs` mounts every unique inventory route (610/610: all GETs and all write
+verbs), including the checkout money path, governance approvals, merchant/admin/sandbox writes and
+Report Studio writes. A few authoring legs return a precise `501` where a renderer/transport is not
+ported yet (report host chrome/assets, gateway AI transcript/spec import, XSD/XLSX/DOCX output).
+The guard, ledger, flow, egress, governance, report-executor and seeder/migrator libraries are in
+place; 24 of the 28 workers are registered. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and
+`DEVIATIONS.md`.
 
 ## Layout
 
@@ -14,15 +17,15 @@ libraries/plans. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and `DEVIATIONS.md
 crates/
   pg-config pg-types pg-crypto pg-http pg-mtls pg-db pg-redis pg-objstore pg-upstream pg-edge
   pg-domain-auth pg-domain-flow pg-domain-ledger pg-domain-gov pg-domain-comms pg-domain-recon
-  pg-domain-academy pg-egress pg-ledger pg-flow-engine pg-workers pg-report-engine pg-compliance
-  pg-office pg-search
+  pg-domain-academy pg-egress pg-guard pg-gov-exec pg-ledger pg-flow-engine pg-workers
+  pg-report-engine pg-compliance pg-office pg-search
   pg-deploy-config pg-deploy-plan
 bins/
   core-rs admin-edge merchant-edge checkout-edge fake-rails-rs backup-daemon-rs
   wal-fetch object-storage-daemon-rs pgctl
 tests/  golden-vectors/ (148 TS-generated cases; route/error/env inventories)
 tools/  codegen, golden vectors, route inventory, parity harness
-db/     (migrations after P10)
+db/     Prisma-compatible migration history (`core-rs migrate`)
 ```
 
 ## Build and test
@@ -33,7 +36,12 @@ cargo check --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release --workspace
 ```
+
+Business CLIs: `core-rs migrate deploy|status|rehearse|lint`, `schema check-sql-objects|version`,
+`seed base|fake-rails`, `admin create|dev-users`, `cases backfill`, `audit legacy-evidence|
+currency-mismatch`.
 
 Root shortcuts: `bun run rs:check`, `bun run rs:test`, `bun run rs:build`.
 

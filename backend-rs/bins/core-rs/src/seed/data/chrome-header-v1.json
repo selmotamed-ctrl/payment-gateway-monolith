@@ -1,0 +1,51 @@
+{
+  "spec": {
+    "spec_kind": "REPORT_CHROME",
+    "spec_version": "1.0",
+    "chrome": {
+      "code": "cbl-institutional-header-v1",
+      "name": "Official Institutional Bilingual Header (v1)",
+      "chrome_type": "HEADER",
+      "description": "Standard bilingual institutional header with generation metadata and page counters.",
+      "height_mm": 22,
+      "show_on_first_page": true,
+      "border_style": "DOUBLE_BANK_RULE"
+    },
+    "required_assets": [],
+    "i18n": {
+      "default_locale": "en",
+      "locales": {
+        "en": {
+          "chrome.division": "Financial Operations & Settlement Directorate",
+          "chrome.page": "Page",
+          "chrome.of": "of",
+          "chrome.generated": "Generated UTC:"
+        },
+        "ar": {
+          "chrome.division": "إدارة العمليات المالية والتسويات",
+          "chrome.page": "صفحة",
+          "chrome.of": "من",
+          "chrome.generated": "تاريخ الإصدار (UTC):"
+        }
+      }
+    },
+    "template": {
+      "html": "<div style=\"display:flex;justify-content:space-between;align-items:center;padding-bottom:4pt;border-bottom:1.5pt double #1E293B;font-size:8pt\"><div><div style=\"font-weight:700;font-size:9.5pt\">{{institutionName}}</div><div style=\"color:#475569\">{{$t.chrome.division}}</div></div><div style=\"text-align:end\"><div><strong>{{reportTitle}}</strong> ({{reportCode}} v{{reportVersion}})</div><div>{{$t.chrome.generated}} {{generatedAtFormatted}} | {{$t.chrome.page}} <span class=\"report-page-number\"></span> {{$t.chrome.of}} <span class=\"report-total-pages\"></span></div></div></div>",
+      "scoped_css": "",
+      "used_variables": [
+        "institutionName",
+        "reportTitle",
+        "reportCode",
+        "reportVersion",
+        "generatedAtFormatted",
+        "pageNumber",
+        "totalPages"
+      ]
+    }
+  },
+  "specSha256": "c7bc5b9a4fe85a91fc449b27c6ccea5a6a3af6221844208060a88d867720aba8",
+  "supportedLocales": [
+    "en",
+    "ar"
+  ]
+}

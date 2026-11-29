@@ -1,0 +1,6678 @@
+//! Sandbox control writes (P7-T05 / P8-T05): wallet balance, seeding, reset, refunds, disputes,
+//! Fake Rails accounts/clearing/scenarios/webhooks/statements and the reconciliation import.
+//!
+//! Port of the thirty write handlers of `core-back/api/internal/sandboxControl.ts` listed in
+//! [`routes`]. The router in TS is mounted on `/internal/sandbox` with, in order:
+//!
+//! 1. `requireAuthentication` → [`pg_http::Authn::Session`] on every policy;
+//! 2. `isSandboxPlane()` → [`support::ensure_plane`] answers `403 SANDBOX_PLANE_REQUIRED` on the Live
+//!    core;
+//! 3. `assertSandboxControlAccess` → [`support::assert_control_access`] (staff pass; a merchant
+//!    principal needs `merchant:write` for every state change, because every route here is a write);
+//! 4. the handler, which applies its own `requireStaff`, merchant scope and body validation.
+//!
+//! ## Money
+//!
+//! Every amount is a [`rust_decimal::Decimal`] parsed from the exact TS regex
+//! (`^\d{1,14}(\.\d{1,4})?$`, signed for the Fake Rails delta), never a float. Wallet adjustments,
+//! refunds, chargebacks and simulated cash-outs post real journal entries through
+//! [`pg_ledger::post_entry`] in the caller's transaction, keyed exactly like TS
+//! (`PAYMENT_ATTEMPT` for seeded history, `ADJUSTMENT` for wallet top-ups/refunds/cash-outs,
+//! `DISPUTE_OUTCOME` for a lost chargeback).
+//!
+//! ## Deliberate deviations (the coordinator owns `DEVIATIONS.md`)
+//!
+//! - **DEV-SANDBOX-11:** the module posts through `pg-ledger` and selects account types with
+//!   `pg-domain-ledger`; both are declared in `bins/core-rs/Cargo.toml` (P5 money-path wave), so no
+//!   dependency change belongs to this file.
+//! - **DEV-SANDBOX-12:** a wallet `DEBIT`/negative `SET_EXACT` posts the absolute amount. The TS
+//!   `postWalletAdjustment` passes the signed delta to the ledger, whose `requirePositive` rejects
+//!   every debit line (`INVALID_LEDGER_AMOUNT`), so the Sandbox "debit balance" control fails in TS;
+//!   the intended ledger movement (and the route's own negative-balance guard) is the absolute
+//!   amount.
+//! - **DEV-SANDBOX-13:** the Sandbox reset deletes `access_tokens` before `applications` and clears
+//!   `gl_accounts.credential_set_id` before deleting merchant credential sets. The TS order deletes
+//!   applications first, which the `access_tokens.application_id` RESTRICT foreign key refuses, and
+//!   credential-set GL accounts would refuse the credential-set delete.
+//! - **DEV-SANDBOX-14:** a lost dispute is closed with `disputes.outcome_at`, not the TS
+//!   `closedAt` field (the Prisma model has no `closed_at` on `disputes`, so the TS update argues an
+//!   unknown field and answers 500).
+//! - **DEV-SANDBOX-15:** the sandbox refund books the `FULL_REFUND` / `INTERNAL_REFUND` /
+//!   `MERCHANT_DIRECT_REFUND` journal and moves the attempt to `REFUNDED`/`PARTIALLY_REFUNDED`
+//!   itself. The TS calls `engine.refund` first, which needs the flow-engine DB/egress adapters and
+//!   the pinned gateway credentials; those ports are not part of this module, so the Fake Rails
+//!   refund phase is not executed (the ledger and the attempt state are). The ownership mode is
+//!   taken from `payment_attempts.settlement_target`; the gateway-kind `INTERNAL` probe is not made,
+//!   which only changes the journal description (the `FULL_REFUND` and `INTERNAL_REFUND` lines are
+//!   identical).
+//! - **DEV-SANDBOX-16:** a chargeback held by the negative-balance ceiling returns `status: HELD`
+//!   without opening the TS operator case (the case library is a separate wave); the adjustment
+//!   stays approved and nothing is posted.
+//! - **DEV-SANDBOX-17:** malformed `:walletId`/`:attemptId`/`:disputeId` path ids answer the
+//!   route's 404 (same rule as DEV-SANDBOX-04); Prisma answers 500 for an invalid UUID bind.
+//! - **DEV-SANDBOX-18:** a non-canonical `cashout_requests.idempotency_key` is not re-validated;
+//!   the TS route accepts any 8..128 characters here and the unique index is the guard.
+//! - **DEV-SANDBOX-19:** the reconciliation import implements the ingestor's CSV/JSON parsing,
+//!   matching, items, stats and idempotency marker, but not the `dateFormat` token translator and
+//!   only reads UTF-8 text (JSON arrays are accepted where TS expects `records`/`rows`). The
+//!   Sandbox-created statement source always uses ISO timestamps, comma and UTF-8, so the route's
+//!   own imports are exact; XLSX stays `XLSX_PARSER_UNAVAILABLE` like TS. Settlement sweeps are not
+//!   part of `StatementIngestor` in TS (a later background job posts them), so this route posts
+//!   none either.
+//! - **DEV-SANDBOX-20:** a simulated cash-out does not run the merchant-direct commission-netting
+//!   step (`AUTO-21`) before the payout. The Sandbox demo payments carry zero commission and the
+//!   Fake Rails routes settle through platform clearing, so no receivable exists to net; a
+//!   merchant-owned credential set whose attempts recognised a receivable would pay the gross
+//!   amount where TS nets first.
+//!
+//! Tokens, PANs and gateway secrets are never logged or echoed: the `pg_test_` token is returned
+//! once (the TS `testTokenWarning` contract) and the Fake Rails control token is only sent in a
+//! header.
+
+#![forbid(unsafe_code)]
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
+use ntex::http::StatusCode;
+use ntex::web::types::Payload;
+use ntex::web::{HttpRequest, HttpResponse};
+use pg_domain_auth::{generate_api_token, hash_access_token, ExecutionPlane, Principal};
+use pg_domain_gov::{transition_cashout, CashoutDecision, CashoutState, CashoutTransition};
+use pg_domain_ledger::AccountType;
+use pg_ledger::{
+    acquire_wallet_advisory_lock, lock_shards_for, post_entry, wallet_ledger_balance,
+    AccountSelector, JournalTemplate, LedgerLineTemplate, PostContext, PostOptions,
+};
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
+use serde_json::{json, Map, Value};
+use sqlx::{PgConnection, PgPool, Row};
+use uuid::Uuid;
+
+use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
+
+use crate::routes::common::{json_body, json_ok, json_response};
+use crate::routes::sandbox::control::{encode_component, ControlClient};
+use crate::routes::sandbox::support::{
+    assert_control_access, ensure_merchant_envelope, ensure_plane, header_value, money,
+    parse_decimal, payout_details_json, principal, query_scalar, require_staff,
+    resolve_merchant_id, wallet_amounts, WalletRef,
+};
+use crate::routes::write_support::{self, AuditActor};
+use crate::routes::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
+use crate::state::AppState;
+
+/// The JSON parser limit of the core (`1 MB` outside the report-engine prefix).
+const JSON_LIMIT: u64 = 1_048_576;
+
+/// The scopes of the sandbox demo token (`access_tokens.scopes`).
+const SANDBOX_TOKEN_SCOPE: [&str; 3] = ["link:write", "link:read", "payment:read"];
+
+/// `SEED_HISTORY_CHECKLIST`.
+const SEED_HISTORY_CHECKLIST: [&str; 3] = [
+    "MERCHANT_SCOPE_VERIFIED",
+    "DEMO_DATA_UNDERSTOOD",
+    "NO_LIVE_IMPACT_CONFIRMED",
+];
+
+/// `RESET_CHECKLIST`.
+const RESET_CHECKLIST: [&str; 4] = [
+    "MERCHANT_SCOPE_VERIFIED",
+    "LIVE_ISOLATION_CONFIRMED",
+    "RESET_IMPACT_ACKNOWLEDGED",
+    "AUTHORITY_CONFIRMED",
+];
+
+/// `ACCOUNTS_RESET_CHECKLIST`.
+const ACCOUNTS_RESET_CHECKLIST: [&str; 3] = [
+    "ACCOUNT_SCOPE_VERIFIED",
+    "RESET_IMPACT_ACKNOWLEDGED",
+    "SANDBOX_ONLY_CONFIRMED",
+];
+
+/// `SCENARIO_CHECKLIST`.
+const SCENARIO_CHECKLIST: [&str; 3] = [
+    "SCENARIO_SCOPE_VERIFIED",
+    "CHAOS_IMPACT_ACKNOWLEDGED",
+    "SANDBOX_ONLY_CONFIRMED",
+];
+
+/// `TRANSACTION_ACTION_CHECKLIST`.
+const TRANSACTION_ACTION_CHECKLIST: [&str; 3] = [
+    "TRANSACTION_SCOPE_VERIFIED",
+    "ACTION_IMPACT_ACKNOWLEDGED",
+    "SANDBOX_ONLY_CONFIRMED",
+];
+
+/// `GLOBAL_RESET_CHECKLIST`.
+const GLOBAL_RESET_CHECKLIST: [&str; 4] = [
+    "SANDBOX_SCOPE_VERIFIED",
+    "LIVE_ISOLATION_CONFIRMED",
+    "RESET_IMPACT_ACKNOWLEDGED",
+    "AUTHORITY_CONFIRMED",
+];
+
+// ---------------------------------------------------------------------------------------------
+// Route table
+// ---------------------------------------------------------------------------------------------
+
+/// A Sandbox write route: `Channel::Sandbox`, session auth, a 1 MB JSON body and no static
+/// authority list (the handler applies the router-level `assertSandboxControlAccess` check).
+fn write_route(
+    method: &str,
+    path: &str,
+    origin: &str,
+    handler: crate::routes::CustomHandler,
+) -> MountedRoute {
+    MountedRoute {
+        policy: Policy::new(method, path, Channel::Sandbox, Authn::Session, origin)
+            .body(BodyRule::Json { limit: JSON_LIMIT }),
+        handler: Handler::Custom(handler),
+        guard: PrincipalGuard::None,
+    }
+}
+
+/// Routes owned by this module.
+#[must_use]
+pub fn routes() -> Vec<MountedRoute> {
+    vec![
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/wallets/:walletId/balance",
+            "core-back/api/internal/sandboxControl.ts:294",
+            wallet_balance,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/seed-history",
+            "core-back/api/internal/sandboxControl.ts:342",
+            seed_history,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/seed-demo",
+            "core-back/api/internal/sandboxControl.ts:481",
+            seed_demo,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/reset",
+            "core-back/api/internal/sandboxControl.ts:695",
+            merchant_reset,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/wallets/:walletId/simulate-cashout",
+            "core-back/api/internal/sandboxControl.ts:776",
+            simulate_cashout,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/payments/:attemptId/refund",
+            "core-back/api/internal/sandboxControl.ts:891",
+            refund_payment,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/payments/:attemptId/simulate-dispute",
+            "core-back/api/internal/sandboxControl.ts:957",
+            simulate_dispute,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/disputes/:disputeId/resolve",
+            "core-back/api/internal/sandboxControl.ts:1014",
+            resolve_dispute,
+        ),
+        write_route(
+            "PATCH",
+            "/internal/sandbox/merchant/wallets/:walletId/status",
+            "core-back/api/internal/sandboxControl.ts:1766",
+            wallet_status,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/webhooks/test-ping",
+            "core-back/api/internal/sandboxControl.ts:1322",
+            webhook_test_ping,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/merchant/reconciliation/import-fake-rails",
+            "core-back/api/internal/sandboxControl.ts:1391",
+            import_fake_rails,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/fake-rails/accounts/:accountId/restore",
+            "core-back/api/internal/sandboxControl.ts:1201",
+            restore_fake_account,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/fake-rails/accounts",
+            "core-back/api/internal/sandboxControl.ts:1211",
+            create_fake_account,
+        ),
+        write_route(
+            "PATCH",
+            "/internal/sandbox/fake-rails/accounts/:accountId",
+            "core-back/api/internal/sandboxControl.ts:1231",
+            patch_fake_account,
+        ),
+        write_route(
+            "PATCH",
+            "/internal/sandbox/fake-rails/accounts/:accountId/balance",
+            "core-back/api/internal/sandboxControl.ts:1242",
+            fake_account_balance,
+        ),
+        write_route(
+            "PATCH",
+            "/internal/sandbox/fake-rails/accounts/:accountId/state",
+            "core-back/api/internal/sandboxControl.ts:1272",
+            fake_account_state,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/fake-rails/accounts/reset",
+            "core-back/api/internal/sandboxControl.ts:1299",
+            reset_fake_accounts,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/fake-rails/clearing/generate-statement",
+            "core-back/api/internal/sandboxControl.ts:1361",
+            generate_clearing_statement,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/fake-rails/clearing/settle",
+            "core-back/api/internal/sandboxControl.ts:1380",
+            settle_clearing,
+        ),
+        write_route(
+            "PUT",
+            "/internal/sandbox/admin/fake-rails/scenarios/:railCode",
+            "core-back/api/internal/sandboxControl.ts:2140",
+            update_scenario,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/scenarios/preset/:railCode/:preset",
+            "core-back/api/internal/sandboxControl.ts:2160",
+            scenario_preset,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/scenarios/global/:preset",
+            "core-back/api/internal/sandboxControl.ts:2165",
+            scenario_global_preset,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/scenarios/reset",
+            "core-back/api/internal/sandboxControl.ts:2170",
+            scenario_reset,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/transactions/:transactionId/action",
+            "core-back/api/internal/sandboxControl.ts:2207",
+            transaction_action,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/webhooks/:transactionId/fire",
+            "core-back/api/internal/sandboxControl.ts:2247",
+            webhook_fire,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/webhooks/deliveries/:deliveryId/replay",
+            "core-back/api/internal/sandboxControl.ts:2252",
+            webhook_replay,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/webhooks/deliveries/:deliveryId/send-now",
+            "core-back/api/internal/sandboxControl.ts:2257",
+            webhook_send_now,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/webhooks/:transactionId/dispute",
+            "core-back/api/internal/sandboxControl.ts:2262",
+            webhook_dispute,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/fake-rails/statements/generate",
+            "core-back/api/internal/sandboxControl.ts:2272",
+            generate_tester_statement,
+        ),
+        write_route(
+            "POST",
+            "/internal/sandbox/admin/reset",
+            "core-back/api/internal/sandboxControl.ts:2286",
+            admin_reset,
+        ),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake Rails v2 control-plane write client
+// ---------------------------------------------------------------------------------------------
+
+/// Default control endpoint (`FakeRailsControlClient.controlBaseUrl`).
+const FAKE_RAILS_DEFAULT_BASE: &str = "http://127.0.0.1:4104";
+/// The TS `AbortController` budget.
+const FAKE_RAILS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// A bounded response buffer.
+const FAKE_RAILS_MAX_RESPONSE: usize = 8 * 1024 * 1024;
+
+/// The write half of `FakeRailsControlClient`: POST/PUT/PATCH with a JSON body.
+///
+/// Base URL, token, error mapping and timeout are identical to the GET client in
+/// [`crate::routes::sandbox::control`]; the emulator's control plane is plain HTTP on the private
+/// network, so this speaks HTTP/1.1 over `tokio::net::TcpStream`. No `Debug` implementation: the
+/// struct carries the control token.
+struct FakeRailsWriteClient {
+    base: String,
+    base_path: String,
+    host_header: String,
+    host: String,
+    port: u16,
+    token: Option<String>,
+}
+
+impl FakeRailsWriteClient {
+    fn from_env() -> Self {
+        let configured = std::env::var("FAKE_RAILS_CONTROL_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                std::env::var("FAKE_RAILS_PUBLIC_BASE_URL")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .unwrap_or_else(|| FAKE_RAILS_DEFAULT_BASE.to_owned());
+        let token = std::env::var("FAKE_RAILS_CONTROL_TOKEN")
+            .ok()
+            .filter(|value| !value.is_empty());
+        Self::parse(&configured, token)
+    }
+
+    fn parse(base: &str, token: Option<String>) -> Self {
+        let base = base.trim().trim_end_matches('/').to_owned();
+        match url::Url::parse(&base) {
+            Ok(parsed)
+                if parsed.scheme() == "http"
+                    && parsed.host_str().is_some()
+                    && parsed.port_or_known_default().is_some() =>
+            {
+                let host = parsed.host_str().unwrap_or_default().to_owned();
+                let port = parsed.port_or_known_default().unwrap_or(80);
+                let host_header = if port == 80 {
+                    host.clone()
+                } else {
+                    format!("{host}:{port}")
+                };
+                let base_path = parsed.path().trim_end_matches('/').to_owned();
+                Self {
+                    base,
+                    base_path,
+                    host_header,
+                    host,
+                    port,
+                    token,
+                }
+            }
+            _ => Self {
+                base,
+                base_path: String::new(),
+                host_header: String::new(),
+                host: String::new(),
+                port: 0,
+                token,
+            },
+        }
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
+        let payload = body.map(|value| value.to_string().into_bytes());
+        let (status, raw) = self.send(method, path, payload.as_deref()).await?;
+        let value: Value = if raw.is_empty() {
+            Value::Object(Map::new())
+        } else {
+            serde_json::from_slice(&raw).map_err(|_| {
+                ApiError::new(
+                    502,
+                    "FAKE_RAILS_UNAVAILABLE",
+                    "The Fake Rails emulator is unreachable: invalid JSON body",
+                )
+            })?
+        };
+        if (200..300).contains(&status) {
+            return Ok(value);
+        }
+        let code = value
+            .get("code")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("error").and_then(Value::as_str))
+            .unwrap_or("FAKE_RAILS_CONTROL_ERROR")
+            .to_owned();
+        let message = value
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Fake Rails answered {status}"));
+        let mapped = if status == 404 {
+            404
+        } else if status >= 500 {
+            502
+        } else {
+            status
+        };
+        Err(ApiError::new(mapped, code, message))
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        self.request("POST", path, Some(body)).await
+    }
+
+    async fn put(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        self.request("PUT", path, Some(body)).await
+    }
+
+    async fn patch(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        self.request("PATCH", path, Some(body)).await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), ApiError> {
+        if self.host.is_empty() || self.port == 0 {
+            return Err(ApiError::new(
+                502,
+                "FAKE_RAILS_UNAVAILABLE",
+                format!(
+                    "The Fake Rails emulator is unreachable: unsupported control URL '{}'",
+                    self.base
+                ),
+            ));
+        }
+        let target = format!("{}/control{path}", self.base_path);
+        let mut request = format!(
+            "{method} {target} HTTP/1.1\r\nHost: {host}\r\naccept: application/json\r\n\
+             connection: close\r\n",
+            host = self.host_header
+        );
+        if let Some(bytes) = body {
+            request.push_str("content-type: application/json\r\n");
+            request.push_str(&format!("content-length: {}\r\n", bytes.len()));
+        }
+        if let Some(token) = &self.token {
+            let token = token.replace(['\r', '\n'], "");
+            request.push_str(&format!("x-fake-rails-control-token: {token}\r\n"));
+        }
+        request.push_str("\r\n");
+        let mut request_bytes = request.into_bytes();
+        if let Some(bytes) = body {
+            request_bytes.extend_from_slice(bytes);
+        }
+
+        let exchange = async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect((self.host.as_str(), self.port))
+                .await
+                .map_err(fake_rails_transport_error)?;
+            stream
+                .write_all(&request_bytes)
+                .await
+                .map_err(fake_rails_transport_error)?;
+            stream.flush().await.map_err(fake_rails_transport_error)?;
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 16 * 1024];
+            loop {
+                let read = stream
+                    .read(&mut chunk)
+                    .await
+                    .map_err(fake_rails_transport_error)?;
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+                if buffer.len() > FAKE_RAILS_MAX_RESPONSE {
+                    return Err(ApiError::new(
+                        502,
+                        "FAKE_RAILS_UNAVAILABLE",
+                        "The Fake Rails emulator answered more than the 8 MiB response cap",
+                    ));
+                }
+            }
+            parse_fake_rails_response(&buffer)
+        };
+        tokio::time::timeout(FAKE_RAILS_TIMEOUT, exchange)
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    502,
+                    "FAKE_RAILS_UNAVAILABLE",
+                    "The Fake Rails emulator is unreachable: request timed out",
+                )
+            })?
+    }
+}
+
+fn fake_rails_transport_error(error: std::io::Error) -> ApiError {
+    ApiError::new(
+        502,
+        "FAKE_RAILS_UNAVAILABLE",
+        format!("The Fake Rails emulator is unreachable: {error}"),
+    )
+}
+
+fn parse_fake_rails_response(raw: &[u8]) -> Result<(u16, Vec<u8>), ApiError> {
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| {
+            ApiError::new(
+                502,
+                "FAKE_RAILS_UNAVAILABLE",
+                "The Fake Rails emulator is unreachable: malformed HTTP response",
+            )
+        })?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| {
+            ApiError::new(
+                502,
+                "FAKE_RAILS_UNAVAILABLE",
+                "The Fake Rails emulator is unreachable: malformed status line",
+            )
+        })?;
+    let mut headers: HashMap<String, String> = HashMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+    }
+    let body = &raw[split + 4..];
+    let chunked = headers
+        .get("transfer-encoding")
+        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
+    let body = if chunked {
+        decode_fake_rails_chunked(body)?
+    } else {
+        body.to_vec()
+    };
+    Ok((status, body))
+}
+
+fn decode_fake_rails_chunked(mut body: &[u8]) -> Result<Vec<u8>, ApiError> {
+    let mut decoded = Vec::new();
+    while let Some(line_end) = body.windows(2).position(|window| window == b"\r\n") {
+        let size_text = String::from_utf8_lossy(&body[..line_end]);
+        let size = usize::from_str_radix(size_text.trim(), 16).unwrap_or(0);
+        body = &body[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        if body.len() < size {
+            return Err(ApiError::new(
+                502,
+                "FAKE_RAILS_UNAVAILABLE",
+                "The Fake Rails emulator is unreachable: truncated chunked response",
+            ));
+        }
+        decoded.extend_from_slice(&body[..size]);
+        body = &body[(size + 2).min(body.len())..];
+    }
+    Ok(decoded)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Request context and path helpers
+// ---------------------------------------------------------------------------------------------
+
+/// The `:segment` at `index` of the request path (0 is the empty string before the leading `/`).
+fn path_segment(request: &HttpRequest, index: usize) -> String {
+    request
+        .path()
+        .split('/')
+        .nth(index)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The router-level guard: plane, authenticated principal, sandbox control access.
+///
+/// The method is always the current request method; every route here is a write, so a merchant
+/// principal needs `merchant:write` (`assertSandboxControlAccess`).
+fn context(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+) -> Result<Principal, ApiError> {
+    ensure_plane(state)?;
+    let principal = principal(principal_ref)?.clone();
+    assert_control_access(&principal, request.method().as_str())?;
+    Ok(principal)
+}
+
+/// `principal.userId ?? fallback` as a UUID.
+fn actor_uuid(principal: &Principal, fallback: Uuid) -> Uuid {
+    principal
+        .user_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .unwrap_or(fallback)
+}
+
+/// `isStaffPrincipal(principal) ? "ADMIN" : "MERCHANT"`.
+fn actor_role(principal: &Principal) -> &'static str {
+    if principal.is_staff() {
+        "ADMIN"
+    } else {
+        "MERCHANT"
+    }
+}
+
+/// The audit actor of a write, or `None` when the principal has no human user id (the audit table
+/// has a `users` foreign key; a sandbox session mirror always carries one).
+fn audit_actor(
+    principal: &Principal,
+    merchant_id: Uuid,
+    request: &HttpRequest,
+) -> Option<AuditActor> {
+    let id = principal
+        .user_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok())?;
+    Some(AuditActor {
+        id,
+        role: principal
+            .role
+            .clone()
+            .unwrap_or_else(|| "UNKNOWN".to_owned()),
+        email: None,
+        merchant_id: Some(merchant_id),
+        request_id: crate::http::request_id(request),
+        client_ip: write_support::client_ip(request),
+        user_agent: request
+            .headers()
+            .get("x-client-user-agent")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+    })
+}
+
+/// The audit actor for an explicit human id (the finance checker of a chargeback).
+fn audit_actor_id(id: Uuid, role: &str, merchant_id: Uuid, request: &HttpRequest) -> AuditActor {
+    AuditActor {
+        id,
+        role: role.to_owned(),
+        email: None,
+        merchant_id: Some(merchant_id),
+        request_id: crate::http::request_id(request),
+        client_ip: write_support::client_ip(request),
+        user_agent: request
+            .headers()
+            .get("x-client-user-agent")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+    }
+}
+
+/// `now` as the JS `toISOString()` text.
+fn iso_now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// A JS ISO timestamp from a `timestamp(3)` value.
+fn iso_naive(value: NaiveDateTime) -> String {
+    value.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn now_naive() -> NaiveDateTime {
+    Utc::now().naive_utc()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Body validation (zod shape)
+// ---------------------------------------------------------------------------------------------
+
+fn issue(path: &str, code: &str, message: impl Into<String>) -> Value {
+    let path_value = if path.is_empty() {
+        json!([])
+    } else {
+        json!([path])
+    };
+    json!({
+        "path": path_value,
+        "code": code,
+        "message": message.into(),
+    })
+}
+
+fn invalid_body(issues: Vec<Value>) -> ApiError {
+    ApiError::new(400, "INVALID_BODY", "Invalid request data").with_details(Value::Array(issues))
+}
+
+fn js_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// `z.object({…}).strict()`: an object with only the allowed keys.
+fn strict_object(
+    body: &Value,
+    allowed: &[&str],
+    optional: bool,
+) -> Result<Map<String, Value>, ApiError> {
+    match body {
+        Value::Null if optional => Ok(Map::new()),
+        Value::Object(map) => {
+            let mut unknown: Vec<String> = map
+                .keys()
+                .filter(|key| !allowed.contains(&key.as_str()))
+                .cloned()
+                .collect();
+            unknown.sort();
+            if !unknown.is_empty() {
+                return Err(invalid_body(vec![json!({
+                    "path": [],
+                    "code": "unrecognized_keys",
+                    "message": format!(
+                        "Unrecognized key(s) in object: {}",
+                        unknown
+                            .iter()
+                            .map(|key| format!("'{key}'"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    "keys": unknown,
+                })]));
+            }
+            Ok(map.clone())
+        }
+        other => Err(invalid_body(vec![issue(
+            "",
+            "invalid_type",
+            format!("Expected object, received {}", js_type(other)),
+        )])),
+    }
+}
+
+/// The raw value of a map key (an explicit `null` is present and must be type-checked).
+fn field_value<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    map.get(key)
+}
+
+fn required_issue(key: &str, expected: &str) -> ApiError {
+    invalid_body(vec![issue(
+        key,
+        "invalid_type",
+        format!("Invalid input: expected {expected}, received undefined"),
+    )])
+}
+
+/// `z.string().min(..).max(..)`.
+fn field_string(
+    map: &Map<String, Value>,
+    key: &str,
+    required: bool,
+    min: usize,
+    max: usize,
+) -> Result<Option<String>, ApiError> {
+    let Some(value) = field_value(map, key) else {
+        if required {
+            return Err(required_issue(key, "string"));
+        }
+        return Ok(None);
+    };
+    let Value::String(text) = value else {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!(
+                "Invalid input: expected string, received {}",
+                js_type(value)
+            ),
+        )]));
+    };
+    let length = text.encode_utf16().count();
+    if length < min {
+        return Err(invalid_body(vec![issue(
+            key,
+            "too_small",
+            format!("Too small: expected string to have >= {min} characters"),
+        )]));
+    }
+    if length > max {
+        return Err(invalid_body(vec![issue(
+            key,
+            "too_big",
+            format!("Too big: expected string to have <= {max} characters"),
+        )]));
+    }
+    Ok(Some(text.clone()))
+}
+
+/// `z.string().nullable().optional()`.
+fn field_nullable_string(
+    map: &Map<String, Value>,
+    key: &str,
+    max: usize,
+) -> Result<Option<Option<String>>, ApiError> {
+    let Some(value) = map.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    let Some(text) = value.as_str() else {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!(
+                "Invalid input: expected string, received {}",
+                js_type(value)
+            ),
+        )]));
+    };
+    if text.encode_utf16().count() > max {
+        return Err(invalid_body(vec![issue(
+            key,
+            "too_big",
+            format!("Too big: expected string to have <= {max} characters"),
+        )]));
+    }
+    Ok(Some(Some(text.to_owned())))
+}
+
+/// A decimal literal check of `^\d{1,14}(\.\d{1,4})?$` (a leading `-` when `signed`).
+fn is_amount_literal(raw: &str, signed: bool) -> bool {
+    let body = if signed {
+        raw.strip_prefix('-').unwrap_or(raw)
+    } else {
+        raw
+    };
+    let (integer, fraction) = match body.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (body, None),
+    };
+    let integer_ok = !integer.is_empty()
+        && integer.len() <= 14
+        && integer.bytes().all(|byte| byte.is_ascii_digit());
+    let fraction_ok = match fraction {
+        None => true,
+        Some(fraction) => {
+            !fraction.is_empty()
+                && fraction.len() <= 4
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }
+    };
+    integer_ok && fraction_ok
+}
+
+/// `z.string().regex(/^\d{1,14}(\.\d{1,4})?$/)` (signed variant for `deltaLyd`).
+fn field_money(
+    map: &Map<String, Value>,
+    key: &str,
+    required: bool,
+    signed: bool,
+) -> Result<Option<Decimal>, ApiError> {
+    let Some(value) = field_value(map, key) else {
+        if required {
+            return Err(required_issue(key, "string"));
+        }
+        return Ok(None);
+    };
+    let Value::String(text) = value else {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!(
+                "Invalid input: expected string, received {}",
+                js_type(value)
+            ),
+        )]));
+    };
+    if !is_amount_literal(text, signed) {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_format",
+            "Invalid string: must match the monetary amount pattern",
+        )]));
+    }
+    use std::str::FromStr;
+    Decimal::from_str(text).map(Some).map_err(|_| {
+        invalid_body(vec![issue(
+            key,
+            "invalid_format",
+            "Invalid monetary amount",
+        )])
+    })
+}
+
+/// `z.string().regex(/^\d{4,8}$/).nullable().optional()`.
+fn field_static_otp(
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Option<String>>, ApiError> {
+    let Some(value) = map.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    let Some(text) = value.as_str() else {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!(
+                "Invalid input: expected string, received {}",
+                js_type(value)
+            ),
+        )]));
+    };
+    let valid = (4..=8).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+    if !valid {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_format",
+            "Invalid string: must match /^\\d{4,8}$/",
+        )]));
+    }
+    Ok(Some(Some(text.to_owned())))
+}
+
+/// `z.boolean()`.
+fn field_bool(
+    map: &Map<String, Value>,
+    key: &str,
+    required: bool,
+) -> Result<Option<bool>, ApiError> {
+    let Some(value) = field_value(map, key) else {
+        if required {
+            return Err(required_issue(key, "boolean"));
+        }
+        return Ok(None);
+    };
+    value.as_bool().map(Some).ok_or_else(|| {
+        invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!(
+                "Invalid input: expected boolean, received {}",
+                js_type(value)
+            ),
+        )])
+    })
+}
+
+/// `z.enum([...])`.
+fn field_enum(
+    map: &Map<String, Value>,
+    key: &str,
+    required: bool,
+    allowed: &[&str],
+) -> Result<Option<String>, ApiError> {
+    let Some(value) = field_value(map, key) else {
+        if required {
+            return Err(required_issue(key, "string"));
+        }
+        return Ok(None);
+    };
+    let Some(text) = value.as_str() else {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!(
+                "Invalid input: expected string, received {}",
+                js_type(value)
+            ),
+        )]));
+    };
+    if allowed.contains(&text) {
+        return Ok(Some(text.to_owned()));
+    }
+    Err(invalid_body(vec![json!({
+        "path": [key],
+        "code": "invalid_value",
+        "message": format!("Invalid option: expected one of {}", allowed.join("|")),
+        "values": allowed,
+    })]))
+}
+
+/// `z.coerce.number().int()` (accepts a JSON number or a numeric string, like JS `Number`).
+fn field_int(map: &Map<String, Value>, key: &str) -> Result<Option<i64>, ApiError> {
+    let Some(value) = field_value(map, key) else {
+        return Ok(None);
+    };
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| invalid_body(vec![issue(key, "invalid_type", "Expected an integer")])),
+        Value::String(text) => {
+            use std::str::FromStr;
+            let parsed = Decimal::from_str(text.trim())
+                .map_err(|_| invalid_body(vec![issue(key, "invalid_type", "Expected a number")]))?;
+            if !parsed.fract().is_zero() {
+                return Err(invalid_body(vec![issue(
+                    key,
+                    "invalid_type",
+                    "Expected an integer",
+                )]));
+            }
+            parsed.to_i64().map(Some).ok_or_else(|| {
+                invalid_body(vec![issue(key, "invalid_type", "Expected an integer")])
+            })
+        }
+        other => Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!("Expected a number, received {}", js_type(other)),
+        )])),
+    }
+}
+
+/// `z.array(z.string().max(max_len)).max(max_items)`.
+fn field_string_array(
+    map: &Map<String, Value>,
+    key: &str,
+    max_items: usize,
+    max_len: usize,
+) -> Result<Vec<String>, ApiError> {
+    let Some(value) = map.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!("Invalid input: expected array, received {}", js_type(value)),
+        )]));
+    };
+    if items.len() > max_items {
+        return Err(invalid_body(vec![issue(
+            key,
+            "too_big",
+            format!("Too big: expected array to have <= {max_items} items"),
+        )]));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(invalid_body(vec![issue(
+                key,
+                "invalid_type",
+                format!("Invalid input: expected string, received {}", js_type(item)),
+            )]));
+        };
+        if text.encode_utf16().count() > max_len {
+            return Err(invalid_body(vec![issue(
+                key,
+                "too_big",
+                format!("Too big: expected string to have <= {max_len} characters"),
+            )]));
+        }
+        out.push(text.to_owned());
+    }
+    Ok(out)
+}
+
+/// `checklist.filter((entry) => allowed.has(entry))`.
+fn filtered_checklist(
+    map: &Map<String, Value>,
+    key: &str,
+    allowed: &[&str],
+) -> Result<Vec<String>, ApiError> {
+    let raw = field_string_array(map, key, 10, 64)?;
+    Ok(raw
+        .into_iter()
+        .filter(|entry| allowed.contains(&entry.as_str()))
+        .collect())
+}
+
+/// `z.record(z.string(), z.unknown())`: an object, defaulting to `{}`.
+fn field_record(map: &Map<String, Value>, key: &str) -> Result<Value, ApiError> {
+    let Some(value) = field_value(map, key) else {
+        return Ok(json!({}));
+    };
+    if value.is_object() {
+        return Ok(value.clone());
+    }
+    Err(invalid_body(vec![issue(
+        key,
+        "invalid_type",
+        format!(
+            "Invalid input: expected record, received {}",
+            js_type(value)
+        ),
+    )]))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Money and database helpers
+// ---------------------------------------------------------------------------------------------
+
+fn money_text(value: Decimal) -> String {
+    money(Some(value))
+}
+
+fn decimal_from_micros(micros: i128) -> Decimal {
+    Decimal::from_i128_with_scale(micros, 4)
+}
+
+fn micros_from_decimal(value: Decimal) -> Result<i128, ApiError> {
+    value
+        .checked_mul(Decimal::from(10_000_i64))
+        .and_then(|scaled| scaled.trunc().to_i128())
+        .ok_or_else(|| {
+            ApiError::new(
+                400,
+                "INVALID_BODY",
+                "The monetary amount is out of the supported range",
+            )
+        })
+}
+
+fn micros_from_text(value: &str) -> Result<i128, ApiError> {
+    micros_from_decimal(parse_decimal(value))
+}
+
+/// A `Decimal` rendered like `Prisma.Decimal#toString` (trailing zeros removed).
+#[cfg(test)]
+fn js_decimal_text(value: Decimal) -> String {
+    let normalized = value.normalize();
+    let text = normalized.to_string();
+    if text == "-0" {
+        "0".to_owned()
+    } else {
+        text
+    }
+}
+
+fn database(error: sqlx::Error) -> ApiError {
+    crate::routes::common::database_error(error)
+}
+
+/// Map a ledger failure: database errors keep the 500 envelope, validation errors stay 400.
+fn ledger_error(error: pg_ledger::LedgerError) -> ApiError {
+    match error {
+        pg_ledger::LedgerError::Db(inner) => database(inner),
+        other => {
+            let status = if other.code() == "DATABASE_ERROR" {
+                500
+            } else {
+                400
+            };
+            ApiError::new(status, other.code(), other.to_string())
+        }
+    }
+}
+
+/// Post one template on the caller's transaction (no-op for a template with no line, which the TS
+/// `MERCHANT_DIRECT` zero-commission refund allows).
+async fn post_journal(
+    connection: &mut PgConnection,
+    template: &JournalTemplate,
+    context: PostContext,
+) -> Result<Option<Uuid>, ApiError> {
+    if template.lines.is_empty() {
+        return Ok(None);
+    }
+    let options = PostOptions::from_env(context).map_err(ledger_error)?;
+    let posted = post_entry(&mut *connection, template, &options)
+        .await
+        .map_err(ledger_error)?;
+    Ok(Some(posted.entry.id))
+}
+
+/// `walletLedgerContext` for a wallet-scoped posting.
+fn wallet_context(merchant_id: Uuid, wallet_gl_account_id: Uuid, currency: &str) -> PostContext {
+    PostContext::new()
+        .with_merchant(merchant_id.to_string())
+        .with_env("SANDBOX")
+        .with_currency(currency)
+        .with_account(AccountType::MerchantWallet, wallet_gl_account_id)
+}
+
+#[derive(Debug, Clone)]
+struct SandboxWallet {
+    id: Uuid,
+    merchant_id: Uuid,
+    gl_account_id: Uuid,
+    currency: String,
+}
+
+fn wallet_not_found() -> ApiError {
+    ApiError::new(
+        404,
+        "SANDBOX_WALLET_NOT_FOUND",
+        "The sandbox wallet does not exist",
+    )
+}
+
+async fn load_wallet(
+    pool: &PgPool,
+    wallet_id: Uuid,
+    merchant_id: Uuid,
+) -> Result<SandboxWallet, ApiError> {
+    let row = sqlx::query(
+        "SELECT id, merchant_id, gl_account_id, currency
+           FROM wallets WHERE id = $1 AND merchant_id = $2",
+    )
+    .bind(wallet_id)
+    .bind(merchant_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(database)?
+    .ok_or_else(wallet_not_found)?;
+    Ok(SandboxWallet {
+        id: row.try_get("id").map_err(database)?,
+        merchant_id: row.try_get("merchant_id").map_err(database)?,
+        gl_account_id: row.try_get("gl_account_id").map_err(database)?,
+        currency: row.try_get("currency").map_err(database)?,
+    })
+}
+
+async fn wallet_available(pool: &PgPool, wallet: &SandboxWallet) -> Result<String, ApiError> {
+    let amounts = wallet_amounts(
+        pool,
+        &[WalletRef {
+            id: wallet.id,
+            gl_account_id: wallet.gl_account_id,
+            currency: wallet.currency.clone(),
+        }],
+    )
+    .await?;
+    Ok(amounts
+        .first()
+        .map(|amount| amount.available_balance.clone())
+        .unwrap_or_else(|| "0.0000".to_owned()))
+}
+
+/// One Sandbox sync-audit row (`sandbox_sync_audits`).
+async fn sync_audit(
+    connection: &mut PgConnection,
+    sync_type: &str,
+    merchant_id: Option<Uuid>,
+    actor_id: Option<Uuid>,
+    role: &str,
+    summary: Value,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO sandbox_sync_audits (id, sync_type, merchant_id, actor_id, actor_role,
+                                          summary_json)
+         VALUES ($1, $2, $3::uuid, $4::uuid, $5, $6::jsonb)",
+    )
+    .bind(pg_types::cuid())
+    .bind(sync_type)
+    .bind(merchant_id)
+    .bind(actor_id)
+    .bind(role)
+    .bind(summary)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    Ok(())
+}
+
+/// [`sync_audit`] on its own pooled connection (the routes whose money write already committed).
+async fn sync_audit_pool(
+    pool: &PgPool,
+    sync_type: &str,
+    merchant_id: Option<Uuid>,
+    actor_id: Option<Uuid>,
+    role: &str,
+    summary: Value,
+) -> Result<(), ApiError> {
+    let mut connection = pool.acquire().await.map_err(database)?;
+    sync_audit(
+        &mut connection,
+        sync_type,
+        merchant_id,
+        actor_id,
+        role,
+        summary,
+    )
+    .await
+}
+
+/// A `sqlx` row count as `i64`.
+async fn count_rows(
+    connection: &mut PgConnection,
+    sql: &'static str,
+    merchant_id: Uuid,
+) -> Result<i64, ApiError> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+        .bind(merchant_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(database)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Merchant wallet balance
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WalletMode {
+    Credit,
+    Debit,
+    SetExact,
+}
+
+impl WalletMode {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "CREDIT" => Some(Self::Credit),
+            "DEBIT" => Some(Self::Debit),
+            "SET_EXACT" => Some(Self::SetExact),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Credit => "CREDIT",
+            Self::Debit => "DEBIT",
+            Self::SetExact => "SET_EXACT",
+        }
+    }
+}
+
+/// The signed wallet delta of a balance edit (`POST …/balance`).
+fn wallet_delta_micros(mode: WalletMode, requested: i128, current: i128) -> i128 {
+    match mode {
+        WalletMode::Credit => requested,
+        WalletMode::Debit => -requested,
+        WalletMode::SetExact => requested.saturating_sub(current),
+    }
+}
+
+/// The route's negative-balance guard (`currentMicros + delta < 0n`).
+fn wallet_balance_allows(current: i128, delta: i128) -> bool {
+    current.saturating_add(delta) >= 0
+}
+
+/// `postWalletAdjustment`: one balanced `ADJUSTMENT` entry plus the sandbox sync audit.
+///
+/// DEV-SANDBOX-12 posts the absolute amount; the negative-balance guard above has already refused
+/// a result below zero, and the ledger's `requirePositive` cannot carry a signed line.
+async fn post_wallet_adjustment(
+    state: &AppState,
+    wallet: &SandboxWallet,
+    delta_micros: i128,
+    reason: &str,
+    actor_id: Uuid,
+    role: &str,
+) -> Result<String, ApiError> {
+    if delta_micros == 0 {
+        return wallet_available(&state.pools.main, wallet).await;
+    }
+    let signed = decimal_from_micros(delta_micros);
+    let amount = signed.abs();
+    let amount_text = money_text(amount);
+    let credit = delta_micros > 0;
+    let description = format!(
+        "Sandbox wallet {} ({amount_text} {})",
+        if credit { "top-up" } else { "debit" },
+        wallet.currency
+    );
+    let template = {
+        let mut template = JournalTemplate::new(
+            "ADJUSTMENT",
+            format!("SANDBOX_WALLET:{}:{}", wallet.id, Uuid::new_v4()),
+            description,
+            wallet.currency.clone(),
+        );
+        let wallet_selector =
+            AccountSelector::new(AccountType::MerchantWallet).with_account_id(wallet.gl_account_id);
+        let treasury = AccountSelector::new(AccountType::Treasury);
+        if credit {
+            template = template
+                .with_line(LedgerLineTemplate::debit(amount, treasury))
+                .with_line(LedgerLineTemplate::credit(amount, wallet_selector));
+        } else {
+            template = template
+                .with_line(LedgerLineTemplate::debit(amount, wallet_selector))
+                .with_line(LedgerLineTemplate::credit(amount, treasury));
+        }
+        template
+    };
+    let context = wallet_context(wallet.merchant_id, wallet.gl_account_id, &wallet.currency);
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    post_journal(&mut tx, &template, context).await?;
+    sync_audit(
+        &mut tx,
+        "WALLET_TOPUP",
+        Some(wallet.merchant_id),
+        Some(actor_id),
+        role,
+        json!({
+            "walletId": wallet.id,
+            "delta": amount_text,
+            "direction": if credit { "CREDIT" } else { "DEBIT" },
+            "reason": reason,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    wallet_available(&state.pools.main, wallet).await
+}
+
+/// `POST /internal/sandbox/merchant/wallets/:walletId/balance`.
+pub fn wallet_balance<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match wallet_balance_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn wallet_balance_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(
+        &body,
+        &["mode", "amountMinor", "amountLyd", "reason"],
+        false,
+    )?;
+    let mode_text = field_enum(&map, "mode", true, &["CREDIT", "DEBIT", "SET_EXACT"])?
+        .unwrap_or_else(|| "SET_EXACT".to_owned());
+    let mode = WalletMode::parse(&mode_text)
+        .ok_or_else(|| invalid_body(vec![issue("mode", "invalid_value", "Invalid mode")]))?;
+    let amount_minor = field_int(&map, "amountMinor")?.unwrap_or(0);
+    if amount_minor < 0 {
+        return Err(invalid_body(vec![issue(
+            "amountMinor",
+            "too_small",
+            "Too small: expected number to be >=0",
+        )]));
+    }
+    let amount_lyd = field_money(&map, "amountLyd", false, false)?;
+    let reason = field_string(&map, "reason", false, 0, 255)?;
+
+    let wallet_id = Uuid::parse_str(&path_segment(request, 5)).map_err(|_| wallet_not_found())?;
+    let wallet = load_wallet(&state.pools.main, wallet_id, merchant_id).await?;
+    let current = micros_from_text(&wallet_available(&state.pools.main, &wallet).await?)?;
+    let requested = match amount_lyd {
+        Some(value) => micros_from_decimal(value)?,
+        None => i128::from(amount_minor).saturating_mul(10),
+    };
+    let delta = wallet_delta_micros(mode, requested, current);
+    if !wallet_balance_allows(current, delta) {
+        return Err(ApiError::new(
+            409,
+            "NEGATIVE_SANDBOX_WALLET_BALANCE",
+            "The resulting sandbox wallet balance cannot be negative",
+        ));
+    }
+    let actor = actor_uuid(&principal, merchant_id);
+    let reason = reason.unwrap_or_else(|| format!("Sandbox wallet {}", mode.as_str()));
+    let balance = post_wallet_adjustment(
+        state,
+        &wallet,
+        delta,
+        &reason,
+        actor,
+        actor_role(&principal),
+    )
+    .await?;
+    Ok(json_ok(&json!({
+        "ok": true,
+        "walletId": wallet.id,
+        "availableBalance": balance,
+    })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Seed history
+// ---------------------------------------------------------------------------------------------
+
+/// Base-36 of a millisecond timestamp (`Date.now().toString(36)`).
+fn base36(mut value: u64) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if value == 0 {
+        return "0".to_owned();
+    }
+    let mut out = Vec::new();
+    while value > 0 {
+        out.push(DIGITS[(value % 36) as usize]);
+        value /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_else(|_| "0".to_owned())
+}
+
+/// Three random bytes as lowercase hex (`randomBytes(3).toString("hex")`).
+fn random_hex3() -> String {
+    let bytes = Uuid::new_v4();
+    let raw = bytes.as_bytes();
+    format!("{:02x}{:02x}{:02x}", raw[0], raw[1], raw[2])
+}
+
+/// `randomBytes(12).toString("base64url")` for the Sandbox link key.
+fn random_base64url12() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let bytes = Uuid::new_v4();
+    let raw = &bytes.as_bytes()[..12];
+    let mut out = String::with_capacity(16);
+    let mut index = 0;
+    while index < raw.len() {
+        let b0 = u32::from(raw[index]);
+        let b1 = if index + 1 < raw.len() {
+            u32::from(raw[index + 1])
+        } else {
+            0
+        };
+        let b2 = if index + 2 < raw.len() {
+            u32::from(raw[index + 2])
+        } else {
+            0
+        };
+        let chunk = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(ALPHABET[((chunk >> 18) & 63) as usize]));
+        out.push(char::from(ALPHABET[((chunk >> 12) & 63) as usize]));
+        if index + 1 < raw.len() {
+            out.push(char::from(ALPHABET[((chunk >> 6) & 63) as usize]));
+        }
+        if index + 2 < raw.len() {
+            out.push(char::from(ALPHABET[(chunk & 63) as usize]));
+        }
+        index += 3;
+    }
+    out
+}
+
+struct SeedRoute {
+    route_id: Uuid,
+    rail_id: Uuid,
+    rail_code: String,
+    gateway_code: String,
+    gateway_id: Uuid,
+}
+
+/// `POST /internal/sandbox/merchant/seed-history`.
+pub fn seed_history<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match seed_history_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn seed_history_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["count", "amountLyd", "checklist"], true)?;
+    let count = field_int(&map, "count")?.unwrap_or(20);
+    if count < 1 {
+        return Err(invalid_body(vec![issue(
+            "count",
+            "too_small",
+            "Too small: expected number to be >=1",
+        )]));
+    }
+    if count > 100 {
+        return Err(invalid_body(vec![issue(
+            "count",
+            "too_big",
+            "Too big: expected number to be <=100",
+        )]));
+    }
+    let count = usize::try_from(count).unwrap_or(20);
+    let amount_lyd = field_money(&map, "amountLyd", false, false)?;
+    let checklist = filtered_checklist(&map, "checklist", &SEED_HISTORY_CHECKLIST)?;
+
+    ensure_merchant_envelope(
+        &state.pools.main,
+        merchant_id,
+        header_value(request, "x-merchant-name").as_deref(),
+        header_value(request, "x-merchant-email").as_deref(),
+    )
+    .await?;
+
+    let link = sqlx::query(
+        "SELECT l.id, l.application_id, l.amount, l.currency, l.fee_bearer::text AS fee_bearer,
+                w.gl_account_id
+           FROM payment_links l
+           JOIN applications a ON a.id = l.application_id
+           JOIN wallets w ON w.id = l.wallet_id
+          WHERE a.merchant_id = $1
+          ORDER BY l.created_at ASC, l.id ASC
+          LIMIT 1",
+    )
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            409,
+            "SANDBOX_LINK_REQUIRED",
+            "Seed the demo workspace before generating payment history",
+        )
+    })?;
+    let link_id: Uuid = link.try_get("id").map_err(database)?;
+    let application_id: Uuid = link.try_get("application_id").map_err(database)?;
+    let link_amount: Decimal = link.try_get("amount").map_err(database)?;
+    let link_currency: String = link.try_get("currency").map_err(database)?;
+    let link_fee_bearer: String = link.try_get("fee_bearer").map_err(database)?;
+    let link_gl_account_id: Uuid = link.try_get("gl_account_id").map_err(database)?;
+
+    let route_row = sqlx::query(
+        "SELECT rr.id AS route_id, rr.rail_id, rr.gateway_id, r.code AS rail_code,
+                g.code AS gateway_code
+           FROM rail_routes rr
+           JOIN rails r ON r.id = rr.rail_id
+           JOIN gateways g ON g.id = rr.gateway_id
+          WHERE rr.status = 'ACTIVE' AND g.status = 'LIVE'
+          ORDER BY rr.priority DESC, rr.id ASC
+          LIMIT 1",
+    )
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            503,
+            "SANDBOX_ROUTE_MISSING",
+            "No active sandbox route is available",
+        )
+    })?;
+    let route = SeedRoute {
+        route_id: route_row.try_get("route_id").map_err(database)?,
+        rail_id: route_row.try_get("rail_id").map_err(database)?,
+        gateway_id: route_row.try_get("gateway_id").map_err(database)?,
+        rail_code: route_row.try_get("rail_code").map_err(database)?,
+        gateway_code: route_row.try_get("gateway_code").map_err(database)?,
+    };
+
+    let gateway_version_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM gateway_versions WHERE gateway_id = $1
+          ORDER BY version_number DESC, id ASC LIMIT 1",
+    )
+    .bind(route.gateway_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let credential_set_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM credential_sets
+          WHERE gateway_id = $1 AND env = 'SANDBOX' AND owner_merchant_id IS NULL
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(route.gateway_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let credential_set_id = match credential_set_id {
+        Some(value) => Some(value),
+        None => sqlx::query_scalar(
+            "SELECT id FROM credential_sets
+                  WHERE gateway_id = $1 AND env = 'SANDBOX' AND owner_merchant_id = $2
+                  ORDER BY created_at ASC, id ASC LIMIT 1",
+        )
+        .bind(route.gateway_id)
+        .bind(merchant_id)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(database)?,
+    };
+    let (Some(gateway_version_id), Some(credential_set_id)) =
+        (gateway_version_id, credential_set_id)
+    else {
+        return Err(ApiError::new(
+            503,
+            "SANDBOX_REFERENCE_INCOMPLETE",
+            "The sandbox gateway version or credential set is missing",
+        ));
+    };
+
+    let commission_profile_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM commission_profiles
+          WHERE (merchant_id = $1 AND application_id IS NULL)
+             OR (merchant_id IS NULL AND application_id IS NULL)
+          ORDER BY merchant_id DESC NULLS LAST, created_at ASC, id ASC
+          LIMIT 1",
+    )
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let commission_profile_id = match commission_profile_id {
+        Some(value) => value,
+        None => {
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO commission_profiles
+                   (id, created_at, updated_at, merchant_id, application_id, rail_code, calc_type,
+                    flat_fee, percentage_rate, min_fee, fee_bearer_default, rounding_mode,
+                    effective_from, seed_key)
+                 VALUES ($1, now(), now(), NULL, NULL, $2, 'FLAT'::\"CommissionCalcType\",
+                         0, 0, 0, $3::\"FeeBearer\", 'HALF_UP', $4, $5)
+                 ON CONFLICT (seed_key) DO UPDATE SET updated_at = now()
+                 RETURNING id",
+            )
+            .bind(id)
+            .bind(&route.rail_code)
+            .bind(&link_fee_bearer)
+            .bind(
+                DateTime::from_timestamp(0, 0)
+                    .map(|value| value.naive_utc())
+                    .unwrap_or_else(now_naive),
+            )
+            .bind(format!(
+                "sandbox-history:{}:{}",
+                merchant_id, route.rail_code
+            ))
+            .fetch_one(&state.pools.main)
+            .await
+            .map_err(database)?
+            .try_get::<Uuid, _>("id")
+            .map_err(database)?
+        }
+    };
+
+    let amount = amount_lyd.unwrap_or(link_amount);
+    let actor = actor_uuid(&principal, merchant_id);
+    let role = actor_role(&principal);
+    let mut created: Vec<Uuid> = Vec::with_capacity(count);
+    for index in 0..count {
+        let millis = u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0);
+        let reference = format!("sbx_hist_{}_{}_{}", base36(millis), index, random_hex3());
+        let occurred_at = Utc::now() - Duration::days(i64::try_from(index + 1).unwrap_or(1));
+        let occurred_naive = occurred_at.naive_utc();
+        let mut tx = state.pools.main.begin().await.map_err(database)?;
+        let group_id = pg_types::new_v7();
+        sqlx::query(
+            "INSERT INTO attempt_groups
+               (id, created_at, updated_at, link_id, customer_fingerprint, success_count)
+             VALUES ($1, now(), now(), $2, $3, 1)",
+        )
+        .bind(group_id)
+        .bind(link_id)
+        .bind(format!("sandbox-history:{reference}"))
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+
+        let attempt_id = pg_types::new_v7();
+        sqlx::query(
+            "INSERT INTO payment_attempts
+               (id, created_at, updated_at, reference, link_id, attempt_group_id, application_id,
+                merchant_id, rail_id, route_id, credential_set_id, gateway_version_id,
+                commission_profile_id, env, mode, status, requested_amount, surcharge_amount,
+                total_charged_amount, settled_amount, gateway_fee_amount,
+                platform_commission_amount, net_merchant_amount, fee_bearer, currency,
+                customer_fields_masked, context_ciphertext, expires_at, grace_expires_at,
+                terminal_at, provider_reference)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                     'SANDBOX'::\"GatewayEnvironmentType\", 'SANDBOX_HISTORY',
+                     'SUCCEEDED'::\"AttemptStatus\", $14, 0, $14, $14, 0, 0, $14,
+                     $15::\"FeeBearer\", $16, '{}'::jsonb, '', $2, $2, $2, $17)",
+        )
+        .bind(attempt_id)
+        .bind(occurred_naive)
+        .bind(now_naive())
+        .bind(&reference)
+        .bind(link_id)
+        .bind(group_id)
+        .bind(application_id)
+        .bind(merchant_id)
+        .bind(route.rail_id)
+        .bind(route.route_id)
+        .bind(credential_set_id)
+        .bind(gateway_version_id)
+        .bind(commission_profile_id)
+        .bind(amount)
+        .bind(&link_fee_bearer)
+        .bind(&link_currency)
+        .bind(format!("FAKE-{reference}"))
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+
+        let template = {
+            let mut template = JournalTemplate::new(
+                "PAYMENT_ATTEMPT",
+                attempt_id.to_string(),
+                format!("Sandbox historical payment {reference}"),
+                link_currency.clone(),
+            );
+            template = template
+                .with_line(LedgerLineTemplate::debit(
+                    amount,
+                    AccountSelector::new(AccountType::Treasury),
+                ))
+                .with_line(LedgerLineTemplate::credit(
+                    amount,
+                    AccountSelector::new(AccountType::MerchantWallet)
+                        .with_account_id(link_gl_account_id),
+                ));
+            template
+        };
+        let posted = post_journal(
+            &mut tx,
+            &template,
+            wallet_context(merchant_id, link_gl_account_id, &link_currency),
+        )
+        .await?;
+        if let Some(entry_id) = posted {
+            sqlx::query("UPDATE payment_attempts SET ledger_entry_id = $2 WHERE id = $1")
+                .bind(attempt_id)
+                .bind(entry_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+        }
+        tx.commit().await.map_err(database)?;
+        created.push(attempt_id);
+    }
+
+    sync_audit_pool(
+        &state.pools.main,
+        "MERCHANT_HISTORY_SEED",
+        Some(merchant_id),
+        Some(actor),
+        role,
+        json!({
+            "attempts": created.len(),
+            "railCode": route.rail_code,
+            "gatewayCode": route.gateway_code,
+            "checklist": checklist,
+        }),
+    )
+    .await?;
+    Ok(json_response(
+        StatusCode::CREATED,
+        &json!({ "ok": true, "created": created.len(), "attemptIds": created }),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Seed demo workspace
+// ---------------------------------------------------------------------------------------------
+
+/// `POST /internal/sandbox/merchant/seed-demo`.
+pub fn seed_demo<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match seed_demo_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn seed_demo_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["checklist"], true)?;
+    let checklist = filtered_checklist(&map, "checklist", &SEED_HISTORY_CHECKLIST)?;
+    ensure_merchant_envelope(
+        &state.pools.main,
+        merchant_id,
+        header_value(request, "x-merchant-name").as_deref(),
+        header_value(request, "x-merchant-email").as_deref(),
+    )
+    .await?;
+    let actor = actor_uuid(&principal, merchant_id);
+
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("sandbox-seed:{merchant_id}"))
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+
+    let existing_wallet: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT id, gl_account_id, status::text AS status FROM wallets
+          WHERE merchant_id = $1 ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(merchant_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database)?;
+    let (wallet_id, wallet_gl_account_id) = match existing_wallet {
+        Some((id, gl_account_id, status)) => {
+            if status != "ACTIVE" {
+                sqlx::query(
+                    "UPDATE wallets SET status = 'ACTIVE', updated_at = now() WHERE id = $1",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+            }
+            (id, gl_account_id)
+        }
+        None => {
+            let gl_account_id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO gl_accounts
+                   (id, created_at, updated_at, account_type, owner_id, currency)
+                 VALUES ($1, now(), now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD')",
+            )
+            .bind(gl_account_id)
+            .bind(merchant_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO wallets
+                   (id, created_at, updated_at, merchant_id, gl_account_id, currency, name, status)
+                 VALUES ($1, now(), now(), $2, $3, 'LYD', 'Sandbox Primary LYD Wallet',
+                         'ACTIVE'::\"WalletStatus\")",
+            )
+            .bind(id)
+            .bind(merchant_id)
+            .bind(gl_account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
+            (id, gl_account_id)
+        }
+    };
+
+    let existing_application: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, status::text AS status FROM applications
+          WHERE merchant_id = $1 AND assigned_wallet_id = $2
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(merchant_id)
+    .bind(wallet_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database)?;
+    let application_id = match existing_application {
+        Some((id, status)) => {
+            if status != "ACTIVE" {
+                sqlx::query(
+                    "UPDATE applications SET status = 'ACTIVE', updated_at = now() WHERE id = $1",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+            }
+            id
+        }
+        None => {
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO applications
+                   (id, created_at, updated_at, merchant_id, name, business_use_description,
+                    assigned_wallet_id, status)
+                 VALUES ($1, now(), now(), $2, 'Sandbox Store & Employee Training',
+                         'Sandbox integration testing and employee training', $3,
+                         'ACTIVE'::\"ApplicationStatus\")",
+            )
+            .bind(id)
+            .bind(merchant_id)
+            .bind(wallet_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(database)?;
+            id
+        }
+    };
+
+    let mut links: Vec<(Uuid, String)> = Vec::with_capacity(3);
+    for (title, amount_text) in [
+        ("Sandbox test checkout — 125.000 LYD", "125.0000"),
+        ("Sandbox test checkout — 1,500.000 LYD", "1500.0000"),
+        ("Sandbox test checkout — 25,000.000 LYD", "25000.0000"),
+    ] {
+        let amount = parse_decimal(amount_text);
+        let existing: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, key FROM payment_links
+              WHERE application_id = $1 AND amount = $2 ORDER BY created_at ASC, id ASC LIMIT 1",
+        )
+        .bind(application_id)
+        .bind(amount)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database)?;
+        let link = match existing {
+            Some(link) => link,
+            None => {
+                let id = pg_types::new_v7();
+                let key = format!("sbx_{}", random_base64url12());
+                sqlx::query(
+                    "INSERT INTO payment_links
+                       (id, created_at, updated_at, key, title, description, application_id,
+                        wallet_id, amount, currency, fee_bearer, infinite_use, use_count, env,
+                        state)
+                     VALUES ($1, now(), now(), $2, $3,
+                             'Use the Sandbox Test Assistant on Checkout to test OTPs, balances and disputes',
+                             $4, $5, $6, 'LYD', 'MERCHANT_ABSORBS'::\"FeeBearer\", true,
+                             1000000, 'SANDBOX'::\"GatewayEnvironmentType\",
+                             'PENDING'::\"PaymentLinkState\")",
+                )
+                .bind(id)
+                .bind(&key)
+                .bind(title)
+                .bind(application_id)
+                .bind(wallet_id)
+                .bind(amount)
+                .execute(&mut *tx)
+                .await
+                .map_err(database)?;
+                (id, key)
+            }
+        };
+        links.push(link);
+    }
+
+    let terminal_exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM pos_terminals WHERE application_id = $1 LIMIT 1")
+            .bind(application_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database)?;
+    if terminal_exists.is_none() {
+        sqlx::query(
+            "INSERT INTO pos_terminals
+               (id, created_at, updated_at, application_id, name, location, status)
+             VALUES ($1, now(), now(), $2, 'SBX-POS-001 Employee Training Terminal',
+                     'Sandbox training room', 'ACTIVE'::\"PosStatus\")",
+        )
+        .bind(pg_types::new_v7())
+        .bind(application_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+    }
+
+    let wallet = SandboxWallet {
+        id: wallet_id,
+        merchant_id,
+        gl_account_id: wallet_gl_account_id,
+        currency: "LYD".to_owned(),
+    };
+    tx.commit().await.map_err(database)?;
+
+    let current = wallet_available(&state.pools.main, &wallet).await?;
+    if parse_decimal(&current) < Decimal::from(5_000_i64) {
+        let current_micros = micros_from_text(&current)?;
+        let delta = 5_000_000_i128.saturating_sub(current_micros);
+        post_wallet_adjustment(
+            state,
+            &wallet,
+            delta,
+            "Sandbox demo workspace starting balance",
+            actor,
+            "SYSTEM",
+        )
+        .await?;
+    }
+
+    let existing_token: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM access_tokens
+          WHERE merchant_id = $1 AND env = 'SANDBOX' AND revoked_at IS NULL
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let mut test_token: Option<String> = None;
+    if existing_token.is_none() {
+        let plaintext = generate_api_token(ExecutionPlane::Sandbox);
+        let last_four: String = plaintext
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        sqlx::query(
+            "INSERT INTO access_tokens
+               (id, created_at, updated_at, merchant_id, application_id, name, token_hash,
+                last_four, scopes, env)
+             VALUES ($1, now(), now(), $2, $3, 'Sandbox demo token', $4, $5, $6::jsonb,
+                     'SANDBOX'::\"GatewayEnvironmentType\")",
+        )
+        .bind(pg_types::new_v7())
+        .bind(merchant_id)
+        .bind(application_id)
+        .bind(hash_access_token(&plaintext))
+        .bind(last_four)
+        .bind(Value::Array(
+            SANDBOX_TOKEN_SCOPE
+                .iter()
+                .map(|scope| Value::String((*scope).to_owned()))
+                .collect(),
+        ))
+        .execute(&state.pools.main)
+        .await
+        .map_err(database)?;
+        test_token = Some(plaintext);
+    }
+
+    let link_keys: Vec<String> = links.iter().map(|(_, key)| key.clone()).collect();
+    let checkout_urls: Vec<String> = link_keys.iter().map(|key| format!("/pay/{key}")).collect();
+    sync_audit_pool(
+        &state.pools.main,
+        "MERCHANT_DEMO_SEED",
+        Some(merchant_id),
+        Some(merchant_id),
+        "MERCHANT",
+        json!({
+            "walletId": wallet_id,
+            "applicationId": application_id,
+            "linkKeys": link_keys,
+            "checklist": checklist,
+        }),
+    )
+    .await?;
+    let warning = if test_token.is_some() {
+        "This pg_test_ token is shown once"
+    } else {
+        "An active sandbox token already exists"
+    };
+    Ok(json_response(
+        StatusCode::CREATED,
+        &json!({
+            "ok": true,
+            "walletId": wallet_id,
+            "applicationId": application_id,
+            "linkKey": link_keys.first(),
+            "linkKeys": link_keys,
+            "checkoutUrl": checkout_urls.first(),
+            "checkoutUrls": checkout_urls,
+            "testToken": test_token,
+            "testTokenWarning": warning,
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reset
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+struct ResetSummary {
+    attempts: i64,
+    applications: i64,
+    links: i64,
+    disputes: i64,
+}
+
+/// `resetMerchantSandbox`: delete the merchant's sandbox workspace, keeping the journal.
+async fn reset_merchant_sandbox(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+) -> Result<ResetSummary, ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("sandbox-reset:{merchant_id}"))
+        .execute(&mut *connection)
+        .await
+        .map_err(database)?;
+    let attempts: i64 = count_rows(
+        connection,
+        "SELECT count(*)::bigint FROM payment_attempts WHERE merchant_id = $1",
+        merchant_id,
+    )
+    .await?;
+    let applications: i64 = count_rows(
+        connection,
+        "SELECT count(*)::bigint FROM applications WHERE merchant_id = $1",
+        merchant_id,
+    )
+    .await?;
+    let links: i64 = count_rows(
+        connection,
+        "SELECT count(*)::bigint FROM payment_links
+          WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
+        merchant_id,
+    )
+    .await?;
+    let disputes: i64 = count_rows(
+        connection,
+        "SELECT count(*)::bigint FROM disputes
+          WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        merchant_id,
+    )
+    .await?;
+
+    for statement in [
+        "DELETE FROM dispute_attachments WHERE dispute_id IN (
+           SELECT d.id FROM disputes d
+             JOIN payment_attempts pa ON pa.id = d.attempt_id
+            WHERE pa.merchant_id = $1)",
+        "DELETE FROM disputes WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        "DELETE FROM adjustments WHERE source_attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        "DELETE FROM operator_cases WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        "DELETE FROM gateway_inquiry_schedules WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        "DELETE FROM reconciliation_items WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        "DELETE FROM attempt_step_logs WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+        "DELETE FROM merchant_webhook_deliveries WHERE merchant_id = $1",
+        "DELETE FROM merchant_webhook_endpoints WHERE merchant_id = $1",
+        "DELETE FROM cashout_requests WHERE merchant_id = $1",
+        "DELETE FROM payment_attempts WHERE merchant_id = $1",
+        "DELETE FROM attempt_groups WHERE link_id IN (
+           SELECT id FROM payment_links
+            WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1))",
+        "DELETE FROM pos_screens WHERE pos_id IN (
+           SELECT id FROM pos_terminals
+            WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1))",
+        "DELETE FROM pos_terminals WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
+        "DELETE FROM commission_profiles WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
+        "DELETE FROM approval_requests WHERE subject_type = 'APPLICATION' AND subject_id IN (
+           SELECT id::text FROM applications WHERE merchant_id = $1)",
+        "DELETE FROM commission_profiles WHERE merchant_id = $1",
+        "UPDATE gl_accounts SET credential_set_id = NULL, updated_at = now()
+          WHERE credential_set_id IN (SELECT id FROM credential_sets WHERE owner_merchant_id = $1)",
+        "DELETE FROM credential_sets WHERE owner_merchant_id = $1",
+        "DELETE FROM payment_links WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
+        "DELETE FROM access_tokens WHERE merchant_id = $1",
+        "DELETE FROM applications WHERE merchant_id = $1",
+        "DELETE FROM wallets WHERE merchant_id = $1",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+            .bind(merchant_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(database)?;
+    }
+    Ok(ResetSummary {
+        attempts,
+        applications,
+        links,
+        disputes,
+    })
+}
+
+/// `POST /internal/sandbox/merchant/reset`.
+pub fn merchant_reset<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match merchant_reset_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn merchant_reset_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["confirm", "checklist"], true)?;
+    let confirm = field_string(&map, "confirm", false, 0, 32)?;
+    if confirm.as_deref() != Some("RESET") {
+        return Err(ApiError::new(
+            400,
+            "SANDBOX_RESET_CONFIRMATION_REQUIRED",
+            "Type RESET to confirm the sandbox reset",
+        ));
+    }
+    let checklist = filtered_checklist(&map, "checklist", &RESET_CHECKLIST)?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let summary = reset_merchant_sandbox(&mut tx, merchant_id).await?;
+    sync_audit(
+        &mut tx,
+        "MERCHANT_RESET",
+        Some(merchant_id),
+        Some(actor_uuid(&principal, merchant_id)),
+        actor_role(&principal),
+        json!({
+            "resetAt": iso_now(),
+            "checklist": checklist,
+            "attempts": summary.attempts,
+            "applications": summary.applications,
+            "links": summary.links,
+            "disputes": summary.disputes,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+
+    let mut removed = 0_i64;
+    if let Ok(result) = FakeRailsWriteClient::from_env()
+        .post("/accounts/reset", &json!({ "merchantId": merchant_id }))
+        .await
+    {
+        removed = result.get("removed").and_then(Value::as_i64).unwrap_or(0);
+    }
+    Ok(json_ok(&json!({
+        "ok": true,
+        "merchantId": merchant_id,
+        "attempts": summary.attempts,
+        "applications": summary.applications,
+        "links": summary.links,
+        "disputes": summary.disputes,
+        "fakeCustomerAccountsRemoved": removed,
+        "message": "Sandbox wallets, applications, links, payments and test customer accounts reset. Journal history is retained.",
+    })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simulated cash-out
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct CashExecution {
+    status: &'static str,
+    journal_entry_id: Option<Uuid>,
+}
+
+fn cashout_state_of(value: &str) -> Option<CashoutState> {
+    match value {
+        "PENDING" => Some(CashoutState::Pending),
+        "PROCESSING" => Some(CashoutState::Processing),
+        "REJECTED" => Some(CashoutState::Rejected),
+        "COMPLETE" => Some(CashoutState::Complete),
+        "SUBTRACTED" => Some(CashoutState::Subtracted),
+        _ => None,
+    }
+}
+
+fn conflict_cashout(state: &str) -> ApiError {
+    ApiError::new(
+        409,
+        "CASHOUT_STATE_INVALID",
+        format!("The cash-out is '{state}' and cannot be approved"),
+    )
+}
+
+/// `executeCashout(..., { decision: "APPROVE" })` on the caller's transaction.
+async fn execute_cashout_on(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: &Principal,
+    connection: &mut PgConnection,
+    cashout_id: Uuid,
+) -> Result<CashExecution, ApiError> {
+    let cashout = sqlx::query(
+        "SELECT id, merchant_id, wallet_id, amount, state::text AS state
+           FROM cashout_requests WHERE id = $1",
+    )
+    .bind(cashout_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "CASHOUT_NOT_FOUND",
+            "The cash-out request does not exist",
+        )
+    })?;
+    let merchant_id: Uuid = cashout.try_get("merchant_id").map_err(database)?;
+    let wallet_id: Uuid = cashout.try_get("wallet_id").map_err(database)?;
+    let amount: Decimal = cashout.try_get("amount").map_err(database)?;
+    let state_text: String = cashout.try_get("state").map_err(database)?;
+    if amount <= Decimal::ZERO {
+        return Err(ApiError::new(
+            400,
+            "CASHOUT_AMOUNT_INVALID",
+            "The cash-out amount must be greater than zero",
+        ));
+    }
+    let wallet_row = sqlx::query(
+        "SELECT id, gl_account_id, currency, status::text AS status FROM wallets WHERE id = $1",
+    )
+    .bind(wallet_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| ApiError::new(404, "WALLET_NOT_FOUND", "The wallet does not exist"))?;
+    let wallet_gl_account_id: Uuid = wallet_row.try_get("gl_account_id").map_err(database)?;
+    let currency: String = wallet_row.try_get("currency").map_err(database)?;
+    let wallet_status: String = wallet_row.try_get("status").map_err(database)?;
+
+    let Some(state_value) = cashout_state_of(&state_text) else {
+        return Err(conflict_cashout(&state_text));
+    };
+    match transition_cashout(state_value, CashoutDecision::Approve) {
+        CashoutTransition::Idempotent { .. } => {
+            return Ok(CashExecution {
+                status: "SKIPPED",
+                journal_entry_id: None,
+            })
+        }
+        CashoutTransition::Conflict { .. } => return Err(conflict_cashout(&state_text)),
+        CashoutTransition::Applied { .. } => {}
+    }
+    if wallet_status != "ACTIVE" {
+        return Err(ApiError::new(
+            409,
+            "WALLET_NOT_ACTIVE",
+            "Cash-outs can only be paid from an active wallet",
+        ));
+    }
+    let merchant_status: Option<String> =
+        sqlx::query_scalar("SELECT status::text FROM merchants WHERE id = $1")
+            .bind(merchant_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database)?;
+    if merchant_status.as_deref() != Some("ACTIVE") {
+        return Err(ApiError::new(
+            409,
+            "MERCHANT_NOT_ACTIVE",
+            "Cash-outs can only be paid to an active merchant",
+        ));
+    }
+    let open_aml: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM aml_cases
+          WHERE subject_type = 'MERCHANT' AND subject_id = $1
+            AND status IN ('OPEN','IN_REVIEW','PENDING_CHECKER','FROZEN','ESCALATED_STR')
+          LIMIT 1",
+    )
+    .bind(merchant_id.to_string())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
+    if let Some(case_id) = open_aml {
+        return Err(ApiError::new(
+            409,
+            "CASHOUT_AML_HOLD",
+            "Cash-outs are blocked while an AML case is open",
+        )
+        .with_details(json!({ "cashoutId": cashout_id, "amlCaseId": case_id })));
+    }
+
+    let claimed = sqlx::query(
+        "UPDATE cashout_requests SET state = 'PROCESSING', updated_at = now()
+          WHERE id = $1 AND state IN ('PENDING','PROCESSING')",
+    )
+    .bind(cashout_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    if claimed.rows_affected() != 1 {
+        return Err(conflict_cashout(&state_text));
+    }
+
+    let mut journal = JournalTemplate::new(
+        "ADJUSTMENT",
+        cashout_id.to_string(),
+        "Merchant cash-out execution",
+        currency.clone(),
+    );
+    journal = journal
+        .with_line(LedgerLineTemplate::debit(
+            amount,
+            AccountSelector::new(AccountType::MerchantWallet).with_account_id(wallet_gl_account_id),
+        ))
+        .with_line(LedgerLineTemplate::credit(
+            amount,
+            AccountSelector::new(AccountType::Treasury),
+        ));
+    let context = wallet_context(merchant_id, wallet_gl_account_id, &currency);
+    acquire_wallet_advisory_lock(&mut *connection, wallet_gl_account_id)
+        .await
+        .map_err(ledger_error)?;
+    lock_shards_for(&mut *connection, &journal, &context, None)
+        .await
+        .map_err(ledger_error)?;
+    let balance = wallet_ledger_balance(&mut *connection, wallet_gl_account_id)
+        .await
+        .map_err(ledger_error)?;
+    if balance < amount {
+        return Err(ApiError::new(
+            409,
+            "CASHOUT_INSUFFICIENT_BALANCE",
+            "The wallet balance does not cover this cash-out",
+        )
+        .with_details(json!({
+            "cashoutId": cashout_id,
+            "balance": money_text(balance),
+            "amount": money_text(amount),
+        })));
+    }
+
+    let adjustment_id = pg_types::new_v7();
+    sqlx::query(
+        "INSERT INTO adjustments
+           (id, created_at, updated_at, type, target_gl_account_id, amount, reason, state)
+         VALUES ($1, now(), now(), 'CASHOUT_SUBTRACTION'::\"AdjustmentType\", $2, $3, $4,
+                 'PENDING_REVIEW'::\"AdjustmentState\")",
+    )
+    .bind(adjustment_id)
+    .bind(wallet_gl_account_id)
+    .bind(amount)
+    .bind(format!("Cash-out execution for request {cashout_id}"))
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    let journal_entry_id = post_journal(&mut *connection, &journal, context).await?;
+    sqlx::query(
+        "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2, updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(adjustment_id)
+    .bind(journal_entry_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    sqlx::query(
+        "UPDATE cashout_requests SET state = 'COMPLETE', adjustment_id = $2, updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(cashout_id)
+    .bind(adjustment_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    write_support::enqueue_outbox_on(
+        connection,
+        "cashout.paid",
+        "CASHOUT_REQUEST",
+        &cashout_id.to_string(),
+        Some(merchant_id),
+        json!({
+            "cashoutId": cashout_id,
+            "amount": money_text(amount),
+            "currency": currency,
+            "occurredAt": iso_now(),
+        }),
+    )
+    .await?;
+    if let Some(actor) = audit_actor(principal, merchant_id, request) {
+        write_support::write_audit_on(
+            connection,
+            &actor,
+            state.pools.audit.is_some(),
+            "CASHOUT_EXECUTED",
+            "CASHOUT_REQUEST",
+            &cashout_id.to_string(),
+            json!({ "state": state_text }),
+            json!({
+                "state": "COMPLETE",
+                "amount": money_text(amount),
+                "adjustmentId": adjustment_id,
+                "journalEntryId": journal_entry_id,
+            }),
+        )
+        .await?;
+    }
+    Ok(CashExecution {
+        status: "EXECUTED",
+        journal_entry_id,
+    })
+}
+
+/// `POST /internal/sandbox/merchant/wallets/:walletId/simulate-cashout`.
+pub fn simulate_cashout<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match simulate_cashout_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn simulate_cashout_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["amountLyd", "idempotencyKey", "reason"], true)?;
+    let amount = field_money(&map, "amountLyd", true, false)?.unwrap_or_default();
+    let idempotency_key = field_string(&map, "idempotencyKey", false, 8, 128)?;
+    let _reason = field_string(&map, "reason", false, 0, 255)?;
+    let wallet_id = Uuid::parse_str(&path_segment(request, 5)).map_err(|_| wallet_not_found())?;
+    let wallet = load_wallet(&state.pools.main, wallet_id, merchant_id).await?;
+    let merchant = sqlx::query("SELECT id, payout_bank_details_json FROM merchants WHERE id = $1")
+        .bind(merchant_id)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(database)?
+        .ok_or_else(|| ApiError::new(404, "MERCHANT_NOT_FOUND", "The merchant does not exist"))?;
+    let payout_json: Option<Value> = merchant
+        .try_get("payout_bank_details_json")
+        .map_err(database)?;
+    let envelope = ensure_merchant_envelope(&state.pools.main, merchant_id, None, None).await?;
+    let payout = payout_json.unwrap_or_else(|| envelope.payout_bank_details.clone());
+    let destination = match payout {
+        Value::Object(mut map) => {
+            map.insert("payoutVerified".to_owned(), Value::Bool(true));
+            Value::Object(map)
+        }
+        _ => {
+            let mut map = match payout_details_json() {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            };
+            map.insert("payoutVerified".to_owned(), Value::Bool(true));
+            Value::Object(map)
+        }
+    };
+    let idempotency_key =
+        idempotency_key.unwrap_or_else(|| format!("sandbox-cashout:{}", Uuid::new_v4()));
+
+    let mut create_tx = state.pools.main.begin().await.map_err(database)?;
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM cashout_requests WHERE merchant_id = $1 AND idempotency_key = $2 LIMIT 1",
+    )
+    .bind(merchant_id)
+    .bind(&idempotency_key)
+    .fetch_optional(&mut *create_tx)
+    .await
+    .map_err(database)?;
+    let cashout_id = match existing {
+        Some(id) => id,
+        None => {
+            let id = pg_types::new_v7();
+            let requested_by = principal
+                .user_id
+                .as_deref()
+                .and_then(|value| Uuid::parse_str(value).ok());
+            sqlx::query(
+                "INSERT INTO cashout_requests
+                   (id, created_at, updated_at, merchant_id, wallet_id, amount,
+                    destination_bank_json, state, idempotency_key, requested_by_user_id)
+                 VALUES ($1, now(), now(), $2, $3, $4, $5::jsonb, 'PENDING'::\"CashoutState\",
+                         $6, $7)",
+            )
+            .bind(id)
+            .bind(merchant_id)
+            .bind(wallet.id)
+            .bind(amount)
+            .bind(destination)
+            .bind(&idempotency_key)
+            .bind(requested_by)
+            .execute(&mut *create_tx)
+            .await
+            .map_err(database)?;
+            id
+        }
+    };
+    create_tx.commit().await.map_err(database)?;
+
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let execution = execute_cashout_on(state, request, &principal, &mut tx, cashout_id).await?;
+    tx.commit().await.map_err(database)?;
+    let state_text: Option<String> =
+        sqlx::query_scalar("SELECT state::text FROM cashout_requests WHERE id = $1")
+            .bind(cashout_id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(database)?;
+    Ok(json_response(
+        StatusCode::CREATED,
+        &json!({
+            "ok": true,
+            "cashoutId": cashout_id,
+            "state": state_text.unwrap_or_else(|| "PENDING".to_owned()),
+            "status": execution.status,
+            "journalEntryId": execution.journal_entry_id,
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Refund
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct AdjustmentExecution {
+    status: &'static str,
+    journal_entry_id: Option<Uuid>,
+}
+
+/// `assertRefundAllowedByRail`: the pinned rail must support the refund and its window must not have
+/// expired (`GovernanceExecution.ts:790-900`).
+async fn refund_rail_guard(
+    connection: &mut PgConnection,
+    rail_id: Uuid,
+    route_id: Uuid,
+    amount: Decimal,
+    refundable_amount: Decimal,
+    terminal_at: Option<NaiveDateTime>,
+    now: DateTime<Utc>,
+) -> Result<(), ApiError> {
+    let row = sqlx::query(
+        "SELECT r.capabilities, r.refund_window_days, rr.scope
+           FROM rails r
+           LEFT JOIN rail_routes rr ON rr.id = $2::uuid
+          WHERE r.id = $1::uuid",
+    )
+    .bind(rail_id)
+    .bind(route_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let capabilities: Value = row
+        .try_get::<Option<Value>, _>("capabilities")
+        .map_err(database)?
+        .unwrap_or(Value::Null);
+    let refund_supported = capabilities
+        .get("refund")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let partial_supported = capabilities
+        .get("partial_refund")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if amount < refundable_amount && !partial_supported {
+        return Err(ApiError::new(
+            409,
+            "PARTIAL_REFUND_NOT_SUPPORTED",
+            "The pinned rail does not support partial refunds",
+        )
+        .with_details(json!({ "railId": rail_id })));
+    }
+    if amount >= refundable_amount && !refund_supported {
+        return Err(ApiError::new(
+            409,
+            "REFUND_NOT_SUPPORTED",
+            "The pinned rail does not support refunds",
+        )
+        .with_details(json!({ "railId": rail_id })));
+    }
+    let from_rail: Option<i32> = row.try_get("refund_window_days").map_err(database)?;
+    let window_days = match from_rail {
+        Some(days) if days >= 0 => Some(i64::from(days)),
+        _ => {
+            let scope: Value = row
+                .try_get::<Option<Value>, _>("scope")
+                .map_err(database)?
+                .unwrap_or(Value::Null);
+            scope
+                .get("refund_window_days")
+                .or_else(|| scope.get("refundWindowDays"))
+                .and_then(|value| {
+                    value
+                        .as_i64()
+                        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+                })
+                .filter(|days| *days >= 0)
+        }
+    };
+    let (Some(window_days), Some(base)) = (window_days, terminal_at) else {
+        return Ok(());
+    };
+    let deadline = base + Duration::days(window_days);
+    if now.naive_utc() > deadline {
+        return Err(ApiError::new(
+            409,
+            "REFUND_WINDOW_EXPIRED",
+            format!("The {window_days}-day refund window of the pinned rail has expired"),
+        )
+        .with_details(json!({
+            "railId": rail_id,
+            "windowDays": window_days,
+            "deadline": iso_naive(deadline),
+        })));
+    }
+    Ok(())
+}
+
+/// `resolveMerchantWalletBalance`: the sum of every wallet of the merchant in one currency,
+/// with the wallet-balance advisory locks taken in account-id order.
+async fn merchant_wallet_balance(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    currency: &str,
+) -> Result<Decimal, ApiError> {
+    let accounts: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM gl_accounts
+          WHERE account_type = 'MERCHANT_WALLET' AND owner_id = $1 AND currency = $2
+          ORDER BY id ASC",
+    )
+    .bind(merchant_id.to_string())
+    .bind(currency)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(database)?;
+    let mut total = Decimal::ZERO;
+    for account_id in accounts {
+        acquire_wallet_advisory_lock(&mut *connection, account_id)
+            .await
+            .map_err(ledger_error)?;
+        total += wallet_ledger_balance(&mut *connection, account_id)
+            .await
+            .map_err(ledger_error)?;
+    }
+    Ok(total)
+}
+
+/// `finalizeRefundAdjustment`: book the approved refund and move the attempt.
+async fn execute_refund_on(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: &Principal,
+    connection: &mut PgConnection,
+    adjustment_id: Uuid,
+) -> Result<AdjustmentExecution, ApiError> {
+    let adjustment = sqlx::query(
+        "SELECT id, type::text AS type, state::text AS state, amount, target_gl_account_id,
+                source_attempt_id, reverse_commission, updated_at
+           FROM adjustments WHERE id = $1",
+    )
+    .bind(adjustment_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| ApiError::new(404, "ADJUSTMENT_NOT_FOUND", "The adjustment does not exist"))?;
+    let adjustment_type: String = adjustment.try_get("type").map_err(database)?;
+    if adjustment_type != "REFUND" {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_NOT_REFUND",
+            "The adjustment is not a refund",
+        ));
+    }
+    let state_text: String = adjustment.try_get("state").map_err(database)?;
+    if state_text == "EXECUTED" {
+        return Ok(AdjustmentExecution {
+            status: "SKIPPED",
+            journal_entry_id: None,
+        });
+    }
+    if state_text == "REJECTED" {
+        return Ok(AdjustmentExecution {
+            status: "SKIPPED",
+            journal_entry_id: None,
+        });
+    }
+    let amount: Decimal = adjustment.try_get("amount").map_err(database)?;
+    let target_gl_account_id: Uuid = adjustment
+        .try_get("target_gl_account_id")
+        .map_err(database)?;
+    let source_attempt_id: Option<Uuid> =
+        adjustment.try_get("source_attempt_id").map_err(database)?;
+    let reverse_commission: bool = adjustment.try_get("reverse_commission").map_err(database)?;
+
+    let attempt = sqlx::query(
+        "SELECT id, merchant_id, rail_id, route_id, currency, status::text AS status,
+                substatus, settled_amount, total_charged_amount, platform_commission_amount,
+                settlement_target::text AS settlement_target, terminal_at
+           FROM payment_attempts WHERE id = $1",
+    )
+    .bind(source_attempt_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The payment attempt does not exist",
+        )
+    })?;
+    let attempt_id: Uuid = attempt.try_get("id").map_err(database)?;
+    let merchant_id: Uuid = attempt.try_get("merchant_id").map_err(database)?;
+    let rail_id: Uuid = attempt.try_get("rail_id").map_err(database)?;
+    let route_id: Uuid = attempt.try_get("route_id").map_err(database)?;
+    let terminal_at: Option<NaiveDateTime> = attempt.try_get("terminal_at").map_err(database)?;
+    let currency: String = attempt.try_get("currency").map_err(database)?;
+    let attempt_status: String = attempt.try_get("status").map_err(database)?;
+    let substatus: Option<String> = attempt.try_get("substatus").map_err(database)?;
+    let aml_hold = substatus.as_deref() == Some("AML_HOLD");
+    if !["SUCCEEDED", "PARTIALLY_REFUNDED", "DISPUTED"].contains(&attempt_status.as_str())
+        || aml_hold
+    {
+        return Err(ApiError::new(
+            409,
+            "REFUND_ATTEMPT_NOT_SETTLED",
+            format!(
+                "A refund needs a settled payment; the attempt is {attempt_status}{}",
+                if aml_hold { " (AML hold)" } else { "" }
+            ),
+        )
+        .with_details(json!({ "attemptId": attempt_id, "status": attempt_status })));
+    }
+    let settled_amount: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
+    let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
+    let platform_commission: Decimal = attempt
+        .try_get("platform_commission_amount")
+        .map_err(database)?;
+    let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
+
+    let commission = if reverse_commission {
+        platform_commission.min(amount)
+    } else {
+        Decimal::ZERO
+    };
+    let merchant_amount = amount - commission;
+    if merchant_amount < Decimal::ZERO {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_AMOUNT_INCONSISTENT",
+            "The platform commission exceeds the adjustment amount",
+        ));
+    }
+    let target_type: Option<String> =
+        sqlx::query_scalar("SELECT account_type::text FROM gl_accounts WHERE id = $1")
+            .bind(target_gl_account_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database)?;
+    let from_suspense = target_type.as_deref() == Some("SUSPENSE");
+    let merchant_direct = !from_suspense && settlement_target == "MERCHANT_DIRECT";
+    if target_type.as_deref() == Some("MERCHANT_WALLET") {
+        let ceiling: Decimal =
+            sqlx::query_scalar("SELECT negative_balance_ceiling FROM merchants WHERE id = $1")
+                .bind(merchant_id)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(database)?
+                .unwrap_or_default();
+        let balance = merchant_wallet_balance(&mut *connection, merchant_id, &currency).await?;
+        let projected = balance - merchant_amount;
+        if projected < -ceiling {
+            return Err(ApiError::new(
+                409,
+                "REFUND_NEGATIVE_BALANCE_CEILING_EXCEEDED",
+                "The refund would take the merchant wallet below its negative-balance ceiling",
+            )
+            .with_details(json!({
+                "adjustmentId": adjustment_id,
+                "balance": money_text(balance),
+                "ceiling": money_text(ceiling),
+                "projected": money_text(projected),
+            })));
+        }
+    }
+
+    refund_rail_guard(
+        &mut *connection,
+        rail_id,
+        route_id,
+        amount,
+        settled_amount.unwrap_or(total_charged),
+        terminal_at,
+        Utc::now(),
+    )
+    .await?;
+    let claimed = sqlx::query(
+        "UPDATE adjustments SET state = 'EXECUTING', updated_at = now()
+          WHERE id = $1 AND state IN ('DRAFT','PENDING_REVIEW','APPROVED')",
+    )
+    .bind(adjustment_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    if claimed.rows_affected() != 1 {
+        return Ok(AdjustmentExecution {
+            status: "IN_FLIGHT",
+            journal_entry_id: None,
+        });
+    }
+
+    let mut template: JournalTemplate;
+    let template_name: &str;
+    if from_suspense {
+        template = JournalTemplate::new(
+            "ADJUSTMENT",
+            adjustment_id.to_string(),
+            "Refund of a settlement held in SUSPENSE",
+            currency.clone(),
+        );
+        template = template
+            .with_line(LedgerLineTemplate::debit(
+                amount,
+                AccountSelector::new(AccountType::Suspense).with_account_id(target_gl_account_id),
+            ))
+            .with_line(LedgerLineTemplate::credit(
+                amount,
+                AccountSelector::new(AccountType::Treasury),
+            ));
+        template_name = "SUSPENSE_REFUND";
+    } else if merchant_direct {
+        template = JournalTemplate::new(
+            "ADJUSTMENT",
+            adjustment_id.to_string(),
+            "Merchant-direct commission reversal on refund",
+            currency.clone(),
+        );
+        if commission > Decimal::ZERO {
+            template = template
+                .with_line(LedgerLineTemplate::debit(
+                    commission,
+                    AccountSelector::new(AccountType::PlatformIncome),
+                ))
+                .with_line(LedgerLineTemplate::credit(
+                    commission,
+                    AccountSelector::new(AccountType::CommissionReceivable),
+                ));
+        }
+        template_name = "MERCHANT_DIRECT_REFUND";
+    } else {
+        let internal = settlement_target == "INTERNAL";
+        template = JournalTemplate::new(
+            "ADJUSTMENT",
+            adjustment_id.to_string(),
+            if internal {
+                "NeomPay internal refund"
+            } else {
+                "Full refund with commission reversal"
+            },
+            currency.clone(),
+        );
+        if merchant_amount > Decimal::ZERO {
+            template = template.with_line(LedgerLineTemplate::debit(
+                merchant_amount,
+                AccountSelector::new(AccountType::MerchantWallet)
+                    .with_account_id(target_gl_account_id),
+            ));
+        }
+        if commission > Decimal::ZERO {
+            template = template.with_line(LedgerLineTemplate::debit(
+                commission,
+                AccountSelector::new(AccountType::PlatformIncome),
+            ));
+        }
+        template = template.with_line(LedgerLineTemplate::credit(
+            amount,
+            AccountSelector::new(AccountType::Treasury),
+        ));
+        template_name = if internal {
+            "INTERNAL_REFUND"
+        } else {
+            "FULL_REFUND"
+        };
+    }
+    let context = wallet_context(merchant_id, target_gl_account_id, &currency);
+    let journal_entry_id = post_journal(&mut *connection, &template, context).await?;
+    sqlx::query(
+        "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2, updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(adjustment_id)
+    .bind(journal_entry_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+
+    // DEV-SANDBOX-15: the engine's refund transition is applied here because the gateway phase is
+    // not executed by this module. The finalizer closes the attempt once the executed refunds cover
+    // everything that was refundable (`finalizeRefundAdjustment`).
+    let executed_text: String = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
+          WHERE source_attempt_id = $1 AND type = 'REFUND' AND state = 'EXECUTED'",
+    )
+    .bind(attempt_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(database)?;
+    let executed_refunds = parse_decimal(&executed_text);
+    let refundable = settled_amount.unwrap_or(total_charged);
+    let next_status = if amount >= total_charged || executed_refunds >= refundable {
+        "REFUNDED"
+    } else {
+        "PARTIALLY_REFUNDED"
+    };
+    if attempt_status == "SUCCEEDED" || attempt_status == "PARTIALLY_REFUNDED" {
+        sqlx::query(
+            "UPDATE payment_attempts
+                SET status = $2::\"AttemptStatus\",
+                    terminal_at = CASE WHEN $2 = 'REFUNDED' THEN now() ELSE terminal_at END,
+                    next_check_at = CASE WHEN $2 = 'REFUNDED' THEN NULL ELSE next_check_at END,
+                    updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(attempt_id)
+        .bind(next_status)
+        .execute(&mut *connection)
+        .await
+        .map_err(database)?;
+        if next_status == "REFUNDED" {
+            write_support::enqueue_outbox_on(
+                connection,
+                "attempt.transitioned",
+                "PAYMENT_ATTEMPT",
+                &attempt_id.to_string(),
+                Some(merchant_id),
+                json!({
+                    "event": "terminal",
+                    "attemptId": attempt_id,
+                    "merchantId": merchant_id,
+                    "routeId": route_id,
+                    "currency": currency,
+                    "status": next_status,
+                }),
+            )
+            .await?;
+        }
+    }
+    if let Some(actor) = audit_actor(principal, merchant_id, request) {
+        write_support::write_audit_on(
+            connection,
+            &actor,
+            state.pools.audit.is_some(),
+            "ADJUSTMENT_EXECUTED",
+            "ADJUSTMENT",
+            &adjustment_id.to_string(),
+            json!({ "state": "EXECUTING", "type": "REFUND" }),
+            json!({
+                "state": "EXECUTED",
+                "type": "REFUND",
+                "template": template_name,
+                "journalEntryId": journal_entry_id,
+                "amount": money_text(amount),
+                "outcome": Value::Null,
+            }),
+        )
+        .await?;
+    }
+    Ok(AdjustmentExecution {
+        status: "EXECUTED",
+        journal_entry_id,
+    })
+}
+
+/// `POST /internal/sandbox/merchant/payments/:attemptId/refund`.
+pub fn refund_payment<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match refund_payment_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn refund_payment_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["amountLyd", "reason"], true)?;
+    let amount_lyd = field_money(&map, "amountLyd", false, false)?;
+    let reason = field_string(&map, "reason", false, 2, 1000)?;
+    let attempt_id = path_segment(request, 5);
+    let attempt_id = Uuid::parse_str(&attempt_id).map_err(|_| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The sandbox payment does not exist",
+        )
+    })?;
+
+    let attempt = sqlx::query(
+        "SELECT pa.id, pa.status::text AS status, pa.settled_amount, pa.total_charged_amount,
+                pa.platform_commission_amount, pa.currency, pa.merchant_id, pa.route_id,
+                w.gl_account_id AS wallet_gl_account_id
+           FROM payment_attempts pa
+           JOIN payment_links l ON l.id = pa.link_id
+           JOIN wallets w ON w.id = l.wallet_id
+          WHERE pa.id = $1 AND pa.merchant_id = $2",
+    )
+    .bind(attempt_id)
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The sandbox payment does not exist",
+        )
+    })?;
+    let status: String = attempt.try_get("status").map_err(database)?;
+    if status != "SUCCEEDED" && status != "PARTIALLY_REFUNDED" {
+        return Err(ApiError::new(
+            409,
+            "REFUND_NOT_ALLOWED",
+            "Only a successful sandbox payment can be refunded",
+        ));
+    }
+    let wallet_gl_account_id: Uuid = attempt.try_get("wallet_gl_account_id").map_err(database)?;
+    let settled: Option<Decimal> = attempt.try_get("settled_amount").map_err(database)?;
+    let total_charged: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
+    let refundable_base = settled.unwrap_or(total_charged);
+    let already_refunded_text: String = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount), 0)::text FROM adjustments
+          WHERE source_attempt_id = $1 AND type = 'REFUND'
+            AND state IN ('EXECUTED','EXECUTING')",
+    )
+    .bind(attempt_id)
+    .fetch_one(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let already_refunded = parse_decimal(&already_refunded_text);
+    let refundable = (refundable_base - already_refunded).max(Decimal::ZERO);
+    if refundable <= Decimal::ZERO {
+        return Err(ApiError::new(
+            409,
+            "REFUND_ALREADY_COMPLETED",
+            "The sandbox payment is fully refunded",
+        ));
+    }
+    let amount = amount_lyd.unwrap_or(refundable);
+    let amount_response = map
+        .get("amountLyd")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| money_text(refundable));
+    if amount <= Decimal::ZERO || amount > refundable {
+        return Err(ApiError::new(
+            409,
+            "REFUND_EXCEEDS_SETTLED_AMOUNT",
+            format!(
+                "The refund must be between 0.0001 and the remaining {} LYD",
+                money_text(refundable)
+            ),
+        ));
+    }
+    let adjustment_id = pg_types::new_v7();
+    sqlx::query(
+        "INSERT INTO adjustments
+           (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id, amount,
+            reverse_commission, reason, state)
+         VALUES ($1, now(), now(), 'REFUND'::\"AdjustmentType\", $2, $3, $4, true, $5,
+                 'APPROVED'::\"AdjustmentState\")",
+    )
+    .bind(adjustment_id)
+    .bind(wallet_gl_account_id)
+    .bind(attempt_id)
+    .bind(amount)
+    .bind(
+        reason
+            .clone()
+            .unwrap_or_else(|| "Sandbox refund".to_owned()),
+    )
+    .execute(&state.pools.main)
+    .await
+    .map_err(database)?;
+
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let execution = execute_refund_on(state, request, &principal, &mut tx, adjustment_id).await?;
+    tx.commit().await.map_err(database)?;
+    let state_text: Option<String> =
+        sqlx::query_scalar("SELECT state::text FROM adjustments WHERE id = $1")
+            .bind(adjustment_id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(database)?;
+    Ok(json_response(
+        StatusCode::CREATED,
+        &json!({
+            "ok": true,
+            "adjustmentId": adjustment_id,
+            "state": state_text.unwrap_or_else(|| "EXECUTING".to_owned()),
+            "status": execution.status,
+            "journalEntryId": execution.journal_entry_id,
+            "amount": amount_response,
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dispute simulation and resolution
+// ---------------------------------------------------------------------------------------------
+
+/// `POST /internal/sandbox/merchant/payments/:attemptId/simulate-dispute`.
+pub fn simulate_dispute<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match simulate_dispute_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn simulate_dispute_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["reasonCode"], true)?;
+    let reason_code = field_string(&map, "reasonCode", false, 0, 80)?;
+    let attempt_id = Uuid::parse_str(&path_segment(request, 5)).map_err(|_| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The sandbox payment does not exist",
+        )
+    })?;
+    let attempt = sqlx::query(
+        "SELECT pa.id, pa.status::text AS status, pa.total_charged_amount, pa.currency,
+                pa.rail_id, pa.merchant_id, pa.reference, rr.gateway_id
+           FROM payment_attempts pa
+           JOIN rail_routes rr ON rr.id = pa.route_id
+          WHERE pa.id = $1 AND pa.merchant_id = $2",
+    )
+    .bind(attempt_id)
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The sandbox payment does not exist",
+        )
+    })?;
+    let status: String = attempt.try_get("status").map_err(database)?;
+    if !["SUCCEEDED", "PARTIALLY_REFUNDED", "DISPUTED"].contains(&status.as_str()) {
+        return Err(ApiError::new(
+            409,
+            "DISPUTE_NOT_ALLOWED",
+            "Only a successful sandbox payment can be disputed",
+        ));
+    }
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM disputes WHERE attempt_id = $1
+          AND status IN ('OPENED','EVIDENCE_REQUESTED','EVIDENCE_SUBMITTED') LIMIT 1",
+    )
+    .bind(attempt_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?;
+    if existing.is_some() {
+        return Err(ApiError::new(
+            409,
+            "DISPUTE_ALREADY_OPEN",
+            "An open dispute already exists for this payment",
+        ));
+    }
+    let gateway_id: Uuid = attempt.try_get("gateway_id").map_err(database)?;
+    let rail_id: Uuid = attempt.try_get("rail_id").map_err(database)?;
+    let amount: Decimal = attempt.try_get("total_charged_amount").map_err(database)?;
+    let currency: String = attempt.try_get("currency").map_err(database)?;
+    let reference: String = attempt.try_get("reference").map_err(database)?;
+    let now = now_naive();
+    let dispute_id = pg_types::new_v7();
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sqlx::query(
+        "INSERT INTO disputes
+           (id, created_at, updated_at, attempt_id, gateway_id, rail_id, external_dispute_ref,
+            source, reason_code, amount, currency, status, opened_at, evidence_due_at,
+            evidence_json)
+         VALUES ($1, $2, $2, $3, $4, $5, $6, 'MANUAL'::\"DisputeSource\", $7, $8, $9,
+                 'OPENED'::\"DisputeStatus\", $2, $10,
+                 '{\"sandbox\":true,\"note\":\"Created from the Sandbox Studio dispute simulator\"}'::jsonb)",
+    )
+    .bind(dispute_id)
+    .bind(now)
+    .bind(attempt_id)
+    .bind(gateway_id)
+    .bind(rail_id)
+    .bind(format!("SBX-DSP-{}", Uuid::new_v4()))
+    .bind(
+        reason_code
+            .clone()
+            .unwrap_or_else(|| "SANDBOX_SIMULATED".to_owned()),
+    )
+    .bind(amount)
+    .bind(&currency)
+    .bind(now + Duration::days(7))
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?;
+    sqlx::query(
+        "UPDATE payment_attempts SET status = 'DISPUTED'::\"AttemptStatus\", updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(attempt_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?;
+    write_support::enqueue_outbox_on(
+        &mut tx,
+        "dispute.opened",
+        "DISPUTE",
+        &dispute_id.to_string(),
+        Some(merchant_id),
+        json!({
+            "disputeId": dispute_id,
+            "attemptId": attempt_id,
+            "reference": reference,
+            "amount": money_text(amount),
+            "currency": currency,
+            "occurredAt": iso_now(),
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(json_response(
+        StatusCode::CREATED,
+        &json!({ "ok": true, "disputeId": dispute_id, "attemptId": attempt_id }),
+    ))
+}
+
+#[derive(Debug, Clone)]
+struct ChargebackExecution {
+    status: &'static str,
+    journal_entry_id: Option<Uuid>,
+}
+
+/// A lost chargeback on the caller's transaction (no intake reserve in the Sandbox flow).
+async fn execute_chargeback_on(
+    state: &AppState,
+    request: &HttpRequest,
+    connection: &mut PgConnection,
+    adjustment_id: Uuid,
+    checker_id: Uuid,
+    merchant_id: Uuid,
+) -> Result<ChargebackExecution, ApiError> {
+    let adjustment = sqlx::query(
+        "SELECT id, state::text AS state, amount, target_gl_account_id, source_attempt_id,
+                dispute_id FROM adjustments WHERE id = $1",
+    )
+    .bind(adjustment_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| ApiError::new(404, "ADJUSTMENT_NOT_FOUND", "The adjustment does not exist"))?;
+    let state_text: String = adjustment.try_get("state").map_err(database)?;
+    if state_text == "EXECUTED" || state_text == "REJECTED" {
+        return Ok(ChargebackExecution {
+            status: "SKIPPED",
+            journal_entry_id: None,
+        });
+    }
+    let amount: Decimal = adjustment.try_get("amount").map_err(database)?;
+    if amount <= Decimal::ZERO {
+        return Err(ApiError::new(
+            400,
+            "INVALID_LEDGER_AMOUNT",
+            "The adjustment amount must be greater than zero",
+        ));
+    }
+    let target_gl_account_id: Uuid = adjustment
+        .try_get("target_gl_account_id")
+        .map_err(database)?;
+    let dispute_id: Option<Uuid> = adjustment.try_get("dispute_id").map_err(database)?;
+    let source_attempt_id: Option<Uuid> =
+        adjustment.try_get("source_attempt_id").map_err(database)?;
+    let attempt = sqlx::query(
+        "SELECT id, merchant_id, route_id, currency, platform_commission_amount,
+                settlement_target::text AS settlement_target
+           FROM payment_attempts WHERE id = $1",
+    )
+    .bind(source_attempt_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The payment attempt does not exist",
+        )
+    })?;
+    let currency: String = attempt.try_get("currency").map_err(database)?;
+    let platform_commission: Decimal = attempt
+        .try_get("platform_commission_amount")
+        .map_err(database)?;
+    let settlement_target: String = attempt.try_get("settlement_target").map_err(database)?;
+    let commission = platform_commission.min(amount);
+    let merchant_amount = amount - commission;
+    if merchant_amount < Decimal::ZERO {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_AMOUNT_INCONSISTENT",
+            "The platform commission exceeds the adjustment amount",
+        ));
+    }
+
+    let merchant_direct = settlement_target == "MERCHANT_DIRECT";
+    if !merchant_direct {
+        let ceiling: Decimal =
+            sqlx::query_scalar("SELECT negative_balance_ceiling FROM merchants WHERE id = $1")
+                .bind(merchant_id)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(database)?
+                .unwrap_or_default();
+        let balance = merchant_wallet_balance(&mut *connection, merchant_id, &currency).await?;
+        if balance - merchant_amount < -ceiling {
+            // DEV-SANDBOX-16: HELD without the operator case.
+            return Ok(ChargebackExecution {
+                status: "HELD",
+                journal_entry_id: None,
+            });
+        }
+    }
+
+    let mut template: JournalTemplate;
+    let template_name: &str;
+    if merchant_direct {
+        template = JournalTemplate::new(
+            "ADJUSTMENT",
+            adjustment_id.to_string(),
+            "Merchant-direct commission reversal on refund",
+            currency.clone(),
+        );
+        if commission > Decimal::ZERO {
+            template = template
+                .with_line(LedgerLineTemplate::debit(
+                    commission,
+                    AccountSelector::new(AccountType::PlatformIncome),
+                ))
+                .with_line(LedgerLineTemplate::credit(
+                    commission,
+                    AccountSelector::new(AccountType::CommissionReceivable),
+                ));
+        }
+        template_name = "MERCHANT_DIRECT_CHARGEBACK";
+    } else {
+        template = JournalTemplate::new(
+            "DISPUTE_OUTCOME",
+            adjustment_id.to_string(),
+            "Chargeback against insufficient merchant wallet",
+            currency.clone(),
+        );
+        if merchant_amount > Decimal::ZERO {
+            template = template.with_line(LedgerLineTemplate::debit(
+                merchant_amount,
+                AccountSelector::new(AccountType::MerchantWallet)
+                    .with_account_id(target_gl_account_id),
+            ));
+        }
+        if commission > Decimal::ZERO {
+            template = template.with_line(LedgerLineTemplate::debit(
+                commission,
+                AccountSelector::new(AccountType::PlatformIncome),
+            ));
+        }
+        template = template.with_line(LedgerLineTemplate::credit(
+            amount,
+            AccountSelector::new(AccountType::ChargebackReserve),
+        ));
+        template_name = "CHARGEBACK_INSUFFICIENT";
+    }
+    let context = wallet_context(merchant_id, target_gl_account_id, &currency);
+    let journal_entry_id = post_journal(&mut *connection, &template, context).await?;
+    sqlx::query(
+        "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2, updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(adjustment_id)
+    .bind(journal_entry_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    if let Some(dispute_id) = dispute_id {
+        sqlx::query(
+            "UPDATE disputes
+                SET status = 'LOST'::\"DisputeStatus\", outcome_at = now(),
+                    adjustment_id = $2, updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(dispute_id)
+        .bind(adjustment_id.to_string())
+        .execute(&mut *connection)
+        .await
+        .map_err(database)?;
+        write_support::enqueue_outbox_on(
+            connection,
+            "dispute.closed",
+            "DISPUTE",
+            &dispute_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "disputeId": dispute_id,
+                "outcome": "LOST",
+                "amount": money_text(amount),
+                "occurredAt": iso_now(),
+            }),
+        )
+        .await?;
+    }
+    let actor = audit_actor_id(checker_id, "FINANCE", merchant_id, request);
+    write_support::write_audit_on(
+        connection,
+        &actor,
+        state.pools.audit.is_some(),
+        "ADJUSTMENT_EXECUTED",
+        "ADJUSTMENT",
+        &adjustment_id.to_string(),
+        json!({ "state": state_text, "type": "CHARGEBACK" }),
+        json!({
+            "state": "EXECUTED",
+            "type": "CHARGEBACK",
+            "template": template_name,
+            "journalEntryId": journal_entry_id,
+            "amount": money_text(amount),
+            "outcome": "LOST",
+        }),
+    )
+    .await?;
+    Ok(ChargebackExecution {
+        status: "EXECUTED",
+        journal_entry_id,
+    })
+}
+
+/// `POST /internal/sandbox/merchant/disputes/:disputeId/resolve`.
+pub fn resolve_dispute<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match resolve_dispute_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn resolve_dispute_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["outcome", "notes"], true)?;
+    let outcome =
+        field_enum(&map, "outcome", true, &["WON", "LOST"])?.unwrap_or_else(|| "LOST".to_owned());
+    let notes = field_string(&map, "notes", false, 0, 1000)?;
+    let dispute_id = Uuid::parse_str(&path_segment(request, 5)).map_err(|_| {
+        ApiError::new(
+            404,
+            "DISPUTE_NOT_FOUND",
+            "The sandbox dispute does not exist",
+        )
+    })?;
+    let dispute = sqlx::query(
+        "SELECT d.id, d.status::text AS status, d.amount, d.currency, d.attempt_id,
+                d.evidence_json, pa.merchant_id,
+                w.gl_account_id AS wallet_gl_account_id
+           FROM disputes d
+           JOIN payment_attempts pa ON pa.id = d.attempt_id
+           JOIN payment_links l ON l.id = pa.link_id
+           JOIN wallets w ON w.id = l.wallet_id
+          WHERE d.id = $1 AND pa.merchant_id = $2",
+    )
+    .bind(dispute_id)
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "DISPUTE_NOT_FOUND",
+            "The sandbox dispute does not exist",
+        )
+    })?;
+    let status: String = dispute.try_get("status").map_err(database)?;
+    if ["WON", "LOST", "WITHDRAWN"].contains(&status.as_str()) {
+        return Err(ApiError::new(
+            409,
+            "DISPUTE_ALREADY_RESOLVED",
+            "The sandbox dispute is already resolved",
+        ));
+    }
+    let attempt_id: Uuid = dispute.try_get("attempt_id").map_err(database)?;
+    let amount: Decimal = dispute.try_get("amount").map_err(database)?;
+    let wallet_gl_account_id: Uuid = dispute.try_get("wallet_gl_account_id").map_err(database)?;
+    let mut evidence = dispute
+        .try_get::<Option<Value>, _>("evidence_json")
+        .map_err(database)?
+        .unwrap_or_else(|| json!({}));
+    if let Value::Object(map) = &mut evidence {
+        map.insert("sandboxOutcome".to_owned(), Value::String(outcome.clone()));
+        map.insert(
+            "sandboxNotes".to_owned(),
+            notes.clone().map(Value::String).unwrap_or(Value::Null),
+        );
+    }
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sqlx::query(
+        "UPDATE disputes SET status = $2::\"DisputeStatus\", outcome_at = now(),
+                evidence_json = $3::jsonb, updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(dispute_id)
+    .bind(&outcome)
+    .bind(&evidence)
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?;
+    if outcome == "WON" {
+        sqlx::query(
+            "UPDATE payment_attempts SET status = 'SUCCEEDED'::\"AttemptStatus\", updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(attempt_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+        tx.commit().await.map_err(database)?;
+        return Ok(json_ok(&json!({
+            "ok": true,
+            "disputeId": dispute_id,
+            "outcome": "WON",
+            "ledgerPosted": false,
+        })));
+    }
+
+    let checker: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, role::text AS role FROM users
+          WHERE role = 'FINANCE' AND status = 'ACTIVE' AND merchant_id IS NULL
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database)?;
+    let Some((checker_id, _checker_role)) = checker else {
+        return Err(ApiError::new(
+            503,
+            "SANDBOX_FINANCE_CHECKER_MISSING",
+            "The sandbox finance checker user is missing",
+        ));
+    };
+    tx.commit().await.map_err(database)?;
+
+    let adjustment_id = pg_types::new_v7();
+    sqlx::query(
+        "INSERT INTO adjustments
+           (id, created_at, updated_at, type, target_gl_account_id, source_attempt_id, dispute_id,
+            amount, reason, state)
+         VALUES ($1, now(), now(), 'CHARGEBACK'::\"AdjustmentType\", $2, $3, $4, $5, $6,
+                 'APPROVED'::\"AdjustmentState\")",
+    )
+    .bind(adjustment_id)
+    .bind(wallet_gl_account_id)
+    .bind(attempt_id)
+    .bind(dispute_id)
+    .bind(amount)
+    .bind(
+        notes
+            .clone()
+            .unwrap_or_else(|| "Sandbox chargeback (lost dispute)".to_owned()),
+    )
+    .execute(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let execution = execute_chargeback_on(
+        state,
+        request,
+        &mut tx,
+        adjustment_id,
+        checker_id,
+        merchant_id,
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    sqlx::query(
+        "UPDATE payment_attempts SET status = 'SUCCEEDED'::\"AttemptStatus\", updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(attempt_id)
+    .execute(&state.pools.main)
+    .await
+    .map_err(database)?;
+    Ok(json_ok(&json!({
+        "ok": true,
+        "disputeId": dispute_id,
+        "outcome": "LOST",
+        "adjustmentId": adjustment_id,
+        "journalEntryId": execution.journal_entry_id,
+        "status": execution.status,
+        "requestedBy": actor_uuid(&principal, merchant_id),
+    })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wallet status and webhook test ping
+// ---------------------------------------------------------------------------------------------
+
+/// `PATCH /internal/sandbox/merchant/wallets/:walletId/status`.
+pub fn wallet_status<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match wallet_status_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+/// `body.status === "FROZEN" ? "WALLET_FROZEN" : "WALLET_ACTIVATED"`.
+fn wallet_status_sync_type(status: &str) -> &'static str {
+    if status == "FROZEN" {
+        "WALLET_FROZEN"
+    } else {
+        "WALLET_ACTIVATED"
+    }
+}
+
+async fn wallet_status_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["status", "reason"], true)?;
+    let status = field_enum(&map, "status", true, &["ACTIVE", "FROZEN"])?
+        .unwrap_or_else(|| "ACTIVE".to_owned());
+    let reason = field_string(&map, "reason", true, 3, 255)?.unwrap_or_default();
+    let wallet_id = Uuid::parse_str(&path_segment(request, 5)).map_err(|_| wallet_not_found())?;
+    let wallet = load_wallet(&state.pools.main, wallet_id, merchant_id).await?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sqlx::query(
+        "UPDATE wallets SET status = $2::\"WalletStatus\", updated_at = now() WHERE id = $1",
+    )
+    .bind(wallet.id)
+    .bind(&status)
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?;
+    sync_audit(
+        &mut tx,
+        wallet_status_sync_type(&status),
+        Some(merchant_id),
+        Some(actor_uuid(&principal, merchant_id)),
+        actor_role(&principal),
+        json!({ "walletId": wallet.id, "reason": reason }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(json_ok(&json!({
+        "wallet": { "id": wallet.id, "status": status },
+    })))
+}
+
+/// `POST /internal/sandbox/merchant/webhooks/test-ping`.
+pub fn webhook_test_ping<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match webhook_test_ping_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn webhook_test_ping_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["event"], true)?;
+    let event = field_string(&map, "event", false, 0, 64)?
+        .unwrap_or_else(|| "payment.succeeded".to_owned());
+    let endpoints: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM merchant_webhook_endpoints
+          WHERE merchant_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC, id ASC",
+    )
+    .bind(merchant_id)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(database)?;
+    if endpoints.is_empty() {
+        return Err(ApiError::new(
+            409,
+            "NO_WEBHOOK_ENDPOINT",
+            "The merchant has no active webhook endpoint",
+        ));
+    }
+    let now = Utc::now();
+    let now_naive = now.naive_utc();
+    let created = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    for endpoint_id in &endpoints {
+        let event_id = format!("evt_test_{}", Uuid::new_v4());
+        let body = json!({
+            "id": event_id,
+            "type": event,
+            "created": created,
+            "data": { "sandbox": true, "message": "Sandbox Studio test event" },
+        });
+        sqlx::query(
+            "INSERT INTO merchant_webhook_deliveries
+               (id, created_at, updated_at, endpoint_id, merchant_id, event_id, event_type, body,
+                status, next_attempt_at)
+             VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 'PENDING', $2)",
+        )
+        .bind(pg_types::new_v7())
+        .bind(now_naive)
+        .bind(endpoint_id)
+        .bind(merchant_id)
+        .bind(&event_id)
+        .bind(&event)
+        .bind(body.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
+    }
+    tx.commit().await.map_err(database)?;
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        &json!({ "ok": true, "endpoints": endpoints.len(), "event": event }),
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake Rails write handlers
+// ---------------------------------------------------------------------------------------------
+
+fn fake_account_not_found() -> ApiError {
+    ApiError::new(
+        404,
+        "FAKE_ACCOUNT_NOT_FOUND",
+        "The test account does not exist",
+    )
+}
+
+fn fake_account_forbidden(message: &str) -> ApiError {
+    ApiError::new(403, "FAKE_ACCOUNT_FORBIDDEN", message)
+}
+
+fn fake_account_global_readonly() -> ApiError {
+    ApiError::new(
+        403,
+        "FAKE_ACCOUNT_GLOBAL_READONLY",
+        "The shared Fake Rails preset is read-only; duplicate it into the merchant sandbox before editing",
+    )
+}
+
+/// `getAccount` + the handler's ownership rule (`null` merchant id is another merchant's account
+/// for a merchant principal in the restore route).
+async fn require_account(account_id: &str) -> Result<Value, ApiError> {
+    let payload = ControlClient::from_env().account(account_id).await?;
+    payload
+        .get("account")
+        .cloned()
+        .filter(|value| value.is_object())
+        .ok_or_else(fake_account_not_found)
+}
+
+/// `merchantScopeForAccounts`: the authenticated merchant, else the header/body/query candidate.
+fn merchant_scope_for_accounts(
+    principal: &Principal,
+    request: &HttpRequest,
+    body: Option<&Map<String, Value>>,
+    required: bool,
+) -> Result<Option<String>, ApiError> {
+    if let Some(raw) = principal.merchant_id.as_deref() {
+        return Ok(Some(raw.to_owned()));
+    }
+    let header = header_value(request, "x-sandbox-merchant-id");
+    let from_body = body
+        .and_then(|map| map.get("merchantId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let candidate = header
+        .or(from_body)
+        .or_else(|| query_scalar(request, "merchantId"))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if candidate.is_some() {
+        return Ok(candidate);
+    }
+    if required {
+        return Err(ApiError::new(
+            400,
+            "SANDBOX_MERCHANT_REQUIRED",
+            "A merchant id is required for this account operation",
+        ));
+    }
+    if !principal.is_staff() {
+        return Err(ApiError::new(
+            403,
+            "MERCHANT_CONTEXT_REQUIRED",
+            "A merchant principal is required",
+        ));
+    }
+    Ok(None)
+}
+
+/// `adjustAccount`'s ownership check: a scope must match the account's merchant; a global preset is
+/// read-only for a merchant scope.
+async fn assert_merchant_account(
+    account_id: &str,
+    merchant_id: Option<&str>,
+) -> Result<Value, ApiError> {
+    let account = require_account(account_id).await?;
+    if let Some(merchant_id) = merchant_id {
+        let owner = account.get("merchant_id").and_then(Value::as_str);
+        match owner {
+            None => return Err(fake_account_global_readonly()),
+            Some(owner) if owner != merchant_id => {
+                return Err(fake_account_forbidden(
+                    "The test account belongs to another merchant",
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(account)
+}
+
+/// `POST /internal/sandbox/fake-rails/accounts/:accountId/restore`.
+pub fn restore_fake_account<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match restore_fake_account_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn restore_fake_account_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _ = json_body(payload, JSON_LIMIT).await?;
+    let principal = context(state, request, principal_ref)?;
+    let account_id = path_segment(request, 5);
+    let account = require_account(&account_id).await?;
+    if !principal.is_staff()
+        && account.get("merchant_id").and_then(Value::as_str) != principal.merchant_id.as_deref()
+    {
+        return Err(fake_account_forbidden(
+            "Only a merchant-owned test account can be restored",
+        ));
+    }
+    let payload = FakeRailsWriteClient::from_env()
+        .post(
+            &format!("/accounts/{}/restore", encode_component(&account_id)),
+            &json!({}),
+        )
+        .await?;
+    Ok(json_ok(
+        &json!({ "account": payload.get("account").cloned().unwrap_or(Value::Null) }),
+    ))
+}
+
+/// `POST /internal/sandbox/fake-rails/accounts`.
+pub fn create_fake_account<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match create_fake_account_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+/// The shared `adjustmentBody` of the Fake Rails account routes (`strict`).
+const ACCOUNT_FIELDS: [&str; 19] = [
+    "merchantId",
+    "railCode",
+    "gatewayCode",
+    "instrumentType",
+    "identifier",
+    "holderName",
+    "secretPin",
+    "expiry",
+    "availableBalanceLyd",
+    "deltaLyd",
+    "dailyLimitLyd",
+    "dailySpentLyd",
+    "status",
+    "staticOtp",
+    "presetFault",
+    "quickPreset",
+    "linkAmountLyd",
+    "notes",
+    "reason",
+];
+
+async fn create_fake_account_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &ACCOUNT_FIELDS, false)?;
+    let _ = field_uuid(&map, "merchantId", false)?;
+    let merchant_id = merchant_scope_for_accounts(&principal, request, Some(&map), false)?;
+    validate_account_patch(&map)?;
+    // The create route extends the shared body with four required fields.
+    let _ = field_string(&map, "railCode", true, 1, 64)?;
+    let _ = field_string(&map, "gatewayCode", true, 1, 64)?;
+    let _ = field_string(&map, "identifier", true, 3, 64)?;
+    let _ = field_string(&map, "holderName", true, 2, 120)?;
+    let mut forward = match account_patch_body(&map) {
+        Value::Object(forward) => forward,
+        _ => Map::new(),
+    };
+    forward.insert(
+        "merchantId".to_owned(),
+        merchant_id.map(Value::String).unwrap_or(Value::Null),
+    );
+    let account = FakeRailsWriteClient::from_env()
+        .post("/accounts", &Value::Object(forward))
+        .await?;
+    Ok(json_response(
+        StatusCode::CREATED,
+        &json!({ "account": account.get("account").cloned().unwrap_or(Value::Null) }),
+    ))
+}
+
+/// `PATCH /internal/sandbox/fake-rails/accounts/:accountId`.
+pub fn patch_fake_account<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match patch_fake_account_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn patch_fake_account_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &ACCOUNT_FIELDS, false)?;
+    let _ = field_uuid(&map, "merchantId", false)?;
+    let merchant_id = merchant_scope_for_accounts(&principal, request, Some(&map), false)?;
+    let account_id = path_segment(request, 5);
+    validate_account_patch(&map)?;
+    assert_merchant_account(&account_id, merchant_id.as_deref()).await?;
+    let forward = account_patch_body(&map);
+    let payload = FakeRailsWriteClient::from_env()
+        .patch(
+            &format!("/accounts/{}", encode_component(&account_id)),
+            &forward,
+        )
+        .await?;
+    Ok(json_ok(
+        &json!({ "account": payload.get("account").cloned().unwrap_or(Value::Null) }),
+    ))
+}
+
+/// Validate the shared `adjustmentBody` (the create route requires four more fields).
+fn validate_account_patch(map: &Map<String, Value>) -> Result<(), ApiError> {
+    let _ = field_uuid(map, "merchantId", false)?;
+    let _ = field_money(map, "availableBalanceLyd", false, false)?;
+    let _ = field_money(map, "deltaLyd", false, true)?;
+    let _ = field_money(map, "dailyLimitLyd", false, false)?;
+    let _ = field_money(map, "dailySpentLyd", false, false)?;
+    let _ = field_enum(
+        map,
+        "status",
+        false,
+        &["ACTIVE", "FROZEN", "EXPIRED", "BLOCKED"],
+    )?;
+    let _ = field_static_otp(map, "staticOtp")?;
+    let _ = field_nullable_string(map, "presetFault", 64)?;
+    let _ = field_enum(
+        map,
+        "quickPreset",
+        false,
+        &[
+            "SET_ZERO",
+            "SET_LINK_AMOUNT",
+            "TOP_UP_5000",
+            "RESET_DAILY_SPENT",
+        ],
+    )?;
+    let _ = field_string(map, "linkAmountLyd", false, 0, 1024)?;
+    let _ = field_nullable_string(map, "notes", 255)?;
+    let _ = field_string(map, "reason", false, 0, 255)?;
+    let _ = field_string(map, "railCode", false, 0, 1024)?;
+    let _ = field_string(map, "gatewayCode", false, 0, 1024)?;
+    let _ = field_string(map, "identifier", false, 0, 1024)?;
+    let _ = field_string(map, "holderName", false, 0, 1024)?;
+    let _ = field_string(map, "secretPin", false, 0, 1024)?;
+    let _ = field_nullable_string(map, "expiry", 16)?;
+    let _ = field_enum(
+        map,
+        "instrumentType",
+        false,
+        &["MOBILE_WALLET", "BANK_ACCOUNT", "CARD", "VOUCHER"],
+    )?;
+    Ok(())
+}
+
+/// The present keys of the parsed patch, in the TS spread order.
+fn account_patch_body(map: &Map<String, Value>) -> Value {
+    let mut forward = Map::new();
+    for key in [
+        "merchantId",
+        "railCode",
+        "gatewayCode",
+        "instrumentType",
+        "identifier",
+        "holderName",
+        "secretPin",
+        "expiry",
+        "availableBalanceLyd",
+        "deltaLyd",
+        "dailyLimitLyd",
+        "dailySpentLyd",
+        "status",
+        "staticOtp",
+        "presetFault",
+        "quickPreset",
+        "linkAmountLyd",
+        "notes",
+        "reason",
+    ] {
+        if let Some(value) = map.get(key) {
+            forward.insert(key.to_owned(), value.clone());
+        }
+    }
+    Value::Object(forward)
+}
+
+/// `PATCH /internal/sandbox/fake-rails/accounts/:accountId/balance`.
+pub fn fake_account_balance<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match fake_account_balance_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+/// The TS balance-mode → patch mapping.
+fn fake_account_balance_patch(
+    mode: &str,
+    amount: Option<Decimal>,
+    reason: Option<String>,
+) -> Map<String, Value> {
+    let mut patch = Map::new();
+    if let Some(amount) = amount {
+        let text = money_text(amount);
+        if mode == "SET_EXACT" {
+            patch.insert("availableBalanceLyd".to_owned(), Value::String(text));
+        } else {
+            let delta = if mode == "DEBIT" {
+                format!("-{text}")
+            } else {
+                text
+            };
+            patch.insert("deltaLyd".to_owned(), Value::String(delta));
+        }
+    }
+    if let Some(reason) = reason {
+        patch.insert("reason".to_owned(), Value::String(reason));
+    }
+    patch
+}
+
+async fn fake_account_balance_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(
+        &body,
+        &["mode", "amountLyd", "amount_minor", "reason"],
+        false,
+    )?;
+    let merchant_id = merchant_scope_for_accounts(&principal, request, None, false)?;
+    let mode = field_enum(&map, "mode", false, &["CREDIT", "DEBIT", "SET_EXACT"])?
+        .unwrap_or_else(|| "SET_EXACT".to_owned());
+    let amount_lyd = field_money(&map, "amountLyd", false, false)?;
+    let amount_minor = field_int(&map, "amount_minor")?;
+    let reason = field_string(&map, "reason", false, 0, 255)?;
+    let amount = amount_lyd.or_else(|| {
+        amount_minor.map(|minor| decimal_from_micros(i128::from(minor).saturating_mul(10)))
+    });
+    let account_id = path_segment(request, 5);
+    assert_merchant_account(&account_id, merchant_id.as_deref()).await?;
+    let patch = fake_account_balance_patch(&mode, amount, reason);
+    let payload = FakeRailsWriteClient::from_env()
+        .patch(
+            &format!("/accounts/{}", encode_component(&account_id)),
+            &Value::Object(patch),
+        )
+        .await?;
+    Ok(json_ok(
+        &json!({ "account": payload.get("account").cloned().unwrap_or(Value::Null) }),
+    ))
+}
+
+/// `PATCH /internal/sandbox/fake-rails/accounts/:accountId/state`.
+pub fn fake_account_state<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match fake_account_state_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn fake_account_state_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(
+        &body,
+        &[
+            "status",
+            "staticOtp",
+            "static_otp",
+            "dailyLimitLyd",
+            "daily_limit_minor",
+        ],
+        false,
+    )?;
+    let merchant_id = merchant_scope_for_accounts(&principal, request, None, false)?;
+    let status = field_enum(
+        &map,
+        "status",
+        false,
+        &["ACTIVE", "FROZEN", "EXPIRED", "BLOCKED"],
+    )?;
+    let static_otp = match field_static_otp(&map, "staticOtp")? {
+        Some(Some(value)) => Some(Some(value)),
+        _ => field_static_otp(&map, "static_otp")?,
+    };
+    let daily_limit_lyd = field_money(&map, "dailyLimitLyd", false, false)?;
+    let daily_limit_minor = field_int(&map, "daily_limit_minor")?;
+    let daily_limit = daily_limit_lyd.or_else(|| {
+        daily_limit_minor.map(|minor| decimal_from_micros(i128::from(minor).saturating_mul(10)))
+    });
+    let mut patch = Map::new();
+    if let Some(status) = status {
+        patch.insert("status".to_owned(), Value::String(status));
+    }
+    if let Some(static_otp) = static_otp {
+        patch.insert(
+            "staticOtp".to_owned(),
+            static_otp.map(Value::String).unwrap_or(Value::Null),
+        );
+    }
+    if let Some(limit) = daily_limit {
+        patch.insert("dailyLimitLyd".to_owned(), Value::String(money_text(limit)));
+    }
+    let account_id = path_segment(request, 5);
+    assert_merchant_account(&account_id, merchant_id.as_deref()).await?;
+    let payload = FakeRailsWriteClient::from_env()
+        .patch(
+            &format!("/accounts/{}", encode_component(&account_id)),
+            &Value::Object(patch),
+        )
+        .await?;
+    Ok(json_ok(
+        &json!({ "account": payload.get("account").cloned().unwrap_or(Value::Null) }),
+    ))
+}
+
+/// `POST /internal/sandbox/fake-rails/accounts/reset`.
+pub fn reset_fake_accounts<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match reset_fake_accounts_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn reset_fake_accounts_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = merchant_scope_for_accounts(&principal, request, None, false)?;
+    if merchant_id.is_none() {
+        require_staff(principal_ref)?;
+    }
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["checklist"], true)?;
+    let checklist = filtered_checklist(&map, "checklist", &ACCOUNTS_RESET_CHECKLIST)?;
+    let result = FakeRailsWriteClient::from_env()
+        .post(
+            "/accounts/reset",
+            &json!({ "merchantId": merchant_id.clone() }),
+        )
+        .await?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sync_audit(
+        &mut tx,
+        "FAKE_RAILS_ACCOUNTS_RESET",
+        merchant_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok()),
+        principal
+            .user_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok()),
+        actor_role(&principal),
+        json!({ "checklist": checklist }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(json_ok(&result))
+}
+
+/// `POST /internal/sandbox/fake-rails/clearing/generate-statement`.
+pub fn generate_clearing_statement<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match generate_clearing_statement_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn generate_clearing_statement_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(
+        &body,
+        &[
+            "from",
+            "to",
+            "gatewayCode",
+            "merchantId",
+            "includeSettled",
+            "includeIncluded",
+        ],
+        true,
+    )?;
+    let from = field_string(&map, "from", false, 0, 1024)?;
+    let to = field_string(&map, "to", false, 0, 1024)?;
+    let gateway_code = field_string(&map, "gatewayCode", false, 0, 1024)?;
+    let body_merchant = field_uuid(&map, "merchantId", false)?.map(|value| value.to_string());
+    let include_settled = field_bool(&map, "includeSettled", false)?;
+    let include_included = field_bool(&map, "includeIncluded", false)?;
+    let merchant_id = principal.merchant_id.clone().or(body_merchant);
+    let mut forward = Map::new();
+    if let Some(value) = from {
+        forward.insert("from".to_owned(), Value::String(value));
+    }
+    if let Some(value) = to {
+        forward.insert("to".to_owned(), Value::String(value));
+    }
+    if let Some(value) = gateway_code {
+        forward.insert("gatewayCode".to_owned(), Value::String(value));
+    }
+    if let Some(value) = merchant_id {
+        forward.insert("merchantId".to_owned(), Value::String(value));
+    }
+    if let Some(value) = include_settled {
+        forward.insert("includeSettled".to_owned(), Value::Bool(value));
+    }
+    if let Some(value) = include_included {
+        forward.insert("includeIncluded".to_owned(), Value::Bool(value));
+    }
+    let payload = FakeRailsWriteClient::from_env()
+        .post("/clearing/generate-statement", &Value::Object(forward))
+        .await?;
+    Ok(json_ok(&payload))
+}
+
+/// `POST /internal/sandbox/fake-rails/clearing/settle`.
+pub fn settle_clearing<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match settle_clearing_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn settle_clearing_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["gatewayCode"], true)?;
+    let gateway_code = field_string(&map, "gatewayCode", false, 0, 64)?;
+    let forward = gateway_code
+        .map(|value| json!({ "gatewayCode": value }))
+        .unwrap_or_else(|| json!({}));
+    let payload = FakeRailsWriteClient::from_env()
+        .post("/clearing/settle", &forward)
+        .await?;
+    Ok(json_ok(&payload))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake Rails staff control center
+// ---------------------------------------------------------------------------------------------
+
+/// `PUT /internal/sandbox/admin/fake-rails/scenarios/:railCode`.
+pub fn update_scenario<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match update_scenario_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+/// Split a scenario body into the patch the emulator receives and the filtered checklist.
+fn scenario_patch_parts(body: &Value) -> (Value, Vec<String>) {
+    let map = body.as_object().cloned().unwrap_or_default();
+    let checklist = map
+        .get("checklist")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|entry| SCENARIO_CHECKLIST.contains(entry))
+                .take(10)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut patch = map;
+    patch.remove("checklist");
+    (Value::Object(patch), checklist)
+}
+
+async fn update_scenario_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let (patch, checklist) = scenario_patch_parts(&body);
+    let rail_code = path_segment(request, 6);
+    let payload = FakeRailsWriteClient::from_env()
+        .put(
+            &format!("/scenarios/{}", encode_component(&rail_code)),
+            &patch,
+        )
+        .await?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sync_audit(
+        &mut tx,
+        "FAKE_RAILS_SCENARIO_UPDATED",
+        None,
+        principal
+            .user_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok()),
+        "ADMIN",
+        json!({ "railCode": rail_code, "checklist": checklist }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(json_ok(&json!({
+        "scenario": payload.get("scenario").cloned().unwrap_or(Value::Null),
+    })))
+}
+
+/// `applyScenarioPreset` path mapping: `/scenarios/preset/<rail>/<preset>`.
+fn scenario_preset_path(rail_code: &str, preset: &str) -> String {
+    format!(
+        "/scenarios/preset/{}/{}",
+        encode_component(rail_code),
+        encode_component(preset)
+    )
+}
+
+/// `applyGlobalScenarioPreset` path mapping: `/scenarios/global/<preset>`.
+fn scenario_global_preset_path(preset: &str) -> String {
+    format!("/scenarios/global/{}", encode_component(preset))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/scenarios/preset/:railCode/:preset`.
+pub fn scenario_preset<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match scenario_preset_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn scenario_preset_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let _ = json_body(payload, JSON_LIMIT).await?;
+    let rail_code = path_segment(request, 7);
+    let preset = path_segment(request, 8);
+    let payload = FakeRailsWriteClient::from_env()
+        .post(&scenario_preset_path(&rail_code, &preset), &json!({}))
+        .await?;
+    Ok(json_ok(&json!({
+        "scenario": payload.get("scenario").cloned().unwrap_or(Value::Null),
+    })))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/scenarios/global/:preset`.
+pub fn scenario_global_preset<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match scenario_global_preset_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn scenario_global_preset_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let _ = json_body(payload, JSON_LIMIT).await?;
+    let preset = path_segment(request, 7);
+    let payload = FakeRailsWriteClient::from_env()
+        .post(&scenario_global_preset_path(&preset), &json!({}))
+        .await?;
+    Ok(json_ok(&json!({
+        "scenarios": payload.get("scenarios").cloned().unwrap_or_else(|| json!([])),
+    })))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/scenarios/reset`.
+pub fn scenario_reset<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match scenario_reset_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn scenario_reset_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let _ = json_body(payload, JSON_LIMIT).await?;
+    let payload = FakeRailsWriteClient::from_env()
+        .post("/scenarios/reset", &json!({}))
+        .await?;
+    Ok(json_ok(&json!({
+        "scenarios": payload.get("scenarios").cloned().unwrap_or_else(|| json!([])),
+    })))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/transactions/:transactionId/action`.
+pub fn transaction_action<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match transaction_action_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn transaction_action_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(
+        &body,
+        &["action", "phase", "failureMode", "checklist"],
+        true,
+    )?;
+    let action = field_enum(
+        &map,
+        "action",
+        true,
+        &[
+            "APPROVE",
+            "REJECT",
+            "APPROVE_MISMATCH",
+            "APPROVE_LATE",
+            "FORCE_OUTCOME",
+            "CANCEL",
+        ],
+    )?
+    .unwrap_or_else(|| "APPROVE".to_owned());
+    let phase = field_string(&map, "phase", false, 0, 32)?.filter(|value| !value.is_empty());
+    let failure_mode =
+        field_string(&map, "failureMode", false, 0, 80)?.filter(|value| !value.is_empty());
+    let checklist = filtered_checklist(&map, "checklist", &TRANSACTION_ACTION_CHECKLIST)?;
+    let mut forward = Map::new();
+    forward.insert("action".to_owned(), Value::String(action.clone()));
+    if let Some(value) = phase {
+        forward.insert("phase".to_owned(), Value::String(value));
+    }
+    if let Some(value) = failure_mode {
+        forward.insert("failureMode".to_owned(), Value::String(value));
+    }
+    let transaction_id = path_segment(request, 6);
+    let payload = FakeRailsWriteClient::from_env()
+        .post(
+            &format!("/transactions/{}/action", encode_component(&transaction_id)),
+            &Value::Object(forward),
+        )
+        .await?;
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    sync_audit(
+        &mut tx,
+        "FAKE_RAILS_TRANSACTION_ACTION",
+        None,
+        principal
+            .user_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok()),
+        "ADMIN",
+        json!({
+            "transactionId": transaction_id,
+            "action": action,
+            "checklist": checklist,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database)?;
+    Ok(json_ok(&payload))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/webhooks/:transactionId/fire`.
+pub fn webhook_fire<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match webhook_fire_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn webhook_fire_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let body = if body.is_null() { json!({}) } else { body };
+    let transaction_id = path_segment(request, 6);
+    let payload = FakeRailsWriteClient::from_env()
+        .post(
+            &format!("/webhooks/{}/fire", encode_component(&transaction_id)),
+            &body,
+        )
+        .await?;
+    Ok(json_ok(&payload))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/webhooks/deliveries/:deliveryId/replay`.
+pub fn webhook_replay<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match webhook_replay_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn webhook_replay_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let _ = json_body(payload, JSON_LIMIT).await?;
+    let delivery_id = path_segment(request, 7);
+    let tamper = query_scalar(request, "tamper").as_deref() == Some("true");
+    let payload = FakeRailsWriteClient::from_env()
+        .post(
+            &format!(
+                "/webhooks/{}/replay?tamper={}",
+                encode_component(&delivery_id),
+                if tamper { "true" } else { "false" }
+            ),
+            &json!({}),
+        )
+        .await?;
+    Ok(json_ok(&payload))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/webhooks/deliveries/:deliveryId/send-now`.
+pub fn webhook_send_now<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match webhook_send_now_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn webhook_send_now_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let _ = json_body(payload, JSON_LIMIT).await?;
+    let delivery_id = path_segment(request, 7);
+    let payload = FakeRailsWriteClient::from_env()
+        .post(
+            &format!("/webhooks/{}/send-now", encode_component(&delivery_id)),
+            &json!({}),
+        )
+        .await?;
+    Ok(json_ok(&payload))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/webhooks/:transactionId/dispute`.
+pub fn webhook_dispute<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match webhook_dispute_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn webhook_dispute_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let _ = json_body(payload, JSON_LIMIT).await?;
+    let transaction_id = path_segment(request, 6);
+    let payload = FakeRailsWriteClient::from_env()
+        .post(
+            &format!("/webhooks/{}/dispute", encode_component(&transaction_id)),
+            &json!({}),
+        )
+        .await?;
+    Ok(json_ok(&payload))
+}
+
+/// `POST /internal/sandbox/admin/fake-rails/statements/generate`.
+pub fn generate_tester_statement<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match generate_tester_statement_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn generate_tester_statement_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let _principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["gatewayCode", "from", "to", "anomalies"], true)?;
+    let gateway_code = field_string(&map, "gatewayCode", true, 1, 64)?.unwrap_or_default();
+    let from = field_string(&map, "from", false, 0, 1024)?;
+    let to = field_string(&map, "to", false, 0, 1024)?;
+    let anomalies = field_record(&map, "anomalies")?;
+    let mut forward = Map::new();
+    forward.insert("gatewayCode".to_owned(), Value::String(gateway_code));
+    if let Some(value) = from {
+        forward.insert("from".to_owned(), Value::String(value));
+    }
+    if let Some(value) = to {
+        forward.insert("to".to_owned(), Value::String(value));
+    }
+    forward.insert("anomalies".to_owned(), anomalies);
+    forward.insert("format".to_owned(), Value::String("json".to_owned()));
+    let payload = FakeRailsWriteClient::from_env()
+        .post("/statements/generate", &Value::Object(forward))
+        .await?;
+    Ok(json_ok(&payload))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Admin reset
+// ---------------------------------------------------------------------------------------------
+
+/// `POST /internal/sandbox/admin/reset`.
+pub fn admin_reset<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match admin_reset_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn admin_reset_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    require_staff(principal_ref)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(&body, &["confirm", "checklist"], true)?;
+    let confirm = field_string(&map, "confirm", false, 0, 64)?;
+    if confirm.as_deref() != Some("RESET SANDBOX") {
+        return Err(invalid_body(vec![json!({
+            "path": ["confirm"],
+            "code": "invalid_value",
+            "message": "Invalid input: expected \"RESET SANDBOX\"",
+            "values": ["RESET SANDBOX"],
+        })]));
+    }
+    let checklist = filtered_checklist(&map, "checklist", &GLOBAL_RESET_CHECKLIST)?;
+    let merchants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM merchants ORDER BY id ASC")
+        .fetch_all(&state.pools.main)
+        .await
+        .map_err(database)?;
+    let mut summaries: Vec<Value> = Vec::with_capacity(merchants.len());
+    for merchant_id in &merchants {
+        let mut tx = state.pools.main.begin().await.map_err(database)?;
+        let summary = reset_merchant_sandbox(&mut tx, *merchant_id).await?;
+        tx.commit().await.map_err(database)?;
+        let removed = match FakeRailsWriteClient::from_env()
+            .post("/accounts/reset", &json!({ "merchantId": merchant_id }))
+            .await
+        {
+            Ok(value) => value.get("removed").and_then(Value::as_i64).unwrap_or(0),
+            Err(_) => 0,
+        };
+        summaries.push(json!({
+            "merchantId": merchant_id,
+            "attempts": summary.attempts,
+            "applications": summary.applications,
+            "links": summary.links,
+            "disputes": summary.disputes,
+            "fakeCustomerAccountsRemoved": removed,
+        }));
+    }
+    let fake_reset = match FakeRailsWriteClient::from_env()
+        .post("/accounts/reset", &json!({ "merchantId": Value::Null }))
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => json!({ "error": error.message }),
+    };
+    sync_audit_pool(
+        &state.pools.main,
+        "GLOBAL_RESET",
+        None,
+        principal
+            .user_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value).ok()),
+        "ADMIN",
+        json!({ "merchants": summaries.len(), "checklist": checklist }),
+    )
+    .await?;
+    Ok(json_ok(&json!({
+        "ok": true,
+        "merchants": summaries,
+        "fakeRails": fake_reset,
+    })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reconciliation import (`StatementIngestor` subset)
+// ---------------------------------------------------------------------------------------------
+
+/// `z.string().uuid()`.
+fn field_uuid(
+    map: &Map<String, Value>,
+    key: &str,
+    required: bool,
+) -> Result<Option<Uuid>, ApiError> {
+    let Some(value) = field_value(map, key) else {
+        if required {
+            return Err(required_issue(key, "string"));
+        }
+        return Ok(None);
+    };
+    let Some(text) = value.as_str() else {
+        return Err(invalid_body(vec![issue(
+            key,
+            "invalid_type",
+            format!(
+                "Invalid input: expected string, received {}",
+                js_type(value)
+            ),
+        )]));
+    };
+    Uuid::parse_str(text)
+        .map(Some)
+        .map_err(|_| invalid_body(vec![issue(key, "invalid_format", "Invalid UUID")]))
+}
+
+/// `parseCsvRows` (the sandbox CSV subset of `StatementIngestor`).
+fn parse_csv_rows(input: &str, delimiter: char) -> Vec<Vec<String>> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut characters = input.chars().peekable();
+    while let Some(character) = characters.next() {
+        if in_quotes {
+            if character == '"' {
+                if characters.peek() == Some(&'"') {
+                    characters.next();
+                    field.push('"');
+                    continue;
+                }
+                in_quotes = false;
+                continue;
+            }
+            field.push(character);
+            continue;
+        }
+        if character == '"' {
+            in_quotes = true;
+            continue;
+        }
+        if character == delimiter {
+            current.push(std::mem::take(&mut field));
+            continue;
+        }
+        if character == '\n' {
+            current.push(std::mem::take(&mut field));
+            rows.push(std::mem::take(&mut current));
+            continue;
+        }
+        if character == '\r' {
+            continue;
+        }
+        field.push(character);
+    }
+    if !field.is_empty() || !current.is_empty() {
+        current.push(field);
+        rows.push(current);
+    }
+    rows
+}
+
+/// The parsed `statement_sources.parser_config`.
+#[derive(Debug, Clone)]
+struct StatementConfig {
+    format: String,
+    delimiter: char,
+    header_row: bool,
+    /// logical key (`ourReference`) → CSV header name.
+    columns: HashMap<&'static str, String>,
+    currency: Option<String>,
+}
+
+/// `normalizeColumnMap` + `parseConfig`.
+fn statement_config(raw: &Value) -> StatementConfig {
+    let map = raw.as_object().cloned().unwrap_or_default();
+    let format = map
+        .get("format")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_uppercase())
+        .unwrap_or_else(|| "CSV".to_owned());
+    let delimiter = map
+        .get("delimiter")
+        .and_then(Value::as_str)
+        .and_then(|value| value.chars().next())
+        .unwrap_or(',');
+    let header_row = map
+        .get("headerRow")
+        .or_else(|| map.get("header_row"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let column_map = map
+        .get("columnsMap")
+        .or_else(|| map.get("columns_map"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    const COLUMN_ALIASES: [(&str, &[&str]); 8] = [
+        ("ourReference", &["ourReference", "our_reference"]),
+        (
+            "providerReference",
+            &["providerReference", "provider_reference"],
+        ),
+        ("batchReference", &["batchReference", "batch_reference"]),
+        ("amount", &["amount"]),
+        ("fee", &["fee"]),
+        ("currency", &["currency"]),
+        ("occurredAt", &["occurredAt", "occurred_at"]),
+        ("type", &["type"]),
+    ];
+    let mut columns: HashMap<&'static str, String> = HashMap::new();
+    for (logical, aliases) in COLUMN_ALIASES {
+        for alias in aliases {
+            if let Some(Value::String(header)) = column_map.get(*alias) {
+                if header.is_empty() {
+                    continue;
+                }
+                columns.insert(logical, header.clone());
+                break;
+            }
+        }
+    }
+    let currency = map
+        .get("currency")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_uppercase())
+        .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()));
+    StatementConfig {
+        format,
+        delimiter,
+        header_row,
+        columns,
+        currency,
+    }
+}
+
+/// One normalised statement row (`StatementRow`).
+#[derive(Debug, Clone)]
+struct ParsedStatementRow {
+    our_reference: Option<String>,
+    provider_reference: Option<String>,
+    batch_reference: Option<String>,
+    amount: Decimal,
+    fee: Decimal,
+    currency: Option<String>,
+    #[allow(dead_code)]
+    occurred_at: Option<NaiveDateTime>,
+    row_type: &'static str,
+    dedupe_key: String,
+}
+
+/// `detectRowType`.
+fn detect_row_type(raw: Option<&str>) -> &'static str {
+    let value = raw.unwrap_or("").trim().to_ascii_uppercase();
+    if value.contains("CHARGEBACK") || value.contains("CHARGE_BACK") || value.contains("DEBIT") {
+        return "CHARGEBACK";
+    }
+    if value.contains("REVERSAL") || value.contains("REFUND") {
+        return "REVERSAL";
+    }
+    if value.contains("FEE") {
+        return "FEE";
+    }
+    if value.contains("SETTLE") || value.contains("PAYMENT") || value.contains("CREDIT") {
+        return "SETTLEMENT";
+    }
+    "UNKNOWN"
+}
+
+/// `moneyFromString` for a statement cell (`^-?\d{1,18}(?:\.\d{1,18})?$`, four decimals).
+fn statement_amount(raw: &str) -> Result<Decimal, ApiError> {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let (integer, fraction) = match body.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (body, None),
+    };
+    let integer_ok = !integer.is_empty()
+        && integer.len() <= 18
+        && integer.bytes().all(|byte| byte.is_ascii_digit());
+    let fraction_ok = match fraction {
+        None => true,
+        Some(fraction) => {
+            !fraction.is_empty()
+                && fraction.len() <= 18
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }
+    };
+    if !integer_ok || !fraction_ok {
+        return Err(ApiError::new(
+            400,
+            "INVALID_AMOUNT",
+            format!("Invalid monetary amount: {raw}"),
+        )
+        .with_details(json!({ "value": raw })));
+    }
+    use std::str::FromStr;
+    let value = Decimal::from_str(trimmed).map_err(|_| {
+        ApiError::new(
+            400,
+            "INVALID_AMOUNT",
+            format!("Invalid monetary amount: {raw}"),
+        )
+    })?;
+    Ok(value.round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero))
+}
+
+/// `parseStatementDate`: RFC 3339, `YYYY-MM-DD HH:MM:SS` or a date-only value.
+fn statement_datetime(raw: &str) -> Result<NaiveDateTime, ApiError> {
+    let trimmed = raw.trim();
+    if let Ok(value) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(value.naive_utc());
+    }
+    for format in [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d",
+    ] {
+        if let Ok(value) = NaiveDateTime::parse_from_str(trimmed, format) {
+            return Ok(value);
+        }
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, format) {
+            return Ok(date.and_time(chrono::NaiveTime::MIN));
+        }
+    }
+    Err(ApiError::new(
+        400,
+        "STATEMENT_PARSE_FAILED",
+        format!("The statement date '{trimmed}' cannot be parsed"),
+    ))
+}
+
+fn cell(record: &Map<String, Value>, key: &str) -> String {
+    record
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `normalizeRow`.
+fn normalize_statement_row(
+    record: &Map<String, Value>,
+    config: &StatementConfig,
+) -> Result<ParsedStatementRow, ApiError> {
+    let logical = |key: &'static str| -> String {
+        match config.columns.get(key) {
+            Some(mapped) if record.contains_key(mapped) => cell(record, mapped),
+            _ => cell(record, key),
+        }
+    };
+    let amount_text = logical("amount");
+    let fee_text = logical("fee");
+    let amount = if amount_text.trim().is_empty() {
+        Decimal::ZERO
+    } else {
+        statement_amount(&amount_text)?
+    };
+    let fee = if fee_text.trim().is_empty() {
+        Decimal::ZERO
+    } else {
+        statement_amount(&fee_text)?
+    };
+    let occurred_text = logical("occurredAt");
+    let occurred_at = if occurred_text.trim().is_empty() {
+        None
+    } else {
+        Some(statement_datetime(&occurred_text)?)
+    };
+    let our_reference = {
+        let value = logical("ourReference");
+        (!value.is_empty()).then_some(value)
+    };
+    let provider_reference = {
+        let value = logical("providerReference");
+        (!value.is_empty()).then_some(value)
+    };
+    let batch_reference = {
+        let value = logical("batchReference");
+        (!value.is_empty()).then_some(value)
+    };
+    let currency = {
+        let value = logical("currency").trim().to_ascii_uppercase();
+        if value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()) {
+            Some(value)
+        } else if value.is_empty() {
+            config.currency.clone()
+        } else {
+            None
+        }
+    };
+    let row_type = detect_row_type(Some(&logical("type")));
+    let dedupe_key = our_reference
+        .clone()
+        .or_else(|| provider_reference.clone())
+        .or_else(|| batch_reference.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "{}|{}",
+                money_text(amount),
+                occurred_at.map(iso_naive).unwrap_or_default()
+            )
+        });
+    Ok(ParsedStatementRow {
+        our_reference,
+        provider_reference,
+        batch_reference,
+        amount,
+        fee,
+        currency,
+        occurred_at,
+        row_type,
+        dedupe_key,
+    })
+}
+
+/// Parse the ingested file (`CSV` and `JSON`; XLSX stays `XLSX_PARSER_UNAVAILABLE`).
+///
+/// `dateFormat` tokens are not translated: the Sandbox source created by this route always carries
+/// ISO timestamps, so the TS token formatter is only reachable for operator-created sources.
+fn parse_statement_rows(
+    content: &str,
+    config: &StatementConfig,
+) -> Result<Vec<ParsedStatementRow>, ApiError> {
+    let records: Vec<Map<String, Value>> = match config.format.as_str() {
+        "CSV" => {
+            let rows = parse_csv_rows(content, config.delimiter);
+            if rows.is_empty() {
+                Vec::new()
+            } else if config.header_row {
+                let header = rows[0].clone();
+                rows.iter()
+                    .skip(1)
+                    .map(|row| {
+                        let mut record = Map::new();
+                        for (index, column) in header.iter().enumerate() {
+                            record.insert(
+                                column.clone(),
+                                Value::String(row.get(index).cloned().unwrap_or_default()),
+                            );
+                        }
+                        record
+                    })
+                    .collect()
+            } else {
+                const ORDER: [&str; 8] = [
+                    "ourReference",
+                    "providerReference",
+                    "batchReference",
+                    "amount",
+                    "fee",
+                    "currency",
+                    "occurredAt",
+                    "type",
+                ];
+                rows.iter()
+                    .map(|row| {
+                        let mut record = Map::new();
+                        for (index, key) in ORDER.iter().enumerate() {
+                            record.insert(
+                                (*key).to_owned(),
+                                Value::String(row.get(index).cloned().unwrap_or_default()),
+                            );
+                        }
+                        record
+                    })
+                    .collect()
+            }
+        }
+        "JSON" => {
+            let parsed: Value = serde_json::from_str(content).map_err(|error| {
+                ApiError::new(
+                    400,
+                    "STATEMENT_PARSE_FAILED",
+                    "Statement file is not valid JSON",
+                )
+                .with_details(json!({ "reason": error.to_string() }))
+            })?;
+            let list = if parsed.is_array() {
+                parsed.as_array().cloned().unwrap_or_default()
+            } else {
+                parsed
+                    .get("records")
+                    .or_else(|| parsed.get("rows"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            400,
+                            "STATEMENT_PARSE_FAILED",
+                            "JSON statement must contain a records or rows array",
+                        )
+                    })?
+            };
+            list.into_iter()
+                .filter_map(|row| row.as_object().cloned())
+                .collect()
+        }
+        "XLSX" => {
+            return Err(ApiError::new(
+                400,
+                "XLSX_PARSER_UNAVAILABLE",
+                "XLSX statement parsing requires a registered XLSX parser adapter",
+            ))
+        }
+        other => {
+            return Err(ApiError::new(
+                400,
+                "STATEMENT_PARSE_FAILED",
+                format!("Unknown statement format '{other}'"),
+            ))
+        }
+    };
+    records
+        .iter()
+        .map(|record| normalize_statement_row(record, config))
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct AttemptFacts {
+    id: Uuid,
+    reference: String,
+    provider_reference: Option<String>,
+    settled_amount: Option<Decimal>,
+    total_charged_amount: Decimal,
+    currency: String,
+    env: String,
+    credential_set_id: Option<Uuid>,
+    gateway_fee_amount: Option<Decimal>,
+}
+
+#[derive(Debug, Clone)]
+struct StatementSourceFacts {
+    id: Uuid,
+    gateway_id: Uuid,
+    currency: Option<String>,
+    env: Option<String>,
+    credential_set_id: Option<Uuid>,
+}
+
+/// `IngestResult`.
+#[derive(Debug, Clone)]
+struct IngestResult {
+    run_id: Uuid,
+    file_hash: String,
+    idempotent: bool,
+    total_rows: usize,
+    matched: i64,
+    amount_mismatch: i64,
+    missing_at_gateway: i64,
+    missing_locally: i64,
+    duplicates: i64,
+    fee_variances: i64,
+    items: Vec<Value>,
+}
+
+impl IngestResult {
+    fn to_json(&self) -> Value {
+        json!({
+            "runId": self.run_id,
+            "fileHash": self.file_hash,
+            "idempotent": self.idempotent,
+            "totalRows": self.total_rows,
+            "matched": self.matched,
+            "amountMismatch": self.amount_mismatch,
+            "missingAtGateway": self.missing_at_gateway,
+            "missingLocally": self.missing_locally,
+            "duplicates": self.duplicates,
+            "feeVariances": self.fee_variances,
+            "items": self.items,
+        })
+    }
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == "23505")
+}
+
+async fn statement_source(
+    connection: &mut PgConnection,
+    source_id: Uuid,
+) -> Result<StatementSourceFacts, ApiError> {
+    let row = sqlx::query(
+        "SELECT id, gateway_id, currency, env, credential_set_id
+           FROM statement_sources WHERE id = $1",
+    )
+    .bind(source_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(database)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "STATEMENT_SOURCE_NOT_FOUND",
+            "Statement source not found",
+        )
+    })?;
+    Ok(StatementSourceFacts {
+        id: row.try_get("id").map_err(database)?,
+        gateway_id: row.try_get("gateway_id").map_err(database)?,
+        currency: row.try_get("currency").map_err(database)?,
+        env: row.try_get("env").map_err(database)?,
+        credential_set_id: row.try_get("credential_set_id").map_err(database)?,
+    })
+}
+
+async fn find_attempt_by_reference(
+    connection: &mut PgConnection,
+    reference: &str,
+) -> Result<Option<AttemptFacts>, ApiError> {
+    attempt_facts(
+        connection,
+        "SELECT id, reference, provider_reference, settled_amount, total_charged_amount,
+                currency, env::text AS env, credential_set_id, gateway_fee_amount
+           FROM payment_attempts WHERE reference = $1 LIMIT 1",
+        reference,
+    )
+    .await
+}
+
+async fn find_attempt_by_provider_reference(
+    connection: &mut PgConnection,
+    reference: &str,
+) -> Result<Option<AttemptFacts>, ApiError> {
+    attempt_facts(
+        connection,
+        "SELECT id, reference, provider_reference, settled_amount, total_charged_amount,
+                currency, env::text AS env, credential_set_id, gateway_fee_amount
+           FROM payment_attempts WHERE provider_reference = $1 ORDER BY created_at ASC, id ASC LIMIT 1",
+        reference,
+    )
+    .await
+}
+
+async fn attempt_facts(
+    connection: &mut PgConnection,
+    sql: &'static str,
+    value: &str,
+) -> Result<Option<AttemptFacts>, ApiError> {
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+        .bind(value)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(database)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(AttemptFacts {
+        id: row.try_get("id").map_err(database)?,
+        reference: row.try_get("reference").map_err(database)?,
+        provider_reference: row.try_get("provider_reference").map_err(database)?,
+        settled_amount: row.try_get("settled_amount").map_err(database)?,
+        total_charged_amount: row.try_get("total_charged_amount").map_err(database)?,
+        currency: row.try_get("currency").map_err(database)?,
+        env: row.try_get("env").map_err(database)?,
+        credential_set_id: row.try_get("credential_set_id").map_err(database)?,
+        gateway_fee_amount: row.try_get("gateway_fee_amount").map_err(database)?,
+    }))
+}
+
+async fn resolve_statement_attempt(
+    connection: &mut PgConnection,
+    row: &ParsedStatementRow,
+) -> Result<Option<AttemptFacts>, ApiError> {
+    let by_reference = match row.our_reference.as_deref() {
+        Some(reference) => find_attempt_by_reference(connection, reference).await?,
+        None => None,
+    };
+    if let Some(attempt) = by_reference {
+        return Ok(Some(attempt));
+    }
+    if let Some(reference) = row.provider_reference.as_deref() {
+        return find_attempt_by_provider_reference(connection, reference).await;
+    }
+    Ok(None)
+}
+
+/// `itemContext`: the currency/environment/credential snapshot of an item.
+fn item_context(
+    source: &StatementSourceFacts,
+    row: &ParsedStatementRow,
+    attempt: Option<&AttemptFacts>,
+) -> (Option<String>, Option<String>, Option<Uuid>) {
+    let mut currency = row.currency.clone().filter(|value| !value.is_empty());
+    if currency.is_none() {
+        currency = attempt.map(|value| value.currency.clone());
+    }
+    if currency.is_none() {
+        currency = source.currency.clone();
+    }
+    let currency = currency.filter(|value| value.len() == 3);
+    let env = attempt
+        .map(|value| value.env.clone())
+        .or_else(|| source.env.clone());
+    let credential_set_id = attempt
+        .and_then(|value| value.credential_set_id)
+        .or(source.credential_set_id);
+    (currency, env, credential_set_id)
+}
+
+#[derive(Debug, Clone)]
+struct NewItem {
+    attempt_id: Option<Uuid>,
+    our_reference: String,
+    provider_reference: String,
+    batch_reference: Option<String>,
+    statement_amount: Decimal,
+    statement_fee: Decimal,
+    result: &'static str,
+    row_type: Option<&'static str>,
+    currency: Option<String>,
+    gateway_id: Option<Uuid>,
+    env: Option<String>,
+    credential_set_id: Option<Uuid>,
+}
+
+async fn insert_item(
+    connection: &mut PgConnection,
+    run_id: Uuid,
+    source: &StatementSourceFacts,
+    item: &NewItem,
+) -> Result<Uuid, ApiError> {
+    let id = pg_types::new_v7();
+    sqlx::query(
+        "INSERT INTO reconciliation_items
+           (id, created_at, updated_at, run_id, attempt_id, our_reference, provider_reference,
+            batch_reference, statement_amount, statement_fee, result, row_type, currency,
+            gateway_id, env, credential_set_id)
+         VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8, $9::\"ReconciliationResult\",
+                 $10, $11, $12, $13, $14)",
+    )
+    .bind(id)
+    .bind(run_id)
+    .bind(item.attempt_id)
+    .bind(&item.our_reference)
+    .bind(&item.provider_reference)
+    .bind(&item.batch_reference)
+    .bind(item.statement_amount)
+    .bind(item.statement_fee)
+    .bind(item.result)
+    .bind(item.row_type)
+    .bind(&item.currency)
+    .bind(item.gateway_id.or(Some(source.gateway_id)))
+    .bind(&item.env)
+    .bind(item.credential_set_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(database)?;
+    Ok(id)
+}
+
+/// `findUnmatchedLocalAttempts`: settled attempts of the gateway inside the window not seen in the
+/// statement.
+async fn unmatched_local_attempts(
+    connection: &mut PgConnection,
+    gateway_id: Uuid,
+    window_start: NaiveDateTime,
+    window_end: NaiveDateTime,
+    seen: &HashSet<String>,
+) -> Result<Vec<AttemptFacts>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT pa.id, pa.reference, pa.provider_reference, pa.settled_amount,
+                pa.total_charged_amount, pa.currency, pa.env::text AS env,
+                pa.credential_set_id, pa.gateway_fee_amount
+           FROM payment_attempts pa
+           JOIN rail_routes rr ON rr.id = pa.route_id
+          WHERE rr.gateway_id = $1
+            AND pa.created_at >= $2 AND pa.created_at <= $3
+            AND pa.status IN ('SUCCEEDED','DISPUTED','PARTIALLY_REFUNDED')
+          ORDER BY pa.created_at ASC, pa.id ASC",
+    )
+    .bind(gateway_id)
+    .bind(window_start)
+    .bind(window_end)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(database)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let attempt = AttemptFacts {
+            id: row.try_get("id").map_err(database)?,
+            reference: row.try_get("reference").map_err(database)?,
+            provider_reference: row.try_get("provider_reference").map_err(database)?,
+            settled_amount: row.try_get("settled_amount").map_err(database)?,
+            total_charged_amount: row.try_get("total_charged_amount").map_err(database)?,
+            currency: row.try_get("currency").map_err(database)?,
+            env: row.try_get("env").map_err(database)?,
+            credential_set_id: row.try_get("credential_set_id").map_err(database)?,
+            gateway_fee_amount: row.try_get("gateway_fee_amount").map_err(database)?,
+        };
+        let key = if attempt.reference.is_empty() {
+            attempt.provider_reference.clone()
+        } else {
+            Some(attempt.reference.clone())
+        };
+        let matched = key.is_some_and(|key| seen.contains(&key));
+        if !matched {
+            out.push(attempt);
+        }
+    }
+    Ok(out)
+}
+
+async fn existing_ingest_result(
+    connection: &mut PgConnection,
+    run_id: Uuid,
+    file_hash: &str,
+) -> Result<IngestResult, ApiError> {
+    let stats: Option<Value> =
+        sqlx::query_scalar("SELECT stats_json FROM reconciliation_runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(database)?;
+    let stats = stats.unwrap_or_else(|| json!({}));
+    let rows = sqlx::query(
+        "SELECT id, result::text AS result, our_reference, provider_reference
+           FROM reconciliation_items WHERE run_id = $1 ORDER BY created_at ASC, id ASC",
+    )
+    .bind(run_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(database)?;
+    let items = rows
+        .iter()
+        .map(|row| {
+            Ok(json!({
+                "id": row.try_get::<Uuid, _>("id").map_err(database)?,
+                "result": row.try_get::<String, _>("result").map_err(database)?,
+                "ourReference": row.try_get::<String, _>("our_reference").map_err(database)?,
+                "providerReference": row.try_get::<String, _>("provider_reference").map_err(database)?,
+            }))
+        })
+        .collect::<Result<Vec<Value>, ApiError>>()?;
+    let number = |key: &str| stats.get(key).and_then(Value::as_i64).unwrap_or(0);
+    Ok(IngestResult {
+        run_id,
+        file_hash: file_hash.to_owned(),
+        idempotent: true,
+        total_rows: number("totalRows") as usize,
+        matched: number("matched"),
+        amount_mismatch: number("amountMismatch"),
+        missing_at_gateway: number("missingAtGateway"),
+        missing_locally: number("missingLocally"),
+        duplicates: number("duplicates"),
+        fee_variances: number("feeVariances"),
+        items,
+    })
+}
+
+/// The DB half of `StatementIngestor.ingest` (matching, items, stats, idempotency marker).
+async fn ingest_statement(
+    state: &AppState,
+    source_id: Uuid,
+    content: &str,
+    window_start: Option<NaiveDateTime>,
+    window_end: Option<NaiveDateTime>,
+) -> Result<IngestResult, ApiError> {
+    let file_hash = pg_crypto::sha256_hex(content.as_bytes());
+    let mut tx = state.pools.main.begin().await.map_err(database)?;
+    let source = statement_source(&mut tx, source_id).await?;
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM reconciliation_runs
+          WHERE statement_source_id = $1 AND file_hash = $2 LIMIT 1",
+    )
+    .bind(source.id)
+    .bind(&file_hash)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database)?;
+    if let Some(run_id) = existing {
+        let result = existing_ingest_result(&mut tx, run_id, &file_hash).await?;
+        tx.commit().await.map_err(database)?;
+        return Ok(result);
+    }
+    let parser = sqlx::query_scalar("SELECT parser_config FROM statement_sources WHERE id = $1")
+        .bind(source.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database)?;
+    let config = statement_config(&parser);
+    let rows = parse_statement_rows(content, &config)?;
+    let now = now_naive();
+    let window_start = window_start.unwrap_or_else(|| now - Duration::days(31));
+    let window_end = window_end.unwrap_or(now);
+
+    let run_id = pg_types::new_v7();
+    let inserted = sqlx::query(
+        "INSERT INTO reconciliation_runs
+           (id, created_at, updated_at, statement_source_id, window_start, window_end, file_hash,
+            stats_json)
+         VALUES ($1, now(), now(), $2, $3, $4, $5, $6::jsonb)",
+    )
+    .bind(run_id)
+    .bind(source.id)
+    .bind(window_start)
+    .bind(window_end)
+    .bind(&file_hash)
+    .bind(json!({ "totalRows": rows.len() }))
+    .execute(&mut *tx)
+    .await;
+    if let Err(error) = inserted {
+        if is_unique_violation(&error) {
+            tx.rollback().await.ok();
+            let mut tx = state.pools.main.begin().await.map_err(database)?;
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM reconciliation_runs
+                  WHERE statement_source_id = $1 AND file_hash = $2 LIMIT 1",
+            )
+            .bind(source.id)
+            .bind(&file_hash)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database)?;
+            let result = match existing {
+                Some(run_id) => existing_ingest_result(&mut tx, run_id, &file_hash).await?,
+                None => {
+                    return Err(database(error));
+                }
+            };
+            tx.commit().await.map_err(database)?;
+            return Ok(result);
+        }
+        return Err(database(error));
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut items: Vec<Value> = Vec::new();
+    let mut matched = 0_i64;
+    let mut amount_mismatch = 0_i64;
+    let mut missing_at_gateway = 0_i64;
+    let mut missing_locally = 0_i64;
+    let mut duplicates = 0_i64;
+    let fee_variances = 0_i64;
+
+    for row in &rows {
+        if !seen.insert(row.dedupe_key.clone()) {
+            duplicates += 1;
+            let (currency, env, credential_set_id) = item_context(&source, row, None);
+            let item = NewItem {
+                attempt_id: None,
+                our_reference: row.our_reference.clone().unwrap_or_default(),
+                provider_reference: row.provider_reference.clone().unwrap_or_default(),
+                batch_reference: row.batch_reference.clone(),
+                statement_amount: row.amount,
+                statement_fee: row.fee,
+                result: "DUPLICATE",
+                row_type: Some(row.row_type),
+                currency,
+                gateway_id: Some(source.gateway_id),
+                env,
+                credential_set_id,
+            };
+            let id = insert_item(&mut tx, run_id, &source, &item).await?;
+            items.push(json!({
+                "id": id,
+                "result": "DUPLICATE",
+                "ourReference": row.our_reference,
+                "providerReference": row.provider_reference,
+            }));
+            continue;
+        }
+        let attempt = resolve_statement_attempt(&mut tx, row).await?;
+        let Some(attempt) = attempt else {
+            missing_at_gateway += 1;
+            let (currency, env, credential_set_id) = item_context(&source, row, None);
+            let item = NewItem {
+                attempt_id: None,
+                our_reference: row.our_reference.clone().unwrap_or_default(),
+                provider_reference: row.provider_reference.clone().unwrap_or_default(),
+                batch_reference: row.batch_reference.clone(),
+                statement_amount: row.amount,
+                statement_fee: row.fee,
+                result: "MISSING_AT_GATEWAY",
+                row_type: Some(row.row_type),
+                currency,
+                gateway_id: Some(source.gateway_id),
+                env,
+                credential_set_id,
+            };
+            let id = insert_item(&mut tx, run_id, &source, &item).await?;
+            items.push(json!({
+                "id": id,
+                "result": "MISSING_AT_GATEWAY",
+                "ourReference": row.our_reference,
+                "providerReference": row.provider_reference,
+            }));
+            continue;
+        };
+        let expected = attempt
+            .settled_amount
+            .unwrap_or(attempt.total_charged_amount);
+        let result = if expected == row.amount {
+            matched += 1;
+            "MATCHED"
+        } else {
+            amount_mismatch += 1;
+            "AMOUNT_MISMATCH"
+        };
+        let (currency, env, credential_set_id) = item_context(&source, row, Some(&attempt));
+        let our_reference = row
+            .our_reference
+            .clone()
+            .unwrap_or_else(|| attempt.reference.clone());
+        let provider_reference = row
+            .provider_reference
+            .clone()
+            .or_else(|| attempt.provider_reference.clone())
+            .unwrap_or_default();
+        let item = NewItem {
+            attempt_id: Some(attempt.id),
+            our_reference: our_reference.clone(),
+            provider_reference: provider_reference.clone(),
+            batch_reference: row.batch_reference.clone(),
+            statement_amount: row.amount,
+            statement_fee: row.fee,
+            result,
+            row_type: Some(row.row_type),
+            currency,
+            gateway_id: Some(source.gateway_id),
+            env,
+            credential_set_id,
+        };
+        let id = insert_item(&mut tx, run_id, &source, &item).await?;
+        items.push(json!({
+            "id": id,
+            "result": result,
+            "ourReference": our_reference,
+            "providerReference": provider_reference,
+        }));
+        // The TS fee-variance poster is not wired in the Sandbox route; `feeVariances` stays 0.
+        let _ = attempt.gateway_fee_amount;
+    }
+
+    for attempt in
+        unmatched_local_attempts(&mut tx, source.gateway_id, window_start, window_end, &seen)
+            .await?
+    {
+        missing_locally += 1;
+        let item = NewItem {
+            attempt_id: Some(attempt.id),
+            our_reference: attempt.reference.clone(),
+            provider_reference: attempt.provider_reference.clone().unwrap_or_default(),
+            batch_reference: None,
+            statement_amount: Decimal::ZERO,
+            statement_fee: Decimal::ZERO,
+            result: "MISSING_LOCALLY",
+            row_type: None,
+            currency: Some(attempt.currency.clone())
+                .filter(|value| value.len() == 3)
+                .or_else(|| source.currency.clone()),
+            gateway_id: Some(source.gateway_id),
+            env: Some(attempt.env.clone()).or_else(|| source.env.clone()),
+            credential_set_id: attempt.credential_set_id.or(source.credential_set_id),
+        };
+        let id = insert_item(&mut tx, run_id, &source, &item).await?;
+        items.push(json!({
+            "id": id,
+            "result": "MISSING_LOCALLY",
+            "ourReference": attempt.reference,
+            "providerReference": attempt.provider_reference,
+        }));
+    }
+
+    let stats = json!({
+        "totalRows": rows.len(),
+        "matched": matched,
+        "amountMismatch": amount_mismatch,
+        "missingAtGateway": missing_at_gateway,
+        "missingLocally": missing_locally,
+        "duplicates": duplicates,
+        "feeVariances": fee_variances,
+    });
+    let marked = sqlx::query(
+        "UPDATE reconciliation_runs SET stats_json = $2::jsonb, ingested_at = now(),
+                updated_at = now()
+          WHERE id = $1 AND ingested_at IS NULL",
+    )
+    .bind(run_id)
+    .bind(&stats)
+    .execute(&mut *tx)
+    .await
+    .map_err(database)?;
+    if marked.rows_affected() == 0 {
+        let result = existing_ingest_result(&mut tx, run_id, &file_hash).await?;
+        tx.commit().await.map_err(database)?;
+        return Ok(result);
+    }
+    tx.commit().await.map_err(database)?;
+    Ok(IngestResult {
+        run_id,
+        file_hash,
+        idempotent: false,
+        total_rows: rows.len(),
+        matched,
+        amount_mismatch,
+        missing_at_gateway,
+        missing_locally,
+        duplicates,
+        fee_variances,
+        items,
+    })
+}
+
+/// The first and last `createdAt` of the emulator's statement rows (`windowStart`/`windowEnd`).
+fn statement_window(rows: &[Value]) -> (Option<NaiveDateTime>, Option<NaiveDateTime>) {
+    let first = rows
+        .first()
+        .and_then(|row| row.get("createdAt"))
+        .and_then(Value::as_str)
+        .and_then(|text| statement_datetime(text).ok());
+    let last = rows
+        .last()
+        .and_then(|row| row.get("createdAt"))
+        .and_then(Value::as_str)
+        .and_then(|text| statement_datetime(text).ok());
+    (first, last)
+}
+
+/// `POST /internal/sandbox/merchant/reconciliation/import-fake-rails`.
+pub fn import_fake_rails<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal_ref: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match import_fake_rails_inner(state, request, principal_ref, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn import_fake_rails_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal_ref: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let principal = context(state, request, principal_ref)?;
+    let merchant_id = resolve_merchant_id(&principal, request)?;
+    let body = json_body(payload, JSON_LIMIT).await?;
+    let map = strict_object(
+        &body,
+        &["gatewayCode", "includeSettled", "includeIncluded"],
+        true,
+    )?;
+    let gateway_code = match field_string(&map, "gatewayCode", false, 0, 2048)? {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(invalid_body(vec![issue(
+                    "gatewayCode",
+                    "too_small",
+                    "Too small: expected string to have >=1 characters",
+                )]));
+            }
+            if trimmed.encode_utf16().count() > 80 {
+                return Err(invalid_body(vec![issue(
+                    "gatewayCode",
+                    "too_big",
+                    "Too big: expected string to have <=80 characters",
+                )]));
+            }
+            Some(trimmed.to_owned())
+        }
+    };
+    let include_settled = field_bool(&map, "includeSettled", false)?.unwrap_or(true);
+    let include_included = field_bool(&map, "includeIncluded", false)?.unwrap_or(false);
+    let mut forward = Map::new();
+    if let Some(value) = gateway_code.clone() {
+        forward.insert("gatewayCode".to_owned(), Value::String(value));
+    }
+    forward.insert(
+        "merchantId".to_owned(),
+        Value::String(merchant_id.to_string()),
+    );
+    forward.insert("includeSettled".to_owned(), Value::Bool(include_settled));
+    forward.insert("includeIncluded".to_owned(), Value::Bool(include_included));
+    let statement = FakeRailsWriteClient::from_env()
+        .post("/clearing/generate-statement", &Value::Object(forward))
+        .await?;
+    let rows = statement
+        .get("rows")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let csv = statement
+        .get("csv")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let Some(csv) = csv.filter(|_| !rows.is_empty()) else {
+        return Err(ApiError::new(
+            409,
+            "FAKE_RAILS_STATEMENT_EMPTY",
+            "Fake Rails has no clearing entries for this merchant yet",
+        ));
+    };
+    let gateway_code = gateway_code.or_else(|| {
+        rows.iter()
+            .find_map(|row| row.get("gatewayCode").and_then(Value::as_str))
+            .map(str::to_owned)
+    });
+    let gateway: Option<(Uuid, String)> = match gateway_code {
+        Some(code) => {
+            sqlx::query_as("SELECT id, code FROM gateways WHERE code = $1 ORDER BY id ASC LIMIT 1")
+                .bind(code)
+                .fetch_optional(&state.pools.main)
+                .await
+                .map_err(database)?
+        }
+        None => sqlx::query_as(
+            "SELECT id, code FROM gateways WHERE status = 'LIVE'
+              ORDER BY code ASC, id ASC LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(database)?,
+    };
+    let Some((gateway_id, gateway_code)) = gateway else {
+        return Err(ApiError::new(
+            404,
+            "GATEWAY_NOT_FOUND",
+            "No sandbox gateway is available for reconciliation",
+        ));
+    };
+    let parser_config = json!({
+        "format": "CSV",
+        "headerRow": true,
+        "delimiter": ",",
+        "columnsMap": {
+            "ourReference": "our_reference",
+            "providerReference": "provider_reference",
+            "amount": "amount_lyd",
+            "fee": "fee_lyd",
+            "currency": "currency",
+            "occurredAt": "occurred_at",
+            "type": "entry_type",
+        },
+    });
+    let source_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM statement_sources
+          WHERE gateway_id = $1 AND type = 'UPLOAD'
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(gateway_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database)?;
+    let source_id = match source_id {
+        Some(value) => value,
+        None => {
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO statement_sources
+                   (id, created_at, updated_at, gateway_id, type, parser_config,
+                    settlement_lag_days)
+                 VALUES ($1, now(), now(), $2, 'UPLOAD'::\"StatementSourceType\", $3::jsonb, 0)",
+            )
+            .bind(id)
+            .bind(gateway_id)
+            .bind(parser_config)
+            .execute(&state.pools.main)
+            .await
+            .map_err(database)?;
+            id
+        }
+    };
+    let (window_start, window_end) = statement_window(&rows);
+    let result = ingest_statement(state, source_id, csv, window_start, window_end).await?;
+    let entry_ids: Vec<Value> = rows
+        .iter()
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .map(|value| Value::String(value.to_owned()))
+        .collect();
+    let marked = FakeRailsWriteClient::from_env()
+        .post(
+            "/clearing/mark-included",
+            &json!({ "entryIds": entry_ids, "runId": result.run_id }),
+        )
+        .await?;
+    let mut response = json!({
+        "ok": true,
+        "gatewayCode": gateway_code,
+        "statementSourceId": source_id,
+        "marked": marked,
+    });
+    if let (Some(target), Some(source)) = (response.as_object_mut(), result.to_json().as_object()) {
+        for (key, value) in source {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(json_response(StatusCode::CREATED, &response))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pure-helper tests
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dec(raw: &str) -> Decimal {
+        parse_decimal(raw)
+    }
+
+    #[test]
+    fn wallet_delta_and_guard_match_the_route() {
+        assert_eq!(
+            wallet_delta_micros(WalletMode::Credit, 125_0000, 10_0000),
+            125_0000
+        );
+        assert_eq!(
+            wallet_delta_micros(WalletMode::Debit, 25_0000, 100_0000),
+            -25_0000
+        );
+        assert_eq!(
+            wallet_delta_micros(WalletMode::SetExact, 500_0000, 125_0000),
+            375_0000
+        );
+        assert!(wallet_balance_allows(100, -100));
+        assert!(!wallet_balance_allows(100, -101));
+    }
+
+    #[test]
+    fn wallet_status_maps_to_the_sync_audit_type() {
+        assert_eq!(wallet_status_sync_type("FROZEN"), "WALLET_FROZEN");
+        assert_eq!(wallet_status_sync_type("ACTIVE"), "WALLET_ACTIVATED");
+    }
+
+    #[test]
+    fn fake_account_balance_modes_map_to_the_emulator_patch() {
+        let set = fake_account_balance_patch("SET_EXACT", Some(dec("12.3400")), None);
+        assert_eq!(set.get("availableBalanceLyd"), Some(&json!("12.3400")));
+        let credit = fake_account_balance_patch("CREDIT", Some(dec("5.0000")), None);
+        assert_eq!(credit.get("deltaLyd"), Some(&json!("5.0000")));
+        let debit = fake_account_balance_patch("DEBIT", Some(dec("5.0000")), None);
+        assert_eq!(debit.get("deltaLyd"), Some(&json!("-5.0000")));
+        let none = fake_account_balance_patch("CREDIT", None, Some("why".to_owned()));
+        assert!(!none.contains_key("deltaLyd"));
+        assert_eq!(none.get("reason"), Some(&json!("why")));
+    }
+
+    #[test]
+    fn scenario_patch_strips_and_filters_the_checklist() {
+        let body = json!({
+            "overallFailureChancePercent": 30,
+            "checklist": [
+                "SCENARIO_SCOPE_VERIFIED",
+                "NOT_ALLOWED",
+                "SANDBOX_ONLY_CONFIRMED",
+                7
+            ]
+        });
+        let (patch, checklist) = scenario_patch_parts(&body);
+        assert!(patch.get("checklist").is_none());
+        assert_eq!(patch.get("overallFailureChancePercent"), Some(&json!(30)));
+        assert_eq!(
+            checklist,
+            vec![
+                "SCENARIO_SCOPE_VERIFIED".to_owned(),
+                "SANDBOX_ONLY_CONFIRMED".to_owned()
+            ]
+        );
+        let (patch, checklist) = scenario_patch_parts(&Value::Null);
+        assert!(patch.as_object().is_some_and(Map::is_empty));
+        assert!(checklist.is_empty());
+    }
+
+    #[test]
+    fn amount_literals_follow_the_route_regex() {
+        assert!(is_amount_literal("0", false));
+        assert!(is_amount_literal("125.0000", false));
+        assert!(is_amount_literal("99999999999999.9999", false));
+        assert!(!is_amount_literal("-1", false));
+        assert!(!is_amount_literal("1.00000", false));
+        assert!(!is_amount_literal("1.", false));
+        assert!(!is_amount_literal(".5", false));
+        assert!(!is_amount_literal("abc", false));
+        assert!(is_amount_literal("-2.5", true));
+        assert!(!is_amount_literal("--2.5", true));
+    }
+
+    #[test]
+    fn micros_round_trip_without_floats() {
+        let value = dec("125.4321");
+        assert_eq!(micros_from_decimal(value).expect("micros"), 1_254_321);
+        assert_eq!(money_text(decimal_from_micros(1_254_321)), "125.4321");
+        assert_eq!(js_decimal_text(dec("125.0000")), "125");
+        assert_eq!(js_decimal_text(dec("0.0000")), "0");
+    }
+
+    #[test]
+    fn sandbox_link_keys_and_references_have_the_ts_shape() {
+        let key = random_base64url12();
+        assert_eq!(key.len(), 16);
+        assert!(key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+        assert_eq!(base36(0), "0");
+        assert_eq!(base36(35), "z");
+        assert_eq!(random_hex3().len(), 6);
+        assert!(random_hex3().bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn statement_rows_use_the_configured_columns() {
+        let config = statement_config(&json!({
+            "format": "CSV",
+            "headerRow": true,
+            "delimiter": ",",
+            "columnsMap": {
+                "ourReference": "our_reference",
+                "providerReference": "provider_reference",
+                "amount": "amount_lyd",
+                "fee": "fee_lyd",
+                "currency": "currency",
+                "occurredAt": "occurred_at",
+                "type": "entry_type"
+            }
+        }));
+        let csv = "our_reference,provider_reference,gateway_code,rail_code,currency,status,entry_type,amount_lyd,fee_lyd,occurred_at\n\
+                   PAY-1,PROV-1,fake,edfali,LYD,SETTLED,CAPTURE,125.5000,1.2500,2026-11-01T10:20:30Z\n\
+                   ,,fake,edfali,lyd,SETTLED,REFUND,5.0000,0,2026-11-02T11:00:00Z\n";
+        let rows = parse_statement_rows(csv, &config).expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].our_reference.as_deref(), Some("PAY-1"));
+        assert_eq!(rows[0].provider_reference.as_deref(), Some("PROV-1"));
+        assert_eq!(rows[0].amount, dec("125.5000"));
+        assert_eq!(rows[0].fee, dec("1.2500"));
+        assert_eq!(rows[0].currency.as_deref(), Some("LYD"));
+        assert_eq!(rows[0].row_type, "UNKNOWN");
+        assert_eq!(rows[0].dedupe_key, "PAY-1");
+        assert_eq!(rows[1].row_type, "REVERSAL");
+        assert_eq!(rows[1].currency.as_deref(), Some("LYD"));
+        assert_eq!(
+            statement_window(&[json!({"createdAt": "2026-11-01T10:20:30Z"})]).0,
+            rows[0].occurred_at
+        );
+    }
+
+    #[test]
+    fn statement_parser_refuses_unwired_formats() {
+        let config = statement_config(&json!({ "format": "XLSX" }));
+        let error = parse_statement_rows("x", &config).expect_err("unwired");
+        assert_eq!(error.code, "XLSX_PARSER_UNAVAILABLE");
+        let config = statement_config(&json!({ "format": "JSON" }));
+        let rows = parse_statement_rows(
+            "{\"records\":[{\"ourReference\":\"A\",\"amount\":\"2\"}]}",
+            &config,
+        )
+        .expect("json");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].amount, dec("2"));
+    }
+
+    #[test]
+    fn statement_amounts_round_like_money_from_string() {
+        assert_eq!(statement_amount("1.00005").expect("amount"), dec("1.0001"));
+        assert_eq!(
+            statement_amount("-1.00005").expect("amount"),
+            dec("-1.0001")
+        );
+        assert!(statement_amount("1,000").is_err());
+        assert!(statement_amount("").is_err());
+    }
+
+    #[test]
+    fn scenario_preset_paths_match_the_emulator_routes() {
+        assert_eq!(
+            scenario_preset_path("edfali", "DECLINE_ALL"),
+            "/scenarios/preset/edfali/DECLINE_ALL"
+        );
+        assert_eq!(
+            scenario_preset_path("sadad", "a/b"),
+            "/scenarios/preset/sadad/a%2Fb"
+        );
+        assert_eq!(
+            scenario_global_preset_path("HEALTHY"),
+            "/scenarios/global/HEALTHY"
+        );
+    }
+
+    #[test]
+    fn checklist_filtering_keeps_only_allowed_entries() {
+        let body = json!({
+            "checklist": [
+                "MERCHANT_SCOPE_VERIFIED",
+                "NOT_ALLOWED",
+                "DEMO_DATA_UNDERSTOOD",
+                "NO_LIVE_IMPACT_CONFIRMED"
+            ]
+        });
+        let map = strict_object(&body, &["checklist"], true).expect("object");
+        let checklist =
+            filtered_checklist(&map, "checklist", &SEED_HISTORY_CHECKLIST).expect("checklist");
+        assert_eq!(
+            checklist,
+            vec![
+                "MERCHANT_SCOPE_VERIFIED".to_owned(),
+                "DEMO_DATA_UNDERSTOOD".to_owned(),
+                "NO_LIVE_IMPACT_CONFIRMED".to_owned()
+            ]
+        );
+    }
+}

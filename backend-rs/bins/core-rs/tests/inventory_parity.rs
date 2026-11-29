@@ -108,6 +108,10 @@ fn inventory_coverage_is_reported_for_the_cutover_phase() {
                 .join("\n")
         );
     }
-    // This is the P4 read-route milestone: the whole GET surface must be mounted once P4 closes.
-    // Until then the list is printed for the coordinator; a later phase flips this to zero.
+    // P4 gate: every inventory GET is mounted. The write surface is covered by the same mounted
+    // table and the policy document; `missing_get` is kept for the cutover evidence print.
+    assert!(
+        missing_get.is_empty(),
+        "inventory GET routes still unmounted: {missing_get:?}"
+    );
 }

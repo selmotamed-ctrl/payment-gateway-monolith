@@ -994,6 +994,1161 @@
     "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1120"
   },
   {
+    "method": "POST",
+    "path": "/internal/merchant/auth/register",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:854"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/verify-identity",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:979"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/accept-invitation",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:988"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/login",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1074"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/google/start",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1129"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/google",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1150"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/auth/google/callback",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1165"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/google/exchange",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1193"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/email/verify",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1216"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/email/resend",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1242"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/password/forgot",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1256"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/password/reset",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1267"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/mfa/verify",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1290"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/mfa/resend",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1317"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/auth/logout",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1386"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/merchant/onboarding/join-request",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "onboarding:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1527"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/onboarding/kyb-documents",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "onboarding:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "upload",
+    "body": {
+      "kind": "raw",
+      "limit": 26214400
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1616"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/onboarding/beneficial-owners",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "onboarding:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1866"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/merchant/onboarding/beneficial-owners/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "onboarding:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1901"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/onboarding/join-request/withdraw",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "onboarding:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1913"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/onboarding/submit",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "onboarding:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:1958"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/wallets",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "wallet:create",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2055"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/applications",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "application:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2219"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/merchant/applications/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "application:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2273"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/links",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "link:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2556"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/links/:id/cancel",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "link:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2591"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/disputes/:id/evidence",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "dispute:respond",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2707"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/disputes/:id/attachments",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "dispute:respond",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "raw",
+      "limit": 26214400
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2784"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/merchant/disputes/:id/attachments/:attachmentId",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "dispute:respond",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2884"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/cashouts",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "cashout:request",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:2963"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/external/links",
+    "channel": "merchant",
+    "authn": "session_or_api_token",
+    "authorities": [
+      "link:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:4098"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/external/links/:key/cancel",
+    "channel": "merchant",
+    "authn": "session_or_api_token",
+    "authorities": [
+      "link:write",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:4146"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/tokens",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "token:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3150"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/merchant/tokens/:id/ips",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "token:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3232"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/merchant/tokens/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "token:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3265"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/credential-sets",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "credential:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3315"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/merchant/credential-sets/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "credential:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3391"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/credential-sets/:id/verify",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "credential:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3476"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/users",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "user:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3538"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/merchant/users",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "user:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3666"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/merchant/users/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "user:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3676"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/pos/terminals",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "pos:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3730"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/merchant/pos/terminals/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "pos:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3774"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/pos/terminals/:id/screens",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "pos:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3801"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/webhooks/endpoints",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "application:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:4236"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/merchant/webhooks/endpoints/:id",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "application:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:4252"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/webhooks/endpoints/:id/rotate-secret",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "application:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:4260"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/webhooks/endpoints/:id/test",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "application:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:4268"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/webhooks/deliveries/:id/redeliver",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "application:manage",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:4298"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/pos/screens/:screenCode/stream",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "pos:manage",
+      "merchant:read",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "sse",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchant.ts:3826"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/verify",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1174"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/preview",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1193"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/specs",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1309"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/specs/:id/publish",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1530"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/specs/:id/archive",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1621"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/templates/:code/clone",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1718"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/chrome",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:896"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/chrome/:id/archive",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1031"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/studio/chrome/:id/set-default",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:author",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1070"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/merchant/report-engine/catalog/:code/execute",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:run",
+      "link:write",
+      "merchant:read",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/merchantReportEngine.ts:1811"
+  },
+  {
     "method": "GET",
     "path": "/internal/checkout/academy/certificates/:publicId",
     "channel": "checkout",
@@ -1120,6 +2275,176 @@
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/checkout.ts:2156"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/pay/:linkKey/initiate",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:1285"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/pay/:linkKey/logs/:attemptId/confirm",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:1647"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/pay/:linkKey/logs/:attemptId/resend",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:1703"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/pay/:linkKey/logs/:attemptId/cancel",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:1726"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/pay/:linkKey/logs/:attemptId/client-event",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:1737"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/return/:attemptToken",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:1794"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/pay/:linkKey/logs/:attemptId/sandbox-simulate",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:2198"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/pay/:linkKey/sandbox-accounts",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:2105"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/checkout/pay/:linkKey/sandbox-accounts/:accountId",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "public",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:2135"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/checkout/inbound/:gateway/:env/:pathToken",
+    "channel": "checkout",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "raw",
+      "limit": 26214400
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/checkout.ts:1820"
   },
   {
     "method": "GET",
@@ -1318,6 +2643,96 @@
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/admin.ts:16847"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/wallets/summary",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:321"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/wallets/:id/statement",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:455"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/wallets/:id/audit-events",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:481"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/applications/summary",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:777"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/access-tokens/summary",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1183"
   },
   {
     "method": "GET",
@@ -1662,6 +3077,82 @@
     "tsOrigin": "core-back/api/internal/admin.ts:20184"
   },
   {
+    "method": "POST",
+    "path": "/internal/admin/finance/gl-accounts/:id/checkpoint",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminLedger.ts:362"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/finance/gl-accounts/:id/shards/scale",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminLedger.ts:438"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/finance/gl-accounts/:id/shards/:shardId/repair",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminLedger.ts:491"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/finance/gl-accounts/:id/shards/:shardId/repair/request",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminLedger.ts:521"
+  },
+  {
     "method": "GET",
     "path": "/internal/admin/transactions/summary",
     "channel": "admin",
@@ -1738,6 +3229,25 @@
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/adminOperations.ts:538"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/attempts/:id/inquire",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "attempt:inquire"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12797"
   },
   {
     "method": "GET",
@@ -2594,6 +4104,66 @@
     "tsOrigin": "core-back/api/internal/admin.ts:12174"
   },
   {
+    "method": "POST",
+    "path": "/internal/admin/approvals/:id/approve",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "approval:check",
+      "approval:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:7166"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/approvals/:id/reject",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "approval:check",
+      "approval:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:7368"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/approvals/:id/extend-emergency",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "approval:check",
+      "approval:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:7620"
+  },
+  {
     "method": "GET",
     "path": "/internal/admin/stats/recent-activity",
     "channel": "admin",
@@ -3026,6 +4596,63 @@
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/objectStorage.ts:326"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/settings/notification-templates/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminSystem.ts:511"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/system/jobs/:id/requeue",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminSystem.ts:194"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/system/notifications/:id/retry",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminSystem.ts:395"
   },
   {
     "method": "GET",
@@ -3866,6 +5493,322 @@
   },
   {
     "method": "GET",
+    "path": "/internal/admin/report-engine/transcript",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:review",
+      "report_engine:author",
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:847"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/specs/verify",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:review",
+      "report_engine:author"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:884"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/specs/preview",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "report_engine:author",
+      "report:review"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:926"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/specs",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "report_engine:author"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:1072"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/specs/:id/publish",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "report_engine:author"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:1393"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/specs/:id/archive",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "report_engine:author",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:1493"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/specs/:id/authority-override",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:1586"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/aml-bypass/:id/approve",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write",
+      "report:approve"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:1786"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/aml-bypass/:id/reject",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write",
+      "report:approve"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:1857"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/catalog/:code/execute",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:2017"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/chrome/reconcile-defaults",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:2428"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/chrome",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:2468"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/chrome/:id/archive",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:2587"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/chrome/:id/set-default",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "report:approve",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:2623"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/merchant-reports/:merchantId/suspend",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:2760"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/report-engine/merchant-reports/:merchantId/resume",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 25165824
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminReportEngine.ts:2792"
+  },
+  {
+    "method": "GET",
     "path": "/internal/admin/academy/progress",
     "channel": "admin",
     "authn": "session",
@@ -3943,6 +5886,74 @@
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/academy.ts:220"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/academy/progress",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/academy.ts:121"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/academy/exams/:examId/start",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/academy.ts:133"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/academy/exams/:examId/submit",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/academy.ts:144"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/academy/certificates/:identifier/revoke",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/academy.ts:192"
   },
   {
     "method": "GET",
@@ -5068,6 +7079,120 @@
     "tsOrigin": "core-back/api/internal/admin.ts:19858"
   },
   {
+    "method": "POST",
+    "path": "/internal/admin/system/backups/trigger",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/backups.ts:272"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/system/backups/policy",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/backups.ts:534"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/system/backups/drill",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/backups.ts:348"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/object-storage/objects/:id/legal-hold",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "system:storage:legal-hold"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/objectStorage.ts:245"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/object-storage/objects/:id/legal-hold",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "system:storage:legal-hold"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/objectStorage.ts:272"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/object-storage/maintenance/:job",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "system:storage:admin"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/objectStorage.ts:364"
+  },
+  {
     "method": "GET",
     "path": "/internal/sandbox/merchant/overview",
     "channel": "sandbox",
@@ -5661,6 +7786,516 @@
   },
   {
     "method": "POST",
+    "path": "/internal/sandbox/merchant/wallets/:walletId/balance",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:294"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/seed-history",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:342"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/seed-demo",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:481"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/reset",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:695"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/wallets/:walletId/simulate-cashout",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:776"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/payments/:attemptId/refund",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:891"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/payments/:attemptId/simulate-dispute",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:957"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/disputes/:disputeId/resolve",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1014"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/sandbox/merchant/wallets/:walletId/status",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1766"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/webhooks/test-ping",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1322"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/merchant/reconciliation/import-fake-rails",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1391"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/fake-rails/accounts/:accountId/restore",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1201"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/fake-rails/accounts",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1211"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/sandbox/fake-rails/accounts/:accountId",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1231"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/sandbox/fake-rails/accounts/:accountId/balance",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1242"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/sandbox/fake-rails/accounts/:accountId/state",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1272"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/fake-rails/accounts/reset",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1299"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/fake-rails/clearing/generate-statement",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1361"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/fake-rails/clearing/settle",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:1380"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/sandbox/admin/fake-rails/scenarios/:railCode",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2140"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/scenarios/preset/:railCode/:preset",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2160"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/scenarios/global/:preset",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2165"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/scenarios/reset",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2170"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/transactions/:transactionId/action",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2207"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/webhooks/:transactionId/fire",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2247"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/webhooks/deliveries/:deliveryId/replay",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2252"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/webhooks/deliveries/:deliveryId/send-now",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2257"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/webhooks/:transactionId/dispute",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2262"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/fake-rails/statements/generate",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2272"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/sandbox/admin/reset",
+    "channel": "sandbox",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/sandboxControl.ts:2286"
+  },
+  {
+    "method": "POST",
     "path": "/internal/admin/search",
     "channel": "admin",
     "authn": "session",
@@ -5686,9 +8321,2861 @@
     "rateClass": "search",
     "body": {
       "kind": "json",
-      "limit": 1000000
+      "limit": 1048576
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/admin.ts:1226"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/merchants/:id/descriptive",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:6434"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/merchants/:id/propose-edit",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:6491"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/merchants/:id/suspend",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:6547"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/merchants/:id/reinstate",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:6681"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/merchants/:id/close",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:6725"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/merchants/:id/pending-changes/:approvalId/withdraw",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:6816"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/merchants/:id/beneficial-owners",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1558"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/merchants/:id/beneficial-owners/:ownerId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1601"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/merchants/:id/beneficial-owners/:ownerId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1660"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/merchants/:id/revalidations",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1705"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/applications/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:887"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/applications/:id/tokens/:tokenId/revoke",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1051"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/payment-links/:id/state",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1271"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/pos-terminals/:id/status",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:1386"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/wallets/:id/status",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "merchant:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/adminCommerce.ts:535"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/admin-assisted",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:2831"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/join-requests/:id/profile",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3038"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/beneficial-owners",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3077"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/join-requests/:id/beneficial-owners/:ownerId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3116"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/join-requests/:id/beneficial-owners/:ownerId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3181"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/kyb-documents",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "raw",
+      "limit": 26214400
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3231"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/join-requests/:id/kyb-documents/:docId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3367"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/submit",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3468"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/withdraw",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3578"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/join-requests/:id/checklist",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3624"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/screening/retry",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3667"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/assign",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3700"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/request-info",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3715"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/join-requests/:id/decide",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:3760"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/kyb-documents/:id/review",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:4378"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/kyb-documents/:id/request-replacement",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:4511"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/kyb-documents/:id/request-revalidation",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "kyb:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:4595"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/operator-cases/bulk-inquire",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "attempt:inquire",
+      "case:write",
+      "operator:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12220"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/operator-cases/bulk-assign",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "case:write",
+      "operator:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12343"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/operator-cases/bulk-state",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "case:write",
+      "operator:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12433"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/operator-cases/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "case:write",
+      "operator:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12513"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/operator-cases/:id/acknowledge",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "case:write",
+      "operator:write",
+      "attempt:inquire"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12595"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/operator-cases/:id/resolve",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "case:write",
+      "operator:write",
+      "attempt:inquire"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12641"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21280"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/incidents/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21321"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents/:id/transition",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21351"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents/:id/timeline",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21404"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents/:id/responders",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21421"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/incidents/:id/responders/:responderId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21439"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents/:id/actions",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21460"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/incidents/:id/actions/:actionId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21475"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents/:id/links",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21497"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/incidents/:id/links/:linkId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21512"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents/:id/communications",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21524"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/incidents/:id/report",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:21546"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/adjustments",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "finance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:18408"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/cashouts/:id/process",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "cashout:review"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:18698"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/disputes",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "dispute:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:18050"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/disputes/:id/evidence",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "dispute:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:17848"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/disputes/:id/attachments",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "dispute:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "raw",
+      "limit": 26214400
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:17937"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/disputes/:id/attachments/:attachmentId",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "dispute:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:18028"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/reconciliation/sources",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "reconciliation:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:17092"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/reconciliation/sources/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "reconciliation:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:17126"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/reconciliation/upload",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "reconciliation:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "raw",
+      "limit": 104857600
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:17530"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/stats/export-audit",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "security:read",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:1521"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/assets",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16857"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/assets/upload",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "raw",
+      "limit": 5242880
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16901"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/assets/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:17011"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13266"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/gateways/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13298"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/:id/versions",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13346"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/:id/rollback",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13699"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateway-versions/:vid/clone",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13396"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/environments",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14439"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/auth",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write",
+      "credential:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14478"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/settings",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14522"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/crypto-profiles",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14559"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/flows",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14823"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/channels",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14832"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/status-rules",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14909"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/error-maps",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14962"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateway-versions/:vid/dry-run",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:test"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:15018"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateway-versions/:vid/run-suite",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:test"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:15079"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateway-versions/:vid/submit-approval",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:15129"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/gateway-versions/:vid/rollback-version",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:15823"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/rails",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16066"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/rails/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16118"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/rails/:id/fields",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16214"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/routes",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16477"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/routes/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16519"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/routes/:id/health/probe",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:test",
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16638"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/routes/:id/health/override",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16702"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/routes/:id/health/override/clear",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16755"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/routes/:id/state",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:16806"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/credential-sets",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "credential:write",
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13861"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/credential-sets/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "credential:write",
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13931"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/credential-sets/:id/verify",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "credential:write",
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:13991"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/credential-sets/:id/revoke",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "credential:write",
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:14035"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/commission-profiles",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "commission:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:18808"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/commission-profiles/:id/expire",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "commission:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:18895"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/velocity-rules",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "velocity:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:19075"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/velocity-rules/:id/deactivate",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "velocity:write",
+      "compliance:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:18996"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateway-inquiries/:id/cancel",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "attempt:inquire",
+      "case:write",
+      "operator:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:11998"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateway-inquiries/:id/run-now",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "attempt:inquire",
+      "case:write",
+      "operator:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12051"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateway-inquiries/:id/retry",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "attempt:inquire",
+      "case:write",
+      "operator:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12097"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/gateways/ai-transcript",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12889"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/spec-verify",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12932"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/gateways/spec-import",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "gateway:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:12939"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/matches/:id/disposition",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:8014"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/cases/:id/propose",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:8431"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/cases/:id/evidence",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "raw",
+      "limit": 52428800
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:8495"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/rules",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:8755"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reporting-rules",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:8863"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reporting-rules/:id/promote",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:8918"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/aml/reporting-rules/:id/schema-bindings",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10017"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/aml/report-schema-defaults",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10137"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9776"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/aml/report-schemas/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9263"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/clone",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9365"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/code-lists/preview",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9558"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/compile",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9875"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/promote",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9939"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/sample-context",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9500"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/simulate",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9906"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/aml/report-schemas/:id/template",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9706"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/aml/report-schemas/:id/template",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9652"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/template/analyze",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9586"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/template/upload",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9599"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/validate",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9469"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/:id/workbook/preview",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9758"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/report-schemas/validate",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:9443"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reports",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10787"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/aml/reports/:id/payload",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10250"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reports/:id/generate-output",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10321"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reports/:id/request-approval",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10442"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reports/:id/submit",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10825"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reports/:id/acknowledge",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:10871"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/reports/:id/file",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20894"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/aml/filing-adapters",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20754"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/aml/filing-adapters/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20816"
+  },
+  {
+    "method": "DELETE",
+    "path": "/internal/admin/aml/filing-adapters/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20861"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/settings",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20582"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/settings/checkout-support",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:19887"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/settings/communication/test-email",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20251"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/settings/communication/test-sms",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20273"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/settings/restore-preview",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20295"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/settings/restore-apply",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:20377"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/auth/login",
+    "channel": "admin",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:907"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/auth/mfa",
+    "channel": "admin",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:965"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/auth/mfa/resend",
+    "channel": "admin",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:1008"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/auth/password/forgot",
+    "channel": "admin",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:1069"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/auth/password/reset",
+    "channel": "admin",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:1075"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/auth/logout",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:1196"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/auth/accept-invitation",
+    "channel": "admin",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "auth",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:1126"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/users",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "user:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:1919"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/users/:id/invite",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "user:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": "USER",
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:2009"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/users",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "user:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:2081"
+  },
+  {
+    "method": "PATCH",
+    "path": "/internal/admin/users/:id",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "user:write",
+      "security:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "core-back/api/internal/admin.ts:2148"
   }
 ]

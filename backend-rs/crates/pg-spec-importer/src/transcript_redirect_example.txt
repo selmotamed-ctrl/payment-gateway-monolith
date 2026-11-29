@@ -1,0 +1,156 @@
+```json
+{
+  "spec_version": "1.0",
+  "gateway": {
+    "code": "acme-redirect",
+    "name": "Acme Checkout",
+    "operator": "Acme",
+    "country": "LY",
+    "aliases": [],
+    "kind": "AGGREGATOR"
+  },
+  "environments": [
+    { "env": "SANDBOX", "base_urls": { "api": "https://sandbox.acme.ly", "return": "https://merchant.example.ly/pay/return" }, "allowed_hosts": ["sandbox.acme.ly"] },
+    { "env": "LIVE", "base_urls": { "api": "https://api.acme.ly" }, "allowed_hosts": ["api.acme.ly"] }
+  ],
+  "auth": [
+    { "env": "SANDBOX", "method": "API_KEY", "apply": "HEADER", "header_name": "Authorization" },
+    { "env": "LIVE", "method": "API_KEY", "apply": "HEADER", "header_name": "Authorization" }
+  ],
+  "required_credentials": [
+    { "key": "api_key", "is_secret": true, "type": "HEADER", "description": "Bearer API key" },
+    { "key": "webhook_secret", "is_secret": true, "type": "HEADER", "description": "HMAC key for the callback" }
+  ],
+  "settings": {
+    "amount_scale": 100,
+    "amount_precision": 2,
+    "amount_rounding": "NEAREST",
+    "amount_format": "INTEGER_MINOR_UNITS",
+    "session_ttl_seconds": 1800,
+    "supports_status_check": true,
+    "supports_cancel": true
+  },
+  "rail": {
+    "code": "acme-card",
+    "name_ar": "أكمي كارد",
+    "name_en": "Acme Card",
+    "collection_mode": "REDIRECT",
+    "capabilities": { "refund": true, "partial_refund": true, "void": true, "capture": true, "recurring": false }
+  },
+  "rail_fields": [],
+  "rail_route": {
+    "credential_policy": "PLATFORM",
+    "priority": 50,
+    "cost_model": { "calc_type": "FLAT", "flat": "0.8000", "accrue_fee_at_confirm": true },
+    "mismatch_policy": { "tolerance_amount": "0.0100" },
+    "min_amount": "1.0000"
+  },
+  "crypto_profiles": [
+    {
+      "name": "acme-webhook",
+      "purpose": "INBOUND_VERIFY",
+      "algorithm": "HMAC_SHA256",
+      "secret_key_ref": "webhook_secret",
+      "canonicalization_mode": "TIMESTAMP_DOT_RAW_BODY",
+      "output_encoding": "HEX_LOWER"
+    }
+  ],
+  "flows": [
+    {
+      "phase": "INITIATE",
+      "steps": [
+        {
+          "id": "create-payment",
+          "order_index": 0,
+          "type": "HTTP",
+          "method": "POST",
+          "url_template": "{api}/payments",
+          "content_type": "application/json",
+          "side_effect": "READ_ONLY",
+          "retry_policy": "SAFE",
+          "parameters": [
+            { "place": "BODY", "key": "amount", "source": "ATTEMPT", "selector": "totalChargedAmount", "transforms": [{ "op": "scale", "args": [100] }, { "op": "to_int" }] },
+            { "place": "BODY", "key": "currency", "source": "ATTEMPT", "selector": "currency" },
+            { "place": "BODY", "key": "reference", "source": "ATTEMPT", "selector": "reference" },
+            { "place": "BODY", "key": "return_url", "source": "URLS", "selector": "return" }
+          ],
+          "outputs": [
+            { "name": "redirect_url", "selector": "data.checkout_url", "store_as": "PUBLIC", "required": true }
+          ],
+          "status_rules": [
+            { "selector": "status", "op": "equals", "value": "created", "canonical_status": "AWAITING_CUSTOMER" }
+          ]
+        },
+        {
+          "id": "render-redirect",
+          "order_index": 1,
+          "type": "RENDER",
+          "render": { "action": "HTTP_REDIRECT", "values": { "url": "{{redirect_url}}" } }
+        }
+      ]
+    },
+    {
+      "phase": "VERIFY",
+      "steps": [
+        {
+          "id": "fetch-payment",
+          "order_index": 0,
+          "type": "HTTP",
+          "method": "GET",
+          "url_template": "{api}/payments/{reference}",
+          "side_effect": "READ_ONLY",
+          "retry_policy": "SAFE",
+          "parameters": [
+            { "place": "PATH", "key": "reference", "source": "ATTEMPT", "selector": "reference" }
+          ],
+          "outputs": [
+            { "name": "settled_amount", "selector": "amount", "store_as": "SETTLED_AMOUNT", "transforms": [{ "op": "format_decimal", "args": [4] }] }
+          ],
+          "status_rules": [
+            { "selector": "status", "op": "equals", "value": "paid", "canonical_status": "SUCCEEDED" },
+            { "selector": "status", "op": "equals", "value": "failed", "canonical_status": "FAILED" },
+            { "selector": "status", "op": "equals", "value": "pending", "canonical_status": "VERIFYING" }
+          ]
+        }
+      ]
+    }
+  ],
+  "confirmation_channels": [
+    {
+      "type": "WEBHOOK",
+      "path_token": "acme-webhook-token",
+      "crypto_profile": "acme-webhook",
+      "verify_method": "HMAC_BODY",
+      "signature_header": "X-Signature",
+      "timestamp_selector": "timestamp",
+      "timestamp_tolerance_sec": 300,
+      "body_format": "JSON",
+      "correlation_selector": "reference",
+      "dedupe_key_selector": "event_id",
+      "event_map": { "paid": "SUCCESS", "failed": "FAILED" },
+      "must_inquire": false,
+      "ack_status": 200
+    }
+  ],
+  "error_maps": [
+    { "gateway_code": "card_declined", "canonical_error": "TERMINAL_DECLINE", "classification": "TERMINAL_DECLINE" }
+  ],
+  "status_rules": [],
+  "test_vectors": [
+    {
+      "name": "create payment returns a checkout url",
+      "phase": "INITIATE",
+      "request": { "amount": "100.0000", "currency": "LYD", "reference": "PA-1" },
+      "response": { "status": "created", "data": { "checkout_url": "https://pay.acme.ly/abc" } },
+      "expect": { "status": "AWAITING_CUSTOMER", "extractions": { "redirect_url": "https://pay.acme.ly/abc" }, "wire_amount": "10000" }
+    },
+    {
+      "name": "the inquiry says paid",
+      "phase": "VERIFY",
+      "request": { "amount": "100.0000", "currency": "LYD", "reference": "PA-1" },
+      "response": { "status": "paid", "amount": "100.00" },
+      "expect": { "status": "SUCCEEDED", "extractions": { "settled_amount": "100.0000" } }
+    }
+  ]
+}
+```

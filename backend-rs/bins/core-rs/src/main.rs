@@ -19,7 +19,7 @@ use ntex::SharedCfg;
 use pg_config::Env;
 use tracing::{info, warn};
 
-use core_rs::{app, config::CoreConfig, routes, state::AppState};
+use core_rs::{app, cli, config::CoreConfig, routes, state::AppState};
 
 #[derive(Parser, Debug)]
 #[command(name = "core-rs", version, about = "Payment gateway core (Rust port)")]
@@ -40,33 +40,45 @@ enum Command {
     /// Schema helpers.
     Schema {
         #[command(subcommand)]
-        command: SchemaCommand,
+        command: core_rs::migrate::SchemaCommand,
     },
     /// Route policy registry helpers.
     Routes {
         #[command(subcommand)]
         command: RoutesCommand,
     },
-    /// Not yet ported: migrations, seeds, admin bootstrap, ledger repair, comms, cases, audit.
-    Migrate,
-    Seed,
-    Admin,
+    /// Prisma-compatible migrations.
+    Migrate {
+        #[command(subcommand)]
+        command: core_rs::migrate::MigrateCommand,
+    },
+    /// Seed reference data.
+    Seed {
+        #[command(subcommand)]
+        command: SeedCommand,
+    },
+    /// Administrator bootstrap and development users.
+    Admin {
+        #[command(subcommand)]
+        command: cli::admin::AdminCommand,
+    },
     Ledger,
     Comms,
-    Cases,
-    Audit,
+    /// Type-aware operator-case tools.
+    Cases {
+        #[command(subcommand)]
+        command: cli::cases::CasesCommand,
+    },
+    /// Read-only operational audits.
+    Audit {
+        #[command(subcommand)]
+        command: cli::audit::AuditCommand,
+    },
 }
 
 #[derive(Subcommand, Debug)]
 enum ConfigCommand {
     Validate,
-}
-
-#[derive(Subcommand, Debug)]
-enum SchemaCommand {
-    Version,
-    /// Print the SQLSTATE → Prisma code table (documentation aid).
-    SqlState,
 }
 
 #[derive(Subcommand, Debug)]
@@ -84,6 +96,15 @@ enum RoutesCommand {
     },
 }
 
+#[derive(Subcommand, Debug)]
+enum SeedCommand {
+    /// Seed the platform reference data (`prisma/seed.ts`).
+    Base,
+    /// Seed the Fake Rails bridge (`prisma/seedFakeRails.ts`).
+    #[command(name = "fake-rails")]
+    FakeRails,
+}
+
 #[ntex::main(name = "core-rs", signals = false)]
 async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt()
@@ -98,36 +119,19 @@ async fn main() -> std::io::Result<()> {
         Command::Config {
             command: ConfigCommand::Validate,
         } => config_validate(),
-        Command::Schema {
-            command: SchemaCommand::Version,
-        } => {
-            println!("{}", pg_db::REQUIRED_SCHEMA_VERSION);
-            Ok(())
-        }
-        Command::Schema {
-            command: SchemaCommand::SqlState,
-        } => {
-            println!("23505 -> P2002 (unique violation)");
-            println!("23503 -> P2003 (foreign key)");
-            println!("40001/40P01 -> P2034 (retryable transaction)");
-            println!("55000 -> append-only guard (not retryable)");
-            println!("55P03 -> lock not available (retryable)");
-            println!("08xxx/53xxx/57xxx -> transient (retryable)");
-            Ok(())
-        }
+        Command::Schema { command } => schema_command(command).await,
         Command::Routes {
             command: RoutesCommand::Export { out },
         } => routes_export(&out),
         Command::Routes {
             command: RoutesCommand::Check { file },
         } => routes_check(file.as_deref()),
-        Command::Migrate
-        | Command::Seed
-        | Command::Admin
-        | Command::Ledger
-        | Command::Comms
-        | Command::Cases
-        | Command::Audit => {
+        Command::Admin { command } => admin_command(command).await,
+        Command::Cases { command } => cases_command(command).await,
+        Command::Audit { command } => audit_command(command).await,
+        Command::Seed { command } => seed_command(command).await,
+        Command::Migrate { command } => migrate_command(command).await,
+        Command::Ledger | Command::Comms => {
             eprintln!("NOT_IMPLEMENTED: this CLI surface is ported in P6/P7/P9");
             std::process::exit(3);
         }
@@ -143,6 +147,152 @@ async fn main() -> std::io::Result<()> {
 
 fn io_err(error: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(error.to_string())
+}
+
+async fn migrate_command(command: core_rs::migrate::MigrateCommand) -> std::io::Result<()> {
+    let env = Env::load_default().map_err(io_err)?;
+    core_rs::migrate::run_env(&env, command)
+        .await
+        .map_err(|error| {
+            io_err(
+                error
+                    .to_string()
+                    .replace(&env_database_url_for_redaction(&env), "<redacted>"),
+            )
+        })
+}
+
+async fn schema_command(command: core_rs::migrate::SchemaCommand) -> std::io::Result<()> {
+    let env = Env::load_default().map_err(io_err)?;
+    core_rs::migrate::run_schema_env(&env, command)
+        .await
+        .map_err(|error| {
+            io_err(
+                error
+                    .to_string()
+                    .replace(&env_database_url_for_redaction(&env), "<redacted>"),
+            )
+        })
+}
+
+fn env_database_url_for_redaction(env: &Env) -> String {
+    env.get_non_empty("DATABASE_URL").unwrap_or_default()
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    std::env::var(key)
+        .ok()
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(default)
+}
+
+async fn seed_command(command: SeedCommand) -> std::io::Result<()> {
+    let config = load_config()?;
+    let pool = pg_db::connect_pool(&config.database.primary)
+        .await
+        .map_err(io_err)?;
+    let result: Result<(), String> = async {
+        core_rs::seed::ensure_schema_version(&pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        match command {
+            SeedCommand::Base => {
+                let options = core_rs::seed::SeedOptions {
+                    plaintext: env_bool("SEED_PLAINTEXT_SECRETS", false),
+                    ..core_rs::seed::SeedOptions::default()
+                };
+                let summary = core_rs::seed::seed_base(&pool, &options)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                println!("{}", core_rs::seed::base::summary_line(&summary));
+                Ok(())
+            }
+            SeedCommand::FakeRails => {
+                let token = std::env::var("FAKE_RAILS_SEEDER_TOKEN")
+                    .map_err(|_| "FAKE_RAILS_SEEDER_TOKEN is required".to_owned())?;
+                let public_base_url = std::env::var("FAKE_RAILS_PUBLIC_BASE_URL")
+                    .unwrap_or_else(|_| "http://127.0.0.1:8444".to_owned());
+                let allowed_hosts = std::env::var("FAKE_RAILS_ALLOWED_HOSTS")
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let options = core_rs::seed::FakeRailsSeedOptions {
+                    public_base_url: public_base_url.clone(),
+                    browser_base_url: std::env::var("FAKE_RAILS_BROWSER_BASE_URL").ok(),
+                    seeder_token: token,
+                    allowed_hosts,
+                    plaintext: env_bool("SEED_PLAINTEXT_SECRETS", false),
+                    execution_plane: std::env::var("EXECUTION_PLANE").ok(),
+                    sandbox_db_name: std::env::var("SANDBOX_DB_NAME").ok(),
+                    node_env_production: std::env::var("NODE_ENV").ok().as_deref()
+                        == Some("production"),
+                    plane_fence_allow_fake_rails_on_live: env_bool(
+                        "PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE",
+                        false,
+                    ),
+                };
+                let summary = core_rs::seed::seed_fake_rails(&pool, &options)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                println!("{}", summary.summary_line());
+                Ok(())
+            }
+        }
+    }
+    .await;
+    pool.close().await;
+    result.map_err(io_err)
+}
+
+async fn cases_command(command: cli::cases::CasesCommand) -> std::io::Result<()> {
+    let config = load_config()?;
+    let pool = pg_db::connect_pool(&config.database.primary)
+        .await
+        .map_err(io_err)?;
+    let result = cli::cases::run(&pool, command).await;
+    pool.close().await;
+    result.map_err(io_err)
+}
+
+async fn audit_command(command: cli::audit::AuditCommand) -> std::io::Result<()> {
+    let config = load_config()?;
+    let pool = pg_db::connect_pool(&config.database.primary)
+        .await
+        .map_err(io_err)?;
+    let result = cli::audit::run(&pool, command).await;
+    pool.close().await;
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => std::process::exit(1),
+        Err(error) => Err(io_err(error)),
+    }
+}
+
+async fn admin_command(command: cli::admin::AdminCommand) -> std::io::Result<()> {
+    let config = load_config()?;
+    let pool = pg_db::connect_pool(&config.database.primary)
+        .await
+        .map_err(io_err)?;
+    let result = match command {
+        cli::admin::AdminCommand::Create(args) => {
+            cli::admin::print_start("admin create");
+            cli::admin::run_create(&pool, &args, cli::admin::admin_password_from_env()).await
+        }
+        cli::admin::AdminCommand::DevUsers(args) => {
+            cli::admin::print_start("admin dev-users");
+            cli::admin::run_dev_users(&pool, &args, cli::admin::dev_password_from_env()).await
+        }
+    };
+    pool.close().await;
+    result.map_err(io_err)
 }
 
 fn load_config() -> std::io::Result<CoreConfig> {
@@ -263,8 +413,17 @@ async fn serve() -> std::io::Result<()> {
     info!(bind = %actual_bind, "core-rs listening");
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
 
+    // Workers start only after the listener is bound (recorded deviation): a process that could not
+    // serve must not drain a shared queue or take leader locks. `start` is a no-op when
+    // `WORKER_ENABLED=false`.
+    let workers = core_rs::worker_runtime::start(state.clone())
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    info!(workers = workers.names().len(), "worker runtime started");
+
     tokio::select! {
         result = &mut server => {
+            workers.stop().await;
             state.close().await;
             result
         }
@@ -272,6 +431,7 @@ async fn serve() -> std::io::Result<()> {
             info!("shutdown requested");
             let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
             server.stop(true).await;
+            workers.stop().await;
             state.close().await;
             let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
             // Flush the terminal logger before the process exits.

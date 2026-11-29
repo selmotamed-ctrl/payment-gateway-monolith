@@ -92,10 +92,16 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+pub mod account_writes;
+pub mod auth_writes;
 pub mod commerce;
+pub mod commerce_writes;
 pub mod object_storage;
+pub mod onboarding_writes;
+pub mod pos_stream;
 pub mod report_catalog;
 pub mod report_engine;
+pub mod report_writes;
 pub mod wallets;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -132,6 +138,12 @@ pub fn routes() -> Vec<MountedRoute> {
     routes.extend(account::routes());
     routes.extend(report_engine::routes());
     routes.extend(report_catalog::routes());
+    routes.extend(auth_writes::routes());
+    routes.extend(onboarding_writes::routes());
+    routes.extend(commerce_writes::routes());
+    routes.extend(account_writes::routes());
+    routes.extend(pos_stream::routes());
+    routes.extend(report_writes::routes());
     routes
 }
 
@@ -1452,25 +1464,27 @@ mod db_tests {
     }
 
     #[test]
-    fn every_registered_route_is_a_get_with_a_policy_and_scope() {
+    fn every_registered_route_has_a_policy_and_scope() {
         let all = routes();
-        assert!(all.len() >= 38, "registered {} routes", all.len());
+        assert!(all.len() >= 90, "registered {} routes", all.len());
         for route in &all {
-            assert_eq!(route.policy.method, "GET", "{}", route.key());
             assert_eq!(route.policy.channel, pg_http::Channel::Merchant);
-            // `auth/me` is public; every other read is merchant-scoped.
-            if route.policy.path != "/internal/merchant/auth/me" {
+            let session = route.policy.authn == pg_http::Authn::Session;
+            // Authenticated merchant routes are tenant-scoped; the public auth routes are not.
+            if session && route.policy.path != "/internal/merchant/auth/me" {
                 assert_eq!(
                     route.policy.merchant_scope,
                     pg_http::ScopeRule::Required,
                     "{}",
                     route.key()
                 );
+                // Logout only needs an authenticated session; every other tenant route names an
+                // authority.
+                if route.policy.path != "/internal/merchant/auth/logout" {
+                    assert!(!route.policy.authorities.is_empty(), "{}", route.key());
+                }
             }
             assert!(!route.policy.ts_origin.trim().is_empty());
-            if route.policy.path != "/internal/merchant/auth/me" {
-                assert!(!route.policy.authorities.is_empty(), "{}", route.key());
-            }
             assert!(matches!(route.handler, Handler::Custom(_)));
             // The policy must be satisfiable by at least one raw authority.
             let mut registry = pg_http::RouteRegistry::new();
@@ -1478,8 +1492,6 @@ mod db_tests {
                 .register(route.policy.clone())
                 .expect("unique policy");
         }
-        // POST is not part of P4.
-        assert!(all.iter().all(|route| route.policy.method != "POST"));
         // The list is unique.
         let mut keys: Vec<String> = all.iter().map(|route| route.key()).collect();
         let total = keys.len();
@@ -1490,7 +1502,10 @@ mod db_tests {
 
     #[test]
     fn body_rule_is_none_for_every_read() {
-        for route in routes() {
+        for route in routes()
+            .into_iter()
+            .filter(|route| route.policy.method == "GET")
+        {
             assert_eq!(
                 route.policy.body,
                 pg_http::BodyRule::None,
@@ -1524,19 +1539,14 @@ mod db_tests {
 
         let mut mounted: BTreeSet<String> = routes()
             .into_iter()
+            .filter(|route| route.policy.method == "GET")
             .map(|route| route.policy.path)
             .collect();
         // The P3 shell mounts the channel health route.
         mounted.insert("/internal/merchant/health".to_owned());
 
-        let deferred: BTreeSet<&str> = [
-            // P7-T02: OAuth code exchange, ticket and cookie/session writes.
-            "/internal/merchant/auth/google/callback",
-            // P5-T08: Server-Sent Events with realtime fan-out.
-            "/internal/merchant/pos/screens/:screenCode/stream",
-        ]
-        .into_iter()
-        .collect();
+        // P7/P5 added both previously deferred GETs (Google callback, POS SSE).
+        let deferred: BTreeSet<&str> = BTreeSet::new();
 
         for path in &mounted {
             assert!(
@@ -1555,12 +1565,8 @@ mod db_tests {
             inventory_paths.len(),
             "mounted and deferred must cover the inventory exactly"
         );
-        assert_eq!(mounted.len(), 47, "P4-T02 mounts 46 reads plus /health");
-        assert_eq!(
-            deferred.len(),
-            2,
-            "only the OAuth callback and the SSE stream remain deferred"
-        );
+        assert_eq!(mounted.len(), 49, "all merchant GETs plus /health");
+        assert!(deferred.is_empty(), "no merchant GET is deferred");
     }
 
     #[test]

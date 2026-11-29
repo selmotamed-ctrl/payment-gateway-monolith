@@ -1,0 +1,112 @@
+[
+  {
+    "code": "PAYMENT_SUCCEEDED",
+    "confidentialityClass": "MERCHANT",
+    "ar": {
+      "subject": "تم الدفع بنجاح",
+      "body": "تم استلام دفعة بقيمة {{amount}} {{currency}}."
+    },
+    "en": {
+      "subject": "Payment completed",
+      "body": "A payment of {{amount}} {{currency}} was received."
+    }
+  },
+  {
+    "code": "PAYMENT_FAILED",
+    "confidentialityClass": "MERCHANT",
+    "ar": {
+      "subject": "فشل الدفع",
+      "body": "لم تكتمل دفعة بقيمة {{amount}} {{currency}}."
+    },
+    "en": {
+      "subject": "Payment failed",
+      "body": "A payment of {{amount}} {{currency}} could not be completed."
+    }
+  },
+  {
+    "code": "PAYMENT_UNKNOWN",
+    "confidentialityClass": "INTERNAL",
+    "ar": {
+      "subject": "الدفع قيد التحقق",
+      "body": "يتم التحقق من حالة الدفعة بقيمة {{amount}} {{currency}}."
+    },
+    "en": {
+      "subject": "Payment verification pending",
+      "body": "The status of a payment of {{amount}} {{currency}} is being verified."
+    }
+  },
+  {
+    "code": "AML_HOLD_CREATED",
+    "confidentialityClass": "INTERNAL",
+    "ar": {
+      "subject": "إجراء مراجعة مطلوب",
+      "body": "تم إنشاء حالة مراجعة داخلية تتطلب إجراءً من فريق الامتثال."
+    },
+    "en": {
+      "subject": "Review action required",
+      "body": "An internal review case was created for the compliance team."
+    }
+  },
+  {
+    "code": "DISPUTE_OPENED",
+    "confidentialityClass": "MERCHANT",
+    "ar": {
+      "subject": "تم فتح نزاع",
+      "body": "تم فتح نزاع بقيمة {{amount}} {{currency}}."
+    },
+    "en": {
+      "subject": "Dispute opened",
+      "body": "A dispute of {{amount}} {{currency}} has been opened."
+    }
+  },
+  {
+    "code": "CASHOUT_REQUESTED",
+    "confidentialityClass": "MERCHANT",
+    "ar": {
+      "subject": "تم استلام طلب السحب",
+      "body": "تم استلام طلب سحب بقيمة {{amount}} {{currency}}."
+    },
+    "en": {
+      "subject": "Cash-out request received",
+      "body": "A cash-out request of {{amount}} {{currency}} was received."
+    }
+  },
+  {
+    "code": "APPROVAL_REQUIRED",
+    "confidentialityClass": "INTERNAL",
+    "ar": {
+      "subject": "مطلوب اعتماد",
+      "body": "هناك طلب اعتماد جديد بانتظار المراجعة."
+    },
+    "en": {
+      "subject": "Approval required",
+      "body": "A new approval request is waiting for review."
+    }
+  },
+  {
+    "code": "LOGIN_MFA",
+    "confidentialityClass": "INTERNAL",
+    "channel": "SMS",
+    "ar": {
+      "subject": "رمز الدخول",
+      "body": "رمز الدخول الخاص بك هو {{code}}. لا تشارك هذا الرمز مع أي شخص."
+    },
+    "en": {
+      "subject": "Your sign-in code",
+      "body": "Your sign-in code is {{code}}. Never share this code with anyone."
+    }
+  },
+  {
+    "code": "IDENTITY_VERIFICATION",
+    "confidentialityClass": "INTERNAL",
+    "channel": "SMS",
+    "ar": {
+      "subject": "رمز التحقق",
+      "body": "رمز التحقق من هويتك هو {{code}}. لا تشارك هذا الرمز مع أي شخص."
+    },
+    "en": {
+      "subject": "Your verification code",
+      "body": "Your identity verification code is {{code}}. Never share this code with anyone."
+    }
+  }
+]

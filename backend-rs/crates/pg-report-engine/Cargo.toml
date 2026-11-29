@@ -13,3 +13,6 @@ rust_decimal.workspace = true
 bigdecimal.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+sqlx.workspace = true

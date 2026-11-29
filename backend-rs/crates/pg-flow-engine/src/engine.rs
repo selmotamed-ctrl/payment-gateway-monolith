@@ -1166,12 +1166,9 @@ impl RailEngine {
 
     /// `cancelAttemptAtomically` plus the slot release.
     pub async fn cancel(&self, attempt_id: &str) -> Result<CancelResult, EngineError> {
+        // Port of `cancelAttemptAtomically` (`api/internal/checkout.ts:1064`): the status write and
+        // the link-counter decrement are one transaction; no substatus and no transition event.
         let outcome = self.store.cancel_attempt(attempt_id).await?;
-        if outcome.released {
-            let attempt = self.get_attempt(attempt_id).await?;
-            self.slots.release(&attempt, "CANCELLED").await?;
-            self.publish(&attempt, None);
-        }
         if !outcome.released && outcome.status != PaymentStatus::Cancelled {
             return Err(EngineError::new(
                 409,

@@ -537,7 +537,23 @@ UPDATE payment_attempts
             ))
         })?;
         if changed > 0 {
-            insert_cancel_outbox(&mut *conn, id, status).await?;
+            // `cancelAttemptAtomically` decrements the link counter in the same transaction and
+            // does not change the substatus or emit a transition event.
+            let link_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT link_id FROM payment_attempts WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(backend)?;
+            if let Some(link_id) = link_id {
+                sqlx::query(
+                    "UPDATE payment_links SET active_locked_count = GREATEST(0, active_locked_count - 1), updated_at = now() WHERE id = $1::uuid",
+                )
+                .bind(link_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(backend)?;
+            }
         }
         Ok(CancelOutcome {
             status,
@@ -634,61 +650,6 @@ VALUES ('attempt.transitioned', 'PAYMENT_ATTEMPT', $1, $2, $3)
     .await
     .map_err(backend)?;
     Ok(())
-}
-
-async fn insert_cancel_outbox(
-    conn: &mut PgConnection,
-    attempt_id: Uuid,
-    status: PaymentStatus,
-) -> Result<(), StoreError> {
-    let row: Option<CancelRow> = sqlx::query_as(
-        "SELECT id::text AS id, merchant_id, route_id, trim(currency) AS currency, \
-                total_charged_amount, net_merchant_amount, substatus \
-           FROM payment_attempts WHERE id = $1",
-    )
-    .bind(attempt_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(backend)?;
-    let Some(row) = row else {
-        return Ok(());
-    };
-    let payload = serde_json::json!({
-        "event": "terminal",
-        "attemptId": row.id,
-        "merchantId": row.merchant_id.map(|value| value.to_string()),
-        "routeId": row.route_id.map(|value| value.to_string()),
-        "currency": row.currency,
-        "status": status.as_str(),
-        "substatus": row.substatus,
-        "totalChargedAmount": row.total_charged_amount.to_string(),
-        "netMerchantAmount": row.net_merchant_amount.to_string(),
-        "occurredAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    });
-    sqlx::query(
-        r#"
-INSERT INTO outbox_events (topic, aggregate_type, aggregate_id, merchant_id, payload_json)
-VALUES ('attempt.transitioned', 'PAYMENT_ATTEMPT', $1, $2, $3)
-"#,
-    )
-    .bind(&row.id)
-    .bind(row.merchant_id)
-    .bind(payload)
-    .execute(&mut *conn)
-    .await
-    .map_err(backend)?;
-    Ok(())
-}
-
-#[derive(Debug, FromRow)]
-struct CancelRow {
-    id: String,
-    merchant_id: Option<Uuid>,
-    route_id: Option<Uuid>,
-    currency: String,
-    total_charged_amount: Decimal,
-    net_merchant_amount: Decimal,
-    substatus: Option<String>,
 }
 
 #[async_trait]

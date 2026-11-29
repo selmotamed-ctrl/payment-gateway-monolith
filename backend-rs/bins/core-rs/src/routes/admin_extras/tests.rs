@@ -38,8 +38,7 @@ fn every_route_is_in_the_inventory_and_the_dispatch_table() {
     let routes = super::routes();
     assert_eq!(routes.len(), super::ROUTE_COUNT);
     let mounted = crate::routes::mounted_routes();
-    for route in &routes {
-        assert_eq!(route.policy.method, "GET");
+    for route in routes.iter().filter(|route| route.policy.method == "GET") {
         assert_eq!(route.policy.channel, HttpChannel::Admin);
         assert_eq!(route.policy.authn, pg_http::Authn::Session);
         assert_eq!(route.guard, crate::routes::PrincipalGuard::Staff);
@@ -61,9 +60,9 @@ fn every_route_is_in_the_inventory_and_the_dispatch_table() {
             route.policy.path
         );
     }
-    let mut paths: Vec<&str> = routes
+    let mut paths: Vec<String> = routes
         .iter()
-        .map(|route| route.policy.path.as_str())
+        .map(|route| format!("{} {}", route.policy.method, route.policy.path))
         .collect();
     paths.sort_unstable();
     paths.dedup();

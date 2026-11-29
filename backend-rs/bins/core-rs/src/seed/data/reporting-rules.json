@@ -1,0 +1,13 @@
+[
+  {
+    "reportType": "SUSPICIOUS_ACTIVITY",
+    "thresholdAmount": "50000.0000",
+    "windowSeconds": 86400,
+    "sourceReference": "CBL-SUSPICIOUS-ACTIVITY-PROVISIONAL-001",
+    "status": "PROVISIONAL",
+    "requiredOutputFormats": [
+      "XML"
+    ],
+    "primaryOutputFormat": "XML"
+  }
+]

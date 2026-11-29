@@ -45,8 +45,12 @@
 #![forbid(unsafe_code)]
 
 mod academy;
+mod confirm_writes;
 mod fake_rails;
+mod inbound_writes;
+mod initiate_writes;
 mod pay;
+pub mod service;
 mod sse;
 mod visible_rails;
 
@@ -79,7 +83,7 @@ pub(super) const SANDBOX_INSPECTOR_PATH: &str =
 /// Routes owned by this module (the channel `/health` is mounted centrally).
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    vec![
+    let mut routes = vec![
         mounted(
             "GET",
             CERTIFICATE_PATH,
@@ -128,7 +132,11 @@ pub fn routes() -> Vec<MountedRoute> {
             "core-back/api/internal/checkout.ts:2156",
             sandbox_inspector_handler,
         ),
-    ]
+    ];
+    routes.extend(initiate_writes::routes());
+    routes.extend(confirm_writes::routes());
+    routes.extend(inbound_writes::routes());
+    routes
 }
 
 fn mounted(

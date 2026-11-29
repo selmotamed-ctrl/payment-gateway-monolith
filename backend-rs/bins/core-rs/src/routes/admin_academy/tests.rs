@@ -138,9 +138,8 @@ fn with_badge() -> Value {
 #[tokio::test]
 async fn the_module_registers_the_five_read_policies() {
     let routes = routes();
-    assert_eq!(routes.len(), 5);
-    for route in &routes {
-        assert_eq!(route.policy.method, "GET");
+    assert_eq!(routes.len(), 9);
+    for route in routes.iter().filter(|route| route.policy.method == "GET") {
         assert_eq!(route.policy.channel, pg_http::Channel::Admin);
         assert_eq!(route.guard, PrincipalGuard::Staff);
         assert!(route

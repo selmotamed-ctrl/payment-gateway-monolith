@@ -88,7 +88,7 @@ documented, behaviour deferred; `TODO` not started.
 | pg-domain-recon | DONE | CSV/date/amount/context; 25 tests |
 | pg-domain-academy | DONE | exam/certificate/lab scoring; 35 tests |
 | pg-egress | DONE | public-IP/allowlist/SFn, auth methods, token cache, webhook retry; 102 tests green (DEV-010..013, 053-058) |
-| pg-workers | PARTIAL | runtime + OutboxRelay/InboundInbox/ExpirySweeper/Poll/LedgerCheckpoint/PlatformMonitor (84 unit + 7 DB); six remaining automations in wave 5 |
+| pg-workers | DONE | runtime + all 28 `productionRuntime` workers (17 base incl. AuditShipper, 6 compliance, 5 lifecycle) with the binary ports (object vault KYB reader, Vault report cipher, baseline XML/XLSX generator, Vault anchor signer, notification/webhook transports); 270+ unit/DB tests |
 | pg-report-engine | DONE | spec/normalize/limits/hash/decimal/compatibility/authority/verifier; 65 tests |
 | pg-ledger | DONE (P5-T04) | posting, account cache, shard sequences, locks, reads, repair; 36 unit + 15 live tests |
 | pg-flow-engine | PARTIAL (P5-T03) | 122 engine/transform/step/rail tests; DB/egress/ledger adapters in wave 5 |
@@ -135,21 +135,149 @@ Integration in progress (2026-11-28 session 2):
    `cargo run -p core-rs -- routes export --out bins/core-rs/routes-policy.json`, and close the
    verification window (§6).
 
+### 5b. Session 3 wave (2026-11-28, started)
+
+Scaffolding landed before the agents (so they never edit shared registrations):
+
+- new crates `pg-guard` (attempt guard pipeline) and `pg-gov-exec` (executable governance);
+- `bins/core-rs/src/routes/checkout/service.rs` (`CheckoutPorts`: shared store/slots/provider/egress/
+  ledger/vault/case ports + per-attempt `RailEngine` builder), wired into `AppState.checkout`;
+- `routes/write_support.rs` (audit row + audit outbox, outbox enqueue, approval insert, checklist);
+- empty, already-registered route modules: checkout `{initiate,confirm,inbound}_writes`, merchant
+  `{auth,onboarding,commerce,account}_writes` + `pos_stream` + `report_writes`, `admin_writes/*`
+  (`merchants,finance,catalog,aml,settings,system,ops`), `admin_operations/approval_actions`,
+  `admin_commerce/summaries`, `admin_ledger/writes`, `admin_system/writes`, `admin_extras/writes`,
+  `admin_report_engine/writes`, `admin_academy/writes`, `sandbox/writes`;
+- worker scaffolding `compliance_workers/`, `lifecycle_workers/`, `platform_workers/`;
+- `worker_runtime.rs`, `seed/` and `migrate/` module placeholders; `cli/admin|cases|audit` and the
+  `core-rs admin create|dev-users`, `cases backfill`, `audit legacy-evidence|currency-mismatch`
+  commands.
+
+Agents running in parallel (write ownership): guard-pipeline; checkout-initiate; checkout-confirm/
+sandbox; checkout-inbound; gov-execution; merchant-auth + admin-users; merchant-onboarding;
+merchant-commerce; merchant-account + POS SSE; admin-commerce summaries/merchants; admin-finance;
+admin-catalog; admin-AML; admin-ops (join/KYB/operator-cases/incidents); admin-settings/system/
+backups/object-storage/academy; sandbox-writes; workers-compliance; workers-lifecycle;
+workers-platform + runtime; report-engine-executor; seed-base; migrator.
+
+Rules for this wave: agents write code and in-file tests only (no cargo run), coordinator integrates
+and opens the verification window after the last agent stops. New dependencies: `lettre` 0.11
+(workspace, pg-workers), `pg-guard`/`pg-gov-exec`/`pg-workers`/`pg-flow-engine`/`pg-domain-comms`/
+`pg-domain-gov`/`bcrypt` in core-rs.
+
+### 5c. Session 3 result (2026-11-28/29) — write surface, money path, workers, executor, seeds
+
+All 25 wave agents were integrated and the verification window is **closed green**:
+
+| Area | Result |
+| :--- | :--- |
+| Core route surface | **610/610 unique inventory routes mounted** (all GETs + all POST/PATCH/PUT/DELETE); the only inventory duplicate is the historical double registration of `GET /internal/admin/merchants`. `bins/core-rs/routes-policy.json` regenerated (610 policies) and the POSIX policy test passes. |
+| P5 money path | `pg-guard` complete (22-stage guard transaction, screening/AML/velocity/form rules, 69 tests); checkout initiate/confirm/resend/cancel/client-event/return/sandbox writes and inbound callbacks (HMAC/RSA, six canonicalisation modes, CIPD/CIDR, dedupe) implemented; shared `CheckoutPorts` engine wiring. A parity fix removed the engine cancel substatus/outbox so `cancelAttemptAtomically` is reproduced. |
+| P6 workers | 24 of the 28 TS workers were registered; the four remaining ports landed in session 4 (below). |
+| P7 write routes | Merchant auth/onboarding/commerce/account, admin commerce/finance/AML/catalog/operations/settings/system/backups/object-storage/academy/sandbox writes, approvals (approve/reject/extend) with `pg-gov-exec` commerce+finance subject executors, and the missing attempt-inquiry route. |
+| P8 libraries/routes | `pg-report-engine` executor/compiler/transforms/runtime (165 tests incl. real PostgreSQL), report studio writes (admin + merchant) with verification/publish/chrome; execution is wired through the new `ReportExecutor` but the host chrome resolver/asset bundles remain. `pg-compliance`/`pg-office` available but XSD/XLSX/DOCX authoring routes still 501 where the renderer is missing. |
+| P9/P10 | Base seeders (committed snapshots + idempotent DB test), **complete synthetic seeder** (generators 01-09, writer for all 56 collections, invariants/audit, Vault and Fake Rails passes, reconciliation-statement and KYB object-storage enrichment; 102 unit tests + a live PostgreSQL slice), Prisma-compatible migrator (`db/` 51 migrations, checksums, massage rows verified against Prisma 7.10, 52 unit + 6 live tests), and the CLI wiring (`migrate`, `schema`, `seed`, `admin create/dev-users`, `cases backfill`, audits). |
+| Verification | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (136 test binaries, 0 failures), `cargo build --release --workspace` (7m06s), codegen/route-inventory/golden/seed-snapshot `--check`, `git diff --check`. |
+
+### 5d. P9-T06 synthetic seeder completion (2026-11-29)
+
+`bins/core-rs/src/synthetic_seed/**` now ports the whole TypeScript seeder:
+
+- generators 06 (reconciliation runs/items, exception budget, `SETTLEMENT_SWEEP`), 07 (refunds,
+  chargebacks, cash-outs, manual adjustments, wallet balance guard), 08 (screenings/matches,
+  screening AML cases, STR reports, approvals bound to real subjects, notices, audit rows, detail
+  change logs) and 09 (operator cases, resolution approvals, audit trail);
+- writer specs for `reconciliation_runs`, `reconciliation_items`, `disputes`, `cashout_requests`,
+  `aml_screenings`, `aml_screening_matches`, `regulatory_reports`, `operator_cases`,
+  `approval_requests`, `notifications`, `audit_log`, `detail_change_logs`, `reporting_rules` and
+  `platform_settings`, in the TypeScript FK order (approvals/screenings before join requests,
+  disputes before adjustments, shards after every posting);
+- `objstore.rs` + `enrich.rs`: the pgos1 vault staging/binding/promotion and the KYB
+  preview/owner/revalidation/review-date enrichment plus the reconciliation statement CSV;
+- the post-seed audit now compares 19 tables (including `audit_log`, whose append-only trigger needs
+  the maintenance GUC in test cleanup) and the DB-gated test seeds reconciliation, disputes,
+  cash-outs, approvals, AML and operator cases and asserts maker != checker, sealed STR payloads
+  and notice addresses, case coverage of every non-MATCHED statement line, vault attachment for
+  every KYB document and statement run, and KYB review scheduling;
+- fixed a latent writer-order bug: `aml_rules` now precedes `aml_cases` (the FK already required it;
+  the old order only worked because the DB test did not generate AML cases).
+
+Verified in an isolated crate that includes the module (`cargo fmt`, `clippy -D warnings`,
+102 unit tests) and against a throwaway PostgreSQL 18.6 cluster with all 51 migrations
+(schema 46). The slice wrote 80 attempts / 309 journal lines, 5 reconciliation runs / 47 items,
+2 disputes, 8 cash-outs, 18 adjustments, 36 approvals, 32 screenings, 3 AML cases, 14 operator
+cases, 1 STR report, 87 notices, 59 audit rows, 64 KYB documents, 3 revalidations and 5 statement
+objects; the post-seed audit reported 0 invariant/database violations and 0.0000 drift, and the
+second run with the same key was skipped. See §6b below for the command list.
+
+### 5e. P6-T07 worker ports and 28/28 registration (2026-11-29)
+
+The four missing ports are now concrete and wired in `bins/core-rs/src/worker_runtime.rs`:
+
+- `worker_ports/kyb.rs`: `ObjectStorageKybContentSource` reads a `kyb_documents` row's
+  `storage_object_id` (or its shared `storage_key` for a legacy row), fetches and pgos1-decrypts
+  the object from `RemoteMtlsBlobStore`/`FsBlobStore`, and applies CLEAN/INFECTED with the same
+  guards, lock release, promotion and 24 h quarantine as `objectStorageSdk.applyScanVerdict`.
+  `KybScanWorker` gets `create_kyb_scanner(KYB_SCANNER_MODE, KYB_CLAMD_ADDRESS,
+  KYB_CLAMD_TIMEOUT_MS)` and is registered only with a scanner plus the vault.
+- `worker_ports/reporting.rs`: `VaultReportPayloadCipher` (`reporting-payload`, seal + open),
+  `BaselineReportOutputGenerator` (STR/LTR goAML XML via `pg_compliance::baseline`; PSP-M/AML-Q/
+  AML-A/LTR XLSX via `pg_office::render_workbook`), schema binding (rule first, then authority
+  default), `reporting-xml`/`reporting-xlsx` sealing and the `regulatory_report_outputs`
+  revision/immutability rules.
+- `worker_ports/anchor.rs`: `VaultAnchorSigner` (process Vault) and the exact
+  `audit-anchor/v1|seq|hash|rows` message; `AuditChainAnchorWorker` is registered only with
+  `state.pools.audit`.
+- `pg_workers::lifecycle_workers::audit_shipper`: the `audit_outbox` claim with a lease, the
+  idempotent `audit_records` append (row id as key, chain order) and the `shipped_at` mark; a
+  cluster singleton, registered only with `AUDIT_DATABASE_URL`, with optional retention pruning.
+
+`PRODUCTION_ORDER` is 17 names (AuditShipper after OutboxRelay); with the 6 compliance and 5
+lifecycle workers the binary can register all 28. `WORKER_DISABLED` still filters the base plan and
+the appended families. The four `coordinator: register …` comments are gone.
+
 ## 6. Verification window
 
-OPEN for foundation crates (green so far: pg-config, pg-types, pg-crypto, pg-http, pg-mtls, pg-db,
-pg-objstore, pg-workers, object-storage-daemon-rs, core-rs, three edges, fake-rails-rs,
-backup-daemon-rs). Full-workspace verification waits for the parallel agents.
+CLOSED GREEN for the session-3 wave (2026-11-29). Every crate compiles; the full workspace test
+suite is green; clippy treats warnings as errors; the release workspace builds.
 
-Commands:
+Commands run:
 ```
 cd backend-rs
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo deny check        # if cargo-deny installed
+cargo test --workspace          # 136 test binaries, 0 failures
+cargo build --release --workspace
+bun tools/codegen/gen.ts --check
+bun tools/route-inventory/index.ts --check
+bun tools/golden/check.ts
+bun tools/seed-snapshot/gen.ts --check
 ```
 Plus existing repo gates: `bun scripts/project-design/build.ts --check`, `git diff --check`.
+
+### P9-T06 verification (2026-11-29)
+
+The workspace `rust` checkout currently also carries uncommitted work from other agents
+(`routes/report_host*`, `pg-report-engine`) that does not compile yet, so the synthetic seeder was
+verified in a standalone crate that includes
+`bins/core-rs/src/synthetic_seed/mod.rs` via `#[path]` with the same crates:
+
+```
+cargo fmt --all
+cargo clippy --all-targets -- -D warnings
+cargo test --lib synthetic_seed                       # 102 passed
+SYNTHETIC_SEED_DB_TESTS=1 DATABASE_URL=postgresql://…/synthetic_seed_test \
+  cargo test --lib synthetic_seed::db_tests -- --nocapture   # 1 passed
+```
+
+The live slice ran on a throwaway PostgreSQL 18.6 cluster with all 51 migrations applied
+(schema 46): 80 attempts, 309 journal lines, 5 reconciliation runs / 47 items, 2 disputes,
+8 cash-outs, 18 adjustments, 36 approvals, 32 screenings, 3 AML cases, 14 operator cases, 1 STR,
+87 notices, 59 audit rows, 64 KYB documents, 3 revalidations, 5 statement objects; post-seed audit
+0 violations, drift 0.0000; the second run was skipped. The CLI command `core-rs seed synthetic`
+is not wired yet (main.rs is owned by another active agent); the library entry point is
+`core_rs::synthetic_seed::run`.
+
 
 ## 6b. Phase roadmap (plan order)
 
@@ -158,15 +286,15 @@ Plus existing repo gates: `bun scripts/project-design/build.ts --check`, `git di
 | P0 foundations + tooling | DONE except P0-T03/T07-live/T08/T09/T10/T11/T12 | codegen, inventory, golden vectors wired; mTLS proven in ntex daemon; baselines/parity harness pending |
 | P1 object storage pilot | DONE (P1-T04 blocked on pgctl shipping) | daemon live, golden pgos1 interop |
 | P2 edges | IN PROGRESS (wave 2) | checkout/merchant/admin full proxies + translations |
-| P3 core skeleton | PARTIAL | pools/UoW/audit/leader/listQuery/auth/route shell/health done (91 tests); `pg-db::replica` router added (not wired), Redis invalidation, domain routes remain |
-| P4 read routes | TODO | needs P3 |
-| P5 money path | TODO | needs P3 |
-| P6 workers | PARTIAL | Outbox/Inbox/Expiry/Poll/Checkpoint/PlatformMonitor done (91 tests); 22 workers remain |
-| P7 write routes | TODO | |
-| P8 report/compliance/sandbox/academy | PARTIAL (libraries only) | runtime routes need P3/P4 |
-| P9 fake rails/backup/seeds/CLIs | PARTIAL | Fake Rails (86) and backup daemon (197 + live PITR) done; seeds/CLIs remain (P9-T05..T08) |
-| P10 cutover | TODO | |
-| D deploy engine | PARTIAL (D0, D1, D2, D3-T03; D4/D5 in progress) | release tar/sign/verify, SSH runner/host pinning/sudo/stdin/lock, service install dry-run+execute, mixed TS/Rust plans, route table/workers push, rollback/watch; D3-T02/D4/D5/D6 remain |
+| P3 core skeleton | DONE | pools/UoW/audit/leader/listQuery/auth/route shell/health; replica router, Redis invalidation, domain routes wired |
+| P4 read routes | DONE | all 323 GETs mounted (two transcripts and SMS-adjacent GETs included); final POS SSE live |
+| P5 money path | PARTIAL (HTTP routes mounted) | guard, flow engine, ledger, egress and checkout initiate/confirm/inbound are wired; remaining: full fake-rail journey coverage, SSE realtime bus, exact confirm parity tests |
+| P6 workers | DONE (28/28) | Outbox, AuditShipper, Inbox, Expiry, Poll, Checkpoint, Monitor, remaining automations, 6 compliance (KYB scan + regulatory report + anchor enabled by their ports), 5 lifecycle, 4 platform |
+| P7 write routes | PARTIAL (all 223 POST/28 PATCH/24 PUT/12 DELETE mounted) | commerce/finance/AML/catalog/users/settings/sandbox/report studio implemented; some authoring legs return a precise 501 (XSD/XLSX/DOCX renderers, asset ZIP, gateway AI transcript) |
+| P8 report/compliance/sandbox/academy | PARTIAL | executor/compiler/transform runtime green; host chrome resolver, asset bundles and transcript builders; regulatory XML/XLSX/DOCX authoring |
+| P9 fake rails/backup/seeds/CLIs | PARTIAL | Fake Rails and backup daemons done; base + **complete** synthetic seeder (06-09 + object-storage enrichment); remaining: the `core-rs seed synthetic` CLI wiring owned by the coordinator |
+| P10 cutover | PARTIAL | Prisma-compatible migrator (`db/`, checksums, live tests) and schema checks; introspection codegen, audit/log migrations and cutover remain |
+| D deploy engine | PARTIAL (D0-D5) | release/SSH/install/PKI/storage plans; execution, D6 and labs remain |
 | S compatible hardening | TODO | needs numbered TS+Rust items |
 | E evolution | TODO | after P10 |
 
@@ -246,3 +374,19 @@ coordinator. Use `[dependencies] name = { workspace = true }` only for crates al
   Coordinator: `routes::find` now matches `:param` templates (exact static path first, table cached
   in a `OnceLock`); new `tests/inventory_parity.rs` checks every mounted route against the
   committed TypeScript inventory. Active modules are still being written: do not edit §7 owners.
+- 2026-11-29 (P9-T06): completed the synthetic seeder: generators 06-09, 14 new table specs in
+  the TypeScript FK order, the object-storage enrichment (KYB documents + reconciliation statements)
+  and a wider post-seed audit. Verified with 102 module tests and a live PostgreSQL 18 slice
+  (80 attempts / 309 lines, 5 runs / 47 items, 2 disputes, 8 cash-outs, 18 adjustments, 36
+  approvals, 32 screenings, 3 AML cases, 14 operator cases, 1 STR, 87 notices, 59 audit rows,
+  64 KYB documents, 3 revalidations, 5 statements; 0 violations, 0.0000 drift, second run skipped).
+- 2026-11-28/29 (session 3): 25 parallel agents completed the write surface and money path:
+  `pg-guard` and `pg-gov-exec`; checkout initiate/confirm/inbound/sandbox writes; merchant
+  auth/onboarding/commerce/account/POS SSE; admin commerce/finance/catalog/AML/ops/settings/
+  system/backups/object-storage/academy/sandbox; report engine executor and studio writes;
+  compliance/lifecycle/platform workers and runtime; base + synthetic seeders; Prisma-compatible
+  migrator and CLIs. Coordinator fixed the integration layer (shared `write_support` enum casts,
+  policy/MB constants, route registrations, cancel parity, report route imports), regenerated
+  `routes-policy.json` (610 routes) and closed the verification window: fmt, clippy `-D warnings`,
+  136 test binaries and the release build pass. Remaining: precise 501 authoring legs, four worker
+  ports, parity/shadow harness, labs and cutover.

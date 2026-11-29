@@ -130,13 +130,29 @@ pub enum Sensitivity {
     ForbiddenSecret,
 }
 
-/// `CatalogColumnDef` (the fields inference needs).
+/// `CatalogColumnDef` (the fields inference and the SQL compiler need).
+///
+/// The first three fields are the inference contract; the rest are read only by
+/// [`crate::query`] (the read-only SQL compiler) and are optional so an inference-only catalog
+/// still deserialises.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogColumn {
     pub name: String,
     pub sensitivity: Sensitivity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redaction_strategy: Option<String>,
+    /// The database column when it differs from the DSL name (`dbColumnName`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_column_name: Option<String>,
+    /// `uuid` | `string` | `int` | `bigint` | `decimal` | `boolean` | `datetime` | `json` | `enum`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_type: Option<String>,
+    /// The PostgreSQL enum name, when `column_type` is `enum`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enum_name: Option<String>,
+    /// `minorUnitScale` (LYD = 1000); the compiler multiplies by it before aggregating.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minor_unit_scale: Option<u32>,
 }
 
 impl CatalogColumn {
@@ -147,6 +163,10 @@ impl CatalogColumn {
             name: name.into(),
             sensitivity,
             redaction_strategy: None,
+            db_column_name: None,
+            column_type: None,
+            enum_name: None,
+            minor_unit_scale: None,
         }
     }
 
@@ -155,6 +175,129 @@ impl CatalogColumn {
     pub fn with_redaction(mut self, strategy: impl Into<String>) -> Self {
         self.redaction_strategy = Some(strategy.into());
         self
+    }
+
+    /// Sets the database column name.
+    #[must_use]
+    pub fn with_db_column(mut self, db_column_name: impl Into<String>) -> Self {
+        self.db_column_name = Some(db_column_name.into());
+        self
+    }
+
+    /// Sets the catalog type (`uuid`, `bigint`, `decimal`, `datetime`, `enum`, ...).
+    #[must_use]
+    pub fn with_type(mut self, column_type: impl Into<String>) -> Self {
+        self.column_type = Some(column_type.into());
+        self
+    }
+
+    /// Sets the PostgreSQL enum name.
+    #[must_use]
+    pub fn with_enum(mut self, enum_name: impl Into<String>) -> Self {
+        self.enum_name = Some(enum_name.into());
+        self.column_type = Some("enum".to_owned());
+        self
+    }
+
+    /// Sets the minor-unit scale (LYD = 1000).
+    #[must_use]
+    pub fn with_minor_unit_scale(mut self, scale: u32) -> Self {
+        self.minor_unit_scale = Some(scale);
+        self
+    }
+
+    /// The database column name (`dbColumnName`, defaulting to the DSL name).
+    #[must_use]
+    pub fn db_name(&self) -> &str {
+        self.db_column_name.as_deref().unwrap_or(&self.name)
+    }
+
+    /// The catalog type, when known.
+    #[must_use]
+    pub fn type_name(&self) -> Option<&str> {
+        self.column_type.as_deref()
+    }
+}
+
+/// One join key pair (`keyPairs[]`); a composite relation ANDs every pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogKeyPair {
+    /// Column name on the source (base) model.
+    pub source_key: String,
+    /// Column name on the target model.
+    pub target_key: String,
+}
+
+impl CatalogKeyPair {
+    /// A key pair.
+    #[must_use]
+    pub fn new(source_key: impl Into<String>, target_key: impl Into<String>) -> Self {
+        Self {
+            source_key: source_key.into(),
+            target_key: target_key.into(),
+        }
+    }
+}
+
+/// `CatalogRelationDef`: the join the compiler emits for `datasets[].joins[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogRelation {
+    pub name: String,
+    pub target_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cardinality: Option<String>,
+    /// The first (or only) source key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_key: Option<String>,
+    /// The first (or only) target key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_key: Option<String>,
+    /// Composite keys; when non-empty every pair is ANDed (the first pair included).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_pairs: Vec<CatalogKeyPair>,
+}
+
+impl CatalogRelation {
+    /// A single-column relation.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        target_model: impl Into<String>,
+        source_key: impl Into<String>,
+        target_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            target_model: target_model.into(),
+            cardinality: None,
+            source_key: Some(source_key.into()),
+            target_key: Some(target_key.into()),
+            key_pairs: Vec::new(),
+        }
+    }
+
+    /// Adds a composite key pair.
+    #[must_use]
+    pub fn with_key_pair(
+        mut self,
+        source_key: impl Into<String>,
+        target_key: impl Into<String>,
+    ) -> Self {
+        self.key_pairs
+            .push(CatalogKeyPair::new(source_key, target_key));
+        self
+    }
+
+    /// The key pairs the compiler ANDs: `keyPairs` when present, else the single pair.
+    #[must_use]
+    pub fn effective_key_pairs(&self) -> Vec<CatalogKeyPair> {
+        if !self.key_pairs.is_empty() {
+            return self.key_pairs.clone();
+        }
+        match (self.source_key.as_deref(), self.target_key.as_deref()) {
+            (Some(source), Some(target)) => vec![CatalogKeyPair::new(source, target)],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -177,7 +320,7 @@ impl MerchantScopable {
     }
 }
 
-/// `CatalogModelDef` (the fields inference and reference checks need).
+/// `CatalogModelDef` (the fields inference, reference checks and the SQL compiler need).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogModel {
     pub model_name: String,
@@ -193,6 +336,12 @@ pub struct CatalogModel {
     pub confidential_aml_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merchant_scopable: Option<MerchantScopable>,
+    /// Join relations, keyed by `relation_name`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub relations: BTreeMap<String, CatalogRelation>,
+    /// `optimizationRule.maxRowsReturned`; the compiler caps the dataset `LIMIT` with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows_returned: Option<u32>,
 }
 
 impl Default for CatalogModel {
@@ -207,6 +356,8 @@ impl Default for CatalogModel {
             natural_roles: Vec::new(),
             confidential_aml_only: false,
             merchant_scopable: None,
+            relations: BTreeMap::new(),
+            max_rows_returned: None,
         }
     }
 }
@@ -225,6 +376,34 @@ impl CatalogModel {
             domain,
             ..Self::default()
         }
+    }
+
+    /// Adds or replaces a column definition (keyed by its DSL name).
+    #[must_use]
+    pub fn with_column(mut self, column: CatalogColumn) -> Self {
+        self.columns.insert(column.name.clone(), column);
+        self
+    }
+
+    /// Adds or replaces a join relation (keyed by its `name`).
+    #[must_use]
+    pub fn with_relation(mut self, relation: CatalogRelation) -> Self {
+        self.relations.insert(relation.name.clone(), relation);
+        self
+    }
+
+    /// Sets the merchant scope columns.
+    #[must_use]
+    pub fn with_merchant_scope(mut self, scope: MerchantScopable) -> Self {
+        self.merchant_scopable = Some(scope);
+        self
+    }
+
+    /// Sets `optimizationRule.maxRowsReturned`.
+    #[must_use]
+    pub fn with_max_rows_returned(mut self, rows: u32) -> Self {
+        self.max_rows_returned = Some(rows);
+        self
     }
 }
 
@@ -251,6 +430,9 @@ pub struct Catalog {
     /// Registered autocomplete source keys (`host.autocompleteProviders`).
     #[serde(default)]
     pub autocomplete_sources: Vec<String>,
+    /// Enum values by enum name (`host.enums`); used by the mock preview and transcripts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub enums: BTreeMap<String, Vec<String>>,
 }
 
 impl Catalog {
@@ -288,6 +470,20 @@ impl Catalog {
         authorities: impl IntoIterator<Item = S>,
     ) -> Self {
         self.authorities = authorities.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Registers the values of an enum (`host.enums`).
+    #[must_use]
+    pub fn with_enum<K: Into<String>, V: Into<String>>(
+        mut self,
+        enum_name: K,
+        values: impl IntoIterator<Item = V>,
+    ) -> Self {
+        self.enums.insert(
+            enum_name.into(),
+            values.into_iter().map(Into::into).collect(),
+        );
         self
     }
 

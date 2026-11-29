@@ -20492,7 +20492,7 @@ Real-PostgreSQL tests with a small archive: repair from archive plus live equals
 
 <a id="futurerust-ntex-port"></a>
 
-> **Part ID:** `future.rust-ntex-port` · **Status:** `partial` · **Last verified:** 2026-11-28 · **Verified against:** `c48a1c9+working-tree`
+> **Part ID:** `future.rust-ntex-port` · **Status:** `partial` · **Last verified:** 2026-11-29 · **Verified against:** `ca78a666+working-tree`
 
 # Backend Port to Rust on ntex (Future)
 
@@ -20503,9 +20503,9 @@ Real-PostgreSQL tests with a small archive: repair from archive plus live equals
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-28): **2,731 tests in 130 test binaries pass**, `cargo clippy
---workspace --all-targets -- -D warnings` is clean, all nine release binaries build, and the three
-`backend-rs/tools` `--check` gates pass.
+Current Rust tree (verified 2026-11-29): **the full workspace test suite passes (136 test binaries)**,
+`cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean, all
+nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot `--check` gates pass.
 
 - **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 605 error
   groups, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131 enums / metadata /
@@ -20517,28 +20517,35 @@ Current Rust tree (verified 2026-11-28): **2,731 tests in 130 test binaries pass
 - **P2 edges complete.** `checkout-edge` 19/19 routes (179 tests), `merchant-edge` 107/107 (153
   tests), `admin-edge` 419/419 + sandbox catch-all (102 tests): mTLS pools, contract translation,
   uploads/limits, sandbox mirror, SSE and raw inbound compression.
-- **P4 read surface complete except nine GETs.** `core-rs` mounts **315 routes**: all merchant,
-  checkout, admin commerce/merchant-360/ledger/operations/AML/system/gateways/academy/report-engine/
-  search and the 37 sandbox GETs, with `routes-policy.json` generated from the table and
-  `bin/core-rs/tests/inventory_parity.rs` proving every mounted route exists in the TypeScript
-  inventory with the right TS file. **Nine GETs remain**: `access-tokens/summary`,
-  `applications/summary`, `wallets/summary`, `wallets/:id/statement`, `wallets/:id/audit-events`,
-  `gateways/ai-transcript`, `report-engine/transcript` (two generated transcripts), the merchant
-  Google OAuth callback (P7) and the POS SSE stream (P5).
-- **P5 money-path libraries complete.** `pg-ledger` (posting, account cache, shard sequences,
-  cash-out locks, reads, repair; 36 unit + 15 live tests), `pg-flow-engine` (transform library, six
-  step kinds, rail loop, materialisation, DB/egress/ledger adapters; 157 tests), `pg-egress` (SSRF/
-  pinned DNS, 10 auth methods, token cache, multipart, mTLS; 102 tests). The HTTP money routes
-  (confirm/cancel/refund) and worker wiring are still P7.
-- **P6 partially complete.** Runtime plus twelve workers: OutboxRelay, InboundInbox, ExpirySweeper,
-  Poll, LedgerCheckpoint, PlatformMonitor, JournalPartition, JoinRequestExpiry,
-  ExpiryHousekeeping, StatementSchedule, ConsistencyAudit and Retention (132 worker tests).
-- **P9 daemons complete.** Fake Rails (20 rails, SQLite/WAL, portal/SSE/control; 86 tests) and the
-  backup daemon (mTLS control/WAL, queue/idempotency/catalog/PGBKv2, pg-native full/delta/WAL,
-  restore drills; 197 tests + live PostgreSQL 18 PITR). Seeds and business CLIs remain.
+- **P4 complete.** `core-rs` mounts **610 unique inventory routes** (all GETs and the write
+  surface), with `routes-policy.json` generated from the table and
+  `bins/core-rs/tests/inventory_parity.rs` proving every mounted route exists in the TypeScript
+  inventory. The only inventory duplicate is the historical double registration of
+  `GET /internal/admin/merchants`.
+- **P5 money-path HTTP routes mounted.** `pg-guard` (22-stage guard transaction, form/screening/
+  AML/velocity, 69 tests), `pg-flow-engine` (157 tests), `pg-ledger` (36 + 15 live tests),
+  `pg-egress` (102 tests) and the checkout initiate/confirm/resend/cancel/client-event/return/
+  sandbox/inbound routes are wired through `CheckoutPorts`; the engine cancel path matches
+  `cancelAttemptAtomically`.
+- **P6 24 of 28 workers registered.** Runtime + OutboxRelay, InboundInbox, ExpirySweeper, Poll,
+  LedgerCheckpoint, PlatformMonitor, JournalPartition, JoinRequestExpiry, ExpiryHousekeeping,
+  StatementSchedule, ConsistencyAudit, Retention, LedgerInvariant, LedgerShardScaler,
+  ObjectStorageMaintenance, GatewayHealth, CommissionNetting, KybExpiry, PeriodicScreening,
+  OutboxNotification, BackgroundJob, ExpiryNotice, Deadline and MerchantWebhook. The binary starts
+  them after listen and stops them on shutdown.
+- **P7 write surface mounted.** Merchant auth/onboarding/commerce/account/POS SSE; admin commerce,
+  finance/ledger, AML/reporting, catalog, operations (join/KYB/cases/incidents), settings/system/
+  backups/object-storage/academy and sandbox writes; `pg-gov-exec` executes commerce + finance
+  approval subjects (approve/reject/extend routes).
+- **P8 report executor.** `pg-report-engine` read-only executor, query compiler, transforms,
+  mock preview and the admin/merchant Studio verify/save/publish/archive/clone/chrome routes.
+- **P9/P10 seeds and migrator.** Base seeders with committed snapshots + idempotent DB test,
+  synthetic seeder vertical slice (89 tests + DB audit), 50 Migration Prisma-compatible migrator
+  verified against Prisma 7.10, and the `migrate`/`schema`/`seed`/`admin`/`cases`/`audit` CLI wiring.
+- **P9 daemons complete.** Fake Rails and the backup daemon as before.
 - **D0-D5 complete as libraries.** `pgctl` config/plan/release/SSH/install/route table/workers push/
-  rollback/watch, PKI (113 tests incl. 42 PKI), storage provisioners as deterministic plans (87
-  tests). Provisioner execution, D5-T06/T07 and the deploy labs remain.
+  rollback/watch, PKI and storage provisioners as deterministic plans; execution, D5-T06/T07 and
+  the deploy labs remain.
 
 Verification on this tree: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
 warnings`, `cargo test --workspace`, `cargo build --release --workspace`, the three tool `--check`

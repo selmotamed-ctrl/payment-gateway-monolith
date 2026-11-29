@@ -35,6 +35,7 @@
 
 #![forbid(unsafe_code)]
 
+mod approval_actions;
 mod approvals;
 mod attempts;
 mod disputes;
@@ -59,6 +60,7 @@ pub fn routes() -> Vec<MountedRoute> {
     routes.extend(onboarding::routes());
     routes.extend(incidents::routes());
     routes.extend(operator_cases::routes());
+    routes.extend(approval_actions::routes());
     routes
 }
 

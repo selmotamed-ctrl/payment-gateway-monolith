@@ -29,10 +29,17 @@
 
 pub mod app;
 pub mod auth;
+pub mod cli;
 pub mod config;
 pub mod health;
 pub mod http;
 pub mod logging;
+pub mod migrate;
 pub mod routes;
+pub mod seed;
 pub mod state;
+pub mod synthetic_seed;
+pub mod worker_ports;
+pub mod worker_runtime;
+pub mod worker_transports;
 pub mod workers;

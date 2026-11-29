@@ -51,6 +51,7 @@ pub mod common;
 pub mod db_tests;
 pub mod merchants;
 pub mod models;
+pub mod summaries;
 #[cfg(test)]
 pub mod test_support;
 pub mod transactions;
@@ -68,7 +69,7 @@ use crate::state::AppState;
 /// Routes owned by this module.
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    vec![
+    let mut routes = vec![
         route(
             "GET",
             "/internal/admin/merchants",
@@ -146,7 +147,9 @@ pub fn routes() -> Vec<MountedRoute> {
             "core-back/api/internal/admin.ts:16847",
             handle_asset_detail,
         ),
-    ]
+    ];
+    routes.extend(summaries::routes());
+    routes
 }
 
 fn route(
@@ -314,9 +317,8 @@ mod tests {
     #[test]
     fn every_route_is_an_admin_staff_session_with_no_body() {
         let routes = routes();
-        assert_eq!(routes.len(), 11);
-        for route in &routes {
-            assert_eq!(route.policy.method, "GET");
+        assert_eq!(routes.len(), 16);
+        for route in routes.iter().filter(|route| route.policy.method == "GET") {
             assert_eq!(route.policy.channel, Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);
             assert_eq!(route.policy.body, BodyRule::None);

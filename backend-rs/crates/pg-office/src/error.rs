@@ -102,6 +102,9 @@ pub enum OfficeError {
         /// The column key.
         column: String,
     },
+    /// The workbook writer refused the document.
+    #[error("The XLSX workbook could not be rendered: {0}")]
+    XlsxRender(String),
 }
 
 impl OfficeError {
@@ -126,6 +129,7 @@ impl OfficeError {
             Self::EmptyListColumn { .. } => "OFFICE_LIST_EMPTY",
             Self::UnknownTotalColumn { .. } => "OFFICE_TOTAL_COLUMN_UNKNOWN",
             Self::NonNumericTotal { .. } => "OFFICE_TOTAL_NON_NUMERIC",
+            Self::XlsxRender(_) => "OFFICE_XLSX_RENDER_FAILED",
         }
     }
 }

@@ -8,8 +8,8 @@
 //! - [`regulatory_filename`] is the fixed `report-<id>.xlsx|docx` name and
 //!   [`X_CONTENT_SHA256`] the header that pins the approved bytes.
 //! - [`DocxSpec`] and [`XlsxSheet`] are the narrative/workbook descriptions the compliance
-//!   generator fills; rendering (`rust_xlsxwriter` / WordprocessingML) is a later step and
-//!   deliberately absent here.
+//!   generator fills; `rust_xlsxwriter` renders an [`XlsxSheet`] list to the bytes Excel opens
+//!   ([`render_workbook`]). The WordprocessingML writer remains a later step.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -33,6 +33,6 @@ pub use names::{
     CONTENT_TYPE_XLSX, CONTENT_TYPE_XML, REGULATORY_FILENAME_PREFIX, X_CONTENT_SHA256,
 };
 pub use xlsx::{
-    validate_workbook, TotalFunction, XlsxCell, XlsxCellKind, XlsxColumn, XlsxColumnType, XlsxRow,
-    XlsxSheet, XlsxTotal, MAX_SHEET_NAME_CHARS, XLSX_SCHEMA_VERSION,
+    render_workbook, validate_workbook, TotalFunction, XlsxCell, XlsxCellKind, XlsxColumn,
+    XlsxColumnType, XlsxRow, XlsxSheet, XlsxTotal, MAX_SHEET_NAME_CHARS, XLSX_SCHEMA_VERSION,
 };

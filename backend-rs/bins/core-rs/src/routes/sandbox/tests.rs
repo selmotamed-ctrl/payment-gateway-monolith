@@ -136,9 +136,9 @@ fn staff_principal() -> Principal {
 #[test]
 fn mounts_every_sandbox_get_route_once_with_sandbox_metadata() {
     let routes = crate::routes::sandbox::routes();
-    assert_eq!(routes.len(), 37, "37 distinct sandbox GET routes");
+    assert_eq!(routes.len(), 67, "37 GETs + 30 writes");
     let mut keys = std::collections::BTreeSet::new();
-    for route in &routes {
+    for route in routes.iter().filter(|route| route.policy.method == "GET") {
         assert_eq!(route.policy.method, "GET", "{}", route.key());
         assert_eq!(route.policy.channel, pg_http::Channel::Sandbox);
         assert_eq!(route.policy.authn, pg_http::Authn::Session);
@@ -177,6 +177,7 @@ fn mounted_paths_are_exactly_the_inventory_sandbox_gets() {
     assert_eq!(inventory.len(), 37, "inventory sandbox GET paths");
     let mounted: std::collections::BTreeSet<String> = crate::routes::sandbox::routes()
         .into_iter()
+        .filter(|route| route.policy.method == "GET")
         .map(|route| route.policy.path)
         .collect();
     assert_eq!(mounted, inventory);
@@ -241,8 +242,9 @@ fn static_paths_win_over_parameter_templates() {
             .path,
         "/internal/sandbox/merchant/studio/tokens/summary"
     );
-    // Method still gates the lookup, and no Sandbox write route is mounted yet.
-    assert!(find("POST", "/internal/sandbox/merchant/reset").is_none());
+    // Method still gates the lookup; the Sandbox write route is mounted separately.
+    let reset = find("POST", "/internal/sandbox/merchant/reset").expect("reset write");
+    assert_eq!(reset.policy.path, "/internal/sandbox/merchant/reset");
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1,0 +1,2049 @@
+//! Admin authentication and staff-user writes (P7-T06).
+//!
+//! Source of truth: `core-back/api/internal/admin.ts:870-1199` (auth), `:1888-2213` (staff users)
+//! and the helpers `lib/auth/*`, `lib/staffInvitation.ts`, `lib/communication/*`.
+//!
+//! | Route | TS origin |
+//! | :--- | :--- |
+//! | `POST /internal/admin/auth/login` | `admin.ts:907` |
+//! | `POST /internal/admin/auth/mfa` | `admin.ts:965` |
+//! | `POST /internal/admin/auth/mfa/resend` | `admin.ts:1008` |
+//! | `POST /internal/admin/auth/password/forgot` | `admin.ts:1069` |
+//! | `POST /internal/admin/auth/password/reset` | `admin.ts:1075` |
+//! | `POST /internal/admin/auth/logout` | `admin.ts:1196` |
+//! | `POST /internal/admin/auth/accept-invitation` | `admin.ts:1126` |
+//! | `POST /internal/admin/users` | `admin.ts:1919` |
+//! | `POST /internal/admin/users/:id/invite` | `admin.ts:2009` |
+//! | `PATCH /internal/admin/users` | `admin.ts:2081` |
+//! | `PATCH /internal/admin/users/:id` | `admin.ts:2148` |
+//!
+//! The seven auth routes sit before `router.use(requireAuthentication)` (`admin.ts:1190`) and are
+//! public at the core: the admin edge enforces mTLS/LAN access and the route policy records
+//! `Authn::None`. Logout and every `/users` route need a staff session.
+//!
+//! Staff users are invited, never created with a credential: the maker proposes the user, the
+//! invitee chooses their own password and optional phone, and activation stays a maker-checker
+//! approval that is refused until the invitation is accepted. Authority/role/maker-checker/activation
+//! changes go through `approval_requests`; only restrictive changes (suspend, disable, back to
+//! invited) apply directly. Nobody changes their own record, and a maker can never hand out an
+//! authority they do not hold.
+//!
+//! Path ids are not UUID-validated by zod (`z.string().min(1).max(64)`, `admin.ts:597`), so the TS
+//! handlers reach Prisma with a malformed id and answer `500 SERVER_ERROR`. This module follows the
+//! P4 convention recorded in DEV-076 and answers `404 USER_NOT_FOUND` instead.
+
+#![forbid(unsafe_code)]
+
+use chrono::{Duration, Utc};
+use ntex::web::types::Payload;
+use ntex::web::{HttpRequest, HttpResponse};
+use pg_domain_auth::mfa::MfaPurpose;
+use pg_domain_auth::Principal;
+use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
+use pg_http::{
+    ApiError, Authn, BodyRule, Channel as HttpChannel, Policy, RateClass as HttpRateClass,
+};
+use pg_redis::auth_state::ThrottlePolicy;
+use serde_json::{json, Map, Value};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::http;
+use crate::routes::common::json_response;
+use crate::routes::merchant::auth_writes::{
+    actor_for_user, assert_login_allowed, assert_mfa_allowed, assert_scope_not_throttled,
+    audit_standalone, build_admin_session, find_login_user, has_real_email, hash_password,
+    is_email, is_invite_id, iso_naive, issue_login_challenge, issue_staff_invitation,
+    load_user_by_id, mark_email_verified, normalize_email, optional_bool, optional_string,
+    parse_email_only, parse_login, parse_mfa_resend, parse_mfa_verify, parse_password_reset,
+    read_body, record_login_failure, record_login_success, record_mfa_failure,
+    record_scope_failure, reject_unknown, request_password_reset, required_string,
+    reset_password_with_code, status_is_merchant, string_array, string_len, verify_mfa_challenge,
+    verify_password_or_dummy, AuthChannel, AuthUser, Issues,
+};
+use crate::routes::write_support::{create_approval_on, write_audit_on};
+use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
+use crate::state::AppState;
+
+/// `STAFF_ROLES` (`admin.ts:1888`), in schema order.
+const STAFF_ROLES: [&str; 7] = [
+    "GATEWAY_ADMIN",
+    "SECURITY_ADMIN",
+    "FINANCE",
+    "OPERATOR",
+    "COMPLIANCE",
+    "MLRO",
+    "SUPPORT",
+];
+
+/// `STAFF_INVITE_IP_POLICY` (`admin.ts:1120`).
+const STAFF_INVITE_IP_POLICY: ThrottlePolicy = ThrottlePolicy::new(10, 15 * 60_000, 15 * 60_000);
+
+const USER_STATUSES: [&str; 4] = ["INVITED", "ACTIVE", "SUSPENDED", "DISABLED"];
+
+const USER_CREATE_CHECKLIST: [&str; 4] = [
+    "EMAIL_VERIFIED",
+    "ROLE_SCOPE_CONFIRMED",
+    "AUTHORITIES_REVIEWED",
+    "MFA_REQUIREMENT_CONFIRMED",
+];
+
+const USER_PATCH_CHECKLIST: [&str; 4] = [
+    "SELECTION_REVIEWED",
+    "STATUS_IMPACT_REVIEWED",
+    "NOTIFICATION_PLANNED",
+    "AUTHORITY_CONFIRMED",
+];
+
+const USER_INVITE_CHECKLIST: [&str; 3] = [
+    "IDENTITY_VERIFIED",
+    "INVITATION_EXPIRY_REVIEWED",
+    "DELIVERY_CHANNEL_CONFIRMED",
+];
+
+/* ------------------------------------------------------------------ routes */
+
+/// Routes owned by this module.
+#[must_use]
+pub fn routes() -> Vec<MountedRoute> {
+    vec![
+        mounted(
+            "POST",
+            "/internal/admin/auth/login",
+            Authn::None,
+            PrincipalGuard::None,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:907",
+            login_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/auth/mfa",
+            Authn::None,
+            PrincipalGuard::None,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:965",
+            mfa_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/auth/mfa/resend",
+            Authn::None,
+            PrincipalGuard::None,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:1008",
+            mfa_resend_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/auth/password/forgot",
+            Authn::None,
+            PrincipalGuard::None,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:1069",
+            password_forgot_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/auth/password/reset",
+            Authn::None,
+            PrincipalGuard::None,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:1075",
+            password_reset_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/auth/logout",
+            Authn::Session,
+            PrincipalGuard::Staff,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:1196",
+            logout_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/auth/accept-invitation",
+            Authn::None,
+            PrincipalGuard::None,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:1126",
+            accept_invitation_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/users",
+            Authn::Session,
+            PrincipalGuard::Staff,
+            HttpRateClass::Default,
+            Some(&["user:write", "security:write"]),
+            "core-back/api/internal/admin.ts:1919",
+            create_user_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/users/:id/invite",
+            Authn::Session,
+            PrincipalGuard::Staff,
+            HttpRateClass::Default,
+            Some(&["user:write", "security:write"]),
+            "core-back/api/internal/admin.ts:2009",
+            invite_user_handler,
+        ),
+        mounted(
+            "PATCH",
+            "/internal/admin/users",
+            Authn::Session,
+            PrincipalGuard::Staff,
+            HttpRateClass::Default,
+            Some(&["user:write", "security:write"]),
+            "core-back/api/internal/admin.ts:2081",
+            patch_user_handler,
+        ),
+        mounted(
+            "PATCH",
+            "/internal/admin/users/:id",
+            Authn::Session,
+            PrincipalGuard::Staff,
+            HttpRateClass::Default,
+            Some(&["user:write", "security:write"]),
+            "core-back/api/internal/admin.ts:2148",
+            patch_user_by_id_handler,
+        ),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mounted(
+    method: &str,
+    path: &str,
+    authn: Authn,
+    guard: PrincipalGuard,
+    rate_class: HttpRateClass,
+    authorities: Option<&[&str]>,
+    origin: &str,
+    handler: CustomHandler,
+) -> MountedRoute {
+    let mut policy = Policy::new(method, path, HttpChannel::Admin, authn, origin)
+        .rate_class(rate_class)
+        .body(BodyRule::Json {
+            limit: MAX_JSON_BODY_BYTES_DEFAULT,
+        });
+    if let Some(authorities) = authorities {
+        policy = policy.authorities(authorities);
+    }
+    if path.ends_with("/invite") {
+        // The admin edge marks the re-invitation route with the maker-checker guard; the core
+        // route itself only writes the audit + notification (the approval lives on the user PATCH).
+        policy = policy.maker_checker("USER");
+    }
+    MountedRoute {
+        policy,
+        handler: Handler::Custom(handler),
+        guard,
+    }
+}
+
+/* ------------------------------------------------------------------- users */
+
+/// `actorFromRequest` (`lib/.../makerCheckerGuard.ts:13-26`).
+fn approval_actor(principal: &Principal) -> Result<(Uuid, String), ApiError> {
+    let user_id = principal.user_id.as_deref().ok_or_else(|| {
+        ApiError::new(
+            403,
+            "APPROVAL_PRINCIPAL_REQUIRED",
+            "A human user principal is required for maker-checker operations",
+        )
+    })?;
+    if principal.role.as_deref() == Some("SYSTEM_AUTOMATION") {
+        return Err(ApiError::new(
+            403,
+            "AUTOMATION_CANNOT_ACT_AS_CHECKER",
+            "System automation can never act as a checker",
+        ));
+    }
+    let id = Uuid::parse_str(user_id).map_err(|_| {
+        ApiError::new(
+            403,
+            "APPROVAL_PRINCIPAL_REQUIRED",
+            "A human user principal is required for maker-checker operations",
+        )
+    })?;
+    Ok((
+        id,
+        principal
+            .role
+            .clone()
+            .unwrap_or_else(|| "SUPPORT".to_owned()),
+    ))
+}
+
+/// `assertGrantableStaffRole`: only a security administrator can grant a role neither held by the
+/// creator nor one of the unprivileged roles.
+fn assert_grantable_staff_role(
+    creator_role: Option<&str>,
+    requested: &str,
+) -> Result<(), ApiError> {
+    if creator_role == Some("SECURITY_ADMIN") || creator_role == Some(requested) {
+        return Ok(());
+    }
+    if requested == "SUPPORT" || requested == "OPERATOR" {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        403,
+        "ROLE_ESCALATION_FORBIDDEN",
+        "Only a security administrator can grant this staff role",
+    )
+    .with_details(json!({ "role": requested })))
+}
+
+/// `assertGrantableAuthorities`: nobody grants an authority they do not hold; `*` needs `*`.
+fn assert_grantable_authorities(held: &[String], requested: &[String]) -> Result<(), ApiError> {
+    let holds_wildcard = held.iter().any(|authority| authority == "*");
+    let excess: Vec<&String> = requested
+        .iter()
+        .filter(|authority| {
+            if authority.as_str() == "*" {
+                !holds_wildcard
+            } else {
+                !holds_wildcard && !held.iter().any(|entry| entry == *authority)
+            }
+        })
+        .collect();
+    if excess.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        403,
+        "AUTHORITY_ESCALATION_FORBIDDEN",
+        "You cannot grant authorities you do not hold",
+    )
+    .with_details(json!({ "authorities": excess })))
+}
+
+/// `requiresUserApproval`.
+fn requires_user_approval(
+    authorities_map: bool,
+    role: bool,
+    is_maker: bool,
+    is_checker: bool,
+    status_active: bool,
+) -> bool {
+    authorities_map || role || is_maker || is_checker || status_active
+}
+
+/// `assertStaffInvitationCompleted`: activation needs a password and a deliverable e-mail.
+fn assert_staff_invitation_completed(user: &AuthUser) -> Result<(), ApiError> {
+    let has_password = user
+        .password_hash
+        .as_deref()
+        .is_some_and(|value| !value.is_empty());
+    if !has_password || (user.mfa_required && !has_real_email(Some(&user.email))) {
+        return Err(ApiError::new(
+            409,
+            "USER_INVITATION_PENDING",
+            "The invitee has not accepted the invitation yet (no password or deliverable e-mail set by the user)",
+        ));
+    }
+    Ok(())
+}
+
+/// `loadManagedStaffUser`: a staff-only target that is not the caller.
+async fn load_managed_staff_user(
+    state: &AppState,
+    principal: &Principal,
+    raw_id: &str,
+) -> Result<AuthUser, ApiError> {
+    let id = Uuid::parse_str(raw_id)
+        .map_err(|_| ApiError::new(404, "USER_NOT_FOUND", "The user does not exist"))?;
+    let user = load_user_by_id(&state.pools.main, id)
+        .await?
+        .ok_or_else(|| ApiError::new(404, "USER_NOT_FOUND", "The user does not exist"))?;
+    if user.merchant_id.is_some() || status_is_merchant(&user.role) {
+        return Err(ApiError::new(
+            404,
+            "USER_NOT_FOUND",
+            "The user does not exist",
+        ));
+    }
+    if principal
+        .user_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok())
+        == Some(user.id)
+    {
+        return Err(ApiError::new(
+            403,
+            "SELF_MODIFICATION_FORBIDDEN",
+            "You cannot change your own account",
+        ));
+    }
+    Ok(user)
+}
+
+/* ------------------------------------------------------------- body parsers */
+
+fn enum_array(
+    map: &Map<String, Value>,
+    name: &str,
+    options: &[&str],
+    max_items: usize,
+    issues: &mut Issues,
+) -> Option<Vec<String>> {
+    let value = map.get(name)?;
+    let Value::Array(items) = value else {
+        issues.at(
+            &[name],
+            "invalid_type",
+            "Invalid input: expected array, received unknown",
+        );
+        return None;
+    };
+    if items.len() > max_items {
+        issues.at(
+            &[name],
+            "too_big",
+            format!("Too big: expected array to have <={max_items} items"),
+        );
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            Value::String(text) if options.contains(&text.as_str()) => out.push(text.clone()),
+            _ => {
+                issues.at(
+                    &[name, &index.to_string()],
+                    "invalid_value",
+                    format!(
+                        "Invalid option: expected one of {}",
+                        options
+                            .iter()
+                            .map(|option| format!("\"{option}\""))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    ),
+                );
+            }
+        }
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone)]
+struct UserCreateBody {
+    email: String,
+    role: String,
+    authorities_map: Vec<String>,
+    is_maker: bool,
+    is_checker: bool,
+    checklist: Vec<String>,
+}
+
+fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
+    let mut issues = Issues::default();
+    let mut email = None;
+    let mut role = None;
+    let mut authorities_map = Vec::new();
+    let mut is_maker = false;
+    let mut is_checker = false;
+    let mut checklist = Vec::new();
+    if let Some(map) = body_object(body, &mut issues) {
+        reject_unknown(
+            map,
+            &[
+                "email",
+                "role",
+                "authoritiesMap",
+                "isMaker",
+                "isChecker",
+                "checklist",
+            ],
+            &mut issues,
+        );
+        email = required_string(map, "email", &mut issues).filter(|value| {
+            if is_email(value) {
+                true
+            } else {
+                issues.invalid_email(&["email"]);
+                false
+            }
+        });
+        role = map.get("role").and_then(Value::as_str).map(str::to_owned);
+        match map.get("role") {
+            None => issues.at(
+                &["role"],
+                "invalid_type",
+                "Invalid input: expected string, received undefined",
+            ),
+            Some(Value::String(value)) if STAFF_ROLES.contains(&value.as_str()) => {}
+            _ => issues.at(
+                &["role"],
+                "invalid_value",
+                "Invalid option: expected one of \"GATEWAY_ADMIN\"|\"SECURITY_ADMIN\"|\"FINANCE\"|\"OPERATOR\"|\"COMPLIANCE\"|\"MLRO\"|\"SUPPORT\"",
+            ),
+        }
+        authorities_map = string_array(map, "authoritiesMap", 60, &mut issues).unwrap_or_default();
+        is_maker = optional_bool(map, "isMaker", false, &mut issues);
+        is_checker = optional_bool(map, "isChecker", false, &mut issues);
+        checklist = enum_array(map, "checklist", &USER_CREATE_CHECKLIST, 10, &mut issues)
+            .unwrap_or_default();
+    }
+    issues.finish()?;
+    match (email, role) {
+        (Some(email), Some(role)) if STAFF_ROLES.contains(&role.as_str()) => Ok(UserCreateBody {
+            email,
+            role,
+            authorities_map,
+            is_maker,
+            is_checker,
+            checklist,
+        }),
+        _ => Err(ApiError::new(400, "INVALID_BODY", "Invalid request data")),
+    }
+}
+
+struct UserInviteBody {
+    checklist: Vec<String>,
+}
+
+fn parse_user_invite(body: Option<&Value>) -> Result<UserInviteBody, ApiError> {
+    let mut issues = Issues::default();
+    let mut checklist = Vec::new();
+    match body {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            reject_unknown(map, &["checklist"], &mut issues);
+            checklist = enum_array(map, "checklist", &USER_INVITE_CHECKLIST, 10, &mut issues)
+                .unwrap_or_default();
+        }
+        Some(other) => {
+            issues.at(
+                &[],
+                "invalid_type",
+                format!(
+                    "Invalid input: expected object, received {}",
+                    json_type(other)
+                ),
+            );
+        }
+    }
+    issues.finish()?;
+    Ok(UserInviteBody { checklist })
+}
+
+struct UserPatchBody {
+    id: Option<String>,
+    authorities_map: Option<Vec<String>>,
+    role: Option<String>,
+    status: Option<String>,
+    is_maker: Option<bool>,
+    is_checker: Option<bool>,
+    checklist: Vec<String>,
+    /// The ordered `payloadDiffJson` for an approval (`{...body}` in TS).
+    payload: Map<String, Value>,
+}
+
+fn parse_user_patch(
+    body: Option<&Value>,
+    with_id: bool,
+    with_flags: bool,
+) -> Result<UserPatchBody, ApiError> {
+    let mut issues = Issues::default();
+    let mut id = None;
+    let mut authorities_map = None;
+    let mut role = None;
+    let mut status = None;
+    let mut is_maker = None;
+    let mut is_checker = None;
+    let mut checklist = Vec::new();
+    let mut checklist_present = false;
+    if let Some(map) = body_object(body, &mut issues) {
+        checklist_present = map.contains_key("checklist");
+        let mut allowed = vec!["authoritiesMap", "role", "status", "checklist"];
+        if with_id {
+            allowed.push("id");
+        }
+        if with_flags {
+            allowed.push("isMaker");
+            allowed.push("isChecker");
+        }
+        reject_unknown(map, &allowed, &mut issues);
+        if with_id {
+            id = required_string(map, "id", &mut issues)
+                .filter(|value| string_len(value, "id", Some(1), Some(64), &mut issues));
+        }
+        authorities_map = string_array(map, "authoritiesMap", 60, &mut issues);
+        role = map.get("role").and_then(Value::as_str).map(str::to_owned);
+        match map.get("role") {
+            None => {}
+            Some(Value::String(value)) if STAFF_ROLES.contains(&value.as_str()) => {}
+            _ => issues.at(
+                &["role"],
+                "invalid_value",
+                "Invalid option: expected one of \"GATEWAY_ADMIN\"|\"SECURITY_ADMIN\"|\"FINANCE\"|\"OPERATOR\"|\"COMPLIANCE\"|\"MLRO\"|\"SUPPORT\"",
+            ),
+        }
+        status = map.get("status").and_then(Value::as_str).map(str::to_owned);
+        match map.get("status") {
+            None => {}
+            Some(Value::String(value)) if USER_STATUSES.contains(&value.as_str()) => {}
+            _ => issues.at(
+                &["status"],
+                "invalid_value",
+                "Invalid option: expected one of \"INVITED\"|\"ACTIVE\"|\"SUSPENDED\"|\"DISABLED\"",
+            ),
+        }
+        if with_flags {
+            is_maker = map
+                .get("isMaker")
+                .map(|_| optional_bool(map, "isMaker", false, &mut issues));
+            is_checker = map
+                .get("isChecker")
+                .map(|_| optional_bool(map, "isChecker", false, &mut issues));
+        }
+        checklist = enum_array(map, "checklist", &USER_PATCH_CHECKLIST, 10, &mut issues)
+            .unwrap_or_default();
+    }
+    issues.finish()?;
+
+    // `payloadDiffJson` for the approval: PATCH /users sends the whole validated body; PATCH
+    // /users/:id sends the filtered `{authoritiesMap?, role?, status: "ACTIVE"?, checklist}`.
+    let mut payload = Map::new();
+    if with_id {
+        if let Some(id) = &id {
+            payload.insert("id".to_owned(), Value::String(id.clone()));
+        }
+    }
+    if let Some(authorities) = &authorities_map {
+        payload.insert("authoritiesMap".to_owned(), json!(authorities));
+    }
+    if let Some(role) = &role {
+        payload.insert("role".to_owned(), Value::String(role.clone()));
+    }
+    if with_id && status.as_deref() == Some("ACTIVE") {
+        payload.insert("status".to_owned(), Value::String("ACTIVE".to_owned()));
+    }
+    if with_flags {
+        if let Some(value) = is_maker {
+            payload.insert("isMaker".to_owned(), Value::Bool(value));
+        }
+        if let Some(value) = is_checker {
+            payload.insert("isChecker".to_owned(), Value::Bool(value));
+        }
+    }
+    if !with_id || checklist_present {
+        payload.insert(
+            "checklist".to_owned(),
+            Value::Array(
+                checklist
+                    .iter()
+                    .map(|item| Value::String(item.clone()))
+                    .collect(),
+            ),
+        );
+    }
+
+    Ok(UserPatchBody {
+        id,
+        authorities_map,
+        role,
+        status,
+        is_maker,
+        is_checker,
+        checklist,
+        payload,
+    })
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// `body_object` is private to the auth module; this small mirror keeps the paths identical.
+fn body_object<'a>(body: Option<&'a Value>, issues: &mut Issues) -> Option<&'a Map<String, Value>> {
+    match body {
+        Some(Value::Object(map)) => Some(map),
+        Some(other) => {
+            issues.at(
+                &[],
+                "invalid_type",
+                format!(
+                    "Invalid input: expected object, received {}",
+                    json_type(other)
+                ),
+            );
+            None
+        }
+        None => {
+            issues.at(
+                &[],
+                "invalid_type",
+                "Invalid input: expected object, received undefined",
+            );
+            None
+        }
+    }
+}
+
+struct AdminAcceptInvitationBody {
+    token: String,
+    password: String,
+    phone: Option<String>,
+}
+
+fn parse_admin_accept_invitation(
+    body: Option<&Value>,
+) -> Result<AdminAcceptInvitationBody, ApiError> {
+    let mut issues = Issues::default();
+    let mut token = None;
+    let mut password = None;
+    let mut phone = None;
+    if let Some(map) = body_object(body, &mut issues) {
+        reject_unknown(map, &["token", "password", "phone"], &mut issues);
+        token = required_string(map, "token", &mut issues)
+            .filter(|value| string_len(value, "token", Some(16), Some(256), &mut issues));
+        password = required_string(map, "password", &mut issues)
+            .filter(|value| string_len(value, "password", Some(12), Some(128), &mut issues));
+        if let Some(value) = optional_string(map, "phone", &mut issues) {
+            let trimmed = value.trim();
+            if !phone_shape(trimmed) {
+                issues.at(
+                    &["phone"],
+                    "invalid_format",
+                    "Invalid string: must match pattern /^\\+?[0-9 ()-]{6,20}$/",
+                );
+            } else {
+                phone = Some(trimmed.to_owned());
+            }
+        }
+    }
+    issues.finish()?;
+    match (token, password) {
+        (Some(token), Some(password)) => Ok(AdminAcceptInvitationBody {
+            token,
+            password,
+            phone,
+        }),
+        _ => Err(ApiError::new(400, "INVALID_BODY", "Invalid request data")),
+    }
+}
+
+/// `^\+?[0-9 ()-]{6,20}$`.
+fn phone_shape(value: &str) -> bool {
+    let body = value.strip_prefix('+').unwrap_or(value);
+    (6..=20).contains(&body.chars().count())
+        && body.chars().all(|character| {
+            character.is_ascii_digit() || matches!(character, ' ' | '(' | ')' | '-')
+        })
+}
+
+/// `phone.replace(/[\s()-]/g, "")` (the admin variant keeps dots).
+fn normalize_admin_phone(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_whitespace() && !matches!(character, '(' | ')' | '-'))
+        .collect()
+}
+
+/* -------------------------------------------------------------- auth routes */
+
+fn login_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match login(state, request, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::OK, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn login(
+    state: &AppState,
+    request: &HttpRequest,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let body = parse_login(body.as_ref())?;
+    let is_email = body.identifier.contains('@');
+    let identifier = if is_email {
+        body.identifier.trim().to_lowercase()
+    } else {
+        body.identifier.trim().to_owned()
+    };
+    let ip = http::client_ip(request);
+    assert_login_allowed(&identifier, ip.as_deref())?;
+    let found = find_login_user(&state.pools.main, &identifier, is_email, false).await?;
+    let staff_user =
+        found.filter(|user| user.merchant_id.is_none() && !status_is_merchant(&user.role));
+    let password_ok = verify_password_or_dummy(
+        &body.password,
+        staff_user
+            .as_ref()
+            .and_then(|user| user.password_hash.as_deref()),
+    );
+    let Some(user) = staff_user.filter(|_| password_ok) else {
+        record_login_failure(&identifier, ip.as_deref());
+        return Err(ApiError::new(
+            401,
+            "INVALID_CREDENTIALS",
+            "The supplied credentials are not valid",
+        ));
+    };
+    if user.status != "ACTIVE" {
+        return Err(ApiError::new(
+            403,
+            "ACCOUNT_NOT_ACTIVE",
+            "The account is not active",
+        ));
+    }
+    record_login_success(&identifier, ip.as_deref());
+    if user.mfa_required {
+        let now = Utc::now();
+        let mut connection = state
+            .pools
+            .main
+            .acquire()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let issued = issue_login_challenge(
+            &mut connection,
+            &state.pools.main,
+            &user,
+            ip,
+            AuthChannel::Admin,
+            now,
+        )
+        .await?;
+        return Ok(issued.to_json());
+    }
+    build_admin_session(state, &user, false)
+}
+
+fn mfa_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match mfa(state, request, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::OK, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn mfa(
+    state: &AppState,
+    request: &HttpRequest,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let body = parse_mfa_verify(body.as_ref(), true)?;
+    let Some(challenge_id) = body.challenge_id else {
+        return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+    };
+    let ip = http::client_ip(request);
+    assert_mfa_allowed(ip.as_deref())?;
+    let now = Utc::now();
+    let mut connection = state
+        .pools
+        .main
+        .acquire()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let verified = verify_mfa_challenge(
+        &mut connection,
+        &challenge_id,
+        &body.code,
+        AuthChannel::Admin,
+        MfaPurpose::LoginMfa,
+        now,
+    )
+    .await;
+    let user_id = match verified {
+        Ok(user_id) => user_id,
+        Err(error) => {
+            record_mfa_failure(ip.as_deref());
+            return Err(error);
+        }
+    };
+    let user = load_user_by_id(&state.pools.main, user_id).await?;
+    let user = user
+        .filter(|user| {
+            user.status == "ACTIVE" && user.merchant_id.is_none() && !status_is_merchant(&user.role)
+        })
+        .ok_or_else(|| ApiError::new(403, "ACCOUNT_NOT_ACTIVE", "The account is not active"))?;
+    build_admin_session(state, &user, true)
+}
+
+fn mfa_resend_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match mfa_resend(state, request, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::OK, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn mfa_resend(
+    state: &AppState,
+    request: &HttpRequest,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let challenge_id = parse_mfa_resend(body.as_ref())?;
+    let ip = http::client_ip(request);
+    assert_mfa_allowed(ip.as_deref())?;
+    let invalid = || {
+        ApiError::new(
+            400,
+            "MFA_CHALLENGE_INVALID",
+            "The verification challenge is no longer valid. Sign in again",
+        )
+    };
+    let row = sqlx::query(
+        "SELECT id, user_id, channel, purpose, consumed_at, expires_at
+           FROM mfa_challenges WHERE id = $1",
+    )
+    .bind(challenge_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let Some(row) = row else {
+        record_mfa_failure(ip.as_deref());
+        return Err(invalid());
+    };
+    let id: Uuid = row
+        .try_get("id")
+        .map_err(crate::routes::common::database_error)?;
+    let user_id: Uuid = row
+        .try_get("user_id")
+        .map_err(crate::routes::common::database_error)?;
+    let channel: String = row
+        .try_get("channel")
+        .map_err(crate::routes::common::database_error)?;
+    let purpose: String = row
+        .try_get("purpose")
+        .map_err(crate::routes::common::database_error)?;
+    let consumed_at: Option<chrono::NaiveDateTime> = row
+        .try_get("consumed_at")
+        .map_err(crate::routes::common::database_error)?;
+    let expires_at: chrono::NaiveDateTime = row
+        .try_get("expires_at")
+        .map_err(crate::routes::common::database_error)?;
+    let now = Utc::now();
+    if channel != "ADMIN" || purpose != "LOGIN_MFA" || consumed_at.is_some() {
+        record_mfa_failure(ip.as_deref());
+        return Err(invalid());
+    }
+    if expires_at <= now.naive_utc() {
+        record_mfa_failure(ip.as_deref());
+        return Err(invalid());
+    }
+    let user = load_user_by_id(&state.pools.main, user_id).await?;
+    let Some(user) = user else {
+        record_mfa_failure(ip.as_deref());
+        return Err(invalid());
+    };
+    if !user.mfa_required
+        || user.status != "ACTIVE"
+        || user.merchant_id.is_some()
+        || status_is_merchant(&user.role)
+    {
+        record_mfa_failure(ip.as_deref());
+        return Err(invalid());
+    }
+    let mut tx = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let issued = issue_login_challenge(
+        &mut tx,
+        &state.pools.main,
+        &user,
+        ip.clone(),
+        AuthChannel::Admin,
+        now,
+    )
+    .await?;
+    let actor = actor_for_user(user.id, &user.role, None);
+    write_audit_on(
+        &mut tx,
+        &actor,
+        state.pools.audit.is_some(),
+        "ADMIN_MFA_CHALLENGE_RESENT",
+        "USER",
+        &user.id.to_string(),
+        json!({ "challengeId": id }),
+        json!({ "challengeId": issued.challenge_id, "ip": ip }),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    Ok(issued.to_json())
+}
+
+fn password_forgot_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match password_forgot(state, request, body).await {
+            Ok(()) => json_response(
+                ntex::http::StatusCode::ACCEPTED,
+                &json!({ "accepted": true }),
+            ),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn password_forgot(
+    state: &AppState,
+    request: &HttpRequest,
+    body: Option<Value>,
+) -> Result<(), ApiError> {
+    let email = parse_email_only(body.as_ref())?;
+    request_password_reset(
+        &state.pools.main,
+        &email,
+        AuthChannel::Admin,
+        http::client_ip(request),
+        Utc::now(),
+    )
+    .await
+}
+
+fn password_reset_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match password_reset(state, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::OK, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn password_reset(state: &AppState, body: Option<Value>) -> Result<Value, ApiError> {
+    let body = parse_password_reset(body.as_ref(), 12)?;
+    let user_id = reset_password_with_code(
+        &state.pools.main,
+        &body.email,
+        &body.code,
+        &body.new_password,
+        AuthChannel::Admin,
+        Utc::now(),
+    )
+    .await?;
+    let actor = actor_for_user(user_id, "GATEWAY_ADMIN", None);
+    audit_standalone(
+        state,
+        &actor,
+        "ADMIN_PASSWORD_RESET",
+        "USER",
+        &user_id.to_string(),
+        json!({}),
+        json!({ "sessionsInvalidated": true }),
+    )
+    .await?;
+    Ok(json!({ "reset": true, "loginRequired": true }))
+}
+
+fn logout_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    _payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let Some(principal) = principal else {
+            return http::error_response(
+                request,
+                ApiError::new(
+                    401,
+                    "AUTH_REQUIRED",
+                    "A bearer token is required for this endpoint",
+                ),
+            );
+        };
+        match crate::auth::revoke_principal_session(&state.auth, principal, Utc::now()).await {
+            Ok(()) => json_response(ntex::http::StatusCode::OK, &json!({ "revoked": true })),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+fn accept_invitation_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match accept_invitation(state, request, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::OK, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn accept_invitation(
+    state: &AppState,
+    request: &HttpRequest,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let body = parse_admin_accept_invitation(body.as_ref())?;
+    let ip = http::client_ip(request).unwrap_or_else(|| "unknown".to_owned());
+    assert_scope_not_throttled("staff-invite-ip", &ip)?;
+    let token_hash = crate::routes::merchant::auth_writes::hash_invitation_token(&body.token);
+    let now = Utc::now();
+    let row = sqlx::query(
+        "SELECT id, email, role::text AS role FROM users
+          WHERE invitation_token_hash = $1 AND status = 'INVITED'::\"UserStatus\"
+            AND invitation_expires_at > $2 AND merchant_id IS NULL
+          ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(&token_hash)
+    .bind(now.naive_utc())
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let Some(row) = row else {
+        record_scope_failure("staff-invite-ip", &ip, STAFF_INVITE_IP_POLICY);
+        return Err(ApiError::new(
+            400,
+            "INVITATION_INVALID",
+            "The invitation is invalid or has expired",
+        ));
+    };
+    let user_id: Uuid = row
+        .try_get("id")
+        .map_err(crate::routes::common::database_error)?;
+    let email: String = row
+        .try_get("email")
+        .map_err(crate::routes::common::database_error)?;
+    let role: String = row
+        .try_get("role")
+        .map_err(crate::routes::common::database_error)?;
+    if status_is_merchant(&role) {
+        record_scope_failure("staff-invite-ip", &ip, STAFF_INVITE_IP_POLICY);
+        return Err(ApiError::new(
+            400,
+            "INVITATION_INVALID",
+            "The invitation is invalid or has expired",
+        ));
+    }
+    let phone = body.phone.as_deref().map(normalize_admin_phone);
+    if let Some(phone) = &phone {
+        let taken: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE phone = $1 AND id <> $2 LIMIT 1")
+                .bind(phone)
+                .bind(user_id)
+                .fetch_optional(&state.pools.main)
+                .await
+                .map_err(crate::routes::common::database_error)?;
+        if taken.is_some() {
+            return Err(ApiError::new(
+                409,
+                "PHONE_UNAVAILABLE",
+                "This phone number cannot be used for sign-in codes",
+            ));
+        }
+    }
+    let password_hash = hash_password(&body.password)?;
+    let mut tx = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let consumed = sqlx::query(
+        "UPDATE users SET password_hash = $2, phone = $3, invitation_token_hash = NULL,
+                invitation_expires_at = NULL, updated_at = $4
+          WHERE id = $1 AND invitation_token_hash = $5 AND status = 'INVITED'::\"UserStatus\"",
+    )
+    .bind(user_id)
+    .bind(&password_hash)
+    .bind(phone.as_deref())
+    .bind(now.naive_utc())
+    .bind(&token_hash)
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    if consumed.rows_affected() != 1 {
+        return Err(ApiError::new(
+            400,
+            "INVITATION_INVALID",
+            "The invitation is invalid or has expired",
+        ));
+    }
+    if let Some(phone) = &phone {
+        let identity: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM user_identities
+              WHERE user_id = $1 AND kind = 'PHONE'::\"IdentityKind\" AND identifier_normalized = $2
+              LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(phone)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+        if identity.is_none() {
+            sqlx::query(
+                "INSERT INTO user_identities
+                   (id, created_at, updated_at, user_id, kind, identifier_normalized, verified_at, is_primary)
+                 VALUES ($1, $2, $2, $3, 'PHONE'::\"IdentityKind\", $4, $2, FALSE)",
+            )
+            .bind(pg_types::new_v7())
+            .bind(now.naive_utc())
+            .bind(user_id)
+            .bind(phone)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        }
+    }
+    mark_email_verified(&mut tx, user_id, &email, now).await?;
+    let actor = actor_for_user(user_id, &role, None);
+    write_audit_on(
+        &mut tx,
+        &actor,
+        state.pools.audit.is_some(),
+        "INTERNAL_USER_INVITATION_ACCEPTED",
+        "USER",
+        &user_id.to_string(),
+        json!({ "credentialsSet": false }),
+        json!({
+            "credentialsSet": true,
+            "emailVerified": true,
+            "phoneLast4": phone.as_deref().map(|value| {
+                value.chars().rev().take(4).collect::<Vec<char>>().into_iter().rev().collect::<String>()
+            }),
+        }),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    Ok(json!({ "status": "INVITED", "activationPending": true }))
+}
+
+/* ------------------------------------------------------------ user routes */
+
+fn create_user_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match create_user(state, request, principal, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::CREATED, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn create_user(
+    state: &AppState,
+    _request: &HttpRequest,
+    principal: Option<&Principal>,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let principal = principal.ok_or_else(|| {
+        ApiError::new(
+            401,
+            "AUTH_REQUIRED",
+            "A bearer token is required for this endpoint",
+        )
+    })?;
+    let body = parse_user_create(body.as_ref())?;
+    assert_grantable_staff_role(principal.role.as_deref(), &body.role)?;
+    assert_grantable_authorities(&principal.authorities, &body.authorities_map)?;
+    let (actor_id, actor_role) = approval_actor(principal)?;
+    let email = normalize_email(&body.email);
+    let now = Utc::now();
+    let wants_flags = body.is_maker || body.is_checker;
+    let mut tx = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let user_id = pg_types::new_v7();
+    sqlx::query(
+        "INSERT INTO users
+           (id, created_at, updated_at, merchant_id, email, phone, password_hash, role,
+            authorities_map, app_scope_ids, is_maker, is_checker, mfa_required, status, invited_by)
+         VALUES ($1, $2, $2, NULL, $3, NULL, NULL, $4::\"UserRole\", $5::jsonb, NULL, FALSE, FALSE,
+                 TRUE, 'INVITED'::\"UserStatus\", $6)",
+    )
+    .bind(user_id)
+    .bind(now.naive_utc())
+    .bind(&email)
+    .bind(&body.role)
+    .bind(json!(body.authorities_map))
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    issue_staff_invitation(&mut tx, user_id, &email, now).await?;
+    let mut approval_id = None;
+    if wants_flags {
+        let approval = create_approval_on(
+            &mut tx,
+            actor_id,
+            "USER",
+            &user_id.to_string(),
+            json!({
+                "isMaker": body.is_maker,
+                "isChecker": body.is_checker,
+                "checklist": body.checklist,
+            }),
+            None,
+            "STANDARD",
+            None,
+            Some(now + Duration::days(7)),
+            "PENDING_REVIEW",
+        )
+        .await?;
+        approval_id = Some(approval);
+    }
+    tx.commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+
+    let audit_actor = actor_for_user(actor_id, &actor_role, None);
+    audit_standalone(
+        state,
+        &audit_actor,
+        "INTERNAL_USER_INVITED",
+        "USER",
+        &user_id.to_string(),
+        json!({}),
+        json!({
+            "email": email,
+            "role": body.role,
+            "checklist": body.checklist,
+        }),
+    )
+    .await?;
+
+    let mut response = json!({
+        "id": user_id,
+        "email": email,
+        "role": body.role,
+        "status": "INVITED",
+        "invitationSent": true,
+    });
+    if let Some(approval_id) = approval_id {
+        if let Some(object) = response.as_object_mut() {
+            object.insert("approvalRequestId".to_owned(), json!(approval_id));
+            object.insert("approvalStatus".to_owned(), json!("PENDING_REVIEW"));
+        }
+    }
+    Ok(response)
+}
+
+fn invite_user_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match invite_user(state, request, principal, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::OK, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn invite_user(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let principal = principal.ok_or_else(|| {
+        ApiError::new(
+            401,
+            "AUTH_REQUIRED",
+            "A bearer token is required for this endpoint",
+        )
+    })?;
+    let body = parse_user_invite(body.as_ref())?;
+    let raw_id = last_path_parameter(request.path(), 1);
+    if !is_invite_id(&raw_id) {
+        return Err(
+            ApiError::new(400, "INVALID_BODY", "Invalid request data").with_details(
+                json!([{ "path": ["id"], "code": "invalid_format", "message": "Invalid string" }]),
+            ),
+        );
+    }
+    let user = load_managed_staff_user(state, principal, &raw_id).await?;
+    if user.status != "INVITED" {
+        return Err(ApiError::new(
+            409,
+            "USER_NOT_INVITED",
+            "Only a user that has not been activated can be invited again",
+        ));
+    }
+    let (actor_id, actor_role) = approval_actor(principal)?;
+    let now = Utc::now();
+    let credentials_set = user
+        .password_hash
+        .as_deref()
+        .is_some_and(|value| !value.is_empty());
+    let mut tx = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let expires_at = issue_staff_invitation(&mut tx, user.id, &user.email, now).await?;
+    let audit_actor = actor_for_user(actor_id, &actor_role, None);
+    write_audit_on(
+        &mut tx,
+        &audit_actor,
+        state.pools.audit.is_some(),
+        "INTERNAL_USER_REINVITED",
+        "USER",
+        &user.id.to_string(),
+        json!({ "credentialsSet": credentials_set }),
+        json!({
+            "invitationExpiresAt": iso_naive(expires_at.naive_utc()),
+            "checklist": body.checklist,
+        }),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    Ok(json!({
+        "id": user.id,
+        "status": user.status,
+        "invitationSent": true,
+        "invitationExpiresAt": iso_naive(expires_at.naive_utc()),
+    }))
+}
+
+fn patch_user_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match patch_user(state, request, principal, body).await {
+            Ok(response) => response,
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn patch_user(
+    state: &AppState,
+    _request: &HttpRequest,
+    principal: Option<&Principal>,
+    body: Option<Value>,
+) -> Result<HttpResponse, ApiError> {
+    let principal = principal.ok_or_else(|| {
+        ApiError::new(
+            401,
+            "AUTH_REQUIRED",
+            "A bearer token is required for this endpoint",
+        )
+    })?;
+    let body = parse_user_patch(body.as_ref(), true, true)?;
+    let raw_id = body
+        .id
+        .clone()
+        .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "Invalid request data"))?;
+    let user = load_managed_staff_user(state, principal, &raw_id).await?;
+    let (actor_id, actor_role) = approval_actor(principal)?;
+    if let Some(authorities) = &body.authorities_map {
+        assert_grantable_authorities(&principal.authorities, authorities)?;
+    }
+    let is_active = body.status.as_deref() == Some("ACTIVE");
+    if requires_user_approval(
+        body.authorities_map.is_some(),
+        body.role.is_some(),
+        body.is_maker.is_some(),
+        body.is_checker.is_some(),
+        is_active,
+    ) {
+        let now = Utc::now();
+        let mut connection = state
+            .pools
+            .main
+            .acquire()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let approval_id = create_approval_on(
+            &mut connection,
+            actor_id,
+            "USER",
+            &user.id.to_string(),
+            Value::Object(body.payload.clone()),
+            None,
+            "STANDARD",
+            None,
+            Some(now + Duration::days(7)),
+            "PENDING_REVIEW",
+        )
+        .await?;
+        return Ok(json_response(
+            ntex::http::StatusCode::ACCEPTED,
+            &json!({
+                "status": "PENDING_REVIEW",
+                "approvalRequestId": approval_id,
+            }),
+        ));
+    }
+    let updated = apply_user_update(state, &user, &body).await?;
+    if body.status.is_some() {
+        let audit_actor = actor_for_user(actor_id, &actor_role, None);
+        audit_standalone(
+            state,
+            &audit_actor,
+            "ADMIN_USER_STATUS_UPDATED",
+            "USER",
+            &user.id.to_string(),
+            json!({ "status": user.status }),
+            json!({ "status": updated.0, "checklist": body.checklist }),
+        )
+        .await?;
+    }
+    Ok(json_response(
+        ntex::http::StatusCode::OK,
+        &json!({ "id": user.id, "role": updated.1, "status": updated.0 }),
+    ))
+}
+
+fn patch_user_by_id_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match patch_user_by_id(state, request, principal, body).await {
+            Ok(response) => response,
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn patch_user_by_id(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    body: Option<Value>,
+) -> Result<HttpResponse, ApiError> {
+    let principal = principal.ok_or_else(|| {
+        ApiError::new(
+            401,
+            "AUTH_REQUIRED",
+            "A bearer token is required for this endpoint",
+        )
+    })?;
+    let body = parse_user_patch(body.as_ref(), false, false)?;
+    let raw_id = last_path_parameter(request.path(), 1);
+    if !is_invite_id(&raw_id) {
+        return Err(
+            ApiError::new(400, "INVALID_BODY", "Invalid request data").with_details(
+                json!([{ "path": ["id"], "code": "invalid_format", "message": "Invalid string" }]),
+            ),
+        );
+    }
+    let user = load_managed_staff_user(state, principal, &raw_id).await?;
+    let (actor_id, actor_role) = approval_actor(principal)?;
+    if let Some(authorities) = &body.authorities_map {
+        assert_grantable_authorities(&principal.authorities, authorities)?;
+    }
+    let is_active = body.status.as_deref() == Some("ACTIVE");
+    if is_active {
+        assert_staff_invitation_completed(&user)?;
+    }
+    if requires_user_approval(
+        body.authorities_map.is_some(),
+        body.role.is_some(),
+        false,
+        false,
+        is_active,
+    ) {
+        let now = Utc::now();
+        let mut connection = state
+            .pools
+            .main
+            .acquire()
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        let approval_id = create_approval_on(
+            &mut connection,
+            actor_id,
+            "USER",
+            &user.id.to_string(),
+            Value::Object(body.payload.clone()),
+            None,
+            "STANDARD",
+            None,
+            Some(now + Duration::days(7)),
+            "PENDING_REVIEW",
+        )
+        .await?;
+        return Ok(json_response(
+            ntex::http::StatusCode::ACCEPTED,
+            &json!({
+                "status": "PENDING_REVIEW",
+                "approvalRequestId": approval_id,
+            }),
+        ));
+    }
+    let updated = apply_user_update(state, &user, &body).await?;
+    if body.status.is_some() {
+        let audit_actor = actor_for_user(actor_id, &actor_role, None);
+        audit_standalone(
+            state,
+            &audit_actor,
+            "ADMIN_USER_STATUS_UPDATED",
+            "USER",
+            &user.id.to_string(),
+            json!({ "status": user.status }),
+            json!({ "status": updated.0, "checklist": body.checklist }),
+        )
+        .await?;
+    }
+    Ok(json_response(
+        ntex::http::StatusCode::OK,
+        &json!({ "id": user.id, "role": updated.1, "status": updated.0 }),
+    ))
+}
+
+/// The direct (restrictive) update: only the fields the approval gate did not catch, plus the
+/// `@updatedAt` bump. Returns `(status, role)` of the updated row.
+async fn apply_user_update(
+    state: &AppState,
+    user: &AuthUser,
+    body: &UserPatchBody,
+) -> Result<(String, String), ApiError> {
+    let mut builder: sqlx::QueryBuilder<sqlx::Postgres> =
+        sqlx::QueryBuilder::new("UPDATE users SET updated_at = ");
+    builder.push_bind(Utc::now().naive_utc());
+    if let Some(authorities) = &body.authorities_map {
+        builder.push(", authorities_map = ");
+        builder.push_bind(json!(authorities));
+    }
+    if let Some(role) = &body.role {
+        builder.push(", role = ");
+        builder.push_bind(role.clone());
+        builder.push("::\"UserRole\"");
+    }
+    if let Some(status) = &body.status {
+        builder.push(", status = ");
+        builder.push_bind(status.clone());
+        builder.push("::\"UserStatus\"");
+    }
+    if let Some(is_maker) = body.is_maker {
+        builder.push(", is_maker = ");
+        builder.push_bind(is_maker);
+    }
+    if let Some(is_checker) = body.is_checker {
+        builder.push(", is_checker = ");
+        builder.push_bind(is_checker);
+    }
+    builder.push(" WHERE id = ");
+    builder.push_bind(user.id);
+    builder.push(" RETURNING status::text AS status, role::text AS role");
+    let row = builder
+        .build()
+        .fetch_one(&state.pools.main)
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    Ok((
+        row.try_get("status")
+            .map_err(crate::routes::common::database_error)?,
+        row.try_get("role")
+            .map_err(crate::routes::common::database_error)?,
+    ))
+}
+
+/// The last `offset`-th path segment (`/users/<id>/invite` → 2, `/users/<id>` → 1).
+fn last_path_parameter(path: &str, offset: usize) -> String {
+    let segments: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    let index = segments.len().saturating_sub(1 + offset);
+    segments.get(index).copied().unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::merchant::auth_writes::{
+        admin_user_info, app_scope_ids_from_value, authorities_from_map,
+        build_admin_ui_authorities_map,
+    };
+
+    #[test]
+    fn staff_roles_are_the_seven_ts_values() {
+        assert_eq!(STAFF_ROLES.len(), 7);
+        assert_eq!(STAFF_ROLES[0], "GATEWAY_ADMIN");
+        assert_eq!(STAFF_ROLES[6], "SUPPORT");
+    }
+
+    #[test]
+    fn role_escalation_rules_match_the_ts_guard() {
+        assert!(assert_grantable_staff_role(Some("SECURITY_ADMIN"), "FINANCE").is_ok());
+        assert!(assert_grantable_staff_role(Some("FINANCE"), "FINANCE").is_ok());
+        assert!(assert_grantable_staff_role(Some("COMPLIANCE"), "SUPPORT").is_ok());
+        assert!(assert_grantable_staff_role(Some("COMPLIANCE"), "OPERATOR").is_ok());
+        let error = assert_grantable_staff_role(Some("COMPLIANCE"), "FINANCE").expect_err("denied");
+        assert_eq!(error.status, 403);
+        assert_eq!(error.code, "ROLE_ESCALATION_FORBIDDEN");
+        assert_eq!(
+            error
+                .details
+                .as_ref()
+                .and_then(|details| details.get("role")),
+            Some(&json!("FINANCE"))
+        );
+    }
+
+    #[test]
+    fn authority_escalation_rules_match_the_ts_guard() {
+        let held = vec!["user:write".to_owned(), "merchant:read".to_owned()];
+        assert!(assert_grantable_authorities(&held, &["user:write".to_owned()]).is_ok());
+        let error = assert_grantable_authorities(
+            &held,
+            &["user:write".to_owned(), "finance:write".to_owned()],
+        )
+        .expect_err("denied");
+        assert_eq!(error.code, "AUTHORITY_ESCALATION_FORBIDDEN");
+        assert_eq!(
+            error
+                .details
+                .as_ref()
+                .and_then(|details| details.get("authorities")),
+            Some(&json!(["finance:write"]))
+        );
+        // `*` needs `*`.
+        assert!(assert_grantable_authorities(&held, &["*".to_owned()]).is_err());
+        let wildcard = vec!["*".to_owned()];
+        assert!(assert_grantable_authorities(&wildcard, &["finance:write".to_owned()]).is_ok());
+        assert!(assert_grantable_authorities(&wildcard, &["*".to_owned()]).is_ok());
+    }
+
+    #[test]
+    fn activation_is_a_maker_checker_change() {
+        assert!(!requires_user_approval(false, false, false, false, false));
+        assert!(requires_user_approval(true, false, false, false, false));
+        assert!(requires_user_approval(false, true, false, false, false));
+        assert!(requires_user_approval(false, false, true, false, false));
+        assert!(requires_user_approval(false, false, false, true, false));
+        assert!(requires_user_approval(false, false, false, false, true));
+        // A restrictive status change is applied directly.
+        assert!(!requires_user_approval(false, false, false, false, false));
+    }
+
+    #[test]
+    fn user_create_body_is_strict_and_defaults_the_arrays() {
+        let body = parse_user_create(Some(&json!({
+            "email": "staff@example.com",
+            "role": "COMPLIANCE",
+        })))
+        .expect("valid");
+        assert_eq!(body.authorities_map, Vec::<String>::new());
+        assert!(!body.is_maker);
+        assert!(body.checklist.is_empty());
+
+        let error = parse_user_create(Some(&json!({
+            "email": "staff@example.com",
+            "role": "COMPLIANCE",
+            "authoritiesMap": ["merchant:read"],
+            "phone": "0910001234",
+        })))
+        .expect_err("strict");
+        assert_eq!(error.code, "INVALID_BODY");
+        let codes: Vec<String> = error
+            .details
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(|issues| {
+                issues
+                    .iter()
+                    .filter_map(|issue| issue.get("code").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(codes.contains(&"unrecognized_keys".to_owned()));
+
+        assert!(parse_user_create(Some(&json!({
+            "email": "not-an-email",
+            "role": "COMPLIANCE",
+        })))
+        .is_err());
+        assert!(parse_user_create(Some(&json!({
+            "email": "staff@example.com",
+            "role": "MERCHANT_ADMIN",
+        })))
+        .is_err());
+        assert!(parse_user_create(Some(&json!({
+            "email": "staff@example.com",
+            "role": "COMPLIANCE",
+            "checklist": ["NOT_A_CHECK"],
+        })))
+        .is_err());
+    }
+
+    #[test]
+    fn patch_payloads_differ_between_the_two_routes() {
+        let whole = parse_user_patch(
+            Some(&json!({
+                "id": "abc",
+                "role": "OPERATOR",
+                "status": "ACTIVE",
+                "isMaker": true,
+                "checklist": ["SELECTION_REVIEWED"],
+            })),
+            true,
+            true,
+        )
+        .expect("valid");
+        assert_eq!(whole.payload.get("id"), Some(&json!("abc")));
+        assert_eq!(whole.payload.get("isMaker"), Some(&json!(true)));
+        assert_eq!(whole.payload.get("status"), Some(&json!("ACTIVE")));
+
+        // Without a checklist key the approval payload omits it (the TS body spread).
+        let bare = parse_user_patch(
+            Some(&json!({"id": "abc", "status": "SUSPENDED"})),
+            true,
+            true,
+        )
+        .expect("valid");
+        assert!(bare.payload.get("checklist").is_none());
+
+        // PATCH /users/:id keeps only ACTIVE status and drops the flags.
+        let filtered = parse_user_patch(
+            Some(&json!({
+                "role": "OPERATOR",
+                "status": "SUSPENDED",
+                "checklist": [],
+            })),
+            false,
+            false,
+        )
+        .expect("valid");
+        assert!(filtered.payload.get("id").is_none());
+        assert!(filtered.payload.get("isMaker").is_none());
+        assert!(filtered.payload.get("status").is_none());
+        assert_eq!(filtered.payload.get("role"), Some(&json!("OPERATOR")));
+
+        // The invite body defaults to no checklist.
+        assert!(parse_user_invite(None).expect("empty").checklist.is_empty());
+        assert!(parse_user_invite(Some(&json!({}))).is_ok());
+        assert!(parse_user_invite(Some(&json!({"extra": 1}))).is_err());
+    }
+
+    #[test]
+    fn admin_accept_invitation_requires_twelve_characters_and_a_valid_phone() {
+        let body = parse_admin_accept_invitation(Some(&json!({
+            "token": "0123456789abcdef",
+            "password": "012345678901",
+            "phone": "+218 91-000-1234",
+        })))
+        .expect("valid");
+        assert_eq!(body.phone.as_deref(), Some("+218 91-000-1234"));
+        assert_eq!(normalize_admin_phone("+218 91-000-1234"), "+218910001234");
+        assert!(parse_admin_accept_invitation(Some(&json!({
+            "token": "0123456789abcdef",
+            "password": "short",
+        })))
+        .is_err());
+        assert!(parse_admin_accept_invitation(Some(&json!({
+            "token": "0123456789abcdef",
+            "password": "012345678901",
+            "phone": "abc",
+        })))
+        .is_err());
+        assert!(phone_shape("0910001234"));
+        assert!(!phone_shape("12345"));
+    }
+
+    #[test]
+    fn admin_projection_includes_ui_keys() {
+        let map = build_admin_ui_authorities_map(&["user:write".to_owned()]);
+        assert_eq!(map.get("user:write"), Some(&json!(true)));
+        assert_eq!(map.get("users_admin.propose"), Some(&json!(true)));
+        let user = AuthUser {
+            id: Uuid::nil(),
+            email: "alice@example.com".to_owned(),
+            phone: None,
+            status: "ACTIVE".to_owned(),
+            role: "COMPLIANCE".to_owned(),
+            merchant_id: None,
+            password_hash: Some("hash".to_owned()),
+            authorities_map: json!(["user:write"]),
+            app_scope_ids: None,
+            is_maker: true,
+            is_checker: false,
+            mfa_required: true,
+        };
+        let info = admin_user_info(&user, &authorities_from_map(&user.authorities_map));
+        assert_eq!(info["name"], "alice");
+        assert_eq!(info["username"], "alice@example.com");
+        assert_eq!(info["authoritiesMap"]["users_admin.propose"], json!(true));
+        assert!(app_scope_ids_from_value(user.app_scope_ids.as_ref()).is_empty());
+    }
+
+    #[test]
+    fn path_parameter_extraction_matches_the_templates() {
+        assert_eq!(
+            last_path_parameter("/internal/admin/users/abc/invite", 1),
+            "abc"
+        );
+        assert_eq!(last_path_parameter("/internal/admin/users/abc", 0), "abc");
+        assert_eq!(last_path_parameter("/internal/admin/users", 3), "");
+        assert!(is_invite_id("abc-123"));
+        assert!(!is_invite_id("abc/123"));
+    }
+
+    #[test]
+    fn invitation_completion_requires_a_password() {
+        let mut user = AuthUser {
+            id: Uuid::nil(),
+            email: "alice@example.com".to_owned(),
+            phone: None,
+            status: "INVITED".to_owned(),
+            role: "COMPLIANCE".to_owned(),
+            merchant_id: None,
+            password_hash: None,
+            authorities_map: json!([]),
+            app_scope_ids: None,
+            is_maker: false,
+            is_checker: false,
+            mfa_required: true,
+        };
+        assert_eq!(
+            assert_staff_invitation_completed(&user)
+                .expect_err("pending")
+                .code,
+            "USER_INVITATION_PENDING"
+        );
+        user.password_hash = Some("$2b$12$x".to_owned());
+        assert!(assert_staff_invitation_completed(&user).is_ok());
+        user.email = "alice@pending.payment-gateway.local".to_owned();
+        assert!(assert_staff_invitation_completed(&user).is_err());
+        user.mfa_required = false;
+        assert!(assert_staff_invitation_completed(&user).is_ok());
+    }
+
+    #[test]
+    fn invite_uses_the_shared_optional_helpers() {
+        assert!(!optional_bool(
+            &Map::new(),
+            "isMaker",
+            false,
+            &mut Issues::default()
+        ));
+        let mut issues = Issues::default();
+        let values = string_array(
+            &json!({"authoritiesMap": ["a", "b"]})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            "authoritiesMap",
+            60,
+            &mut issues,
+        )
+        .unwrap_or_default();
+        assert_eq!(values, vec!["a".to_owned(), "b".to_owned()]);
+        assert!(issues.finish().is_ok());
+        // `iso_naive` keeps the JS three-digit milliseconds.
+        assert_eq!(
+            iso_naive(
+                chrono::NaiveDate::from_ymd_opt(2026, 11, 28)
+                    .and_then(|date| date.and_hms_milli_opt(1, 2, 3, 45))
+                    .expect("date")
+            ),
+            "2026-11-28T01:02:03.045Z"
+        );
+    }
+}

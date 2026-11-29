@@ -104,6 +104,21 @@ pub fn routes() -> Vec<MountedRoute> {
             &["attempt:read"],
             detail_handler,
         ),
+        MountedRoute {
+            policy: Policy::new(
+                "POST",
+                "/internal/admin/attempts/:id/inquire",
+                Channel::Admin,
+                Authn::Session,
+                "core-back/api/internal/admin.ts:12797",
+            )
+            .authorities(&["attempt:inquire"])
+            .body(BodyRule::Json {
+                limit: pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT,
+            }),
+            handler: Handler::Custom(inquire_handler),
+            guard: PrincipalGuard::Staff,
+        },
     ]
 }
 
@@ -855,5 +870,178 @@ fn result_response(request: &HttpRequest, result: Result<Value, ApiError>) -> Ht
     match result {
         Ok(value) => json_ok(&value),
         Err(error) => crate::http::error_response(request, error),
+    }
+}
+// ---------------------------------------------------------------- inquiries
+
+const INQUIRY_CHECKLIST: [&str; 3] = [
+    "INQUIRY_ELIGIBILITY_VERIFIED",
+    "PAYMENT_STATE_REVIEWED",
+    "GATEWAY_CONTACT_CONFIRMED",
+];
+
+/// `POST /internal/admin/attempts/:id/inquire` (`admin.ts:12797`).
+fn inquire_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match inquire_inner(state, request, principal, payload).await {
+            Ok(response) => response,
+            Err(error) => crate::http::error_response(request, error),
+        }
+    })
+}
+
+async fn inquire_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let id = require_uuid_param(
+        request.path().rsplit('/').next(),
+        "PAYMENT_ATTEMPT_NOT_FOUND",
+        "The payment attempt does not exist",
+    )?;
+    let body =
+        crate::routes::common::json_body(payload, pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT)
+            .await?;
+    let map = body.as_object().cloned().unwrap_or_default();
+    for key in map.keys() {
+        if !matches!(key.as_str(), "reason" | "checklist") {
+            return Err(ApiError::new(
+                400,
+                "INVALID_BODY",
+                "Invalid request data",
+            )
+            .with_details(json!([{ "path": [key], "code": "unrecognized_keys", "message": "Unrecognized key" }])));
+        }
+    }
+    let reason = match map.get("reason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            if !(10..=500).contains(&trimmed.chars().count()) {
+                return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+            }
+            Some(trimmed.to_owned())
+        }
+        Some(_) => return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data")),
+    };
+    let checklist: Vec<String> = map
+        .get("checklist")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|entry| INQUIRY_CHECKLIST.contains(entry))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let row = sqlx::query(
+        "SELECT pa.status::text AS status, pa.terminal_at,
+                COALESCE(gs.supports_status_check, false) AS supports_status_check
+           FROM payment_attempts pa
+           LEFT JOIN gateway_versions gv ON gv.id = pa.gateway_version_id
+           LEFT JOIN gateway_settings gs ON gs.gateway_version_id = gv.id
+          WHERE pa.id = $1::uuid",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(super::support::database_error)?
+    .ok_or_else(|| {
+        ApiError::new(
+            404,
+            "PAYMENT_ATTEMPT_NOT_FOUND",
+            "The payment attempt does not exist",
+        )
+    })?;
+    let status: String = row.try_get("status").unwrap_or_default();
+    let terminal_at: Option<chrono::NaiveDateTime> = row.try_get("terminal_at").ok().flatten();
+    let supports: bool = row.try_get("supports_status_check").unwrap_or(false);
+    let (eligible, reason_code) = inquiry_eligibility(None, Some(&status), terminal_at, supports);
+    if !eligible {
+        return Err(ApiError::new(
+            409,
+            "ATTEMPT_NOT_INQUIRABLE",
+            inquiry_skip_message(&reason_code),
+        )
+        .with_details(json!({ "reason": reason_code })));
+    }
+
+    let actor = crate::routes::write_support::AuditActor::from_request(principal, request)?;
+    let next_check_at = Utc::now().naive_utc() + Duration::seconds(1);
+    let mut tx = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(super::support::database_error)?;
+    let changed = sqlx::query(
+        "UPDATE payment_attempts
+            SET status = 'VERIFYING'::\"AttemptStatus\", next_check_at = $2, updated_at = now()
+          WHERE id = $1::uuid AND terminal_at IS NULL
+            AND status IN ('UNKNOWN'::\"AttemptStatus\", 'VERIFYING'::\"AttemptStatus\")",
+    )
+    .bind(&id)
+    .bind(next_check_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(super::support::database_error)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::new(
+            409,
+            "ATTEMPT_NOT_INQUIRABLE",
+            "The payment attempt changed state before the inquiry could be scheduled",
+        ));
+    }
+    sqlx::query(
+        "UPDATE operator_cases SET state = 'IN_PROGRESS'::\"OperatorCaseState\", updated_at = now()
+          WHERE attempt_id = $1::uuid AND state IN ('OPEN'::\"OperatorCaseState\", 'IN_PROGRESS'::\"OperatorCaseState\")",
+    )
+    .bind(&id)
+    .execute(&mut *tx)
+    .await
+    .map_err(super::support::database_error)?;
+    crate::routes::write_support::write_audit_on(
+        &mut tx,
+        &actor,
+        state.pools.audit.is_some(),
+        "ATTEMPT_INQUIRY_SCHEDULED",
+        "PAYMENT_ATTEMPT",
+        &id,
+        json!({ "status": status }),
+        json!({
+            "status": "VERIFYING",
+            "nextCheckAt": next_check_at.and_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "reason": reason,
+            "checklist": checklist,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(super::support::database_error)?;
+    Ok(crate::routes::common::json_ok(&json!({
+        "id": id,
+        "status": "VERIFYING",
+        "inquiryScheduled": true,
+    })))
+}
+
+fn inquiry_skip_message(reason: &str) -> &'static str {
+    match reason {
+        "ATTEMPT_TERMINAL" => "The payment attempt is already in a terminal state",
+        "ATTEMPT_NOT_INQUIRABLE" => "Only UNKNOWN or VERIFYING attempts can be inquired",
+        "GATEWAY_HAS_NO_STATUS_INQUIRY" => {
+            "The pinned gateway version does not support status inquiry"
+        }
+        _ => "The inquiry could not be scheduled",
     }
 }

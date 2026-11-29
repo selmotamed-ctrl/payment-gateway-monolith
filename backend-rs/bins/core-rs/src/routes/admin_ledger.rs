@@ -44,6 +44,7 @@ mod audit;
 mod finance;
 mod journal;
 mod support;
+mod writes;
 
 use pg_http::{Authn, BodyRule, Channel, Policy};
 
@@ -70,7 +71,7 @@ fn admin_get(
 /// Routes owned by this module (19 GETs).
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
-    vec![
+    let mut routes = vec![
         admin_get(
             "/internal/admin/finance/journal-entries/summary",
             "core-back/api/internal/adminLedger.ts:127",
@@ -185,7 +186,9 @@ pub fn routes() -> Vec<MountedRoute> {
             SECURITY_READ,
             audit::audit_log_detail,
         ),
-    ]
+    ];
+    routes.extend(writes::routes());
+    routes
 }
 
 #[cfg(test)]
@@ -195,9 +198,8 @@ mod tests {
     #[test]
     fn every_route_is_an_admin_session_get_with_its_ts_authority() {
         let routes = routes();
-        assert_eq!(routes.len(), 19);
-        for route in &routes {
-            assert_eq!(route.policy.method, "GET");
+        assert_eq!(routes.len(), 23);
+        for route in routes.iter().filter(|route| route.policy.method == "GET") {
             assert_eq!(route.policy.channel, Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);
             assert_eq!(route.guard, PrincipalGuard::Staff);

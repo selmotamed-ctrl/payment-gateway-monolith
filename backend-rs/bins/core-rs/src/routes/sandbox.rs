@@ -54,6 +54,7 @@ pub mod fake_rails;
 pub mod fields;
 pub mod merchant;
 pub mod support;
+pub mod writes;
 
 #[cfg(test)]
 mod tests;
@@ -80,6 +81,7 @@ pub fn routes() -> Vec<MountedRoute> {
     routes.extend(merchant::routes());
     routes.extend(admin::routes());
     routes.extend(fake_rails::routes());
+    routes.extend(writes::routes());
     routes
 }
 

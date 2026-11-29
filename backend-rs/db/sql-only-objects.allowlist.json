@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "description": "Objects Prisma cannot represent. `bun run schema:sql-only-check` fails if prisma migrate diff would drop any other SQL-only object, or if one of these objects is absent. The Rust copy in backend-rs/db records an md5 definition fingerprint per object for GAP-076 drift detection.",
+  "objects": [
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_asset_bundles_merchant_id_fkey",
+      "fingerprint": "12135a9a7fae9481fce91d3d28959497"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_chrome_specs_asset_bundle_tenant_fkey",
+      "fingerprint": "4266efa0a73b83c6729cdb0d97b3bab1"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_chrome_specs_merchant_id_fkey",
+      "fingerprint": "12135a9a7fae9481fce91d3d28959497"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_execution_audit_merchant_id_fkey",
+      "fingerprint": "12135a9a7fae9481fce91d3d28959497"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_execution_audit_spec_tenant_fkey",
+      "fingerprint": "886fbb8c1e041f03d1f815d44076cae9"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_rate_events_merchant_id_fkey",
+      "fingerprint": "12135a9a7fae9481fce91d3d28959497"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_specs_asset_bundle_tenant_fkey",
+      "fingerprint": "4266efa0a73b83c6729cdb0d97b3bab1"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_specs_merchant_id_fkey",
+      "fingerprint": "12135a9a7fae9481fce91d3d28959497"
+    },
+    {
+      "kind": "CONSTRAINT",
+      "name": "merchant_report_studio_status_merchant_id_fkey",
+      "fingerprint": "12135a9a7fae9481fce91d3d28959497"
+    },
+    {
+      "kind": "INDEX",
+      "name": "adjustments_trgm_search_idx",
+      "fingerprint": "35ea75780a963fc90cd572a381300dbb"
+    },
+    {
+      "kind": "INDEX",
+      "name": "aml_cases_trgm_search_idx",
+      "fingerprint": "5ecaf7f3fa31fd0a4b7520673f9574bc"
+    },
+    {
+      "kind": "INDEX",
+      "name": "aml_rules_trgm_search_idx",
+      "fingerprint": "98c87ab33fc48f9da730451cd773cefb"
+    },
+    {
+      "kind": "INDEX",
+      "name": "aml_screenings_trgm_search_idx",
+      "fingerprint": "02f551d342d5bce10b10aa672d9e28b4"
+    },
+    {
+      "kind": "INDEX",
+      "name": "approval_requests_trgm_subject_idx",
+      "fingerprint": "9e0bd8afbf76592798b09b265a9190f5"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_assets_storage_object",
+      "fingerprint": "9868b35bc3d27ef8cfc1a452676fb0d4"
+    },
+    {
+      "kind": "INDEX",
+      "name": "audit_log_trgm_search_idx",
+      "fingerprint": "5ed198165728f72a64e92c76bbc52c2e"
+    },
+    {
+      "kind": "INDEX",
+      "name": "disputes_trgm_search_idx",
+      "fingerprint": "6134cb01bad8cbb59c60c56443c24216"
+    },
+    {
+      "kind": "INDEX",
+      "name": "gateway_inquiry_schedules_trgm_reason_idx",
+      "fingerprint": "6bc7c71d7307f775b75eb99d457e23fb"
+    },
+    {
+      "kind": "INDEX",
+      "name": "gateways_trgm_search_idx",
+      "fingerprint": "9ce3a6286ab1383066b52c798895c35f"
+    },
+    {
+      "kind": "INDEX",
+      "name": "join_requests_trgm_search_idx",
+      "fingerprint": "eb53ee2c0090408192bcda747e09f1d4"
+    },
+    {
+      "kind": "INDEX",
+      "name": "journal_entries_created_at_idx",
+      "fingerprint": "e363f26e102c9d07ebeca628c5bf12c9"
+    },
+    {
+      "kind": "INDEX",
+      "name": "journal_entries_trgm_search_idx",
+      "fingerprint": "0291aaad86fc36a4d5917bb69bfdcec9"
+    },
+    {
+      "kind": "INDEX",
+      "name": "journal_lines_account_id_cov_idx",
+      "fingerprint": "98f90676d9121f77086fdeef90174850"
+    },
+    {
+      "kind": "INDEX",
+      "name": "journal_lines_created_brin_idx",
+      "fingerprint": "0e9c3b4c2301d895873b0ab68247cd97"
+    },
+    {
+      "kind": "INDEX",
+      "name": "journal_lines_entry_id_created_at_idx",
+      "fingerprint": "7acbd71707becfa4cfb37bfadca65bc1"
+    },
+    {
+      "kind": "INDEX",
+      "name": "journal_lines_shard_seq_idx",
+      "fingerprint": "6b9dcf42c04dd54d8351c43341aa53cb"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_kyb_documents_storage_object",
+      "fingerprint": "ee477d687a9952b2334377d457658b46"
+    },
+    {
+      "kind": "INDEX",
+      "name": "kyb_documents_trgm_file_name_idx",
+      "fingerprint": "aa0fbe5d5af9b1e7e7b240d1f0b65727"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_merchant_report_asset_bundles_storage_object",
+      "fingerprint": "a9b4909253fd7e7cc50e29c90b67f3a5"
+    },
+    {
+      "kind": "INDEX",
+      "name": "merchants_trgm_search_idx",
+      "fingerprint": "35c8491b1230ff3e9663848b5b6eea31"
+    },
+    {
+      "kind": "INDEX",
+      "name": "outbox_events_created_brin_idx",
+      "fingerprint": "4110b3ef596fd7d0fbbbaccb1dda5b4f"
+    },
+    {
+      "kind": "INDEX",
+      "name": "payment_attempts_created_brin_idx",
+      "fingerprint": "58754a8d58d61e99058eaa7f543ff5cc"
+    },
+    {
+      "kind": "INDEX",
+      "name": "payment_attempts_merchant_keyset_cov_idx",
+      "fingerprint": "cc46c78a61e17aef91e68f8de4628c1b"
+    },
+    {
+      "kind": "INDEX",
+      "name": "payment_attempts_trgm_search_idx",
+      "fingerprint": "a5630e2a95288257159ded29fcda5908"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_payment_links_env_created",
+      "fingerprint": "6d8c832d8cf7dddcc19aa152a33c8618"
+    },
+    {
+      "kind": "INDEX",
+      "name": "rails_trgm_search_idx",
+      "fingerprint": "cfa5a23e3aecdea6eec5a81cf2f33fec"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_reconciliation_runs_storage_object",
+      "fingerprint": "e3854907532d12d923bb19a512cfa419"
+    },
+    {
+      "kind": "INDEX",
+      "name": "reconciliation_runs_trgm_file_name_idx",
+      "fingerprint": "973e69673cb5a488ee13eafb4bcd2f87"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_reg_report_outputs_storage_object",
+      "fingerprint": "5bfc625410ef16cbfe54831554676594"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_reg_report_schemas_template_object",
+      "fingerprint": "7b70089a3b91fc0de8dcb32ff3b4f1a6"
+    },
+    {
+      "kind": "INDEX",
+      "name": "regulatory_reports_trgm_search_idx",
+      "fingerprint": "1cfada1551aa2280a1c1d27b1f35c5bf"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_report_asset_bundles_storage_object",
+      "fingerprint": "8ad1f1918b7bd3820d08777378095fab"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_storage_objects_filename_trgm",
+      "fingerprint": "a1f779a4ec62b5087659d1be5cd74cec"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_storage_objects_key_trgm",
+      "fingerprint": "e35ccbf33306bbf04f55118b4d84d889"
+    },
+    {
+      "kind": "INDEX",
+      "name": "users_trgm_search_idx",
+      "fingerprint": "35724e84dca0d5873b605e7a5c92d6c0"
+    },
+    {
+      "kind": "TABLE",
+      "name": "schema_versions",
+      "fingerprint": "46ddf3fa198fdf9e1f1eb8c4dd10e28a"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "academy_certificates.updated_at",
+      "fingerprint": "b96c3e81c1a3dc6db69a2e652bb5449c"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "aml_case_evidence.id",
+      "fingerprint": "f3b72bb359a50b640590970a2ab8e514"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "dispute_attachments.id",
+      "fingerprint": "f3b72bb359a50b640590970a2ab8e514"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gl_account_shards.shard_id",
+      "fingerprint": "cfcd208495d565ef66e7dff9f98764da"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "report_asset_bundle_entries.id",
+      "fingerprint": "f3b72bb359a50b640590970a2ab8e514"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "rm_merchant_daily_stats.updated_at",
+      "fingerprint": "75230039beb12ce952f24927f2bfa2f2"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "rm_route_daily_volumes.updated_at",
+      "fingerprint": "75230039beb12ce952f24927f2bfa2f2"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_object_access_logs.id",
+      "fingerprint": "f3b72bb359a50b640590970a2ab8e514"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_object_locks.id",
+      "fingerprint": "f3b72bb359a50b640590970a2ab8e514"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_objects.id",
+      "fingerprint": "f3b72bb359a50b640590970a2ab8e514"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_objects.updated_at",
+      "fingerprint": "75230039beb12ce952f24927f2bfa2f2"
+    }
+  ]
+}

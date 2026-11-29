@@ -1,0 +1,25 @@
+{
+  "generatedBy": "backend-rs/tools/seed-snapshot/gen.ts",
+  "gatewayVersionNumber": 1,
+  "files": {
+    "admin-users.json": "178c92dcc87165150e7449f41034624baf3281ec1af45770b47c35b7d1aaee69",
+    "notification-templates.json": "8297938386a766823890431d2d18d1e033070edf6755c385f2472d3f9ead6b8f",
+    "reporting-rules.json": "d3b084bdebd40584ec19a267c1498e0f3bbcf91df76b4ee5c7aac4be255cdd71",
+    "platform-settings.json": "75c6dda2a76283d06ee3803242001749499be55e04327ea9ad052822daa4aefa",
+    "blueprints.json": "b34a0b77ad125b2a90ffe46d2376345ef31915820ec3aec57bde1754b92e9893",
+    "blueprint-snapshots.json": "2ae8b9220b64f2da7b639e5d93b85edd5bbdcad28ca33b794e35f3894c787ac6",
+    "guides.json": "b6b8d235de6315f0f5e017ac15ac382be0469501ae9e78985d5a54be2f706bd7",
+    "chrome-header-v1.json": "62f90190b03e3f75317f407e508cc1ee6aea751a953d07d46614aa213733f3be",
+    "chrome-footer-v1.json": "4ee4377b1c82acac7f43a7dd1cad84b9ab761ea239094f880c1c2b1fd3747cce"
+  },
+  "sourceDigests": {
+    "core-back/prisma/seed.ts": "54f30c72b4a616290e677caf0820fdfe4acc1291293bf6d6a14d2a576ca0b405",
+    "core-back/prisma/platformSettingsSeed.ts": "f9df240efb0e75789f481e025358ad465cab2d4e50c14351346a5203f1dae59e",
+    "core-back/prisma/seedBlueprints.ts": "c3fe4ddbdfbc204594267cd55791b34e6543443782e41d0ff1be116a0883562e",
+    "core-back/prisma/seedGuides.ts": "736cf8e330777463735c099796f4e3929212761dd55589ab29edf97d76ef6873",
+    "core-back/prisma/seedGlAccounts.ts": "6ab1389b5341e728c38da75aaa67b03e146006b9843602137d3c1c87f66f6e4a",
+    "core-back/prisma/seedFakeRails.ts": "2c2e614945dcf3a6045e3b07b75b1d7fd1564d2f072b5565b34000deefd4a303",
+    "core-back/engine/reportStudio/seedDefaultChromeSpecs.ts": "872359262b54cfbfd2edf7e282606cae57d6d015d865af90f695107097ac7f9f",
+    "core-back/lib/communication/templates.ts": "9c5484a94b526fd1f086f6acce98764e88837dcb76a690cc4793dcbb62aa2919"
+  }
+}

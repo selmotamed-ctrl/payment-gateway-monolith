@@ -1,0 +1,881 @@
+//! `core-rs admin create` and `core-rs admin dev-users`.
+//!
+//! Ports `core-back/scripts/{createAdminPlan,create-admin,devUsersPlan,create-dev-users}.ts`.
+//! The pure planning helpers are separated so they can be tested without a database; the execution
+//! functions use one transaction and are idempotent like the TypeScript scripts.
+
+#![forbid(unsafe_code)]
+
+use chrono::Utc;
+use clap::{Args, Subcommand};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+/// `core-rs admin …`.
+#[derive(Debug, Subcommand)]
+pub enum AdminCommand {
+    /// Create or re-provision an administrator (`create-admin.ts`).
+    Create(CreateAdminArgs),
+    /// Create or re-provision the development maker/checker/merchant users (`create-dev-users.ts`).
+    #[command(name = "dev-users")]
+    DevUsers(DevUsersArgs),
+}
+
+/// `ADMIN_*` inputs. The password is read from `ADMIN_PASSWORD` only (never argv).
+#[derive(Debug, Args)]
+pub struct CreateAdminArgs {
+    #[arg(long, env = "ADMIN_EMAIL")]
+    pub email: Option<String>,
+    #[arg(long, env = "ADMIN_PHONE")]
+    pub phone: Option<String>,
+    #[arg(long, env = "ADMIN_ROLE")]
+    pub role: Option<String>,
+    #[arg(long = "no-mfa")]
+    pub no_mfa: bool,
+}
+
+/// Development superusers.
+#[derive(Debug, Args)]
+pub struct DevUsersArgs {
+    /// Prefer `DEV_PASSWORD`; the flag exists for parity with the TypeScript script.
+    #[arg(long, env = "DEV_PASSWORD", hide_env_values = true)]
+    pub password: Option<String>,
+    #[arg(long = "admin-email", env = "DEV_ADMIN_EMAIL")]
+    pub admin_email: Option<String>,
+    #[arg(long = "checker-email", env = "DEV_CHECKER_EMAIL")]
+    pub checker_email: Option<String>,
+    #[arg(long = "merchant-email", env = "DEV_MERCHANT_EMAIL")]
+    pub merchant_email: Option<String>,
+    #[arg(long = "merchant-name", env = "DEV_MERCHANT_NAME")]
+    pub merchant_name: Option<String>,
+    #[arg(long = "allow-production")]
+    pub allow_production: bool,
+}
+
+/// `ADMIN_ROLES` (`createAdminPlan.ts:8`).
+pub const ADMIN_ROLES: [&str; 7] = [
+    "GATEWAY_ADMIN",
+    "SECURITY_ADMIN",
+    "FINANCE",
+    "COMPLIANCE",
+    "MLRO",
+    "OPERATOR",
+    "SUPPORT",
+];
+
+/// The seeded role authorities (`prisma/seed.ts`, mirrored by `createAdminPlan.ts:18`).
+#[must_use]
+pub fn role_authorities(role: &str) -> &'static [&'static str] {
+    match role {
+        "GATEWAY_ADMIN" => &[
+            "gateway:read",
+            "gateway:write",
+            "gateway:test",
+            "settings:read",
+            "settings:write",
+            "report_engine:run",
+        ],
+        "SECURITY_ADMIN" => &[
+            "security:read",
+            "security:write",
+            "credential:read",
+            "credential:write",
+            "settings:read",
+            "settings:write",
+            "system:storage:read",
+            "system:storage:admin",
+            "system:storage:legal-hold",
+            "approval:read",
+            "approval:check",
+            "approval:write",
+            "report_engine:run",
+        ],
+        "FINANCE" => &[
+            "finance:read",
+            "finance:write",
+            "commission:write",
+            "cashout:review",
+            "dispute:read",
+            "dispute:write",
+            "reconciliation:read",
+            "reconciliation:write",
+            "velocity:read",
+            "velocity:write",
+            "approval:read",
+            "approval:check",
+            "approval:write",
+            "case:read",
+            "operator:read",
+            "report_engine:run",
+        ],
+        "COMPLIANCE" => &[
+            "compliance:read",
+            "compliance:write",
+            "aml:review",
+            "report:review",
+            "aml.read_confidential",
+            "approval:read",
+            "approval:check",
+            "approval:write",
+            "case:read",
+            "operator:read",
+            "merchant:read",
+            "merchant:write",
+            "kyb:read",
+            "kyb:write",
+            "report_engine:run",
+        ],
+        "MLRO" => &[
+            "aml:read",
+            "aml:write",
+            "aml:release",
+            "report:approve",
+            "aml.read_confidential",
+            "approval:read",
+            "approval:check",
+            "approval:write",
+            "case:read",
+            "operator:read",
+            "merchant:read",
+            "kyb:read",
+            "kyb:write",
+            "report_engine:run",
+        ],
+        "OPERATOR" => &[
+            "attempt:read",
+            "attempt:inquire",
+            "case:read",
+            "case:write",
+            "merchant:read",
+            "kyb:read",
+            "kyb:write",
+            "report_engine:run",
+        ],
+        _ => &[
+            "merchant:read",
+            "attempt:read",
+            "case:read",
+            "report_engine:run",
+        ],
+    }
+}
+
+/// `ROLE_FLAGS` (`createAdminPlan.ts:32`).
+#[must_use]
+pub fn role_flags(role: &str) -> (bool, bool) {
+    match role {
+        "GATEWAY_ADMIN" | "OPERATOR" => (true, false),
+        "SECURITY_ADMIN" => (true, true),
+        "FINANCE" | "COMPLIANCE" | "MLRO" => (false, true),
+        _ => (false, false),
+    }
+}
+
+/// The password policy text.
+pub const PASSWORD_POLICY: &str =
+    "at least 12 characters with a lowercase letter, an uppercase letter and a digit";
+
+/// `validatePassword` (`createAdminPlan.ts:58`).
+#[must_use]
+pub fn validate_password(password: &str) -> Option<String> {
+    let length = password.chars().count();
+    if !(12..=128).contains(&length)
+        || !password.chars().any(|c| c.is_ascii_lowercase())
+        || !password.chars().any(|c| c.is_ascii_uppercase())
+        || !password.chars().any(|c| c.is_ascii_digit())
+    {
+        return Some(format!("the password must be {PASSWORD_POLICY}"));
+    }
+    None
+}
+
+/// A parsed `admin create` request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateAdminPlan {
+    pub email: String,
+    pub password: String,
+    pub phone: Option<String>,
+    pub role: String,
+    pub mfa_required: bool,
+    pub role_provided: bool,
+}
+
+/// `parseCreateAdminArgs` (env values supplied by the caller).
+pub fn parse_create_admin(
+    args: &CreateAdminArgs,
+    password: Option<String>,
+) -> Result<CreateAdminPlan, String> {
+    let email = args
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "an email is required (--email or ADMIN_EMAIL)".to_owned())?
+        .to_ascii_lowercase();
+    if !valid_email(&email) {
+        return Err(format!("'{email}' is not a valid email address"));
+    }
+    let password = password
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "a password is required (ADMIN_PASSWORD environment variable)".to_owned())?;
+    if let Some(problem) = validate_password(&password) {
+        return Err(problem);
+    }
+    let role_provided = args
+        .role
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    let role = args
+        .role
+        .as_deref()
+        .map(|value| value.trim().to_ascii_uppercase())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "GATEWAY_ADMIN".to_owned());
+    if !ADMIN_ROLES.contains(&role.as_str()) {
+        return Err(format!(
+            "'{role}' is not a valid role ({})",
+            ADMIN_ROLES.join(", ")
+        ));
+    }
+    let phone = args
+        .phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if let Some(phone) = &phone {
+        let digits = phone.chars().filter(char::is_ascii_digit).count();
+        if !(6..=20).contains(&digits) {
+            return Err(format!("'{phone}' is not a valid phone number"));
+        }
+    }
+    Ok(CreateAdminPlan {
+        email,
+        password,
+        phone,
+        role,
+        mfa_required: !args.no_mfa,
+        role_provided,
+    })
+}
+
+/// The dev-user plan (`devUsersPlan.ts`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DevUsersPlan {
+    pub password: String,
+    pub admin_email: String,
+    pub checker_email: String,
+    pub merchant_email: String,
+    pub merchant_name: String,
+}
+
+/// Parse and validate the dev-user arguments.
+pub fn parse_dev_users(
+    args: &DevUsersArgs,
+    password: Option<String>,
+) -> Result<DevUsersPlan, String> {
+    let password = password
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "a password is required (--password or DEV_PASSWORD)".to_owned())?;
+    if let Some(problem) = validate_password(&password) {
+        return Err(problem);
+    }
+    let admin_email = normalized_email(
+        args.admin_email
+            .as_deref()
+            .unwrap_or("dev-admin@payment-gateway.local"),
+        "admin email",
+    )?;
+    let checker_email = normalized_email(
+        args.checker_email
+            .as_deref()
+            .unwrap_or("dev-checker@payment-gateway.local"),
+        "checker email",
+    )?;
+    let merchant_email = normalized_email(
+        args.merchant_email
+            .as_deref()
+            .unwrap_or("dev-merchant@payment-gateway.local"),
+        "merchant email",
+    )?;
+    let merchant_name = args
+        .merchant_name
+        .as_deref()
+        .unwrap_or("Development Test Merchant")
+        .trim()
+        .to_owned();
+    if merchant_name.chars().count() < 2 {
+        return Err("the merchant name must be at least 2 characters".to_owned());
+    }
+    let mut emails = vec![&admin_email, &checker_email, &merchant_email];
+    emails.sort();
+    emails.dedup();
+    if emails.len() != 3 {
+        return Err("the admin, checker and merchant emails must be distinct".to_owned());
+    }
+    Ok(DevUsersPlan {
+        password,
+        admin_email,
+        checker_email,
+        merchant_email,
+        merchant_name,
+    })
+}
+
+/// `devUsersGuardError`.
+pub fn dev_users_guard(node_env: Option<&str>, allow_production: bool) -> Option<String> {
+    if node_env.unwrap_or("development") != "production" || allow_production {
+        return None;
+    }
+    Some(
+        "refusing to create development superusers in production; pass --allow-production or set DEV_USERS_ALLOW_PRODUCTION=true to opt in"
+            .to_owned(),
+    )
+}
+
+fn normalized_email(value: &str, label: &str) -> Result<String, String> {
+    let email = value.trim().to_ascii_lowercase();
+    if !valid_email(&email) {
+        return Err(format!("'{value}' is not a valid {label}"));
+    }
+    Ok(email)
+}
+
+fn valid_email(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+}
+
+/// Execute `admin create`.
+pub async fn run_create(
+    pool: &PgPool,
+    args: &CreateAdminArgs,
+    password: Option<String>,
+) -> Result<(), String> {
+    let plan = parse_create_admin(args, password)?;
+    let hash = bcrypt::hash(&plan.password, 12)
+        .map_err(|error| format!("password hashing failed: {error}"))?;
+    let (is_maker, is_checker) = role_flags(&plan.role);
+    let authorities = json!(role_authorities(&plan.role));
+    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind(&plan.email)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(id) = existing {
+        if plan.role_provided {
+            sqlx::query(
+                "UPDATE users SET password_hash = $2, phone = $3, status = 'ACTIVE'::\"UserStatus\",
+                        mfa_required = $4, mfa_secret_ciphertext = NULL, role = $5::\"UserRole\",
+                        authorities_map = $6::jsonb, is_maker = $7, is_checker = $8, updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(id)
+            .bind(&hash)
+            .bind(&plan.phone)
+            .bind(plan.mfa_required)
+            .bind(&plan.role)
+            .bind(&authorities)
+            .bind(is_maker)
+            .bind(is_checker)
+            .execute(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        } else {
+            sqlx::query(
+                "UPDATE users SET password_hash = $2, phone = $3, status = 'ACTIVE'::\"UserStatus\",
+                        mfa_required = $4, mfa_secret_ciphertext = NULL, updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(id)
+            .bind(&hash)
+            .bind(&plan.phone)
+            .bind(plan.mfa_required)
+            .execute(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        let role: String = sqlx::query_scalar("SELECT role::text FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        println!(
+            "Updated {} (role {role}, status ACTIVE, mfa {}).",
+            plan.email,
+            if plan.mfa_required { "required" } else { "off" }
+        );
+    } else {
+        sqlx::query(
+            "INSERT INTO users (id, created_at, updated_at, email, phone, password_hash, role,
+                                authorities_map, is_maker, is_checker, mfa_required, status,
+                                app_scope_ids)
+             VALUES ($1, now(), now(), $2, $3, $4, $5::\"UserRole\", $6::jsonb, $7, $8, $9,
+                     'ACTIVE'::\"UserStatus\", '[]'::jsonb)",
+        )
+        .bind(pg_types::new_v7())
+        .bind(&plan.email)
+        .bind(&plan.phone)
+        .bind(&hash)
+        .bind(&plan.role)
+        .bind(&authorities)
+        .bind(is_maker)
+        .bind(is_checker)
+        .bind(plan.mfa_required)
+        .execute(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        println!(
+            "Created {} (role {}, status ACTIVE, mfa {}).",
+            plan.email,
+            plan.role,
+            if plan.mfa_required { "required" } else { "off" }
+        );
+    }
+    println!("Sign in at the admin portal. Rotate this password after the first login.");
+    Ok(())
+}
+
+/// Execute `admin dev-users`.
+pub async fn run_dev_users(
+    pool: &PgPool,
+    args: &DevUsersArgs,
+    password: Option<String>,
+) -> Result<(), String> {
+    let plan = parse_dev_users(args, password)?;
+    if let Some(error) = dev_users_guard(
+        std::env::var("NODE_ENV").ok().as_deref(),
+        args.allow_production,
+    ) {
+        return Err(error);
+    }
+    let hash = bcrypt::hash(&plan.password, 12)
+        .map_err(|error| format!("password hashing failed: {error}"))?;
+    let all_admin = json!(admin_all_authorities());
+    let all_merchant = json!(merchant_all_authorities());
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+
+    let admin_id = upsert_user(
+        &mut tx,
+        &plan.admin_email,
+        "COMPLIANCE",
+        &hash,
+        &all_admin,
+        true,
+        true,
+        false,
+        None,
+        json!([]),
+    )
+    .await?;
+    let checker_id = upsert_user(
+        &mut tx,
+        &plan.checker_email,
+        "MLRO",
+        &hash,
+        &all_admin,
+        true,
+        true,
+        false,
+        None,
+        json!([]),
+    )
+    .await?;
+
+    let merchant_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM merchants WHERE contact_email = $1 ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(&plan.merchant_email)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    {
+        Some(id) => {
+            sqlx::query(
+                "UPDATE merchants SET legal_name = $2, trade_name = $2, status = 'ACTIVE'::\"MerchantStatus\",
+                        kyb_status = 'VERIFIED'::\"KybStatus\", risk_tier = 'LOW'::\"RiskTier\",
+                        onboarding_channel = 'DEVELOPMENT', country = 'LY', contact_email = $3,
+                        contact_phone = '+218910000000', activated_at = now(), negative_balance_ceiling = 0,
+                        updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(id)
+            .bind(&plan.merchant_name)
+            .bind(&plan.merchant_email)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            id
+        }
+        None => {
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO merchants (id, created_at, updated_at, legal_name, trade_name, status,
+                                        kyb_status, risk_tier, onboarding_channel, country,
+                                        contact_email, contact_phone, activated_at,
+                                        negative_balance_ceiling)
+                 VALUES ($1, now(), now(), $2, $2, 'ACTIVE'::\"MerchantStatus\",
+                         'VERIFIED'::\"KybStatus\", 'LOW'::\"RiskTier\", 'DEVELOPMENT', 'LY', $3,
+                         '+218910000000', now(), 0)",
+            )
+            .bind(id)
+            .bind(&plan.merchant_name)
+            .bind(&plan.merchant_email)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            id
+        }
+    };
+
+    let gl_account_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM gl_accounts WHERE account_type = 'MERCHANT_WALLET'::\"GlAccountType\"
+           AND owner_id = $1 AND currency = 'LYD' ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(merchant_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    {
+        Some(id) => id,
+        None => {
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO gl_accounts (id, created_at, updated_at, account_type, owner_id, currency)
+                 VALUES ($1, now(), now(), 'MERCHANT_WALLET'::\"GlAccountType\", $2, 'LYD')",
+            )
+            .bind(id)
+            .bind(merchant_id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            id
+        }
+    };
+
+    let wallet_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM wallets WHERE merchant_id = $1 AND currency = 'LYD' ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(merchant_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    {
+        Some(id) => {
+            sqlx::query("UPDATE wallets SET gl_account_id = $2, status = 'ACTIVE'::\"WalletStatus\", updated_at = now() WHERE id = $1")
+                .bind(id)
+                .bind(gl_account_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+            id
+        }
+        None => {
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO wallets (id, created_at, updated_at, merchant_id, gl_account_id, currency, status)
+                 VALUES ($1, now(), now(), $2, $3, 'LYD', 'ACTIVE'::\"WalletStatus\")",
+            )
+            .bind(id)
+            .bind(merchant_id)
+            .bind(gl_account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            id
+        }
+    };
+
+    let application_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM applications WHERE merchant_id = $1 AND name = 'Development Store'
+           ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(merchant_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?
+    {
+        Some(id) => {
+            sqlx::query("UPDATE applications SET assigned_wallet_id = $2, status = 'ACTIVE'::\"ApplicationStatus\", updated_at = now() WHERE id = $1")
+                .bind(id)
+                .bind(wallet_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+            id
+        }
+        None => {
+            let id = pg_types::new_v7();
+            sqlx::query(
+                "INSERT INTO applications (id, created_at, updated_at, merchant_id, name,
+                                           expected_monthly_volume, assigned_wallet_id, status)
+                 VALUES ($1, now(), now(), $2, 'Development Store', 0, $3, 'ACTIVE'::\"ApplicationStatus\")",
+            )
+            .bind(id)
+            .bind(merchant_id)
+            .bind(wallet_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            id
+        }
+    };
+
+    let unscoped = std::env::var("DEV_MERCHANT_UNSCOPED")
+        .ok()
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let scopes = if unscoped {
+        json!([])
+    } else {
+        json!([application_id.to_string()])
+    };
+    let merchant_user_id = upsert_user(
+        &mut tx,
+        &plan.merchant_email,
+        "MERCHANT_ADMIN",
+        &hash,
+        &all_merchant,
+        true,
+        false,
+        false,
+        Some(merchant_id),
+        scopes,
+    )
+    .await?;
+
+    tx.commit().await.map_err(|error| error.to_string())?;
+    println!(
+        "Dev admin maker:   {} (COMPLIANCE, all authorities, MFA off)",
+        plan.admin_email
+    );
+    println!(
+        "Dev admin checker: {} (MLRO, all authorities, MFA off)",
+        plan.checker_email
+    );
+    println!(
+        "Dev merchant user: {} (MERCHANT_ADMIN, merchant {merchant_id})",
+        plan.merchant_email
+    );
+    println!(
+        "Dev merchant:      {} (wallet {wallet_id}, application {application_id})",
+        plan.merchant_name
+    );
+    if std::env::var("NODE_ENV").ok().as_deref() == Some("production") {
+        println!("WARNING: production opt-in was used. Remove these accounts before a real production launch.");
+    }
+    println!("Sign in to the admin and merchant portals with the emails above and the supplied password.");
+    let _ = (admin_id, checker_id, merchant_user_id);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert_user(
+    connection: &mut sqlx::PgConnection,
+    email: &str,
+    role: &str,
+    password_hash: &str,
+    authorities: &Value,
+    is_maker: bool,
+    is_checker: bool,
+    mfa_required: bool,
+    merchant_id: Option<Uuid>,
+    app_scope_ids: Value,
+) -> Result<Uuid, String> {
+    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+        .bind(email)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(id) = existing {
+        sqlx::query(
+            "UPDATE users SET password_hash = $2, role = $3::\"UserRole\", authorities_map = $4::jsonb,
+                    is_maker = $5, is_checker = $6, mfa_required = $7, mfa_secret_ciphertext = NULL,
+                    status = 'ACTIVE'::\"UserStatus\", merchant_id = $8, app_scope_ids = $9::jsonb,
+                    updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(password_hash)
+        .bind(role)
+        .bind(authorities)
+        .bind(is_maker)
+        .bind(is_checker)
+        .bind(mfa_required)
+        .bind(merchant_id)
+        .bind(app_scope_ids)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+        return Ok(id);
+    }
+    let id = pg_types::new_v7();
+    sqlx::query(
+        "INSERT INTO users (id, created_at, updated_at, email, password_hash, role, authorities_map,
+                            is_maker, is_checker, mfa_required, status, merchant_id, app_scope_ids)
+         VALUES ($1, now(), now(), $2, $3, $4::\"UserRole\", $5::jsonb, $6, $7, $8,
+                 'ACTIVE'::\"UserStatus\", $9, $10::jsonb)",
+    )
+    .bind(id)
+    .bind(email)
+    .bind(password_hash)
+    .bind(role)
+    .bind(authorities)
+    .bind(is_maker)
+    .bind(is_checker)
+    .bind(mfa_required)
+    .bind(merchant_id)
+    .bind(app_scope_ids)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(id)
+}
+
+/// `ADMIN_ALL_AUTHORITIES` (`devUsersPlan.ts:27`).
+#[must_use]
+pub fn admin_all_authorities() -> Vec<&'static str> {
+    vec![
+        "*",
+        "aml:read",
+        "aml:release",
+        "aml:review",
+        "aml:write",
+        "aml.read_confidential",
+        "approval:check",
+        "approval:read",
+        "approval:write",
+        "attempt:inquire",
+        "attempt:read",
+        "case:read",
+        "case:write",
+        "cashout:read",
+        "cashout:review",
+        "commission:read",
+        "commission:write",
+        "compliance:read",
+        "compliance:write",
+        "credential:read",
+        "credential:write",
+        "dispute:read",
+        "dispute:write",
+        "finance:read",
+        "finance:write",
+        "gateway:read",
+        "gateway:test",
+        "gateway:write",
+        "kyb:read",
+        "kyb:write",
+        "merchant:read",
+        "merchant:write",
+        "operator:read",
+        "operator:write",
+        "reconciliation:read",
+        "reconciliation:write",
+        "report:approve",
+        "report:review",
+        "report_engine:author",
+        "report_engine:run",
+        "security:read",
+        "security:write",
+        "system:storage:read",
+        "system:storage:admin",
+        "system:storage:legal-hold",
+        "settings:read",
+        "settings:write",
+        "user:read",
+        "user:write",
+        "velocity:read",
+        "velocity:write",
+    ]
+}
+
+/// `MERCHANT_ALL_AUTHORITIES` (`devUsersPlan.ts:80`).
+#[must_use]
+pub fn merchant_all_authorities() -> Vec<&'static str> {
+    vec![
+        "*",
+        "link:write",
+        "merchant:read",
+        "merchant:write",
+        "payment:read",
+    ]
+}
+
+/// Read the admin password from the environment (never argv).
+#[must_use]
+pub fn admin_password_from_env() -> Option<String> {
+    std::env::var("ADMIN_PASSWORD").ok()
+}
+
+/// Read the development password from the environment.
+#[must_use]
+pub fn dev_password_from_env() -> Option<String> {
+    std::env::var("DEV_PASSWORD").ok()
+}
+
+/// Log one CLI line without leaking the password.
+pub fn print_start(action: &str) {
+    println!("{action} at {}", Utc::now().to_rfc3339());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_args() -> CreateAdminArgs {
+        CreateAdminArgs {
+            email: Some("admin@example.com".to_owned()),
+            phone: None,
+            role: Some("FINANCE".to_owned()),
+            no_mfa: true,
+        }
+    }
+
+    #[test]
+    fn password_policy_matches_ts() {
+        assert!(validate_password("short").is_some());
+        assert!(validate_password("alllowercase123").is_some());
+        assert!(validate_password("NoDigitsHere!").is_some());
+        assert!(validate_password("ValidPassword123").is_none());
+    }
+
+    #[test]
+    fn create_admin_plan_parses_env_role_and_mfa() {
+        let plan =
+            parse_create_admin(&create_args(), Some("ValidPassword123".to_owned())).expect("plan");
+        assert_eq!(plan.role, "FINANCE");
+        assert!(!plan.mfa_required);
+        assert!(plan.role_provided);
+        assert_eq!(plan.email, "admin@example.com");
+    }
+
+    #[test]
+    fn role_catalogue_round_trips() {
+        for role in ADMIN_ROLES {
+            assert!(!role_authorities(role).is_empty(), "{role}");
+        }
+    }
+
+    #[test]
+    fn dev_users_refuse_production_without_opt_in() {
+        assert!(dev_users_guard(Some("production"), false).is_some());
+        assert!(dev_users_guard(Some("production"), true).is_none());
+        assert!(dev_users_guard(None, false).is_none());
+    }
+
+    #[test]
+    fn dev_user_emails_must_be_distinct() {
+        let args = DevUsersArgs {
+            password: None,
+            admin_email: Some("same@example.com".to_owned()),
+            checker_email: Some("same@example.com".to_owned()),
+            merchant_email: Some("merchant@example.com".to_owned()),
+            merchant_name: None,
+            allow_production: false,
+        };
+        assert!(parse_dev_users(&args, Some("ValidPassword123".to_owned())).is_err());
+    }
+}

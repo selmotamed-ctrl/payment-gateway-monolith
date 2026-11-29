@@ -1,0 +1,39 @@
+//! Executable governance: the database side of `core-back/engine/governance/GovernanceExecution.ts`.
+//!
+//! One approved subject is executed in the checker's transaction: the subject mutation, the ledger
+//! posting where money moves, the audit row and the approval state change commit together. The
+//! dispatcher enforces `assertDomainChecker`, maker ≠ checker and the system-automation refusal
+//! before any subject handler runs.
+//!
+//! Split by subject family so the port can grow without one 4,600-line module:
+//!
+//! - [`commerce`] — MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST,
+//!   BENEFICIAL_OWNER, COMMISSION_PROFILE, VELOCITY_RULE.
+//! - [`finance`] — ADJUSTMENT (and the three-phase refund API), AML_CASE, OPERATOR_CASE,
+//!   GL_SHARD_REPAIR, ROUTE_HEALTH_OVERRIDE.
+//! - [`templates`] — the journal line shapes the governance path posts.
+//! - [`json_patch`] — RFC 6902 patch application for an approved merchant edit.
+//! - [`support`] — audit rows, operator cases, wallet resolution, outbox rows, notifications.
+//! - [`mod@self`] — dispatcher, checker roles and shared helpers.
+//!
+//! The route adapter lives in `bins/core-rs/src/routes/admin_operations/approval_actions.rs`
+//! (approve/reject/extend-emergency). It owns the HTTP envelope and the approval state machine; this
+//! crate never commits a transaction.
+
+#![forbid(unsafe_code)]
+// `GovExecError` carries the TS `details` payload next to the status/code/message and is created at
+// most once per executed approval, so it stays a plain value rather than a boxed error (boxing would
+// change the public API the route adapter matches on).
+#![allow(clippy::result_large_err)]
+
+pub mod commerce;
+pub mod common;
+pub mod finance;
+pub mod json_patch;
+pub mod support;
+pub mod templates;
+
+pub use common::{
+    assert_domain_checker, execute_approval_subject, ApprovalSubjectLike, AuditContext,
+    ExecutionInput, GovExecError, GovExecResult, GovernanceOutcome,
+};
