@@ -289,29 +289,31 @@ async fn body_limits_follow_the_ts_parsers() {
         "/internal/admin/report-engine/specs",
         &[
             ("content-type", "application/json"),
-            ("content-length", "25000000"),
+            // 24 MiB + 1: the TS `bytes` limit uses binary megabytes (1 MB = 1,048,576).
+            ("content-length", "25165825"),
         ],
     )
     .await;
     assert_eq!(response.status, 413);
     let body = response.json();
     assert_eq!(body["code"], "PAYLOAD_TOO_LARGE");
-    assert_eq!(body["details"]["limit"], 24_000_000);
+    assert_eq!(body["details"]["limit"], 24 * 1024 * 1024);
 
-    // A raw-body route keeps its own limit: 101 MB is over the 100 MB reconciliation limit.
+    // A raw-body route keeps its own limit: 100 MiB + 1 is over the reconciliation limit.
     let response = call(
         &state,
         "POST",
         "/internal/admin/reconciliation/upload",
         &[
             ("content-type", "application/octet-stream"),
-            ("content-length", "101000000"),
+            ("content-length", "104857601"),
         ],
     )
     .await;
     assert_eq!(response.status, 500, "Express raw() parity");
 
-    // A body that fits is not refused by the guard (the route then answers 501).
+    // A body that fits is not refused by the guard. The TS inventory has no POST on this path,
+    // so it stays an unported route and still answers 501.
     let response = call(
         &state,
         "POST",

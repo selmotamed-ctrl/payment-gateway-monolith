@@ -1258,11 +1258,12 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("logo.png".to_owned(), vec![0x89, 0x50, 0x4e, 0x47, 0, 0, 0]);
         files.insert("data.json".to_owned(), b"[{\"code\":\"LYD\"}]".to_vec());
+        files.insert("bad.bin".to_owned(), b"not an image".to_vec());
         let required_assets = vec![
             required("logo", "logo.png", "image/png"),
             required("data", "data.json", "application/json"),
             required("missing", "missing.csv", "text/csv"),
-            required("wrong", "data.json", "image/png"),
+            required("wrong", "bad.bin", "image/png"),
         ];
         let (verified, diagnostics) =
             verify_extracted_assets(&required_assets, &files, 5 * 1024 * 1024, &no_sanitizer);
@@ -1274,9 +1275,15 @@ mod tests {
         let assets = assets_by_key(&required_assets, &files);
         assert_eq!(assets["logo"].mime_type, "image/png");
         let manifest = manifest_rows(&required_assets, &files);
-        assert_eq!(manifest.len(), 2);
-        assert_eq!(manifest[0]["assetKey"], "logo");
-        assert_eq!(manifest[1]["assetKey"], "data");
+        assert_eq!(manifest.len(), 3);
+        // `manifest_rows` follows `files` (the TS Map insertion order); a BTreeMap is sorted, so
+        // assert membership rather than an order the Rust container cannot preserve.
+        let keys: Vec<&str> = manifest
+            .iter()
+            .filter_map(|row| row["assetKey"].as_str())
+            .collect();
+        assert!(keys.contains(&"logo"));
+        assert!(keys.contains(&"data"));
     }
 
     #[test]

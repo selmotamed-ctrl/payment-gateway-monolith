@@ -425,6 +425,33 @@ mod tests {
     }
 
     #[test]
+    fn declared_content_length_is_enforced_before_routing() {
+        let request = ntex::web::test::TestRequest::default()
+            .method(ntex::http::Method::POST)
+            .uri("/internal/admin/report-engine/specs")
+            .header("content-type", "application/json")
+            .header("content-length", "25165825")
+            .to_http_request();
+        assert_eq!(
+            request
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok()),
+            Some("25165825")
+        );
+        let content_type = request
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        let limit = body_limit_for(request.path(), content_type);
+        assert_eq!(limit, BodyLimit::Json(REPORT_ENGINE_JSON_LIMIT));
+        assert_eq!(limit.limit(), Some(REPORT_ENGINE_JSON_LIMIT));
+        let error = declared_body_error(&request).expect("oversize");
+        assert_eq!(error.status, 413);
+        assert_eq!(error.code, "PAYLOAD_TOO_LARGE");
+    }
+
+    #[test]
     fn malformed_json_is_a_400_server_error() {
         let error = parse_json_body(b"{not json").expect_err("syntax");
         assert_eq!(error.status, 400);

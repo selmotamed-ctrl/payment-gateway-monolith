@@ -23,8 +23,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use pg_compliance::baseline::{build_context, render_xml, BaselineKind};
 use pg_compliance::context::{CanonicalReportContext, ReportContextReport};
@@ -34,7 +32,7 @@ use pg_office::{
 };
 use pg_types::generated::enums::ReportOutputFormat;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -165,6 +163,9 @@ impl BaselineReportOutputGenerator {
         )
     }
 
+    // The trait's generation callback is fixed at eight inputs; a struct would only move the same
+    // values around and obscure that this is the same call shape as `ReportGenerationService`.
+    #[allow(clippy::too_many_arguments)]
     async fn store(
         &self,
         input: &ReportGenerationInput<'_>,
@@ -545,7 +546,7 @@ fn payments_sheet(payload: &Value) -> XlsxSheet {
             XlsxColumn::new("valueSucceeded", "Value succeeded", XlsxColumnType::Text),
         ],
     );
-    sheet.rows = array(payload, "/sections/paymentsByRail")
+    sheet.rows = array(payload, "/paymentsByRail")
         .iter()
         .map(|row| {
             XlsxRow::new()
@@ -633,7 +634,7 @@ fn funds_sheet(payload: &Value) -> XlsxSheet {
             XlsxColumn::new("balance", "Balance", XlsxColumnType::Text),
         ],
     );
-    sheet.rows = array(payload, "/sections/fundsPositionAtGeneration")
+    sheet.rows = array(payload, "/fundsPositionAtGeneration")
         .iter()
         .map(|row| {
             XlsxRow::new()

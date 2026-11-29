@@ -1253,8 +1253,33 @@ async fn seed_gateway_version(
         .await?;
     }
 
-    // Flows have no natural unique key, so the version is rebuilt as a whole (the delete cascades
-    // to steps, parameters and outputs).
+    // Flows have no natural unique key, so the version is rebuilt as a whole. The children are
+    // deleted explicitly: a real schema cascades, but the seed gate clones tables with
+    // `LIKE ... INCLUDING ALL` (which does not copy foreign keys), and an upgrade path may add the
+    // same rows without a cascade. Deleting in child order is safe in both shapes.
+    sqlx::query(
+        "DELETE FROM step_outputs WHERE step_id IN ( \
+           SELECT id FROM flow_steps WHERE flow_id IN ( \
+             SELECT id FROM flows WHERE gateway_version_id = $1))",
+    )
+    .bind(version_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "DELETE FROM step_parameters WHERE step_id IN ( \
+           SELECT id FROM flow_steps WHERE flow_id IN ( \
+             SELECT id FROM flows WHERE gateway_version_id = $1))",
+    )
+    .bind(version_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "DELETE FROM flow_steps WHERE flow_id IN ( \
+           SELECT id FROM flows WHERE gateway_version_id = $1)",
+    )
+    .bind(version_id)
+    .execute(pool)
+    .await?;
     sqlx::query("DELETE FROM flows WHERE gateway_version_id = $1")
         .bind(version_id)
         .execute(pool)

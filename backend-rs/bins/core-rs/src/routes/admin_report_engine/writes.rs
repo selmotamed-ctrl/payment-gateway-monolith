@@ -1132,6 +1132,7 @@ pub fn spec_verify<'a>(
         let principal = super::staff(principal)?;
         super::require(principal, VERIFY_AUTHORITIES)?;
         let body = parse_verify_body(&read_json_body(request, payload).await?)?;
+        assert_asset_zip_size(body.assets_zip_base64.as_deref())?;
         let archive = report_host::decode_asset_archive(body.assets_zip_base64.as_deref())?;
         let extraction = report_host::extract_archive(archive.as_deref(), false);
         if extraction.has_errors() {
@@ -1256,6 +1257,7 @@ pub fn spec_preview<'a>(
                 )
                 .with_details(json!({ "reason": error.to_string() }))
             })?;
+        assert_asset_zip_size(body.assets_zip_base64.as_deref())?;
         let archive = report_host::decode_asset_archive(body.assets_zip_base64.as_deref())?;
         let extraction = report_host::extract_archive(archive.as_deref(), false);
         if extraction.has_errors() {
@@ -1334,6 +1336,11 @@ pub fn spec_preview<'a>(
         });
         let inputs = inputs.as_object().cloned().unwrap_or_default();
         let actor = report_host::report_actor(principal);
+        let mut chrome_variables = pg_report_engine::transform::TextMap::new();
+        if let Some(locale) = body.locale.as_deref() {
+            // `selectedLocale` is the chrome variable the TS preview fills from the request.
+            chrome_variables.insert("selectedLocale".to_owned(), locale.to_owned());
+        }
         let params = report_host::ExecuteParams {
             spec: &spec,
             inputs: &inputs,
@@ -1346,7 +1353,7 @@ pub fn spec_preview<'a>(
             asset_bundle_id: None,
             provided_files: extraction.files,
             allow_confidential_aml_bypass: false,
-            chrome_variables: pg_report_engine::transform::TextMap::new(),
+            chrome_variables,
             merchant_response: false,
             chrome_fallback_used: false,
         };
@@ -1475,6 +1482,7 @@ pub fn spec_save<'a>(
                 )
                 .with_details(json!({ "reason": error.to_string() }))
             })?;
+        assert_asset_zip_size(body.assets_zip_base64.as_deref())?;
         let archive = report_host::decode_asset_archive(body.assets_zip_base64.as_deref())?;
         let extraction = report_host::extract_archive(archive.as_deref(), false);
         if extraction.has_errors() {
@@ -3087,6 +3095,7 @@ pub fn chrome_save<'a>(
             Value::String(text) => text.clone(),
             other => other.to_string(),
         };
+        assert_asset_zip_size(body.assets_zip_base64.as_deref())?;
         let archive = report_host::decode_asset_archive(body.assets_zip_base64.as_deref())?;
         let extraction = report_host::extract_archive(archive.as_deref(), false);
         if extraction.has_errors() {

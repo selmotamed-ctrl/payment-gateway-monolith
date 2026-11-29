@@ -3149,7 +3149,6 @@ dependencies = [
 name = "object-storage-daemon-rs"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "futures-util",
  "hex",
@@ -3158,7 +3157,6 @@ dependencies = [
  "ntex-tls",
  "pg-config",
  "pg-crypto",
- "pg-http",
  "pg-mtls",
  "pg-objstore",
  "rustls",

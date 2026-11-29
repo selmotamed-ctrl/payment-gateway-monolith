@@ -191,21 +191,6 @@ const STAFF_CHROME_COLUMNS: &str = "id, code, version, name, chrome_type::text A
      status::text AS status, is_default_global, default_revoked_at, supported_locales, spec_json, \
      asset_bundle_id, engine_version, spec_schema_version";
 
-fn chrome_type_of(spec: &Value) -> Option<ChromeType> {
-    spec.get("chrome")
-        .and_then(|chrome| chrome.get("chrome_type"))
-        .and_then(Value::as_str)
-        .and_then(ChromeType::from_wire)
-}
-
-fn chrome_code_of(spec: &Value) -> String {
-    spec.get("chrome")
-        .and_then(|chrome| chrome.get("code"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
 /// Validates a stored chrome document the way `safeParseStoredChromeSpec` does (schema plus
 /// defaults). Returns the normalised document or `None` when it is not a runnable chrome spec.
 #[must_use]
@@ -1066,6 +1051,7 @@ static SLOTS: OnceLock<Mutex<SlotState>> = OnceLock::new();
 const MAX_GLOBAL_MERCHANT_RUNS: usize = 4;
 
 /// The guard released by dropping it (`acquireMerchantExecutionSlot`).
+#[derive(Debug)]
 pub struct MerchantSlot {
     merchant_id: Uuid,
 }
@@ -1236,7 +1222,6 @@ pub fn chrome_image_mimes() -> &'static [&'static str] {
 }
 
 /// An `Instant`-free clock for the merchant cache (tests).
-#[must_use]
 pub fn clear_merchant_runtime_for_tests() {
     if let Some(cache) = RESULT_CACHE.get() {
         cache.lock().clear();
@@ -1326,7 +1311,8 @@ mod tests {
         let inputs = Map::new();
         let actor = ReportActor::new("u", "OPERATOR");
         let request = ExecuteRequest::new(&spec, &inputs, &actor);
-        let executor = ReportExecutor::new(&pg_report_engine::Catalog::new(), &host);
+        let catalog = pg_report_engine::Catalog::new();
+        let executor = ReportExecutor::new(&catalog, &host);
         let result = executor.preview(&request).expect("preview");
         let resolved = ResolvedChrome::default();
         let bundle = wire_bundle(&result, &resolved, Map::new(), false, false);

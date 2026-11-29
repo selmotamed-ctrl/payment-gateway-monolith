@@ -458,16 +458,11 @@ impl WorkerSettings {
         };
         let audit_shipper = AuditShipperSettings {
             interval_ms: millis(env, "WORKER_AUDIT_SHIPPER_INTERVAL_MS", 500)?,
-            batch_size: i64::try_from(
-                count(env, "WORKER_AUDIT_SHIPPER_BATCH_SIZE", 100)?.clamp(1, 10_000),
-            )
-            .unwrap_or(100),
+            batch_size: count(env, "WORKER_AUDIT_SHIPPER_BATCH_SIZE", 100)?.clamp(1, 10_000),
             lease_ms: count(env, "WORKER_AUDIT_SHIPPER_LEASE_MS", 30_000)?.max(1_000),
             retention_ms: count(env, "STORAGE_AUDIT_OUTBOX_RETENTION_MS", 3_600_000)?.max(0),
-            prune_batch_size: i64::try_from(
-                count(env, "WORKER_AUDIT_SHIPPER_PRUNE_BATCH_SIZE", 5_000)?.clamp(1, 100_000),
-            )
-            .unwrap_or(5_000),
+            prune_batch_size: count(env, "WORKER_AUDIT_SHIPPER_PRUNE_BATCH_SIZE", 5_000)?
+                .clamp(1, 100_000),
             prune_interval_ms: count(env, "WORKER_AUDIT_SHIPPER_PRUNE_INTERVAL_MS", 60_000)?.max(0),
         };
         let compliance = ComplianceSettings {

@@ -235,7 +235,7 @@ async fn a_schema_failure_short_circuits_with_layer_one() {
     value["gateway"]["code"] = json!("Acme");
     let report = simulate_spec(&value, &SimulateOptions::default()).await;
     assert!(!report.valid);
-    assert!(report.layers[0].passed == false || report.spec_version.is_none());
+    assert!(!report.layers[0].passed || report.spec_version.is_none());
     assert_eq!(report.errors[0].code, "SCHEMA_INVALID");
     assert_eq!(report.errors[0].path, "gateway.code");
     assert!(report.errors[0]

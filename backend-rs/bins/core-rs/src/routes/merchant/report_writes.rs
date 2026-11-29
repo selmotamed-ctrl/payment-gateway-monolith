@@ -2267,94 +2267,6 @@ fn normalize_and_check_chrome_spec(spec: &mut Value) -> Vec<Value> {
     issues
 }
 
-/// The chrome i18n completeness + asset presence + sanitizer diagnostics (`verifyChrome`).
-fn chrome_verification_diagnostics(spec: &Value) -> Vec<ReportDiagnostic> {
-    let mut diagnostics = Vec::new();
-    let locales = spec
-        .get("i18n")
-        .and_then(|i18n| i18n.get("locales"))
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut referenced: Vec<(String, String)> = Vec::new();
-    if let Some(Value::Array(assets)) = spec.get("required_assets") {
-        for (index, asset) in assets.iter().enumerate() {
-            if let Some(key) = asset.get("alt_i18n_key").and_then(Value::as_str) {
-                referenced.push((
-                    key.to_owned(),
-                    format!("required_assets[{index}].alt_i18n_key"),
-                ));
-            }
-        }
-    }
-    if let Some(template) = spec
-        .get("template")
-        .and_then(|value| value.get("html"))
-        .and_then(Value::as_str)
-    {
-        for key in html_template_tokens(template) {
-            referenced.push((key, "template.html".to_owned()));
-        }
-    }
-    for (key, path) in &referenced {
-        for locale in locales.keys() {
-            if translation_missing(&locales, locale, key) {
-                diagnostics.push(
-                    ReportDiagnostic::error(
-                        1,
-                        format!("i18n.locales.{locale}[\"{key}\"]"),
-                        "MISSING_I18N_KEY_FOR_LOCALE",
-                        format!(
-                            "Chrome translation key \"{key}\" (referenced at {path}) is missing or empty in locale \"{locale}\"."
-                        ),
-                    )
-                    .with_hint(format!(
-                        "Add a non-empty translation for \"{key}\" inside i18n.locales.{locale}."
-                    )),
-                );
-            }
-        }
-    }
-    if let Some(Value::Array(assets)) = spec.get("required_assets") {
-        for (index, asset) in assets.iter().enumerate() {
-            let path = format!(
-                "required_assets[{index}]({})",
-                asset
-                    .get("asset_key")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-            );
-            let file_name = asset
-                .get("file_name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            diagnostics.push(
-                ReportDiagnostic::error(
-                    4,
-                    &path,
-                    "REQUIRED_ASSET_MISSING_FROM_ZIP",
-                    format!(
-                        "Required asset \"{file_name}\" was not found in the uploaded .zip bundle. No readable zip entries were attached."
-                    ),
-                )
-                .with_hint("Attach the .zip archive that contains the chrome logo."),
-            );
-        }
-    }
-    let html = spec
-        .get("template")
-        .and_then(|template| template.get("html"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let css = spec
-        .get("template")
-        .and_then(|template| template.get("scoped_css"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    diagnostics.extend(validate_safe_html_and_css(html, css, "template"));
-    diagnostics
-}
-
 // ---------------------------------------------------------------------------------------------
 // HTML/CSS sanitizer (conservative port of CssAndHtmlSanitizer.ts)
 // ---------------------------------------------------------------------------------------------
@@ -3118,7 +3030,6 @@ struct ChromeRow {
     engine_version: Option<String>,
     spec_schema_version: Option<String>,
     spec_json: Value,
-    asset_bundle_id: Option<Uuid>,
 }
 
 impl ChromeRow {
@@ -3137,7 +3048,6 @@ impl ChromeRow {
             engine_version: row.try_get("engine_version").unwrap_or(None),
             spec_schema_version: row.try_get("spec_schema_version").unwrap_or(None),
             spec_json: row.try_get("spec_json").unwrap_or(Value::Null),
-            asset_bundle_id: row.try_get("asset_bundle_id").unwrap_or(None),
         })
     }
 
@@ -3151,7 +3061,7 @@ impl ChromeRow {
 }
 
 const CHROME_COLUMNS: &str = "id, chrome_type::text AS chrome_type, status::text AS status, \
-    is_default_for_merchant, engine_version, spec_schema_version, spec_json, asset_bundle_id";
+    is_default_for_merchant, engine_version, spec_schema_version, spec_json";
 
 async fn load_chrome(
     pool: &PgPool,

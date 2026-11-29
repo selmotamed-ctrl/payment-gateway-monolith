@@ -711,10 +711,10 @@ pub fn chrome_asset_key_collisions(
     let mut collisions: Vec<String> = Vec::new();
     for entry in entries.iter().flatten() {
         for asset in entry.required_assets() {
-            if report_keys.contains(&asset.asset_key) || chrome_keys.contains(&asset.asset_key) {
-                if !collisions.contains(&asset.asset_key) {
-                    collisions.push(asset.asset_key.clone());
-                }
+            if (report_keys.contains(&asset.asset_key) || chrome_keys.contains(&asset.asset_key))
+                && !collisions.contains(&asset.asset_key)
+            {
+                collisions.push(asset.asset_key.clone());
             }
             // The TS `Set` also keeps the key so a repeat within the chrome documents collides.
             report_keys.insert(asset.asset_key.clone());

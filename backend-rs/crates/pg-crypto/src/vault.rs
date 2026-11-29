@@ -89,6 +89,13 @@ struct KeyMaterial {
     master_key: Option<VaultKey>,
 }
 
+impl Clone for EnvironmentKeyResolver {
+    fn clone(&self) -> Self {
+        // The material cache is derived from the source, so a fresh resolver is equivalent.
+        Self::from_map(self.source.clone())
+    }
+}
+
 impl EnvironmentKeyResolver {
     /// Build from an explicit map (tests, embedders). Mirrors reading `process.env`.
     #[must_use]

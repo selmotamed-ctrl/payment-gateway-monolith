@@ -252,7 +252,7 @@ async fn a_verified_spec_materialises_the_same_draft_rows_as_typescript() {
     assert_eq!(store.settings.len(), 1);
     assert_eq!(store.settings[0].amount_scale, 1000);
     assert_eq!(store.settings[0].amount_format, "INTEGER_MINOR_UNITS");
-    assert!(store.settings[0].supports_idempotency_key == false);
+    assert!(!store.settings[0].supports_idempotency_key);
 
     // Crypto profile and its references.
     assert_eq!(store.profiles.len(), 1);

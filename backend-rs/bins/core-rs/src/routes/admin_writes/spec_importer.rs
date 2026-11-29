@@ -30,10 +30,10 @@ use pg_flow_engine::{OsRng, SystemClock};
 use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use pg_spec_importer::materializer::{
-    materialize_spec, parse_import_request, ImportError, ImportMode, MaterializationStore,
-    MaterializeInput, NewAuth, NewChannel, NewCredentialSet, NewCryptoProfile, NewEnvironment,
-    NewErrorMap, NewFlow, NewGateway, NewGatewayVersion, NewRail, NewRailField, NewRailRoute,
-    NewSetting, NewStatusRule, SecretSealer, StoreError,
+    materialize_spec, parse_import_request, ImportError, MaterializationStore, MaterializeInput,
+    NewAuth, NewChannel, NewCredentialSet, NewCryptoProfile, NewEnvironment, NewErrorMap, NewFlow,
+    NewGateway, NewGatewayVersion, NewRail, NewRailField, NewRailRoute, NewSetting, NewStatusRule,
+    SecretSealer, StoreError,
 };
 use pg_spec_importer::simulator::{
     simulate_spec, CollisionChecker, CollisionResult, SimulateOptions,
@@ -237,7 +237,7 @@ async fn spec_import_inner(
     // The audit row is written after the draft is safely committed, like the TS route.
     let mut connection = state.pools.main.acquire().await.map_err(db)?;
     write_audit_on(
-        &mut *connection,
+        &mut connection,
         &actor,
         state.pools.audit.is_some(),
         "GATEWAY_SPEC_IMPORTED",
@@ -1120,6 +1120,7 @@ async fn read_body_or_empty(request: &HttpRequest, payload: Payload) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pg_spec_importer::ImportMode;
 
     #[test]
     fn the_spec_mode_is_closed() {

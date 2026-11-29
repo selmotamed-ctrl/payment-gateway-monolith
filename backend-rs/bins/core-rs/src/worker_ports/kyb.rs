@@ -55,27 +55,31 @@ pub struct StorageObjectRow {
     pub stream_nonce_prefix: Vec<u8>,
 }
 
+fn column<T>(row: &sqlx::postgres::PgRow, name: &str) -> Result<T, WorkerError>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    row.try_get(name)
+        .map_err(|error| WorkerError::Failed(format!("kyb storage object: {error}")))
+}
+
 impl StorageObjectRow {
     fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, WorkerError> {
-        let get = |column: &str| -> Result<_, WorkerError> {
-            row.try_get(column)
-                .map_err(|error| WorkerError::Failed(format!("kyb storage object: {error}")))
-        };
         Ok(Self {
-            id: get("id")?,
-            bucket: get("bucket")?,
-            namespace: get("namespace")?,
-            storage_key: get("storage_key")?,
-            status: get("status")?,
-            gc_claim_token: get("gc_claim_token")?,
-            sha256_hex: get("sha256_hex")?,
-            byte_size: get("byte_size")?,
-            chunk_size_bytes: get("chunk_size_bytes")?,
-            chunk_count: get("chunk_count")?,
-            kek_key_version: get("kek_key_version")?,
-            wrapped_dek: get("wrapped_dek")?,
-            dek_nonce: get("dek_nonce")?,
-            stream_nonce_prefix: get("stream_nonce_prefix")?,
+            id: column(row, "id")?,
+            bucket: column(row, "bucket")?,
+            namespace: column(row, "namespace")?,
+            storage_key: column(row, "storage_key")?,
+            status: column(row, "status")?,
+            gc_claim_token: column(row, "gc_claim_token")?,
+            sha256_hex: column(row, "sha256_hex")?,
+            byte_size: column(row, "byte_size")?,
+            chunk_size_bytes: column(row, "chunk_size_bytes")?,
+            chunk_count: column(row, "chunk_count")?,
+            kek_key_version: column(row, "kek_key_version")?,
+            wrapped_dek: column(row, "wrapped_dek")?,
+            dek_nonce: column(row, "dek_nonce")?,
+            stream_nonce_prefix: column(row, "stream_nonce_prefix")?,
         })
     }
 }
@@ -135,7 +139,7 @@ impl ObjectStorageKybContentSource {
     async fn object_for(&self, object_id: Uuid) -> Result<StorageObjectRow, WorkerError> {
         let sql =
             format!("SELECT {OBJECT_COLUMNS} FROM storage_objects WHERE id = $1::uuid LIMIT 1");
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(object_id)
             .fetch_optional(&self.pool)
             .await
@@ -397,7 +401,7 @@ mod tests {
         KekKeyring::parse(&format!("v1:{}", "11".repeat(32)), None).expect("keyring")
     }
 
-    fn row(stream: &[u8], metadata: &ObjectCryptoMetadata) -> StorageObjectRow {
+    fn row(_stream: &[u8], metadata: &ObjectCryptoMetadata) -> StorageObjectRow {
         StorageObjectRow {
             id: Uuid::from_u128(7),
             bucket: "HOT".to_owned(),
