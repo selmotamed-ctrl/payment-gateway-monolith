@@ -1,0 +1,1949 @@
+//! Platform-monitor adapters the `pg_workers` crate cannot own.
+//!
+//! `create_standard_platform_checks` covers the database-only AUTO-03 checks. The TypeScript
+//! `productionRuntime.ts` appends the checks that read an external dependency
+//! (`extraChecks`), and the certificate check needs a PEM reader:
+//!
+//! | Check | TypeScript source | Adapter |
+//! | :--- | :--- | :--- |
+//! | `cert_expiry` | `platformMonitorChecks.ts` `certificateExpiryCheck` | [`PemCertificateValidityReader`] |
+//! | `backup` | `backupMonitorChecks.ts` + `lib/storageEngine/backupControlClient.ts` | [`BackupDaemonOverviewSource`] |
+//! | `communication` | `communicationMonitorChecks.ts` + `lib/communication/settings.ts` | [`DatabaseCommunicationSettingsSource`] |
+//! | `object_storage` | `objectStorageMonitorChecks.ts` + `lib/objectStorageSdk/index.ts` | [`BlobStoreObjectStorageProbe`] |
+//! | `kyb_scan_backlog` | `productionRuntime.ts:781-785` | the shared [`pg_workers::monitor_checks::KybScanBacklogCheck`] |
+//!
+//! `additional_platform_checks` returns only the checks the standard builder cannot produce; the
+//! caller appends them in `productionRuntime` order (communication, object storage, backup) with
+//! the certificate and KYB checks, which the TypeScript builder registers itself.
+//!
+//! Configuration is read once at boot ([`MonitoringConfig::from_env`]) and the checks never touch
+//! `std::env` again (`DEVIATIONS.md` DEV-078). Secrets (SMTP password, SMS webhook secret, Google
+//! client secret) are held as [`SecretValue`] and are never logged; platform-setting ciphertext is
+//! only ever handed to the Vault.
+//!
+//! # Deviations
+//!
+//! - `PLATFORM_MONITOR_CERT_FILES` and the default certificate paths come from the environment with
+//!   no development fallbacks (`./certs/internal-ca.crt` in the TS env schema): a path that is not
+//!   configured is skipped instead of producing an "unreadable certificate" case every tick.
+//! - `notifyCommunicationGap` (in-app/SMS notices to staff) is not started from the adapter. The
+//!   keyed operator case is the durable record; the notice fan-out lives with the notification
+//!   transports, and a monitor check must not send notifications (see the module docs of
+//!   `pg_workers::monitor_checks`).
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use pg_config::{Env, SecretValue};
+use pg_crypto::vault::{EnvironmentKeyResolver, Vault};
+use pg_objstore::{BlobHealthReport, BlobStore, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig};
+use pg_workers::compliance_workers::create_kyb_scanner;
+use pg_workers::monitor_checks::{
+    BackupCheck, BackupDrill, BackupOverview, BackupOverviewSource, BackupPolicySummary, BackupRun,
+    BackupTargetStatus, BackupWalStatus, CertificateExpiryCheck, CertificateFile,
+    CertificateValidityReader, CommunicationReadinessCheck, CommunicationSettingsSource,
+    CommunicationSnapshot, KybScanBacklogCheck, ObjectStorageCheck, ObjectStorageHealth,
+    ObjectStorageProbe, DEFAULT_BACKUP_MAX_DRILL_AGE_MS, DEFAULT_BACKUP_MAX_FULL_AGE_MS,
+    DEFAULT_QUARANTINE_MAX_AGE_MS,
+};
+use pg_workers::{MonitorPriority, PlatformMonitorCheck};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use tracing::warn;
+use x509_parser::prelude::{FromDer, X509Certificate};
+
+/// `DAY_MS` (`platformMonitorChecks.ts:12`).
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// `PLATFORM_MONITOR_CERT_WARN_DAYS` default.
+pub const DEFAULT_CERT_WARN_DAYS: u64 = 30;
+/// `PLATFORM_MONITOR_KYB_SCAN_MAX_AGE_MS` default (2 h).
+pub const DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS: i64 = 2 * 60 * 60 * 1000;
+/// `BACKUP_DAEMON_TIMEOUT_MS` default (15 s); the schema caps it at 120 s.
+pub const DEFAULT_BACKUP_TIMEOUT_MS: u64 = 15_000;
+/// Upper bound of the backup-daemon timeout (`BACKUP_DAEMON_TIMEOUT_MS.max(120_000)`).
+pub const MAX_BACKUP_TIMEOUT_MS: u64 = 120_000;
+/// `OBJECT_STORAGE_DAEMON_TIMEOUT_MS` fallback used by the blob store.
+pub const DEFAULT_OBJECT_STORAGE_TIMEOUT_MS: u64 = 30_000;
+/// Upper bound of the object-storage timeout (`OBJECT_STORAGE_DAEMON_TIMEOUT_MS` max 120 s).
+pub const MAX_OBJECT_STORAGE_TIMEOUT_MS: u64 = 120_000;
+/// Refuse an overview body bigger than this (the daemon is trusted, memory is not infinite).
+const MAX_BACKUP_OVERVIEW_BYTES: usize = 8 * 1024 * 1024;
+
+/// The communication Platform Setting keys (`lib/communication/settings.ts:16`).
+const COMMUNICATION_SETTING_EMAIL: &str = "communication.email";
+const COMMUNICATION_SETTING_SMS: &str = "communication.sms";
+const COMMUNICATION_SETTING_POLICY: &str = "communication.policy";
+const COMMUNICATION_SETTING_GOOGLE: &str = "auth.google";
+
+// ------------------------------------------------------------------------------------------------
+// Configuration
+// ------------------------------------------------------------------------------------------------
+
+/// A configuration value the monitor adapters cannot use.
+#[derive(Debug, thiserror::Error)]
+pub enum MonitoringConfigError {
+    #[error("monitoring configuration {key}: {message}")]
+    Invalid { key: String, message: String },
+}
+
+fn config_error(key: &str, error: pg_config::ConfigError) -> MonitoringConfigError {
+    MonitoringConfigError::Invalid {
+        key: key.to_owned(),
+        message: error.message,
+    }
+}
+
+fn millis(env: &Env, key: &str, default: u64) -> Result<u64, MonitoringConfigError> {
+    env.u64(key, default).map_err(|error| config_error(key, error))
+}
+
+/// The TLS material of the backup daemon client (`buildAgent` in `backupControlClient.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupDaemonTls {
+    pub ca_cert_path: Option<String>,
+    pub client_cert_path: Option<String>,
+    pub client_key_path: Option<String>,
+}
+
+/// A configured backup daemon (`BACKUP_DAEMON_*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupDaemonSettings {
+    /// `BACKUP_DAEMON_URL`, trailing slashes removed.
+    pub url: String,
+    /// `BACKUP_DAEMON_TIMEOUT_MS` (default 15 s, capped at 120 s).
+    pub timeout_ms: u64,
+    pub tls: BackupDaemonTls,
+}
+
+/// The object-storage client configuration the readiness probe builds from
+/// (`createBlobStoreFromEnv` in `lib/objectStorageSdk/blobStore.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectStorageTls {
+    pub ca_cert_path: Option<String>,
+    pub client_cert_path: Option<String>,
+    pub client_key_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectStorageSettings {
+    /// `OBJECT_STORAGE_DAEMON_URL` (mTLS daemon); takes precedence over the local vault.
+    pub daemon_url: Option<String>,
+    /// `OBJECT_STORAGE_ROOT_DIR` (single-instance local vault).
+    pub root_dir: Option<String>,
+    pub tls: ObjectStorageTls,
+    /// `OBJECT_STORAGE_DAEMON_TIMEOUT_MS` (default 30 s).
+    pub timeout_ms: u64,
+    /// `OBJECT_STORAGE_ALLOW_INSECURE_HTTP`; plaintext is refused for a non-loopback host.
+    pub allow_insecure_http: bool,
+}
+
+impl Default for ObjectStorageSettings {
+    fn default() -> Self {
+        Self {
+            daemon_url: None,
+            root_dir: None,
+            tls: ObjectStorageTls::default(),
+            timeout_ms: DEFAULT_OBJECT_STORAGE_TIMEOUT_MS,
+            allow_insecure_http: false,
+        }
+    }
+}
+
+/// The environment fallbacks `mergedEmail`/`mergedSms`/`mergedGoogle` read
+/// (`lib/communication/settings.ts:270-343`). Platform Settings win per field.
+#[derive(Debug, Clone, Default)]
+pub struct CommunicationEnvironment {
+    /// `COMMUNICATION_EMAIL_ENABLED` (default false).
+    pub email_enabled: bool,
+    /// `SMTP_HOST`.
+    pub smtp_host: Option<String>,
+    /// `SMTP_FROM_EMAIL`.
+    pub smtp_from_email: Option<String>,
+    /// `SMTP_USER`.
+    pub smtp_user: Option<String>,
+    /// `SMTP_PASSWORD` (write-only).
+    pub smtp_password: Option<SecretValue>,
+    /// `COMMUNICATION_SMS_ENABLED` (default false).
+    pub sms_enabled: bool,
+    /// `SMS_WEBHOOK_URL`.
+    pub sms_webhook_url: Option<String>,
+    /// `SMS_WEBHOOK_SECRET` (write-only).
+    pub sms_webhook_secret: Option<SecretValue>,
+    /// `GOOGLE_AUTH_ENABLED` (default false).
+    pub google_enabled: bool,
+    /// `GOOGLE_CLIENT_ID`.
+    pub google_client_id: Option<String>,
+    /// `GOOGLE_CLIENT_SECRET` (write-only).
+    pub google_client_secret: Option<SecretValue>,
+    /// `GOOGLE_REDIRECT_URI`.
+    pub google_redirect_uri: Option<String>,
+}
+
+impl CommunicationEnvironment {
+    fn from_env(env: &Env) -> Result<Self, MonitoringConfigError> {
+        let boolean = |key: &str, default: bool| {
+            env.bool(key, default).map_err(|error| config_error(key, error))
+        };
+        Ok(Self {
+            email_enabled: boolean("COMMUNICATION_EMAIL_ENABLED", false)?,
+            // The fields that decide `email.configured`; provider-only knobs (port, TLS mode,
+            // timeouts) are used by the transport, not by readiness.
+            smtp_host: env.get_non_empty("SMTP_HOST"),
+            smtp_from_email: env.get_non_empty("SMTP_FROM_EMAIL"),
+            smtp_user: env.get_non_empty("SMTP_USER"),
+            smtp_password: env.get_non_empty("SMTP_PASSWORD").map(SecretValue::new),
+            sms_enabled: boolean("COMMUNICATION_SMS_ENABLED", false)?,
+            sms_webhook_url: env.get_non_empty("SMS_WEBHOOK_URL"),
+            sms_webhook_secret: env.get_non_empty("SMS_WEBHOOK_SECRET").map(SecretValue::new),
+            google_enabled: boolean("GOOGLE_AUTH_ENABLED", false)?,
+            google_client_id: env.get_non_empty("GOOGLE_CLIENT_ID"),
+            google_client_secret: env.get_non_empty("GOOGLE_CLIENT_SECRET").map(SecretValue::new),
+            google_redirect_uri: env.get_non_empty("GOOGLE_REDIRECT_URI"),
+        })
+    }
+}
+
+/// Everything the extra platform checks read from the environment.
+#[derive(Debug, Clone)]
+pub struct MonitoringConfig {
+    /// `PLATFORM_MONITOR_CERT_FILES`, or the mTLS and backup PEM defaults.
+    pub certificate_files: Vec<CertificateFile>,
+    /// `PLATFORM_MONITOR_CERT_WARN_DAYS` (default 30) in milliseconds.
+    pub certificate_warn_within_ms: i64,
+    /// `BACKUP_DAEMON_URL` and its client settings; `None` skips the backup check, like TS.
+    pub backup: Option<BackupDaemonSettings>,
+    /// `PLATFORM_MONITOR_BACKUP_MAX_FULL_AGE_MS` (default 36 h).
+    pub backup_max_full_age_ms: i64,
+    /// `PLATFORM_MONITOR_BACKUP_MAX_DRILL_AGE_MS` (default 8 days).
+    pub backup_max_drill_age_ms: i64,
+    pub communication: CommunicationEnvironment,
+    pub object_storage: ObjectStorageSettings,
+    /// `PLATFORM_MONITOR_KYB_SCAN_MAX_AGE_MS` when a KYB scanner is configured.
+    pub kyb_scan_backlog_max_age_ms: Option<i64>,
+}
+
+impl MonitoringConfig {
+    /// Reads every key once. Validation errors are returned, never defaulted away.
+    ///
+    /// # Errors
+    /// A present-but-invalid boolean or numeric environment value.
+    pub fn from_env(env: &Env) -> Result<Self, MonitoringConfigError> {
+        let certificate_warn_days = env
+            .u64("PLATFORM_MONITOR_CERT_WARN_DAYS", DEFAULT_CERT_WARN_DAYS)
+            .map_err(|error| config_error("PLATFORM_MONITOR_CERT_WARN_DAYS", error))?;
+        let certificate_warn_within_ms = i64::try_from(certificate_warn_days)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(DAY_MS);
+        let certificate_files = resolve_certificate_files(env);
+        let backup_timeout = millis(env, "BACKUP_DAEMON_TIMEOUT_MS", DEFAULT_BACKUP_TIMEOUT_MS)?;
+
+        let backup = match env.get_non_empty("BACKUP_DAEMON_URL") {
+            Some(url) => {
+                let url = url.trim_end_matches('/').to_owned();
+                if url.is_empty() {
+                    None
+                } else {
+                    Some(BackupDaemonSettings {
+                        url,
+                        timeout_ms: backup_timeout.clamp(1, MAX_BACKUP_TIMEOUT_MS),
+                        tls: BackupDaemonTls {
+                            ca_cert_path: env.get_non_empty("BACKUP_DAEMON_CA_CERT_PATH"),
+                            client_cert_path: env.get_non_empty("BACKUP_DAEMON_CLIENT_CERT_PATH"),
+                            client_key_path: env.get_non_empty("BACKUP_DAEMON_CLIENT_KEY_PATH"),
+                        },
+                    })
+                }
+            }
+            None => None,
+        };
+        let backup_full_age = millis(
+            env,
+            "PLATFORM_MONITOR_BACKUP_MAX_FULL_AGE_MS",
+            u64::try_from(DEFAULT_BACKUP_MAX_FULL_AGE_MS).unwrap_or(129_600_000),
+        )?;
+        let backup_max_full_age_ms =
+            i64::try_from(backup_full_age).unwrap_or(DEFAULT_BACKUP_MAX_FULL_AGE_MS);
+        let backup_drill_age = millis(
+            env,
+            "PLATFORM_MONITOR_BACKUP_MAX_DRILL_AGE_MS",
+            u64::try_from(DEFAULT_BACKUP_MAX_DRILL_AGE_MS).unwrap_or(691_200_000),
+        )?;
+        let backup_max_drill_age_ms =
+            i64::try_from(backup_drill_age).unwrap_or(DEFAULT_BACKUP_MAX_DRILL_AGE_MS);
+
+        let object_storage_timeout = millis(
+            env,
+            "OBJECT_STORAGE_DAEMON_TIMEOUT_MS",
+            DEFAULT_OBJECT_STORAGE_TIMEOUT_MS,
+        )?;
+        let object_storage = ObjectStorageSettings {
+            daemon_url: env.get_non_empty("OBJECT_STORAGE_DAEMON_URL"),
+            root_dir: env.get_non_empty("OBJECT_STORAGE_ROOT_DIR"),
+            tls: ObjectStorageTls {
+                ca_cert_path: env.get_non_empty("OBJECT_STORAGE_TLS_CA_PATH"),
+                client_cert_path: env.get_non_empty("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH"),
+                client_key_path: env.get_non_empty("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH"),
+            },
+            timeout_ms: object_storage_timeout.clamp(1, MAX_OBJECT_STORAGE_TIMEOUT_MS),
+            allow_insecure_http: lenient_flag(env, "OBJECT_STORAGE_ALLOW_INSECURE_HTTP"),
+        };
+
+        let kyb_scan_backlog_max_age_ms = if env
+            .bool("WORKER_KYB_SCAN_ENABLED", true)
+            .map_err(|error| config_error("WORKER_KYB_SCAN_ENABLED", error))?
+        {
+            kyb_scanner_configured_max_age(env)?
+        } else {
+            None
+        };
+
+        Ok(Self {
+            certificate_files,
+            certificate_warn_within_ms,
+            backup,
+            backup_max_full_age_ms,
+            backup_max_drill_age_ms,
+            communication: CommunicationEnvironment::from_env(env)?,
+            object_storage,
+            kyb_scan_backlog_max_age_ms,
+        })
+    }
+}
+
+/// `(options.kybScanEnabled ?? env.WORKER_KYB_SCAN_ENABLED) && createKybScanner(...)`: the backlog
+/// check exists only when a scanner can actually drain the queue.
+fn kyb_scanner_configured_max_age(env: &Env) -> Result<Option<i64>, MonitoringConfigError> {
+    let mode = env.get_non_empty("KYB_SCANNER_MODE");
+    let address = env.get_non_empty("KYB_CLAMD_ADDRESS");
+    let timeout = env
+        .get_non_empty("KYB_CLAMD_TIMEOUT_MS")
+        .and_then(|value| value.parse::<u64>().ok());
+    match create_kyb_scanner(mode.as_deref(), address.as_deref(), timeout) {
+        Ok(Some(_)) => {
+            let max_age = millis(
+                env,
+                "PLATFORM_MONITOR_KYB_SCAN_MAX_AGE_MS",
+                u64::try_from(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS).unwrap_or(7_200_000),
+            )?;
+            Ok(Some(i64::try_from(max_age).unwrap_or(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS)))
+        }
+        Ok(None) => Ok(None),
+        Err(error) => {
+            warn!(
+                %error,
+                "platform monitor: KYB scanner configuration is invalid; the backlog check is not registered"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// `OBJECT_STORAGE_ALLOW_INSECURE_HTTP`: the TS parser accepts `1/true/yes/on` and treats anything
+/// else (including blank) as false; it never fails the process.
+fn lenient_flag(env: &Env, key: &str) -> bool {
+    env.get(key).is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// `resolveCertificateFiles` (`productionRuntime.ts:328-344`).
+fn resolve_certificate_files(env: &Env) -> Vec<CertificateFile> {
+    let configured: Vec<CertificateFile> = env
+        .get("PLATFORM_MONITOR_CERT_FILES")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .flat_map(|entry| {
+            let (label_raw, path) = match entry.find('=') {
+                Some(index) if index > 0 => (&entry[..index], entry[index + 1..].trim()),
+                _ => (entry, entry),
+            };
+            let label = sanitize_certificate_label(label_raw);
+            if label.is_empty() || path.is_empty() {
+                Vec::new()
+            } else {
+                vec![CertificateFile {
+                    label,
+                    path: path.to_owned(),
+                }]
+            }
+        })
+        .collect();
+    if !configured.is_empty() {
+        return configured;
+    }
+    let mut files = Vec::new();
+    if let Some(path) = env.get_non_empty("MTLS_CA_CERT_PATH") {
+        files.push(CertificateFile {
+            label: "mtls_ca".to_owned(),
+            path,
+        });
+    }
+    if let Some(path) = env.get_non_empty("MTLS_SERVER_CERT_PATH") {
+        files.push(CertificateFile {
+            label: "mtls_server".to_owned(),
+            path,
+        });
+    }
+    if let Some(path) = env.get_non_empty("BACKUP_DAEMON_CLIENT_CERT_PATH") {
+        files.push(CertificateFile {
+            label: "backup_client".to_owned(),
+            path,
+        });
+    }
+    files
+}
+
+/// `label.trim().replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 48)`.
+fn sanitize_certificate_label(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect()
+}
+
+// ------------------------------------------------------------------------------------------------
+// Certificate PEM reader
+// ------------------------------------------------------------------------------------------------
+
+/// Reads `validTo` from the **first** certificate of a PEM file, like Node's
+/// `new X509Certificate(readFileSync(path))` (`platformMonitorChecks.ts:269-277`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PemCertificateValidityReader;
+
+impl PemCertificateValidityReader {
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[async_trait]
+impl CertificateValidityReader for PemCertificateValidityReader {
+    async fn read_valid_to(&self, path: &str) -> Result<DateTime<Utc>, String> {
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|error| format!("cannot read the file: {error}"))?;
+        let certificates = rustls_pemfile::certs(&mut std::io::Cursor::new(bytes.as_slice()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("invalid PEM data: {error}"))?;
+        let Some(certificate) = certificates.first() else {
+            return Err("the file contains no certificate".to_owned());
+        };
+        let (_, parsed) = X509Certificate::from_der(certificate.as_ref())
+            .map_err(|error| format!("invalid X.509 certificate: {error}"))?;
+        let not_after = parsed.validity().not_after.to_datetime();
+        DateTime::<Utc>::from_timestamp(not_after.unix_timestamp(), not_after.nanosecond())
+            .ok_or_else(|| "the certificate validTo is outside the representable range".to_owned())
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Backup daemon
+// ------------------------------------------------------------------------------------------------
+
+/// The `/v1/overview` payload (`BackupOverview` in `lib/storageEngine/backupControlClient.ts`).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonOverview {
+    #[serde(default)]
+    engine_mode: String,
+    #[serde(default)]
+    healthy: Option<bool>,
+    #[serde(default)]
+    wal: DaemonWal,
+    #[serde(default)]
+    targets: Vec<DaemonTarget>,
+    #[serde(default)]
+    backups: Vec<DaemonRun>,
+    #[serde(default)]
+    latest_drill: Option<DaemonDrill>,
+    #[serde(default)]
+    policy: Option<DaemonPolicy>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonWal {
+    #[serde(default)]
+    archive_lag_seconds: u64,
+    #[serde(default)]
+    lag_bytes: u64,
+    #[serde(default)]
+    last_archived_lsn: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonTarget {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    healthy: bool,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonRun {
+    id: String,
+    target: String,
+    kind: String,
+    #[serde(default)]
+    engine: String,
+    status: String,
+    started_at: String,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    error_message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonDrill {
+    id: String,
+    status: String,
+    started_at: String,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    error_message: Option<String>,
+    #[serde(default)]
+    double_entry_drift: Option<String>,
+    #[serde(default)]
+    balance_mismatches: Option<i64>,
+    #[serde(default)]
+    audit_broken_links: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DaemonPolicy {
+    #[serde(default)]
+    alert_lag_seconds: Option<i64>,
+}
+
+fn daemon_time(value: &str) -> Result<DateTime<Utc>, String> {
+    DateTime::parse_from_rfc3339(value.trim())
+        .map(|parsed| parsed.with_timezone(&Utc))
+        .map_err(|_| format!("the backup daemon returned an invalid timestamp '{value}'"))
+}
+
+/// `createBackupMonitorCheck`'s `fetchOverview`: the daemon overview mapped to the `pg_workers`
+/// shape. A malformed body is an error, so the check reports an unreachable daemon instead of
+/// silently concluding that the estate is healthy.
+fn parse_backup_overview(body: &[u8]) -> Result<BackupOverview, String> {
+    let daemon: DaemonOverview = serde_json::from_slice(body)
+        .map_err(|error| format!("the backup daemon returned an invalid overview: {error}"))?;
+    let mut backups = Vec::with_capacity(daemon.backups.len());
+    for run in daemon.backups {
+        backups.push(BackupRun {
+            id: run.id,
+            target: run.target,
+            kind: run.kind,
+            engine: run.engine,
+            status: run.status,
+            started_at: daemon_time(&run.started_at)?,
+            completed_at: run.completed_at.as_deref().map(daemon_time).transpose()?,
+            error_message: run.error_message,
+        });
+    }
+    let latest_drill = daemon
+        .latest_drill
+        .map(|drill| {
+            Ok::<BackupDrill, String>(BackupDrill {
+                id: drill.id,
+                status: drill.status,
+                started_at: daemon_time(&drill.started_at)?,
+                completed_at: drill.completed_at.as_deref().map(daemon_time).transpose()?,
+                error_message: drill.error_message,
+                double_entry_drift: drill.double_entry_drift,
+                balance_mismatches: drill.balance_mismatches,
+                audit_broken_links: drill.audit_broken_links,
+            })
+        })
+        .transpose()?;
+    Ok(BackupOverview {
+        healthy: daemon.healthy,
+        engine_mode: if daemon.engine_mode.is_empty() {
+            "unknown".to_owned()
+        } else {
+            daemon.engine_mode
+        },
+        targets: daemon
+            .targets
+            .into_iter()
+            .map(|target| BackupTargetStatus {
+                name: target.name,
+                healthy: target.healthy,
+                detail: target.detail,
+            })
+            .collect(),
+        wal: BackupWalStatus {
+            archive_lag_seconds: Some(
+                i64::try_from(daemon.wal.archive_lag_seconds).unwrap_or(i64::MAX),
+            ),
+            lag_bytes: Some(i64::try_from(daemon.wal.lag_bytes).unwrap_or(i64::MAX)),
+            last_archived_lsn: Some(daemon.wal.last_archived_lsn).filter(|lsn| !lsn.is_empty()),
+        },
+        backups,
+        latest_drill,
+        policy: daemon.policy.map(|policy| BackupPolicySummary {
+            alert_lag_seconds: policy.alert_lag_seconds,
+        }),
+    })
+}
+
+/// `BackupControlClient.overview()` over mTLS (`backupControlClient.ts:124-258`).
+pub struct BackupDaemonOverviewSource {
+    overview_url: String,
+    timeout_ms: u64,
+    client: Result<reqwest::Client, String>,
+}
+
+impl std::fmt::Debug for BackupDaemonOverviewSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackupDaemonOverviewSource")
+            .field("overview_url", &self.overview_url)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("client", &self.client.is_ok())
+            .finish()
+    }
+}
+
+impl BackupDaemonOverviewSource {
+    #[must_use]
+    pub fn new(settings: &BackupDaemonSettings) -> Self {
+        Self {
+            overview_url: format!("{}/v1/overview", settings.url),
+            timeout_ms: settings.timeout_ms,
+            client: build_backup_client(settings),
+        }
+    }
+}
+
+fn build_backup_client(settings: &BackupDaemonSettings) -> Result<reqwest::Client, String> {
+    pg_mtls::install_crypto_provider();
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_millis(settings.timeout_ms.max(1)))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .redirect(reqwest::redirect::Policy::none());
+    if settings.url.starts_with("https:") {
+        // `rejectUnauthorized: true`: an internal CA must be configured explicitly, exactly like
+        // Node with `ca: readFileIfPresent(...)` and no system trust override.
+        if let Some(ca) = &settings.tls.ca_cert_path {
+            let bundle = std::fs::read(ca).map_err(|error| {
+                format!("BACKUP_DAEMON_CA_CERT_PATH cannot be read: {error}")
+            })?;
+            let roots = reqwest::Certificate::from_pem_bundle(&bundle).map_err(|error| {
+                format!("BACKUP_DAEMON_CA_CERT_PATH is not a PEM bundle: {error}")
+            })?;
+            for certificate in roots {
+                builder = builder.add_root_certificate(certificate);
+            }
+        }
+        if let (Some(cert), Some(key)) = (
+            &settings.tls.client_cert_path,
+            &settings.tls.client_key_path,
+        ) {
+            let mut pem = std::fs::read(cert).map_err(|error| {
+                format!("BACKUP_DAEMON_CLIENT_CERT_PATH cannot be read: {error}")
+            })?;
+            let mut key_pem = std::fs::read(key).map_err(|error| {
+                format!("BACKUP_DAEMON_CLIENT_KEY_PATH cannot be read: {error}")
+            })?;
+            pem.append(&mut key_pem);
+            let identity = reqwest::Identity::from_pem(&pem).map_err(|error| {
+                format!("the backup daemon client identity is invalid: {error}")
+            })?;
+            builder = builder.identity(identity);
+        }
+        builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_3);
+    }
+    builder
+        .build()
+        .map_err(|error| format!("the backup daemon client cannot be built: {error}"))
+}
+
+fn backup_transport_error(error: &reqwest::Error, timeout_ms: u64) -> String {
+    if error.is_timeout() {
+        format!("Backup daemon request timed out after {timeout_ms}ms")
+    } else {
+        format!("Backup daemon unreachable: {error}")
+    }
+}
+
+fn backup_error_message(body: &[u8], status: u16) -> String {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("Backup daemon returned HTTP {status}"))
+}
+
+#[async_trait]
+impl BackupOverviewSource for BackupDaemonOverviewSource {
+    async fn overview(&self) -> Result<BackupOverview, String> {
+        let client = self.client.as_ref().map_err(|error| error.to_owned())?;
+        let response = client
+            .get(self.overview_url.as_str())
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|error| backup_transport_error(&error, self.timeout_ms))?;
+        let status = response.status().as_u16();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|error| backup_transport_error(&error, self.timeout_ms))?;
+        if body.len() > MAX_BACKUP_OVERVIEW_BYTES {
+            return Err(format!(
+                "the backup daemon overview exceeds {MAX_BACKUP_OVERVIEW_BYTES} bytes"
+            ));
+        }
+        if (200..300).contains(&status) {
+            parse_backup_overview(&body)
+        } else {
+            Err(backup_error_message(&body, status))
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Communication readiness
+// ------------------------------------------------------------------------------------------------
+
+/// One `platform_settings` row of a communication key.
+#[derive(Debug, Clone)]
+struct SettingRow {
+    version: i32,
+    value: Value,
+}
+
+/// `getCommunicationConfiguration(force)` (`lib/communication/settings.ts:419-433`).
+pub struct DatabaseCommunicationSettingsSource {
+    pool: PgPool,
+    vault: Vault<EnvironmentKeyResolver>,
+    environment: CommunicationEnvironment,
+}
+
+impl std::fmt::Debug for DatabaseCommunicationSettingsSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DatabaseCommunicationSettingsSource")
+            .field("pool", &"<PgPool>")
+            .field("environment", &self.environment)
+            .finish()
+    }
+}
+
+impl DatabaseCommunicationSettingsSource {
+    #[must_use]
+    pub fn new(pool: PgPool, environment: CommunicationEnvironment) -> Self {
+        Self {
+            pool,
+            vault: Vault::new(EnvironmentKeyResolver::from_process_env()),
+            environment,
+        }
+    }
+
+    /// Test seam: a Vault over an explicit key map.
+    #[must_use]
+    pub fn with_vault(
+        pool: PgPool,
+        environment: CommunicationEnvironment,
+        vault: Vault<EnvironmentKeyResolver>,
+    ) -> Self {
+        Self {
+            pool,
+            vault,
+            environment,
+        }
+    }
+}
+
+#[async_trait]
+impl CommunicationSettingsSource for DatabaseCommunicationSettingsSource {
+    async fn configuration(&self) -> Result<CommunicationSnapshot, String> {
+        let keys: Vec<String> = [
+            COMMUNICATION_SETTING_EMAIL,
+            COMMUNICATION_SETTING_SMS,
+            COMMUNICATION_SETTING_POLICY,
+            COMMUNICATION_SETTING_GOOGLE,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let rows = sqlx::query(
+            "SELECT key, version, value_json
+               FROM platform_settings
+              WHERE scope = 'PLATFORM' AND key = ANY($1)
+              ORDER BY key ASC, version DESC",
+        )
+        .bind(&keys)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| format!("the communication settings query failed: {error}"))?;
+        let mut latest: BTreeMap<String, SettingRow> = BTreeMap::new();
+        for row in &rows {
+            let key: String = row
+                .try_get("key")
+                .map_err(|error| format!("the communication settings row is invalid: {error}"))?;
+            let version: i32 = row
+                .try_get("version")
+                .map_err(|error| format!("the communication settings row is invalid: {error}"))?;
+            let value: Value = row
+                .try_get("value_json")
+                .map_err(|error| format!("the communication settings row is invalid: {error}"))?;
+            let replace = latest
+                .get(&key)
+                .is_none_or(|current| version > current.version);
+            if replace {
+                latest.insert(key, SettingRow { version, value });
+            }
+        }
+
+        let mut secrets: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        if !latest.is_empty() {
+            let secret_rows = sqlx::query(
+                "SELECT key, version, field, ciphertext
+                   FROM platform_setting_secrets
+                  WHERE scope = 'PLATFORM' AND key = ANY($1)
+                  ORDER BY version DESC",
+            )
+            .bind(&keys)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| format!("the communication secrets query failed: {error}"))?;
+            for row in &secret_rows {
+                let key: String = row
+                    .try_get("key")
+                    .map_err(|error| format!("the communication secret row is invalid: {error}"))?;
+                let version: i32 = row
+                    .try_get("version")
+                    .map_err(|error| format!("the communication secret row is invalid: {error}"))?;
+                let field: String = row
+                    .try_get("field")
+                    .map_err(|error| format!("the communication secret row is invalid: {error}"))?;
+                let ciphertext: String = row
+                    .try_get("ciphertext")
+                    .map_err(|error| format!("the communication secret row is invalid: {error}"))?;
+                let Some(setting) = latest.get(&key) else {
+                    continue;
+                };
+                // Only the secret of the effective version applies; an old version is ignored.
+                if setting.version != version {
+                    continue;
+                }
+                // A secret that cannot be decrypted is treated as unset (TS `continue`), never
+                // logged and never fatal: the readiness check reports the missing configuration.
+                let Ok(plaintext) = self.vault.decrypt_secret(&ciphertext) else {
+                    continue;
+                };
+                secrets
+                    .entry(key)
+                    .or_default()
+                    .entry(field)
+                    .or_insert(plaintext);
+            }
+        }
+
+        Ok(build_communication_snapshot(&latest, &secrets, &self.environment))
+    }
+}
+
+/// `text(...values)` (`settings.ts:209-214`): the first non-blank string, trimmed.
+fn text_of(value: Option<&Value>, keys: &[&str], fallback: Option<&str>) -> String {
+    if let Some(value) = value {
+        for key in keys {
+            if let Some(text) = value.get(*key).and_then(Value::as_str) {
+                let text = text.trim();
+                if !text.is_empty() {
+                    return text.to_owned();
+                }
+            }
+        }
+    }
+    fallback
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `bool(fallback, field(value, "enabled"))` (`settings.ts:224-234`).
+fn enabled_field(value: Option<&Value>, fallback: bool) -> bool {
+    match value.and_then(|value| value.get("enabled")) {
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => true,
+            "false" | "0" | "no" | "off" => false,
+            _ => fallback,
+        },
+        _ => fallback,
+    }
+}
+
+/// `explicitDisabled`: only a boolean `false` saved by an administrator disables a channel
+/// (`settings.ts:264-268`).
+fn explicitly_disabled(row: Option<&SettingRow>) -> bool {
+    row.and_then(|row| row.value.get("enabled")) == Some(&Value::Bool(false))
+}
+
+/// `secret || text(env.…PASSWORD)` (`settings.ts:278`).
+fn secret_or_env(
+    secrets: &BTreeMap<String, BTreeMap<String, String>>,
+    key: &str,
+    field: &str,
+    environment: Option<&SecretValue>,
+) -> String {
+    if let Some(secret) = secrets
+        .get(key)
+        .and_then(|fields| fields.get(field))
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        return secret.to_owned();
+    }
+    environment
+        .map(|value| value.expose().trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// `/^[^\s@]+@[^\s@]+\.[^\s@]+$/` (`settings.ts:204`).
+fn is_email_address(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    if domain.contains('@') || local.is_empty() || domain.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if local.chars().any(char::is_whitespace) {
+        return false;
+    }
+    match domain.rsplit_once('.') {
+        Some((head, tail)) => !head.is_empty() && !tail.is_empty(),
+        None => false,
+    }
+}
+
+/// `buildCommunicationConfiguration` (`settings.ts:402-417`) reduced to the readiness booleans.
+fn build_communication_snapshot(
+    settings: &BTreeMap<String, SettingRow>,
+    secrets: &BTreeMap<String, BTreeMap<String, String>>,
+    environment: &CommunicationEnvironment,
+) -> CommunicationSnapshot {
+    // E-mail.
+    let email_row = settings.get(COMMUNICATION_SETTING_EMAIL);
+    let email_value = email_row.map(|row| &row.value);
+    let email_disabled = explicitly_disabled(email_row);
+    let host = text_of(email_value, &["smtpHost", "host"], environment.smtp_host.as_deref());
+    let from_email = text_of(
+        email_value,
+        &["fromEmail", "from"],
+        environment.smtp_from_email.as_deref(),
+    );
+    let username = text_of(
+        email_value,
+        &["smtpUsername", "user", "username"],
+        environment.smtp_user.as_deref(),
+    );
+    let password = secret_or_env(
+        secrets,
+        COMMUNICATION_SETTING_EMAIL,
+        "smtpPassword",
+        environment.smtp_password.as_ref(),
+    );
+    let mut email_missing = Vec::new();
+    if host.is_empty() {
+        email_missing.push("smtpHost".to_owned());
+    }
+    if !is_email_address(&from_email) {
+        email_missing.push("fromEmail".to_owned());
+    }
+    if !username.is_empty() && password.is_empty() {
+        email_missing.push("smtpPassword".to_owned());
+    }
+    let email_enabled = !email_disabled && enabled_field(email_value, environment.email_enabled);
+    let email_configured = !email_disabled && email_missing.is_empty() && email_enabled;
+
+    // SMS.
+    let sms_row = settings.get(COMMUNICATION_SETTING_SMS);
+    let sms_value = sms_row.map(|row| &row.value);
+    let sms_disabled = explicitly_disabled(sms_row);
+    let webhook_url = text_of(
+        sms_value,
+        &["webhookUrl", "url"],
+        environment.sms_webhook_url.as_deref(),
+    );
+    let webhook_secret = secret_or_env(
+        secrets,
+        COMMUNICATION_SETTING_SMS,
+        "webhookSecret",
+        environment.sms_webhook_secret.as_ref(),
+    );
+    let mut sms_missing = Vec::new();
+    if webhook_url.is_empty() {
+        sms_missing.push("webhookUrl".to_owned());
+    }
+    if webhook_secret.is_empty() {
+        sms_missing.push("webhookSecret".to_owned());
+    }
+    let sms_enabled = !sms_disabled && enabled_field(sms_value, environment.sms_enabled);
+    let sms_configured = !sms_disabled && sms_missing.is_empty() && sms_enabled;
+
+    // Google sign-in.
+    let google_row = settings.get(COMMUNICATION_SETTING_GOOGLE);
+    let google_value = google_row.map(|row| &row.value);
+    let google_disabled = explicitly_disabled(google_row);
+    let client_id = text_of(google_value, &["clientId"], environment.google_client_id.as_deref());
+    let client_secret = secret_or_env(
+        secrets,
+        COMMUNICATION_SETTING_GOOGLE,
+        "clientSecret",
+        environment.google_client_secret.as_ref(),
+    );
+    let redirect_uri = text_of(
+        google_value,
+        &["redirectUri"],
+        environment.google_redirect_uri.as_deref(),
+    );
+    let mut google_missing = Vec::new();
+    if client_id.is_empty() {
+        google_missing.push("clientId".to_owned());
+    }
+    if client_secret.is_empty() {
+        google_missing.push("clientSecret".to_owned());
+    }
+    if redirect_uri.is_empty() {
+        google_missing.push("redirectUri".to_owned());
+    }
+    let google_enabled =
+        !google_disabled && enabled_field(google_value, environment.google_enabled);
+    let google_configured = !google_disabled && google_missing.is_empty() && google_enabled;
+
+    CommunicationSnapshot {
+        email_configured,
+        sms_enabled,
+        sms_configured,
+        sms_missing_fields: sms_missing,
+        google_enabled,
+        google_configured,
+        google_missing_fields: google_missing,
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Object storage
+// ------------------------------------------------------------------------------------------------
+
+fn health_from_report(report: BlobHealthReport) -> ObjectStorageHealth {
+    ObjectStorageHealth {
+        ok: report.ok,
+        mode: report.mode,
+        root_dir_or_url: report.root_dir_or_url,
+        error: report.error,
+    }
+}
+
+/// The blob store health probe (`sdk.blobStore.healthCheck()` in `objectStorageMonitorChecks.ts`).
+///
+/// The store is built on the first tick (the FS store creates its directory layout, which is async),
+/// so constructing the check list stays synchronous. A build failure is reported as an unhealthy
+/// vault on every tick instead of removing the check.
+pub struct BlobStoreObjectStorageProbe {
+    settings: ObjectStorageSettings,
+    store: tokio::sync::OnceCell<Result<Arc<dyn BlobStore>, String>>,
+}
+
+impl std::fmt::Debug for BlobStoreObjectStorageProbe {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BlobStoreObjectStorageProbe")
+            .field("settings", &self.settings)
+            .finish()
+    }
+}
+
+impl BlobStoreObjectStorageProbe {
+    #[must_use]
+    pub fn new(settings: ObjectStorageSettings) -> Self {
+        Self {
+            settings,
+            store: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// Test/diagnostic seam: probe an already-built store.
+    #[must_use]
+    pub fn with_store(settings: ObjectStorageSettings, store: Arc<dyn BlobStore>) -> Self {
+        let probe = Self::new(settings);
+        let _ = probe.store.set(Ok(store));
+        probe
+    }
+
+    fn location(&self) -> String {
+        self.settings
+            .daemon_url
+            .clone()
+            .or_else(|| self.settings.root_dir.clone())
+            .unwrap_or_else(|| "(not configured)".to_owned())
+    }
+}
+
+async fn build_object_storage(
+    settings: &ObjectStorageSettings,
+) -> Result<Arc<dyn BlobStore>, String> {
+    if let Some(url) = &settings.daemon_url {
+        let tls = RemoteTlsConfig {
+            ca_cert_path: settings.tls.ca_cert_path.clone(),
+            client_cert_path: settings.tls.client_cert_path.clone(),
+            client_key_path: settings.tls.client_key_path.clone(),
+            timeout_ms: settings.timeout_ms,
+        };
+        let built = if settings.allow_insecure_http {
+            RemoteMtlsBlobStore::new_with_insecure_http(url, tls)
+        } else {
+            RemoteMtlsBlobStore::new(url, tls)
+        };
+        return match built {
+            Ok(store) => Ok(Arc::new(store)),
+            Err(error) => {
+                warn!(%error, "object storage monitor: the mTLS daemon client cannot be built");
+                Err(error.to_string())
+            }
+        };
+    }
+    if let Some(root) = &settings.root_dir {
+        return match FsBlobStore::new(root).await {
+            Ok(store) => Ok(Arc::new(store)),
+            Err(error) => {
+                warn!(%error, "object storage monitor: the local object vault cannot be opened");
+                Err(error.to_string())
+            }
+        };
+    }
+    Err(
+        "OBJECT_STORAGE_DAEMON_URL and OBJECT_STORAGE_ROOT_DIR are both unset, so the shared vault \
+         cannot be probed"
+            .to_owned(),
+    )
+}
+
+#[async_trait]
+impl ObjectStorageProbe for BlobStoreObjectStorageProbe {
+    async fn health(&self) -> Result<ObjectStorageHealth, String> {
+        let store = self
+            .store
+            .get_or_init(|| async { build_object_storage(&self.settings).await })
+            .await;
+        match store {
+            Ok(store) => Ok(health_from_report(store.health_check().await)),
+            Err(error) => Ok(ObjectStorageHealth {
+                ok: false,
+                mode: if self.settings.daemon_url.is_some() {
+                    "REMOTE_MTLS".to_owned()
+                } else {
+                    "FS_LOCAL".to_owned()
+                },
+                root_dir_or_url: self.location(),
+                error: Some(error.to_owned()),
+            }),
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Check list
+// ------------------------------------------------------------------------------------------------
+
+/// Builds the extra checks from an already-parsed configuration.
+///
+/// Order follows `productionRuntime.ts` extras (communication, object storage, backup); the
+/// certificate check and the KYB backlog check are appended because the standard builder in
+/// `pg_workers` cannot supply their adapters.
+#[must_use]
+pub fn checks_from_config(
+    config: &MonitoringConfig,
+    pool: PgPool,
+) -> Vec<Arc<dyn PlatformMonitorCheck>> {
+    let mut checks: Vec<Arc<dyn PlatformMonitorCheck>> = Vec::new();
+    checks.push(Arc::new(CommunicationReadinessCheck::new(Arc::new(
+        DatabaseCommunicationSettingsSource::new(pool, config.communication.clone()),
+    ))));
+    checks.push(Arc::new(ObjectStorageCheck::new(
+        Arc::new(BlobStoreObjectStorageProbe::new(config.object_storage.clone())),
+        DEFAULT_QUARANTINE_MAX_AGE_MS,
+    )));
+    // AUTO-27: a deployment without a backup daemon has nothing to watch.
+    if let Some(backup) = &config.backup {
+        checks.push(Arc::new(BackupCheck::new(
+            Arc::new(BackupDaemonOverviewSource::new(backup)),
+            config.backup_max_full_age_ms,
+            config.backup_max_drill_age_ms,
+        )));
+    }
+    if !config.certificate_files.is_empty() {
+        checks.push(Arc::new(CertificateExpiryCheck::new(
+            config.certificate_files.clone(),
+            config.certificate_warn_within_ms,
+            Arc::new(PemCertificateValidityReader::new()),
+            MonitorPriority::P1,
+        )));
+    }
+    if let Some(max_age_ms) = config.kyb_scan_backlog_max_age_ms {
+        checks.push(Arc::new(KybScanBacklogCheck::new(max_age_ms, MonitorPriority::P2)));
+    }
+    checks
+}
+
+/// The public entry point for `worker_runtime.rs`: read the environment once and return the checks
+/// that `create_standard_platform_checks` cannot build (certificate, communication, object storage,
+/// backup, KYB backlog).
+///
+/// # Errors
+/// An invalid monitoring environment value (`MonitoringConfigError`). A caller should log the error
+/// and keep the standard checks rather than refuse to start the worker runtime.
+pub fn additional_platform_checks(
+    env: &Env,
+    pool: PgPool,
+) -> Result<Vec<Arc<dyn PlatformMonitorCheck>>, MonitoringConfigError> {
+    let config = MonitoringConfig::from_env(env)?;
+    Ok(checks_from_config(&config, pool))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use pg_objstore::BucketTier;
+    use serde_json::json;
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 28, 12, 0, 0)
+            .single()
+            .expect("datetime")
+    }
+
+    // `monitor-test-expired`: CN=monitor-test-expired, valid 2020-01-01 .. 2021-01-01.
+    const EXPIRED_CERT: &str = "-----BEGIN CERTIFICATE-----
+MIIBkjCCATmgAwIBAgIUJlhpiqKAfi4+JLg+7RBdDF2DDuYwCgYIKoZIzj0EAwIw
+HzEdMBsGA1UEAwwUbW9uaXRvci10ZXN0LWV4cGlyZWQwHhcNMjAwMTAxMDAwMDAw
+WhcNMjEwMTAxMDAwMDAwWjAfMR0wGwYDVQQDDBRtb25pdG9yLXRlc3QtZXhwaXJl
+ZDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDMxSPlAVMw9baQ70V6k9QomxCTq
+h5S3EVAnd+yf6hFNiWj0fbYZbZEVBf8iYa9ZUW/QM9G1kkVXV0FqiGv+kfqjUzBR
+MB0GA1UdDgQWBBSysZnC0IGOFtL1dwlfRww5eFa8RTAfBgNVHSMEGDAWgBSysZnC
+0IGOFtL1dwlfRww5eFa8RTAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cA
+MEQCIAS8hstJeolRsxZd6io1MQX0agYgIDiv+rMQeEQUoKcUAiBwUebAgG/ZbHRu
+rAh+dRJOIVWDslqQjruIegdJeMvoXw==
+-----END CERTIFICATE-----";
+
+    // CN=admin-back, valid 2026-11-28 .. 2036-11-25 (the admin-edge TLS fixture).
+    const LONG_LIVED_CERT: &str = "-----BEGIN CERTIFICATE-----
+MIIDAjCCAeqgAwIBAgIUNUH4qen/b0gPioRIIiaLWlM5HsYwDQYJKoZIhvcNAQEL
+BQAwHTEbMBkGA1UEAwwSYWRtaW4tZWRnZSB0ZXN0IENBMB4XDTI2MTEyODExMDA0
+MFoXDTM2MTEyNTExMDA0MFowFTETMBEGA1UEAwwKYWRtaW4tYmFjazCCASIwDQYJ
+KoZIhvcNAQEBBQADggEPADCCAQoCggEBAO36qDkBFs6O/2g/NKRVuP8wxAYJnU8V
+t65yi1IeHpBNB08QHCRXXcV6BWBr/ShvyySicMu95oF2PzTHeLFsQ1UL15WuAXXh
+20erMsyRd5HLrK28rVjlS0JhxnH4/r6B/Yj5szwR6S2yTVEICwfe1eiRO5CL8FzH
+da14WcwekG7tEGVof41jSpQRSyyu4Q5HF5FGBEKjSBw9vnbpRlPFzcPNYl68jHyM
+AaieLBRxAmysZG8tihlHbVxcAdZi/U12qfC254/n7d0RyE2gKSPHR0225vkcJyu+
+0TizI/zNX8jTdtKbcEgzHzBJperchOxOrYHPmHe//YrTaA/ZkPjoMkUCAwEAAaNC
+MEAwHQYDVR0OBBYEFF2RegOvAYXP8SRvp8+cwK+zUUm0MB8GA1UdIwQYMBaAFOEy
+5+oTA21+xBkikDy85EMiyJLNMA0GCSqGSIb3DQEBCwUAA4IBAQBR199byDOA+S1Z
+WgoX1ZEeEMjL2qMbOr+YqELZhm+tEwhrX1Htm76OILB1TyqaMrIgU09c3MUm6nMC
+JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
+6r6gjRZmR8fMTShs0WxGNzePWPKUwu85tZqh2PVdIIvmCrBgUpzDL3vHbYZNpTlT
+7rrAiCRokwMtIQjOfj2AZ+BGBX8n85d/tBRwe3Sk6m7xjt8hjwag3s3k1TL6c/jc
+98ympcOzvPBX9sHnkiJffSK6UOev4EOEvxYt3PrPyXAiHYodXS4GUkW4xylV2e9w
+26EcskvD
+-----END CERTIFICATE-----";
+
+    fn temp_pem(contents: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "pg-monitor-test-{}.pem",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, contents).expect("write fixture");
+        path
+    }
+
+    fn lazy_pool() -> PgPool {
+        PgPool::connect_lazy("postgres://monitor:monitor@127.0.0.1:1/monitor")
+            .expect("lazy pool")
+    }
+
+    // ------------------------------------------------------------------ certificates
+
+    #[tokio::test]
+    async fn the_reader_uses_the_first_certificate_of_the_pem_file() {
+        let path = temp_pem(&format!("{EXPIRED_CERT}\n{LONG_LIVED_CERT}\n"));
+        let valid_to = PemCertificateValidityReader::new()
+            .read_valid_to(path.to_str().expect("path"))
+            .await
+            .expect("parse");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            valid_to,
+            Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0).single().expect("date")
+        );
+
+        // Reversed order proves the first certificate wins, not the earliest notAfter.
+        let path = temp_pem(&format!("{LONG_LIVED_CERT}\n{EXPIRED_CERT}\n"));
+        let valid_to = PemCertificateValidityReader::new()
+            .read_valid_to(path.to_str().expect("path"))
+            .await
+            .expect("parse");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            valid_to,
+            Utc.with_ymd_and_hms(2036, 11, 25, 11, 0, 40).single().expect("date")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_without_a_certificate_is_an_error() {
+        let path = temp_pem("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n");
+        let error = PemCertificateValidityReader::new()
+            .read_valid_to(path.to_str().expect("path"))
+            .await
+            .expect_err("no certificate");
+        let _ = std::fs::remove_file(&path);
+        assert!(error.contains("no certificate"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_certificate_file_is_an_error() {
+        let error = PemCertificateValidityReader::new()
+            .read_valid_to("/nonexistent/pg-monitor/certificate.pem")
+            .await
+            .expect_err("missing file");
+        assert!(error.contains("cannot read the file"), "{error}");
+    }
+
+    // ------------------------------------------------------------------ configuration
+
+    #[test]
+    fn certificate_files_default_to_the_configured_mtls_files() {
+        let env = Env::default()
+            .with_value("MTLS_CA_CERT_PATH", "/certs/ca.pem")
+            .with_value("MTLS_SERVER_CERT_PATH", "/certs/core.pem")
+            .with_value("BACKUP_DAEMON_CLIENT_CERT_PATH", "/certs/backup.pem");
+        let files = resolve_certificate_files(&env);
+        assert_eq!(
+            files,
+            vec![
+                CertificateFile {
+                    label: "mtls_ca".to_owned(),
+                    path: "/certs/ca.pem".to_owned()
+                },
+                CertificateFile {
+                    label: "mtls_server".to_owned(),
+                    path: "/certs/core.pem".to_owned()
+                },
+                CertificateFile {
+                    label: "backup_client".to_owned(),
+                    path: "/certs/backup.pem".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_configured_certificate_list_wins_and_labels_are_sanitized() {
+        let env = Env::default().with_value(
+            "PLATFORM_MONITOR_CERT_FILES",
+            " mtls server=/certs/a.pem, broken label = /certs/b.pem, single ",
+        );
+        let files = resolve_certificate_files(&env);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].label, "mtls_server");
+        assert_eq!(files[0].path, "/certs/a.pem");
+        assert_eq!(files[1].label, "broken_label");
+        assert_eq!(files[1].path, "/certs/b.pem");
+        // Without `label=`, the entry is both the label and the path (TS behaviour).
+        assert_eq!(files[2].label, "single");
+        assert_eq!(files[2].path, "single");
+    }
+
+    #[test]
+    fn the_monitoring_defaults_match_the_typescript_schema() {
+        let config = MonitoringConfig::from_env(&Env::default()).expect("defaults");
+        assert!(config.certificate_files.is_empty());
+        assert_eq!(
+            config.certificate_warn_within_ms,
+            i64::try_from(DEFAULT_CERT_WARN_DAYS).expect("days") * DAY_MS
+        );
+        assert!(config.backup.is_none());
+        assert_eq!(config.backup_max_full_age_ms, 129_600_000);
+        assert_eq!(config.backup_max_drill_age_ms, 691_200_000);
+        assert_eq!(config.object_storage.timeout_ms, DEFAULT_OBJECT_STORAGE_TIMEOUT_MS);
+        assert!(!config.object_storage.allow_insecure_http);
+        assert!(config.kyb_scan_backlog_max_age_ms.is_none());
+        assert!(!config.communication.email_enabled);
+        assert!(!config.communication.sms_enabled);
+        assert!(!config.communication.google_enabled);
+    }
+
+    #[test]
+    fn a_configured_backup_daemon_is_read_with_its_timeout() {
+        let env = Env::default()
+            .with_value("BACKUP_DAEMON_URL", "https://backup.internal:4090/")
+            .with_value("BACKUP_DAEMON_TIMEOUT_MS", "3000")
+            .with_value("BACKUP_DAEMON_CA_CERT_PATH", "/certs/ca.pem")
+            .with_value("BACKUP_DAEMON_CLIENT_CERT_PATH", "/certs/client.pem")
+            .with_value("BACKUP_DAEMON_CLIENT_KEY_PATH", "/certs/client.key");
+        let config = MonitoringConfig::from_env(&env).expect("config");
+        let backup = config.backup.expect("backup");
+        assert_eq!(backup.url, "https://backup.internal:4090");
+        assert_eq!(backup.timeout_ms, 3_000);
+        assert_eq!(backup.tls.ca_cert_path.as_deref(), Some("/certs/ca.pem"));
+        assert_eq!(backup.tls.client_cert_path.as_deref(), Some("/certs/client.pem"));
+        assert_eq!(backup.tls.client_key_path.as_deref(), Some("/certs/client.key"));
+    }
+
+    #[test]
+    fn a_configured_scanner_enables_the_kyb_backlog_check() {
+        let env = Env::default().with_value("KYB_SCANNER_MODE", "eicar");
+        let config = MonitoringConfig::from_env(&env).expect("config");
+        assert_eq!(
+            config.kyb_scan_backlog_max_age_ms,
+            Some(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS)
+        );
+
+        let env = Env::default()
+            .with_value("KYB_SCANNER_MODE", "eicar")
+            .with_value("PLATFORM_MONITOR_KYB_SCAN_MAX_AGE_MS", "900000");
+        let config = MonitoringConfig::from_env(&env).expect("config");
+        assert_eq!(config.kyb_scan_backlog_max_age_ms, Some(900_000));
+
+        let env = Env::default().with_value("WORKER_KYB_SCAN_ENABLED", "false");
+        let config = MonitoringConfig::from_env(&env).expect("config");
+        assert_eq!(config.kyb_scan_backlog_max_age_ms, None);
+
+        let env = Env::default().with_value("KYB_SCANNER_MODE", "clamd");
+        let config = MonitoringConfig::from_env(&env).expect("config");
+        assert_eq!(config.kyb_scan_backlog_max_age_ms, None);
+    }
+
+    #[test]
+    fn an_invalid_boolean_is_a_configuration_error() {
+        let env = Env::default().with_value("COMMUNICATION_EMAIL_ENABLED", "maybe");
+        match MonitoringConfig::from_env(&env) {
+            Err(MonitoringConfigError::Invalid { key, .. }) => {
+                assert_eq!(key, "COMMUNICATION_EMAIL_ENABLED");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    // ------------------------------------------------------------------ communication
+
+    fn setting(version: i32, value: Value) -> SettingRow {
+        SettingRow { version, value }
+    }
+
+    #[test]
+    fn missing_email_configuration_reports_the_same_fields_as_the_typescript() {
+        let environment = CommunicationEnvironment {
+            email_enabled: true,
+            ..CommunicationEnvironment::default()
+        };
+        let snapshot =
+            build_communication_snapshot(&BTreeMap::new(), &BTreeMap::new(), &environment);
+        assert!(!snapshot.email_configured);
+        assert!(!snapshot.sms_enabled);
+        assert!(!snapshot.google_enabled);
+
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            COMMUNICATION_SETTING_EMAIL.to_owned(),
+            setting(
+                1,
+                json!({ "enabled": true, "smtpHost": "smtp.example.test" }),
+            ),
+        );
+        let snapshot =
+            build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
+        assert!(!snapshot.email_configured);
+    }
+
+    #[test]
+    fn a_complete_platform_setting_configures_email_and_sms() {
+        let environment = CommunicationEnvironment::default();
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            COMMUNICATION_SETTING_EMAIL.to_owned(),
+            setting(
+                3,
+                json!({
+                    "enabled": true,
+                    "smtpHost": "smtp.example.test",
+                    "fromEmail": "noreply@example.test",
+                    "smtpUsername": "mailer"
+                }),
+            ),
+        );
+        settings.insert(
+            COMMUNICATION_SETTING_SMS.to_owned(),
+            setting(
+                2,
+                json!({ "enabled": true, "webhookUrl": "https://sms.example.test/send" }),
+            ),
+        );
+        settings.insert(
+            COMMUNICATION_SETTING_GOOGLE.to_owned(),
+            setting(
+                1,
+                json!({
+                    "enabled": false,
+                    "clientId": "id",
+                    "redirectUri": "https://admin.example.test/oauth"
+                }),
+            ),
+        );
+        let mut secrets = BTreeMap::new();
+        secrets
+            .entry(COMMUNICATION_SETTING_EMAIL.to_owned())
+            .or_insert_with(BTreeMap::new)
+            .insert("smtpPassword".to_owned(), "mail-password".to_owned());
+        secrets
+            .entry(COMMUNICATION_SETTING_SMS.to_owned())
+            .or_insert_with(BTreeMap::new)
+            .insert("webhookSecret".to_owned(), "webhook-secret".to_owned());
+
+        let snapshot = build_communication_snapshot(&settings, &secrets, &environment);
+        assert!(snapshot.email_configured);
+        assert!(snapshot.sms_enabled);
+        assert!(snapshot.sms_configured);
+        assert!(snapshot.sms_missing_fields.is_empty());
+        assert!(!snapshot.google_enabled);
+        assert!(!snapshot.google_configured);
+        assert_eq!(snapshot.google_missing_fields, vec!["clientSecret".to_owned()]);
+    }
+
+    #[test]
+    fn an_explicit_disable_beats_the_environment() {
+        let environment = CommunicationEnvironment {
+            email_enabled: true,
+            smtp_host: Some("smtp.example.test".to_owned()),
+            smtp_from_email: Some("noreply@example.test".to_owned()),
+            ..CommunicationEnvironment::default()
+        };
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            COMMUNICATION_SETTING_EMAIL.to_owned(),
+            setting(1, json!({ "enabled": false })),
+        );
+        let snapshot =
+            build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
+        assert!(!snapshot.email_configured);
+
+        // Without the row, the environment fallback configures the channel.
+        let snapshot =
+            build_communication_snapshot(&BTreeMap::new(), &BTreeMap::new(), &environment);
+        assert!(snapshot.email_configured);
+    }
+
+    #[test]
+    fn the_environment_fallback_fills_every_channel() {
+        let environment = CommunicationEnvironment {
+            email_enabled: true,
+            smtp_host: Some("smtp.example.test".to_owned()),
+            smtp_from_email: Some("noreply@example.test".to_owned()),
+            smtp_user: Some("mailer".to_owned()),
+            smtp_password: Some(SecretValue::new("mail-password")),
+            sms_enabled: true,
+            sms_webhook_url: Some("https://sms.example.test/send".to_owned()),
+            sms_webhook_secret: Some(SecretValue::new("webhook-secret")),
+            google_enabled: true,
+            google_client_id: Some("client-id".to_owned()),
+            google_client_secret: Some(SecretValue::new("client-secret")),
+            google_redirect_uri: Some("https://admin.example.test/oauth".to_owned()),
+        };
+        let snapshot =
+            build_communication_snapshot(&BTreeMap::new(), &BTreeMap::new(), &environment);
+        assert!(snapshot.email_configured);
+        assert!(snapshot.sms_configured);
+        assert!(snapshot.google_configured);
+        assert!(snapshot.sms_missing_fields.is_empty());
+        assert!(snapshot.google_missing_fields.is_empty());
+    }
+
+    #[test]
+    fn email_validation_matches_the_typescript_regex() {
+        assert!(is_email_address("a@b.c"));
+        assert!(is_email_address("first.last@sub.example.test"));
+        assert!(!is_email_address("a@b"));
+        assert!(!is_email_address("a@.c"));
+        assert!(!is_email_address("@b.c"));
+        assert!(!is_email_address("a b@c.d"));
+        assert!(!is_email_address("a@@b.c"));
+        assert!(!is_email_address(""));
+    }
+
+    #[test]
+    fn sms_missing_fields_are_reported_individually() {
+        let environment = CommunicationEnvironment {
+            sms_enabled: true,
+            ..CommunicationEnvironment::default()
+        };
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            COMMUNICATION_SETTING_SMS.to_owned(),
+            setting(1, json!({ "enabled": true })),
+        );
+        let snapshot =
+            build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
+        assert!(snapshot.sms_enabled);
+        assert!(!snapshot.sms_configured);
+        assert_eq!(
+            snapshot.sms_missing_fields,
+            vec!["webhookUrl".to_owned(), "webhookSecret".to_owned()]
+        );
+    }
+
+    // ------------------------------------------------------------------ backup
+
+    const OVERVIEW_JSON: &str = r#"{
+        "generatedAt": "2026-11-28T11:59:00.000Z",
+        "engineMode": "pg-native",
+        "healthy": false,
+        "wal": {
+            "archiveLagSeconds": 900,
+            "currentLsn": "0/FFFF",
+            "lastArchivedLsn": "0/AAAA",
+            "lagBytes": 1024
+        },
+        "targets": [
+            { "id": "local", "name": "local", "kind": "s3", "healthy": false, "detail": "disk full" },
+            { "id": "offsite", "name": "offsite", "kind": "ssh", "healthy": true }
+        ],
+        "schedule": {
+            "fullCron": "0 2 * * *",
+            "deltaCron": "0 * * * *",
+            "drillCron": "0 4 * * 0",
+            "fullRetentionDays": 30,
+            "walRetentionDays": 7,
+            "alertLagSeconds": 300
+        },
+        "policy": {
+            "fullCron": "0 2 * * *",
+            "deltaCron": "0 * * * *",
+            "drillCron": "0 4 * * 0",
+            "fullRetentionDays": 30,
+            "walRetentionDays": 7,
+            "alertLagSeconds": 300
+        },
+        "backups": [
+            {
+                "id": "run-1",
+                "target": "postgres_core",
+                "kind": "full",
+                "engine": "pg-native",
+                "status": "FAILED",
+                "startedAt": "2026-11-28T10:00:00.000Z",
+                "completedAt": "2026-11-28T10:05:00.000Z",
+                "errorMessage": "no space left on device"
+            }
+        ],
+        "latestDrill": {
+            "id": "drill-1",
+            "status": "FAILED",
+            "startedAt": "2026-11-28T09:00:00.000Z",
+            "completedAt": "2026-11-28T09:01:00.000Z",
+            "doubleEntryDrift": "0.0100",
+            "balanceMismatches": 2,
+            "auditBrokenLinks": 1,
+            "errorMessage": "double-entry drift"
+        }
+    }"#;
+
+    #[test]
+    fn the_daemon_overview_is_mapped_to_the_monitor_shape() {
+        let overview = parse_backup_overview(OVERVIEW_JSON.as_bytes()).expect("parse overview");
+        assert_eq!(overview.healthy, Some(false));
+        assert_eq!(overview.engine_mode, "pg-native");
+        assert_eq!(overview.targets.len(), 2);
+        assert_eq!(overview.wal.archive_lag_seconds, Some(900));
+        assert_eq!(overview.wal.lag_bytes, Some(1024));
+        assert_eq!(overview.wal.last_archived_lsn.as_deref(), Some("0/AAAA"));
+        assert_eq!(overview.backups.len(), 1);
+        assert_eq!(overview.backups[0].status, "FAILED");
+        assert_eq!(
+            overview.backups[0].completed_at,
+            Some(Utc.with_ymd_and_hms(2026, 11, 28, 10, 5, 0).single().expect("date"))
+        );
+        assert_eq!(overview.policy.as_ref().and_then(|policy| policy.alert_lag_seconds), Some(300));
+        let drill = overview.latest_drill.expect("drill");
+        assert_eq!(drill.status, "FAILED");
+        assert_eq!(drill.double_entry_drift.as_deref(), Some("0.0100"));
+        assert_eq!(drill.balance_mismatches, Some(2));
+        assert_eq!(drill.audit_broken_links, Some(1));
+    }
+
+    #[test]
+    fn the_mapped_overview_trips_every_backup_condition() {
+        let overview = parse_backup_overview(OVERVIEW_JSON.as_bytes()).expect("parse overview");
+        let findings = pg_workers::monitor_checks::backup_findings(
+            now(),
+            &overview,
+            DEFAULT_BACKUP_MAX_FULL_AGE_MS,
+            DEFAULT_BACKUP_MAX_DRILL_AGE_MS,
+        );
+        let keys: Vec<&str> = findings
+            .iter()
+            .filter_map(|finding| finding.key.as_deref())
+            .collect();
+        for expected in [
+            "unhealthy",
+            "wal-lag",
+            "backup-failed:postgres_core",
+            "backup-stale",
+            "drill-failed",
+        ] {
+            assert!(keys.contains(&expected), "missing {expected} in {keys:?}");
+        }
+        assert!(!keys.contains(&"drill-stale"));
+    }
+
+    #[test]
+    fn a_healthy_overview_is_quiet() {
+        let healthy = json!({
+            "engineMode": "pg-native",
+            "healthy": true,
+            "wal": { "archiveLagSeconds": 1, "lagBytes": 0, "lastArchivedLsn": "0/AA" },
+            "targets": [ { "name": "local", "healthy": true } ],
+            "policy": { "alertLagSeconds": 300 },
+            "backups": [ {
+                "id": "run-2", "target": "postgres_core", "kind": "full",
+                "engine": "pg-native", "status": "PASSED",
+                "startedAt": "2026-11-28T10:00:00.000Z",
+                "completedAt": "2026-11-28T10:05:00.000Z"
+            } ],
+            "latestDrill": {
+                "id": "drill-2", "status": "PASSED",
+                "startedAt": "2026-11-28T09:00:00.000Z",
+                "completedAt": "2026-11-28T09:01:00.000Z",
+                "doubleEntryDrift": "0.0000", "balanceMismatches": 0, "auditBrokenLinks": 0
+            }
+        });
+        let overview = parse_backup_overview(healthy.to_string().as_bytes()).expect("overview");
+        assert!(pg_workers::monitor_checks::backup_findings(
+            now(),
+            &overview,
+            DEFAULT_BACKUP_MAX_FULL_AGE_MS,
+            DEFAULT_BACKUP_MAX_DRILL_AGE_MS,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn an_invalid_overview_body_is_an_error() {
+        let error = parse_backup_overview(b"{ not json").expect_err("invalid body");
+        assert!(error.contains("invalid overview"), "{error}");
+
+        let bad_date = json!({
+            "engineMode": "pg-native",
+            "backups": [ {
+                "id": "run-1", "target": "postgres_core", "kind": "full",
+                "status": "PASSED", "startedAt": "yesterday"
+            } ]
+        });
+        let error = parse_backup_overview(bad_date.to_string().as_bytes()).expect_err("bad date");
+        assert!(error.contains("invalid timestamp"), "{error}");
+    }
+
+    // ------------------------------------------------------------------ object storage
+
+    #[test]
+    fn blob_health_is_mapped_one_to_one() {
+        let healthy = health_from_report(BlobHealthReport {
+            ok: true,
+            mode: "FS_LOCAL".to_owned(),
+            root_dir_or_url: "/var/lib/pg-object-storage".to_owned(),
+            free_bytes: 42,
+            latency_ms: 0.5,
+            error: None,
+        });
+        assert!(healthy.ok);
+        assert_eq!(healthy.mode, "FS_LOCAL");
+        assert_eq!(healthy.root_dir_or_url, "/var/lib/pg-object-storage");
+        assert!(healthy.error.is_none());
+
+        let unhealthy = health_from_report(BlobHealthReport {
+            ok: false,
+            mode: "REMOTE_MTLS".to_owned(),
+            root_dir_or_url: "https://obj-1:4095".to_owned(),
+            free_bytes: 0,
+            latency_ms: 1.0,
+            error: Some("connection refused".to_owned()),
+        });
+        assert!(!unhealthy.ok);
+        assert_eq!(unhealthy.error.as_deref(), Some("connection refused"));
+    }
+
+    #[tokio::test]
+    async fn an_unconfigured_object_store_reports_an_unhealthy_vault() {
+        let probe = BlobStoreObjectStorageProbe::new(ObjectStorageSettings::default());
+        let health = probe.health().await.expect("health");
+        assert!(!health.ok);
+        assert!(health
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("OBJECT_STORAGE_DAEMON_URL")));
+    }
+
+    #[tokio::test]
+    async fn a_probe_with_a_store_uses_its_health_check() {
+        struct AlwaysHealthy;
+        #[async_trait]
+        impl BlobStore for AlwaysHealthy {
+            async fn put(
+                &self,
+                _bucket: BucketTier,
+                _rel_path: &str,
+                _data: &[u8],
+            ) -> Result<(u64, String), pg_objstore::StorageError> {
+                Err(pg_objstore::StorageError::NotFound)
+            }
+            async fn read_bytes(
+                &self,
+                _bucket: BucketTier,
+                _rel_path: &str,
+            ) -> Result<Vec<u8>, pg_objstore::StorageError> {
+                Err(pg_objstore::StorageError::NotFound)
+            }
+            async fn stat(
+                &self,
+                _bucket: BucketTier,
+                _rel_path: &str,
+            ) -> Result<(bool, u64), pg_objstore::StorageError> {
+                Ok((false, 0))
+            }
+            async fn move_to_trash(
+                &self,
+                _bucket: BucketTier,
+                _rel_path: &str,
+                _trash_date_iso: Option<&str>,
+            ) -> Result<(), pg_objstore::StorageError> {
+                Err(pg_objstore::StorageError::NotFound)
+            }
+            async fn purge_trash_older_than(
+                &self,
+                _cutoff_date_iso: &str,
+            ) -> Result<u64, pg_objstore::StorageError> {
+                Ok(0)
+            }
+            async fn list(
+                &self,
+                _bucket: BucketTier,
+                _prefix: &str,
+            ) -> Result<Vec<pg_objstore::BlobListEntry>, pg_objstore::StorageError> {
+                Ok(Vec::new())
+            }
+            async fn health_check(&self) -> BlobHealthReport {
+                BlobHealthReport {
+                    ok: true,
+                    mode: "FS_LOCAL".to_owned(),
+                    root_dir_or_url: "/tmp/vault".to_owned(),
+                    free_bytes: 1,
+                    latency_ms: 0.1,
+                    error: None,
+                }
+            }
+        }
+        let settings = ObjectStorageSettings {
+            root_dir: Some("/tmp/vault".to_owned()),
+            ..ObjectStorageSettings::default()
+        };
+        let probe = BlobStoreObjectStorageProbe::with_store(settings, Arc::new(AlwaysHealthy));
+        let health = probe.health().await.expect("health");
+        assert!(health.ok);
+        assert_eq!(health.mode, "FS_LOCAL");
+    }
+
+    // ------------------------------------------------------------------ check list
+
+    fn sample_config() -> MonitoringConfig {
+        MonitoringConfig {
+            certificate_files: vec![CertificateFile {
+                label: "mtls_server".to_owned(),
+                path: "/nonexistent/server.pem".to_owned(),
+            }],
+            certificate_warn_within_ms: 30 * DAY_MS,
+            backup: Some(BackupDaemonSettings {
+                url: "http://127.0.0.1:4090".to_owned(),
+                timeout_ms: DEFAULT_BACKUP_TIMEOUT_MS,
+                tls: BackupDaemonTls::default(),
+            }),
+            backup_max_full_age_ms: DEFAULT_BACKUP_MAX_FULL_AGE_MS,
+            backup_max_drill_age_ms: DEFAULT_BACKUP_MAX_DRILL_AGE_MS,
+            communication: CommunicationEnvironment::default(),
+            object_storage: ObjectStorageSettings::default(),
+            kyb_scan_backlog_max_age_ms: Some(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS),
+        }
+    }
+
+    #[test]
+    fn the_additional_checks_register_every_adapter() {
+        let checks = checks_from_config(&sample_config(), lazy_pool());
+        let ids: Vec<&str> = checks.iter().map(|check| check.id()).collect();
+        assert_eq!(
+            ids,
+            vec!["communication", "object_storage", "backup", "cert_expiry", "kyb_scan_backlog"]
+        );
+    }
+
+    #[test]
+    fn a_config_without_external_dependencies_registers_only_the_vault_and_communication() {
+        let config = MonitoringConfig {
+            certificate_files: Vec::new(),
+            backup: None,
+            kyb_scan_backlog_max_age_ms: None,
+            ..sample_config()
+        };
+        let checks = checks_from_config(&config, lazy_pool());
+        let ids: Vec<&str> = checks.iter().map(|check| check.id()).collect();
+        assert_eq!(ids, vec!["communication", "object_storage"]);
+    }
+
+    #[test]
+    fn the_public_entry_point_reads_the_environment() {
+        let env = Env::default()
+            .with_value("KYB_SCANNER_MODE", "eicar")
+            .with_value("MTLS_SERVER_CERT_PATH", "/certs/core.pem");
+        let checks = additional_platform_checks(&env, lazy_pool()).expect("checks");
+        let ids: Vec<&str> = checks.iter().map(|check| check.id()).collect();
+        assert_eq!(
+            ids,
+            vec!["communication", "object_storage", "cert_expiry", "kyb_scan_backlog"]
+        );
+    }
+}

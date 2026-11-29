@@ -13,3 +13,8 @@ rustls-pki-types.workspace = true
 x509-parser.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true

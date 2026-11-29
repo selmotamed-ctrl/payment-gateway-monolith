@@ -18,6 +18,7 @@
 //! - [`templates`] — the journal line shapes the governance path posts.
 //! - [`json_patch`] — RFC 6902 patch application for an approved merchant edit.
 //! - [`support`] — audit rows, operator cases, wallet resolution, outbox rows, notifications.
+//! - [`refund_inquiry`] — the AUTO-20 reconciled refund booking/rejection (no approval).
 //! - [`mod@self`] — dispatcher, checker roles and shared helpers.
 //!
 //! The route adapter lives in `bins/core-rs/src/routes/admin_operations/approval_actions.rs`
@@ -36,6 +37,7 @@ pub mod compliance;
 pub mod finance;
 pub mod gateway;
 pub mod json_patch;
+pub mod refund_inquiry;
 pub mod storage;
 pub mod support;
 pub mod templates;
@@ -43,4 +45,8 @@ pub mod templates;
 pub use common::{
     assert_domain_checker, execute_approval_subject, ApprovalSubjectLike, AuditContext,
     ExecutionInput, GovExecError, GovExecResult, GovernanceOutcome,
+};
+pub use refund_inquiry::{
+    fail_reconciled_refund_adjustment, failure_is_claimable, finalize_reconciled_refund_adjustment,
+    reconciliation_currency, reconciliation_finalize_decision, RefundResolutionDecision,
 };

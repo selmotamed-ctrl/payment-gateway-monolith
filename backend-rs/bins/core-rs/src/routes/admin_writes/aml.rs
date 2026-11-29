@@ -25,15 +25,15 @@
 //! The XSD compiler/blueprint validator, schema create/update with a compiled XSD or a staged
 //! XLSX template, XML/DOCX/XLSX validation previews with a `context`, XML/DOCX/XLSX simulation
 //! (generated or template-backed), workbook preview, template upload/PUT/analysis/download and
-//! `/generate-output` are wired. The rest are not:
+//! `/generate-output` are wired. Residuals and hand-offs:
 //!
-//! - `/report-schemas/:id/sample-context` supports the stored `SCHEMA` source; the derived
-//!   `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` sources still answer
-//!   `REPORT_CONTEXT_BUILDER_NOT_PORTED`, although `pg-compliance` now carries the canonical
-//!   builder `/generate-output` uses.
-//! - Filing dispatch validates the endpoint and refuses every non-public resolved address, but the
-//!   connection is not pinned to the checked address (no `pg-egress`), so a name that re-resolves
-//!   between the check and the connection is still a residual SSRF window.
+//! - `/report-schemas/:id/sample-context` supports every source: the stored `SCHEMA` sample and
+//!   the derived `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` sources built by the sibling
+//!   [`aml_context`] module (same canonical context as `/generate-output`).
+//! - Filing dispatch resolves the endpoint **once**, refuses every non-public answer and pins the
+//!   HTTP client to the checked address (`pg-egress` + `reqwest::ClientBuilder::resolve`), so a
+//!   re-resolving name cannot redirect the confidential report or the adapter secret to an
+//!   internal host. Redirects are never followed and the answer is capped.
 //! - Approval **execution** for `AML_RULE`, `REPORTING_RULE`, `REPORTING_RULE_SCHEMA_BINDING`,
 //!   `REGULATORY_REPORT_SCHEMA`, `REGULATORY_REPORT` and `FILING_ADAPTER` belongs to
 //!   `pg-gov-exec`; this module only proposes the requests and moves the subject state as the TS
@@ -53,8 +53,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use futures_util::StreamExt;
 use ntex::web::types::Payload;
 use ntex::web::{HttpRequest, HttpResponse};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, USER_AGENT};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -62,6 +64,7 @@ use url::Url;
 use uuid::Uuid;
 
 use pg_domain_auth::Principal;
+use pg_egress::{EgressError, EgressPolicy, HostAllowlist, ResolvedTarget, Resolver, SystemResolver};
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use pg_objstore::{
     build_storage_key, decrypt_pgos1, detect_mime, retention_until, seal_pgos1, validate_stage,
@@ -73,6 +76,11 @@ use pg_types::DecimalJs;
 use super::super::{write_support, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
 use pg_crypto::vault::{EnvironmentKeyResolver, Vault};
+
+// The derived `sample-context` sources live in a sibling file; the `#[path]` keeps the module
+// path stable without touching the `admin_writes` aggregator shared with other writers.
+#[path = "aml_context.rs"]
+mod aml_context;
 
 /* --------------------------------------------------------------- constants */
 
@@ -730,10 +738,6 @@ fn accepted(value: Value) -> Result<HttpResponse, ApiError> {
 
 fn created(value: Value) -> Result<HttpResponse, ApiError> {
     Ok(json_response(201, &value))
-}
-
-fn not_ported(code: &str, message: &str) -> ApiError {
-    ApiError::new(501, code, message)
 }
 
 fn invalid_body(message: &str) -> ApiError {
@@ -5195,7 +5199,7 @@ async fn schema_sample_context_impl(
     principal: Option<&Principal>,
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
-    let _ = confidential(principal)?;
+    let principal = confidential(principal)?;
     let id = path_id(request, "/internal/admin/aml/report-schemas/", 0)?;
     let body = optional_object(&read_json(payload).await?)?;
     reject_unknown(&body, &["sourceType", "sourceId", "includePii"])?;
@@ -5208,7 +5212,7 @@ async fn schema_sample_context_impl(
     let source_id = optional_str(&body, "sourceId", 1, 64)?;
     let include_pii = bool_default(&body, "includePii", false)?;
     let row = load_schema_row(&state.pools.main, id).await?;
-    if source_type == "SCHEMA" || source_id.is_none() {
+    let Some(source_id) = source_id.filter(|_| source_type != "SCHEMA") else {
         let sample: Value = opt_get(&row, "sample_context_json")?.unwrap_or_else(|| json!({}));
         return Ok(HttpResponse::Ok()
             .content_type("application/json; charset=utf-8")
@@ -5221,12 +5225,48 @@ async fn schema_sample_context_impl(
                 })
                 .to_string(),
             ));
-    }
-    let _ = include_pii;
-    Err(not_ported(
-        "REPORT_CONTEXT_BUILDER_NOT_PORTED",
-        "The derived sample-context sources are not implemented in this service build",
-    ))
+    };
+    let source = match source_type.as_str() {
+        "PAYMENT_ATTEMPT" => aml_context::SampleSource::PaymentAttempt(source_id.as_str()),
+        "AML_CASE" => aml_context::SampleSource::AmlCase(source_id.as_str()),
+        "REGULATORY_REPORT" => aml_context::SampleSource::RegulatoryReport(source_id.as_str()),
+        _ => return Err(ApiError::server_error()),
+    };
+    let schema = aml_context::SchemaIdentity {
+        report_type: get(&row, "report_type")?,
+        report_code: get(&row, "report_code")?,
+        authority: get(&row, "authority")?,
+    };
+    let sample =
+        aml_context::build_sample_context(&state.pools.main, &schema, source, include_pii).await?;
+    let actor = actor_from_request(principal, request)?;
+    let redacted_fields = sample.redacted_fields.clone();
+    write_audit_only(
+        state,
+        &actor,
+        "REGULATORY_REPORT_SCHEMA_CONTEXT_SAMPLED",
+        "REGULATORY_REPORT_SCHEMA",
+        &id.to_string(),
+        json!({}),
+        json!({
+            "sourceType": source_type,
+            "sourceId": source_id,
+            "includePii": include_pii,
+            "redactedFields": redacted_fields,
+        }),
+    )
+    .await?;
+    Ok(HttpResponse::Ok()
+        .content_type("application/json; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .body(
+            json!({
+                "context": sample.context,
+                "source": { "type": source_type, "id": source_id },
+                "redactedFields": sample.redacted_fields,
+            })
+            .to_string(),
+        ))
 }
 
 async fn schema_code_lists_impl(
@@ -6325,7 +6365,11 @@ fn generation_cipher_key(format: &str) -> &'static str {
 
 /// `ensureBaselineReportingSchemas`: every provisional CBL baseline exists and has a default
 /// binding. The inserts are idempotent and race-safe (the seed key is unique).
-async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(), ApiError> {
+///
+/// The TypeScript `ensureBaselineReportingSchemas` is called by the schema list, the default
+/// bindings list and the output generator; [`crate::routes::admin_aml`] calls this helper from the
+/// two read handlers so a fresh database has the baselines before the first Studio use.
+pub(crate) async fn ensure_baseline_reporting_schemas(pool: &PgPool) -> Result<(), ApiError> {
     for seed in pg_compliance::baseline_schemas::seeds() {
         let mut schema_id: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM regulatory_report_schemas WHERE seed_key = $1")
@@ -6527,7 +6571,7 @@ async fn load_attempt_context(pool: &PgPool, attempt_id: &str) -> Result<Option<
         "SELECT a.id, a.reference, a.created_at, a.status::text AS status, a.substatus, \
                 a.requested_amount, a.total_charged_amount, a.settled_amount, a.currency, \
                 a.provider_reference, a.gateway_reference, a.network_reference, \
-                a.merchant_id, a.payer_phone, a.payer_name, \
+                a.merchant_id, \
                 m.legal_name, m.trade_name, m.registration_no, m.tax_id, m.business_category, \
                 m.country, m.status::text AS merchant_status, m.kyb_status::text AS kyb_status, \
                 m.risk_tier::text AS risk_tier, m.contact_phone, m.contact_email, \
@@ -6562,8 +6606,8 @@ async fn load_attempt_context(pool: &PgPool, attempt_id: &str) -> Result<Option<
         "gatewayReference": row_text(&row, "gateway_reference")?,
         "networkReference": row_text(&row, "network_reference")?,
         "merchantId": row_uuid_text(&row, "merchant_id")?,
-        "payerPhone": row_text(&row, "payer_phone")?,
-        "payerName": row_text(&row, "payer_name")?,
+        "payerPhone": Value::Null,
+        "payerName": Value::Null,
         "merchantStatus": row_text(&row, "merchant_status")?,
         "kybStatus": row_text(&row, "kyb_status")?,
         "riskTier": row_text(&row, "risk_tier")?,
@@ -8222,7 +8266,138 @@ fn filing_failed(message: impl Into<String>) -> FilingResult {
     }
 }
 
-/// `dispatchFiling`: HTTPS-only, no redirects, capped answer, optional auth header.
+/// The filing egress policy: any operator-configured public host, the endpoint's own port and
+/// HTTPS only (`assertFilingEndpoint` never sets the TypeScript `allowInsecure` option).
+fn filing_policy(endpoint: &Url) -> EgressPolicy {
+    let mut policy = EgressPolicy::new(HostAllowlist::new(&[]).with_allow_any());
+    if let Some(port) = endpoint.port() {
+        policy = policy.with_port(port);
+    }
+    policy
+}
+
+/// `validateWebhookUrl` + `resolvePinnedAddress` at dispatch: the name is resolved exactly once,
+/// every answer must be public and the first address is pinned. The HTTP client is then built with
+/// `reqwest::ClientBuilder::resolve`, so the TCP peer is that address while `Host` and TLS SNI
+/// remain the endpoint host name: a name that re-resolves between this check and the connect
+/// cannot redirect the filing (DNS rebinding).
+fn filing_target(endpoint: &Url, resolver: &dyn Resolver) -> Result<ResolvedTarget, String> {
+    pg_egress::validate_target_with(endpoint.as_str(), &filing_policy(endpoint), resolver)
+        .map_err(|error| filing_error_message(&error.to_string(), error.code()))
+}
+
+/// Resolve off the async worker thread: [`Resolver::resolve`] is a blocking `getaddrinfo`.
+async fn resolve_filing_target(endpoint: &Url) -> Result<ResolvedTarget, String> {
+    let endpoint = endpoint.clone();
+    tokio::task::spawn_blocking(move || filing_target(&endpoint, &SystemResolver))
+        .await
+        .map_err(|error| {
+            filing_error_message(
+                &format!("The address check could not complete: {error}"),
+                "NETWORK",
+            )
+        })?
+}
+
+/// The request URL keeps the endpoint host name; a trailing root dot is normalised so the pinned
+/// client dials the exact name it registered (an IP literal is never rewritten).
+fn filing_request_url(target: &ResolvedTarget) -> Result<Url, String> {
+    let mut url = target.url.clone();
+    if target.tls_server_name().is_some() && url.host_str() != Some(target.host.as_str()) {
+        url.set_host(Some(target.host.as_str())).map_err(|_| {
+            filing_error_message("The filing endpoint host is not valid", "INVALID_URL")
+        })?;
+    }
+    Ok(url)
+}
+
+/// A client pinned to the checked address of one filing target.
+fn build_filing_client(
+    target: &ResolvedTarget,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    pg_mtls::install_crypto_provider();
+    reqwest::Client::builder()
+        // No redirect: the only acceptable answer is the endpoint's own response.
+        .redirect(reqwest::redirect::Policy::none())
+        // Never route a filing through an ambient HTTP proxy.
+        .no_proxy()
+        .https_only(target.secure)
+        .connect_timeout(timeout)
+        .read_timeout(timeout)
+        // The hard deadline covers the response body too (the TypeScript `deadlineMs`).
+        .timeout(timeout)
+        .pool_max_idle_per_host(0)
+        // The pin: this host always connects to the address that passed validation.
+        .resolve(target.host.as_str(), target.pinned_socket_addr())
+        .build()
+        .map_err(|error| {
+            filing_error_message(
+                &format!("The HTTP client could not be built: {error}"),
+                "NETWORK",
+            )
+        })
+}
+
+/// The adapter auth header. A bad name or value is refused without echoing the secret.
+fn filing_auth_header(name: &str, secret: &str) -> Result<(HeaderName, HeaderValue), String> {
+    let header = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| {
+        filing_error_message(
+            "The adapter auth header name is not a valid HTTP header",
+            "INVALID_ADAPTER",
+        )
+    })?;
+    let value = HeaderValue::from_str(secret).map_err(|_| {
+        filing_error_message(
+            "The adapter secret cannot be sent as an HTTP header",
+            "INVALID_ADAPTER",
+        )
+    })?;
+    Ok((header, value))
+}
+
+/// A transport failure as the TypeScript `postPinned` / `toFilingError` message: a timeout is
+/// `TIMEOUT`, everything else `NETWORK`. The URL is stripped (it can carry a query secret) and the
+/// adapter secret is never part of a client error.
+fn filing_transport_message(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        return filing_error_message(&EgressError::Timeout.to_string(), "TIMEOUT");
+    }
+    filing_error_message(
+        &EgressError::network(format!("Connection failed: {}", error.without_url())).to_string(),
+        "NETWORK",
+    )
+}
+
+/// The answer is kept to `RESPONSE_TEXT_CHARS * 4` bytes (`postPinned` `maxResponseBytes`), and no
+/// more than that is ever buffered.
+async fn read_filing_body(response: reqwest::Response) -> Result<String, String> {
+    let limit = FILING_RESPONSE_CHARS.saturating_mul(4);
+    let mut collected: Vec<u8> = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => return Err(filing_transport_message(error)),
+        };
+        let remaining = limit.saturating_sub(collected.len());
+        if remaining == 0 {
+            break;
+        }
+        let keep = chunk.len().min(remaining);
+        collected.extend_from_slice(&chunk[..keep]);
+        if keep < chunk.len() {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&collected)
+        .chars()
+        .take(FILING_RESPONSE_CHARS)
+        .collect())
+}
+
+/// `dispatchFiling`: HTTPS-only, no redirects, a name resolved once and pinned, capped answer,
+/// optional auth header.
 async fn dispatch_filing(
     kind: &str,
     endpoint_url: Option<&str>,
@@ -8243,54 +8418,56 @@ async fn dispatch_filing(
         Ok(url) => url,
         Err(message) => return filing_failed(message),
     };
-    // Resolve once and refuse every non-public address. The connection is not pinned to the checked
-    // address here (no pg-egress in this crate), which is recorded in the hand-off.
-    let host = endpoint.host_str().unwrap_or_default().to_owned();
-    let port = endpoint.port_or_known_default().unwrap_or(443);
-    let resolved = tokio::net::lookup_host((host.as_str(), port)).await;
-    match resolved {
-        Err(_) => {
-            return filing_failed(format!("The host {host} did not resolve"));
-        }
-        Ok(addresses) => {
-            let mut any = false;
-            for address in addresses {
-                any = true;
-                if !is_public_ip(address.ip()) {
-                    return filing_failed(format!(
-                        "The host {host} resolves to a non-public address"
-                    ));
-                }
-            }
-            if !any {
-                return filing_failed(format!("The host {host} did not resolve"));
-            }
-        }
-    }
+    // Resolve once and pin. The HTTP client is built with `reqwest::ClientBuilder::resolve`, so it
+    // never consults DNS again: the socket peer is the checked address.
+    let target = match resolve_filing_target(&endpoint).await {
+        Ok(target) => target,
+        Err(message) => return filing_failed(message),
+    };
+    let request_url = match filing_request_url(&target) {
+        Ok(url) => url,
+        Err(message) => return filing_failed(message),
+    };
     let timeout_seconds = timeout_seconds.clamp(5, 120);
     let timeout_ms = u64::try_from(timeout_seconds).unwrap_or(120) * 1_000;
-    let client = ntex::client::Client::builder().build(ntex::SharedCfg::default());
-    let mut request = client
-        .post(endpoint.as_str())
-        .timeout(Duration::from_millis(timeout_ms))
-        .header("content-type", "application/json")
-        .header("user-agent", "PaymentGateway-Filing/1");
-    if let (Some(name), Some(secret)) = (auth_header_name, secret) {
-        request = request.header(name, secret);
-    }
-    let response = match request.send_json(request_body).await {
-        Ok(response) => response,
-        Err(error) => return filing_failed(format!("The filing dispatch failed: {error}")),
+    let timeout = Duration::from_millis(timeout_ms);
+    let client = match build_filing_client(&target, timeout) {
+        Ok(client) => client,
+        Err(message) => return filing_failed(message),
     };
-    let status = i32::from(response.status().as_u16());
-    let body = match response.body().limit(FILING_RESPONSE_CHARS * 4).await {
-        Ok(bytes) => String::from_utf8_lossy(&bytes)
-            .chars()
-            .take(FILING_RESPONSE_CHARS)
-            .collect::<String>(),
-        Err(error) => {
-            return filing_failed(format!("The filing response could not be read: {error}"))
+    let body = match serde_json::to_string(request_body) {
+        Ok(body) => body,
+        Err(_) => return filing_failed("The filing request could not be serialised"),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(USER_AGENT, HeaderValue::from_static("PaymentGateway-Filing/1"));
+    if let (Some(name), Some(secret)) = (auth_header_name, secret) {
+        match filing_auth_header(name, secret) {
+            Ok((name, value)) => {
+                headers.insert(name, value);
+            }
+            Err(message) => return filing_failed(message),
         }
+    }
+    let response = match client
+        .post(request_url)
+        .headers(headers)
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => return filing_failed(filing_transport_message(error)),
+    };
+    // `postPinned` never follows a redirect; a 3xx answer is refused instead of being stored.
+    if let Err(error) = pg_egress::ensure_not_redirect(response.status().as_u16()) {
+        return filing_failed(filing_error_message(&error.to_string(), error.code()));
+    }
+    let status = i32::from(response.status().as_u16());
+    let body = match read_filing_body(response).await {
+        Ok(body) => body,
+        Err(message) => return filing_failed(message),
     };
     let external_ref = serde_json::from_str::<Value>(&body)
         .ok()
@@ -9054,6 +9231,7 @@ async fn report_file_impl(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn xml_schema_validation_compiles_the_xsd_and_reports_paths() {
@@ -9337,6 +9515,169 @@ mod tests {
         assert!(assert_filing_endpoint("https://[::1]/x").is_err());
         assert!(assert_filing_endpoint("https://fiu.gov.ly/x#fragment").is_err());
         assert!(assert_filing_endpoint("not a url").is_err());
+    }
+
+    const FILING_PUBLIC_V4: &str = "93.184.216.34";
+    const FILING_PUBLIC_V6: &str = "2606:2800:220:1:248:1893:25c8:1946";
+
+    fn filing_url(raw: &str) -> Url {
+        assert_filing_endpoint(raw).expect("a valid filing endpoint")
+    }
+
+    #[test]
+    fn a_filing_target_is_pinned_to_the_first_public_address() {
+        let endpoint = filing_url("https://fiu.gov.ly/reports");
+        let resolver = pg_egress::StaticResolver::new()
+            .with("fiu.gov.ly", &[FILING_PUBLIC_V4, FILING_PUBLIC_V6]);
+        let target = filing_target(&endpoint, &resolver).expect("target");
+        assert_eq!(target.host, "fiu.gov.ly");
+        assert!(target.secure);
+        assert_eq!(target.port, 443);
+        assert_eq!(target.addresses.len(), 2);
+        assert_eq!(target.pinned, FILING_PUBLIC_V4.parse().expect("ip"));
+        assert_eq!(target.host_header(), "fiu.gov.ly");
+        assert_eq!(target.tls_server_name(), Some("fiu.gov.ly"));
+        assert_eq!(
+            target.pinned_socket_addr(),
+            "93.184.216.34:443".parse().expect("socket")
+        );
+        // The request URL keeps the original host name; only the socket peer is pinned.
+        assert_eq!(target.url.host_str(), Some("fiu.gov.ly"));
+        assert_eq!(
+            filing_request_url(&target)
+                .expect("request url")
+                .host_str(),
+            Some("fiu.gov.ly")
+        );
+        assert!(build_filing_client(&target, Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_trailing_root_dot_is_normalised_so_the_pin_matches_the_dialled_name() {
+        let endpoint = filing_url("https://fiu.gov.ly./reports");
+        let resolver =
+            pg_egress::StaticResolver::new().with("fiu.gov.ly", &[FILING_PUBLIC_V4]);
+        let target = filing_target(&endpoint, &resolver).expect("target");
+        assert_eq!(target.host, "fiu.gov.ly");
+        let url = filing_request_url(&target).expect("request url");
+        assert_eq!(url.host_str(), Some("fiu.gov.ly"));
+        assert_eq!(url.path(), "/reports");
+    }
+
+    #[test]
+    fn a_rebound_private_or_metadata_answer_is_refused() {
+        let endpoint = filing_url("https://fiu.gov.ly/reports");
+        for answer in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.5",
+            "172.16.4.4",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+        ] {
+            let resolver = pg_egress::StaticResolver::new().with("fiu.gov.ly", &[answer]);
+            assert_eq!(
+                filing_target(&endpoint, &resolver).expect_err(answer),
+                "A filing endpoint must be a public HTTPS address",
+                "{answer}"
+            );
+        }
+        // One non-public answer refuses the whole name.
+        let resolver = pg_egress::StaticResolver::new()
+            .with("fiu.gov.ly", &[FILING_PUBLIC_V4, "127.0.0.1"]);
+        assert_eq!(
+            filing_target(&endpoint, &resolver).expect_err("mixed answer"),
+            "A filing endpoint must be a public HTTPS address"
+        );
+    }
+
+    #[test]
+    fn the_name_is_resolved_once_so_a_later_rebinding_cannot_change_the_peer() {
+        struct RebindingResolver {
+            calls: AtomicUsize,
+        }
+        impl Resolver for RebindingResolver {
+            fn resolve(&self, _host: &str) -> Result<Vec<std::net::IpAddr>, EgressError> {
+                let call = self.calls.fetch_add(1, Ordering::SeqCst);
+                let address = if call == 0 {
+                    FILING_PUBLIC_V4.parse().expect("public")
+                } else {
+                    "127.0.0.1".parse().expect("loopback")
+                };
+                Ok(vec![address])
+            }
+        }
+        let resolver = RebindingResolver {
+            calls: AtomicUsize::new(0),
+        };
+        let endpoint = filing_url("https://fiu.gov.ly/reports");
+        let target = filing_target(&endpoint, &resolver).expect("target");
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(target.pinned, FILING_PUBLIC_V4.parse().expect("public"));
+    }
+
+    #[test]
+    fn http_and_private_literals_are_refused_before_any_resolution() {
+        struct CountingResolver {
+            calls: AtomicUsize,
+        }
+        impl Resolver for CountingResolver {
+            fn resolve(&self, _host: &str) -> Result<Vec<std::net::IpAddr>, EgressError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![FILING_PUBLIC_V4.parse().expect("public")])
+            }
+        }
+        let resolver = CountingResolver {
+            calls: AtomicUsize::new(0),
+        };
+        assert_eq!(
+            assert_filing_endpoint("http://fiu.gov.ly/reports").expect_err("http"),
+            "A filing endpoint must use HTTPS"
+        );
+        let http = Url::parse("http://fiu.gov.ly/reports").expect("url");
+        assert_eq!(
+            filing_target(&http, &resolver).expect_err("http"),
+            "A filing endpoint must use HTTPS"
+        );
+        for literal in ["https://127.0.0.1/x", "https://169.254.169.254/x"] {
+            let endpoint = Url::parse(literal).expect("url");
+            assert_eq!(
+                filing_target(&endpoint, &resolver).expect_err(literal),
+                "A filing endpoint must be a public HTTPS address"
+            );
+        }
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_redirect_answer_is_refused_not_followed() {
+        for status in [300_u16, 301, 302, 303, 307, 308] {
+            let error = pg_egress::ensure_not_redirect(status).expect_err("redirect");
+            assert_eq!(error.code(), "REDIRECT_FORBIDDEN");
+            assert_eq!(
+                filing_error_message(&error.to_string(), error.code()),
+                "A filing endpoint is not acceptable: Gateway redirects are forbidden"
+            );
+        }
+        assert!(pg_egress::ensure_not_redirect(200).is_ok());
+    }
+
+    #[test]
+    fn the_adapter_secret_is_never_echoed_in_an_error() {
+        let secret = "super-secret-adapter-token";
+        let (name, value) = filing_auth_header("authorization", secret).expect("header");
+        assert_eq!(name.as_str(), "authorization");
+        assert_eq!(value.to_str().expect("text"), secret);
+
+        let bad_name = filing_auth_header("bad header name", secret).expect_err("name");
+        assert!(!bad_name.contains(secret));
+        let bad_value = filing_auth_header("authorization", "line\r\nbreak").expect_err("value");
+        assert!(!bad_value.contains(secret));
+        assert!(!bad_value.contains("line"));
+        // A transport failure never carries a request header.
+        let message = filing_error_message("Connection failed: dns error", "NETWORK");
+        assert!(!message.contains(secret));
     }
 
     #[test]

@@ -1,0 +1,142 @@
+# pgctl desired state for the three-VM lab (bridge-mode addresses).
+#
+# This file is deliberately free of secrets: every credential is a
+# `secret:<name>` reference into the lab's encrypted store. The VM harness
+# renders a socket-mode copy (127.0.0.11-13 with SSH ports 22011-22013) to
+# `.state/pgctl.socket.toml`; use `render-configs.sh`.
+#
+# `pgctl lab` itself is still a D6 stub in this checkout. The same topology is
+# consumable by the TypeScript matrix runner through `lab.json` / the rendered
+# `lab.socket.json`.
+version = 1
+
+[deployment]
+name = "pg-lab-vm"
+environment = "test"
+mode = "update"
+keep_releases = 3
+
+[[hosts]]
+name = "pg-lab-store"
+address = "10.77.0.11"
+ssh_port = 22
+ssh_user = "lab"
+private_ip = "10.77.0.11"
+ssh_key = "~/.ssh/id_ed25519_pg_lab"
+roles = ["db", "pg-primary", "pgbouncer", "redis", "audit-db", "log-db"]
+
+[[hosts]]
+name = "pg-lab-core"
+address = "10.77.0.12"
+ssh_port = 22
+ssh_user = "lab"
+private_ip = "10.77.0.12"
+ssh_key = "~/.ssh/id_ed25519_pg_lab"
+roles = ["core", "admin", "merchant", "checkout", "fake-rails", "object-storage"]
+
+[[hosts]]
+name = "pg-lab-backup"
+address = "10.77.0.13"
+ssh_port = 22
+ssh_user = "lab"
+private_ip = "10.77.0.13"
+ssh_key = "~/.ssh/id_ed25519_pg_lab"
+roles = ["backup", "object-storage"]
+
+[services.core]
+enabled = true
+impl = "rs"
+replicas = 1
+
+[services.edges]
+enabled = true
+impl = "rs"
+replicas = 1
+
+[services.edges.admin]
+enabled = true
+
+[services.edges.merchant]
+enabled = true
+
+[services.edges.checkout]
+enabled = true
+
+[services.fake_rails]
+enabled = true
+impl = "rs"
+replicas = 1
+# Fake Rails runs with NODE_ENV=production under PM2 in the TS engine; the
+# explicit opt-in is required even in a test deployment.
+allow_in_production = true
+
+[services.backup]
+enabled = true
+impl = "rs"
+replicas = 1
+
+[services.object_storage]
+enabled = true
+impl = "rs"
+replicas = 1
+
+[database]
+mode = "managed"
+host = "10.77.0.11"
+port = 5432
+name = "payment_gateway_prod"
+owner_role = "gw_core_user"
+app_role = "pgw_app_login"
+replication_role = "gw_replicator"
+owner_password = "secret:db-owner"
+app_password = "secret:db-app"
+replication_password = "secret:db-replication"
+pgbouncer = true
+pgbouncer_port = 6432
+tls = true
+
+[redis]
+enabled = true
+host = "10.77.0.11"
+port = 6379
+db = 0
+tls = false
+password = "secret:redis"
+
+[object_storage]
+kek = "secret:object-storage-kek"
+active_kek_version = 1
+
+[backup]
+engine = "pg-native"
+local_repo = "/var/lib/pg-backup/repo"
+
+[backup.schedule]
+full = "0 2 * * 0"
+incremental = "0 2 * * 1-6"
+drill = "0 4 * * 0"
+
+[backup.retention]
+full_count = 3
+wal_days = 7
+
+[network]
+trusted_proxies = ["10.77.0.1/32", "127.0.0.1/32", "::1/128"]
+lan_allowlist = ["10.77.0.0/24", "127.0.0.1/32", "::1/128"]
+
+[tls]
+mode = "self-signed"
+leaf_days = 90
+renew_within_days = 30
+
+[sandbox]
+enabled = true
+db_name = "payment_gateway_sandbox"
+
+[seed]
+profile = "compact"
+run_base = false
+run_synthetic = false
+
+[secrets]
+systemd_credentials = true

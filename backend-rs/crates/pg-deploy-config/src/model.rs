@@ -313,6 +313,111 @@ impl SeedProfile {
     }
 }
 
+/// KYB document scanner mode (port of `KYB_SCANNER_MODE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum KybScannerMode {
+    /// Built-in content gate (EICAR + active-content sniffing); no malware engine.
+    #[default]
+    Eicar,
+    /// Leave every document PENDING (reviewers cannot preview it).
+    Disabled,
+    /// Scan with ClamAV `clamd` (AUTO-06).
+    Clamd,
+}
+
+impl KybScannerMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Eicar => "eicar",
+            Self::Disabled => "disabled",
+            Self::Clamd => "clamd",
+        }
+    }
+}
+
+/// PostgreSQL I/O method (port of `PG_IO_METHOD`). `worker` is the safe default because io_uring
+/// needs kernel/container support.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PgIoMethod {
+    /// Thread-pooled I/O; works everywhere.
+    #[default]
+    Worker,
+    /// Linux io_uring, when the kernel and container allow it.
+    #[serde(rename = "io_uring")]
+    IoUring,
+    /// Synchronous I/O.
+    Sync,
+}
+
+impl PgIoMethod {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::IoUring => "io_uring",
+            Self::Sync => "sync",
+        }
+    }
+}
+
+/// Backup compression algorithm (port of `BACKUP_COMPRESSION`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackupCompression {
+    /// Zstandard (default).
+    #[default]
+    Zstd,
+    /// LZ4.
+    Lz4,
+    /// LZMA.
+    Lzma,
+    /// Brotli.
+    Brotli,
+    /// No compression.
+    #[serde(rename = "none")]
+    Uncompressed,
+}
+
+impl BackupCompression {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zstd => "zstd",
+            Self::Lz4 => "lz4",
+            Self::Lzma => "lzma",
+            Self::Brotli => "brotli",
+            Self::Uncompressed => "none",
+        }
+    }
+}
+
+/// SMTP security mode (port of `SMTP_SECURITY`). The TS values are upper case.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SmtpSecurity {
+    /// Implicit TLS (usually port 465).
+    Tls,
+    /// STARTTLS upgrade (usually port 587).
+    #[default]
+    Starttls,
+    /// Plain text; refused in production.
+    None,
+}
+
+impl SmtpSecurity {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tls => "TLS",
+            Self::Starttls => "STARTTLS",
+            Self::None => "NONE",
+        }
+    }
+}
+
 /// `[deployment.watch]`: post-deploy watch window (chapter 7 §12, D3-T03).
 ///
 /// The window monitors health, 5xx rate, p95 latency and worker errors; breaching a threshold
@@ -361,6 +466,13 @@ pub struct Deployment {
     pub release: Option<String>,
     /// Releases kept per host for rollback (TS `KEEP_RELEASES`).
     pub keep_releases: u32,
+    /// Nodes per rolling batch (TS `ROLLING_BATCH_SIZE`, 1..100).
+    pub rolling_batch_size: u16,
+    /// Pinned Bun release installed on the deployed hosts (TS `BUN_VERSION`).
+    pub bun_version: String,
+    /// SHA-256 of `bun-linux-x64.zip` (64 hex characters, TS `BUN_SHA256`); empty means "reuse
+    /// an installed bun".
+    pub bun_sha256: Option<String>,
     /// Post-deploy watch window.
     pub watch: Watch,
 }
@@ -373,6 +485,9 @@ impl Default for Deployment {
             mode: DeployMode::Auto,
             release: None,
             keep_releases: 5,
+            rolling_batch_size: 1,
+            bun_version: "1.4.4".to_owned(),
+            bun_sha256: None,
             watch: Watch::default(),
         }
     }
@@ -459,6 +574,30 @@ pub struct CoreService {
     pub replicas: u16,
     /// Workers enabled in this implementation (coexistence hand-off lists).
     pub workers: Vec<String>,
+    /// Release tree on the core hosts (TS `CORE_REMOTE_DIR`).
+    pub remote_dir: String,
+    /// Reference to the master encryption key (TS `KMS_MASTER_KEY`).
+    pub kms_master_key: Option<String>,
+    /// Key identifier metadata (TS `KMS_MASTER_KEY_ID`).
+    pub kms_master_key_id: String,
+    /// Reference to optional 64-hex lab/tooling key material (TS `KMS_MASTER_KEY_HEX`).
+    pub kms_master_key_hex: Option<String>,
+    /// Initial routing width of the system GL accounts (TS `STORAGE_SHARD_COUNT`, 1..256).
+    pub storage_shard_count: u16,
+    /// Maximum replica lag before reads fall back to the primary (TS `READ_REPLICA_MAX_LAG_MS`).
+    pub read_replica_max_lag_ms: u32,
+    /// KYB document scanner mode (TS `KYB_SCANNER_MODE`).
+    pub kyb_scanner_mode: KybScannerMode,
+    /// ClamAV `clamd` address; empty means the deploy installs a loopback daemon (TS `KYB_CLAMD_ADDRESS`).
+    pub kyb_clamd_address: String,
+    /// Re-scan a CLEAN KYB document after this many days; 0 disables (TS `KYB_RESCAN_DAYS`).
+    pub kyb_rescan_days: u16,
+    /// Currency used by aggregates and defaults (TS `BASE_CURRENCY`).
+    pub base_currency: String,
+    /// IANA timezone of business-day and deadline calculations (TS `GATEWAY_TIMEZONE`).
+    pub gateway_timezone: String,
+    /// Declares a test/sandbox installation (TS `IS_TEST_SERVER`); refused in production.
+    pub is_test_server: bool,
 }
 
 impl Default for CoreService {
@@ -470,6 +609,18 @@ impl Default for CoreService {
             sandbox_port: ports::CORE_SANDBOX_PORT,
             replicas: 1,
             workers: Vec::new(),
+            remote_dir: "/var/www/pg-core".to_owned(),
+            kms_master_key: None,
+            kms_master_key_id: "v1".to_owned(),
+            kms_master_key_hex: None,
+            storage_shard_count: 16,
+            read_replica_max_lag_ms: 2_000,
+            kyb_scanner_mode: KybScannerMode::Eicar,
+            kyb_clamd_address: String::new(),
+            kyb_rescan_days: 30,
+            base_currency: "LYD".to_owned(),
+            gateway_timezone: "Africa/Tripoli".to_owned(),
+            is_test_server: false,
         }
     }
 }
@@ -493,6 +644,17 @@ pub struct AdminEdge {
     ///
     /// Never added to `tls.certbot_domains`: the admin portal is not publicly resolvable.
     pub domain: Option<String>,
+    /// Serve the admin portal over TLS (`ADMIN_SSL`).
+    pub ssl: bool,
+    /// Release tree on the admin hosts (TS `ADMIN_REMOTE_DIR`).
+    pub remote_dir: String,
+    /// Master switch for action/export checklists (`ADMIN_SHOW_CHECKLISTS`); unset means the
+    /// legacy `show_snapshot_export_checklist` value is used.
+    pub show_checklists: Option<bool>,
+    /// Legacy per-checklist switch (`ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`).
+    pub show_snapshot_export_checklist: bool,
+    /// Show the contextual help panels (`ADMIN_SHOW_HELP_PANELS`).
+    pub show_help_panels: bool,
 }
 
 impl Default for AdminEdge {
@@ -503,6 +665,11 @@ impl Default for AdminEdge {
             nginx_port: ports::ADMIN_NGINX_LAN_PORT,
             public_host: None,
             domain: None,
+            ssl: true,
+            remote_dir: "/var/www/pg-admin".to_owned(),
+            show_checklists: None,
+            show_snapshot_export_checklist: true,
+            show_help_panels: true,
         }
     }
 }
@@ -521,6 +688,23 @@ pub struct PublicEdge {
     pub lan_port: Option<u16>,
     /// Public hostname; must be present in `tls.certbot_domains` in certbot mode.
     pub public_host: Option<String>,
+    /// Public plain-HTTP listener (`MERCHANT_HTTP_PORT`/`CHECKOUT_HTTP_PORT`, usually 80).
+    pub http_port: u16,
+    /// Serve the LAN-only listener over TLS (`*_LAN_SSL`).
+    pub lan_ssl: bool,
+    /// Serve the public vhost over TLS (`MERCHANT_SSL`/`CHECKOUT_SSL`).
+    pub ssl: bool,
+    /// Per-portal TLS posture; `None` follows `tls.mode` (the TS engine has one mode per portal
+    /// and the TOML model keeps the unified `tls.mode` for compatibility).
+    pub ssl_mode: Option<TlsMode>,
+    /// Custom certificate path when `ssl_mode = "custom"` (`*_SSL_CERT_PATH`).
+    pub ssl_cert_path: Option<String>,
+    /// Custom private-key path when `ssl_mode = "custom"` (`*_SSL_KEY_PATH`).
+    pub ssl_key_path: Option<String>,
+    /// Release tree on the portal hosts (`*_REMOTE_DIR`).
+    pub remote_dir: String,
+    /// Checkout payer rate limit (`PAY_RATE_LIMIT_MAX`); ignored by the merchant portal.
+    pub pay_rate_limit_max: u32,
 }
 
 impl Default for PublicEdge {
@@ -531,6 +715,14 @@ impl Default for PublicEdge {
             nginx_port: ports::MERCHANT_HTTPS_PORT,
             lan_port: None,
             public_host: None,
+            http_port: ports::MERCHANT_HTTP_PORT,
+            lan_ssl: true,
+            ssl: true,
+            ssl_mode: None,
+            ssl_cert_path: None,
+            ssl_key_path: None,
+            remote_dir: "/var/www/pg-merchant".to_owned(),
+            pay_rate_limit_max: 120,
         }
     }
 }
@@ -572,6 +764,7 @@ impl Default for Edges {
             checkout: PublicEdge {
                 port: ports::CHECKOUT_BACK_PORT,
                 lan_port: Some(ports::CHECKOUT_LAN_PORT),
+                remote_dir: "/var/www/pg-checkout".to_owned(),
                 ..PublicEdge::default()
             },
         }
@@ -600,6 +793,36 @@ pub struct FakeRailsService {
     pub allow_in_production: bool,
     /// Public hostname of the tester portal.
     pub public_host: Option<String>,
+    /// Release tree on the Fake Rails host (TS `FAKE_RAILS_REMOTE_DIR`).
+    pub remote_dir: String,
+    /// Serve the Fake Rails vhost over TLS (`FAKE_RAILS_SSL`).
+    pub ssl: bool,
+    /// TLS posture of the Fake Rails vhost (TS `FAKE_RAILS_SSL_MODE`, default `self_signed`).
+    pub ssl_mode: TlsMode,
+    /// Base URL the core uses to reach Fake Rails (TS `FAKE_RAILS_PUBLIC_BASE_URL`).
+    pub public_base_url: String,
+    /// Client CIDRs allowed on the Fake Rails listener (`FAKE_RAILS_ALLOWED_CIDRS`).
+    pub allowed_cidrs: Vec<String>,
+    /// Host headers accepted by Fake Rails (`FAKE_RAILS_ALLOWED_HOSTS`).
+    pub allowed_hosts: Vec<String>,
+    /// Tester portal administrator (`FAKE_RAILS_ADMIN_USER`).
+    pub admin_user: Option<String>,
+    /// Reference to the tester portal password (`FAKE_RAILS_ADMIN_PASSWORD`).
+    pub admin_password: Option<String>,
+    /// Reference to the portal JWT signing secret (`FAKE_RAILS_JWT_SECRET`).
+    pub jwt_secret: Option<String>,
+    /// Reference to the synthetic-seeder token (`FAKE_RAILS_SEEDER_TOKEN`).
+    pub seeder_token: Option<String>,
+    /// Reference to the Sandbox control-plane token (`FAKE_RAILS_CONTROL_TOKEN`).
+    pub control_token: Option<String>,
+    /// Legacy single-host SSH address (`FAKE_RAILS_SSH_HOST`); `None` uses `hosts[]`.
+    pub ssh_host: Option<String>,
+    /// Legacy single-host SSH port (`FAKE_RAILS_SSH_PORT`).
+    pub ssh_port: u16,
+    /// Legacy single-host SSH account (`FAKE_RAILS_SSH_USER`).
+    pub ssh_user: String,
+    /// Legacy single-host LAN address (`FAKE_RAILS_PRIVATE_IP`).
+    pub private_ip: Option<String>,
 }
 
 impl Default for FakeRailsService {
@@ -613,6 +836,25 @@ impl Default for FakeRailsService {
             workers: Vec::new(),
             allow_in_production: false,
             public_host: None,
+            remote_dir: "/var/www/pg-fake-rails".to_owned(),
+            ssl: false,
+            ssl_mode: TlsMode::SelfSigned,
+            public_base_url: "http://127.0.0.1:8444".to_owned(),
+            allowed_cidrs: vec![
+                "127.0.0.1/32".to_owned(),
+                "10.0.0.0/8".to_owned(),
+                "192.168.0.0/16".to_owned(),
+            ],
+            allowed_hosts: vec!["127.0.0.1".to_owned(), "localhost".to_owned()],
+            admin_user: None,
+            admin_password: None,
+            jwt_secret: None,
+            seeder_token: None,
+            control_token: None,
+            ssh_host: None,
+            ssh_port: 22,
+            ssh_user: "ubuntu".to_owned(),
+            private_ip: None,
         }
     }
 }
@@ -722,8 +964,35 @@ pub struct Database {
     pub pgbouncer: bool,
     /// PgBouncer listener (6432).
     pub pgbouncer_port: u16,
+    /// PgBouncer default pool size (`PGBOUNCER_DEFAULT_POOL_SIZE`).
+    pub pgbouncer_default_pool_size: u16,
+    /// PgBouncer maximum client connections (`PGBOUNCER_MAX_CLIENT_CONN`).
+    pub pgbouncer_max_client_conn: u32,
+    /// PgBouncer prepared-statement cache (`PGBOUNCER_MAX_PREPARED_STATEMENTS`).
+    pub pgbouncer_max_prepared_statements: u16,
     /// TLS to PostgreSQL/PgBouncer. A managed cluster is `hostssl`-only, so this must be `true`.
     pub tls: bool,
+    /// Legacy `DB_MANAGE_VIA_SSH` flag (an externally managed server reached over SSH).
+    pub legacy_manage_via_ssh: bool,
+    /// Explicit session-safe endpoint (`LEADER_ELECTION_DATABASE_URL`): a `secret:<name>` reference
+    /// when it carries credentials, otherwise the literal credential-free URL.
+    pub leader_election_url: Option<String>,
+    /// PostgreSQL major version (`PG_VERSION`).
+    pub pg_version: String,
+    /// SSH account for PostgreSQL hosts (`PG_SSH_USER`, a default for `hosts[]`).
+    pub pg_ssh_user: String,
+    /// SSH port for PostgreSQL hosts (`PG_SSH_PORT`, a default for `hosts[]`).
+    pub pg_ssh_port: u16,
+    /// PostgreSQL data directory override (`PG_DATA_DIR`); empty derives the versioned default.
+    pub pg_data_dir: Option<String>,
+    /// Audit cluster data directory for WAL-G (`PG_AUDIT_DATA_DIR`).
+    pub pg_audit_data_dir: Option<String>,
+    /// PostgreSQL I/O method (`PG_IO_METHOD`).
+    pub pg_io_method: PgIoMethod,
+    /// Node RAM in GB, used to derive PostgreSQL memory settings (`PG_RAM_GB`).
+    pub pg_ram_gb: Option<u16>,
+    /// Opt in to wiping and re-cloning a replica in recovery (`PG_REPLICA_REBUILD`).
+    pub pg_replica_rebuild: bool,
 }
 
 impl Default for Database {
@@ -742,7 +1011,20 @@ impl Default for Database {
             url: None,
             pgbouncer: false,
             pgbouncer_port: ports::PGBOUNCER_PORT,
+            pgbouncer_default_pool_size: 50,
+            pgbouncer_max_client_conn: 2_000,
+            pgbouncer_max_prepared_statements: 256,
             tls: false,
+            legacy_manage_via_ssh: true,
+            leader_election_url: None,
+            pg_version: "18".to_owned(),
+            pg_ssh_user: "ubuntu".to_owned(),
+            pg_ssh_port: 22,
+            pg_data_dir: None,
+            pg_audit_data_dir: None,
+            pg_io_method: PgIoMethod::Worker,
+            pg_ram_gb: None,
+            pg_replica_rebuild: false,
         }
     }
 }
@@ -781,6 +1063,14 @@ pub struct Redis {
     pub tls: bool,
     /// Reference to the ACL/`requirepass` secret.
     pub password: Option<String>,
+    /// Let pgctl install/manage the cache tier (`REDIS_MANAGE_VIA_SSH`).
+    pub manage_via_ssh: bool,
+    /// `maxmemory` setting (`REDIS_MAXMEMORY`, e.g. `4gb`).
+    pub maxmemory: String,
+    /// SSH account for Redis hosts (`REDIS_SSH_USER`, a default for `hosts[]`).
+    pub ssh_user: String,
+    /// SSH port for Redis hosts (`REDIS_SSH_PORT`, a default for `hosts[]`).
+    pub ssh_port: u16,
 }
 
 impl Default for Redis {
@@ -792,6 +1082,211 @@ impl Default for Redis {
             db: 0,
             tls: false,
             password: None,
+            manage_via_ssh: false,
+            maxmemory: "4gb".to_owned(),
+            ssh_user: "ubuntu".to_owned(),
+            ssh_port: 22,
+        }
+    }
+}
+
+/// `[audit_database]`: the dedicated tamper-evident audit database (TS `AUDIT_DB_*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuditDatabase {
+    /// Let pgctl provision the cluster (`AUDIT_DB_MANAGE_VIA_SSH`).
+    pub manage_via_ssh: bool,
+    /// Database name (`AUDIT_DB_NAME`).
+    pub name: String,
+    /// Writer role (`AUDIT_DB_USER`).
+    pub user: String,
+    /// Reference to the writer password (`AUDIT_DB_PASSWORD`).
+    pub password: Option<String>,
+    /// SSH account for the audit host (`AUDIT_DB_SSH_USER`, a default for `hosts[]`).
+    pub ssh_user: String,
+    /// SSH port for the audit host (`AUDIT_DB_SSH_PORT`, a default for `hosts[]`).
+    pub ssh_port: u16,
+}
+
+impl Default for AuditDatabase {
+    fn default() -> Self {
+        Self {
+            manage_via_ssh: false,
+            name: "pg_audit_db".to_owned(),
+            user: "gw_audit_writer".to_owned(),
+            password: None,
+            ssh_user: "ubuntu".to_owned(),
+            ssh_port: 22,
+        }
+    }
+}
+
+/// `[log_database]`: the dedicated operational/step log database (TS `LOG_DB_*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct LogDatabase {
+    /// Let pgctl provision the cluster (`LOG_DB_MANAGE_VIA_SSH`).
+    pub manage_via_ssh: bool,
+    /// Database name (`LOG_DB_NAME`).
+    pub name: String,
+    /// Writer role (`LOG_DB_USER`).
+    pub user: String,
+    /// Reference to the writer password (`LOG_DB_PASSWORD`).
+    pub password: Option<String>,
+    /// SSH account for the log host (`LOG_DB_SSH_USER`, a default for `hosts[]`).
+    pub ssh_user: String,
+    /// SSH port for the log host (`LOG_DB_SSH_PORT`, a default for `hosts[]`).
+    pub ssh_port: u16,
+    /// Months of operational logs retained (`LOG_RETENTION_MONTHS`).
+    pub retention_months: u16,
+}
+
+impl Default for LogDatabase {
+    fn default() -> Self {
+        Self {
+            manage_via_ssh: false,
+            name: "pg_logs_db".to_owned(),
+            user: "gw_log_writer".to_owned(),
+            password: None,
+            ssh_user: "ubuntu".to_owned(),
+            ssh_port: 22,
+            retention_months: 12,
+        }
+    }
+}
+
+/// SMTP settings (port of the `SMTP_*` keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Smtp {
+    /// SMTP host; required when email is enabled.
+    pub host: Option<String>,
+    /// SMTP port (587 for STARTTLS, 465 for implicit TLS).
+    pub port: u16,
+    /// Security mode.
+    pub security: SmtpSecurity,
+    /// SMTP username.
+    pub user: Option<String>,
+    /// Reference to the SMTP password (`SMTP_PASSWORD`).
+    pub password: Option<String>,
+    /// Envelope sender; required when email is enabled.
+    pub from_email: Option<String>,
+    /// Display name of the sender.
+    pub from_name: String,
+    /// Optional Reply-To address.
+    pub reply_to: Option<String>,
+    /// Per-send timeout (`SMTP_TIMEOUT_MS`).
+    pub timeout_ms: u32,
+    /// Allow plaintext SMTP (development only).
+    pub allow_insecure: bool,
+}
+
+impl Default for Smtp {
+    fn default() -> Self {
+        Self {
+            host: None,
+            port: 587,
+            security: SmtpSecurity::Starttls,
+            user: None,
+            password: None,
+            from_email: None,
+            from_name: "Payment Gateway".to_owned(),
+            reply_to: None,
+            timeout_ms: 10_000,
+            allow_insecure: false,
+        }
+    }
+}
+
+/// SMS aggregator settings (port of the `SMS_*` keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sms {
+    /// Signed webhook endpoint; required when SMS is enabled.
+    pub webhook_url: Option<String>,
+    /// Reference to the webhook signing secret (`SMS_WEBHOOK_SECRET`).
+    pub webhook_secret: Option<String>,
+    /// Sender id presented to the aggregator.
+    pub sender_id: Option<String>,
+    /// Per-send timeout (`SMS_TIMEOUT_MS`).
+    pub timeout_ms: u32,
+}
+
+impl Default for Sms {
+    fn default() -> Self {
+        Self {
+            webhook_url: None,
+            webhook_secret: None,
+            sender_id: None,
+            timeout_ms: 10_000,
+        }
+    }
+}
+
+/// Google sign-in settings (port of the `GOOGLE_*` keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct GoogleAuth {
+    /// Enable Google sign-in.
+    pub enabled: bool,
+    /// OAuth client id.
+    pub client_id: Option<String>,
+    /// Reference to the OAuth client secret (`GOOGLE_CLIENT_SECRET`).
+    pub client_secret: Option<String>,
+    /// Optional Google Workspace domain restriction.
+    pub hosted_domain: Option<String>,
+    /// Exact registered redirect URI.
+    pub redirect_uri: Option<String>,
+}
+
+impl Default for GoogleAuth {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            client_id: None,
+            client_secret: None,
+            hosted_domain: None,
+            redirect_uri: None,
+        }
+    }
+}
+
+/// `[communication]`: email-primary/SMS-secondary first-run bootstrap (schema v46).
+///
+/// These values seed Platform Settings; an administrator saving `communication.email`,
+/// `communication.sms` or `auth.google` wins over this file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Communication {
+    /// Bootstrap the communication channels on first run (`COMMUNICATION_BOOTSTRAP_ENABLED`).
+    pub bootstrap_enabled: bool,
+    /// Email channel enabled (`COMMUNICATION_EMAIL_ENABLED`).
+    pub email_enabled: bool,
+    /// SMTP transport.
+    pub smtp: Smtp,
+    /// SMS channel enabled (`COMMUNICATION_SMS_ENABLED`).
+    pub sms_enabled: bool,
+    /// SMS transport.
+    pub sms: Sms,
+    /// Google sign-in.
+    pub google: GoogleAuth,
+    /// Fallback recipient for "communication unconfigured" alerts.
+    pub platform_alert_email: Option<String>,
+    /// Fallback phone for the same alerts.
+    pub platform_alert_sms: Option<String>,
+}
+
+impl Default for Communication {
+    fn default() -> Self {
+        Self {
+            bootstrap_enabled: true,
+            email_enabled: false,
+            smtp: Smtp::default(),
+            sms_enabled: false,
+            sms: Sms::default(),
+            google: GoogleAuth::default(),
+            platform_alert_email: None,
+            platform_alert_sms: None,
         }
     }
 }
@@ -816,6 +1311,16 @@ pub struct ObjectStorage {
     pub trash_retention_days: u32,
     /// Hours before an unreferenced object is collected.
     pub gc_grace_hours: u32,
+    /// Let pgctl install/manage the daemon (`OBJECT_STORAGE_MANAGE_VIA_SSH`).
+    pub manage_via_ssh: bool,
+    /// Directory holding the daemon certificates (`OBJECT_STORAGE_DAEMON_CERT_DIR`).
+    pub daemon_cert_dir: String,
+    /// Core's timeout for daemon calls (`OBJECT_STORAGE_DAEMON_TIMEOUT_MS`).
+    pub daemon_timeout_ms: u32,
+    /// Legacy single-host SSH account (`OBJECT_STORAGE_SSH_USER`).
+    pub ssh_user: String,
+    /// Legacy single-host SSH port (`OBJECT_STORAGE_SSH_PORT`).
+    pub ssh_port: u16,
 }
 
 impl Default for ObjectStorage {
@@ -832,6 +1337,11 @@ impl Default for ObjectStorage {
             ],
             trash_retention_days: 7,
             gc_grace_hours: 24,
+            manage_via_ssh: false,
+            daemon_cert_dir: "/var/lib/pg-object-storage/shared/certs".to_owned(),
+            daemon_timeout_ms: 30_000,
+            ssh_user: "ubuntu".to_owned(),
+            ssh_port: 22,
         }
     }
 }
@@ -877,6 +1387,31 @@ impl Default for BackupRetention {
     }
 }
 
+/// Managed MinIO settings (port of the `BACKUP_MINIO_*` keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Minio {
+    /// Dedicated data directory (never a system path).
+    pub data_dir: String,
+    /// Console listener (the S3 API keeps the endpoint port).
+    pub console_port: u16,
+    /// Optional http(s):// or file:// URL of an operator-hosted MinIO binary.
+    pub binary_url: String,
+    /// Pinned MinIO release tag (or `latest`).
+    pub version: String,
+}
+
+impl Default for Minio {
+    fn default() -> Self {
+        Self {
+            data_dir: "/var/lib/minio/data".to_owned(),
+            console_port: ports::MINIO_CONSOLE_PORT,
+            binary_url: String::new(),
+            version: "latest".to_owned(),
+        }
+    }
+}
+
 /// `[backup]`: engine and repositories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -912,6 +1447,68 @@ pub struct Backup {
     pub schedule: BackupSchedule,
     /// Retention.
     pub retention: BackupRetention,
+    /// Core's timeout for daemon control calls (`BACKUP_DAEMON_TIMEOUT_MS`).
+    pub daemon_timeout_ms: u32,
+    /// Backup compression algorithm (`BACKUP_COMPRESSION`).
+    pub compression: BackupCompression,
+    /// Managed MinIO settings.
+    pub minio: Minio,
+    /// Per-target core S3 prefix; empty derives `<bucket>/postgres_core`.
+    pub core_s3_prefix: String,
+    /// Per-target audit S3 prefix; empty derives `<bucket>/audit_db`.
+    pub audit_s3_prefix: String,
+    /// Off-site mirror target (`user@host:/path`, `BACKUP_SECONDARY_SSH_TARGET`).
+    pub secondary_ssh_target: String,
+    /// Delete files absent from the source when mirroring (`BACKUP_SECONDARY_MIRROR_DELETE`).
+    pub secondary_mirror_delete: bool,
+    /// WAL archive lag that raises an alert, in seconds (`BACKUP_ALERT_LAG_SECONDS`).
+    pub alert_lag_seconds: u32,
+    /// Let the daemon's scheduler own the cron entries (`BACKUP_SCHEDULER_ENABLED`).
+    pub scheduler_enabled: bool,
+    /// Scheduler tick (`BACKUP_SCHEDULER_TICK_MS`).
+    pub scheduler_tick_ms: u32,
+    /// Daemon bind address; empty means the backup node's private IP.
+    pub daemon_bind_host: String,
+    /// Directory holding the daemon certificates (`BACKUP_DAEMON_CERT_DIR`).
+    pub daemon_cert_dir: String,
+    /// Encrypted backup catalog path (`BACKUP_CATALOG_PATH`).
+    pub catalog_path: String,
+    /// libpq password file used by pg-native (`BACKUP_PGPASSFILE`).
+    pub pgpassfile: String,
+    /// Restore-drill scratch root (`BACKUP_SCRATCH_DIR`).
+    pub scratch_dir: String,
+    /// Restore-drill scratch root for the audit cluster; empty derives `<scratch_dir>/audit`.
+    pub scratch_audit_dir: Option<String>,
+    /// Restore-drill scratch PostgreSQL port (`BACKUP_SCRATCH_PORT`).
+    pub scratch_port: u16,
+    /// Restore-drill scratch audit port (`BACKUP_SCRATCH_AUDIT_PORT`).
+    pub scratch_audit_port: u16,
+    /// Per-command timeout (`BACKUP_COMMAND_TIMEOUT_MS`).
+    pub command_timeout_ms: u32,
+    /// WAL-G executable (`BACKUP_WALG_BIN`).
+    pub walg_bin: String,
+    /// Pinned WAL-G release (`BACKUP_WALG_VERSION`).
+    pub walg_version: String,
+    /// Pinned WAL-G release asset (`BACKUP_WALG_ASSET`).
+    pub walg_asset: String,
+    /// SHA-256 of the WAL-G release asset; required to download (`BACKUP_WALG_SHA256`).
+    pub walg_sha256: Option<String>,
+    /// Barman executable (`BACKUP_BARMAN_BIN`).
+    pub barman_bin: String,
+    /// Barman cloud executable (`BACKUP_BARMAN_CLOUD_BIN`).
+    pub barman_cloud_bin: String,
+    /// Pinned Barman release (`BACKUP_BARMAN_VERSION`).
+    pub barman_version: String,
+    /// Barman server name of the audit target; empty uses the audit database name.
+    pub barman_audit_server: String,
+    /// `redis-cli` used by the Redis target (`BACKUP_REDIS_CLI_BIN`).
+    pub redis_cli_bin: String,
+    /// Reference to the AES-256 backup key (`BACKUP_ENCRYPTION_KEY_HEX`).
+    pub encryption_key: Option<String>,
+    /// Legacy single-host SSH account (`BACKUP_SSH_USER`).
+    pub ssh_user: String,
+    /// Legacy single-host SSH port (`BACKUP_SSH_PORT`).
+    pub ssh_port: u16,
 }
 
 impl Default for Backup {
@@ -926,10 +1523,41 @@ impl Default for Backup {
             secret_key: None,
             allow_insecure_http: false,
             s3_allow_insecure_http: false,
-            allowed_client_cns: Vec::new(),
-            wal_client_cns: Vec::new(),
+            allowed_client_cns: vec!["backup-client".to_owned()],
+            wal_client_cns: vec!["wal-archive-client".to_owned()],
             schedule: BackupSchedule::default(),
             retention: BackupRetention::default(),
+            daemon_timeout_ms: 15_000,
+            compression: BackupCompression::Zstd,
+            minio: Minio::default(),
+            core_s3_prefix: String::new(),
+            audit_s3_prefix: String::new(),
+            secondary_ssh_target: String::new(),
+            secondary_mirror_delete: false,
+            alert_lag_seconds: 300,
+            scheduler_enabled: true,
+            scheduler_tick_ms: 30_000,
+            daemon_bind_host: String::new(),
+            daemon_cert_dir: "/var/lib/pg-backup/shared/certs".to_owned(),
+            catalog_path: "/var/lib/pg-backup/catalog.json".to_owned(),
+            pgpassfile: "/var/lib/pg-backup/.pgpass".to_owned(),
+            scratch_dir: "/var/lib/pg-backup/scratch".to_owned(),
+            scratch_audit_dir: None,
+            scratch_port: ports::BACKUP_SCRATCH_PORT,
+            scratch_audit_port: ports::BACKUP_SCRATCH_AUDIT_PORT,
+            command_timeout_ms: 1_800_000,
+            walg_bin: "wal-g".to_owned(),
+            walg_version: "3.0.9".to_owned(),
+            walg_asset: "wal-g-pg-24.04-amd64".to_owned(),
+            walg_sha256: None,
+            barman_bin: "barman".to_owned(),
+            barman_cloud_bin: "barman-cloud-backup".to_owned(),
+            barman_version: "3.10.1".to_owned(),
+            barman_audit_server: String::new(),
+            redis_cli_bin: "redis-cli".to_owned(),
+            encryption_key: None,
+            ssh_user: "ubuntu".to_owned(),
+            ssh_port: 22,
         }
     }
 }
@@ -1029,6 +1657,9 @@ pub struct Sandbox {
     /// Private IP/DNS of the sandbox core host; empty means the first core host
     /// (the TS `sandboxNode` fallback to `CORE_NODES[0]`).
     pub host: Option<String>,
+    /// Sandbox core release tree; must differ from `services.core.remote_dir`
+    /// (TS `SANDBOX_REMOTE_DIR`).
+    pub remote_dir: String,
 }
 
 impl Default for Sandbox {
@@ -1037,6 +1668,7 @@ impl Default for Sandbox {
             enabled: false,
             db_name: "payment_gateway_sandbox".to_owned(),
             host: None,
+            remote_dir: "/var/www/pg-core-sandbox".to_owned(),
         }
     }
 }
@@ -1051,6 +1683,13 @@ pub struct Seed {
     pub run_base: bool,
     /// Run the synthetic history seed (requires Fake Rails and a test server).
     pub run_synthetic: bool,
+    /// Point the seeded gateways at Fake Rails (`SEED_FAKE_RAILS_BLUEPRINTS`).
+    pub fake_rails_blueprints: bool,
+    /// Synthetic history key (`SYNTHETIC_SEED_KEY`); a different key refuses to reseed a database.
+    pub key: String,
+    /// Years of synthetic history to generate (`SYNTHETIC_YEARS_SPAN`, 0.5..10); kept as text so the
+    /// document round-trips exactly and never uses a floating-point type.
+    pub years_span: String,
 }
 
 impl Default for Seed {
@@ -1059,6 +1698,9 @@ impl Default for Seed {
             profile: SeedProfile::Compact,
             run_base: false,
             run_synthetic: false,
+            fake_rails_blueprints: true,
+            key: "libya-pg-2023-2026".to_owned(),
+            years_span: "3.5".to_owned(),
         }
     }
 }
@@ -1077,8 +1719,14 @@ pub struct PgctlConfig {
     pub services: Services,
     /// Relational database.
     pub database: Database,
+    /// Dedicated tamper-evident audit database.
+    pub audit_database: AuditDatabase,
+    /// Dedicated operational/step log database.
+    pub log_database: LogDatabase,
     /// Redis.
     pub redis: Redis,
+    /// Communication bootstrap (email/SMS/Google sign-in).
+    pub communication: Communication,
     /// Shared object storage.
     pub object_storage: ObjectStorage,
     /// Backup engine.
@@ -1109,7 +1757,10 @@ impl Default for PgctlConfig {
             hosts: Vec::new(),
             services: Services::default(),
             database: Database::default(),
+            audit_database: AuditDatabase::default(),
+            log_database: LogDatabase::default(),
             redis: Redis::default(),
+            communication: Communication::default(),
             object_storage: ObjectStorage::default(),
             backup: Backup::default(),
             secrets: Secrets::default(),
@@ -1262,6 +1913,58 @@ mod tests {
         assert_eq!(config.deployment.keep_releases, 5);
         assert_eq!(config.services.core.port, 4000);
         assert_eq!(config.services.core.sandbox_port, 4005);
+        assert_eq!(config.services.core.remote_dir, "/var/www/pg-core");
+        assert_eq!(config.services.core.storage_shard_count, 16);
+        assert_eq!(config.services.core.read_replica_max_lag_ms, 2_000);
+        assert_eq!(config.services.core.kyb_scanner_mode, KybScannerMode::Eicar);
+        assert_eq!(config.services.core.kyb_rescan_days, 30);
+        assert_eq!(config.services.core.base_currency, "LYD");
+        assert_eq!(config.services.core.gateway_timezone, "Africa/Tripoli");
+        assert!(!config.services.core.is_test_server);
+        assert_eq!(config.deployment.rolling_batch_size, 1);
+        assert_eq!(config.deployment.bun_version, "1.4.4");
+        assert_eq!(config.deployment.bun_sha256, None);
+        assert!(config.services.edges.admin.ssl);
+        assert_eq!(config.services.edges.admin.remote_dir, "/var/www/pg-admin");
+        assert_eq!(config.services.edges.admin.show_checklists, None);
+        assert!(config.services.edges.admin.show_snapshot_export_checklist);
+        assert!(config.services.edges.admin.show_help_panels);
+        assert_eq!(config.services.edges.merchant.http_port, 80);
+        assert!(config.services.edges.merchant.lan_ssl);
+        assert_eq!(
+            config.services.edges.merchant.remote_dir,
+            "/var/www/pg-merchant"
+        );
+        assert_eq!(
+            config.services.edges.checkout.remote_dir,
+            "/var/www/pg-checkout"
+        );
+        assert_eq!(config.services.edges.checkout.pay_rate_limit_max, 120);
+        assert_eq!(
+            config.services.fake_rails.public_base_url,
+            "http://127.0.0.1:8444"
+        );
+        assert_eq!(config.services.fake_rails.ssl_mode, TlsMode::SelfSigned);
+        assert_eq!(config.services.fake_rails.ssh_port, 22);
+        assert_eq!(config.database.pg_version, "18");
+        assert_eq!(config.database.pg_io_method, PgIoMethod::Worker);
+        assert_eq!(config.database.pgbouncer_default_pool_size, 50);
+        assert_eq!(config.database.pgbouncer_max_client_conn, 2_000);
+        assert_eq!(config.audit_database.name, "pg_audit_db");
+        assert_eq!(config.log_database.name, "pg_logs_db");
+        assert_eq!(config.log_database.retention_months, 12);
+        assert_eq!(config.redis.maxmemory, "4gb");
+        assert_eq!(config.backup.compression, BackupCompression::Zstd);
+        assert_eq!(config.backup.daemon_timeout_ms, 15_000);
+        assert_eq!(config.backup.minio.console_port, 9001);
+        assert_eq!(config.backup.allowed_client_cns, vec!["backup-client"]);
+        assert_eq!(config.backup.wal_client_cns, vec!["wal-archive-client"]);
+        assert_eq!(config.communication.smtp.port, 587);
+        assert_eq!(config.communication.smtp.security, SmtpSecurity::Starttls);
+        assert_eq!(config.sandbox.remote_dir, "/var/www/pg-core-sandbox");
+        assert!(config.seed.fake_rails_blueprints);
+        assert_eq!(config.seed.key, "libya-pg-2023-2026");
+        assert_eq!(config.seed.years_span, "3.5");
         assert_eq!(config.services.edges.admin.port, 4101);
         assert_eq!(config.services.edges.merchant.port, 4102);
         assert_eq!(config.services.edges.checkout.port, 4103);
@@ -1295,6 +1998,24 @@ mod tests {
             ..Host::default()
         });
         config.services.core.implementation = ImplKind::Both;
+        config.services.core.base_currency = "USD".to_owned();
+        config.services.core.kyb_scanner_mode = KybScannerMode::Clamd;
+        config.services.core.kyb_clamd_address = "127.0.0.1:3310".to_owned();
+        config.services.edges.admin.show_checklists = Some(false);
+        config.services.edges.merchant.ssl_mode = Some(TlsMode::Custom);
+        config.services.edges.checkout.pay_rate_limit_max = 240;
+        config.services.fake_rails.ssl = true;
+        config.services.fake_rails.allowed_hosts = vec!["fakerails.internal".to_owned()];
+        config.audit_database.name = "audit_lab".to_owned();
+        config.log_database.retention_months = 24;
+        config.redis.maxmemory = "2gb".to_owned();
+        config.communication.smtp.security = SmtpSecurity::Tls;
+        config.communication.smtp.password = Some("secret:smtp_password".to_owned());
+        config.backup.compression = BackupCompression::Brotli;
+        config.backup.walg_sha256 = Some("a".repeat(64));
+        config.backup.scratch_audit_dir = Some("/var/lib/pg-backup/scratch/audit".to_owned());
+        config.object_storage.daemon_timeout_ms = 45_000;
+        config.seed.years_span = "5.5".to_owned();
         config.database.mode = DatabaseMode::Managed;
         config.database.owner_password = Some("secret:pg_db_password".to_owned());
         config.redis.enabled = true;
@@ -1304,7 +2025,7 @@ mod tests {
         config.seed.profile = SeedProfile::Standard;
         config
             .extra
-            .insert("ADMIN_SHOW_HELP_PANELS".to_owned(), "true".to_owned());
+            .insert("FUTURE_ADMIN_FLAG".to_owned(), "true".to_owned());
 
         let text = toml::to_string_pretty(&config).expect("serialisable");
         assert!(text.contains("impl = \"both\""), "{text}");
@@ -1312,7 +2033,7 @@ mod tests {
         // Imported keys with no TOML home round-trip under `[extra]`: an import is lossless.
         assert_eq!(parsed, config);
         assert!(text.contains("[extra]"), "{text}");
-        assert!(text.contains("ADMIN_SHOW_HELP_PANELS"), "{text}");
+        assert!(text.contains("FUTURE_ADMIN_FLAG"), "{text}");
     }
 
     #[test]

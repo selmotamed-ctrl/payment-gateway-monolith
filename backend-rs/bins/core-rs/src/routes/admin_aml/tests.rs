@@ -996,6 +996,88 @@ async fn screenings_and_rules_filters_and_detail() {
 }
 
 #[tokio::test]
+async fn report_schema_reads_seed_the_provisional_baselines() {
+    let Some(state) = test_state().await else {
+        return;
+    };
+    let actor = principal(Uuid::new_v4(), "MLRO", &[]);
+    let seeds = pg_compliance::baseline_schemas::seeds();
+    assert!(seeds.len() >= 6, "the provisional CBL catalogue is embedded");
+
+    // Both reads call `ensureBaselineReportingSchemas` first, like the TypeScript handlers, so a
+    // database without the baselines gets them before the query runs.
+    let response = report_schemas_impl(
+        &state,
+        &request("/internal/admin/aml/report-schemas"),
+        Some(&actor),
+    )
+    .await
+    .expect("schemas");
+    let value = body(response).await;
+    let schemas = value["schemas"].as_array().cloned().unwrap_or_default();
+    let mut baseline_ids = Vec::with_capacity(seeds.len());
+    for seed in &seeds {
+        let row = schemas
+            .iter()
+            .find(|row| {
+                row["authority"] == json!(seed.authority)
+                    && row["reportType"] == json!(seed.report_type)
+                    && row["reportCode"] == json!(seed.report_code)
+                    && row["format"] == json!(seed.format)
+                    && row["schemaCode"] == json!(seed.schema_code)
+                    && row["version"] == json!(seed.version)
+            })
+            .unwrap_or_else(|| panic!("baseline {} is missing", seed.seed_key));
+        assert_eq!(row["status"], json!("PROVISIONAL"));
+        baseline_ids.push(row["id"].clone());
+    }
+
+    let response = report_schema_defaults_impl(
+        &state,
+        &request("/internal/admin/aml/report-schema-defaults"),
+        Some(&actor),
+    )
+    .await
+    .expect("defaults");
+    let value = body(response).await;
+    let bindings = value["bindings"].as_array().cloned().unwrap_or_default();
+    for (seed, schema_id) in seeds.iter().zip(&baseline_ids) {
+        let binding = bindings
+            .iter()
+            .find(|row| {
+                row["authority"] == json!(seed.authority)
+                    && row["reportType"] == json!(seed.report_type)
+                    && row["reportCode"] == json!(seed.report_code)
+                    && row["format"] == json!(seed.format)
+            })
+            .unwrap_or_else(|| panic!("default binding for {} is missing", seed.seed_key));
+        assert_eq!(&binding["schemaId"], schema_id);
+    }
+
+    // A second read is idempotent: the unique seed key keeps exactly one schema per baseline.
+    let response = report_schemas_impl(
+        &state,
+        &request("/internal/admin/aml/report-schemas"),
+        Some(&actor),
+    )
+    .await
+    .expect("schemas again");
+    let value = body(response).await;
+    let schemas = value["schemas"].as_array().cloned().unwrap_or_default();
+    for seed in &seeds {
+        let matches = schemas
+            .iter()
+            .filter(|row| {
+                row["authority"] == json!(seed.authority)
+                    && row["schemaCode"] == json!(seed.schema_code)
+                    && row["version"] == json!(seed.version)
+            })
+            .count();
+        assert_eq!(matches, 1, "baseline {} was inserted more than once", seed.seed_key);
+    }
+}
+
+#[tokio::test]
 async fn regulatory_schemas_reports_filing_and_downloads() {
     let Some(state) = test_state().await else {
         return;

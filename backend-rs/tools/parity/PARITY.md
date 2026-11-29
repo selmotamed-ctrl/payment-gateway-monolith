@@ -10,16 +10,16 @@ Status comes from `backend-rs/tools/parity/status.json`. `live-rs` = served by R
 | Status | Routes |
 | :--- | ---: |
 | `live-rs` | 0 |
-| `ported` | 1150 |
+| `ported` | 1152 |
 | `scaffold` | 0 |
-| `deferred` | 2 |
+| `deferred` | 0 |
 | `todo` | 0 |
 | **total** | **1152** |
 
 | Service | Rust target | Routes | live-rs | ported | scaffold | deferred | todo |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `core` | `core-rs` | 610 | 0 | 609 | 0 | 1 | 0 |
-| `admin-back` | `admin-edge` | 417 | 0 | 416 | 0 | 1 | 0 |
+| `core` | `core-rs` | 610 | 0 | 610 | 0 | 0 | 0 |
+| `admin-back` | `admin-edge` | 417 | 0 | 417 | 0 | 0 | 0 |
 | `merchant-back` | `merchant-edge` | 106 | 0 | 106 | 0 | 0 | 0 |
 | `checkout-back` | `checkout-edge` | 19 | 0 | 19 | 0 | 0 | 0 |
 
@@ -70,7 +70,7 @@ Status comes from `backend-rs/tools/parity/status.json`. `live-rs` = served by R
 | `ported` | `POST` | `/internal/admin/aml/report-schemas/:id/code-lists/preview` | `core-rs` | `core-back/api/internal/admin.ts:9558` |  |
 | `ported` | `POST` | `/internal/admin/aml/report-schemas/:id/compile` | `core-rs` | `core-back/api/internal/admin.ts:9875` |  |
 | `ported` | `POST` | `/internal/admin/aml/report-schemas/:id/promote` | `core-rs` | `core-back/api/internal/admin.ts:9939` |  |
-| `deferred` | `POST` | `/internal/admin/aml/report-schemas/:id/sample-context` | `core-rs` | `core-back/api/internal/admin.ts:9500` | Derived REPORT_CONTEXT samples for sourceType SCHEMA/PAYMENT_ATTEMPT/AML_CASE/REGULATORY_REPORT answer 501 REPORT_CONTEXT_BUILDER_NOT_PORTED; the SCHEMA source (stored sample_context_json) is implemented. |
+| `ported` | `POST` | `/internal/admin/aml/report-schemas/:id/sample-context` | `core-rs` | `core-back/api/internal/admin.ts:9500` | Stored SCHEMA sample and the derived PAYMENT_ATTEMPT/AML_CASE/REGULATORY_REPORT contexts (canonical context builder + PII masking + audit). |
 | `ported` | `POST` | `/internal/admin/aml/report-schemas/:id/simulate` | `core-rs` | `core-back/api/internal/admin.ts:9906` |  |
 | `ported` | `DELETE` | `/internal/admin/aml/report-schemas/:id/template` | `core-rs` | `core-back/api/internal/admin.ts:9652` |  |
 | `ported` | `GET` | `/internal/admin/aml/report-schemas/:id/template` | `core-rs` | `core-back/api/internal/admin.ts:9682` |  |
@@ -700,7 +700,7 @@ Status comes from `backend-rs/tools/parity/status.json`. `live-rs` = served by R
 | `ported` | `POST` | `/api/v1/admin/aml/report-schemas/:id/code-lists/preview` | `admin-edge` | `admin-back/api/protected/aml.ts:664` |  |
 | `ported` | `POST` | `/api/v1/admin/aml/report-schemas/:id/compile` | `admin-edge` | `admin-back/api/protected/aml.ts:551` |  |
 | `ported` | `POST` | `/api/v1/admin/aml/report-schemas/:id/promote` | `admin-edge` | `admin-back/api/protected/aml.ts:569` |  |
-| `deferred` | `POST` | `/api/v1/admin/aml/report-schemas/:id/sample-context` | `admin-edge` | `admin-back/api/protected/aml.ts:655` | Forwards to the core route; derived sample-context sources answer 501 REPORT_CONTEXT_BUILDER_NOT_PORTED (the SCHEMA source is implemented). |
+| `ported` | `POST` | `/api/v1/admin/aml/report-schemas/:id/sample-context` | `admin-edge` | `admin-back/api/protected/aml.ts:655` | Forwards to the core route; the derived sample-context sources are implemented (PAYMENT_ATTEMPT, AML_CASE, REGULATORY_REPORT) plus the stored SCHEMA sample. |
 | `ported` | `POST` | `/api/v1/admin/aml/report-schemas/:id/simulate` | `admin-edge` | `admin-back/api/protected/aml.ts:560` |  |
 | `ported` | `DELETE` | `/api/v1/admin/aml/report-schemas/:id/template` | `admin-edge` | `admin-back/api/protected/aml.ts:692` |  |
 | `ported` | `GET` | `/api/v1/admin/aml/report-schemas/:id/template` | `admin-edge` | `admin-back/api/protected/aml.ts:700` |  |

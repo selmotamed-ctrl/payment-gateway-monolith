@@ -291,8 +291,8 @@ pub fn resolve_credentials(
                         credential.id
                     )
                 })?;
-                let loaded = crate::secrets::SecretStore::load(path)?;
-                store = Some(loaded.values);
+                let loaded = crate::secrets::load_secret_map_at(path)?;
+                store = Some(loaded);
             }
             let values = store.as_ref().ok_or_else(|| "secret store".to_owned())?;
             let value = values.get(name).ok_or_else(|| {

@@ -65,7 +65,9 @@ import {
 } from "../../../../deploy/backup-daemon/src/cryptoEnvelope.ts";
 import { stableJson as backupStableJson } from "../../../../deploy/backup-daemon/src/util.ts";
 
+import { buildFlowTransitions } from "./flow-transitions.ts";
 import type { VectorCase } from "./io.ts";
+import { buildOutboxPayloads } from "./outbox-payloads.ts";
 
 export const GOLDEN_MASTER_KEY = "0123456789abcdef0123456789abcdef";
 
@@ -1778,4 +1780,6 @@ export const buildExtraVectors = async (): Promise<ExtraVector[]> => [
   buildSpecImporterSchema(),
   buildPgbkv2(),
   await buildRedisMessages(),
+  buildFlowTransitions(),
+  await buildOutboxPayloads(),
 ];

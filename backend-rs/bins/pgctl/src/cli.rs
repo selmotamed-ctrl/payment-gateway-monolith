@@ -738,6 +738,10 @@ pub enum LocalCommand {
 pub enum SecretsCommand {
     /// Create an empty 0600 store (or keep the existing one).
     Init(SecretsInitArgs),
+    /// Encrypt the plaintext staging file (or re-encrypt to the current recipients).
+    Encrypt(SecretsStoreArgs),
+    /// Decrypt to fingerprints, or write 0600 plaintext with `--store <PATH>`.
+    Decrypt(SecretsStoreArgs),
     /// List names and fingerprints; never values.
     List(SecretsStoreArgs),
     /// Store a value read from stdin (never argv).
@@ -748,6 +752,10 @@ pub enum SecretsCommand {
     Rotate(SecretsRotateArgs),
     /// Validate permissions and report weak values.
     Check(SecretsStoreArgs),
+    /// Verify the encrypted store, modes, recipients and plaintext drift.
+    Status(SecretsStoreArgs),
+    /// Alias of `status`.
+    Verify(SecretsStoreArgs),
 }
 
 /// A command that only needs the store path.

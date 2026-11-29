@@ -7,12 +7,13 @@
 //!
 //! Consumers are injected through [`OutboxConsumer`]. That is the seam for the later HTTP work
 //! (merchant webhook fan-out, AUTO-34): a consumer runs in the relay transaction and may write
-//! delivery rows; it must not perform network I/O itself.
+//! delivery rows; it must not perform network I/O itself. [`crate::webhook_fanout`] is the
+//! merchant fan-out the binary registers for the six merchant-facing topics.
 //!
 //! Parity notes (see `DEVIATIONS.md`):
 //! - the adaptive cadence is exposed through [`Worker::next_delay`] instead of the TS `setTimeout`;
-//! - the `attempt.transitioned` read-model projector is registered as an acknowledging consumer
-//!   (the projector SQL stays with the CQRS worker, P6-T02 remainder);
+//! - the `attempt.transitioned` read-model projector is registered as a batch consumer and writes
+//!   the `rm_*` projection in the relay transaction (`AttemptReadModelProjector`);
 //! - the outbox never logs payloads, only ids and topics.
 
 #![forbid(unsafe_code)]

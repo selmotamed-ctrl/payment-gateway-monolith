@@ -40,10 +40,12 @@ pub use import_env::{
     ImportOutcome, ParsedNode, ENV_KEY_MAP,
 };
 pub use model::{
-    AdminEdge, Backup, BackupEngine, BackupRetention, BackupSchedule, BackupService, CoreService,
-    Database, DatabaseMode, DeployMode, Deployment, Edges, Environment, FakeRailsService, Host,
-    ImplKind, Network, ObjectStorage, ObjectStorageService, PgctlConfig, PublicEdge, Redis, Role,
-    S3Mode, Sandbox, Secrets, Seed, SeedProfile, Services, Tls, TlsMode, Watch, CONFIG_VERSION,
+    AdminEdge, AuditDatabase, Backup, BackupCompression, BackupEngine, BackupRetention,
+    BackupSchedule, BackupService, Communication, CoreService, Database, DatabaseMode, DeployMode,
+    Deployment, Edges, Environment, FakeRailsService, GoogleAuth, Host, ImplKind, KybScannerMode,
+    LogDatabase, Minio, Network, ObjectStorage, ObjectStorageService, PgIoMethod, PgctlConfig,
+    PublicEdge, Redis, Role, S3Mode, Sandbox, Secrets, Seed, SeedProfile, Services, Sms, Smtp,
+    SmtpSecurity, Tls, TlsMode, Watch, CONFIG_VERSION,
 };
 pub use ports::*;
 pub use problem::{codes, has_errors, ConfigProblem, Severity};
@@ -215,12 +217,12 @@ private_ip = "10.0.0.11"
         let mut config = PgctlConfig::default();
         config
             .extra
-            .insert("ADMIN_SHOW_HELP_PANELS".to_owned(), "true".to_owned());
+            .insert("FUTURE_ADMIN_FLAG".to_owned(), "true".to_owned());
         config.database.owner_password = Some("secret:pg_db_password".to_owned());
         let text = to_toml_pretty(&config).expect("serialisable");
         // Imported keys with no typed home survive the write (lossless import), while the secret
         // is only ever a reference.
-        assert!(text.contains("ADMIN_SHOW_HELP_PANELS"));
+        assert!(text.contains("FUTURE_ADMIN_FLAG"));
         assert!(text.contains("secret:pg_db_password"));
         let reloaded = load_toml_str(&text).expect("reload");
         assert_eq!(reloaded, config);

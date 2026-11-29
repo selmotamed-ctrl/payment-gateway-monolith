@@ -1047,6 +1047,28 @@ pub async fn finalize_refund_adjustment(
     gateway_status: &str,
     gateway_ownership_mode: Option<&str>,
 ) -> Result<GovExecResult, GovExecError> {
+    finalize_refund_adjustment_with_approval(
+        connection,
+        input,
+        claim,
+        gateway_status,
+        gateway_ownership_mode,
+        Some(input.approval_id()),
+    )
+    .await
+}
+
+/// The same phase 3 without an approval: the AUTO-20 reconciliation path books a refund the gateway
+/// has since confirmed (`finalizeReconciledRefundAdjustment`). Its audit rows carry
+/// `approval_request_id = NULL`, exactly like the TypeScript (`approvalRequestId: null`).
+pub(crate) async fn finalize_refund_adjustment_with_approval(
+    connection: &mut PgConnection,
+    input: &ExecutionInput<'_>,
+    claim: &RefundClaim,
+    gateway_status: &str,
+    gateway_ownership_mode: Option<&str>,
+    approval_request_id: Option<Uuid>,
+) -> Result<GovExecResult, GovExecError> {
     let Some(adjustment) = load_adjustment(connection, claim.adjustment_id).await? else {
         return Err(GovExecError::not_found(
             "ADJUSTMENT_NOT_FOUND",
@@ -1186,7 +1208,7 @@ pub async fn finalize_refund_adjustment(
             "outcome": Value::Null,
             "gatewayStatus": gateway_status,
         }),
-        Some(input.approval_id()),
+        approval_request_id,
     )
     .await?;
     Ok(GovExecResult {

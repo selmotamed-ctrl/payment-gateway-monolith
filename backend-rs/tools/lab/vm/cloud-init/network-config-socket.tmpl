@@ -1,0 +1,21 @@
+# NoCloud network-config v2, socket (multicast) transport.
+# lan0 is the isolated 10.77.0.0/24 L2; wan0 is QEMU slirp, used only for
+# package installation while the host boots the lab with egress enabled.
+version: 2
+ethernets:
+  lan0:
+    match:
+      macaddress: "@MAC_LAN@"
+    set-name: lan0
+    dhcp4: false
+    dhcp6: false
+    addresses: [@IP@/24]
+  wan0:
+    match:
+      macaddress: "@MAC_WAN@"
+    set-name: wan0
+    dhcp4: true
+    dhcp6: false
+    dhcp4-overrides:
+      use-dns: true
+      use-domains: false

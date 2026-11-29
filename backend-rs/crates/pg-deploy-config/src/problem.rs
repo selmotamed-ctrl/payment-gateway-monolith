@@ -185,8 +185,20 @@ pub mod codes {
     // Backup.
     pub const BACKUP_S3_INCOMPLETE: &str = "BACKUP_S3_INCOMPLETE";
     pub const BACKUP_RETENTION_INVALID: &str = "BACKUP_RETENTION_INVALID";
+    pub const BACKUP_SETTING_INVALID: &str = "BACKUP_SETTING_INVALID";
     pub const PATH_INVALID: &str = "PATH_INVALID";
     pub const CRON_INVALID: &str = "CRON_INVALID";
+
+    // Runtime settings.
+    pub const INVALID_CURRENCY: &str = "INVALID_CURRENCY";
+    pub const INVALID_TIMEZONE: &str = "INVALID_TIMEZONE";
+    pub const INVALID_CLAMD_ADDRESS: &str = "INVALID_CLAMD_ADDRESS";
+    pub const INVALID_REDIS_MEMORY: &str = "INVALID_REDIS_MEMORY";
+    pub const INVALID_EMAIL: &str = "INVALID_EMAIL";
+    pub const INVALID_URL: &str = "INVALID_URL";
+    pub const INVALID_VERSION_TAG: &str = "INVALID_VERSION_TAG";
+    pub const INVALID_COMMAND_NAME: &str = "INVALID_COMMAND_NAME";
+    pub const INVALID_SEED_SETTING: &str = "INVALID_SEED_SETTING";
 
     // Secrets and card data.
     pub const PAN_RAIL_GUARD: &str = "PAN_RAIL_GUARD";

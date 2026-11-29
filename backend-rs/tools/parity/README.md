@@ -11,6 +11,18 @@ client binaries are all it needs.
 | `replay.ts` | edge-vs-edge read replay with an in-process fake core (`--ts-vs-ts` self-check) |
 | `read-replay.ts` | read replay against two **running** edges or cores, including mTLS cores |
 | `write-replay.ts` | ordered dual-database write scenario, captured values, then `db-diff` |
+| `dual-db-replay.ts` | **P5-T09** end-to-end TS-core vs Rust-core replay on two real PostgreSQL databases |
+| `journeys.ts` | Fake Rails journey matrix (Edfali/Sadad OTP, wrong OTP, decline, timeout, refund) |
+| `core-launcher.ts` | start/poll/stop a real TypeScript or Rust core on loopback over mTLS |
+| `core-pki.ts` | invoke the repository's mTLS generator for the core pair |
+| `fake-rails-launcher.ts` | start `fake-rails-rs` and drive its scenario/transaction control plane |
+| `database-prep.ts` | Prisma/Rust migrations, base seed, Fake Rails bridge and dev users per side |
+| `scratch-db.ts` | create/stamp/drop the two Sandbox scratch databases |
+| `db-snapshot.ts` | business-level attempt/journal/outbox/audit snapshot for a journey |
+| `db-identity.ts` | resolve the per-side development identities |
+| `core-auth.ts` | mint real HS256 sessions with the TypeScript core's own signer |
+| `command.ts` / `binaries.ts` | redacted, time-limited child commands; release-binary resolution |
+| `redact.ts` | report/log redaction (tokens, passwords, e-mails, phones) |
 | `report.ts` | one parity verdict from read/write/db/migrate evidence + cutover gate |
 | `fixtures.ts` | fixture loader/placeholder expansion + inventory seeding |
 | `http-client.ts` | node:http(s) client (client certs, read-only guard, DB identity guard) |
@@ -80,6 +92,114 @@ DATABASE_URL_A=... DATABASE_URL_B=... backend-rs/tools/parity/db-fixture.sh prep
 Environment: `EDGE_UNDER_TEST` (`ts|rs`, right-hand side when no pair is given),
 `PARITY_PKI_DIR` (reuse mTLS material), `PARITY_TMP_DIR` (default `/tmp/opencode`),
 `PARITY_MERCHANT_TOKEN`, `PARITY_ADMIN_TOKEN`, `PARITY_KEEP_PKI`.
+
+---
+
+## P5-T09 dual-database replay
+
+`dual-db-replay.ts` is the executable proof that the Rust core behaves like the TypeScript core on
+the same data, including the money path. It is deliberately heavier than `replay.ts`: it uses two
+real PostgreSQL databases, the real Prisma and Rust migrators, the real seeders, real mTLS
+certificates, a real `fake-rails-rs` and both real cores.
+
+### Prerequisites
+
+| Requirement | Notes |
+| :--- | :--- |
+| Bun >= 1.2 | The tool uses Bun's built-in SQL client (`Bun.SQL`). |
+| PostgreSQL 18 reachable | `--template` needs a role that may `CREATE DATABASE`; the two targets must be on distinct databases. |
+| `core-back` dependencies | `cd core-back && bun install --frozen-lockfile`; the replay dynamically imports `core-back/lib/auth` to mint sessions. |
+| Rust release binaries | `cargo build --release -p core-rs -p fake-rails-rs` (the harness never builds; it falls back to `cargo run` only for a warm cache). |
+| `openssl` | Used by the repository's `core-back/scripts/generate-mtls-certs.ts`. |
+| Loopback ports | Two core ports, one Fake Rails port and the two databases' ports are bound on `127.0.0.1`. |
+| No Redis, audit DB or object-storage daemon | The harness uses the documented local filesystem vault and in-process fallbacks. |
+
+The two databases are **Sandbox** planes. The harness stamps `app.execution_plane=SANDBOX` on a
+scratch database before migrations (the v38 migration reads it) and refuses a caller-supplied pair
+whose `system_execution_plane` is not `SANDBOX`. Sandbox is where Fake Rails is mandatory and where
+both implementations expose the refund endpoint (`POST
+/internal/sandbox/merchant/payments/:attemptId/refund`).
+
+### Commands
+
+```bash
+# Build once.
+cargo build --release -p core-rs -p fake-rails-rs
+
+# Create, migrate, seed, run and drop two scratch databases (default: Edfali success).
+bun backend-rs/tools/parity/dual-db-replay.ts \
+  --template 'postgresql://postgres@127.0.0.1:5432/postgres' \
+  --journeys all
+
+# Two prepared databases (the harness never drops them).
+bun backend-rs/tools/parity/dual-db-replay.ts \
+  --a-db 'postgresql://postgres@127.0.0.1:5432/parity_a' \
+  --b-db 'postgresql://postgres@127.0.0.1:5432/parity_b' \
+  --skip-migrate --skip-seed --journeys edfali-success
+
+# Plan only: prints the matrix and journeys, touches nothing.
+bun backend-rs/tools/parity/dual-db-replay.ts --template 'postgresql://.../postgres' --dry-run
+
+# Pure unit tests (no database, no Rust, no network).
+bun test backend-rs/tools/parity/dual-db-replay.test.ts backend-rs/tools/parity/journeys.test.ts
+```
+
+Reports are written to `backend-rs/tools/parity/report/dual-db-<timestamp>.json` and `.md`; the
+console prints the same verdict. Override with `--report-dir`, `--json=<path>` or
+`--markdown=<path>`. Exit codes: `0` PASS, `1` any diff, `2` prerequisite/harness error.
+
+### What it covers
+
+1. **Migration parity.** A is migrated by `bun run migrate-deploy` (Prisma), B by
+   `core-rs migrate deploy`; the same history must produce the same `schema_versions` and plane.
+2. **Seed parity.** Base seed, Fake Rails bridge and `create-dev-users` are applied to both, with
+   the same KMS key, seeder token and dev password.
+3. **Read matrix.** The committed `backend-rs/tests/parity-fixtures/core-reads` catalogue plus
+   `/health`, an unauthenticated merchant 401, admin merchants/list/detail/dashboard, merchant
+   wallet/payments/link reads and the Sandbox Studio overview. Every path is checked against
+   `backend-rs/tests/golden-vectors/route-inventory/routes.json`; a path that is not in the
+   inventory is a harness error.
+4. **Sandbox seed-demo.** The real `POST /internal/sandbox/merchant/seed-demo` endpoint creates the
+   workspace and links on each side; the response (minus generated ids/keys/tokens) is compared.
+5. **Fake Rails journeys.** `journeys.ts` defines Edfali success, Edfali wrong OTP, Sadad success,
+   Edfali terminal decline, Edfali timeout and Edfali success + refund. Each side runs with an
+   explicit Fake Rails scenario (`healthy`, `timeout_on_confirm` or a 100% terminal-decline PUT),
+   so a fate is deterministic. The OTP is read from the Fake Rails control plane, never derived
+   from a fixture or written to a report.
+6. **Business-level database comparison.** For each journey attempt the snapshot compares status,
+   substatus, canonical error, all money columns, OTP retries, adjustments, journal control totals
+   per account type/direction/currency, outbox events per topic/type and audit rows per
+   action/entity/role. Generated UUIDs and clocks are not part of the projection.
+
+Volatile HTTP fields go through `normalize.ts` (UUIDs, RFC 3339 timestamps, request ids, release
+stamps, set order, rate-limit counters). Reports are passed through `redact.ts`: tokens,
+authorization headers, passwords, e-mails and phone numbers never appear in JSON, Markdown or
+console output.
+
+### What it does not cover
+
+- **Live-plane money journeys.** The refund endpoint used by the matrix exists only in the Sandbox
+  control plane. Live plane reads are covered by `read-replay.ts --surface core` against a restored
+  COMPACT fixture.
+- **A whole-database diff.** Base seeds generate different UUIDs on each side, so the tool compares
+  the journey projection, not every table. Use `db-diff.ts` after a `write-replay.ts` scenario when
+  a checksum diff is meaningful.
+- **Redis, audit-shipper, workers, object storage daemon.** Workers are disabled and the audit rows
+  stay in the primary database; this is a core HTTP + money-path replay, not a full deployment lab.
+- **Multi-host, TLS PostgreSQL, PgBouncer, two-machine labs.** Use the deploy/stress harnesses.
+- **Playwright/browser flows.** The payer UI is outside this tool.
+
+### Environment overrides
+
+| Variable | Meaning |
+| :--- | :--- |
+| `PARITY_TMP_DIR` | Temporary root (default `/tmp/opencode`). |
+| `PARITY_CORE_PKI_DIR` | Reuse prepared `internal-ca.crt`, `core-back.crt/key`, `*-client.crt/key`. |
+| `PARITY_RS_CORE_BIN` / `PARITY_FAKE_RAILS_BIN` | Use a specific release binary. |
+| `PARITY_MASTER_KEY` | Override the generated 32-byte KMS master key (at least 16 chars). |
+| `PARITY_DEV_PASSWORD` | Override the generated development-user password. |
+| `PARITY_KEEP_PKI` | Keep the generated certificate directory. |
+| `PARITY_KEEP_FAKE_RAILS_DATA` | Keep the Fake Rails SQLite directory. |
 
 ---
 

@@ -34,3 +34,4 @@ mimalloc = { workspace = true, optional = true }
 # enables certificate signature verification.
 rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser = { workspace = true, features = ["verify"] }
+age.workspace = true

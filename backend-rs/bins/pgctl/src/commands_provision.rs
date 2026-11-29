@@ -320,10 +320,13 @@ fn load_secrets(args: &ProvisionExecArgs, refs: &[String]) -> Result<Secrets, St
         .clone()
         .or_else(|| std::env::var_os("PGCTL_SECRETS_FILE").map(PathBuf::from));
     match path {
-        Some(path) => Secrets::load(&path).map_err(|error| error.to_string()),
+        Some(path) => {
+            let map = crate::secrets::load_secret_map_at(&path)?;
+            Ok(Secrets::from_map(&map))
+        }
         None if refs.is_empty() => Ok(Secrets::default()),
         None => Err(format!(
-            "this plan needs {} secret(s) ({}); pass --secrets <PATH> with a 0600 NAME=value file",
+            "this plan needs {} secret(s) ({}); pass --secrets <PATH> with a 0600 NAME=value file or an age-encrypted store",
             refs.len(),
             refs.join(", ")
         )),

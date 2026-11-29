@@ -1,0 +1,12 @@
+# VM images, disks, seeds, keys, secrets and runtime state are never committed.
+.cache/
+.state/
+*.qcow2
+*.iso
+*.img
+*.pid
+*.sock
+*.log
+
+__pycache__/
+*.pyc

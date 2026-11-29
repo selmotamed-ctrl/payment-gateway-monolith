@@ -65,10 +65,10 @@ use pg_workers::compliance_workers::{
 use pg_workers::expiry::{ExpirySweeperConfig, ExpirySweeperWorker, InquiryPort};
 use pg_workers::inbox::{InboundEventHandler, InboundInboxWorker, InboxConfig};
 use pg_workers::lifecycle_workers::{
-    create_lifecycle_workers, AuditShipperConfig, BackgroundJobConfig, DeadlineConfig,
-    ExpiryNoticeConfig, LifecyclePorts, LifecycleWorkersConfig, MerchantWebhookConfig,
-    OutboxNotificationConfig, ProcessVault, RuntimeNotificationTransport, SmtpEmailSender,
-    VaultNoticeCipher,
+    create_lifecycle_workers, AuditShipperConfig, BackgroundJobConfig, CredentialVerifier,
+    DeadlineConfig, ExpiryNoticeConfig, LifecyclePorts, LifecycleWorkersConfig,
+    MerchantWebhookConfig, OutboxNotificationConfig, ProcessVault, RuntimeNotificationTransport,
+    SmtpEmailSender, VaultNoticeCipher,
 };
 use pg_workers::monitor::{
     MonitorCaseSink, MonitorConfig, MonitorSinkConfig, PgMonitorCaseSink, PlatformMonitorCheck,
@@ -78,9 +78,10 @@ use pg_workers::monitor_checks::{
     create_standard_platform_checks, ServiceProbe, StandardChecksConfig,
 };
 use pg_workers::outbox::{OutboxRegistry, OutboxRelayConfig, OutboxRelayWorker};
+use pg_workers::webhook_fanout::MerchantWebhookFanout;
 use pg_workers::platform_workers::{
-    DekRewrapper, GatewayHealthConfig, GatewayHealthWorker, LedgerInvariantConfig,
-    LedgerInvariantWorker, LedgerShardScalerConfig, LedgerShardScalerWorker,
+    CredentialCheckPort, DekRewrapper, GatewayHealthConfig, GatewayHealthWorker,
+    LedgerInvariantConfig, LedgerInvariantWorker, LedgerShardScalerConfig, LedgerShardScalerWorker,
     ObjectStorageMaintenanceWorker, ObjectStorageWorkerConfig, PlatformWorkersConfig,
     RouteHealthProbe, RouteHealthProbeService, ScalerPolicy,
 };
@@ -99,6 +100,7 @@ use pg_workers::WorkerSnapshot as Snapshot;
 
 use crate::state::AppState;
 use crate::worker_ports::anchor;
+use crate::worker_ports::credentials::CredentialCheckService;
 use crate::worker_ports::kyb::ObjectStorageKybContentSource;
 use crate::worker_ports::production::{build_production_ports, VaultObjectReader};
 use crate::worker_ports::reporting::BaselineReportOutputGenerator;
@@ -1026,6 +1028,13 @@ async fn start_inner(
 
     let pool = state.pools.main.clone();
     let plane = state.config.execution_plane.as_str().to_owned();
+    // AUTO-26 credential re-verification and the route-health half-open probe share one service,
+    // bound to the checkout egress adapter (the same auth recipe/Vault/policy a real payment uses).
+    // The route probe calls it with `persist = false`.
+    let credential_check = Arc::new(CredentialCheckService::new(
+        pool.clone(),
+        state.checkout.egress.clone(),
+    ));
     // The universal rail engine: expiry/poll always ASK the gateway before they expire or fail an
     // attempt (`productionRuntime.ts:362-374`). Without it the sweeper closes attempts by time alone.
     // The reconciliation statement reader (shared pgos1 vault) is built once and reused by the job.
@@ -1048,16 +1057,44 @@ async fn start_inner(
         state.pools.audit.is_some(),
     );
     let inquiry = production_ports.inquiry.clone();
-    let background_jobs = production_ports.background_jobs.clone();
+    // AUTO-20: while REFUND_INQUIRY_DRY_RUN is true (the TS default) a definitive answer is only
+    // audited and handed to an operator case. With it false the refund is booked/rejected as the
+    // canonical disabled system principal.
+    let refund_policy = crate::worker_ports::refunds::RefundInquiryPolicy::from_env(env)
+        .map_err(WorkerRuntimeError::Config)?;
+    let background_jobs = production_ports.background_jobs.clone().with_handler(
+        "REFUND_INQUIRY",
+        crate::worker_ports::refunds::refund_inquiry_handler(
+            pool.clone(),
+            Arc::new(crate::worker_ports::production::EngineRefundInquiry::new(
+                state.checkout.clone(),
+            )),
+            state.pools.audit.is_some(),
+            &refund_policy,
+        ),
+    );
     let screening = production_ports.screening.clone();
     let mut workers: Vec<Arc<dyn Worker>> = Vec::new();
 
     if plan.is_enabled("OutboxRelayWorker") {
-        // The registry acknowledges `attempt.transitioned` (read-model projection is E-DB-13) and the
-        // webhook fan-out arrives with `MerchantWebhookWorker` (coordinator).
+        // The registry projects `attempt.transitioned` into the read model and fans the
+        // merchant-facing topics out to `merchant_webhook_deliveries` in the relay transaction
+        // (AUTO-34). `MerchantWebhookWorker` drains the deliveries.
+        let mut outbox_registry = OutboxRegistry::new();
+        for topic in [
+            "attempt.transitioned",
+            "link.expired",
+            "dispute.opened",
+            "dispute.closed",
+            "cashout.paid",
+            "cashout.failed",
+        ] {
+            outbox_registry = outbox_registry
+                .with_fanout(topic, Arc::new(MerchantWebhookFanout::new()));
+        }
         workers.push(Arc::new(OutboxRelayWorker::new(
             pool.clone(),
-            Arc::new(OutboxRegistry::new()),
+            Arc::new(outbox_registry),
             settings.outbox.clone(),
         )));
     }
@@ -1155,7 +1192,7 @@ async fn start_inner(
             ports.route_health_probe.clone().unwrap_or_else(|| {
                 Arc::new(RouteHealthProbeService::new(
                     pool.clone(),
-                    None,
+                    Some(credential_check.clone() as Arc<dyn CredentialCheckPort>),
                     plane.clone(),
                 ))
             });
@@ -1190,7 +1227,7 @@ async fn start_inner(
         if audit_shipper_registered {
             expected_workers.push("AuditShipperWorker".to_owned());
         }
-        let checks = create_standard_platform_checks(StandardChecksConfig {
+        let mut checks = create_standard_platform_checks(StandardChecksConfig {
             worker_stale_multiplier: settings.monitor_checks.worker_stale_multiplier,
             worker_stale_ignore,
             checkpoint_max_age_ms: settings.monitor_checks.checkpoint_max_age_ms,
@@ -1199,9 +1236,9 @@ async fn start_inner(
             background_job_max_age_ms: settings.monitor_checks.background_job_max_age_ms,
             kyb_scan_backlog_max_age_ms: None,
             journal_default_partition: Some(settings.monitor_checks.journal_default_partition),
-            // The PEM validity reader is not ported (no X.509 crate in the workspace dependency set):
-            // without a reader the builder skips the certificate check with one warning instead of
-            // registering a check that can never answer.
+            // The certificate, backup, communication and object-storage adapters are appended
+            // below from `worker_ports::monitoring`; the standard builder stays empty here so a
+            // check is never registered twice.
             certificate_files: Vec::new(),
             certificate_warn_within_ms: None,
             certificate_reader: None,
@@ -1220,6 +1257,14 @@ async fn start_inner(
             expected_workers,
             ..StandardChecksConfig::default()
         });
+        // AUTO-03/AUTO-06/AUTO-27 adapters the worker crate cannot own: certificate PEM validity,
+        // communication readiness, object-storage health, backup-daemon overview and KYB backlog.
+        match crate::worker_ports::monitoring::additional_platform_checks(env, pool.clone()) {
+            Ok(extra) => checks.extend(extra),
+            Err(error) => {
+                warn!(%error, "platform monitor: additional checks not registered");
+            }
+        }
         workers.push(Arc::new(DeferredMonitorWorker {
             pool: pool.clone(),
             checks,
@@ -1343,7 +1388,7 @@ async fn start_inner(
             ),
             notice_cipher: Some(Arc::new(VaultNoticeCipher::new())),
             address_vault: Some(Arc::new(ProcessVault::from_process_env())),
-            credential_verifier: None,
+            credential_verifier: Some(credential_check.clone() as Arc<dyn CredentialVerifier>),
             emergency_reverters: std::collections::BTreeMap::new(),
             background_jobs: background_jobs.clone(),
         };

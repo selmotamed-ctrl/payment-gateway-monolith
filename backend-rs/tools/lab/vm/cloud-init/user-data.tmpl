@@ -1,0 +1,77 @@
+#cloud-config
+# Rendered per VM by lib/render_cloud_init.py. Do not edit the rendered copy.
+hostname: @HOSTNAME@
+fqdn: @FQDN@
+manage_etc_hosts: true
+preserve_hostname: false
+timezone: UTC
+locale: en_US.UTF-8
+ssh_pwauth: false
+disable_root: true
+growpart:
+  mode: auto
+resize_rootfs: true
+
+users:
+  - name: @SSH_USER@
+    gecos: Payment Gateway lab operator
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - '@SSH_PUBKEY@'
+
+package_update: true
+package_upgrade: false
+packages:
+  - qemu-guest-agent
+  - rsync
+  - curl
+  - ca-certificates
+  - chrony
+  - jq
+  - python3
+  - nftables
+  - iputils-ping
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-pg-lab.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      X11Forwarding no
+      AllowUsers @SSH_USER@
+  - path: /etc/sysctl.d/99-pg-lab.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      net.ipv4.ip_forward = 0
+      vm.swappiness = 10
+  - path: @MARKER@
+    owner: root:root
+    permissions: "0644"
+    content: |
+      lab=@LAB_NAME@
+      vm=@HOSTNAME@
+      role=@ROLE@
+      created=@CREATED_AT@
+  - path: /etc/motd
+    owner: root:root
+    permissions: "0644"
+    content: |
+      Payment Gateway lab VM: @HOSTNAME@ (@ROLE@)
+      LAN: @IP@/24   Lab: @LAB_NAME@
+      The host controls egress; this VM is disposable.
+
+runcmd:
+  - [ systemctl, enable, --now, chrony ]
+  - [ sh, -c, "systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true" ]
+  - [ sh, -c, "grep -q '@HOSTNAME@' /etc/hosts || echo '@IP@ @HOSTNAME@ @FQDN@' >> /etc/hosts" ]
+  - [ sh, -c, "grep -q 'pg-lab-store' /etc/hosts || printf '%s\n' '10.77.0.11 pg-lab-store pg-lab-store.pg-lab.internal' '10.77.0.12 pg-lab-core pg-lab-core.pg-lab.internal' '10.77.0.13 pg-lab-backup pg-lab-backup.pg-lab.internal' >> /etc/hosts" ]
+  - [ sh, -c, "date -u > /var/log/pg-lab-first-boot" ]
+
+final_message: "PG lab @HOSTNAME@ ready after $UPTIME seconds"

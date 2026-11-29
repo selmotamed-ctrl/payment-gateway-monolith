@@ -6,17 +6,31 @@
 //! TLS 1.3 minimum, client certificate required and verified against the internal CA. A missing
 //! certificate file produces the legacy startup message until S-OPS-03 changes it in both
 //! implementations.
+//!
+//! The TypeScript stack has no CRL enforcement or certificate hot reload, so those are Rust-side
+//! hardening (S-SEC): [`crl`] parses the `crl.pem` files `pgctl pki` already signs and [`reload`]
+//! swaps CA/CRL/leaf material behind running rustls configs without a restart.
 
 #![forbid(unsafe_code)]
 
-use std::fs::File;
+pub mod crl;
+pub mod reload;
+
+pub use crl::{CrlPolicy, CrlSet};
+pub use reload::{
+    ClientTrust, FileFingerprint, LeafFingerprint, MaterialFingerprint, ReloadOutcome,
+    ReloadableClientCertVerifier, ReloadableServerCertResolver, ReloadableServerCertVerifier,
+    ReloadableServerConfig, ReloadableTlsMaterial, ServerTrust, TrustFingerprint,
+};
+
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::WebPkiClientVerifier;
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::server::danger::ClientCertVerifier;
+use rustls::{ClientConfig, ServerConfig};
 use thiserror::Error;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -49,6 +63,14 @@ pub enum MtlsError {
     NoPrivateKey { path: PathBuf },
     #[error("invalid TLS configuration: {0}")]
     Rustls(String),
+    #[error("invalid certificate revocation list in {path}: {reason}")]
+    InvalidCrl { path: PathBuf, reason: String },
+    #[error("no certificate revocation list found in {path}")]
+    NoCrls { path: PathBuf },
+    #[error("certificate revocation list in {path} expired at {next_update}")]
+    CrlExpired { path: PathBuf, next_update: i64 },
+    #[error("peer certificate {subject} (serial {serial}) is revoked")]
+    Revoked { subject: String, serial: String },
     #[error("Run 'bun run generate-mtls-certs' to create the internal certificates")]
     MissingCertificates,
 }
@@ -140,7 +162,7 @@ pub fn identity_from_ntex(cert_der: &[u8]) -> Result<PeerIdentity, MtlsError> {
 }
 
 /// Server certificate material paths.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerTlsPaths {
     pub ca_cert: PathBuf,
     pub server_cert: PathBuf,
@@ -165,25 +187,35 @@ pub fn install_crypto_provider() {
 }
 
 /// Build the internal server config: TLS 1.3, client certificate required and verified.
+///
+/// No CRL is configured; use [`server_config_with_crls`] when revocation must be enforced.
 pub fn server_config(paths: &ServerTlsPaths) -> Result<ServerTls, MtlsError> {
+    server_config_with_policy(paths, &[], CrlPolicy::default())
+}
+
+/// Build the internal server config with an optional CRL set.
+///
+/// When `crl_paths` is non-empty every file must be a readable PEM/DER CRL, or this function fails
+/// (fail closed). The defaults of [`CrlPolicy`] apply: the end entity is checked and an unknown
+/// revocation status is denied.
+pub fn server_config_with_crls(
+    paths: &ServerTlsPaths,
+    crl_paths: &[PathBuf],
+) -> Result<ServerTls, MtlsError> {
+    server_config_with_policy(paths, crl_paths, CrlPolicy::default())
+}
+
+/// [`server_config_with_crls`] with an explicit [`CrlPolicy`].
+pub fn server_config_with_policy(
+    paths: &ServerTlsPaths,
+    crl_paths: &[PathBuf],
+    policy: CrlPolicy,
+) -> Result<ServerTls, MtlsError> {
     install_crypto_provider();
-    let ca = load_certificates(&paths.ca_cert)?;
+    let trust = ClientTrust::from_paths(&paths.ca_cert, crl_paths, policy)?;
     let certs = load_certificates(&paths.server_cert)?;
     let key = load_private_key(&paths.server_key)?;
-    let mut roots = RootCertStore::empty();
-    for certificate in ca {
-        roots
-            .add(certificate)
-            .map_err(|error| MtlsError::Rustls(error.to_string()))?;
-    }
-    if roots.is_empty() {
-        return Err(MtlsError::NoCertificates {
-            path: paths.ca_cert.clone(),
-        });
-    }
-    let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .map_err(|error| MtlsError::Rustls(error.to_string()))?;
+    let verifier: Arc<dyn ClientCertVerifier> = Arc::new(trust);
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key)
@@ -196,7 +228,7 @@ pub fn server_config(paths: &ServerTlsPaths) -> Result<ServerTls, MtlsError> {
 }
 
 /// Client material for edge→core and daemon mTLS.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientTlsPaths {
     pub ca_cert: PathBuf,
     pub client_cert: PathBuf,
@@ -214,19 +246,48 @@ impl std::fmt::Debug for ClientTls {
     }
 }
 
+/// Build the internal client config: TLS 1.3, server verified against the internal CA.
 pub fn client_config(paths: &ClientTlsPaths) -> Result<ClientTls, MtlsError> {
+    client_config_with_policy(paths, &[], CrlPolicy::default())
+}
+
+/// Build the internal client config with an optional CRL set for the peer server certificate.
+///
+/// When `crl_paths` is non-empty every file must be a readable PEM/DER CRL, or this function fails
+/// (fail closed).
+pub fn client_config_with_crls(
+    paths: &ClientTlsPaths,
+    crl_paths: &[PathBuf],
+) -> Result<ClientTls, MtlsError> {
+    client_config_with_policy(paths, crl_paths, CrlPolicy::default())
+}
+
+/// [`client_config_with_crls`] with an explicit [`CrlPolicy`].
+pub fn client_config_with_policy(
+    paths: &ClientTlsPaths,
+    crl_paths: &[PathBuf],
+    policy: CrlPolicy,
+) -> Result<ClientTls, MtlsError> {
+    let trust = ServerTrust::from_paths(&paths.ca_cert, crl_paths, policy)?;
+    let verifier: Arc<dyn ServerCertVerifier> = Arc::new(trust);
+    client_config_with_verifier(paths, verifier)
+}
+
+/// Build the internal client config with a caller-supplied server verifier.
+///
+/// This is what lets an outgoing mTLS client use [`ReloadableServerCertVerifier`]: the config keeps
+/// the same verifier `Arc`, so a CA/CRL reload is picked up on the next handshake without a
+/// reconnect or a rebuilt `ClientConfig`.
+pub fn client_config_with_verifier(
+    paths: &ClientTlsPaths,
+    verifier: Arc<dyn ServerCertVerifier>,
+) -> Result<ClientTls, MtlsError> {
     install_crypto_provider();
-    let ca = load_certificates(&paths.ca_cert)?;
     let certs = load_certificates(&paths.client_cert)?;
     let key = load_private_key(&paths.client_key)?;
-    let mut roots = RootCertStore::empty();
-    for certificate in ca {
-        roots
-            .add(certificate)
-            .map_err(|error| MtlsError::Rustls(error.to_string()))?;
-    }
     let mut config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(roots)
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(certs, key)
         .map_err(|error| MtlsError::Rustls(error.to_string()))?;
     config.alpn_protocols = alpn_protocols();
@@ -235,18 +296,23 @@ pub fn client_config(paths: &ClientTlsPaths) -> Result<ClientTls, MtlsError> {
     })
 }
 
-fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, MtlsError> {
-    if !path.exists() {
-        return Err(MtlsError::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(std::io::ErrorKind::NotFound, "file not found"),
-        });
-    }
-    let file = File::open(path).map_err(|source| MtlsError::Io {
+pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, MtlsError> {
+    std::fs::read(path).map_err(|source| MtlsError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
-    let mut reader = BufReader::new(file);
+    })
+}
+
+fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, MtlsError> {
+    let bytes = read_file(path)?;
+    parse_certificates(path, &bytes)
+}
+
+pub(crate) fn parse_certificates(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Vec<CertificateDer<'static>>, MtlsError> {
+    let mut reader = BufReader::new(std::io::Cursor::new(bytes));
     let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
         .collect::<Result<_, _>>()
         .map_err(|source| MtlsError::Io {
@@ -262,17 +328,15 @@ fn load_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, MtlsEr
 }
 
 fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, MtlsError> {
-    if !path.exists() {
-        return Err(MtlsError::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(std::io::ErrorKind::NotFound, "file not found"),
-        });
-    }
-    let file = File::open(path).map_err(|source| MtlsError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut reader = BufReader::new(file);
+    let bytes = read_file(path)?;
+    parse_private_key(path, &bytes)
+}
+
+pub(crate) fn parse_private_key(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<PrivateKeyDer<'static>, MtlsError> {
+    let mut reader = BufReader::new(std::io::Cursor::new(bytes));
     rustls_pemfile::private_key(&mut reader)
         .map_err(|source| MtlsError::Io {
             path: path.to_path_buf(),
@@ -313,6 +377,9 @@ pub fn allowed_channel_cns(path: &str) -> Option<&'static [&'static str]> {
         None
     }
 }
+
+#[cfg(test)]
+mod test_pki;
 
 #[cfg(test)]
 mod tests {

@@ -12,13 +12,17 @@
 //! - the SHA-256 of the copied segment is logged once, so an operator can match it against the
 //!   backup manifest.
 //!
-//! Supported targets in this build:
+//! Supported targets:
 //!
 //! | Target | Behaviour |
 //! | :--- | :--- |
 //! | `/path`, `file:///path` | local directory; the archive is read from `<target>/<file>` |
-//! | `s3://bucket/prefix` | `S3_NOT_CONFIGURED`, exit 3 (the S3 client lands with the backup daemon) |
+//! | `s3://bucket/prefix` | S3/MinIO object `<prefix>/<file>` (SigV4, see [`crate::s3`]) |
 //! | anything else | `UNSUPPORTED_TARGET`, exit 3 |
+//!
+//! Exit codes: `0` success, `1` local segment missing/IO error, `2` configuration error,
+//! `3` unsupported target or S3 object missing, `4` S3 transport/authentication/HTTP error.
+//! PostgreSQL treats every non-zero code as "not available" and asks for the next segment.
 
 #![forbid(unsafe_code)]
 
@@ -27,37 +31,56 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::s3::S3Target;
+
 /// Exit codes shared with the rest of the CLI family (chapter 3 §10).
 pub const EXIT_OK: u8 = 0;
-/// The segment could not be fetched (missing, unreadable, unsafe name).
+/// The local segment could not be fetched (missing, unreadable, unsafe name).
 pub const EXIT_FAILURE: u8 = 1;
-/// The target needs a backend this build does not have.
+/// The target or its configuration is unusable (bad URL, missing S3 credentials, no `curl`).
+pub const EXIT_CONFIG: u8 = 2;
+/// The target needs a backend this build does not have, or the S3 object does not exist.
 pub const EXIT_PRECONDITION: u8 = 3;
+/// An S3 request failed after retries (transport, TLS, authentication or an unexpected status).
+pub const EXIT_TRANSPORT: u8 = 4;
 
 /// Parsed archive target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A local directory holding the WAL archive.
     Local(PathBuf),
-    /// An S3 URL (not available in this build).
-    S3(String),
+    /// An S3/MinIO prefix; the object key is `<prefix>/<file>`.
+    S3(S3Target),
     /// Any other scheme.
     Unsupported(String),
 }
 
 /// Parse the target argument.
-#[must_use]
-pub fn parse_target(raw: &str) -> Target {
+///
+/// A malformed `s3://` URL is a configuration error (exit 2); a scheme this helper does not know
+/// stays `Unsupported` (exit 3), preserving the pre-S3 behaviour.
+pub fn parse_target(raw: &str) -> Result<Target, FetchError> {
     if let Some(rest) = raw.strip_prefix("file://") {
-        return Target::Local(PathBuf::from(rest));
+        return parse_file_url(raw, rest);
     }
-    if raw.starts_with("s3://") {
-        return Target::S3(raw.to_owned());
+    if let Some(rest) = raw.strip_prefix("s3://") {
+        return Ok(Target::S3(S3Target::parse_url(rest)?));
     }
     if raw.contains("://") {
-        return Target::Unsupported(raw.to_owned());
+        return Ok(Target::Unsupported(raw.to_owned()));
     }
-    Target::Local(PathBuf::from(raw))
+    Ok(Target::Local(PathBuf::from(raw)))
+}
+
+fn parse_file_url(raw: &str, rest: &str) -> Result<Target, FetchError> {
+    // `file:///path` has an empty authority; `file://localhost/path` names the local host.
+    if rest.starts_with('/') {
+        return Ok(Target::Local(PathBuf::from(rest)));
+    }
+    if let Some(path) = rest.strip_prefix("localhost/") {
+        return Ok(Target::Local(PathBuf::from(format!("/{path}"))));
+    }
+    Ok(Target::Unsupported(raw.to_owned()))
 }
 
 /// True for a plain WAL file name: no separator, no parent directory, not absolute.
@@ -97,10 +120,15 @@ pub struct FetchOutcome {
 /// Why a fetch failed.
 #[derive(Debug)]
 pub enum FetchError {
-    /// The archive does not contain the segment (PostgreSQL will retry another one).
+    /// The local archive does not contain the segment (PostgreSQL will retry another one).
     NotFound {
         /// Path that was looked up.
         path: PathBuf,
+    },
+    /// The S3 archive answered 404 for the object (exit 3, no bytes written).
+    S3NotFound {
+        /// Object URL (`s3://bucket/key`, never a credential).
+        key: String,
     },
     /// The file name is not a plain WAL name.
     UnsafeName {
@@ -114,15 +142,87 @@ pub enum FetchError {
         /// Underlying error.
         source: std::io::Error,
     },
+    /// A scheme this helper does not implement.
+    UnsupportedTarget(String),
+    /// S3 environment/URL configuration is missing or invalid (exit 2).
+    S3Config {
+        /// Redacted explanation.
+        message: String,
+    },
+    /// The S3 endpoint rejected the credentials (HTTP 401/403, exit 4).
+    S3Auth {
+        /// HTTP status.
+        status: u16,
+        /// S3 error code from the XML body, when present.
+        code: String,
+    },
+    /// Another unexpected S3 HTTP status (exit 4).
+    S3Status {
+        /// HTTP status.
+        status: u16,
+        /// S3 error code from the XML body, when present.
+        code: String,
+    },
+    /// The S3 request never produced a usable HTTP response (exit 4).
+    S3Transport {
+        /// Redacted explanation (never contains a secret).
+        message: String,
+    },
+}
+
+impl FetchError {
+    /// Process exit code for this error.
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::NotFound { .. } | Self::UnsafeName { .. } | Self::Io { .. } => EXIT_FAILURE,
+            Self::UnsupportedTarget(_) | Self::S3NotFound { .. } => EXIT_PRECONDITION,
+            Self::S3Config { .. } => EXIT_CONFIG,
+            Self::S3Auth { .. } | Self::S3Status { .. } | Self::S3Transport { .. } => EXIT_TRANSPORT,
+        }
+    }
+
+    /// True when repeating the S3 request can plausibly succeed.
+    #[must_use]
+    pub(crate) fn is_retryable(&self) -> bool {
+        match self {
+            Self::S3Transport { .. } => true,
+            Self::S3Status { status, .. } => {
+                *status == 408 || *status == 429 || (500..=599).contains(status)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for FetchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound { path } => write!(f, "segment not found: {}", path.display()),
+            Self::S3NotFound { key } => write!(f, "segment not found: {key}"),
             Self::UnsafeName { file } => write!(f, "refusing unsafe WAL file name '{file}'"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::UnsupportedTarget(url) => write!(
+                f,
+                "UNSUPPORTED_TARGET: '{url}' is not a local directory, file:// URL or s3:// URL"
+            ),
+            Self::S3Config { message } => write!(f, "S3 configuration error: {message}"),
+            Self::S3Auth { status, code } => {
+                write!(f, "S3 access denied (HTTP {status}{})", code_suffix(code))
+            }
+            Self::S3Status { status, code } => {
+                write!(f, "S3 GET returned HTTP {status}{}", code_suffix(code))
+            }
+            Self::S3Transport { message } => write!(f, "S3 transport error: {message}"),
         }
+    }
+}
+
+fn code_suffix(code: &str) -> String {
+    if code.is_empty() {
+        String::new()
+    } else {
+        format!(" ({code})")
     }
 }
 
@@ -226,7 +326,7 @@ fn copy_and_sync(input: &mut std::fs::File, temp: &Path) -> std::io::Result<(u64
 }
 
 /// Lowercase hex of arbitrary bytes (the `hex` crate is not a dependency of this binary).
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -256,6 +356,8 @@ pub fn success_line(outcome: &FetchOutcome) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::s3::S3Target;
+
     use super::*;
 
     fn temp_dir(label: &str) -> PathBuf {
@@ -275,21 +377,139 @@ mod tests {
     #[test]
     fn targets_are_parsed() {
         assert_eq!(
-            parse_target("/var/lib/pg-backup/repo/wal"),
+            parse_target("/var/lib/pg-backup/repo/wal").expect("local"),
             Target::Local(PathBuf::from("/var/lib/pg-backup/repo/wal"))
         );
         assert_eq!(
-            parse_target("file:///var/lib/pg-backup/repo/wal"),
+            parse_target("file:///var/lib/pg-backup/repo/wal").expect("file"),
             Target::Local(PathBuf::from("/var/lib/pg-backup/repo/wal"))
         );
         assert_eq!(
-            parse_target("s3://pg-backups/prod/wal"),
-            Target::S3("s3://pg-backups/prod/wal".to_owned())
+            parse_target("file://localhost/var/lib/pg-backup/repo/wal").expect("file host"),
+            Target::Local(PathBuf::from("/var/lib/pg-backup/repo/wal"))
         );
         assert_eq!(
-            parse_target("https://example.invalid/wal"),
+            parse_target("s3://pg-backups/prod/wal").expect("s3"),
+            Target::S3(S3Target {
+                bucket: "pg-backups".to_owned(),
+                prefix: "prod/wal".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_target("https://example.invalid/wal").expect("unsupported"),
             Target::Unsupported("https://example.invalid/wal".to_owned())
         );
+        assert_eq!(
+            parse_target("file://otherhost/var/wal").expect("unsupported file host"),
+            Target::Unsupported("file://otherhost/var/wal".to_owned())
+        );
+    }
+
+    #[test]
+    fn malformed_s3_targets_are_configuration_errors() {
+        for raw in ["s3://", "s3:///wal", "s3://bucket/a?b", "s3://bad bucket/wal"] {
+            let error = parse_target(raw).expect_err(raw);
+            assert_eq!(error.exit_code(), EXIT_CONFIG, "{raw}: {error}");
+        }
+    }
+
+    #[test]
+    fn exit_codes_match_the_documented_contract() {
+        assert_eq!(
+            FetchError::NotFound {
+                path: PathBuf::from("/wal/x"),
+            }
+            .exit_code(),
+            EXIT_FAILURE
+        );
+        assert_eq!(
+            FetchError::S3NotFound {
+                key: "s3://bucket/wal/x".to_owned(),
+            }
+            .exit_code(),
+            EXIT_PRECONDITION
+        );
+        assert_eq!(
+            FetchError::S3Config {
+                message: "missing".to_owned(),
+            }
+            .exit_code(),
+            EXIT_CONFIG
+        );
+        assert_eq!(
+            FetchError::S3Auth {
+                status: 403,
+                code: "AccessDenied".to_owned(),
+            }
+            .exit_code(),
+            EXIT_TRANSPORT
+        );
+        assert_eq!(
+            FetchError::S3Status {
+                status: 500,
+                code: String::new(),
+            }
+            .exit_code(),
+            EXIT_TRANSPORT
+        );
+        assert_eq!(
+            FetchError::S3Transport {
+                message: "timeout".to_owned(),
+            }
+            .exit_code(),
+            EXIT_TRANSPORT
+        );
+        assert_eq!(
+            FetchError::UnsupportedTarget("https://x".to_owned()).exit_code(),
+            EXIT_PRECONDITION
+        );
+        assert_eq!(
+            FetchError::UnsafeName {
+                file: "../x".to_owned(),
+            }
+            .exit_code(),
+            EXIT_FAILURE
+        );
+        assert_eq!(
+            FetchError::Io {
+                path: PathBuf::from("/wal/x"),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            }
+            .exit_code(),
+            EXIT_FAILURE
+        );
+    }
+
+    #[test]
+    fn only_transient_s3_failures_are_retried() {
+        assert!(FetchError::S3Transport {
+            message: "timeout".to_owned(),
+        }
+        .is_retryable());
+        for status in [408, 429, 500, 503, 599] {
+            assert!(
+                FetchError::S3Status {
+                    status,
+                    code: String::new(),
+                }
+                .is_retryable(),
+                "{status}"
+            );
+        }
+        for status in [400, 401, 403, 404, 409, 200] {
+            assert!(
+                !FetchError::S3Status {
+                    status,
+                    code: String::new(),
+                }
+                .is_retryable(),
+                "{status}"
+            );
+        }
+        assert!(!FetchError::S3Config {
+            message: "missing".to_owned(),
+        }
+        .is_retryable());
     }
 
     #[test]
@@ -379,7 +599,8 @@ mod tests {
         let destination = destination_dir.join("000000010000000000000002");
         let error =
             fetch_local(&archive, "000000010000000000000002", &destination).expect_err("missing");
-        assert!(matches!(error, FetchError::NotFound { .. }));
+        assert!(matches!(&error, FetchError::NotFound { .. }));
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert!(!destination.exists());
     }
 
@@ -388,7 +609,8 @@ mod tests {
         let dir = temp_dir("unsafe");
         let destination = dir.join("segment");
         let error = fetch_local(&dir, "../../etc/passwd", &destination).expect_err("unsafe");
-        assert!(matches!(error, FetchError::UnsafeName { .. }));
+        assert!(matches!(&error, FetchError::UnsafeName { .. }));
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
         assert!(!destination.exists());
     }
 
@@ -404,7 +626,8 @@ mod tests {
             &dir.join("missing-dir/segment"),
         )
         .expect_err("destination directory missing");
-        assert!(matches!(error, FetchError::Io { .. }));
+        assert!(matches!(&error, FetchError::Io { .. }));
+        assert_eq!(error.exit_code(), EXIT_FAILURE);
     }
 
     #[test]

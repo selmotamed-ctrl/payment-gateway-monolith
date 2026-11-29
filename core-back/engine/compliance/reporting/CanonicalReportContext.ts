@@ -100,7 +100,7 @@ const loadAttempt = async (db: Any, attemptId: string): Promise<Any | null> => {
               a.requested_amount, a.total_charged_amount, a.settled_amount, a.currency,
               a.provider_reference, a.gateway_reference, a.network_reference,
               a.merchant_id, a.rail_id, a.route_id, a.gateway_version_id,
-              a.customer_fields_masked, a.payer_phone, a.payer_name,
+              a.customer_fields_masked,
               m.legal_name, m.trade_name, m.registration_no, m.tax_id, m.business_category,
               m.country, m.status::text AS merchant_status, m.kyb_status::text AS kyb_status,
               m.risk_tier::text AS risk_tier, m.contact_phone, m.contact_email,

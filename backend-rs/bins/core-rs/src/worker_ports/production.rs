@@ -11,9 +11,10 @@
 //! | background jobs | [`build_background_handlers`] (`RECONCILIATION_RUN`) | `BackgroundJobHandlers.ts` |
 //! | `object_reader` | [`VaultObjectReader`] over the pgos1 vault | `createObjectReader` |
 //!
-//! The refund-inquiry, refund-resolution and governance-adjustment adapters are **not** built
-//! here: they need the refund execution and approval action adapters, which live in the route
-//! modules. Their absence is reported by `describe`/the boot log instead of being faked.
+//! The refund-inquiry query port is built here; the refund **resolution** adapter (AUTO-20) is
+//! injected by `worker_runtime` from [`crate::worker_ports::refunds`], because it needs the
+//! governance/ledger entry points and the canonical disabled system actor. Without that adapter the
+//! dry-run default only audits and opens a case, exactly like TypeScript.
 
 #![forbid(unsafe_code)]
 

@@ -1,0 +1,67 @@
+{
+  "$schema": "../../../../deploy/test-matrix/machines.schema.json",
+  "version": 1,
+  "lab": {
+    "name": "pg-lab-vm",
+    "lanCidrs": ["10.77.0.0/24", "10.0.2.0/24"],
+    "markerFile": "/etc/pg-lab-matrix"
+  },
+  "ssh": {
+    "user": "lab",
+    "port": 22,
+    "keyPath": "~/.ssh/id_ed25519_pg_lab",
+    "generateKeyIfMissing": false,
+    "sudo": { "mode": "nopasswd" }
+  },
+  "machines": [
+    {
+      "id": "pg-lab-store",
+      "address": "10.77.0.11",
+      "privateIp": "10.77.0.11",
+      "roles": ["db", "cache", "logs"],
+      "labels": { "zone": "private", "os": "debian-13", "vm": "kvm" },
+      "capacity": { "maxNodesPerTier": 1 }
+    },
+    {
+      "id": "pg-lab-core",
+      "address": "10.77.0.12",
+      "privateIp": "10.77.0.12",
+      "roles": ["app", "edge", "object-store"],
+      "labels": { "zone": "app", "os": "debian-13", "vm": "kvm" },
+      "capacity": { "maxNodesPerTier": 3 }
+    },
+    {
+      "id": "pg-lab-backup",
+      "address": "10.77.0.13",
+      "privateIp": "10.77.0.13",
+      "roles": ["backup", "vault", "object-store"],
+      "labels": { "zone": "backup", "os": "debian-13", "vm": "kvm" },
+      "capacity": { "maxNodesPerTier": 1 }
+    }
+  ],
+  "services": {
+    "objectStore": {
+      "machine": "pg-lab-core",
+      "port": 9000,
+      "bucket": "pg-backups-test",
+      "provision": false,
+      "accessKeyEnv": "LAB_S3_ACCESS_KEY",
+      "secretKeyEnv": "LAB_S3_SECRET_KEY"
+    },
+    "vault": {
+      "machine": "pg-lab-backup",
+      "basePath": "/var/backups/pg-lab-vault"
+    }
+  },
+  "topologies": {
+    "families": ["single-host", "split", "replicated", "dmz", "mesh", "scale", "chaos"],
+    "include": [],
+    "exclude": [],
+    "maxPerFamily": 2,
+    "shardCount": 16
+  },
+  "intensity": {
+    "preset": "smoke",
+    "overrides": {}
+  }
+}

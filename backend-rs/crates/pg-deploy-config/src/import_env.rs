@@ -52,8 +52,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{
-    BackupEngine, DatabaseMode, Environment, Host, ImplKind, PgctlConfig, Role, S3Mode,
-    SeedProfile, TlsMode,
+    BackupCompression, BackupEngine, DatabaseMode, Environment, Host, ImplKind, KybScannerMode,
+    PgIoMethod, PgctlConfig, Role, S3Mode, SeedProfile, SmtpSecurity, TlsMode,
 };
 use crate::problem::{codes, ConfigProblem};
 use crate::validate::{is_fqdn, is_pan_key, looks_like_card_pan, weak_secret_reason};
@@ -185,12 +185,231 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("TRUSTED_PROXY_CIDRS", "network.trusted_proxies"),
     ("CORS_ORIGINS", "network.cors_origins"),
     ("SANDBOX_ENABLED", "sandbox.enabled"),
+    ("SANDBOX_NODE", "sandbox.host"),
     ("SANDBOX_DB_NAME", "sandbox.db_name"),
     ("RUN_PRISMA_SEED", "seed.run_base"),
     ("RUN_SYNTHETIC_HISTORY_SEED", "seed.run_synthetic"),
     ("SYNTHETIC_SEED_PROFILE", "seed.profile"),
     ("AGE_FILE", "secrets.age_file"),
     ("SYSTEMD_CREDENTIALS", "secrets.systemd_credentials"),
+    // Typed sites, runtime and storage settings (formerly `[extra]`; DEV-026 follow-up).
+    ("ROLLING_BATCH_SIZE", "deployment.rolling_batch_size"),
+    ("BUN_VERSION", "deployment.bun_version"),
+    ("BUN_SHA256", "deployment.bun_sha256"),
+    ("CORE_REMOTE_DIR", "services.core.remote_dir"),
+    ("KMS_MASTER_KEY_HEX", "services.core.kms_master_key_hex"),
+    ("KMS_MASTER_KEY_ID", "services.core.kms_master_key_id"),
+    ("STORAGE_SHARD_COUNT", "services.core.storage_shard_count"),
+    (
+        "READ_REPLICA_MAX_LAG_MS",
+        "services.core.read_replica_max_lag_ms",
+    ),
+    ("KYB_SCANNER_MODE", "services.core.kyb_scanner_mode"),
+    ("KYB_CLAMD_ADDRESS", "services.core.kyb_clamd_address"),
+    ("KYB_RESCAN_DAYS", "services.core.kyb_rescan_days"),
+    ("BASE_CURRENCY", "services.core.base_currency"),
+    ("GATEWAY_TIMEZONE", "services.core.gateway_timezone"),
+    ("IS_TEST_SERVER", "services.core.is_test_server"),
+    ("ADMIN_SSL", "services.edges.admin.ssl"),
+    ("ADMIN_REMOTE_DIR", "services.edges.admin.remote_dir"),
+    ("ADMIN_SHOW_CHECKLISTS", "services.edges.admin.show_checklists"),
+    (
+        "ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST",
+        "services.edges.admin.show_snapshot_export_checklist",
+    ),
+    (
+        "ADMIN_SHOW_HELP_PANELS",
+        "services.edges.admin.show_help_panels",
+    ),
+    ("MERCHANT_HTTP_PORT", "services.edges.merchant.http_port"),
+    ("MERCHANT_LAN_SSL", "services.edges.merchant.lan_ssl"),
+    ("MERCHANT_REMOTE_DIR", "services.edges.merchant.remote_dir"),
+    (
+        "MERCHANT_SSL_CERT_PATH",
+        "services.edges.merchant.ssl_cert_path",
+    ),
+    ("MERCHANT_SSL_KEY_PATH", "services.edges.merchant.ssl_key_path"),
+    ("CHECKOUT_HTTP_PORT", "services.edges.checkout.http_port"),
+    ("CHECKOUT_LAN_SSL", "services.edges.checkout.lan_ssl"),
+    ("CHECKOUT_REMOTE_DIR", "services.edges.checkout.remote_dir"),
+    (
+        "CHECKOUT_SSL_CERT_PATH",
+        "services.edges.checkout.ssl_cert_path",
+    ),
+    ("CHECKOUT_SSL_KEY_PATH", "services.edges.checkout.ssl_key_path"),
+    (
+        "PAY_RATE_LIMIT_MAX",
+        "services.edges.checkout.pay_rate_limit_max",
+    ),
+    ("FAKE_RAILS_ADMIN_USER", "services.fake_rails.admin_user"),
+    ("FAKE_RAILS_ALLOWED_CIDRS", "services.fake_rails.allowed_cidrs"),
+    ("FAKE_RAILS_ALLOWED_HOSTS", "services.fake_rails.allowed_hosts"),
+    ("FAKE_RAILS_PRIVATE_IP", "services.fake_rails.private_ip"),
+    (
+        "FAKE_RAILS_PUBLIC_BASE_URL",
+        "services.fake_rails.public_base_url",
+    ),
+    ("FAKE_RAILS_REMOTE_DIR", "services.fake_rails.remote_dir"),
+    ("FAKE_RAILS_SSH_HOST", "services.fake_rails.ssh_host"),
+    ("FAKE_RAILS_SSH_PORT", "services.fake_rails.ssh_port"),
+    ("FAKE_RAILS_SSH_USER", "services.fake_rails.ssh_user"),
+    ("FAKE_RAILS_SSL", "services.fake_rails.ssl"),
+    ("FAKE_RAILS_SSL_MODE", "services.fake_rails.ssl_mode"),
+    ("DB_MANAGE_VIA_SSH", "database.legacy_manage_via_ssh"),
+    (
+        "LEADER_ELECTION_DATABASE_URL",
+        "database.leader_election_url",
+    ),
+    ("PG_VERSION", "database.pg_version"),
+    ("PG_SSH_USER", "database.pg_ssh_user"),
+    ("PG_SSH_PORT", "database.pg_ssh_port"),
+    ("PG_DATA_DIR", "database.pg_data_dir"),
+    ("PG_AUDIT_DATA_DIR", "database.pg_audit_data_dir"),
+    ("PG_IO_METHOD", "database.pg_io_method"),
+    ("PG_RAM_GB", "database.pg_ram_gb"),
+    ("PG_REPLICA_REBUILD", "database.pg_replica_rebuild"),
+    (
+        "PGBOUNCER_DEFAULT_POOL_SIZE",
+        "database.pgbouncer_default_pool_size",
+    ),
+    (
+        "PGBOUNCER_MAX_CLIENT_CONN",
+        "database.pgbouncer_max_client_conn",
+    ),
+    (
+        "PGBOUNCER_MAX_PREPARED_STATEMENTS",
+        "database.pgbouncer_max_prepared_statements",
+    ),
+    ("AUDIT_DB_MANAGE_VIA_SSH", "audit_database.manage_via_ssh"),
+    ("AUDIT_DB_NAME", "audit_database.name"),
+    ("AUDIT_DB_USER", "audit_database.user"),
+    ("AUDIT_DB_PASSWORD", "audit_database.password"),
+    ("AUDIT_DB_SSH_USER", "audit_database.ssh_user"),
+    ("AUDIT_DB_SSH_PORT", "audit_database.ssh_port"),
+    ("LOG_DB_MANAGE_VIA_SSH", "log_database.manage_via_ssh"),
+    ("LOG_DB_NAME", "log_database.name"),
+    ("LOG_DB_USER", "log_database.user"),
+    ("LOG_DB_PASSWORD", "log_database.password"),
+    ("LOG_DB_SSH_USER", "log_database.ssh_user"),
+    ("LOG_DB_SSH_PORT", "log_database.ssh_port"),
+    ("LOG_RETENTION_MONTHS", "log_database.retention_months"),
+    ("REDIS_MANAGE_VIA_SSH", "redis.manage_via_ssh"),
+    ("REDIS_MAXMEMORY", "redis.maxmemory"),
+    ("REDIS_SSH_USER", "redis.ssh_user"),
+    ("REDIS_SSH_PORT", "redis.ssh_port"),
+    ("BACKUP_SSH_USER", "backup.ssh_user"),
+    ("BACKUP_SSH_PORT", "backup.ssh_port"),
+    ("BACKUP_ALERT_LAG_SECONDS", "backup.alert_lag_seconds"),
+    ("BACKUP_CATALOG_PATH", "backup.catalog_path"),
+    ("BACKUP_COMMAND_TIMEOUT_MS", "backup.command_timeout_ms"),
+    ("BACKUP_COMPRESSION", "backup.compression"),
+    ("BACKUP_DAEMON_CERT_DIR", "backup.daemon_cert_dir"),
+    ("BACKUP_DAEMON_TIMEOUT_MS", "backup.daemon_timeout_ms"),
+    ("BACKUP_MINIO_CONSOLE_PORT", "backup.minio.console_port"),
+    ("BACKUP_MINIO_DATA_DIR", "backup.minio.data_dir"),
+    ("BACKUP_MINIO_BINARY_URL", "backup.minio.binary_url"),
+    ("BACKUP_MINIO_VERSION", "backup.minio.version"),
+    ("BACKUP_PGPASSFILE", "backup.pgpassfile"),
+    ("BACKUP_REDIS_CLI_BIN", "backup.redis_cli_bin"),
+    ("BACKUP_SCHEDULER_ENABLED", "backup.scheduler_enabled"),
+    ("BACKUP_SCHEDULER_TICK_MS", "backup.scheduler_tick_ms"),
+    ("BACKUP_SCRATCH_AUDIT_DIR", "backup.scratch_audit_dir"),
+    ("BACKUP_SCRATCH_AUDIT_PORT", "backup.scratch_audit_port"),
+    ("BACKUP_SCRATCH_DIR", "backup.scratch_dir"),
+    ("BACKUP_SCRATCH_PORT", "backup.scratch_port"),
+    (
+        "BACKUP_SECONDARY_SSH_TARGET",
+        "backup.secondary_ssh_target",
+    ),
+    (
+        "BACKUP_SECONDARY_MIRROR_DELETE",
+        "backup.secondary_mirror_delete",
+    ),
+    ("BACKUP_CORE_S3_PREFIX", "backup.core_s3_prefix"),
+    ("BACKUP_AUDIT_S3_PREFIX", "backup.audit_s3_prefix"),
+    ("BACKUP_DAEMON_BIND_HOST", "backup.daemon_bind_host"),
+    ("BACKUP_WALG_BIN", "backup.walg_bin"),
+    ("BACKUP_WALG_VERSION", "backup.walg_version"),
+    ("BACKUP_WALG_ASSET", "backup.walg_asset"),
+    ("BACKUP_WALG_SHA256", "backup.walg_sha256"),
+    ("BACKUP_BARMAN_BIN", "backup.barman_bin"),
+    ("BACKUP_BARMAN_CLOUD_BIN", "backup.barman_cloud_bin"),
+    ("BACKUP_BARMAN_VERSION", "backup.barman_version"),
+    ("BARMAN_AUDIT_SERVER", "backup.barman_audit_server"),
+    (
+        "OBJECT_STORAGE_DAEMON_CERT_DIR",
+        "object_storage.daemon_cert_dir",
+    ),
+    (
+        "OBJECT_STORAGE_DAEMON_TIMEOUT_MS",
+        "object_storage.daemon_timeout_ms",
+    ),
+    ("OBJECT_STORAGE_SSH_USER", "object_storage.ssh_user"),
+    ("OBJECT_STORAGE_SSH_PORT", "object_storage.ssh_port"),
+    (
+        "COMMUNICATION_BOOTSTRAP_ENABLED",
+        "communication.bootstrap_enabled",
+    ),
+    ("COMMUNICATION_EMAIL_ENABLED", "communication.email_enabled"),
+    ("COMMUNICATION_SMS_ENABLED", "communication.sms_enabled"),
+    ("SMTP_HOST", "communication.smtp.host"),
+    ("SMTP_PORT", "communication.smtp.port"),
+    ("SMTP_SECURITY", "communication.smtp.security"),
+    ("SMTP_USER", "communication.smtp.user"),
+    ("SMTP_FROM_EMAIL", "communication.smtp.from_email"),
+    ("SMTP_FROM_NAME", "communication.smtp.from_name"),
+    ("SMTP_REPLY_TO", "communication.smtp.reply_to"),
+    ("SMTP_TIMEOUT_MS", "communication.smtp.timeout_ms"),
+    ("SMTP_ALLOW_INSECURE", "communication.smtp.allow_insecure"),
+    ("SMS_WEBHOOK_URL", "communication.sms.webhook_url"),
+    ("SMS_SENDER_ID", "communication.sms.sender_id"),
+    ("SMS_TIMEOUT_MS", "communication.sms.timeout_ms"),
+    ("GOOGLE_AUTH_ENABLED", "communication.google.enabled"),
+    ("GOOGLE_CLIENT_ID", "communication.google.client_id"),
+    ("GOOGLE_HOSTED_DOMAIN", "communication.google.hosted_domain"),
+    ("GOOGLE_REDIRECT_URI", "communication.google.redirect_uri"),
+    (
+        "PLATFORM_ALERT_EMAIL",
+        "communication.platform_alert_email",
+    ),
+    ("PLATFORM_ALERT_SMS", "communication.platform_alert_sms"),
+    ("SANDBOX_REMOTE_DIR", "sandbox.remote_dir"),
+    ("SEED_FAKE_RAILS_BLUEPRINTS", "seed.fake_rails_blueprints"),
+    ("SYNTHETIC_SEED_KEY", "seed.key"),
+    ("SYNTHETIC_YEARS_SPAN", "seed.years_span"),
+    // Per-tier SSH settings attached to the generated `hosts[]` entries.
+    ("ADMIN_SSH_PORT", "hosts[].ssh_port"),
+    ("ADMIN_SSH_USER", "hosts[].ssh_user"),
+    ("ADMIN_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("ADMIN_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("MERCHANT_SSH_PORT", "hosts[].ssh_port"),
+    ("MERCHANT_SSH_USER", "hosts[].ssh_user"),
+    ("MERCHANT_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("MERCHANT_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("CHECKOUT_SSH_PORT", "hosts[].ssh_port"),
+    ("CHECKOUT_SSH_USER", "hosts[].ssh_user"),
+    ("CHECKOUT_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("CHECKOUT_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("CORE_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("CORE_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("DB_SSH_PORT", "hosts[].ssh_port"),
+    ("DB_SSH_USER", "hosts[].ssh_user"),
+    ("DB_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("DB_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("PG_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("PG_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("REDIS_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("REDIS_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("AUDIT_DB_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("AUDIT_DB_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("LOG_DB_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("LOG_DB_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("BACKUP_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("BACKUP_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("OBJECT_STORAGE_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("OBJECT_STORAGE_SUDO_PASSWORD", "hosts[].sudo_password"),
+    ("FAKE_RAILS_SSH_KEY_PATH", "hosts[].ssh_key"),
+    ("FAKE_RAILS_SUDO_PASSWORD", "hosts[].sudo_password"),
     // Secret keys: the value is extracted to a reference, the name is reported.
     ("KMS_MASTER_KEY", "secret:kms_master_key"),
     ("DB_PASSWORD", "database.owner_password"),
@@ -269,16 +488,18 @@ pub fn import_env_detailed(env: &BTreeMap<String, String>) -> ImportOutcome {
     let mut extracted = Vec::new();
 
     import_deployment(&mut reader, &mut config, &mut problems);
+    import_core_runtime(&mut reader, &mut config, &mut problems, &mut extracted);
+    import_communication(&mut reader, &mut config, &mut problems, &mut extracted);
     import_tls(&mut reader, &mut config, &mut problems);
     import_network(&mut reader, &mut config);
     import_secrets(&mut reader, &mut config, &mut problems);
     import_database(&mut reader, &mut config, &mut problems, &mut extracted);
+    import_audit_and_log(&mut reader, &mut config, &mut problems, &mut extracted);
     import_redis(&mut reader, &mut config, &mut problems, &mut extracted);
     import_backup(&mut reader, &mut config, &mut problems, &mut extracted);
     import_object_storage(&mut reader, &mut config, &mut problems, &mut extracted);
-    import_services(&mut reader, &mut config, &mut problems);
+    import_services(&mut reader, &mut config, &mut problems, &mut extracted);
     import_hosts(&mut reader, &mut config, &mut problems, &mut extracted);
-    import_fake_rails_secrets(&mut reader, &mut extracted);
     import_sandbox_and_seed(&mut reader, &mut config, &mut problems);
 
     // Every remaining key either becomes a non-secret fallback or a reported secret name.
@@ -692,8 +913,166 @@ fn import_deployment(
     if let Some(value) = take_u32(reader, "KEEP_RELEASES", problems) {
         config.deployment.keep_releases = value;
     }
+    if let Some(value) = take_u16(reader, "ROLLING_BATCH_SIZE", problems) {
+        config.deployment.rolling_batch_size = value;
+    }
+    if let Some(value) = reader.raw("BUN_VERSION") {
+        config.deployment.bun_version = value;
+    }
+    if let Some(value) = reader.raw("BUN_SHA256") {
+        config.deployment.bun_sha256 = Some(value);
+    }
     if let Some(value) = reader.raw("DEPLOY_NAME") {
         config.deployment.name = value;
+    }
+}
+
+fn import_core_runtime(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+    extracted: &mut Vec<String>,
+) {
+    if let Some(value) = reader.raw("CORE_REMOTE_DIR") {
+        config.services.core.remote_dir = value;
+    }
+    if let Some(value) = take_secret(reader, "KMS_MASTER_KEY", extracted) {
+        config.services.core.kms_master_key = Some(value);
+    }
+    if let Some(value) = reader.raw("KMS_MASTER_KEY_ID") {
+        config.services.core.kms_master_key_id = value;
+    }
+    if let Some(value) = take_secret(reader, "KMS_MASTER_KEY_HEX", extracted) {
+        config.services.core.kms_master_key_hex = Some(value);
+    }
+    if let Some(value) = take_u16(reader, "STORAGE_SHARD_COUNT", problems) {
+        config.services.core.storage_shard_count = value;
+    }
+    if let Some(value) = take_u32(reader, "READ_REPLICA_MAX_LAG_MS", problems) {
+        config.services.core.read_replica_max_lag_ms = value;
+    }
+    if let Some(value) = reader.raw("KYB_SCANNER_MODE") {
+        config.services.core.kyb_scanner_mode = match value.to_ascii_lowercase().as_str() {
+            "eicar" => KybScannerMode::Eicar,
+            "disabled" => KybScannerMode::Disabled,
+            "clamd" => KybScannerMode::Clamd,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "KYB_SCANNER_MODE",
+                    format!("'{other}' must be eicar, disabled or clamd"),
+                ));
+                config.services.core.kyb_scanner_mode
+            }
+        };
+    }
+    if let Some(value) = reader.raw("KYB_CLAMD_ADDRESS") {
+        config.services.core.kyb_clamd_address = value;
+    }
+    if let Some(value) = take_u16(reader, "KYB_RESCAN_DAYS", problems) {
+        config.services.core.kyb_rescan_days = value;
+    }
+    if let Some(value) = reader.raw("BASE_CURRENCY") {
+        config.services.core.base_currency = value;
+    }
+    if let Some(value) = reader.raw("GATEWAY_TIMEZONE") {
+        config.services.core.gateway_timezone = value;
+    }
+    if let Some(value) = take_bool(reader, "IS_TEST_SERVER", problems) {
+        config.services.core.is_test_server = value;
+    }
+}
+
+fn import_communication(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+    extracted: &mut Vec<String>,
+) {
+    let communication = &mut config.communication;
+    if let Some(value) = take_bool(reader, "COMMUNICATION_BOOTSTRAP_ENABLED", problems) {
+        communication.bootstrap_enabled = value;
+    }
+    if let Some(value) = take_bool(reader, "COMMUNICATION_EMAIL_ENABLED", problems) {
+        communication.email_enabled = value;
+    }
+    if let Some(value) = reader.raw("SMTP_HOST") {
+        communication.smtp.host = Some(value);
+    }
+    if let Some(value) = take_port(reader, "SMTP_PORT", problems) {
+        communication.smtp.port = value;
+    }
+    if let Some(value) = reader.raw("SMTP_SECURITY") {
+        communication.smtp.security = match value.to_ascii_uppercase().as_str() {
+            "TLS" => SmtpSecurity::Tls,
+            "STARTTLS" => SmtpSecurity::Starttls,
+            "NONE" => SmtpSecurity::None,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "SMTP_SECURITY",
+                    format!("'{other}' must be TLS, STARTTLS or NONE"),
+                ));
+                communication.smtp.security
+            }
+        };
+    }
+    if let Some(value) = reader.raw("SMTP_USER") {
+        communication.smtp.user = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "SMTP_PASSWORD", extracted) {
+        communication.smtp.password = Some(value);
+    }
+    if let Some(value) = reader.raw("SMTP_FROM_EMAIL") {
+        communication.smtp.from_email = Some(value);
+    }
+    if let Some(value) = reader.raw("SMTP_FROM_NAME") {
+        communication.smtp.from_name = value;
+    }
+    if let Some(value) = reader.raw("SMTP_REPLY_TO") {
+        communication.smtp.reply_to = Some(value);
+    }
+    if let Some(value) = take_u32(reader, "SMTP_TIMEOUT_MS", problems) {
+        communication.smtp.timeout_ms = value;
+    }
+    if let Some(value) = take_bool(reader, "SMTP_ALLOW_INSECURE", problems) {
+        communication.smtp.allow_insecure = value;
+    }
+    if let Some(value) = take_bool(reader, "COMMUNICATION_SMS_ENABLED", problems) {
+        communication.sms_enabled = value;
+    }
+    if let Some(value) = reader.raw("SMS_WEBHOOK_URL") {
+        communication.sms.webhook_url = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "SMS_WEBHOOK_SECRET", extracted) {
+        communication.sms.webhook_secret = Some(value);
+    }
+    if let Some(value) = reader.raw("SMS_SENDER_ID") {
+        communication.sms.sender_id = Some(value);
+    }
+    if let Some(value) = take_u32(reader, "SMS_TIMEOUT_MS", problems) {
+        communication.sms.timeout_ms = value;
+    }
+    if let Some(value) = take_bool(reader, "GOOGLE_AUTH_ENABLED", problems) {
+        communication.google.enabled = value;
+    }
+    if let Some(value) = reader.raw("GOOGLE_CLIENT_ID") {
+        communication.google.client_id = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "GOOGLE_CLIENT_SECRET", extracted) {
+        communication.google.client_secret = Some(value);
+    }
+    if let Some(value) = reader.raw("GOOGLE_HOSTED_DOMAIN") {
+        communication.google.hosted_domain = Some(value);
+    }
+    if let Some(value) = reader.raw("GOOGLE_REDIRECT_URI") {
+        communication.google.redirect_uri = Some(value);
+    }
+    if let Some(value) = reader.raw("PLATFORM_ALERT_EMAIL") {
+        communication.platform_alert_email = Some(value);
+    }
+    if let Some(value) = reader.raw("PLATFORM_ALERT_SMS") {
+        communication.platform_alert_sms = Some(value);
     }
 }
 
@@ -731,12 +1110,22 @@ fn import_tls(
                 }
             };
             if let Some(mode) = mode {
+                match portal {
+                    "merchant" => config.services.edges.merchant.ssl_mode = Some(mode),
+                    "checkout" => config.services.edges.checkout.ssl_mode = Some(mode),
+                    _ => {}
+                }
                 modes.push((portal, mode));
             }
         }
     }
     for (key, portal) in [("MERCHANT_SSL", "merchant"), ("CHECKOUT_SSL", "checkout")] {
         if let Some(enabled) = take_bool(reader, key, problems) {
+            match portal {
+                "merchant" => config.services.edges.merchant.ssl = enabled,
+                "checkout" => config.services.edges.checkout.ssl = enabled,
+                _ => {}
+            }
             if !enabled {
                 problems.push(ConfigProblem::warning(
                     codes::PRODUCTION_REQUIRES_TLS,
@@ -746,6 +1135,18 @@ fn import_tls(
                 modes.push((portal, TlsMode::SelfSigned));
             }
         }
+    }
+    if let Some(value) = reader.raw("MERCHANT_SSL_CERT_PATH") {
+        config.services.edges.merchant.ssl_cert_path = Some(value);
+    }
+    if let Some(value) = reader.raw("MERCHANT_SSL_KEY_PATH") {
+        config.services.edges.merchant.ssl_key_path = Some(value);
+    }
+    if let Some(value) = reader.raw("CHECKOUT_SSL_CERT_PATH") {
+        config.services.edges.checkout.ssl_cert_path = Some(value);
+    }
+    if let Some(value) = reader.raw("CHECKOUT_SSL_KEY_PATH") {
+        config.services.edges.checkout.ssl_key_path = Some(value);
     }
     if let Some((_, first_mode)) = modes.first() {
         if modes.iter().any(|(_, mode)| mode != first_mode) {
@@ -845,6 +1246,9 @@ fn import_database(
         config.database.mode = DatabaseMode::Managed;
         config.database.tls = true;
     }
+    if let Some(value) = take_bool(reader, "DB_MANAGE_VIA_SSH", problems) {
+        config.database.legacy_manage_via_ssh = value;
+    }
     if let Some(value) = reader.raw("DB_ENGINE") {
         if !value.eq_ignore_ascii_case("postgresql") {
             problems.push(ConfigProblem::error(
@@ -935,14 +1339,59 @@ fn import_database(
     if let Some(value) = take_secret(reader, "PG_REPLICATION_PASSWORD", extracted) {
         config.database.replication_password = Some(value);
     }
+    if let Some(value) = reader.raw("PG_VERSION") {
+        config.database.pg_version = value;
+    }
+    if let Some(value) = reader.raw("PG_SSH_USER") {
+        config.database.pg_ssh_user = value;
+    }
+    if let Some(value) = take_port(reader, "PG_SSH_PORT", problems) {
+        config.database.pg_ssh_port = value;
+    }
+    if let Some(value) = reader.raw("PG_DATA_DIR") {
+        config.database.pg_data_dir = Some(value);
+    }
+    if let Some(value) = reader.raw("PG_AUDIT_DATA_DIR") {
+        config.database.pg_audit_data_dir = Some(value);
+    }
+    if let Some(value) = reader.raw("PG_IO_METHOD") {
+        config.database.pg_io_method = match value.to_ascii_lowercase().as_str() {
+            "worker" => PgIoMethod::Worker,
+            "io_uring" => PgIoMethod::IoUring,
+            "sync" => PgIoMethod::Sync,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "PG_IO_METHOD",
+                    format!("'{other}' must be worker, io_uring or sync"),
+                ));
+                config.database.pg_io_method
+            }
+        };
+    }
+    if let Some(value) = take_u16(reader, "PG_RAM_GB", problems) {
+        config.database.pg_ram_gb = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "PG_REPLICA_REBUILD", problems) {
+        config.database.pg_replica_rebuild = value;
+    }
     if let Some(value) = take_bool(reader, "PGBOUNCER_ENABLED", problems) {
         config.database.pgbouncer = value;
     }
     if let Some(value) = take_port(reader, "PGBOUNCER_PORT", problems) {
         config.database.pgbouncer_port = value;
     }
+    if let Some(value) = take_u16(reader, "PGBOUNCER_DEFAULT_POOL_SIZE", problems) {
+        config.database.pgbouncer_default_pool_size = value;
+    }
+    if let Some(value) = take_u32(reader, "PGBOUNCER_MAX_CLIENT_CONN", problems) {
+        config.database.pgbouncer_max_client_conn = value;
+    }
+    if let Some(value) = take_u16(reader, "PGBOUNCER_MAX_PREPARED_STATEMENTS", problems) {
+        config.database.pgbouncer_max_prepared_statements = value;
+    }
     if let Some(value) = reader.raw("LEADER_ELECTION_DATABASE_URL") {
-        // It may carry a password; never copy it.
+        // It may carry a password; never copy it. A credential-free URL is kept literally.
         if value.contains('@') {
             extracted.push("LEADER_ELECTION_DATABASE_URL".to_owned());
             problems.push(ConfigProblem::warning(
@@ -950,10 +1399,10 @@ fn import_database(
                 "secrets.LEADER_ELECTION_DATABASE_URL",
                 "LEADER_ELECTION_DATABASE_URL contains credentials; its value was not copied",
             ));
+            config.database.leader_election_url =
+                Some("secret:leader_election_database_url".to_owned());
         } else {
-            config
-                .extra
-                .insert("LEADER_ELECTION_DATABASE_URL".to_owned(), value);
+            config.database.leader_election_url = Some(value);
         }
     }
     if config.database.mode == DatabaseMode::Managed {
@@ -995,12 +1444,71 @@ fn apply_database_url(config: &mut PgctlConfig, raw: &str) {
     }
 }
 
+fn import_audit_and_log(
+    reader: &mut Reader<'_>,
+    config: &mut PgctlConfig,
+    problems: &mut Vec<ConfigProblem>,
+    extracted: &mut Vec<String>,
+) {
+    if let Some(value) = take_bool(reader, "AUDIT_DB_MANAGE_VIA_SSH", problems) {
+        config.audit_database.manage_via_ssh = value;
+    }
+    if let Some(value) = reader.raw("AUDIT_DB_NAME") {
+        config.audit_database.name = value;
+    }
+    if let Some(value) = reader.raw("AUDIT_DB_USER") {
+        config.audit_database.user = value;
+    }
+    if let Some(value) = take_secret(reader, "AUDIT_DB_PASSWORD", extracted) {
+        config.audit_database.password = Some(value);
+    }
+    if let Some(value) = reader.raw("AUDIT_DB_SSH_USER") {
+        config.audit_database.ssh_user = value;
+    }
+    if let Some(value) = take_port(reader, "AUDIT_DB_SSH_PORT", problems) {
+        config.audit_database.ssh_port = value;
+    }
+    if let Some(value) = take_bool(reader, "LOG_DB_MANAGE_VIA_SSH", problems) {
+        config.log_database.manage_via_ssh = value;
+    }
+    if let Some(value) = reader.raw("LOG_DB_NAME") {
+        config.log_database.name = value;
+    }
+    if let Some(value) = reader.raw("LOG_DB_USER") {
+        config.log_database.user = value;
+    }
+    if let Some(value) = take_secret(reader, "LOG_DB_PASSWORD", extracted) {
+        config.log_database.password = Some(value);
+    }
+    if let Some(value) = reader.raw("LOG_DB_SSH_USER") {
+        config.log_database.ssh_user = value;
+    }
+    if let Some(value) = take_port(reader, "LOG_DB_SSH_PORT", problems) {
+        config.log_database.ssh_port = value;
+    }
+    if let Some(value) = take_u16(reader, "LOG_RETENTION_MONTHS", problems) {
+        config.log_database.retention_months = value;
+    }
+}
+
 fn import_redis(
     reader: &mut Reader<'_>,
     config: &mut PgctlConfig,
     problems: &mut Vec<ConfigProblem>,
     extracted: &mut Vec<String>,
 ) {
+    if let Some(value) = take_bool(reader, "REDIS_MANAGE_VIA_SSH", problems) {
+        config.redis.manage_via_ssh = value;
+    }
+    if let Some(value) = reader.raw("REDIS_SSH_USER") {
+        config.redis.ssh_user = value;
+    }
+    if let Some(value) = take_port(reader, "REDIS_SSH_PORT", problems) {
+        config.redis.ssh_port = value;
+    }
+    if let Some(value) = reader.raw("REDIS_MAXMEMORY") {
+        config.redis.maxmemory = value;
+    }
     if let Some(value) = take_secret(reader, "REDIS_PASSWORD", extracted) {
         config.redis.password = Some(value);
     }
@@ -1057,6 +1565,12 @@ fn import_backup(
 ) {
     if let Some(value) = take_bool(reader, "BACKUP_ENABLED", problems) {
         config.services.backup.enabled = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_SSH_USER") {
+        config.backup.ssh_user = value;
+    }
+    if let Some(value) = take_port(reader, "BACKUP_SSH_PORT", problems) {
+        config.backup.ssh_port = value;
     }
     if let Some(value) = reader.raw("BACKUP_ENGINE_MODE") {
         config.backup.engine = match value.to_ascii_lowercase().as_str() {
@@ -1117,7 +1631,116 @@ fn import_backup(
     if let Some(value) = take_secret(reader, "BACKUP_PRIMARY_S3_SECRET_KEY", extracted) {
         config.backup.secret_key = Some(value);
     }
-    let _ = take_secret(reader, "BACKUP_ENCRYPTION_KEY_HEX", extracted);
+    if let Some(value) = take_secret(reader, "BACKUP_ENCRYPTION_KEY_HEX", extracted) {
+        config.backup.encryption_key = Some(value);
+    }
+    if let Some(value) = reader.raw("BACKUP_COMPRESSION") {
+        config.backup.compression = match value.to_ascii_lowercase().as_str() {
+            "zstd" => BackupCompression::Zstd,
+            "lz4" => BackupCompression::Lz4,
+            "lzma" => BackupCompression::Lzma,
+            "brotli" => BackupCompression::Brotli,
+            "none" => BackupCompression::Uncompressed,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "BACKUP_COMPRESSION",
+                    format!("'{other}' must be zstd, lz4, lzma, brotli or none"),
+                ));
+                config.backup.compression
+            }
+        };
+    }
+    if let Some(value) = take_u32(reader, "BACKUP_DAEMON_TIMEOUT_MS", problems) {
+        config.backup.daemon_timeout_ms = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_MINIO_DATA_DIR") {
+        config.backup.minio.data_dir = value;
+    }
+    if let Some(value) = take_port(reader, "BACKUP_MINIO_CONSOLE_PORT", problems) {
+        config.backup.minio.console_port = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_MINIO_BINARY_URL") {
+        config.backup.minio.binary_url = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_MINIO_VERSION") {
+        config.backup.minio.version = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_CORE_S3_PREFIX") {
+        config.backup.core_s3_prefix = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_AUDIT_S3_PREFIX") {
+        config.backup.audit_s3_prefix = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_SECONDARY_SSH_TARGET") {
+        config.backup.secondary_ssh_target = value;
+    }
+    if let Some(value) = take_bool(reader, "BACKUP_SECONDARY_MIRROR_DELETE", problems) {
+        config.backup.secondary_mirror_delete = value;
+    }
+    if let Some(value) = take_u32(reader, "BACKUP_ALERT_LAG_SECONDS", problems) {
+        config.backup.alert_lag_seconds = value;
+    }
+    if let Some(value) = take_bool(reader, "BACKUP_SCHEDULER_ENABLED", problems) {
+        config.backup.scheduler_enabled = value;
+    }
+    if let Some(value) = take_u32(reader, "BACKUP_SCHEDULER_TICK_MS", problems) {
+        config.backup.scheduler_tick_ms = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_DAEMON_BIND_HOST") {
+        config.backup.daemon_bind_host = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_DAEMON_CERT_DIR") {
+        config.backup.daemon_cert_dir = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_CATALOG_PATH") {
+        config.backup.catalog_path = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_PGPASSFILE") {
+        config.backup.pgpassfile = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_SCRATCH_DIR") {
+        config.backup.scratch_dir = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_SCRATCH_AUDIT_DIR") {
+        config.backup.scratch_audit_dir = Some(value);
+    }
+    if let Some(value) = take_port(reader, "BACKUP_SCRATCH_PORT", problems) {
+        config.backup.scratch_port = value;
+    }
+    if let Some(value) = take_port(reader, "BACKUP_SCRATCH_AUDIT_PORT", problems) {
+        config.backup.scratch_audit_port = value;
+    }
+    if let Some(value) = take_u32(reader, "BACKUP_COMMAND_TIMEOUT_MS", problems) {
+        config.backup.command_timeout_ms = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_WALG_BIN") {
+        config.backup.walg_bin = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_WALG_VERSION") {
+        config.backup.walg_version = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_WALG_ASSET") {
+        config.backup.walg_asset = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_WALG_SHA256") {
+        config.backup.walg_sha256 = Some(value);
+    }
+    if let Some(value) = reader.raw("BACKUP_BARMAN_BIN") {
+        config.backup.barman_bin = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_BARMAN_CLOUD_BIN") {
+        config.backup.barman_cloud_bin = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_BARMAN_VERSION") {
+        config.backup.barman_version = value;
+    }
+    if let Some(value) = reader.raw("BARMAN_AUDIT_SERVER") {
+        config.backup.barman_audit_server = value;
+    }
+    if let Some(value) = reader.raw("BACKUP_REDIS_CLI_BIN") {
+        config.backup.redis_cli_bin = value;
+    }
     if let Some(value) = reader.raw("BACKUP_FULL_CRON") {
         config.backup.schedule.full = value;
     }
@@ -1148,9 +1771,16 @@ fn import_object_storage(
         config.services.object_storage.enabled = value;
     }
     if let Some(value) = take_bool(reader, "OBJECT_STORAGE_MANAGE_VIA_SSH", problems) {
+        config.object_storage.manage_via_ssh = value;
         if value {
             config.services.object_storage.enabled = true;
         }
+    }
+    if let Some(value) = reader.raw("OBJECT_STORAGE_SSH_USER") {
+        config.object_storage.ssh_user = value;
+    }
+    if let Some(value) = take_port(reader, "OBJECT_STORAGE_SSH_PORT", problems) {
+        config.object_storage.ssh_port = value;
     }
     if let Some(value) = take_port(reader, "OBJECT_STORAGE_DAEMON_PORT", problems) {
         config.services.object_storage.port = value;
@@ -1179,12 +1809,19 @@ fn import_object_storage(
     if let Some(value) = take_u32(reader, "OBJECT_STORAGE_GC_GRACE_HOURS", problems) {
         config.object_storage.gc_grace_hours = value;
     }
+    if let Some(value) = reader.raw("OBJECT_STORAGE_DAEMON_CERT_DIR") {
+        config.object_storage.daemon_cert_dir = value;
+    }
+    if let Some(value) = take_u32(reader, "OBJECT_STORAGE_DAEMON_TIMEOUT_MS", problems) {
+        config.object_storage.daemon_timeout_ms = value;
+    }
 }
 
 fn import_services(
     reader: &mut Reader<'_>,
     config: &mut PgctlConfig,
     problems: &mut Vec<ConfigProblem>,
+    extracted: &mut Vec<String>,
 ) {
     if let Some(value) = take_port(reader, "CORE_PORT", problems) {
         config.services.core.port = value;
@@ -1198,11 +1835,35 @@ fn import_services(
     if let Some(value) = take_port(reader, "ADMIN_NGINX_LAN_PORT", problems) {
         config.services.edges.admin.nginx_port = value;
     }
+    if let Some(value) = take_bool(reader, "ADMIN_SSL", problems) {
+        config.services.edges.admin.ssl = value;
+    }
+    if let Some(value) = reader.raw("ADMIN_REMOTE_DIR") {
+        config.services.edges.admin.remote_dir = value;
+    }
+    if let Some(value) = take_bool(reader, "ADMIN_SHOW_CHECKLISTS", problems) {
+        config.services.edges.admin.show_checklists = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST", problems) {
+        config.services.edges.admin.show_snapshot_export_checklist = value;
+    }
+    if let Some(value) = take_bool(reader, "ADMIN_SHOW_HELP_PANELS", problems) {
+        config.services.edges.admin.show_help_panels = value;
+    }
     if let Some(value) = take_port(reader, "MERCHANT_BACK_PORT", problems) {
         config.services.edges.merchant.port = value;
     }
+    if let Some(value) = take_port(reader, "MERCHANT_HTTP_PORT", problems) {
+        config.services.edges.merchant.http_port = value;
+    }
     if let Some(value) = take_port(reader, "MERCHANT_HTTPS_PORT", problems) {
         config.services.edges.merchant.nginx_port = value;
+    }
+    if let Some(value) = take_bool(reader, "MERCHANT_LAN_SSL", problems) {
+        config.services.edges.merchant.lan_ssl = value;
+    }
+    if let Some(value) = reader.raw("MERCHANT_REMOTE_DIR") {
+        config.services.edges.merchant.remote_dir = value;
     }
     if let Some(value) = take_port(reader, "MERCHANT_LAN_PORT", problems) {
         config.services.edges.merchant.lan_port = if value == 0 { None } else { Some(value) };
@@ -1210,11 +1871,23 @@ fn import_services(
     if let Some(value) = take_port(reader, "CHECKOUT_BACK_PORT", problems) {
         config.services.edges.checkout.port = value;
     }
+    if let Some(value) = take_port(reader, "CHECKOUT_HTTP_PORT", problems) {
+        config.services.edges.checkout.http_port = value;
+    }
     if let Some(value) = take_port(reader, "CHECKOUT_HTTPS_PORT", problems) {
         config.services.edges.checkout.nginx_port = value;
     }
+    if let Some(value) = take_bool(reader, "CHECKOUT_LAN_SSL", problems) {
+        config.services.edges.checkout.lan_ssl = value;
+    }
+    if let Some(value) = reader.raw("CHECKOUT_REMOTE_DIR") {
+        config.services.edges.checkout.remote_dir = value;
+    }
     if let Some(value) = take_port(reader, "CHECKOUT_LAN_PORT", problems) {
         config.services.edges.checkout.lan_port = if value == 0 { None } else { Some(value) };
+    }
+    if let Some(value) = take_u32(reader, "PAY_RATE_LIMIT_MAX", problems) {
+        config.services.edges.checkout.pay_rate_limit_max = value;
     }
     if let Some(value) = take_bool(reader, "FAKE_RAILS_ENABLED", problems) {
         config.services.fake_rails.enabled = value;
@@ -1231,23 +1904,69 @@ fn import_services(
     if let Some(value) = reader.raw("FAKE_RAILS_DOMAIN") {
         config.services.fake_rails.public_host = Some(value);
     }
+    if let Some(value) = reader.raw("FAKE_RAILS_REMOTE_DIR") {
+        config.services.fake_rails.remote_dir = value;
+    }
+    if let Some(value) = take_bool(reader, "FAKE_RAILS_SSL", problems) {
+        config.services.fake_rails.ssl = value;
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_SSL_MODE") {
+        config.services.fake_rails.ssl_mode = match value.to_ascii_lowercase().as_str() {
+            "certbot" => TlsMode::Certbot,
+            "custom" => TlsMode::Custom,
+            "self_signed" | "self-signed" => TlsMode::SelfSigned,
+            other => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    "FAKE_RAILS_SSL_MODE",
+                    format!("'{other}' must be certbot, custom or self_signed"),
+                ));
+                config.services.fake_rails.ssl_mode
+            }
+        };
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_PUBLIC_BASE_URL") {
+        config.services.fake_rails.public_base_url = value;
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_ALLOWED_CIDRS") {
+        config.services.fake_rails.allowed_cidrs = split_list(&value);
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_ALLOWED_HOSTS") {
+        config.services.fake_rails.allowed_hosts = split_list(&value);
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_ADMIN_USER") {
+        config.services.fake_rails.admin_user = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_ADMIN_PASSWORD", extracted) {
+        config.services.fake_rails.admin_password = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_JWT_SECRET", extracted) {
+        config.services.fake_rails.jwt_secret = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_SEEDER_TOKEN", extracted) {
+        config.services.fake_rails.seeder_token = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "FAKE_RAILS_CONTROL_TOKEN", extracted) {
+        config.services.fake_rails.control_token = Some(value);
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_SSH_HOST") {
+        config.services.fake_rails.ssh_host = Some(value);
+    }
+    if let Some(value) = take_port(reader, "FAKE_RAILS_SSH_PORT", problems) {
+        config.services.fake_rails.ssh_port = value;
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_SSH_USER") {
+        config.services.fake_rails.ssh_user = value;
+    }
+    if let Some(value) = reader.raw("FAKE_RAILS_PRIVATE_IP") {
+        config.services.fake_rails.private_ip = Some(value);
+    }
     // Every service starts on the TS implementation until the port says otherwise.
     config.services.core.implementation = ImplKind::Ts;
     config.services.edges.implementation = ImplKind::Ts;
     config.services.fake_rails.implementation = ImplKind::Ts;
     config.services.backup.implementation = ImplKind::Ts;
     config.services.object_storage.implementation = ImplKind::Ts;
-}
-
-fn import_fake_rails_secrets(reader: &mut Reader<'_>, extracted: &mut Vec<String>) {
-    for key in [
-        "FAKE_RAILS_ADMIN_PASSWORD",
-        "FAKE_RAILS_JWT_SECRET",
-        "FAKE_RAILS_SEEDER_TOKEN",
-        "FAKE_RAILS_CONTROL_TOKEN",
-    ] {
-        let _ = take_secret(reader, key, extracted);
-    }
 }
 
 fn import_sandbox_and_seed(
@@ -1260,6 +1979,9 @@ fn import_sandbox_and_seed(
     }
     if let Some(value) = reader.raw("SANDBOX_DB_NAME") {
         config.sandbox.db_name = value;
+    }
+    if let Some(value) = reader.raw("SANDBOX_REMOTE_DIR") {
+        config.sandbox.remote_dir = value;
     }
     if let Some(value) = reader.raw("SANDBOX_NODE") {
         match parse_node_list(&value) {
@@ -1286,6 +2008,15 @@ fn import_sandbox_and_seed(
     if let Some(value) = take_bool(reader, "RUN_SYNTHETIC_HISTORY_SEED", problems) {
         config.seed.run_synthetic = value;
     }
+    if let Some(value) = take_bool(reader, "SEED_FAKE_RAILS_BLUEPRINTS", problems) {
+        config.seed.fake_rails_blueprints = value;
+    }
+    if let Some(value) = reader.raw("SYNTHETIC_SEED_KEY") {
+        config.seed.key = value;
+    }
+    if let Some(value) = reader.raw("SYNTHETIC_YEARS_SPAN") {
+        config.seed.years_span = value;
+    }
     if let Some(value) = reader.raw("SYNTHETIC_SEED_PROFILE") {
         config.seed.profile = match value.to_ascii_uppercase().as_str() {
             "COMPACT" => SeedProfile::Compact,
@@ -1311,28 +2042,13 @@ fn import_hosts(
 ) {
     // Tier SSH users apply to every node of the array (the TS grammar carries no user).
     let core_user = reader.peek("CORE_SSH_USER").unwrap_or("ubuntu").to_owned();
-    let pg_user = reader.peek("PG_SSH_USER").unwrap_or("ubuntu").to_owned();
-    let redis_user = reader.peek("REDIS_SSH_USER").unwrap_or("ubuntu").to_owned();
-    let audit_user = reader
-        .peek("AUDIT_DB_SSH_USER")
-        .unwrap_or("ubuntu")
-        .to_owned();
-    let log_user = reader
-        .peek("LOG_DB_SSH_USER")
-        .unwrap_or("ubuntu")
-        .to_owned();
-    let backup_user = reader
-        .peek("BACKUP_SSH_USER")
-        .unwrap_or("ubuntu")
-        .to_owned();
-    let object_user = reader
-        .peek("OBJECT_STORAGE_SSH_USER")
-        .unwrap_or("ubuntu")
-        .to_owned();
-    let fake_rails_user = reader
-        .peek("FAKE_RAILS_SSH_USER")
-        .unwrap_or("ubuntu")
-        .to_owned();
+    let pg_user = config.database.pg_ssh_user.clone();
+    let redis_user = config.redis.ssh_user.clone();
+    let audit_user = config.audit_database.ssh_user.clone();
+    let log_user = config.log_database.ssh_user.clone();
+    let backup_user = config.backup.ssh_user.clone();
+    let object_user = config.object_storage.ssh_user.clone();
+    let fake_rails_user = config.services.fake_rails.ssh_user.clone();
 
     // The primary node also carries the database endpoint and, with PgBouncer, the pooler role.
     if let Some(value) = reader.raw("PG_PRIMARY_NODE") {
@@ -1807,30 +2523,33 @@ EMPTY=
     fn unmapped_keys_land_in_extra_with_a_warning() {
         let outcome = import_env_detailed(&env(&[
             ("DEPLOY_ENV", "development"),
-            ("ADMIN_SHOW_HELP_PANELS", "true"),
+            ("ADMIN_SHOW_HELP_PANELS", "false"),
             ("ROLLING_BATCH_SIZE", "2"),
+            ("FUTURE_ADMIN_FLAG", "true"),
         ]));
+        // Formerly untyped keys are now typed fields, not `[extra]` values.
+        assert!(!outcome.config.services.edges.admin.show_help_panels);
+        assert_eq!(outcome.config.deployment.rolling_batch_size, 2);
         assert_eq!(
             outcome
                 .config
                 .extra
-                .get("ADMIN_SHOW_HELP_PANELS")
+                .get("FUTURE_ADMIN_FLAG")
                 .map(String::as_str),
             Some("true")
         );
         assert!(outcome.problems.iter().any(|problem| {
-            problem.code == codes::UNMAPPED && problem.path == "extra.ADMIN_SHOW_HELP_PANELS"
+            problem.code == codes::UNMAPPED && problem.path == "extra.FUTURE_ADMIN_FLAG"
         }));
-        assert!(outcome.unmapped.contains(&"ROLLING_BATCH_SIZE".to_owned()));
 
-        // Lossless: `[extra]` survives the TOML round trip, so an import drops nothing.
+        // Lossless: `[extra]` survives the TOML round trip, so an unknown future key drops nothing.
         let text = toml::to_string_pretty(&outcome.config).expect("serialisable");
         assert!(text.contains("[extra]"), "{text}");
         let parsed: PgctlConfig = toml::from_str(&text).expect("parsable");
         assert_eq!(parsed, outcome.config);
         assert_eq!(
-            parsed.extra.get("ROLLING_BATCH_SIZE").map(String::as_str),
-            Some("2")
+            parsed.extra.get("FUTURE_ADMIN_FLAG").map(String::as_str),
+            Some("true")
         );
     }
 
@@ -1861,16 +2580,30 @@ EMPTY=
             );
         }
 
-        // Shrink-only baseline: keys with no typed home. The import is lossless because they are
-        // written verbatim under `[extra]`; mapping one is a win, adding one needs a decision.
-        // Shrink-only: a key may leave this baseline (mapped, or no longer in the example), but
-        // no new key may become untyped without a decision.
-        for key in &outcome.unmapped {
+        // No example key may be untyped: the former `[extra]` baseline (99 keys) is closed. A new
+        // example key must be mapped or added to the allow-list below with a reason.
+        assert!(
+            outcome.unmapped.is_empty(),
+            "example keys without a typed home: {:?}",
+            outcome.unmapped
+        );
+        for (key, reason) in UNTYPED_ALLOW_LIST {
             assert!(
-                UNMAPPED_BASELINE.contains(&key.as_str()),
-                "{key} is a new untyped key; map it or add it to UNMAPPED_BASELINE"
+                outcome
+                    .unmapped
+                    .iter()
+                    .any(|entry| entry.as_str() == *key),
+                "{key} is allowed to stay untyped ({reason}) but is no longer untyped"
             );
         }
+        assert!(
+            !outcome
+                .problems
+                .iter()
+                .any(|problem| problem.code == codes::SECRET_EXTRACTED),
+            "an example secret has no typed home: {:?}",
+            outcome.problems
+        );
 
         // Secret values never reach the document.
         let toml = toml::to_string_pretty(&outcome.config).expect("serialisable");
@@ -1890,111 +2623,270 @@ EMPTY=
         assert_eq!(reloaded, outcome.config);
     }
 
-    /// `deploy/deploy.env.example` keys with no typed home (2026-11-29). They are preserved
-    /// verbatim under `[extra]`; shrinking this baseline is the D0-T02 coverage work. Tier SSH
-    /// users are listed because the importer only peeks at them, and the fake-rails SSH fields
-    /// are listed because that tier is disabled in the example (so its legacy host is never read).
-    const UNMAPPED_BASELINE: &[&str] = &[
-        "ADMIN_REMOTE_DIR",
-        "ADMIN_SHOW_CHECKLISTS",
-        "ADMIN_SHOW_HELP_PANELS",
-        "ADMIN_SSL",
-        "AUDIT_DB_MANAGE_VIA_SSH",
-        "AUDIT_DB_NAME",
-        "AUDIT_DB_SSH_PORT",
-        "AUDIT_DB_SSH_USER",
-        "AUDIT_DB_USER",
-        "BACKUP_ALERT_LAG_SECONDS",
-        "BACKUP_BARMAN_BIN",
-        "BACKUP_BARMAN_CLOUD_BIN",
-        "BACKUP_BARMAN_VERSION",
-        "BACKUP_CATALOG_PATH",
-        "BACKUP_COMMAND_TIMEOUT_MS",
-        "BACKUP_COMPRESSION",
-        "BACKUP_DAEMON_CERT_DIR",
-        "BACKUP_DAEMON_TIMEOUT_MS",
-        "BACKUP_MINIO_CONSOLE_PORT",
-        "BACKUP_MINIO_DATA_DIR",
-        "BACKUP_MINIO_VERSION",
-        "BACKUP_PGPASSFILE",
-        "BACKUP_REDIS_CLI_BIN",
-        "BACKUP_SCHEDULER_ENABLED",
-        "BACKUP_SCHEDULER_TICK_MS",
-        "BACKUP_SCRATCH_AUDIT_PORT",
-        "BACKUP_SCRATCH_DIR",
-        "BACKUP_SCRATCH_PORT",
-        "BACKUP_SECONDARY_SSH_TARGET",
-        "BACKUP_SSH_PORT",
-        "BACKUP_SSH_USER",
-        "BACKUP_WALG_BIN",
-        "BACKUP_WALG_VERSION",
-        "BASE_CURRENCY",
-        "BUN_VERSION",
-        "CHECKOUT_HTTP_PORT",
-        "CHECKOUT_LAN_SSL",
-        "CHECKOUT_REMOTE_DIR",
-        "CHECKOUT_SSL_CERT_PATH",
-        "CHECKOUT_SSL_KEY_PATH",
-        "COMMUNICATION_BOOTSTRAP_ENABLED",
-        "COMMUNICATION_EMAIL_ENABLED",
-        "COMMUNICATION_SMS_ENABLED",
-        "CORE_REMOTE_DIR",
-        "DB_MANAGE_VIA_SSH",
-        "FAKE_RAILS_ADMIN_USER",
-        "FAKE_RAILS_ALLOWED_CIDRS",
-        "FAKE_RAILS_ALLOWED_HOSTS",
-        "FAKE_RAILS_PRIVATE_IP",
-        "FAKE_RAILS_PUBLIC_BASE_URL",
-        "FAKE_RAILS_REMOTE_DIR",
-        "FAKE_RAILS_SSH_HOST",
-        "FAKE_RAILS_SSH_PORT",
-        "FAKE_RAILS_SSH_USER",
-        "FAKE_RAILS_SSL",
-        "FAKE_RAILS_SSL_MODE",
-        "GATEWAY_TIMEZONE",
-        "GOOGLE_AUTH_ENABLED",
-        "IS_TEST_SERVER",
-        "KMS_MASTER_KEY_ID",
-        "KYB_RESCAN_DAYS",
-        "KYB_SCANNER_MODE",
-        "LOG_DB_MANAGE_VIA_SSH",
-        "LOG_DB_NAME",
-        "LOG_DB_SSH_PORT",
-        "LOG_DB_SSH_USER",
-        "LOG_DB_USER",
-        "LOG_RETENTION_MONTHS",
-        "MERCHANT_HTTP_PORT",
-        "MERCHANT_LAN_SSL",
-        "MERCHANT_REMOTE_DIR",
-        "MERCHANT_SSL_CERT_PATH",
-        "MERCHANT_SSL_KEY_PATH",
-        "OBJECT_STORAGE_DAEMON_CERT_DIR",
-        "OBJECT_STORAGE_DAEMON_TIMEOUT_MS",
-        "OBJECT_STORAGE_SSH_PORT",
-        "OBJECT_STORAGE_SSH_USER",
-        "PGBOUNCER_DEFAULT_POOL_SIZE",
-        "PGBOUNCER_MAX_CLIENT_CONN",
-        "PGBOUNCER_MAX_PREPARED_STATEMENTS",
-        "PG_SSH_PORT",
-        "PG_SSH_USER",
-        "PG_VERSION",
-        "REDIS_MANAGE_VIA_SSH",
-        "REDIS_MAXMEMORY",
-        "REDIS_SSH_PORT",
-        "REDIS_SSH_USER",
-        "ROLLING_BATCH_SIZE",
-        "SANDBOX_REMOTE_DIR",
-        "SEED_FAKE_RAILS_BLUEPRINTS",
-        "SMS_TIMEOUT_MS",
-        "SMTP_ALLOW_INSECURE",
-        "SMTP_FROM_NAME",
-        "SMTP_PORT",
-        "SMTP_SECURITY",
-        "SMTP_TIMEOUT_MS",
-        "STORAGE_SHARD_COUNT",
-        "SYNTHETIC_SEED_KEY",
-        "SYNTHETIC_YEARS_SPAN",
-    ];
+    /// Every key that used to land in `[extra]` is now read into a typed field with the TS default
+    /// or the value from `deploy/deploy.env.example`.
+    #[test]
+    fn formerly_untyped_example_keys_are_typed() {
+        let outcome = import_env_detailed(&parse_env_source(&example_source()));
+        let config = &outcome.config;
+
+        assert_eq!(config.deployment.rolling_batch_size, 1);
+        assert_eq!(config.deployment.bun_version, "1.4.4");
+        assert_eq!(config.deployment.bun_sha256, None);
+
+        let core = &config.services.core;
+        assert_eq!(core.remote_dir, "/var/www/pg-core");
+        assert_eq!(core.storage_shard_count, 16);
+        assert_eq!(core.read_replica_max_lag_ms, 2_000);
+        assert_eq!(core.kyb_scanner_mode, KybScannerMode::Eicar);
+        assert_eq!(core.kyb_rescan_days, 30);
+        assert_eq!(core.base_currency, "LYD");
+        assert_eq!(core.gateway_timezone, "Africa/Tripoli");
+        assert!(!core.is_test_server);
+        assert_eq!(core.kms_master_key_id, "v1");
+        assert_eq!(
+            core.kms_master_key.as_deref(),
+            Some("secret:kms_master_key")
+        );
+
+        let admin = &config.services.edges.admin;
+        assert!(admin.ssl);
+        assert_eq!(admin.remote_dir, "/var/www/pg-admin");
+        assert_eq!(admin.show_checklists, Some(true));
+        assert!(admin.show_snapshot_export_checklist);
+        assert!(admin.show_help_panels);
+        let merchant = &config.services.edges.merchant;
+        assert_eq!(merchant.http_port, 80);
+        assert!(merchant.lan_ssl);
+        assert_eq!(merchant.remote_dir, "/var/www/pg-merchant");
+        assert_eq!(
+            merchant.ssl_cert_path.as_deref(),
+            Some("/etc/letsencrypt/live/merchant.yourdomain.ly/fullchain.pem")
+        );
+        assert_eq!(
+            merchant.ssl_key_path.as_deref(),
+            Some("/etc/letsencrypt/live/merchant.yourdomain.ly/privkey.pem")
+        );
+        let checkout = &config.services.edges.checkout;
+        assert_eq!(checkout.http_port, 80);
+        assert!(checkout.lan_ssl);
+        assert_eq!(checkout.remote_dir, "/var/www/pg-checkout");
+        assert_eq!(checkout.pay_rate_limit_max, 120);
+
+        let fake_rails = &config.services.fake_rails;
+        assert_eq!(fake_rails.remote_dir, "/var/www/pg-fake-rails");
+        assert!(!fake_rails.ssl);
+        assert_eq!(fake_rails.ssl_mode, TlsMode::SelfSigned);
+        assert_eq!(
+            fake_rails.public_base_url,
+            "http://10.10.0.60:8444"
+        );
+        assert_eq!(fake_rails.allowed_cidrs.len(), 3);
+        assert_eq!(fake_rails.allowed_hosts.len(), 4);
+        assert_eq!(fake_rails.admin_user.as_deref(), Some("tester_admin"));
+        assert_eq!(
+            fake_rails.admin_password.as_deref(),
+            Some("secret:fake_rails_admin_password")
+        );
+        assert_eq!(
+            fake_rails.control_token, None,
+            "an empty example value keeps the TS optional default"
+        );
+        assert_eq!(fake_rails.ssh_host.as_deref(), Some("10.10.0.60"));
+        assert_eq!(fake_rails.ssh_port, 22);
+        assert_eq!(fake_rails.ssh_user, "ubuntu");
+        assert_eq!(fake_rails.private_ip.as_deref(), Some("10.10.0.60"));
+
+        let database = &config.database;
+        assert!(database.legacy_manage_via_ssh);
+        assert_eq!(database.pg_version, "18");
+        assert_eq!(database.pg_ssh_user, "ubuntu");
+        assert_eq!(database.pg_ssh_port, 22);
+        assert_eq!(database.pg_io_method, PgIoMethod::Worker);
+        assert_eq!(database.pg_ram_gb, None);
+        assert!(!database.pg_replica_rebuild);
+        assert_eq!(database.pgbouncer_default_pool_size, 50);
+        assert_eq!(database.pgbouncer_max_client_conn, 2_000);
+        assert_eq!(database.pgbouncer_max_prepared_statements, 256);
+
+        let audit = &config.audit_database;
+        assert!(!audit.manage_via_ssh);
+        assert_eq!(audit.name, "pg_audit_db");
+        assert_eq!(audit.user, "gw_audit_writer");
+        assert_eq!(
+            audit.password.as_deref(),
+            Some("secret:audit_db_password")
+        );
+        assert_eq!(audit.ssh_user, "ubuntu");
+        assert_eq!(audit.ssh_port, 22);
+        let log = &config.log_database;
+        assert_eq!(log.name, "pg_logs_db");
+        assert_eq!(log.user, "gw_log_writer");
+        assert_eq!(log.retention_months, 12);
+
+        assert!(!config.redis.manage_via_ssh);
+        assert_eq!(config.redis.maxmemory, "4gb");
+        assert_eq!(config.redis.ssh_user, "ubuntu");
+        assert_eq!(config.redis.ssh_port, 22);
+
+        let backup = &config.backup;
+        assert_eq!(backup.daemon_timeout_ms, 15_000);
+        assert_eq!(backup.compression, BackupCompression::Zstd);
+        assert_eq!(backup.minio.data_dir, "/var/lib/minio/data");
+        assert_eq!(backup.minio.console_port, 9001);
+        assert_eq!(backup.minio.version, "latest");
+        assert_eq!(backup.secondary_ssh_target, "backup-vault@198.51.100.99:/mnt/offsite-vault/pg");
+        assert_eq!(backup.alert_lag_seconds, 300);
+        assert!(backup.scheduler_enabled);
+        assert_eq!(backup.scheduler_tick_ms, 30_000);
+        assert_eq!(backup.daemon_cert_dir, "/var/lib/pg-backup/shared/certs");
+        assert_eq!(backup.catalog_path, "/var/lib/pg-backup/catalog.json");
+        assert_eq!(backup.pgpassfile, "/var/lib/pg-backup/.pgpass");
+        assert_eq!(backup.scratch_port, 55432);
+        assert_eq!(backup.scratch_audit_port, 55433);
+        assert_eq!(backup.command_timeout_ms, 1_800_000);
+        assert_eq!(backup.walg_bin, "wal-g");
+        assert_eq!(backup.walg_version, "3.0.9");
+        assert_eq!(backup.barman_version, "3.10.1");
+        assert_eq!(backup.redis_cli_bin, "redis-cli");
+        assert_eq!(backup.encryption_key, None, "an empty key is not a reference");
+        assert_eq!(backup.ssh_user, "ubuntu");
+        assert_eq!(backup.ssh_port, 22);
+
+        let object = &config.object_storage;
+        assert_eq!(
+            object.daemon_cert_dir,
+            "/var/lib/pg-object-storage/shared/certs"
+        );
+        assert_eq!(object.daemon_timeout_ms, 30_000);
+        assert_eq!(object.ssh_user, "ubuntu");
+        assert_eq!(object.ssh_port, 22);
+
+        let communication = &config.communication;
+        assert!(communication.bootstrap_enabled);
+        assert!(!communication.email_enabled);
+        assert_eq!(communication.smtp.port, 587);
+        assert_eq!(communication.smtp.security, SmtpSecurity::Starttls);
+        assert_eq!(communication.smtp.from_name, "Payment Gateway");
+        assert_eq!(communication.smtp.timeout_ms, 10_000);
+        assert!(!communication.smtp.allow_insecure);
+        assert!(!communication.sms_enabled);
+        assert_eq!(communication.sms.timeout_ms, 10_000);
+        assert!(!communication.google.enabled);
+
+        assert_eq!(config.sandbox.remote_dir, "/var/www/pg-core-sandbox");
+        assert!(config.seed.fake_rails_blueprints);
+        assert_eq!(config.seed.key, "libya-pg-2023-2026");
+        assert_eq!(config.seed.years_span, "3.5");
+    }
+
+    #[test]
+    fn communication_and_tier_secrets_are_referenced_and_never_stored() {
+        let outcome = import_env_detailed(&env(&[
+            ("COMMUNICATION_EMAIL_ENABLED", "true"),
+            ("SMTP_HOST", "smtp.example.ly"),
+            ("SMTP_FROM_EMAIL", "gateway@example.ly"),
+            ("SMTP_USER", "smtp-user"),
+            ("SMTP_PASSWORD", "Zx9#mQ2vLx7$Rw4nZt8B"),
+            ("COMMUNICATION_SMS_ENABLED", "true"),
+            ("SMS_WEBHOOK_URL", "https://sms.example.ly/send"),
+            ("SMS_WEBHOOK_SECRET", "Kf9mQ2vLx7Rw4nZt8BQq"),
+            ("GOOGLE_AUTH_ENABLED", "true"),
+            ("GOOGLE_CLIENT_ID", "client.apps.googleusercontent.com"),
+            ("GOOGLE_CLIENT_SECRET", "Gc9mQ2vLx7Rw4nZt8B"),
+            ("GOOGLE_REDIRECT_URI", "https://merchant.example.ly/auth/google/callback"),
+            ("AUDIT_DB_PASSWORD", "Aud9mQ2vLx7Rw4nZt8B"),
+            ("LOG_DB_PASSWORD", "Log9mQ2vLx7Rw4nZt8B"),
+            ("PG_MANAGE_VIA_SSH", "true"),
+            ("PG_PRIMARY_NODE", "pg-pri@10.0.0.21:22:10.0.0.21:5432"),
+            ("PG_SUDO_PASSWORD", "Sudo9mQ2vLx7Rw4nZt8B"),
+        ]));
+        let config = &outcome.config;
+        assert_eq!(
+            config.communication.smtp.password.as_deref(),
+            Some("secret:smtp_password")
+        );
+        assert_eq!(
+            config.communication.sms.webhook_secret.as_deref(),
+            Some("secret:sms_webhook_secret")
+        );
+        assert_eq!(
+            config.communication.google.client_secret.as_deref(),
+            Some("secret:google_client_secret")
+        );
+        assert_eq!(
+            config.audit_database.password.as_deref(),
+            Some("secret:audit_db_password")
+        );
+        assert_eq!(
+            config.log_database.password.as_deref(),
+            Some("secret:log_db_password")
+        );
+        let toml = toml::to_string_pretty(config).expect("serialisable");
+        for secret in [
+            "Zx9#mQ2vLx7",
+            "Kf9mQ2vLx7Rw4nZt8BQq",
+            "Gc9mQ2vLx7Rw4nZt8B",
+            "Aud9mQ2vLx7Rw4nZt8B",
+            "Log9mQ2vLx7Rw4nZt8B",
+            "Sudo9mQ2vLx7Rw4nZt8B",
+        ] {
+            assert!(!toml.contains(secret), "{secret} leaked into pgctl.toml");
+        }
+        for key in [
+            "SMTP_PASSWORD",
+            "SMS_WEBHOOK_SECRET",
+            "GOOGLE_CLIENT_SECRET",
+            "AUDIT_DB_PASSWORD",
+            "LOG_DB_PASSWORD",
+            "PG_SUDO_PASSWORD",
+        ] {
+            assert!(
+                outcome.extracted_secrets.iter().any(|entry| entry == key),
+                "{key} was not extracted"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_typed_values_become_findings() {
+        let outcome = import_env_detailed(&env(&[
+            ("BASE_CURRENCY", "LYDD"),
+            ("KYB_SCANNER_MODE", "antivirus"),
+            ("PG_IO_METHOD", "posix"),
+            ("BACKUP_COMPRESSION", "rar"),
+            ("SMTP_SECURITY", "SSL"),
+            ("SMTP_PORT", "not-a-port"),
+            ("ADMIN_SHOW_CHECKLISTS", "maybe"),
+            ("SYNTHETIC_YEARS_SPAN", "many"),
+        ]));
+        let invalid: Vec<&str> = outcome
+            .problems
+            .iter()
+            .filter(|problem| problem.code == codes::INVALID_ENV_VALUE)
+            .map(|problem| problem.path.as_str())
+            .collect();
+        for expected in [
+            "KYB_SCANNER_MODE",
+            "PG_IO_METHOD",
+            "BACKUP_COMPRESSION",
+            "SMTP_SECURITY",
+            "SMTP_PORT",
+            "ADMIN_SHOW_CHECKLISTS",
+        ] {
+            assert!(invalid.contains(&expected), "{expected} was accepted: {invalid:?}");
+        }
+        // `BASE_CURRENCY` and `SYNTHETIC_YEARS_SPAN` are syntactically imported and rejected by
+        // validation, not by the importer (TS coerces/validates in the second phase too).
+        assert_eq!(outcome.config.services.core.base_currency, "LYDD");
+        assert_eq!(outcome.config.seed.years_span, "many");
+    }
+
+    /// Keys that may deliberately stay in `[extra]` even though they appear in
+    /// `deploy/deploy.env.example`: an explicit, reason-bearing allow-list. It is empty: every
+    /// example key now has a typed field (DEV-026 closed). Adding an entry requires a reason and a
+    /// decision, because an untyped runtime key silently does nothing.
+    const UNTYPED_ALLOW_LIST: &[(&str, &str)] = &[];
 
     #[test]
     fn secrets_are_referenced_and_never_stored() {

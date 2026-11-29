@@ -14,5 +14,7 @@ mimalloc = ["dep:mimalloc"]
 tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
+hmac.workspace = true
 sha2.workspace = true
 mimalloc = { workspace = true, optional = true }

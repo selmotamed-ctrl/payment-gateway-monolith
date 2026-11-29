@@ -1,0 +1,17 @@
+# NoCloud network-config v2, bridge transport.
+# The host owns 10.77.0.1/24 on the bridge. In offline mode no NAT exists, so
+# the default route is intentionally dead; `up.sh --online` installs NAT.
+version: 2
+ethernets:
+  lan0:
+    match:
+      macaddress: "@MAC_LAN@"
+    set-name: lan0
+    dhcp4: false
+    dhcp6: false
+    addresses: [@IP@/24]
+    routes:
+      - to: default
+        via: @GATEWAY@
+    nameservers:
+      addresses: [1.1.1.1, 9.9.9.9]

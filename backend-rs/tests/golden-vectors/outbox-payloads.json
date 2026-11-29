@@ -1,0 +1,738 @@
+{
+  "generatedBy": "backend-rs/tools/golden/generate.ts",
+  "contract": "Transactional-outbox envelopes produced by the core money path. `row` is the exact `outboxEvent.create` data of core-back/lib/storageEngine/outbox.ts enqueueOutboxEvent for the envelope (merchantId ?? null, createdAt fixed at 2026-11-29T10:00:05.000Z); payload key names and order are verified against the producer source. attempt.transitioned payloads carry event/attemptId/merchantId/routeId/currency/status/substatus/totalChargedAmount/netMerchantAmount/occurredAt; the repository writers use Prisma Decimal strings with their natural scale, the governance AML finalizer can write a null netMerchantAmount, and dispute/cash-out amounts are toFixed(4). dispute.opened has a governance shape (paymentId/externalReference/reasonCode/evidenceDueAt) and a sandbox shape (attemptId/reference); dispute.closed has the adjustment shape (disputeId/outcome/amount) and the evidence-deadline shape (adds reason). link.expired carries linkId/linkKey/expiredAt. The read-model case is the TypeScript aggregateAttemptTransitions output for the embedded batch (merchant and route daily deltas, amounts at 4 dp). webhookEventType is core-back/engine/webhooks/events.ts webhookEventTypeOf.",
+  "notes": [
+    "Payloads are written inside transactions and are not exposed by a builder, so the keys are verified against each producer source before a case is emitted; values are fixed constants chosen to exercise null merchant/route/substatus, Prisma Decimal scale and toFixed(4) amounts.",
+    "Only attempt.transitioned terminal payloads have a pg-workers builder; the created payload and the other topics are asserted through the envelope/payload contract and the read-model projector in crates/pg-workers/tests/golden_outbox_payloads.rs.",
+    "aggregateAttemptTransitions and enqueueOutboxEvent are imported from the real modules; importing them opens no database connection."
+  ],
+  "webhookEventTypes": [
+    "payment.succeeded",
+    "payment.failed",
+    "payment.expired",
+    "payment.refunded",
+    "dispute.opened",
+    "dispute.closed",
+    "cashout.paid",
+    "cashout.failed",
+    "link.expired"
+  ],
+  "webhookTestEvent": "webhook.test",
+  "webhookRetryDelaysMs": [
+    5000,
+    300000,
+    1800000,
+    7200000,
+    18000000,
+    36000000,
+    36000000
+  ],
+  "webhookMaxAttempts": 8,
+  "producers": [
+    "core-back/api/internal/sandboxControl.ts:995-1012 (sandbox dispute simulator)",
+    "core-back/engine/db/repositories.ts:533-558 (createAttempt)",
+    "core-back/engine/db/repositories.ts:588-613 (updateAttempt terminal)",
+    "core-back/engine/governance/GovernanceExecution.ts:1827-1857 (enqueueAttemptTerminalOutbox)",
+    "core-back/engine/governance/GovernanceExecution.ts:2219-2235 (openDispute)",
+    "core-back/engine/governance/GovernanceExecution.ts:3183-3197 (chargeback execution)",
+    "core-back/engine/governance/GovernanceExecution.ts:3307-3315 (cash-out rejection)",
+    "core-back/engine/governance/GovernanceExecution.ts:3459-3467 (cash-out execution)",
+    "core-back/engine/runtime/attemptRepository.ts:280-298 (updateAttempt terminal marker)",
+    "core-back/engine/workers/ExpiryHousekeepingWorker.ts:360-368 (expired link sweep)",
+    "core-back/engine/workers/deadlines/disputeDeadlines.ts:130-135 (evidence deadline default loss)"
+  ],
+  "cases": [
+    {
+      "id": "outbox-01-attempt-created",
+      "kind": "envelope",
+      "producer": "core-back/engine/db/repositories.ts:533-558 (createAttempt)",
+      "topic": "attempt.transitioned",
+      "aggregateType": "PAYMENT_ATTEMPT",
+      "aggregateId": "018f0000-0000-7000-8000-000000000001",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "event": "created",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "routeId": "018f0000-0000-7000-8000-000000000003",
+        "currency": "LYD",
+        "status": "CREATED",
+        "substatus": null,
+        "totalChargedAmount": "125.5",
+        "netMerchantAmount": "121.75",
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": null,
+      "row": {
+        "topic": "attempt.transitioned",
+        "aggregateType": "PAYMENT_ATTEMPT",
+        "aggregateId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "event": "created",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "routeId": "018f0000-0000-7000-8000-000000000003",
+          "currency": "LYD",
+          "status": "CREATED",
+          "substatus": null,
+          "totalChargedAmount": "125.5",
+          "netMerchantAmount": "121.75",
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-02-attempt-terminal-succeeded",
+      "kind": "envelope",
+      "producer": "core-back/engine/runtime/attemptRepository.ts:280-298 (updateAttempt terminal marker)",
+      "topic": "attempt.transitioned",
+      "aggregateType": "PAYMENT_ATTEMPT",
+      "aggregateId": "018f0000-0000-7000-8000-000000000001",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "event": "terminal",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "routeId": "018f0000-0000-7000-8000-000000000003",
+        "currency": "LYD",
+        "status": "SUCCEEDED",
+        "substatus": null,
+        "totalChargedAmount": "125.5",
+        "netMerchantAmount": "121.75",
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "payment.succeeded",
+      "row": {
+        "topic": "attempt.transitioned",
+        "aggregateType": "PAYMENT_ATTEMPT",
+        "aggregateId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "event": "terminal",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "routeId": "018f0000-0000-7000-8000-000000000003",
+          "currency": "LYD",
+          "status": "SUCCEEDED",
+          "substatus": null,
+          "totalChargedAmount": "125.5",
+          "netMerchantAmount": "121.75",
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-03-attempt-terminal-failed",
+      "kind": "envelope",
+      "producer": "core-back/engine/db/repositories.ts:588-613 (updateAttempt terminal)",
+      "topic": "attempt.transitioned",
+      "aggregateType": "PAYMENT_ATTEMPT",
+      "aggregateId": "018f0000-0000-7000-8000-000000000001",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "event": "terminal",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "routeId": "018f0000-0000-7000-8000-000000000003",
+        "currency": "LYD",
+        "status": "FAILED",
+        "substatus": null,
+        "totalChargedAmount": "125.5",
+        "netMerchantAmount": "121.75",
+        "occurredAt": "2026-11-30T10:05:00.000Z"
+      },
+      "webhookEventType": "payment.failed",
+      "row": {
+        "topic": "attempt.transitioned",
+        "aggregateType": "PAYMENT_ATTEMPT",
+        "aggregateId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "event": "terminal",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "routeId": "018f0000-0000-7000-8000-000000000003",
+          "currency": "LYD",
+          "status": "FAILED",
+          "substatus": null,
+          "totalChargedAmount": "125.5",
+          "netMerchantAmount": "121.75",
+          "occurredAt": "2026-11-30T10:05:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-04-attempt-terminal-expired",
+      "kind": "envelope",
+      "producer": "core-back/engine/runtime/attemptRepository.ts:280-298 (updateAttempt terminal marker)",
+      "topic": "attempt.transitioned",
+      "aggregateType": "PAYMENT_ATTEMPT",
+      "aggregateId": "018f0000-0000-7000-8000-000000000001",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "event": "terminal",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "routeId": "018f0000-0000-7000-8000-000000000003",
+        "currency": "LYD",
+        "status": "EXPIRED",
+        "substatus": null,
+        "totalChargedAmount": "125.5",
+        "netMerchantAmount": "121.75",
+        "occurredAt": "2026-11-30T10:05:00.000Z"
+      },
+      "webhookEventType": "payment.expired",
+      "row": {
+        "topic": "attempt.transitioned",
+        "aggregateType": "PAYMENT_ATTEMPT",
+        "aggregateId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "event": "terminal",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "routeId": "018f0000-0000-7000-8000-000000000003",
+          "currency": "LYD",
+          "status": "EXPIRED",
+          "substatus": null,
+          "totalChargedAmount": "125.5",
+          "netMerchantAmount": "121.75",
+          "occurredAt": "2026-11-30T10:05:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-05-attempt-terminal-refunded",
+      "kind": "envelope",
+      "producer": "core-back/engine/db/repositories.ts:588-613 (updateAttempt terminal)",
+      "topic": "attempt.transitioned",
+      "aggregateType": "PAYMENT_ATTEMPT",
+      "aggregateId": "018f0000-0000-7000-8000-000000000001",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "event": "terminal",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "routeId": "018f0000-0000-7000-8000-000000000003",
+        "currency": "LYD",
+        "status": "REFUNDED",
+        "substatus": null,
+        "totalChargedAmount": "125.5",
+        "netMerchantAmount": "121.75",
+        "occurredAt": "2026-11-30T10:05:00.000Z"
+      },
+      "webhookEventType": "payment.refunded",
+      "row": {
+        "topic": "attempt.transitioned",
+        "aggregateType": "PAYMENT_ATTEMPT",
+        "aggregateId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "event": "terminal",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "routeId": "018f0000-0000-7000-8000-000000000003",
+          "currency": "LYD",
+          "status": "REFUNDED",
+          "substatus": null,
+          "totalChargedAmount": "125.5",
+          "netMerchantAmount": "121.75",
+          "occurredAt": "2026-11-30T10:05:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-06-attempt-terminal-aml-release",
+      "kind": "envelope",
+      "producer": "core-back/engine/governance/GovernanceExecution.ts:1827-1857 (enqueueAttemptTerminalOutbox)",
+      "topic": "attempt.transitioned",
+      "aggregateType": "PAYMENT_ATTEMPT",
+      "aggregateId": "018f0000-0000-7000-8000-000000000001",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "event": "terminal",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "routeId": "018f0000-0000-7000-8000-000000000003",
+        "currency": "LYD",
+        "status": "SUCCEEDED",
+        "substatus": "AML_RELEASED",
+        "totalChargedAmount": "125.5",
+        "netMerchantAmount": "121.75",
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "payment.succeeded",
+      "row": {
+        "topic": "attempt.transitioned",
+        "aggregateType": "PAYMENT_ATTEMPT",
+        "aggregateId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "event": "terminal",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "routeId": "018f0000-0000-7000-8000-000000000003",
+          "currency": "LYD",
+          "status": "SUCCEEDED",
+          "substatus": "AML_RELEASED",
+          "totalChargedAmount": "125.5",
+          "netMerchantAmount": "121.75",
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-07-attempt-terminal-aml-void",
+      "kind": "envelope",
+      "producer": "core-back/engine/governance/GovernanceExecution.ts:1827-1857 (enqueueAttemptTerminalOutbox)",
+      "topic": "attempt.transitioned",
+      "aggregateType": "PAYMENT_ATTEMPT",
+      "aggregateId": "018f0000-0000-7000-8000-000000000001",
+      "merchantId": null,
+      "payload": {
+        "event": "terminal",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": null,
+        "routeId": null,
+        "currency": "LYD",
+        "status": "FAILED",
+        "substatus": "AML_VOID",
+        "totalChargedAmount": "125.5",
+        "netMerchantAmount": null,
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "payment.failed",
+      "row": {
+        "topic": "attempt.transitioned",
+        "aggregateType": "PAYMENT_ATTEMPT",
+        "aggregateId": "018f0000-0000-7000-8000-000000000001",
+        "merchantId": null,
+        "payloadJson": {
+          "event": "terminal",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": null,
+          "routeId": null,
+          "currency": "LYD",
+          "status": "FAILED",
+          "substatus": "AML_VOID",
+          "totalChargedAmount": "125.5",
+          "netMerchantAmount": null,
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-08-dispute-opened-governance",
+      "kind": "envelope",
+      "producer": "core-back/engine/governance/GovernanceExecution.ts:2219-2235 (openDispute)",
+      "topic": "dispute.opened",
+      "aggregateType": "DISPUTE",
+      "aggregateId": "018f0000-0000-7000-8000-000000000004",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "disputeId": "018f0000-0000-7000-8000-000000000004",
+        "paymentId": "018f0000-0000-7000-8000-000000000001",
+        "externalReference": "EXT-DSP-2026-0001",
+        "amount": "125.5000",
+        "currency": "LYD",
+        "reasonCode": "FRAUD",
+        "evidenceDueAt": "2026-12-06T10:00:00.000Z",
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "dispute.opened",
+      "row": {
+        "topic": "dispute.opened",
+        "aggregateType": "DISPUTE",
+        "aggregateId": "018f0000-0000-7000-8000-000000000004",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "disputeId": "018f0000-0000-7000-8000-000000000004",
+          "paymentId": "018f0000-0000-7000-8000-000000000001",
+          "externalReference": "EXT-DSP-2026-0001",
+          "amount": "125.5000",
+          "currency": "LYD",
+          "reasonCode": "FRAUD",
+          "evidenceDueAt": "2026-12-06T10:00:00.000Z",
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-09-dispute-opened-sandbox",
+      "kind": "envelope",
+      "producer": "core-back/api/internal/sandboxControl.ts:995-1012 (sandbox dispute simulator)",
+      "topic": "dispute.opened",
+      "aggregateType": "DISPUTE",
+      "aggregateId": "018f0000-0000-7000-8000-000000000004",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "disputeId": "018f0000-0000-7000-8000-000000000004",
+        "attemptId": "018f0000-0000-7000-8000-000000000001",
+        "reference": "PAY-2026-0001",
+        "amount": "125.5000",
+        "currency": "LYD",
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "dispute.opened",
+      "row": {
+        "topic": "dispute.opened",
+        "aggregateType": "DISPUTE",
+        "aggregateId": "018f0000-0000-7000-8000-000000000004",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "disputeId": "018f0000-0000-7000-8000-000000000004",
+          "attemptId": "018f0000-0000-7000-8000-000000000001",
+          "reference": "PAY-2026-0001",
+          "amount": "125.5000",
+          "currency": "LYD",
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-10-dispute-closed-won",
+      "kind": "envelope",
+      "producer": "core-back/engine/governance/GovernanceExecution.ts:3183-3197 (chargeback execution)",
+      "topic": "dispute.closed",
+      "aggregateType": "DISPUTE",
+      "aggregateId": "018f0000-0000-7000-8000-000000000004",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "disputeId": "018f0000-0000-7000-8000-000000000004",
+        "outcome": "WON",
+        "amount": "125.5000",
+        "occurredAt": "2026-11-30T10:05:00.000Z"
+      },
+      "webhookEventType": "dispute.closed",
+      "row": {
+        "topic": "dispute.closed",
+        "aggregateType": "DISPUTE",
+        "aggregateId": "018f0000-0000-7000-8000-000000000004",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "disputeId": "018f0000-0000-7000-8000-000000000004",
+          "outcome": "WON",
+          "amount": "125.5000",
+          "occurredAt": "2026-11-30T10:05:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-11-dispute-closed-lost",
+      "kind": "envelope",
+      "producer": "core-back/engine/governance/GovernanceExecution.ts:3183-3197 (chargeback execution)",
+      "topic": "dispute.closed",
+      "aggregateType": "DISPUTE",
+      "aggregateId": "018f0000-0000-7000-8000-000000000004",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "disputeId": "018f0000-0000-7000-8000-000000000004",
+        "outcome": "LOST",
+        "amount": "125.5000",
+        "occurredAt": "2026-11-30T10:05:00.000Z"
+      },
+      "webhookEventType": "dispute.closed",
+      "row": {
+        "topic": "dispute.closed",
+        "aggregateType": "DISPUTE",
+        "aggregateId": "018f0000-0000-7000-8000-000000000004",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "disputeId": "018f0000-0000-7000-8000-000000000004",
+          "outcome": "LOST",
+          "amount": "125.5000",
+          "occurredAt": "2026-11-30T10:05:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-12-dispute-closed-deadline",
+      "kind": "envelope",
+      "producer": "core-back/engine/workers/deadlines/disputeDeadlines.ts:130-135 (evidence deadline default loss)",
+      "topic": "dispute.closed",
+      "aggregateType": "DISPUTE",
+      "aggregateId": "018f0000-0000-7000-8000-000000000004",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "disputeId": "018f0000-0000-7000-8000-000000000004",
+        "outcome": "LOST",
+        "reason": "EVIDENCE_NOT_SUBMITTED",
+        "amount": "125.5000",
+        "occurredAt": "2026-11-30T10:05:00.000Z"
+      },
+      "webhookEventType": "dispute.closed",
+      "row": {
+        "topic": "dispute.closed",
+        "aggregateType": "DISPUTE",
+        "aggregateId": "018f0000-0000-7000-8000-000000000004",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "disputeId": "018f0000-0000-7000-8000-000000000004",
+          "outcome": "LOST",
+          "reason": "EVIDENCE_NOT_SUBMITTED",
+          "amount": "125.5000",
+          "occurredAt": "2026-11-30T10:05:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-13-cashout-paid",
+      "kind": "envelope",
+      "producer": "core-back/engine/governance/GovernanceExecution.ts:3459-3467 (cash-out execution)",
+      "topic": "cashout.paid",
+      "aggregateType": "CASHOUT_REQUEST",
+      "aggregateId": "018f0000-0000-7000-8000-000000000005",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "cashoutId": "018f0000-0000-7000-8000-000000000005",
+        "amount": "80.2500",
+        "currency": "LYD",
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "cashout.paid",
+      "row": {
+        "topic": "cashout.paid",
+        "aggregateType": "CASHOUT_REQUEST",
+        "aggregateId": "018f0000-0000-7000-8000-000000000005",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "cashoutId": "018f0000-0000-7000-8000-000000000005",
+          "amount": "80.2500",
+          "currency": "LYD",
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-14-cashout-failed",
+      "kind": "envelope",
+      "producer": "core-back/engine/governance/GovernanceExecution.ts:3307-3315 (cash-out rejection)",
+      "topic": "cashout.failed",
+      "aggregateType": "CASHOUT_REQUEST",
+      "aggregateId": "018f0000-0000-7000-8000-000000000005",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "cashoutId": "018f0000-0000-7000-8000-000000000005",
+        "amount": "80.2500",
+        "currency": "LYD",
+        "occurredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "cashout.failed",
+      "row": {
+        "topic": "cashout.failed",
+        "aggregateType": "CASHOUT_REQUEST",
+        "aggregateId": "018f0000-0000-7000-8000-000000000005",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "cashoutId": "018f0000-0000-7000-8000-000000000005",
+          "amount": "80.2500",
+          "currency": "LYD",
+          "occurredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-15-link-expired",
+      "kind": "envelope",
+      "producer": "core-back/engine/workers/ExpiryHousekeepingWorker.ts:360-368 (expired link sweep)",
+      "topic": "link.expired",
+      "aggregateType": "payment_link",
+      "aggregateId": "018f0000-0000-7000-8000-000000000006",
+      "merchantId": "018f0000-0000-7000-8000-000000000002",
+      "payload": {
+        "linkId": "018f0000-0000-7000-8000-000000000006",
+        "linkKey": "pl_7f3c9a2e",
+        "expiredAt": "2026-11-29T10:00:00.000Z"
+      },
+      "webhookEventType": "link.expired",
+      "row": {
+        "topic": "link.expired",
+        "aggregateType": "payment_link",
+        "aggregateId": "018f0000-0000-7000-8000-000000000006",
+        "merchantId": "018f0000-0000-7000-8000-000000000002",
+        "payloadJson": {
+          "linkId": "018f0000-0000-7000-8000-000000000006",
+          "linkKey": "pl_7f3c9a2e",
+          "expiredAt": "2026-11-29T10:00:00.000Z"
+        },
+        "createdAt": "2026-11-29T10:00:05.000Z"
+      }
+    },
+    {
+      "id": "outbox-90-attempt-read-model-batch",
+      "kind": "read-model-batch",
+      "producer": "core-back/lib/storageEngine/outboxWorkers.ts:141-214 (aggregateAttemptTransitions)",
+      "events": [
+        {
+          "topic": "attempt.transitioned",
+          "aggregateType": "PAYMENT_ATTEMPT",
+          "aggregateId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "payload": {
+            "event": "created",
+            "attemptId": "018f0000-0000-7000-8000-000000000001",
+            "merchantId": "018f0000-0000-7000-8000-000000000002",
+            "routeId": "018f0000-0000-7000-8000-000000000003",
+            "currency": "LYD",
+            "status": "CREATED",
+            "substatus": null,
+            "totalChargedAmount": "125.5",
+            "netMerchantAmount": "121.75",
+            "occurredAt": "2026-11-29T10:00:00.000Z"
+          }
+        },
+        {
+          "topic": "attempt.transitioned",
+          "aggregateType": "PAYMENT_ATTEMPT",
+          "aggregateId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "payload": {
+            "event": "terminal",
+            "attemptId": "018f0000-0000-7000-8000-000000000001",
+            "merchantId": "018f0000-0000-7000-8000-000000000002",
+            "routeId": "018f0000-0000-7000-8000-000000000003",
+            "currency": "LYD",
+            "status": "SUCCEEDED",
+            "substatus": null,
+            "totalChargedAmount": "125.5",
+            "netMerchantAmount": "121.75",
+            "occurredAt": "2026-11-29T10:00:00.000Z"
+          }
+        },
+        {
+          "topic": "attempt.transitioned",
+          "aggregateType": "PAYMENT_ATTEMPT",
+          "aggregateId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "payload": {
+            "event": "terminal",
+            "attemptId": "018f0000-0000-7000-8000-000000000001",
+            "merchantId": "018f0000-0000-7000-8000-000000000002",
+            "routeId": "018f0000-0000-7000-8000-000000000003",
+            "currency": "LYD",
+            "status": "FAILED",
+            "substatus": null,
+            "totalChargedAmount": "125.5",
+            "netMerchantAmount": "121.75",
+            "occurredAt": "2026-11-30T10:05:00.000Z"
+          }
+        },
+        {
+          "topic": "attempt.transitioned",
+          "aggregateType": "PAYMENT_ATTEMPT",
+          "aggregateId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "payload": {
+            "event": "terminal",
+            "attemptId": "018f0000-0000-7000-8000-000000000001",
+            "merchantId": null,
+            "routeId": null,
+            "currency": "LYD",
+            "status": "FAILED",
+            "substatus": "AML_VOID",
+            "totalChargedAmount": "125.5",
+            "netMerchantAmount": null,
+            "occurredAt": "2026-11-29T10:00:00.000Z"
+          }
+        },
+        {
+          "topic": "attempt.transitioned",
+          "aggregateType": "PAYMENT_ATTEMPT",
+          "aggregateId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "payload": {
+            "event": "terminal",
+            "attemptId": "018f0000-0000-7000-8000-000000000001",
+            "merchantId": "018f0000-0000-7000-8000-000000000002",
+            "routeId": "018f0000-0000-7000-8000-000000000003",
+            "currency": "LYD",
+            "status": "REFUNDED",
+            "substatus": null,
+            "totalChargedAmount": "125.5",
+            "netMerchantAmount": "121.75",
+            "occurredAt": "2026-11-30T10:05:00.000Z"
+          }
+        },
+        {
+          "topic": "attempt.transitioned",
+          "aggregateType": "PAYMENT_ATTEMPT",
+          "aggregateId": "018f0000-0000-7000-8000-000000000001",
+          "merchantId": "018f0000-0000-7000-8000-000000000002",
+          "payload": {
+            "event": "terminal",
+            "attemptId": "018f0000-0000-7000-8000-000000000001",
+            "merchantId": "018f0000-0000-7000-8000-000000000002",
+            "routeId": "018f0000-0000-7000-8000-000000000003",
+            "currency": "LYD",
+            "status": "VERIFYING",
+            "substatus": null,
+            "totalChargedAmount": "125.5",
+            "netMerchantAmount": "121.75",
+            "occurredAt": "2026-11-29T10:00:00.000Z"
+          }
+        }
+      ],
+      "expectedDeltas": {
+        "merchants": [
+          {
+            "merchantId": "018f0000-0000-7000-8000-000000000002",
+            "day": "2026-11-29",
+            "currency": "LYD",
+            "attemptCount": 1,
+            "successCount": 1,
+            "failureCount": 1,
+            "grossAmount": "125.5000",
+            "netAmount": "121.7500",
+            "successAmount": "125.5000",
+            "successNetAmount": "121.7500"
+          },
+          {
+            "merchantId": "018f0000-0000-7000-8000-000000000002",
+            "day": "2026-11-30",
+            "currency": "LYD",
+            "attemptCount": 0,
+            "successCount": 0,
+            "failureCount": 1,
+            "grossAmount": "0.0000",
+            "netAmount": "0.0000",
+            "successAmount": "0.0000",
+            "successNetAmount": "0.0000"
+          }
+        ],
+        "routes": [
+          {
+            "routeId": "018f0000-0000-7000-8000-000000000003",
+            "day": "2026-11-29",
+            "currency": "LYD",
+            "attemptCount": 1,
+            "successCount": 1,
+            "volumeAmount": "125.5000"
+          },
+          {
+            "routeId": "018f0000-0000-7000-8000-000000000003",
+            "day": "2026-11-30",
+            "currency": "LYD",
+            "attemptCount": 0,
+            "successCount": 0,
+            "volumeAmount": "0.0000"
+          }
+        ]
+      }
+    }
+  ]
+}

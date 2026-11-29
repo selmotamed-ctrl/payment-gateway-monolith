@@ -31,6 +31,8 @@ pub struct MtlsPaths {
     pub ca_cert: PathBuf,
     pub server_cert: PathBuf,
     pub server_key: PathBuf,
+    /// `MTLS_CRL_PATH` (comma-separated PEM/DER CRLs). Empty keeps TS-parity behaviour (no CRL).
+    pub crl_paths: Vec<PathBuf>,
 }
 
 /// Everything the P3 shell reads from the environment.
@@ -78,6 +80,16 @@ impl CoreConfig {
                 ca_cert: ca.into(),
                 server_cert: cert.into(),
                 server_key: key.into(),
+                crl_paths: env
+                    .get_non_empty("MTLS_CRL_PATH")
+                    .map(|raw| {
+                        raw.split(',')
+                            .map(str::trim)
+                            .filter(|path| !path.is_empty())
+                            .map(PathBuf::from)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }),
             [None, None, None] => None,
             _ => {

@@ -19,11 +19,13 @@
 //! `::text` form so parameterised equality works, while enum sorts use declaration-order `CASE`
 //! expressions to match Prisma.
 //!
+//! **Baseline schemas.** Both schema reads call `ensureBaselineReportingSchemas` first, exactly
+//! like the TypeScript `GET /aml/report-schemas` and `GET /aml/report-schema-defaults` handlers
+//! (`POST /aml/reports/:id/generate-output` already did). A fresh database therefore has the
+//! provisional CBL baselines and their default bindings before the first Studio use.
+//!
 //! **Deliberate gaps** (recorded in the hand-off report):
 //!
-//! - `ensureBaselineReportingSchemas` is not ported, so `/report-schemas` and
-//!   `/report-schema-defaults` do not lazily insert the six provisional baselines (P8-T03 owns the
-//!   schema documents). A seeded database behaves the same.
 //! - An invalid enum member in a `status`/`severity`/... filter matches nothing instead of raising
 //!   Prisma's client-side validation 500; every valid filter is identical.
 //! - [`resolve`] mirrors the dispatcher's `:name` template matching for the module's tests; the
@@ -56,6 +58,7 @@ use pg_types::new_v7;
 
 use super::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::http::request_id;
+use crate::routes::admin_writes::aml::ensure_baseline_reporting_schemas;
 use crate::state::AppState;
 use list::{envelope, fetch_rows, fetch_total, request_map, CASES_TABLE, REPORTS_TABLE};
 use view::{
@@ -1902,6 +1905,7 @@ async fn report_schemas_impl(
     principal: Option<&Principal>,
 ) -> Result<HttpResponse, ApiError> {
     let _actor = confidential(principal)?;
+    ensure_baseline_reporting_schemas(&state.pools.main).await?;
     let sql = format!(
         "SELECT {} FROM regulatory_report_schemas \
          ORDER BY authority ASC, \
@@ -2406,6 +2410,7 @@ async fn report_schema_defaults_impl(
     principal: Option<&Principal>,
 ) -> Result<HttpResponse, ApiError> {
     let _actor = confidential(principal)?;
+    ensure_baseline_reporting_schemas(&state.pools.main).await?;
     let rows = sqlx::query(AssertSqlSafe(
         "SELECT b.id, b.created_at, b.updated_at, b.authority, b.report_type::text AS report_type, \
                 b.report_code, b.format::text AS format, b.schema_id, b.updated_by_user_id, b.approval_request_id, \

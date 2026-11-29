@@ -12,7 +12,7 @@ use std::net::IpAddr;
 
 use ipnet::IpNet;
 
-use crate::model::{DatabaseMode, Host, PgctlConfig, Role, S3Mode, TlsMode};
+use crate::model::{DatabaseMode, Host, PgctlConfig, Role, S3Mode, SmtpSecurity, TlsMode};
 use crate::problem::{codes, ConfigProblem};
 
 /// The placeholder markers of `weakSecretReason` (port verbatim).
@@ -42,10 +42,22 @@ pub const SECRET_FIELDS: &[&str] = &[
     "database.app_password",
     "database.replication_password",
     "database.url",
+    "audit_database.password",
+    "log_database.password",
     "redis.password",
+    "communication.smtp.password",
+    "communication.sms.webhook_secret",
+    "communication.google.client_secret",
+    "services.core.kms_master_key",
+    "services.core.kms_master_key_hex",
     "object_storage.kek",
     "backup.access_key",
     "backup.secret_key",
+    "backup.encryption_key",
+    "services.fake_rails.admin_password",
+    "services.fake_rails.jwt_secret",
+    "services.fake_rails.seeder_token",
+    "services.fake_rails.control_token",
 ];
 
 /// True when a value is a reference into the encrypted store (`secret:<name>`).
@@ -345,6 +357,156 @@ pub fn is_unix_user(value: &str) -> bool {
     value.len() <= 64 && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
+/// True for a 64-character hexadecimal SHA-256.
+#[must_use]
+pub fn is_hex_sha256(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+/// True for a dotted `x.y.z` release tag (Bun, WAL-G).
+#[must_use]
+pub fn is_semver_triplet(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+/// True for a Barman release (`x.y` or `x.y.z`).
+#[must_use]
+pub fn is_barman_version(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    (parts.len() == 2 || parts.len() == 3)
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+/// True for a Redis `maxmemory` value such as `4gb` (TS `/^\d+[kmgt]?b$/i`).
+#[must_use]
+pub fn is_redis_memory(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let Some(digits) = lower.strip_suffix('b') else {
+        return false;
+    };
+    let digits = digits
+        .strip_suffix('k')
+        .or_else(|| digits.strip_suffix('m'))
+        .or_else(|| digits.strip_suffix('g'))
+        .or_else(|| digits.strip_suffix('t'))
+        .unwrap_or(digits);
+    !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// True for a command name or path using the TS `binName` alphabet.
+#[must_use]
+pub fn is_bin_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 300
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '@' | '/' | '-'))
+}
+
+/// True for a host/target using the TS `hostLike` alphabet.
+#[must_use]
+pub fn is_host_like(value: &str) -> bool {
+    value.len() <= 253
+        && value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '.' | '_' | ':' | '@' | '/' | '~' | ',' | '[' | ']' | ' ' | '-'
+                )
+        })
+}
+
+/// True for a plain e-mail address (the TS `z.email()` subset that matters here: one `@`, a dot in
+/// the domain, no whitespace). Not a full RFC parser.
+#[must_use]
+pub fn is_email_address(value: &str) -> bool {
+    if value.chars().any(char::is_whitespace) || value.len() > 320 {
+        return false;
+    }
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && !domain.is_empty() && domain.contains('.') && !domain.contains('@')
+}
+
+/// True for an absolute `http://` or `https://` URL (used by `SMS_WEBHOOK_URL`/`GOOGLE_REDIRECT_URI`).
+#[must_use]
+pub fn is_http_or_https_url(value: &str) -> bool {
+    (value.starts_with("http://") || value.starts_with("https://"))
+        && !value.chars().any(char::is_whitespace)
+}
+
+/// True for a `postgresql://` or `postgres://` URL with a host.
+#[must_use]
+pub fn is_postgres_url(value: &str) -> bool {
+    let rest = value
+        .strip_prefix("postgresql://")
+        .or_else(|| value.strip_prefix("postgres://"));
+    match rest {
+        Some(rest) => {
+            let authority = rest.split('/').next().unwrap_or_default();
+            let host_port = authority.rsplit('@').next().unwrap_or(authority);
+            !host_port.is_empty() && !value.chars().any(char::is_whitespace)
+        }
+        None => false,
+    }
+}
+
+/// True for a MinIO data directory that is not a system path (TS `BACKUP_MINIO_DATA_DIR`).
+#[must_use]
+pub fn is_dedicated_data_dir(value: &str) -> bool {
+    if !is_safe_abs_path(value) {
+        return false;
+    }
+    if value == "/var/lib/minio" || value.starts_with("/var/lib/minio/") {
+        return true;
+    }
+    const SYSTEM: &[&str] = &[
+        "/etc", "/usr", "/bin", "/sbin", "/boot", "/dev", "/proc", "/sys", "/var", "/var/lib",
+        "/var/log", "/home", "/root",
+    ];
+    !SYSTEM
+        .iter()
+        .any(|prefix| value == *prefix || value.starts_with(&format!("{prefix}/")))
+}
+
+/// True for a path under the dedicated object-storage vault (TS `objectStorageDir`).
+#[must_use]
+pub fn is_object_storage_dir(value: &str) -> bool {
+    is_safe_abs_path(value)
+        && value
+            .strip_prefix("/var/lib/pg-object-storage/")
+            .is_some_and(|rest| !rest.is_empty())
+}
+
+/// True for an optional absolute file path (TS `optionalSafeFile`: empty or a safe absolute path).
+#[must_use]
+pub fn is_optional_safe_file(value: &str) -> bool {
+    value.is_empty() || is_safe_abs_path(value)
+}
+
+/// True for a plausible IANA timezone identifier (`Africa/Tripoli`, `UTC`, `Etc/GMT+2`).
+#[must_use]
+pub fn is_timezone_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '+' | '-' | '.')
+        })
+}
+
+/// True for a 3-character currency code (the TS schema trims and checks the length only).
+#[must_use]
+pub fn is_currency_code(value: &str) -> bool {
+    value.trim().chars().count() == 3
+}
+
 /// Validate a whole document.
 ///
 /// Port of `deploy/lib/configSchema.ts:validateDeployConfig` plus the new rules of chapter 7 §7.
@@ -354,9 +516,12 @@ pub fn validate(config: &PgctlConfig) -> Vec<ConfigProblem> {
     let mut problems = Vec::new();
     check_version(config, &mut problems);
     check_hosts(config, &mut problems);
+    check_core_runtime(config, &mut problems);
     check_database(config, &mut problems);
+    check_audit_and_log(config, &mut problems);
     check_ports(config, &mut problems);
     check_production_guards(config, &mut problems);
+    check_communication(config, &mut problems);
     check_tls(config, &mut problems);
     check_network(config, &mut problems);
     check_object_storage(config, &mut problems);
@@ -384,6 +549,108 @@ fn check_version(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 crate::model::CONFIG_VERSION,
                 config.version
             ),
+        ));
+    }
+}
+
+fn check_core_runtime(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    let core = &config.services.core;
+    if !is_currency_code(&core.base_currency) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_CURRENCY,
+            "services.core.base_currency",
+            "must be a 3-letter currency code such as LYD",
+        ));
+    }
+    if !is_timezone_identifier(&core.gateway_timezone) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_TIMEZONE,
+            "services.core.gateway_timezone",
+            "must be an IANA timezone identifier such as Africa/Tripoli",
+        ));
+    }
+    if !(1..=256).contains(&core.storage_shard_count) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.core.storage_shard_count",
+            "must be between 1 and 256",
+        ));
+    }
+    if core.read_replica_max_lag_ms > 600_000 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.core.read_replica_max_lag_ms",
+            "must be between 0 and 600000 ms",
+        ));
+    }
+    if !is_safe_abs_path(&core.remote_dir) {
+        problems.push(ConfigProblem::error(
+            codes::PATH_INVALID,
+            "services.core.remote_dir",
+            "must be a normalized absolute path",
+        ));
+    }
+    if !core.kyb_clamd_address.is_empty() {
+        let address = &core.kyb_clamd_address;
+        let is_socket = address
+            .strip_prefix("unix:")
+            .unwrap_or(address)
+            .starts_with('/')
+            && is_safe_abs_path(address.strip_prefix("unix:").unwrap_or(address));
+        let host_port = address.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.is_empty()
+                && !port.is_empty()
+                && port.len() <= 5
+                && port.chars().all(|ch| ch.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|value| value > 0)
+                && host.chars().all(|ch| {
+                    ch.is_ascii_alphanumeric()
+                        || matches!(ch, '.' | '-' | '_' | ':' | '[' | ']')
+                })
+        });
+        if !is_socket && !host_port {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_CLAMD_ADDRESS,
+                "services.core.kyb_clamd_address",
+                "must be an absolute Unix socket path or host:port",
+            ));
+        }
+    }
+    if !(0..=3_650).contains(&core.kyb_rescan_days) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.core.kyb_rescan_days",
+            "must be between 0 and 3650 days",
+        ));
+    }
+    if !(1..=100).contains(&config.deployment.rolling_batch_size) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "deployment.rolling_batch_size",
+            "must be between 1 and 100 nodes",
+        ));
+    }
+    if !is_semver_triplet(&config.deployment.bun_version) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_VERSION_TAG,
+            "deployment.bun_version",
+            "must be a release such as 1.4.4",
+        ));
+    }
+    if let Some(sha) = &config.deployment.bun_sha256 {
+        if !sha.is_empty() && !is_hex_sha256(sha) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_VERSION_TAG,
+                "deployment.bun_sha256",
+                "must be a 64-hex-character SHA-256 of bun-linux-x64.zip",
+            ));
+        }
+    }
+    if config.is_production() && core.is_test_server {
+        problems.push(ConfigProblem::error(
+            codes::SEED_PRODUCTION_GUARD,
+            "services.core.is_test_server",
+            "IS_TEST_SERVER is refused when the deployment environment is production",
         ));
     }
 }
@@ -524,6 +791,85 @@ fn check_database(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             "must not be 'postgres': that is the cluster superuser",
         ));
     }
+    if !is_unix_user(&database.pg_ssh_user) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SSH_USER,
+            "database.pg_ssh_user",
+            "must be a plain unix user name ([A-Za-z0-9_-], starting with a letter or _)",
+        ));
+    }
+    if database.pg_ssh_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "database.pg_ssh_port",
+            "SSH port must be 1..65535",
+        ));
+    }
+    if !(1..=2).contains(&database.pg_version.len())
+        || !database.pg_version.chars().all(|ch| ch.is_ascii_digit())
+    {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_VERSION_TAG,
+            "database.pg_version",
+            "must be a PostgreSQL major version such as 18",
+        ));
+    }
+    if !(1..=10_000).contains(&database.pgbouncer_default_pool_size) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "database.pgbouncer_default_pool_size",
+            "must be between 1 and 10000",
+        ));
+    }
+    if !(1..=100_000).contains(&database.pgbouncer_max_client_conn) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "database.pgbouncer_max_client_conn",
+            "must be between 1 and 100000",
+        ));
+    }
+    if !(0..=10_000).contains(&database.pgbouncer_max_prepared_statements) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "database.pgbouncer_max_prepared_statements",
+            "must be between 0 and 10000",
+        ));
+    }
+    if let Some(value) = &database.pg_ram_gb {
+        if !(1..=4_096).contains(value) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_SERVICE_PORT,
+                "database.pg_ram_gb",
+                "must be between 1 and 4096 GB",
+            ));
+        }
+    }
+    for (field, value) in [
+        ("database.pg_data_dir", database.pg_data_dir.as_ref()),
+        (
+            "database.pg_audit_data_dir",
+            database.pg_audit_data_dir.as_ref(),
+        ),
+    ] {
+        if let Some(value) = value {
+            if !is_optional_safe_file(value) {
+                problems.push(ConfigProblem::error(
+                    codes::PATH_INVALID,
+                    field,
+                    "must be empty or a normalized absolute path",
+                ));
+            }
+        }
+    }
+    if let Some(value) = &database.leader_election_url {
+        if !is_secret_reference(value) && !is_postgres_url(value) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_URL,
+                "database.leader_election_url",
+                "must be a postgresql:// URL or a secret:<name> reference",
+            ));
+        }
+    }
     if database.app_password.is_some() {
         let app = database.app_role.to_ascii_lowercase();
         if matches!(
@@ -592,6 +938,74 @@ fn check_database(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
     }
 }
 
+fn check_audit_and_log(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    let audit = &config.audit_database;
+    if !is_identifier(&audit.name) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_DATABASE_NAME,
+            "audit_database.name",
+            "must be a PostgreSQL identifier ([A-Za-z0-9_], at most 64 characters)",
+        ));
+    }
+    if !is_identifier(&audit.user) || audit.user.to_ascii_lowercase().starts_with("pg_") {
+        problems.push(ConfigProblem::error(
+            codes::RESERVED_ROLE_NAME,
+            "audit_database.user",
+            "must be a PostgreSQL identifier that does not start with pg_",
+        ));
+    }
+    if !is_unix_user(&audit.ssh_user) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SSH_USER,
+            "audit_database.ssh_user",
+            "must be a plain unix user name ([A-Za-z0-9_-], starting with a letter or _)",
+        ));
+    }
+    if audit.ssh_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "audit_database.ssh_port",
+            "SSH port must be 1..65535",
+        ));
+    }
+    let log = &config.log_database;
+    if !is_identifier(&log.name) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_DATABASE_NAME,
+            "log_database.name",
+            "must be a PostgreSQL identifier ([A-Za-z0-9_], at most 64 characters)",
+        ));
+    }
+    if !is_identifier(&log.user) || log.user.to_ascii_lowercase().starts_with("pg_") {
+        problems.push(ConfigProblem::error(
+            codes::RESERVED_ROLE_NAME,
+            "log_database.user",
+            "must be a PostgreSQL identifier that does not start with pg_",
+        ));
+    }
+    if !is_unix_user(&log.ssh_user) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SSH_USER,
+            "log_database.ssh_user",
+            "must be a plain unix user name ([A-Za-z0-9_-], starting with a letter or _)",
+        ));
+    }
+    if log.ssh_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "log_database.ssh_port",
+            "SSH port must be 1..65535",
+        ));
+    }
+    if !(1..=120).contains(&log.retention_months) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "log_database.retention_months",
+            "must be between 1 and 120 months",
+        ));
+    }
+}
+
 fn check_ports(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
     let listeners = config.backend_listeners();
     let mut by_port: BTreeMap<u16, Vec<&str>> = BTreeMap::new();
@@ -626,6 +1040,84 @@ fn check_ports(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             "services.core.sandbox_port",
             "must differ from services.core.port",
         ));
+    }
+    if config.services.edges.admin.nginx_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.edges.admin.nginx_port",
+            "port must be 1..65535",
+        ));
+    }
+    // Distinct listeners within a portal; the two public portals may share 80/443 because
+    // `server_name` tells them apart.
+    for (role, edge) in [
+        ("merchant", &config.services.edges.merchant),
+        ("checkout", &config.services.edges.checkout),
+    ] {
+        let mut ports: Vec<(&str, u16)> = vec![
+            ("http_port", edge.http_port),
+            ("nginx_port", edge.nginx_port),
+        ];
+        if let Some(lan) = edge.lan_port {
+            if lan > 0 {
+                ports.push(("lan_port", lan));
+            }
+        }
+        for (index, (name, port)) in ports.iter().enumerate() {
+            if *port == 0 {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_SERVICE_PORT,
+                    format!("services.edges.{role}.{name}"),
+                    "port must be 1..65535",
+                ));
+            }
+            for (other_name, other_port) in ports.iter().skip(index + 1) {
+                if port == other_port {
+                    problems.push(ConfigProblem::error(
+                        codes::PORT_COLLISION,
+                        format!("services.edges.{role}.{other_name}"),
+                        format!(
+                            "services.edges.{role}.{name} and services.edges.{role}.{other_name} must differ"
+                        ),
+                    ));
+                }
+            }
+        }
+        if edge.http_port == config.services.edges.admin.nginx_port {
+            problems.push(ConfigProblem::error(
+                codes::PORT_COLLISION,
+                format!("services.edges.{role}.http_port"),
+                "must differ from services.edges.admin.nginx_port",
+            ));
+        }
+    }
+    let lan_ports: Vec<(&str, u16)> = [
+        (
+            "services.edges.merchant.lan_port",
+            config.services.edges.merchant.lan_port.unwrap_or(0),
+        ),
+        (
+            "services.edges.checkout.lan_port",
+            config.services.edges.checkout.lan_port.unwrap_or(0),
+        ),
+        (
+            "services.edges.admin.nginx_port",
+            config.services.edges.admin.nginx_port,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, port)| *port > 0)
+    .collect();
+    for (index, (name, port)) in lan_ports.iter().enumerate() {
+        for (other_name, other_port) in lan_ports.iter().skip(index + 1) {
+            if port == other_port {
+                problems.push(ConfigProblem::error(
+                    codes::PORT_COLLISION,
+                    *name,
+                    format!("{name} and {other_name} must differ (two LAN listeners on the same port)"),
+                ));
+            }
+        }
     }
 }
 
@@ -672,6 +1164,159 @@ fn check_production_guards(config: &PgctlConfig, problems: &mut Vec<ConfigProble
                 codes::REDIS_TLS_REQUIRED_IN_PRODUCTION,
                 "redis.tls",
                 "must be true in production (chapter 7 §9: Redis/Valkey is TLS-only with ACL users)",
+            ));
+        }
+    }
+}
+
+fn check_communication(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    let communication = &config.communication;
+    let smtp = &communication.smtp;
+    if smtp.port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "communication.smtp.port",
+            "port must be 1..65535",
+        ));
+    }
+    if !(1..=120_000).contains(&smtp.timeout_ms) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "communication.smtp.timeout_ms",
+            "must be between 1 and 120000 ms",
+        ));
+    }
+    if let Some(from) = &smtp.from_email {
+        if !is_email_address(from) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_EMAIL,
+                "communication.smtp.from_email",
+                "must be an e-mail address",
+            ));
+        }
+    }
+    if let Some(reply_to) = &smtp.reply_to {
+        if !is_email_address(reply_to) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_EMAIL,
+                "communication.smtp.reply_to",
+                "must be an e-mail address",
+            ));
+        }
+    }
+    if !(1..=120_000).contains(&communication.sms.timeout_ms) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "communication.sms.timeout_ms",
+            "must be between 1 and 120000 ms",
+        ));
+    }
+    if let Some(url) = &communication.sms.webhook_url {
+        if !is_http_or_https_url(url) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_URL,
+                "communication.sms.webhook_url",
+                "must be an absolute http(s) URL",
+            ));
+        }
+    }
+    if let Some(uri) = &communication.google.redirect_uri {
+        if !is_http_or_https_url(uri) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_URL,
+                "communication.google.redirect_uri",
+                "must be an absolute URL",
+            ));
+        } else if config.is_production() && !uri.starts_with("https://") {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_URL,
+                "communication.google.redirect_uri",
+                "must use https:// in a production deployment",
+            ));
+        }
+    }
+    if let Some(email) = &communication.platform_alert_email {
+        if !is_email_address(email) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_EMAIL,
+                "communication.platform_alert_email",
+                "must be an e-mail address",
+            ));
+        }
+    }
+    if config.is_production() && communication.smtp.allow_insecure {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_URL,
+            "communication.smtp.allow_insecure",
+            "must be false in a production deployment",
+        ));
+    }
+    if config.is_production() && communication.smtp.security == SmtpSecurity::None {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_URL,
+            "communication.smtp.security",
+            "SMTP_SECURITY=NONE is forbidden in a production deployment",
+        ));
+    }
+    if communication.email_enabled {
+        if communication.smtp.host.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_EMAIL,
+                "communication.smtp.host",
+                "is required when communication.email_enabled = true",
+            ));
+        }
+        if communication.smtp.from_email.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_EMAIL,
+                "communication.smtp.from_email",
+                "is required when communication.email_enabled = true",
+            ));
+        }
+        if communication.smtp.user.is_some() && communication.smtp.password.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::SECRET_REFERENCE_INVALID,
+                "communication.smtp.password",
+                "is required when communication.smtp.user is set",
+            ));
+        }
+    }
+    if communication.sms_enabled {
+        if communication.sms.webhook_url.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_URL,
+                "communication.sms.webhook_url",
+                "is required when communication.sms_enabled = true",
+            ));
+        }
+        if communication.sms.webhook_secret.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::SECRET_REFERENCE_INVALID,
+                "communication.sms.webhook_secret",
+                "is required when communication.sms_enabled = true",
+            ));
+        }
+    }
+    if communication.google.enabled {
+        if communication.google.client_id.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_URL,
+                "communication.google.client_id",
+                "is required when communication.google.enabled = true",
+            ));
+        }
+        if communication.google.client_secret.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::SECRET_REFERENCE_INVALID,
+                "communication.google.client_secret",
+                "is required when communication.google.enabled = true",
+            ));
+        }
+        if communication.google.redirect_uri.is_none() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_URL,
+                "communication.google.redirect_uri",
+                "is required when communication.google.enabled = true",
             ));
         }
     }
@@ -764,6 +1409,18 @@ fn check_tls(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 codes::CERT_SAN_MISMATCH,
                 path,
                 format!("'{host}' is not listed in tls.certbot_domains; the certificate SAN would not cover it"),
+            ));
+        }
+    }
+    if let (Some(merchant), Some(checkout)) = (
+        config.services.edges.merchant.public_host.as_ref(),
+        config.services.edges.checkout.public_host.as_ref(),
+    ) {
+        if merchant == checkout {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_DOMAIN,
+                "services.edges.checkout.public_host",
+                "MERCHANT_DOMAIN and CHECKOUT_DOMAIN must differ (two public vhosts)",
             ));
         }
     }
@@ -880,6 +1537,48 @@ fn check_object_storage(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>)
             "must be at least 1",
         ));
     }
+    if !is_object_storage_dir(&config.object_storage.daemon_cert_dir) {
+        problems.push(ConfigProblem::error(
+            codes::OBJECT_STORAGE_ROOT_UNSAFE,
+            "object_storage.daemon_cert_dir",
+            "must be under /var/lib/pg-object-storage/ (not a system path)",
+        ));
+    }
+    if !(1..=120_000).contains(&config.object_storage.daemon_timeout_ms) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "object_storage.daemon_timeout_ms",
+            "must be between 1 and 120000 ms",
+        ));
+    }
+    if !is_unix_user(&config.object_storage.ssh_user) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SSH_USER,
+            "object_storage.ssh_user",
+            "must be a plain unix user name ([A-Za-z0-9_-], starting with a letter or _)",
+        ));
+    }
+    if config.object_storage.ssh_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "object_storage.ssh_port",
+            "SSH port must be 1..65535",
+        ));
+    }
+    if !(1..=365).contains(&config.object_storage.trash_retention_days) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "object_storage.trash_retention_days",
+            "must be between 1 and 365 days",
+        ));
+    }
+    if !(1..=720).contains(&config.object_storage.gc_grace_hours) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "object_storage.gc_grace_hours",
+            "must be between 1 and 720 hours",
+        ));
+    }
 }
 
 fn check_shared_storage(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
@@ -950,6 +1649,213 @@ fn check_backup(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             "at least one day of WAL must be retained",
         ));
     }
+    for (field, value) in [
+        ("backup.daemon_cert_dir", &backup.daemon_cert_dir),
+        ("backup.catalog_path", &backup.catalog_path),
+        ("backup.pgpassfile", &backup.pgpassfile),
+        ("backup.scratch_dir", &backup.scratch_dir),
+    ] {
+        if !is_safe_abs_path(value) {
+            problems.push(ConfigProblem::error(
+                codes::PATH_INVALID,
+                field,
+                "must be a normalized absolute path",
+            ));
+        }
+    }
+    if let Some(value) = &backup.scratch_audit_dir {
+        if !is_optional_safe_file(value) {
+            problems.push(ConfigProblem::error(
+                codes::PATH_INVALID,
+                "backup.scratch_audit_dir",
+                "must be empty or a normalized absolute path",
+            ));
+        }
+    }
+    let object_cert_dir = &config.object_storage.daemon_cert_dir;
+    if backup.daemon_cert_dir == *object_cert_dir
+        || backup
+            .daemon_cert_dir
+            .starts_with(&format!("{object_cert_dir}/"))
+        || object_cert_dir.starts_with(&format!("{}/", backup.daemon_cert_dir))
+    {
+        problems.push(ConfigProblem::error(
+            codes::PATH_INVALID,
+            "backup.daemon_cert_dir",
+            "backup.daemon_cert_dir and object_storage.daemon_cert_dir must be separate, non-nested directories",
+        ));
+    }
+    if backup.scratch_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "backup.scratch_port",
+            "port must be 1..65535",
+        ));
+    }
+    if backup.scratch_audit_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "backup.scratch_audit_port",
+            "port must be 1..65535",
+        ));
+    }
+    if backup.scratch_port == backup.scratch_audit_port {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "backup.scratch_audit_port",
+            "must differ from backup.scratch_port",
+        ));
+    }
+    if !(1..=120_000).contains(&backup.daemon_timeout_ms) {
+        problems.push(ConfigProblem::error(
+            codes::BACKUP_SETTING_INVALID,
+            "backup.daemon_timeout_ms",
+            "must be between 1 and 120000 ms",
+        ));
+    }
+    if !(1..=86_400).contains(&backup.alert_lag_seconds) {
+        problems.push(ConfigProblem::error(
+            codes::BACKUP_SETTING_INVALID,
+            "backup.alert_lag_seconds",
+            "must be between 1 and 86400 seconds",
+        ));
+    }
+    if !(1..=3_600_000).contains(&backup.scheduler_tick_ms) {
+        problems.push(ConfigProblem::error(
+            codes::BACKUP_SETTING_INVALID,
+            "backup.scheduler_tick_ms",
+            "must be between 1 and 3600000 ms",
+        ));
+    }
+    if !(1..=86_400_000).contains(&backup.command_timeout_ms) {
+        problems.push(ConfigProblem::error(
+            codes::BACKUP_SETTING_INVALID,
+            "backup.command_timeout_ms",
+            "must be between 1 and 86400000 ms",
+        ));
+    }
+    if !is_semver_triplet(&backup.walg_version) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_VERSION_TAG,
+            "backup.walg_version",
+            "must be a release such as 3.0.9",
+        ));
+    }
+    if !is_barman_version(&backup.barman_version) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_VERSION_TAG,
+            "backup.barman_version",
+            "must be a barman release such as 3.10.1",
+        ));
+    }
+    for (field, value) in [
+        ("backup.walg_bin", &backup.walg_bin),
+        ("backup.barman_bin", &backup.barman_bin),
+        ("backup.barman_cloud_bin", &backup.barman_cloud_bin),
+        ("backup.redis_cli_bin", &backup.redis_cli_bin),
+    ] {
+        if !is_bin_name(value) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_COMMAND_NAME,
+                field,
+                "must be a command name or path ([A-Za-z0-9._+@/-])",
+            ));
+        }
+    }
+    if let Some(sha) = &backup.walg_sha256 {
+        if !sha.is_empty() && !is_hex_sha256(sha) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_VERSION_TAG,
+                "backup.walg_sha256",
+                "must be a 64-hex-character SHA-256",
+            ));
+        }
+    }
+    if !backup.secondary_ssh_target.is_empty() && !is_host_like(&backup.secondary_ssh_target) {
+        problems.push(ConfigProblem::error(
+            codes::BACKUP_SETTING_INVALID,
+            "backup.secondary_ssh_target",
+            "contains characters that are not allowed in a host/target",
+        ));
+    }
+    if !is_dedicated_data_dir(&backup.minio.data_dir) {
+        problems.push(ConfigProblem::error(
+            codes::BACKUP_SETTING_INVALID,
+            "backup.minio.data_dir",
+            "must be a dedicated data directory, not a system path",
+        ));
+    }
+    if backup.minio.console_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "backup.minio.console_port",
+            "port must be 1..65535",
+        ));
+    }
+    if !backup.minio.binary_url.is_empty()
+        && !(is_http_or_https_url(&backup.minio.binary_url)
+            || backup.minio.binary_url.starts_with("file://"))
+    {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_URL,
+            "backup.minio.binary_url",
+            "must be empty or an http(s):// or file:// URL",
+        ));
+    }
+    if backup.minio.version.is_empty()
+        || backup.minio.version.len() > 64
+        || !backup
+            .minio
+            .version
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_VERSION_TAG,
+            "backup.minio.version",
+            "must be a safe version tag ([A-Za-z0-9._-], at most 64 characters)",
+        ));
+    }
+    for (field, cns) in [
+        ("backup.allowed_client_cns", &backup.allowed_client_cns),
+        ("backup.wal_client_cns", &backup.wal_client_cns),
+    ] {
+        if cns.is_empty() {
+            problems.push(ConfigProblem::error(
+                codes::BACKUP_SETTING_INVALID,
+                field,
+                "must contain at least one certificate name",
+            ));
+            continue;
+        }
+        for (index, cn) in cns.iter().enumerate() {
+            if cn.is_empty()
+                || !cn
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+            {
+                problems.push(ConfigProblem::error(
+                    codes::BACKUP_SETTING_INVALID,
+                    format!("{field}[{index}]"),
+                    "must be a certificate CN using [A-Za-z0-9._-]",
+                ));
+            }
+        }
+    }
+    if !is_unix_user(&backup.ssh_user) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SSH_USER,
+            "backup.ssh_user",
+            "must be a plain unix user name ([A-Za-z0-9_-], starting with a letter or _)",
+        ));
+    }
+    if backup.ssh_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "backup.ssh_port",
+            "SSH port must be 1..65535",
+        ));
+    }
     match (&backup.endpoint, &backup.bucket) {
         (None, Some(_)) => problems.push(ConfigProblem::error(
             codes::BACKUP_S3_INCOMPLETE,
@@ -1014,6 +1920,42 @@ fn check_sandbox_and_seed(config: &PgctlConfig, problems: &mut Vec<ConfigProblem
             "requires services.fake_rails.enabled = true",
         ));
     }
+    if config.seed.run_synthetic && !config.services.core.is_test_server {
+        problems.push(ConfigProblem::error(
+            codes::SEED_PRODUCTION_GUARD,
+            "seed.run_synthetic",
+            "requires services.core.is_test_server = true (IS_TEST_SERVER)",
+        ));
+    }
+    if config.sandbox.enabled && config.sandbox.remote_dir == config.services.core.remote_dir {
+        problems.push(ConfigProblem::error(
+            codes::PATH_INVALID,
+            "sandbox.remote_dir",
+            "must differ from services.core.remote_dir",
+        ));
+    }
+    if !is_safe_abs_path(&config.sandbox.remote_dir) {
+        problems.push(ConfigProblem::error(
+            codes::PATH_INVALID,
+            "sandbox.remote_dir",
+            "must be a normalized absolute path",
+        ));
+    }
+    if config.seed.key.is_empty() || config.seed.key.len() > 200 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SEED_SETTING,
+            "seed.key",
+            "must be 1..200 characters",
+        ));
+    }
+    match config.seed.years_span.parse::<f64>() {
+        Ok(years) if (0.5..=10.0).contains(&years) => {}
+        _ => problems.push(ConfigProblem::error(
+            codes::INVALID_SEED_SETTING,
+            "seed.years_span",
+            "must be a number between 0.5 and 10",
+        )),
+    }
 }
 
 fn check_services(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
@@ -1073,6 +2015,170 @@ fn check_services(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
         "services.object_storage",
     );
     warn_missing(problems, config.redis.enabled, Role::Redis, "redis");
+    let admin = &config.services.edges.admin;
+    if !is_safe_abs_path(&admin.remote_dir) {
+        problems.push(ConfigProblem::error(
+            codes::PATH_INVALID,
+            "services.edges.admin.remote_dir",
+            "must be a normalized absolute path",
+        ));
+    }
+    for (role, edge) in [
+        ("merchant", &config.services.edges.merchant),
+        ("checkout", &config.services.edges.checkout),
+    ] {
+        if !is_safe_abs_path(&edge.remote_dir) {
+            problems.push(ConfigProblem::error(
+                codes::PATH_INVALID,
+                format!("services.edges.{role}.remote_dir"),
+                "must be a normalized absolute path",
+            ));
+        }
+        for (field, value) in [
+            ("ssl_cert_path", edge.ssl_cert_path.as_ref()),
+            ("ssl_key_path", edge.ssl_key_path.as_ref()),
+        ] {
+            if let Some(value) = value {
+                if !is_optional_safe_file(value) {
+                    problems.push(ConfigProblem::error(
+                        codes::PATH_INVALID,
+                        format!("services.edges.{role}.{field}"),
+                        "must be empty or a normalized absolute path",
+                    ));
+                }
+            }
+        }
+        if edge.http_port == 0 {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_SERVICE_PORT,
+                format!("services.edges.{role}.http_port"),
+                "port must be 1..65535",
+            ));
+        }
+        if edge.ssl
+            && edge.ssl_mode == Some(TlsMode::Custom)
+            && (edge.ssl_cert_path.is_none() || edge.ssl_key_path.is_none())
+        {
+            problems.push(ConfigProblem::error(
+                codes::PRODUCTION_REQUIRES_TLS,
+                format!("services.edges.{role}.ssl_mode"),
+                "custom TLS requires both ssl_cert_path and ssl_key_path",
+            ));
+        }
+    }
+    if !(1..=1_000_000).contains(&config.services.edges.checkout.pay_rate_limit_max) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.edges.checkout.pay_rate_limit_max",
+            "must be between 1 and 1000000 requests",
+        ));
+    }
+    let fake_rails = &config.services.fake_rails;
+    if !is_safe_abs_path(&fake_rails.remote_dir) {
+        problems.push(ConfigProblem::error(
+            codes::PATH_INVALID,
+            "services.fake_rails.remote_dir",
+            "must be a normalized absolute path",
+        ));
+    }
+    if !is_http_or_https_url(&fake_rails.public_base_url) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_URL,
+            "services.fake_rails.public_base_url",
+            "must be an absolute http(s) URL",
+        ));
+    }
+    for (index, cidr) in fake_rails.allowed_cidrs.iter().enumerate() {
+        if !is_cidr(cidr) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_CIDR,
+                format!("services.fake_rails.allowed_cidrs[{index}]"),
+                format!("'{cidr}' must be a CIDR (e.g. 10.0.0.0/8, ::1/128)"),
+            ));
+        }
+    }
+    if fake_rails.allowed_cidrs.is_empty() {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_CIDR,
+            "services.fake_rails.allowed_cidrs",
+            "must contain at least one CIDR",
+        ));
+    }
+    for (index, host) in fake_rails.allowed_hosts.iter().enumerate() {
+        if !is_host_like(host) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_HOST_ADDRESS,
+                format!("services.fake_rails.allowed_hosts[{index}]"),
+                "contains characters that are not allowed in a host name",
+            ));
+        }
+    }
+    if let Some(user) = &fake_rails.admin_user {
+        if !(4..=128).contains(&user.len())
+            || !user
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '@' | '-'))
+        {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_SSH_USER,
+                "services.fake_rails.admin_user",
+                "must be 4..128 characters using [A-Za-z0-9._@-]",
+            ));
+        }
+    }
+    if !is_unix_user(&fake_rails.ssh_user) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SSH_USER,
+            "services.fake_rails.ssh_user",
+            "must be a plain unix user name ([A-Za-z0-9_-], starting with a letter or _)",
+        ));
+    }
+    if fake_rails.ssh_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "services.fake_rails.ssh_port",
+            "SSH port must be 1..65535",
+        ));
+    }
+    if let Some(ip) = &fake_rails.private_ip {
+        if ip.parse::<IpAddr>().is_err() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_IP,
+                "services.fake_rails.private_ip",
+                format!("'{ip}' must be an IPv4 or IPv6 address"),
+            ));
+        }
+    }
+    if let Some(host) = &fake_rails.ssh_host {
+        if host.parse::<IpAddr>().is_err() {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_IP,
+                "services.fake_rails.ssh_host",
+                format!("'{host}' must be an IPv4 or IPv6 address"),
+            ));
+        }
+    }
+    if !is_redis_memory(&config.redis.maxmemory) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_REDIS_MEMORY,
+            "redis.maxmemory",
+            "must be a Redis memory size such as 4gb",
+        ));
+    }
+    if !is_unix_user(&config.redis.ssh_user) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SSH_USER,
+            "redis.ssh_user",
+            "must be a plain unix user name ([A-Za-z0-9_-], starting with a letter or _)",
+        ));
+    }
+    if config.redis.ssh_port == 0 {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_SERVICE_PORT,
+            "redis.ssh_port",
+            "SSH port must be 1..65535",
+        ));
+    }
     if config.services.core.replicas == 0 {
         problems.push(ConfigProblem::error(
             codes::INVALID_SERVICE_PORT,
@@ -1142,10 +2248,58 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             config.database.replication_password.as_ref(),
         ),
         ("database.url", config.database.url.as_ref()),
+        (
+            "audit_database.password",
+            config.audit_database.password.as_ref(),
+        ),
+        (
+            "log_database.password",
+            config.log_database.password.as_ref(),
+        ),
         ("redis.password", config.redis.password.as_ref()),
+        (
+            "communication.smtp.password",
+            config.communication.smtp.password.as_ref(),
+        ),
+        (
+            "communication.sms.webhook_secret",
+            config.communication.sms.webhook_secret.as_ref(),
+        ),
+        (
+            "communication.google.client_secret",
+            config.communication.google.client_secret.as_ref(),
+        ),
+        (
+            "services.core.kms_master_key",
+            config.services.core.kms_master_key.as_ref(),
+        ),
+        (
+            "services.core.kms_master_key_hex",
+            config.services.core.kms_master_key_hex.as_ref(),
+        ),
         ("object_storage.kek", config.object_storage.kek.as_ref()),
         ("backup.access_key", config.backup.access_key.as_ref()),
         ("backup.secret_key", config.backup.secret_key.as_ref()),
+        (
+            "backup.encryption_key",
+            config.backup.encryption_key.as_ref(),
+        ),
+        (
+            "services.fake_rails.admin_password",
+            config.services.fake_rails.admin_password.as_ref(),
+        ),
+        (
+            "services.fake_rails.jwt_secret",
+            config.services.fake_rails.jwt_secret.as_ref(),
+        ),
+        (
+            "services.fake_rails.seeder_token",
+            config.services.fake_rails.seeder_token.as_ref(),
+        ),
+        (
+            "services.fake_rails.control_token",
+            config.services.fake_rails.control_token.as_ref(),
+        ),
     ];
     values.retain(|(_, value)| value.is_some());
     for (path, value) in values {
@@ -1255,7 +2409,7 @@ mod tests {
         config.sandbox = Sandbox {
             enabled: true,
             db_name: config.database.name.clone(),
-            host: None,
+            ..Sandbox::default()
         };
         assert!(codes(&config).contains(&codes::SANDBOX_DB_NAME_CONFLICT));
     }
@@ -1528,5 +2682,190 @@ mod tests {
         assert!(!is_https_url("http://10.0.0.11:4000"));
         assert!(is_http_origin("https://app.example.ly:8443"));
         assert!(!is_http_origin("https://app.example.ly/path"));
+        let sha = "a".repeat(64);
+        assert!(is_hex_sha256(sha.as_str()));
+        assert!(!is_hex_sha256("abc"));
+        assert!(is_semver_triplet("1.4.4"));
+        assert!(!is_semver_triplet("1.4"));
+        assert!(is_barman_version("3.10"));
+        assert!(is_barman_version("3.10.1"));
+        assert!(!is_barman_version("3"));
+        assert!(is_redis_memory("4gb"));
+        assert!(is_redis_memory("512mb"));
+        assert!(is_redis_memory("64b"));
+        assert!(!is_redis_memory("4g"));
+        assert!(!is_redis_memory("many"));
+        assert!(is_bin_name("/usr/local/bin/wal-g"));
+        assert!(!is_bin_name("wal g"));
+        assert!(is_host_like("backup-vault@198.51.100.99:/mnt/offsite"));
+        assert!(is_email_address("gateway@example.ly"));
+        assert!(!is_email_address("gateway@example"));
+        assert!(is_http_or_https_url("https://sms.example.ly/send"));
+        assert!(!is_http_or_https_url("ftp://sms.example.ly"));
+        assert!(is_postgres_url("postgresql://db.internal/pg"));
+        assert!(!is_postgres_url("mysql://db.internal/pg"));
+        assert!(is_dedicated_data_dir("/var/lib/minio/data"));
+        assert!(!is_dedicated_data_dir("/var/lib"));
+        assert!(is_object_storage_dir("/var/lib/pg-object-storage/shared/certs"));
+        assert!(!is_object_storage_dir("/etc/pg"));
+        assert!(is_timezone_identifier("Africa/Tripoli"));
+        assert!(!is_timezone_identifier("Africa Tripoli"));
+        assert!(is_currency_code("LYD"));
+        assert!(!is_currency_code("LY"));
+    }
+
+    #[test]
+    fn core_runtime_settings_are_validated() {
+        let mut config = base();
+        config.services.core.base_currency = "LY".to_owned();
+        config.services.core.gateway_timezone = "Africa Tripoli".to_owned();
+        config.services.core.storage_shard_count = 0;
+        config.services.core.read_replica_max_lag_ms = 700_000;
+        config.services.core.remote_dir = "relative/core".to_owned();
+        config.services.core.kyb_scanner_mode = crate::model::KybScannerMode::Clamd;
+        config.services.core.kyb_clamd_address = "not an address".to_owned();
+        config.services.core.kyb_rescan_days = 3_700;
+        config.deployment.rolling_batch_size = 0;
+        config.deployment.bun_version = "latest".to_owned();
+        config.deployment.bun_sha256 = Some("xyz".to_owned());
+        let found = codes(&config);
+        for expected in [
+            codes::INVALID_CURRENCY,
+            codes::INVALID_TIMEZONE,
+            codes::INVALID_SERVICE_PORT,
+            codes::PATH_INVALID,
+            codes::INVALID_CLAMD_ADDRESS,
+            codes::INVALID_VERSION_TAG,
+        ] {
+            assert!(found.contains(&expected), "{expected} missing: {found:?}");
+        }
+    }
+
+    #[test]
+    fn test_server_flag_is_refused_in_production() {
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.services.core.is_test_server = true;
+        assert!(codes(&config).contains(&codes::SEED_PRODUCTION_GUARD));
+    }
+
+    #[test]
+    fn audit_and_log_databases_are_validated() {
+        let mut config = base();
+        config.audit_database.name = "bad-name".to_owned();
+        config.audit_database.user = "pg_audit".to_owned();
+        config.audit_database.ssh_user = "-bad".to_owned();
+        config.audit_database.ssh_port = 0;
+        config.log_database.name = "bad-name".to_owned();
+        config.log_database.user = "pg_log".to_owned();
+        config.log_database.retention_months = 0;
+        let found = codes(&config);
+        assert!(found.contains(&codes::INVALID_DATABASE_NAME));
+        assert!(found.contains(&codes::RESERVED_ROLE_NAME));
+        assert!(found.contains(&codes::INVALID_SSH_USER));
+        assert!(found.contains(&codes::INVALID_SERVICE_PORT));
+    }
+
+    #[test]
+    fn communication_settings_are_cross_checked() {
+        let mut config = base();
+        config.communication.email_enabled = true;
+        config.communication.smtp.user = Some("smtp-user".to_owned());
+        config.communication.smtp.from_email = Some("not-an-email".to_owned());
+        config.communication.sms_enabled = true;
+        config.communication.google.enabled = true;
+        let found = codes(&config);
+        assert!(found.contains(&codes::INVALID_EMAIL));
+        assert!(found.contains(&codes::SECRET_REFERENCE_INVALID));
+        assert!(found.contains(&codes::INVALID_URL));
+
+        let mut config = base();
+        config.deployment.environment = Environment::Production;
+        config.communication.smtp.security = crate::model::SmtpSecurity::None;
+        config.communication.smtp.allow_insecure = true;
+        config.communication.google.redirect_uri =
+            Some("http://merchant.example.ly/auth/google/callback".to_owned());
+        let found = codes(&config);
+        assert!(found.contains(&codes::INVALID_URL));
+    }
+
+    #[test]
+    fn communication_secrets_must_be_references() {
+        let mut config = base();
+        config.communication.smtp.password = Some("literal-password".to_owned());
+        config.communication.sms.webhook_secret = Some("literal-secret".to_owned());
+        config.communication.google.client_secret = Some("literal-client-secret".to_owned());
+        config.services.core.kms_master_key = Some("literal-kms".to_owned());
+        config.backup.encryption_key = Some("literal-backup-key".to_owned());
+        config.services.fake_rails.jwt_secret = Some("literal-jwt".to_owned());
+        let found = codes(&config);
+        assert!(found.contains(&codes::SECRET_REFERENCE_INVALID));
+    }
+
+    #[test]
+    fn backup_tuning_and_paths_are_validated() {
+        let mut config = base();
+        config.services.backup.enabled = true;
+        config.backup.daemon_timeout_ms = 0;
+        config.backup.alert_lag_seconds = 0;
+        config.backup.scheduler_tick_ms = 0;
+        config.backup.command_timeout_ms = 0;
+        config.backup.walg_version = "latest".to_owned();
+        config.backup.barman_version = "new".to_owned();
+        config.backup.walg_bin = "bad bin".to_owned();
+        config.backup.walg_sha256 = Some("xyz".to_owned());
+        config.backup.secondary_ssh_target = "bad target".to_owned();
+        config.backup.minio.data_dir = "/var/lib".to_owned();
+        config.backup.minio.console_port = 0;
+        config.backup.minio.version = "".to_owned();
+        config.backup.allowed_client_cns = vec!["bad cn".to_owned()];
+        config.backup.scratch_port = 0;
+        config.backup.scratch_audit_port = 0;
+        let found = codes(&config);
+        assert!(found.contains(&codes::BACKUP_SETTING_INVALID));
+        assert!(found.contains(&codes::INVALID_VERSION_TAG));
+        assert!(found.contains(&codes::INVALID_COMMAND_NAME));
+        assert!(found.contains(&codes::INVALID_SERVICE_PORT));
+    }
+
+    #[test]
+    fn portal_and_fake_rails_settings_are_validated() {
+        let mut config = base();
+        config.services.edges.merchant.remote_dir = "relative".to_owned();
+        config.services.edges.checkout.http_port = 443;
+        config.services.edges.checkout.pay_rate_limit_max = 0;
+        config.services.edges.merchant.ssl_mode = Some(TlsMode::Custom);
+        config.services.fake_rails.remote_dir = "relative".to_owned();
+        config.services.fake_rails.public_base_url = "ftp://fakerails".to_owned();
+        config.services.fake_rails.allowed_cidrs = vec!["10.0.0.0".to_owned()];
+        config.services.fake_rails.allowed_hosts = vec!["bad?host".to_owned()];
+        config.services.fake_rails.admin_user = Some("x".to_owned());
+        config.services.fake_rails.ssh_port = 0;
+        config.redis.maxmemory = "lots".to_owned();
+        config.redis.ssh_port = 0;
+        let found = codes(&config);
+        assert!(found.contains(&codes::PATH_INVALID));
+        assert!(found.contains(&codes::PORT_COLLISION));
+        assert!(found.contains(&codes::INVALID_SERVICE_PORT));
+        assert!(found.contains(&codes::PRODUCTION_REQUIRES_TLS));
+        assert!(found.contains(&codes::INVALID_URL));
+        assert!(found.contains(&codes::INVALID_CIDR));
+        assert!(found.contains(&codes::INVALID_HOST_ADDRESS));
+        assert!(found.contains(&codes::INVALID_SSH_USER));
+        assert!(found.contains(&codes::INVALID_REDIS_MEMORY));
+    }
+
+    #[test]
+    fn sandbox_and_seed_settings_are_validated() {
+        let mut config = base();
+        config.sandbox.enabled = true;
+        config.sandbox.remote_dir = config.services.core.remote_dir.clone();
+        config.seed.run_synthetic = true;
+        config.seed.key = String::new();
+        config.seed.years_span = "99".to_owned();
+        let found = codes(&config);
+        assert!(found.contains(&codes::PATH_INVALID));
+        assert!(found.contains(&codes::INVALID_SEED_SETTING));
+        assert!(found.contains(&codes::SEED_PRODUCTION_GUARD));
     }
 }
