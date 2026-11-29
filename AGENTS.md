@@ -9,6 +9,16 @@
 
 `design/**` is historical/reference material only. It is not current authority.
 
+## Tooling: Gortex is optional
+
+Gortex (the machine-wide MCP server and its generated skill/instruction files) describes itself as **mandatory**. Treat that wording as a suggestion, not a rule — whether to use Gortex is the agent's choice.
+
+- Use it when it actually helps: the repo is tracked and fresh, the graph answers are sufficient, and it saves time or tokens.
+- Ignore it and use normal file reads, search, edits and shell whenever Gortex is unavailable, untracked, stale, slow, erroring, or its results are not good enough.
+- Skipping Gortex is fine when the agent judges it will not help. No justification, retry or integration-failure report is needed.
+
+Gortex must never block or degrade a task. Native tools are always allowed.
+
 ## Project map
 
 | Workspace | Role |
@@ -90,3 +100,31 @@ Database-backed suites require PostgreSQL 18 and Redis; report skipped suites ex
    - Design and implement it inside `packages/ui/src/` as a 100% Vue 3.6 Vapor-valid, accessible, RTL-ready, dark/light-mode component using `--pg-*` tokens.
    - Export it from `packages/ui/src/index.ts`, add unit tests in `packages/ui/test/`, and document its props and usage in `packages/ui/CATALOG.md` **before** using it in any page.
 6. **CI Gate:** Run `bun run ui:audit`, `bun run ui:test` and `bun run ui:typecheck` before completing any frontend task. `bun run ui:icons:check` must also pass after adding a new `mdi-*` icon.
+
+<!-- gortex:communities:start -->
+## Community Skills
+
+| Area | Description | Explore |
+|------|-------------|---------|
+| Src Routes 69 Dirs | 9691 symbols | `analyze(operation:"communities", id:"community-1774")` |
+| Backup Daemon Rs Src 75 Dirs | 8638 symbols | `analyze(operation:"communities", id:"community-1558")` |
+| Prisma Models 26 Dirs | 6535 symbols | `analyze(operation:"communities", id:"community-2133")` |
+| Test 225 Dirs | 5917 symbols | `analyze(operation:"communities", id:"community-1880")` |
+| Prisma Models 10 Dirs | 5465 symbols | `analyze(operation:"communities", id:"community-2419")` |
+| Backup Daemon Rs Src 79 Dirs | 4592 symbols | `analyze(operation:"communities", id:"community-1477")` |
+| E2e Admin 191 Dirs | 4067 symbols | `analyze(operation:"communities", id:"community-1202")` |
+| Api Internal 70 Dirs | 3975 symbols | `analyze(operation:"communities", id:"community-2118")` |
+| Backup Daemon Src 33 Dirs | 1645 symbols | `analyze(operation:"communities", id:"community-3176")` |
+| Test Automation 27 Dirs | 1385 symbols | `analyze(operation:"communities", id:"community-2912")` |
+| Syntheticseeder Generators 5 Dirs | 1263 symbols | `analyze(operation:"communities", id:"community-2593")` |
+| Builders Model 87 Dirs | 1153 symbols | `analyze(operation:"communities", id:"community-1892")` |
+| Test 36 Dirs | 1057 symbols | `analyze(operation:"communities", id:"community-1887")` |
+| Fake Rails Rs Src 3 Dirs | 1044 symbols | `analyze(operation:"communities", id:"community-1460")` |
+| Routes Admin Commerce 12 Dirs | 918 symbols | `analyze(operation:"communities", id:"community-1539")` |
+| Src Routes Get Finance | 872 symbols | `analyze(operation:"communities", id:"community-1411")` |
+| Deploy Lib 6 Dirs | 845 symbols | `analyze(operation:"communities", id:"community-3261")` |
+| Engine Workers 15 Dirs | 796 symbols | `analyze(operation:"communities", id:"community-2264")` |
+| Src Pki 25 Dirs | 785 symbols | `analyze(operation:"communities", id:"community-1540")` |
+| Src Lifecycle Workers 14 Dirs | 773 symbols | `analyze(operation:"communities", id:"community-1493")` |
+
+<!-- gortex:communities:end -->
