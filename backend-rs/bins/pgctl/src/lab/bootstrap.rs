@@ -32,9 +32,7 @@ use pg_deploy_plan::{is_provisioner_managed, plan, render_systemd_unit, PlannedS
 use serde::Serialize;
 
 use crate::commands_ops::{install_steps_with_credentials, resolve_credentials, Action};
-use crate::lab::model::{
-    ChaosFaultKind, LabDocument, LabError, LabMachine, LabRole,
-};
+use crate::lab::model::{ChaosFaultKind, LabDocument, LabError, LabMachine, LabRole};
 use crate::lab::plan::{DerivedTopology, LabPlan};
 use crate::lab::remote::LabRunner;
 use crate::lab::secrets::LabSecrets;
@@ -406,10 +404,7 @@ pub fn lab_pgctl_config(doc: &LabDocument, topology: &DerivedTopology) -> PgctlC
     config.deployment.environment = Environment::Test;
     let mut roles: BTreeMap<String, BTreeSet<Role>> = BTreeMap::new();
     let mut add = |machine_id: &str, role: Role| {
-        roles
-            .entry(machine_id.to_owned())
-            .or_default()
-            .insert(role);
+        roles.entry(machine_id.to_owned()).or_default().insert(role);
     };
     add(&topology.pg_primary.machine_id, Role::PgPrimary);
     add(&topology.pg_primary.machine_id, Role::Pgbouncer);
@@ -661,7 +656,10 @@ fn single_host_plan(
 }
 
 fn ordered_services(services: &[PlannedService]) -> Vec<PlannedService> {
-    let names: BTreeSet<String> = services.iter().map(|service| service.name.clone()).collect();
+    let names: BTreeSet<String> = services
+        .iter()
+        .map(|service| service.name.clone())
+        .collect();
     let mut remaining: Vec<PlannedService> = services.to_vec();
     let mut installed: BTreeSet<String> = BTreeSet::new();
     let mut ordered: Vec<PlannedService> = Vec::new();
@@ -771,17 +769,17 @@ fn install_release(
     let mut notes = Vec::new();
     for service in ordered_services(&services) {
         let unit = render_systemd_unit(&service);
-        let credentials = match resolve_credentials(
-            &config,
-            &service.name,
-            options.secrets_env.as_deref(),
-        ) {
-            Ok(credentials) => credentials,
-            Err(message) => {
-                notes.push(format!("{}: credentials not installed: {message}", service.name));
-                continue;
-            }
-        };
+        let credentials =
+            match resolve_credentials(&config, &service.name, options.secrets_env.as_deref()) {
+                Ok(credentials) => credentials,
+                Err(message) => {
+                    notes.push(format!(
+                        "{}: credentials not installed: {message}",
+                        service.name
+                    ));
+                    continue;
+                }
+            };
         let steps = install_steps_with_credentials(&service, &unit, &credentials);
         let mut ok = true;
         for step in &steps {
@@ -845,7 +843,9 @@ pub fn bootstrap(
     ensure_object_store(doc, runner, secrets, &mut report)?;
     ensure_vault(doc, runner, &mut report)?;
     let Some(topology) = plan.topologies.first() else {
-        report.notes.push("no topology selected; nothing provisioned".to_owned());
+        report
+            .notes
+            .push("no topology selected; nothing provisioned".to_owned());
         return Ok(report);
     };
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -903,10 +903,7 @@ pub fn teardown(
                 doc.units.object_storage.as_str(),
             ];
             for unit in units {
-                let script = format!(
-                    "systemctl stop {} 2>/dev/null || true",
-                    shell_quote(unit)
-                );
+                let script = format!("systemctl stop {} 2>/dev/null || true", shell_quote(unit));
                 let _ = runner.try_capture(host, &script, true);
                 report
                     .actions
@@ -963,9 +960,7 @@ pub fn teardown(
             if machine.has_role(LabRole::Cache) {
                 let script = "systemctl stop redis-server 2>/dev/null || systemctl stop valkey 2>/dev/null || true";
                 let _ = runner.try_capture(host, script, true);
-                report
-                    .actions
-                    .push(format!("stop Redis on {}", machine.id));
+                report.actions.push(format!("stop Redis on {}", machine.id));
             }
         }
         report.cleaned.push(machine.id.clone());
@@ -1006,7 +1001,7 @@ pub fn write_env_files(
     })?;
     let mut paths = Vec::new();
     for (id, env) in &plan.deploy_env {
-        let name = format!("deploy.{}.env", id.replace('@', "-").replace('/', "-"));
+        let name = format!("deploy.{}.env", id.replace(['@', '/'], "-"));
         let path = directory.join(util::sanitize_component(&name));
         let mut text = String::new();
         for (key, value) in env {
@@ -1053,10 +1048,22 @@ mod tests {
 
     fn secrets() -> LabSecrets {
         LabSecrets::from_map(BTreeMap::from([
-            (crate::lab::secrets::KMS_MASTER_KEY_HEX.to_owned(), "aa".repeat(32)),
-            (crate::lab::secrets::PG_DB_PASSWORD.to_owned(), "bb".repeat(24)),
-            (crate::lab::secrets::OBJECT_STORE_ACCESS_KEY.to_owned(), "key-123456".to_owned()),
-            (crate::lab::secrets::OBJECT_STORE_SECRET_KEY.to_owned(), "secret-123456".to_owned()),
+            (
+                crate::lab::secrets::KMS_MASTER_KEY_HEX.to_owned(),
+                "aa".repeat(32),
+            ),
+            (
+                crate::lab::secrets::PG_DB_PASSWORD.to_owned(),
+                "bb".repeat(24),
+            ),
+            (
+                crate::lab::secrets::OBJECT_STORE_ACCESS_KEY.to_owned(),
+                "key-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::OBJECT_STORE_SECRET_KEY.to_owned(),
+                "secret-123456".to_owned(),
+            ),
         ]))
     }
 
@@ -1104,7 +1111,10 @@ mod tests {
         .expect("bootstrap");
         assert_eq!(report.pinned.len(), 2);
         assert_eq!(report.machines.len(), 2);
-        assert!(report.notes.iter().any(|note| note.contains("object store is external")));
+        assert!(report
+            .notes
+            .iter()
+            .any(|note| note.contains("object store is external")));
         assert!(report.notes.iter().any(|note| note.contains("vault")));
         assert!(!report.provisioned.is_empty());
         assert!(report
@@ -1147,8 +1157,14 @@ mod tests {
             .first()
             .map(|host| host.name.clone());
         assert_eq!(primary, Some("b".to_owned()));
-        assert!(config.hosts_with_role(Role::Core).iter().any(|host| host.name == "a"));
-        assert_eq!(config.services.core.storage_shard_count, topology.shard_count);
+        assert!(config
+            .hosts_with_role(Role::Core)
+            .iter()
+            .any(|host| host.name == "a"));
+        assert_eq!(
+            config.services.core.storage_shard_count,
+            topology.shard_count
+        );
     }
 
     #[test]
@@ -1179,7 +1195,10 @@ mod tests {
         ];
         let ordered = ordered_services(&services);
         assert_eq!(
-            ordered.iter().map(|service| service.name.as_str()).collect::<Vec<_>>(),
+            ordered
+                .iter()
+                .map(|service| service.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["core", "edge"]
         );
     }
@@ -1204,7 +1223,7 @@ mod tests {
         for path in &paths {
             let text = std::fs::read_to_string(path).expect("read");
             assert!(text.contains("PG_DB_PASSWORD=***"));
-            assert!(!text.contains(&secrets().value(crate::lab::secrets::PG_DB_PASSWORD)));
+            assert!(!text.contains(secrets().value(crate::lab::secrets::PG_DB_PASSWORD)));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

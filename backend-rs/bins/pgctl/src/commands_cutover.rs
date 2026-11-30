@@ -211,7 +211,10 @@ fn run_status(cli: &Cli, args: &CutoverArgs) -> Report {
         ));
     }
     for event in state.events.iter().rev().take(10).rev() {
-        lines.push(format!("  {} {} {}", event.at_unix, event.kind, event.message));
+        lines.push(format!(
+            "  {} {} {}",
+            event.at_unix, event.kind, event.message
+        ));
     }
     Report::ok(lines)
 }
@@ -303,10 +306,7 @@ fn run_plan(cli: &Cli, args: &CutoverArgs) -> Report {
     for (index, action) in plan.rollback.iter().enumerate() {
         lines.push(format!("  {}. {action}", index + 1));
     }
-    lines.push(format!(
-        "fingerprint {}",
-        plan.fingerprint
-    ));
+    lines.push(format!("fingerprint {}", plan.fingerprint));
     let exit = if plan.is_ready() {
         EXIT_OK
     } else {
@@ -340,7 +340,11 @@ fn run_preflight(cli: &Cli, args: &CutoverArgs) -> Report {
     };
     if cli.json {
         return Report {
-            exit: if report.ok { EXIT_OK } else { EXIT_PRECONDITION },
+            exit: if report.ok {
+                EXIT_OK
+            } else {
+                EXIT_PRECONDITION
+            },
             stdout: vec![pretty(&report)],
             stderr: Vec::new(),
         };
@@ -654,9 +658,11 @@ fn blocker_report(
         )],
         stderr: Vec::new(),
     };
-    report
-        .stderr
-        .extend(messages.into_iter().map(|message| redact::redact_line(&message)));
+    report.stderr.extend(
+        messages
+            .into_iter()
+            .map(|message| redact::redact_line(&message)),
+    );
     report
 }
 
@@ -676,7 +682,10 @@ fn load_config(cli: &Cli, args: &CutoverArgs) -> Result<PgctlConfig, Report> {
 
 fn validation_report(cli: &Cli, config: &PgctlConfig) -> Option<Report> {
     let problems = validate(config);
-    let errors: Vec<_> = problems.iter().filter(|problem| problem.is_error()).collect();
+    let errors: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem.is_error())
+        .collect();
     if errors.is_empty() {
         return None;
     }
@@ -693,9 +702,11 @@ fn validation_report(cli: &Cli, config: &PgctlConfig) -> Option<Report> {
         "{} configuration error(s); fix pgctl.toml first",
         errors.len()
     ));
-    report
-        .stderr
-        .extend(errors.iter().map(|problem| redact::redact_line(&problem.to_string())));
+    report.stderr.extend(
+        errors
+            .iter()
+            .map(|problem| redact::redact_line(&problem.to_string())),
+    );
     Some(report)
 }
 
@@ -747,8 +758,10 @@ fn parity_path(args: &CutoverArgs) -> Result<PathBuf, String> {
             return Ok(path);
         }
     }
-    Err("no parity ledger found; pass --parity-ledger <backend-rs/tools/parity/status.json>"
-        .to_owned())
+    Err(
+        "no parity ledger found; pass --parity-ledger <backend-rs/tools/parity/status.json>"
+            .to_owned(),
+    )
 }
 
 fn parity_summary(args: &CutoverArgs) -> Result<crate::cutover::ParitySummary, String> {
@@ -1035,7 +1048,10 @@ mod tests {
         assert_eq!(resolved.identity.schema_min, Some(46));
         assert!(resolved.archive.is_some());
         assert!(resolved.manifest.is_some());
-        assert_eq!(resolved.identity.archive_sha256.map(|sha| sha.len()), Some(64));
+        assert_eq!(
+            resolved.identity.archive_sha256.map(|sha| sha.len()),
+            Some(64)
+        );
     }
 
     #[test]
@@ -1046,18 +1062,16 @@ mod tests {
         let plan: serde_json::Value = serde_json::from_str(&report.stdout[0]).expect("json");
         assert_eq!(plan["release"]["release_id"], "1-abc");
         assert_eq!(plan["schema"], 1);
-        assert!(plan["steps"].as_array().is_some_and(|steps| steps.len() > 5));
+        assert!(plan["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.len() > 5));
         assert!(plan["blockers"]
             .as_array()
             .is_some_and(|blockers| blockers.is_empty()));
 
         // A todo entry is a blocker and a non-zero exit.
         let parity = dir.path().join("todo.json");
-        std::fs::write(
-            &parity,
-            r#"{"statuses":{"core GET /a":"todo"}}"#,
-        )
-        .expect("parity");
+        std::fs::write(&parity, r#"{"statuses":{"core GET /a":"todo"}}"#).expect("parity");
         let mut args = args(dir.path());
         args.parity_ledger = Some(parity);
         let report = run_plan(&cli(), &args);
@@ -1111,7 +1125,10 @@ mod tests {
         let args = args(dir.path());
         let report = run_rollback(&cli(), &args);
         assert_eq!(report.exit, EXIT_FAILURE);
-        assert!(report.stderr.join("\n").contains("no cutover plan recorded"));
+        assert!(report
+            .stderr
+            .join("\n")
+            .contains("no cutover plan recorded"));
     }
 
     #[test]

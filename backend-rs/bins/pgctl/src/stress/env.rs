@@ -98,11 +98,7 @@ pub fn scale_nodes(
     let current = env
         .get(variable)
         .ok_or_else(|| format!("{variable} is not set in the document"))?;
-    let first = current
-        .split(',')
-        .next()
-        .map(str::trim)
-        .unwrap_or_default();
+    let first = current.split(',').next().map(str::trim).unwrap_or_default();
     let (id, rest) = first
         .split_once('@')
         .ok_or_else(|| format!("{variable} has an unexpected node format: {first}"))?;
@@ -169,7 +165,9 @@ PGBOUNCER_DEFAULT_POOL_SIZE="20" # pool
         assert!(text.contains("REDIS_MAXMEMORY=\"512mb\""));
         let parsed = parse_env(&text);
         assert_eq!(
-            parsed.get("PGBOUNCER_DEFAULT_POOL_SIZE").map(String::as_str),
+            parsed
+                .get("PGBOUNCER_DEFAULT_POOL_SIZE")
+                .map(String::as_str),
             Some("25")
         );
 

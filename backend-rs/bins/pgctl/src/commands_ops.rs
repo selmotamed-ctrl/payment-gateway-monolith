@@ -1017,6 +1017,7 @@ mod tests {
             "internal-ca.crt",
             "object-storage-daemon.crt",
             "object-storage-daemon.key",
+            "crl.pem",
         ] {
             std::fs::write(pki.join(file), format!("fixture {file}")).expect("pki file");
         }

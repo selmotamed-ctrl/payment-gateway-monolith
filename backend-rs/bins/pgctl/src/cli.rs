@@ -24,6 +24,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::commands_cutover::CutoverCommand;
+
 /// `pgctl` — declarative deploy engine for the payment gateway.
 #[derive(Debug, Parser)]
 #[command(
@@ -130,6 +132,12 @@ pub enum Command {
         /// `pgctl lab <command>`.
         #[command(subcommand)]
         command: LabCommand,
+    },
+    /// D6 cutover: plan, preflight, status, apply and rollback (TS ↔ Rust).
+    Cutover {
+        /// `pgctl cutover <command>`.
+        #[command(subcommand)]
+        command: CutoverCommand,
     },
     /// Deploy stress scenarios.
     Stress {
@@ -836,6 +844,30 @@ pub enum StressCommand {
         /// Scenario name.
         #[arg(long, value_name = "NAME")]
         scenario: String,
+        /// Allow the destructive scenarios (fresh database/restore).
+        #[arg(long)]
+        destructive: bool,
+        /// `deploy.env`-style document (default: `<repo>/deploy/deploy.env`).
+        #[arg(long, value_name = "PATH")]
+        env: Option<PathBuf>,
+        /// Output directory for the redacted report.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Load/intensity multiplier for the scenario.
+        #[arg(long, default_value_t = 1.0)]
+        intensity: f64,
+        /// Multiplier applied to every scenario budget.
+        #[arg(long, default_value_t = 1.0)]
+        budget_factor: f64,
+        /// Deterministic PRNG seed (default: random).
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Pinned host keys file.
+        #[arg(long, value_name = "PATH")]
+        known_hosts: Option<PathBuf>,
+        /// Environment variable holding the sudo password (never an argv value).
+        #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+        sudo_password_env: String,
     },
     /// List the scenarios.
     List,

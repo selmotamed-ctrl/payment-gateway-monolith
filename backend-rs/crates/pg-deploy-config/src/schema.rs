@@ -63,7 +63,7 @@ mod tests {
     fn schema_never_contains_a_secret_value() {
         let text = json_schema_pretty();
         assert!(!text.contains("change-me"));
-        assert!(!text.contains("EICAR"));
+        assert!(!text.contains("X5O!P%@AP"));
     }
 
     #[test]

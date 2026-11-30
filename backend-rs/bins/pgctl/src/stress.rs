@@ -25,6 +25,7 @@
 //!   scenario ends.
 
 #![forbid(unsafe_code)]
+#![allow(unused_imports)]
 // The harness surface is intentionally broader than the command wiring: tests exercise helpers
 // (snapshot diffing, load summaries, report rendering) directly.
 #![allow(dead_code)]
@@ -43,13 +44,9 @@ use std::path::{Path, PathBuf};
 
 use crate::util;
 
-pub use context::{
-    DeployOptions, DeployRun, ServiceSnapshot, StressContext, Target, BOUNCE_KEYS,
-};
+pub use context::{DeployOptions, DeployRun, ServiceSnapshot, StressContext, Target, BOUNCE_KEYS};
 pub use guard::{GuardOutcome, GuardRequest};
-pub use report::{
-    Check, Measure, ReportPaths, RunMeta, ScenarioResult, Status, StressRedactor,
-};
+pub use report::{Check, Measure, ReportPaths, RunMeta, ScenarioResult, Status, StressRedactor};
 pub use time::{format_iso8601, run_id_for};
 pub use transport::{
     DbLoadSpec, HttpProbeSummary, LoadHandle, LoadSnapshot, LoadSummary, PaymentLoadHandle,
@@ -190,14 +187,16 @@ impl RunOptions {
             )));
         }
         if self.scenario.trim().is_empty() {
-            return Err(StressError::Usage("--scenario must not be empty".to_owned()));
+            return Err(StressError::Usage(
+                "--scenario must not be empty".to_owned(),
+            ));
         }
         Ok(())
     }
 }
 
 /// Everything validated before the first SSH connection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PreparedRun {
     /// Resolved options.
     pub options: RunOptions,
@@ -217,6 +216,19 @@ pub struct PreparedRun {
     pub seed: u64,
     /// Guard outcome (environment).
     pub guard: GuardOutcome,
+}
+
+impl fmt::Debug for PreparedRun {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreparedRun")
+            .field("options", &self.options)
+            .field("scenario", &self.scenario.id())
+            .field("run_id", &self.run_id)
+            .field("seed", &self.seed)
+            .field("guard", &self.guard)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Result of one run.
@@ -256,7 +268,10 @@ pub fn registry() -> &'static [&'static dyn Scenario] {
 /// Find a scenario by id.
 #[must_use]
 pub fn find_scenario(id: &str) -> Option<&'static dyn Scenario> {
-    registry().iter().copied().find(|scenario| scenario.id() == id)
+    registry()
+        .iter()
+        .copied()
+        .find(|scenario| scenario.id() == id)
 }
 
 /// Ids of every scenario, for error messages.
@@ -340,7 +355,11 @@ pub fn execute(
         "/tmp/pgctl-stress-{}",
         util::sanitize_component(&prepared.run_id)
     );
-    let log_dir = prepared.options.reports_dir.join(".work").join(&prepared.run_id);
+    let log_dir = prepared
+        .options
+        .reports_dir
+        .join(".work")
+        .join(&prepared.run_id);
     if !prepared.options.quiet {
         if let Err(error) = std::fs::create_dir_all(&log_dir) {
             return Err(StressError::Failed(format!(
@@ -426,7 +445,7 @@ pub fn execute(
         &prepared.options.reports_dir,
         &prepared.run_id,
         &meta,
-        &[result.clone()],
+        std::slice::from_ref(&result),
         &prepared.redactor,
     )
     .map_err(StressError::Failed)?;
@@ -590,11 +609,7 @@ PG_SSH_USER="root"
     fn an_unset_environment_defaults_to_production_and_is_refused() {
         let dir = temp_dir("unset-env");
         let env_path = dir.join("deploy.env");
-        std::fs::write(
-            &env_path,
-            ENV.replace("DEPLOY_ENV=\"development\"\n", ""),
-        )
-        .expect("env");
+        std::fs::write(&env_path, ENV.replace("DEPLOY_ENV=\"development\"\n", "")).expect("env");
         let options = RunOptions {
             env_path,
             scenario: "noop-redeploy".to_owned(),
@@ -603,14 +618,16 @@ PG_SSH_USER="root"
             ..RunOptions::new(dir, "noop-redeploy")
         };
         let error = load_run(&options).expect_err("fail-safe");
-        assert!(error.to_string().contains("fail-safe") || error.to_string().contains("production"));
+        assert!(
+            error.to_string().contains("fail-safe") || error.to_string().contains("production")
+        );
     }
 
     #[test]
     fn the_unknown_scenario_and_bad_numbers_are_usage_errors() {
         let dir = temp_dir("usage");
-        let options = options(&dir, "nope");
-        let error = load_run(&options).expect_err("unknown");
+        let opts = options(&dir, "nope");
+        let error = load_run(&opts).expect_err("unknown");
         assert!(matches!(error, StressError::Usage(_)));
         assert!(error.to_string().contains("noop-redeploy"), "{error}");
 

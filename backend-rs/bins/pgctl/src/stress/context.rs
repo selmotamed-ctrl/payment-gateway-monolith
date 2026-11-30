@@ -50,10 +50,7 @@ impl Target {
             pg_port: node_port(env.get("PG_PRIMARY_NODE"), 5432, "PG_PRIMARY_NODE")?,
             pgbouncer_port: parse_port(env.get("PGBOUNCER_PORT"), 6432, "PGBOUNCER_PORT")?,
             redis_port: node_port(env.get("REDIS_NODES"), 6379, "REDIS_NODES")?,
-            redis_password: env
-                .get("REDIS_PASSWORD")
-                .cloned()
-                .unwrap_or_default(),
+            redis_password: env.get("REDIS_PASSWORD").cloned().unwrap_or_default(),
             db_name,
             db_user: env
                 .get("PG_DB_USER")
@@ -70,7 +67,10 @@ impl Target {
 }
 
 fn parse_port(value: Option<&String>, fallback: u16, key: &str) -> Result<u16, String> {
-    match value.map(|value| value.trim()).filter(|value| !value.is_empty()) {
+    match value
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
         None => Ok(fallback),
         Some(value) => value
             .parse::<u16>()
@@ -79,7 +79,10 @@ fn parse_port(value: Option<&String>, fallback: u16, key: &str) -> Result<u16, S
 }
 
 fn node_port(value: Option<&String>, fallback: u16, key: &str) -> Result<u16, String> {
-    let Some(value) = value.map(|value| value.trim()).filter(|value| !value.is_empty()) else {
+    let Some(value) = value
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    else {
         return Ok(fallback);
     };
     let first = value.split(',').next().unwrap_or(value).trim();
@@ -370,10 +373,7 @@ impl<'a> StressContext<'a> {
 
     /// Deterministic pseudo-random number in `[0, 1)`.
     pub fn random(&mut self) -> f64 {
-        self.rng = self
-            .rng
-            .wrapping_mul(1_664_525)
-            .wrapping_add(1_013_904_223);
+        self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (self.rng >> 11) as f64 / (1u64 << 53) as f64
     }
 
@@ -414,7 +414,10 @@ impl<'a> StressContext<'a> {
                 Cleanup::RestoreBase => {
                     let run = self.restore_base();
                     if !run.ok {
-                        self.note(format!("cleanup: restoring the base document failed ({})", run.name));
+                        self.note(format!(
+                            "cleanup: restoring the base document failed ({})",
+                            run.name
+                        ));
                     } else {
                         self.note("cleanup: base document restored");
                     }
@@ -452,9 +455,9 @@ impl<'a> StressContext<'a> {
     ) -> Result<String, String> {
         let result = self.transport.exec(script, privileged, timeout);
         match result {
-            Ok(output) if output.success() => Ok(self.scrub(
-                String::from_utf8_lossy(&output.stdout).trim_end(),
-            )),
+            Ok(output) if output.success() => {
+                Ok(self.scrub(String::from_utf8_lossy(&output.stdout).trim_end()))
+            }
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let last = stderr.lines().rev().find(|line| !line.trim().is_empty());
@@ -473,12 +476,7 @@ impl<'a> StressContext<'a> {
     }
 
     /// Like [`Self::sh`] but never fails.
-    pub fn try_shell(
-        &mut self,
-        script: &str,
-        privileged: bool,
-        timeout: Duration,
-    ) -> ShellResult {
+    pub fn try_shell(&mut self, script: &str, privileged: bool, timeout: Duration) -> ShellResult {
         match self.sh(script, privileged, timeout) {
             Ok(out) => ShellResult { ok: true, out },
             Err(error) => ShellResult {
@@ -685,7 +683,12 @@ impl<'a> StressContext<'a> {
             script.push(' ');
             script.push_str(&shell_quote(arg));
         }
-        if options.skip_build && !options.args.iter().any(|arg| arg.as_str() == "--skip-build") {
+        if options.skip_build
+            && !options
+                .args
+                .iter()
+                .any(|arg| arg.as_str() == "--skip-build")
+        {
             script.push_str(" --skip-build");
         }
         if !self.options.quiet {
@@ -705,6 +708,7 @@ impl<'a> StressContext<'a> {
             Err(error) => (None, self.scrub(&error)),
         };
         let log_file = self.write_deploy_log(&name, &output);
+        let slow_commands = output.matches("! slow command").count();
         let outcomes = parse_outcomes(&output);
         let mut bounced: Vec<String> = outcomes
             .iter()
@@ -725,7 +729,7 @@ impl<'a> StressContext<'a> {
             log_file,
             outcomes,
             bounced,
-            slow_commands: output.matches("! slow command").count(),
+            slow_commands,
         }
     }
 
@@ -1005,7 +1009,10 @@ REDIS_PASSWORD="S3cretRedisPass!"
         let output = r#"banner
 [{"name":"pg-core-back","pm2_env":{"status":"online"}},{"name":"other","pm2_env":{"status":"online"}},{"name":"pg-admin-back","pm2_env":{"status":"stopped"}}]
 "#;
-        assert_eq!(parse_pm2_apps(output), "pg-admin-back:stopped,pg-core-back:online");
+        assert_eq!(
+            parse_pm2_apps(output),
+            "pg-admin-back:stopped,pg-core-back:online"
+        );
         assert_eq!(parse_pm2_apps("no json"), "");
     }
 
@@ -1020,7 +1027,8 @@ REDIS_PASSWORD="S3cretRedisPass!"
         assert_eq!(ctx.scale(0), 1);
         assert_eq!(ctx.budget(10.0), Duration::from_secs(15));
         let first = ctx.random();
-        let mut again = StressContext::new(options(), &mut FakeTransport::clean_noop());
+        let mut second_transport = FakeTransport::clean_noop();
+        let mut again = StressContext::new(options(), &mut second_transport);
         assert_eq!(first, again.random());
         assert!(ctx.pick_index(3) < 3);
         assert_eq!(ctx.pick_index(0), 0);
@@ -1068,7 +1076,10 @@ REDIS_PASSWORD="S3cretRedisPass!"
             fn upload(&mut self, _remote: &str, _mode: u32, _data: &[u8]) -> Result<(), String> {
                 Err("upload failed".to_owned())
             }
-            fn start_db_load(&mut self, _spec: &DbLoadSpec) -> Result<Box<dyn crate::stress::LoadHandle>, String> {
+            fn start_db_load(
+                &mut self,
+                _spec: &DbLoadSpec,
+            ) -> Result<Box<dyn crate::stress::LoadHandle>, String> {
                 Err("no load".to_owned())
             }
             fn start_http_probe(

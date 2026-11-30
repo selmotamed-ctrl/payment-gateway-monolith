@@ -25,6 +25,7 @@
 //! (`WORKER_DISABLED`, P0-T03) and verifies the Rust `/health.workers` view before marking live.
 
 #![forbid(unsafe_code)]
+#![allow(unused_imports)]
 // `pgctl` is a binary crate and this module is wired by the coordinator; until then every item is
 // unreferenced. Keep the same allowance the SSH module uses rather than deleting the public API.
 #![allow(dead_code)]
@@ -85,7 +86,9 @@ pub const COEXISTENCE_RULE: &str =
 /// The side port of a canary edge (`production + 10`, never the production listener).
 #[must_use]
 pub fn canary_edge_port(production: u16) -> u16 {
-    production.checked_add(CANARY_EDGE_PORT_OFFSET).unwrap_or(production)
+    production
+        .checked_add(CANARY_EDGE_PORT_OFFSET)
+        .unwrap_or(production)
 }
 
 /// The release identity of a cutover, independent of where it was discovered.
@@ -171,7 +174,8 @@ impl SchemaRange {
     /// Check a schema version.
     #[must_use]
     pub fn accepts(&self, current: u32) -> Option<bool> {
-        self.bounds().map(|(min, max)| current >= min && current <= max)
+        self.bounds()
+            .map(|(min, max)| current >= min && current <= max)
     }
 }
 

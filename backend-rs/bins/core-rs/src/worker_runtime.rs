@@ -78,7 +78,6 @@ use pg_workers::monitor_checks::{
     create_standard_platform_checks, ServiceProbe, StandardChecksConfig,
 };
 use pg_workers::outbox::{OutboxRegistry, OutboxRelayConfig, OutboxRelayWorker};
-use pg_workers::webhook_fanout::MerchantWebhookFanout;
 use pg_workers::platform_workers::{
     CredentialCheckPort, DekRewrapper, GatewayHealthConfig, GatewayHealthWorker,
     LedgerInvariantConfig, LedgerInvariantWorker, LedgerShardScalerConfig, LedgerShardScalerWorker,
@@ -96,6 +95,7 @@ use pg_workers::runtime::{
     LeaderLock, LocalLeaderLock, Worker, WorkerContext, WorkerError, WorkerHandle, WorkerOutcome,
     WorkerRuntime, WorkerRuntimeConfig,
 };
+use pg_workers::webhook_fanout::MerchantWebhookFanout;
 use pg_workers::WorkerSnapshot as Snapshot;
 
 use crate::state::AppState;
@@ -1089,8 +1089,8 @@ async fn start_inner(
             "cashout.paid",
             "cashout.failed",
         ] {
-            outbox_registry = outbox_registry
-                .with_fanout(topic, Arc::new(MerchantWebhookFanout::new()));
+            outbox_registry =
+                outbox_registry.with_fanout(topic, Arc::new(MerchantWebhookFanout::new()));
         }
         workers.push(Arc::new(OutboxRelayWorker::new(
             pool.clone(),

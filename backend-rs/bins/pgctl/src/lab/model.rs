@@ -493,10 +493,11 @@ impl fmt::Display for LabError {
 impl std::error::Error for LabError {}
 
 /// How the harness authenticates to a machine's sudo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
 pub enum SudoMode {
     /// Passwordless sudo (recommended for lab hosts).
+    #[default]
     Nopasswd,
     /// Read the password from this environment variable (never from the document).
     Password {
@@ -504,12 +505,6 @@ pub enum SudoMode {
         #[serde(rename = "passwordEnv")]
         password_env: String,
     },
-}
-
-impl Default for SudoMode {
-    fn default() -> Self {
-        Self::Nopasswd
-    }
 }
 
 impl SudoMode {
@@ -1052,7 +1047,7 @@ impl LabDocument {
 
     /// SSH user for a machine (per-machine override or the global default).
     #[must_use]
-    pub fn ssh_user(&self, machine: &LabMachine) -> &str {
+    pub fn ssh_user<'a>(&'a self, machine: &'a LabMachine) -> &'a str {
         machine.ssh_user.as_deref().unwrap_or(&self.ssh.user)
     }
 
@@ -1064,7 +1059,7 @@ impl LabDocument {
 
     /// Private key path for a machine.
     #[must_use]
-    pub fn ssh_key(&self, machine: &LabMachine) -> &str {
+    pub fn ssh_key<'a>(&'a self, machine: &'a LabMachine) -> &'a str {
         machine
             .ssh_key_path
             .as_deref()
@@ -1073,7 +1068,7 @@ impl LabDocument {
 
     /// Sudo password environment variable for a machine.
     #[must_use]
-    pub fn sudo_env(&self, machine: &LabMachine) -> Option<&str> {
+    pub fn sudo_env<'a>(&'a self, machine: &'a LabMachine) -> Option<&'a str> {
         machine
             .sudo_password_env
             .as_deref()
@@ -1367,7 +1362,8 @@ pub fn validate_document(doc: &LabDocument) -> Vec<LabProblem> {
                 format!("{path}.privateIp"),
                 "must be a LAN address",
             ));
-        } else if let Some(prior) = private_ips.insert(machine.private_ip().to_owned(), machine.id.clone())
+        } else if let Some(prior) =
+            private_ips.insert(machine.private_ip().to_owned(), machine.id.clone())
         {
             problems.push(LabProblem::error(
                 "LAB_MACHINE_PRIVATE_IP_DUPLICATE",
@@ -1744,9 +1740,12 @@ pub fn secret_values(doc: &LabDocument, env: &BTreeMap<String, String>) -> Vec<S
         }
     }
     if let Some(store) = &doc.services.object_store {
-        for name in [store.access_key_env.as_deref(), store.secret_key_env.as_deref()]
-            .into_iter()
-            .flatten()
+        for name in [
+            store.access_key_env.as_deref(),
+            store.secret_key_env.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
         {
             if let Some(value) = env.get(name) {
                 values.push(value.clone());
@@ -1791,7 +1790,9 @@ mod tests {
         assert_eq!(doc.intensity.preset, IntensityPreset::Standard);
         assert_eq!(doc.topologies.families.len(), TopologyFamily::all().len());
         assert_eq!(doc.machines[0].private_ip(), "10.0.0.11");
-        assert!(validate_document(&doc).iter().all(|problem| !problem.is_error()));
+        assert!(validate_document(&doc)
+            .iter()
+            .all(|problem| !problem.is_error()));
     }
 
     #[test]
@@ -1851,15 +1852,23 @@ machine = "vm1"
         second.private_ip = None;
         doc.machines.push(second);
         let problems = validate_document(&doc);
-        assert!(problems.iter().any(|problem| problem.code == "LAB_MACHINE_ADDRESS_DUPLICATE"));
-        assert!(problems.iter().any(|problem| problem.code == "LAB_MACHINE_PRIVATE_IP_DUPLICATE"));
-        assert!(problems.iter().any(|problem| problem.code == "LAB_CONTROLLER_COUNT"));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == "LAB_MACHINE_ADDRESS_DUPLICATE"));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == "LAB_MACHINE_PRIVATE_IP_DUPLICATE"));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == "LAB_CONTROLLER_COUNT"));
     }
 
     #[test]
     fn a_missing_required_role_blocks_the_document() {
         let mut doc = minimal_document();
-        doc.machines[0].roles.retain(|role| *role != LabRole::Backup);
+        doc.machines[0]
+            .roles
+            .retain(|role| *role != LabRole::Backup);
         let problems = validate_document(&doc);
         let missing = problems
             .iter()
@@ -1877,7 +1886,9 @@ machine = "vm1"
             .any(|problem| problem.code == "LAB_OBJECT_STORE_REQUIRED"));
 
         let mut doc = minimal_document();
-        doc.machines[0].roles.retain(|role| *role != LabRole::Object);
+        doc.machines[0]
+            .roles
+            .retain(|role| *role != LabRole::Object);
         assert!(validate_document(&doc)
             .iter()
             .any(|problem| problem.code == "LAB_SERVICE_ROLE"));
@@ -1901,9 +1912,15 @@ machine = "vm1"
         doc.intensity.overrides.attempts = Some(9);
         doc.intensity.overrides.target_tps = Some(0);
         let problems = validate_document(&doc);
-        assert!(problems.iter().any(|problem| problem.code == "LAB_SCENARIO_DUPLICATE"));
-        assert!(problems.iter().any(|problem| problem.code == "LAB_INTENSITY_ATTEMPTS"));
-        assert!(problems.iter().any(|problem| problem.code == "LAB_INTENSITY_TPS"));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == "LAB_SCENARIO_DUPLICATE"));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == "LAB_INTENSITY_ATTEMPTS"));
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == "LAB_INTENSITY_TPS"));
     }
 
     #[test]
@@ -1950,6 +1967,9 @@ machine = "vm1"
         let doc = minimal_document();
         assert_eq!(doc.resolve_machine("vm1").expect("id").id, "vm1");
         assert_eq!(doc.resolve_machine("10.0.0.11").expect("address").id, "vm1");
-        assert_eq!(doc.resolve_machine("nope").expect_err("unknown").code(), "LAB_UNKNOWN_MACHINE");
+        assert_eq!(
+            doc.resolve_machine("nope").expect_err("unknown").code(),
+            "LAB_UNKNOWN_MACHINE"
+        );
     }
 }

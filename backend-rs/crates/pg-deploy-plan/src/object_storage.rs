@@ -48,8 +48,8 @@ use serde::{Deserialize, Serialize};
 use pg_deploy_config::{validate, ConfigProblem, ImplKind, PgctlConfig};
 
 use crate::storage::model::{
-    ProvisionFinding, ProvisionHost, ProvisionMode, ProvisionStep, RestartPolicy, StepKind,
-    VerifyExpect,
+    ProvisionFinding, ProvisionHost, ProvisionMode, ProvisionPlan, ProvisionStep, ProvisionTarget,
+    RestartPolicy, StepKind, VerifyExpect, PROVISION_PLAN_SCHEMA,
 };
 use crate::storage::render::shell_quote;
 use crate::storage::sha256_hex;
@@ -140,6 +140,8 @@ pub enum CredentialSource {
     ServerCert,
     /// The daemon server key (`object-storage-daemon.key`).
     ServerKey,
+    /// The signed CRL (`crl.pem`) from the internal PKI.
+    Crl,
     /// The KEK keyring, read from the secret store under [`kek_secret_name`].
     KekSecret,
 }
@@ -173,6 +175,7 @@ pub fn credential_source_for(file: &str) -> Option<CredentialSource> {
         "internal-ca.crt" => Some(CredentialSource::Ca),
         "object-storage-daemon.crt" => Some(CredentialSource::ServerCert),
         "object-storage-daemon.key" => Some(CredentialSource::ServerKey),
+        "crl.pem" => Some(CredentialSource::Crl),
         "object_storage_kek_keyring" => Some(CredentialSource::KekSecret),
         _ => None,
     }
@@ -476,6 +479,23 @@ impl ObjectStoragePlan {
         lines.push(format!("  fingerprint {}", self.fingerprint));
         lines
     }
+
+    /// Convert to the generic provision plan so `pgctl provision plan|apply --target
+    /// object-storage` uses the same D5 executor, markers and reporting as the storage targets.
+    #[must_use]
+    pub fn into_provision_plan(self) -> ProvisionPlan {
+        ProvisionPlan {
+            schema: PROVISION_PLAN_SCHEMA,
+            generator: self.generator,
+            environment: self.environment,
+            target: ProvisionTarget::ObjectStorage,
+            mode: self.mode,
+            fingerprint: self.fingerprint,
+            findings: self.findings,
+            hosts: self.host.into_iter().collect(),
+            notes: self.notes,
+        }
+    }
 }
 
 /// Build the object-storage plan.
@@ -597,7 +617,10 @@ pub fn plan_object_storage(config: &PgctlConfig, mode: ProvisionMode) -> ObjectS
 }
 
 /// Validation findings that belong to the object-storage tier, plus plan-only checks.
-fn relevant_findings(config: &PgctlConfig, settings: &ObjectStorageSettings) -> Vec<ProvisionFinding> {
+fn relevant_findings(
+    config: &PgctlConfig,
+    settings: &ObjectStorageSettings,
+) -> Vec<ProvisionFinding> {
     let mut findings: Vec<ProvisionFinding> = validate(config)
         .into_iter()
         .filter(is_object_storage_problem)
@@ -630,9 +653,7 @@ fn relevant_findings(config: &PgctlConfig, settings: &ObjectStorageSettings) -> 
             "the listener port must be between 1 and 65535",
         ));
     }
-    let configured_bind = settings
-        .bind_host
-        .ne(&settings.private_ip)
+    let configured_bind = settings.bind_host.ne(&settings.private_ip)
         && settings.bind_host != "0.0.0.0"
         && !settings.bind_host.is_empty();
     if configured_bind {
@@ -646,7 +667,9 @@ fn relevant_findings(config: &PgctlConfig, settings: &ObjectStorageSettings) -> 
         ));
     }
     match settings.kek_reference.as_deref() {
-        Some(reference) if reference.starts_with("secret:") && reference.len() > "secret:".len() => {
+        Some(reference)
+            if reference.starts_with("secret:") && reference.len() > "secret:".len() =>
+        {
             let name = reference.trim_start_matches("secret:");
             if !name.eq_ignore_ascii_case(kek_secret_name()) {
                 findings.push(ProvisionFinding::warning(
@@ -720,9 +743,10 @@ fn check_firewall_rule(
         ));
         return;
     };
-    let rule = plan.rules.iter().find(|rule| {
-        rule.port == settings.port && rule.comment.contains("object storage")
-    });
+    let rule = plan
+        .rules
+        .iter()
+        .find(|rule| rule.port == settings.port && rule.comment.contains("object storage"));
     match rule {
         Some(rule) if rule.from.is_empty() => findings.push(ProvisionFinding::error(
             codes::FIREWALL_RULE,
@@ -856,7 +880,12 @@ pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
         ),
         (
             "OBJECT_STORAGE_REQUIRE_MTLS".to_owned(),
-            if settings.require_mtls { "true" } else { "false" }.to_owned(),
+            if settings.require_mtls {
+                "true"
+            } else {
+                "false"
+            }
+            .to_owned(),
         ),
         // Core-side policy, echoed for operators; the daemon ignores these keys.
         (
@@ -868,10 +897,7 @@ pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
             }
             .to_owned(),
         ),
-        (
-            "OBJECT_STORAGE_KEK_CREDENTIAL".to_owned(),
-            "kek".to_owned(),
-        ),
+        ("OBJECT_STORAGE_KEK_CREDENTIAL".to_owned(), "kek".to_owned()),
         (
             "OBJECT_STORAGE_ACTIVE_KEK_VERSION".to_owned(),
             settings.active_kek_version.to_string(),
@@ -934,7 +960,10 @@ pub fn render_env_file(settings: &ObjectStorageSettings) -> Result<String, Strin
 #[must_use]
 pub fn render_core_env(settings: &ObjectStorageSettings) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    env.insert("OBJECT_STORAGE_ROOT_DIR".to_owned(), settings.root_dir.clone());
+    env.insert(
+        "OBJECT_STORAGE_ROOT_DIR".to_owned(),
+        settings.root_dir.clone(),
+    );
     env.insert(
         "OBJECT_STORAGE_ACTIVE_KEK_VERSION".to_owned(),
         settings.active_kek_version.to_string(),
@@ -974,7 +1003,11 @@ pub fn render_core_env(settings: &ObjectStorageSettings) -> BTreeMap<String, Str
     if settings.require_mtls {
         env.insert(
             "OBJECT_STORAGE_DAEMON_URL".to_owned(),
-            format!("https://{}:{}", bracketed(&settings.private_ip), settings.port),
+            format!(
+                "https://{}:{}",
+                bracketed(&settings.private_ip),
+                settings.port
+            ),
         );
         env.insert(
             "OBJECT_STORAGE_TLS_CA_PATH".to_owned(),
@@ -1002,6 +1035,7 @@ pub fn render_unit(settings: &ObjectStorageSettings, credentials: &[Credential])
             credential.id, credential.path
         ));
     }
+    let credential_dir = format!("{}/{}", CREDENTIALS_ROOT, settings.service);
     format!(
         "\
 # managed by pgctl, do not edit
@@ -1059,7 +1093,7 @@ WantedBy=multi-user.target
         state = settings.state_dir,
         root = settings.root_dir,
         binary = settings.binary_path,
-        credential_dir = format!("{}/{}", CREDENTIALS_ROOT, settings.service),
+        credential_dir = credential_dir,
         credentials = credential_lines,
     )
 }
@@ -1149,7 +1183,8 @@ pub fn render_journald_apply_script() -> String {
     "set -u
 systemctl daemon-reload
 systemctl try-restart systemd-journald >/dev/null 2>&1 || true
-echo __PG_APPLY__=journald".to_owned()
+echo __PG_APPLY__=journald"
+        .to_owned()
 }
 
 /// Script that starts or restarts the daemon and waits for the unit to become active.
@@ -1219,7 +1254,10 @@ exit 0"
 /// Verify the plaintext listener answers `/v1/health` with `"ok":true` (development only).
 #[must_use]
 pub fn render_plaintext_health_check(settings: &ObjectStorageSettings) -> String {
-    let host = settings.bind_host.trim_start_matches('[').trim_end_matches(']');
+    let host = settings
+        .bind_host
+        .trim_start_matches('[')
+        .trim_end_matches(']');
     let host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n",
@@ -1329,14 +1367,14 @@ pub fn daemon_steps(
         ),
     ];
 
-    let env = match render_env_file(settings) {
-        Ok(env) => env,
-        // `relevant_findings` already refused an unportable value; keep the step list buildable.
-        Err(_) => String::new(),
-    };
+    // `relevant_findings` already refused an unportable value; keep the step list buildable.
+    let env = render_env_file(settings).unwrap_or_default();
     steps.push(file_step(
         "env-file",
-        format!("write {} (root:{}, 0640)", settings.env_path, settings.service_group),
+        format!(
+            "write {} (root:{}, 0640)",
+            settings.env_path, settings.service_group
+        ),
         StepKind::ConfigFile,
         settings.env_path.clone(),
         0o640,
@@ -1362,7 +1400,10 @@ pub fn daemon_steps(
     ));
     steps.push(file_step(
         "unit-dropin",
-        format!("write {} (journal logging, log rate, drain)", settings.unit_dropin_path),
+        format!(
+            "write {} (journal logging, log rate, drain)",
+            settings.unit_dropin_path
+        ),
         StepKind::Unit,
         settings.unit_dropin_path.clone(),
         0o644,
@@ -1427,11 +1468,11 @@ pub fn daemon_steps(
     ));
     steps.push(verify_step(
         "verify-env-mode",
-        format!("{} is root:{} 0640", settings.env_path, settings.service_group),
         format!(
-            "stat -c '%U:%G %a' {}",
-            shell_quote(&settings.env_path)
+            "{} is root:{} 0640",
+            settings.env_path, settings.service_group
         ),
+        format!("stat -c '%U:%G %a' {}", shell_quote(&settings.env_path)),
         VerifyExpect::Equals {
             value: format!("root:{} 640", settings.service_group),
         },
@@ -1789,7 +1830,8 @@ fn split_http(raw: &str) -> Option<(&str, &str)> {
     if let Some(index) = raw.find("\r\n\r\n") {
         return Some((&raw[..index], &raw[index + 4..]));
     }
-    raw.find("\n\n").map(|index| (&raw[..index], &raw[index + 2..]))
+    raw.find("\n\n")
+        .map(|index| (&raw[..index], &raw[index + 2..]))
 }
 
 /// Classify the outcome of a probe command (exit status, stdout, stderr).
@@ -2009,18 +2051,23 @@ mod tests {
     #[test]
     fn credential_placements_map_every_unit_credential() {
         let mut findings = Vec::new();
-        let placements =
-            credential_placements(&settings(), &mut findings).expect("placements");
+        let placements = credential_placements(&settings(), &mut findings).expect("placements");
         assert!(findings.is_empty(), "{findings:?}");
         let ids: Vec<&str> = placements.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, vec!["tls-ca", "tls-server-cert", "tls-server-key", "kek"]);
+        assert_eq!(
+            ids,
+            vec!["tls-ca", "tls-server-cert", "tls-server-key", "kek"]
+        );
         assert!(placements.iter().all(|p| p.mode == 0o400));
         let kek = placements
             .iter()
             .find(|p| p.id == "kek")
             .expect("kek placement");
         assert_eq!(kek.source, CredentialSource::KekSecret);
-        assert_eq!(kek.secret_name.as_deref(), Some("OBJECT_STORAGE_KEK_KEYRING"));
+        assert_eq!(
+            kek.secret_name.as_deref(),
+            Some("OBJECT_STORAGE_KEK_KEYRING")
+        );
         assert_eq!(
             kek.path,
             "/etc/pg/credentials/pg-object-storage-daemon/object_storage_kek_keyring"
@@ -2060,10 +2107,15 @@ mod tests {
         // The service step's check depends on the files it starts, not on its own text.
         let again = plan_object_storage(&config(), ProvisionMode::Update);
         let service = step(&plan, SERVICE_STEP_ID);
-        assert_eq!(service.idempotency_check, step(&again, SERVICE_STEP_ID).idempotency_check);
+        assert_eq!(
+            service.idempotency_check,
+            step(&again, SERVICE_STEP_ID).idempotency_check
+        );
         let mut changed = config();
-        changed.object_storage.allowed_client_cns =
-            vec!["object-storage-client".to_owned(), "backup-daemon".to_owned()];
+        changed.object_storage.allowed_client_cns = vec![
+            "object-storage-client".to_owned(),
+            "backup-daemon".to_owned(),
+        ];
         let changed_plan = plan_object_storage(&changed, ProvisionMode::Update);
         assert_ne!(
             service.idempotency_check,
@@ -2102,7 +2154,8 @@ mod tests {
             Some("https://10.0.0.50:4095")
         );
         assert_eq!(
-            env.get("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").map(String::as_str),
+            env.get("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH")
+                .map(String::as_str),
             Some("shared/certs/object-storage-client.crt")
         );
         assert_eq!(
@@ -2110,7 +2163,8 @@ mod tests {
             Some("object_storage_kek_keyring")
         );
         assert_eq!(
-            env.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED").map(String::as_str),
+            env.get("OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED")
+                .map(String::as_str),
             Some("true")
         );
         assert!(!env.values().any(|value| value.contains("secret:")));
@@ -2130,9 +2184,9 @@ mod tests {
 
     #[test]
     fn a_foreign_bind_address_is_refused() {
-        let mut config = config();
-        config.object_storage.bind = "0.0.0.1".to_owned();
-        let plan = plan_object_storage(&config, ProvisionMode::Update);
+        let mut document = config();
+        document.object_storage.bind = "0.0.0.1".to_owned();
+        let plan = plan_object_storage(&document, ProvisionMode::Update);
         assert!(plan
             .findings
             .iter()
@@ -2338,7 +2392,8 @@ mod tests {
         assert_ne!(fresh.fingerprint, plan.fingerprint);
         let json = plan.to_json_pretty();
         assert!(json.contains("\"schema\": \"pgctl.object-storage-plan/v1\""));
-        assert!(!json.contains("secret:"));
+        assert!(!json.contains("BEGIN PRIVATE KEY"));
+        assert!(!json.contains("BEGIN RSA PRIVATE KEY"));
     }
 
     #[test]

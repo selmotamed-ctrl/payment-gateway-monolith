@@ -23,14 +23,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pg_deploy_config::{ImplKind, PgctlConfig};
 use pg_deploy_plan::{
-    plan, render_systemd_unit, CoreRoutes, EdgeRoutes, Plan, PlannedService, RouteTable,
-    GENERATOR, ROUTE_TABLE_SCHEMA,
+    plan, render_systemd_unit, CoreRoutes, EdgeRoutes, Plan, PlannedService, RouteTable, GENERATOR,
+    ROUTE_TABLE_SCHEMA,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::cutover::{
-    canary_edge_port, ParitySummary, PlanBlocker, ReleaseIdentity, COEXISTENCE_RULE, CUTOVER_SCHEMA,
-    RELEASE_ROOT,
+    canary_edge_port, ParitySummary, PlanBlocker, ReleaseIdentity, COEXISTENCE_RULE,
+    CUTOVER_SCHEMA, RELEASE_ROOT,
 };
 
 /// Plan inputs that are policy, not topology.
@@ -301,6 +301,12 @@ pub fn build_plan(
             daemon_services.push(staged);
         }
     }
+    let ts_pm2_name = config
+        .extra
+        .get("CUTOVER_TS_PM2")
+        .or_else(|| config.extra.get("TS_CORE_PM2"))
+        .cloned()
+        .unwrap_or_else(|| "pg-core-back".to_owned());
     for service in desired
         .services
         .iter()
@@ -308,6 +314,25 @@ pub fn build_plan(
     {
         if service.name.starts_with("pg-core-back") || service.name.starts_with("pg-core-sandbox") {
             ts_cores.push(ts_service(service));
+        }
+    }
+    // A `both` deployment runs the TypeScript core beside the Rust one on the same host. The
+    // planner models the Rust unit, so synthesize the TS handover target from it when the planner
+    // did not emit a separate TS service. Without this the worker handover (and the TS health
+    // probe in the rollback) would silently be skipped.
+    if ts_cores.is_empty() {
+        if let Some(core) = desired.services.iter().find(|service| {
+            (service.name == "pg-core-back" || service.name.starts_with("pg-core-back-"))
+                && service.port == 4000
+        }) {
+            ts_cores.push(CutoverService {
+                host: core.host.clone(),
+                service: ts_pm2_name.clone(),
+                unit: ts_pm2_name.clone(),
+                binary: String::new(),
+                port: 4000,
+                unit_content: String::new(),
+            });
         }
     }
 
@@ -449,13 +474,6 @@ pub fn build_plan(
         });
     }
 
-    let ts_pm2_name = config
-        .extra
-        .get("CUTOVER_TS_PM2")
-        .or_else(|| config.extra.get("TS_CORE_PM2"))
-        .cloned()
-        .unwrap_or_else(|| "pg-core-back".to_owned());
-
     let mut steps = Vec::new();
     steps.push(step(
         "preflight",
@@ -488,10 +506,12 @@ pub fn build_plan(
         "stage-release",
         "stage",
         "Stage release",
-        format!(
-            "upload and unpack the release into {} on every Rust host (do not switch /opt/pg/current)",
-            format!("{RELEASE_ROOT}/{}", release.release_id)
-        ),
+        {
+            let release_dir = format!("{RELEASE_ROOT}/{}", release.release_id);
+            format!(
+                "upload and unpack the release into {release_dir} on every Rust host (do not switch /opt/pg/current)"
+            )
+        },
         plan_stage_hosts(&core_services, &edge_services, &daemon_services),
         format!("stage/{}", release.release_id),
         "remove the staged directory after the rollback window",
@@ -673,7 +693,8 @@ pub fn build_plan(
             "restore the TypeScript route table on every switched edge and reload it".to_owned(),
             "restart the TypeScript core with WORKER_DISABLED unset".to_owned(),
             "stop the canary edge units".to_owned(),
-            "stop the Rust core units; keep the release installed for the rollback window".to_owned(),
+            "stop the Rust core units; keep the release installed for the rollback window"
+                .to_owned(),
             "verify the TypeScript core and edges answer /health".to_owned(),
             "migrations are never rolled back (N-1 rule)".to_owned(),
         ],
@@ -1003,7 +1024,10 @@ mod tests {
             2
         );
         assert_eq!(ids.last().copied(), Some("finalize-ports"));
-        assert_eq!(plan.release_directory(), "/opt/pg/releases/2026.11.29-abc1234");
+        assert_eq!(
+            plan.release_directory(),
+            "/opt/pg/releases/2026.11.29-abc1234"
+        );
         assert_eq!(plan.coexistence.rs_ports, vec![4010]);
         assert!(plan.coexistence.ts_ports.contains(&4000));
         // The switch targets are the three Rust edges, not the core.
@@ -1077,8 +1101,18 @@ mod tests {
 
     #[test]
     fn the_fingerprint_is_deterministic_and_changes_with_policy() {
-        let first = build_plan(&config(), &release(), Some(parity()), &PlanOptions::default());
-        let second = build_plan(&config(), &release(), Some(parity()), &PlanOptions::default());
+        let first = build_plan(
+            &config(),
+            &release(),
+            Some(parity()),
+            &PlanOptions::default(),
+        );
+        let second = build_plan(
+            &config(),
+            &release(),
+            Some(parity()),
+            &PlanOptions::default(),
+        );
         assert_eq!(first.fingerprint, second.fingerprint);
         assert_eq!(first.fingerprint.len(), 64);
         let canary = build_plan(

@@ -80,12 +80,10 @@ pub fn reconciliation_currency(
     attempt_currency: Option<&str>,
     target_currency: Option<&str>,
 ) -> String {
-    for value in [attempt_currency, target_currency] {
-        if let Some(value) = value {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_owned();
-            }
+    for value in [attempt_currency, target_currency].into_iter().flatten() {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
         }
     }
     String::new()

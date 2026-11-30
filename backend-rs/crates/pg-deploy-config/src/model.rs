@@ -1224,7 +1224,7 @@ impl Default for Sms {
 }
 
 /// Google sign-in settings (port of the `GOOGLE_*` keys).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct GoogleAuth {
     /// Enable Google sign-in.
@@ -1237,18 +1237,6 @@ pub struct GoogleAuth {
     pub hosted_domain: Option<String>,
     /// Exact registered redirect URI.
     pub redirect_uri: Option<String>,
-}
-
-impl Default for GoogleAuth {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            client_id: None,
-            client_secret: None,
-            hosted_domain: None,
-            redirect_uri: None,
-        }
-    }
 }
 
 /// `[communication]`: email-primary/SMS-secondary first-run bootstrap (schema v46).

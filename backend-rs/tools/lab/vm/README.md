@@ -70,10 +70,9 @@ source .state/config/env.sh
 ./down.sh --destroy      # delete disks/seeds/keys/secrets/network
 ```
 
-`pgctl lab` is still a D6 stub in this checkout (`commands.rs` prints
-`not_implemented`), so the executable path today is the TypeScript matrix
-runner; the lab config is the same JSON schema it validates. Once D6 lands it
-reads the rendered `lab.socket.json` / `lab.bridge.json` through `--config`.
+`pgctl lab` is implemented in this checkout (`commands_lab.rs`); a full
+certification run remains. It reads the rendered `lab.socket.json` /
+`lab.bridge.json` through `--config`, or `PGCTL_LAB_FILE`.
 
 ## Commands
 
@@ -262,7 +261,7 @@ Not covered, and intentionally left to the coordinator:
 * core-rs, sandbox, edges, Fake Rails, object storage and backup daemon
   deployment and health;
 * the 12 test-matrix gates, stress/soak/chaos, restore drills and cutover;
-* `pgctl lab` itself (D6 stub);
+* `pgctl lab` itself (implemented; a full certification run remains);
 * live snapshots, guest reboot survival under load, and HA/Patroni.
 
 ## Troubleshooting

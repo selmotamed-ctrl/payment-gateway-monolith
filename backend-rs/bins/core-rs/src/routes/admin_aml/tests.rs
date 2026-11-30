@@ -1002,7 +1002,10 @@ async fn report_schema_reads_seed_the_provisional_baselines() {
     };
     let actor = principal(Uuid::new_v4(), "MLRO", &[]);
     let seeds = pg_compliance::baseline_schemas::seeds();
-    assert!(seeds.len() >= 6, "the provisional CBL catalogue is embedded");
+    assert!(
+        seeds.len() >= 6,
+        "the provisional CBL catalogue is embedded"
+    );
 
     // Both reads call `ensureBaselineReportingSchemas` first, like the TypeScript handlers, so a
     // database without the baselines gets them before the query runs.
@@ -1073,7 +1076,11 @@ async fn report_schema_reads_seed_the_provisional_baselines() {
                     && row["version"] == json!(seed.version)
             })
             .count();
-        assert_eq!(matches, 1, "baseline {} was inserted more than once", seed.seed_key);
+        assert_eq!(
+            matches, 1,
+            "baseline {} was inserted more than once",
+            seed.seed_key
+        );
     }
 }
 

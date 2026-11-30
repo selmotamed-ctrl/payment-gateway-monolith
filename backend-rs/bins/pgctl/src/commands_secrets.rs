@@ -662,18 +662,12 @@ mod tests {
         store.save().expect("save");
         let env_arg = env_path.display().to_string();
 
-        let init = crate::commands::execute(&cli(&[
-            "pgctl", "secrets", "init", "--store", &env_arg,
-        ]));
+        let init =
+            crate::commands::execute(&cli(&["pgctl", "secrets", "init", "--store", &env_arg]));
         assert_eq!(init.exit, EXIT_OK, "{init:?}");
 
         let encrypted = crate::commands::execute(&cli(&[
-            "pgctl",
-            "secrets",
-            "encrypt",
-            "--store",
-            &env_arg,
-            "--json",
+            "pgctl", "secrets", "encrypt", "--store", &env_arg, "--json",
         ]));
         assert_eq!(encrypted.exit, EXIT_OK, "{encrypted:?}");
         assert!(!encrypted.stdout.join("\n").contains(secret));
@@ -705,19 +699,13 @@ mod tests {
         assert_eq!(get.exit, EXIT_OK);
         assert!(!get.stdout.join("\n").contains(secret));
 
-        let status = crate::commands::execute(&cli(&[
-            "pgctl", "secrets", "status", "--store", &age_arg,
-        ]));
+        let status =
+            crate::commands::execute(&cli(&["pgctl", "secrets", "status", "--store", &age_arg]));
         assert_eq!(status.exit, EXIT_OK, "{status:?}");
         assert!(!status.stdout.join("\n").contains(secret));
 
-        let decrypted = crate::commands::execute(&cli(&[
-            "pgctl",
-            "secrets",
-            "decrypt",
-            "--store",
-            &env_arg,
-        ]));
+        let decrypted =
+            crate::commands::execute(&cli(&["pgctl", "secrets", "decrypt", "--store", &env_arg]));
         assert_eq!(decrypted.exit, EXIT_OK, "{decrypted:?}");
         assert!(!decrypted.stdout.join("\n").contains(secret));
         assert_eq!(mode(&env_path), 0o600);
@@ -738,31 +726,23 @@ mod tests {
         store.set("DB_PASSWORD", secret).expect("set");
         store.save().expect("save");
         let env_arg = env_path.display().to_string();
-        let init = crate::commands::execute(&cli(&[
-            "pgctl", "secrets", "init", "--store", &env_arg,
-        ]));
+        let init =
+            crate::commands::execute(&cli(&["pgctl", "secrets", "init", "--store", &env_arg]));
         assert_eq!(init.exit, EXIT_OK, "{init:?}");
-        let encrypted = crate::commands::execute(&cli(&[
-            "pgctl",
-            "secrets",
-            "encrypt",
-            "--store",
-            &env_arg,
-        ]));
+        let encrypted =
+            crate::commands::execute(&cli(&["pgctl", "secrets", "encrypt", "--store", &env_arg]));
         assert_eq!(encrypted.exit, EXIT_OK, "{encrypted:?}");
 
         crate::util::write_atomic(&age_path, b"not an age file\n", 0o600).expect("tamper");
         let age_arg = age_path.display().to_string();
-        let status = crate::commands::execute(&cli(&[
-            "pgctl", "secrets", "status", "--store", &age_arg,
-        ]));
+        let status =
+            crate::commands::execute(&cli(&["pgctl", "secrets", "status", "--store", &age_arg]));
         assert_eq!(status.exit, EXIT_FAILURE);
         assert!(!status.stdout.join("\n").contains(secret));
         assert!(!status.stderr.join("\n").contains(secret));
 
-        let list = crate::commands::execute(&cli(&[
-            "pgctl", "secrets", "list", "--store", &age_arg,
-        ]));
+        let list =
+            crate::commands::execute(&cli(&["pgctl", "secrets", "list", "--store", &age_arg]));
         assert_eq!(list.exit, EXIT_FAILURE);
         assert!(!list.stderr.join("\n").contains(secret));
     }

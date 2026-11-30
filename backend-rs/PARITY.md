@@ -10,14 +10,14 @@ with golden vectors or replay parity (chapter 8).
 
 | Component | Rust binary | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| core | `core-rs` | **partial / ported read surface** | 611/611 unique core inventory routes mounted (all GETs, all 223 POST / 28 PATCH / 24 PUT / 12 DELETE); checkout money path, governance approvals, merchant/admin/sandbox writes and report studio writes (verify/preview/save/publish/chrome/execute) wired. The generated per-route ledger `tools/parity/PARITY.md` reports 1,150 `ported`, 2 `deferred` (AML derived sample-context, core + admin edge) and 0 `live-rs` until a Rust deployment proves the route live; the only report-engine 501 is the TS-parity `SERVER_PDF_NOT_CONFIGURED` request mode. `routes-policy.json` is the mounted contract. |
+| core | `core-rs` | **partial / ported read surface** | 611/611 unique core inventory routes mounted (all GETs, all 223 POST / 28 PATCH / 24 PUT / 12 DELETE); checkout money path, governance approvals, merchant/admin/sandbox writes and report studio writes (verify/preview/save/publish/chrome/execute) wired. The generated per-route ledger `tools/parity/PARITY.md` reports 1,152 `ported`, 0 `deferred` and 0 `live-rs` until a Rust deployment proves the route live; the only report-engine 501 is the TS-parity `SERVER_PDF_NOT_CONFIGURED` request mode. `routes-policy.json` is the mounted contract. |
 | admin edge | `admin-edge` | **ported** | 419/419 inventory routes + sandbox catch-all, contract translation, limiters/uploads/LAN guard; 102 tests |
 | merchant edge | `merchant-edge` | **ported** | 106/106 routes, contract translation, sandbox mirror, uploads/limits; 153 tests |
 | checkout edge | `checkout-edge` | **ported** | 19/19 routes, mTLS pool, raw inbound gzip/deflate/zstd/br, SSE, sandbox inspector; 179 tests |
 | fake rails | `fake-rails-rs` | **ported** | SQLite + WAL, 20 rails, chaos, portal/JWT/SSE, accounts/clearing/statements, SDK/hosted, seeder, control, CIDR/webhook allowlists, HTTPS webhooks, RSA-SHA256 signing, numeric XLSX amounts; 86 tests |
-| object storage daemon | `object-storage-daemon-rs` | **ported** | all six `/v1/*` routes, `fsck`; P1-T03; real internal-CA mTLS verified (allowed CN, wrong CN 403, no-cert handshake refusal) |
+| object storage daemon | `object-storage-daemon-rs` | **ported** | all six `/v1/*` routes, `fsck`; P1-T03; real internal-CA mTLS verified; `pgctl provision --target object-storage` ships it through the D5 executor |
 | backup daemon | `backup-daemon-rs` | **ported** | mTLS control/WAL planes, queue/idempotency/scheduler/catalog/PGBKv2, pg-native full/delta/WAL, S3 + SSH/rclone repositories, continuous `pg_receivewal`, object-storage backup/KEK escrow/drill decryption, restore drills; 275 tests + live PG18 PITR lab |
-| deploy engine | `pgctl` | partial | D0-D5: config/plan/release/SSH/install/route table/workers push/rollback/watch, PKI, storage provisioners, provisioner execution, nftables, secrets store/rotation, per-role TLS/HBA, `local status|smoke`; D6 cutover and the multi-host lab remain |
+| deploy engine | `pgctl` | partial | D0-D6 tooling: config/plan/release/SSH/install/route table/workers push/rollback/watch, PKI, storage provisioners, provisioner execution, nftables, secrets store/rotation, per-role TLS/HBA, `local status|smoke`, `lab`, `stress` and `cutover plan|preflight|status|apply|rollback`; a live cutover and the multi-host lab run remain |
 
 ## Libraries
 
@@ -30,7 +30,7 @@ with golden vectors or replay parity (chapter 8).
 | `core-back/index.ts` mTLS, `mtlsGuard.ts` | `pg-mtls` | live |
 | `lib/storageEngine` URL/leader/SQLSTATE, migrator | `pg-db` | live (DB calls P3.2+) |
 | `lib/storageEngine/blobStore`, object-storage SDK | `pg-objstore` | live (FS + remote + pgos1) |
-| `engine/workers/*` runtime + 28 workers | `pg-workers` | live (24/28: 17 base workers, of which four monitor/verification adapters are unregistered — credential verifier, route-health credential probe, and the backup/object-storage/communication/certificate monitor checks — plus 6 compliance and 5 lifecycle workers) |
+| `engine/workers/*` runtime + 28 workers | `pg-workers` | live (28/28: 17 base, 6 compliance and 5 lifecycle; credential verifier, credential-aware route probe and the backup/object-storage/communication/certificate/KYB-backlog monitor adapters are wired) |
 | `engine/ledger/LedgerPoster.ts`, shard writer, repair | `pg-ledger` | live (posting/locks/sequences/reads/repair; 36 unit + 15 live tests) |
 | `engine/flow/**`, transforms, runtime | `pg-flow-engine` | live (pure engine + DB/egress/ledger adapters; 157 tests) |
 | `engine/apiConsumer/**`, webhook egress | `pg-egress` | live (102 tests, pinned DNS/mTLS/token cache/multipart) |
@@ -82,7 +82,7 @@ tracked there and in `DEVIATIONS.md`, not as an unported 501.
 | pgos1 | `tests/golden-vectors/pgos1.json` | 5 TS streams decrypted by Rust, framing verified (`crates/pg-objstore/tests/golden_pgos1.rs`) |
 | Route / error / env inventory | `tests/golden-vectors/route-inventory/*.json` | 611 core + 544 edge routes, 605 error groups, 8 env schemas; `--check` gate; `bins/core-rs/tests/inventory_parity.rs` proves no mounted route is invented |
 
-Additional cross-implementation vectors generated by `tools/golden/` (25 files, 1,311 cases in
+Additional cross-implementation vectors generated by `tools/golden/` (27 files, 1,523 cases in
 total; the original eight are byte-identical to their previous contents):
 
 | Vector | Cases | Rust consumer |
@@ -104,7 +104,9 @@ total; the original eight are byte-identical to their previous contents):
 | `fake-rails-prng.json` | 8 | reference only (binary-local PRNG) |
 | `zod-transforms.json` | 60 | reference only (schemas live in the binaries) |
 | `academy-exam.json` | 10 | reference only (binary-local exam builder) |
+| `flow-transitions.json` | 196 | `pg-domain-flow/tests/golden_flow_transitions.rs` |
+| `outbox-payloads.json` | 16 | `pg-workers/tests/golden_outbox_payloads.rs` |
 
-Remaining vector work is recorded in `DEVIATIONS.md` and the tracker: `flow-transitions` (the TS
-table is module-private), `outbox-payloads` (payloads are built inside transactions), and Rust
-consumers for the binaries-only helpers.
+Remaining vector work is recorded in `DEVIATIONS.md` and the tracker: Rust consumers for the
+binary-only helpers. `flow-transitions` and `outbox-payloads` are generated from the TS code and
+their Rust consumers pass.

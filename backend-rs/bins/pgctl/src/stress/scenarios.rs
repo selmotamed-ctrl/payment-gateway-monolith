@@ -50,7 +50,11 @@ fn find_outcome<'a>(run: &'a DeployRun, fragment: &str) -> Option<&'a str> {
 /// Deploy the base document and assert it converged cleanly.
 fn converge(ctx: &mut StressContext<'_>, name: &str) -> Result<DeployRun, ScenarioError> {
     let run = ctx.deploy(DeployOptions::new(name));
-    ctx.check(format!("{name}: deploy succeeds"), run.ok, failure_detail(&run));
+    ctx.check(
+        format!("{name}: deploy succeeds"),
+        run.ok,
+        failure_detail(&run),
+    );
     if run.ok {
         Ok(run)
     } else {
@@ -122,11 +126,7 @@ impl Scenario for NoopRedeploy {
         let iterations = ctx.scale(3);
         for index in 1..=iterations {
             let run = ctx.deploy(DeployOptions::new(format!("noop-{index}")));
-            ctx.measure(
-                format!("no-op deploy #{index}"),
-                seconds(run.ms),
-                "s",
-            );
+            ctx.measure(format!("no-op deploy #{index}"), seconds(run.ms), "s");
             ctx.check(
                 format!("#{index} deploy succeeds"),
                 run.ok,
@@ -155,7 +155,9 @@ impl Scenario for NoopRedeploy {
                 Some(changed.join(", ")),
             );
         }
-        let current = ctx.redis("GET stress:sentinel").map_err(ScenarioError::Failed)?;
+        let current = ctx
+            .redis("GET stress:sentinel")
+            .map_err(ScenarioError::Failed)?;
         ctx.check(
             "Redis cache survived (sentinel key still there)",
             current.trim() == sentinel,
@@ -256,11 +258,7 @@ impl Scenario for PgbouncerReload {
                 ctx.budget(30.0),
             )
             .unwrap_or_default();
-        ctx.check(
-            "new pool size is on disk",
-            ini.contains(&bumped),
-            Some(ini),
-        );
+        ctx.check("new pool size is on disk", ini.contains(&bumped), Some(ini));
         let summary = load.stop();
         ctx.check(
             "zero client errors across the reload",
@@ -371,9 +369,11 @@ impl Scenario for PgbouncerRestartUnderLoad {
         let workers = ctx.scale(30);
         let load = ctx.start_db_load(workers).map_err(ScenarioError::Failed)?;
         ctx.sleep(Duration::from_millis(1500));
-        let run = ctx.deploy(
-            DeployOptions::new("force-restart").with_args(&["--update", "--only=pg", "--force-restart"]),
-        );
+        let run = ctx.deploy(DeployOptions::new("force-restart").with_args(&[
+            "--update",
+            "--only=pg",
+            "--force-restart",
+        ]));
         ctx.measure(
             "deploy --force-restart (PostgreSQL + PgBouncer)",
             seconds(run.ms),
@@ -438,7 +438,9 @@ impl Scenario for PostgresPendingRestart {
 
     fn run(&self, ctx: &mut StressContext<'_>) -> Result<(), ScenarioError> {
         converge(ctx, "warmup")?;
-        let shared_buffers = ctx.psql("show shared_buffers").map_err(ScenarioError::Failed)?;
+        let shared_buffers = ctx
+            .psql("show shared_buffers")
+            .map_err(ScenarioError::Failed)?;
         ctx.on_cleanup_restore_base();
         let before = ctx.snapshot().map_err(ScenarioError::Failed)?;
         let workers = ctx.scale(20);
@@ -453,9 +455,14 @@ impl Scenario for PostgresPendingRestart {
         ctx.check(
             "PostgreSQL restarted once for shared_buffers",
             ctx.diff(&before, &mid).contains(&"pg_start"),
-            Some(format!("reported {:?}", find_outcome(&resized, "postgresql"))),
+            Some(format!(
+                "reported {:?}",
+                find_outcome(&resized, "postgresql")
+            )),
         );
-        let buffers = ctx.psql("show shared_buffers").map_err(ScenarioError::Failed)?;
+        let buffers = ctx
+            .psql("show shared_buffers")
+            .map_err(ScenarioError::Failed)?;
         ctx.check(
             "shared_buffers now 4GB",
             buffers.trim() == "4GB",
@@ -489,7 +496,9 @@ impl Scenario for PostgresPendingRestart {
         );
         let restored = ctx.restore_base();
         ctx.check("restore succeeds", restored.ok, failure_detail(&restored));
-        let buffers = ctx.psql("show shared_buffers").map_err(ScenarioError::Failed)?;
+        let buffers = ctx
+            .psql("show shared_buffers")
+            .map_err(ScenarioError::Failed)?;
         ctx.check(
             format!("shared_buffers back to {}", shared_buffers.trim()),
             buffers.trim() == shared_buffers.trim(),
@@ -543,37 +552,52 @@ impl Scenario for RedisConfigChange {
             .map_err(ScenarioError::Failed)?;
         let before = ctx.snapshot().map_err(ScenarioError::Failed)?;
         ctx.on_cleanup_restore_base();
-        let same = ctx.deploy(DeployOptions::new("redis-same").with_args(&["--update", "--only=redis"]));
-        ctx.check("unchanged redeploy succeeds", same.ok, failure_detail(&same));
+        let same =
+            ctx.deploy(DeployOptions::new("redis-same").with_args(&["--update", "--only=redis"]));
+        ctx.check(
+            "unchanged redeploy succeeds",
+            same.ok,
+            failure_detail(&same),
+        );
         let unchanged = ctx.snapshot().map_err(ScenarioError::Failed)?;
         ctx.check(
             "unchanged config: no Redis restart",
             unchanged.redis_run_id == before.redis_run_id,
-            Some(format!("{} -> {}", before.redis_run_id, unchanged.redis_run_id)),
+            Some(format!(
+                "{} -> {}",
+                before.redis_run_id, unchanged.redis_run_id
+            )),
         );
-        let cached = ctx.redis("GET stress:sentinel").map_err(ScenarioError::Failed)?;
+        let cached = ctx
+            .redis("GET stress:sentinel")
+            .map_err(ScenarioError::Failed)?;
         ctx.check(
             "unchanged config: cache key survived",
             cached.trim() == sentinel,
             Some(cached),
         );
         let original = ctx.env_or("REDIS_MAXMEMORY", "1gb");
-        let smaller = if original == "512mb" { "768mb" } else { "512mb" };
+        let smaller = if original == "512mb" {
+            "768mb"
+        } else {
+            "512mb"
+        };
         let changed = ctx.deploy(
             DeployOptions::new("redis-maxmem")
                 .override_key("REDIS_MAXMEMORY", smaller)
                 .with_args(&["--update", "--only=redis"]),
         );
-        ctx.check("changed redeploy succeeds", changed.ok, failure_detail(&changed));
+        ctx.check(
+            "changed redeploy succeeds",
+            changed.ok,
+            failure_detail(&changed),
+        );
         let after = ctx.snapshot().map_err(ScenarioError::Failed)?;
         let redis_unit = ctx.redis_unit();
         ctx.check(
             "changed config: Redis restarted",
             after.redis_run_id != before.redis_run_id,
-            Some(format!(
-                "outcome {:?}",
-                find_outcome(&changed, &redis_unit)
-            )),
+            Some(format!("outcome {:?}", find_outcome(&changed, &redis_unit))),
         );
         let maxmemory = ctx.redis("CONFIG GET maxmemory").unwrap_or_default();
         let value = maxmemory
@@ -665,11 +689,7 @@ fn verify_pgbouncer_ini(ctx: &mut StressContext<'_>, _run: &DeployRun) {
             Duration::from_secs(30),
         )
         .out;
-    ctx.check(
-        "pgbouncer.ini restored",
-        count.trim() == "1",
-        Some(count),
-    );
+    ctx.check("pgbouncer.ini restored", count.trim() == "1", Some(count));
 }
 
 fn verify_pgbouncer_dropin(ctx: &mut StressContext<'_>, _run: &DeployRun) {
@@ -715,7 +735,11 @@ fn verify_pg_hba(ctx: &mut StressContext<'_>, _run: &DeployRun) {
 
 fn verify_minio(ctx: &mut StressContext<'_>, _run: &DeployRun) {
     let active = ctx.unit_active("minio");
-    ctx.check("MinIO is serving again", active, Some("unit inactive".to_owned()));
+    ctx.check(
+        "MinIO is serving again",
+        active,
+        Some("unit inactive".to_owned()),
+    );
 }
 
 fn verify_backup_daemon(ctx: &mut StressContext<'_>, run: &DeployRun) {
@@ -877,7 +901,11 @@ impl Scenario for ChaosRecovery {
         }
         let before = ctx.snapshot().map_err(ScenarioError::Failed)?;
         let quiet = ctx.deploy(DeployOptions::new("chaos-quiet"));
-        ctx.check("final no-op deploy succeeds", quiet.ok, failure_detail(&quiet));
+        ctx.check(
+            "final no-op deploy succeeds",
+            quiet.ok,
+            failure_detail(&quiet),
+        );
         ctx.check(
             "final no-op deploy bounces nothing",
             quiet.bounced.is_empty(),
@@ -1016,7 +1044,11 @@ impl Scenario for SshTransportScenario {
         let mut first = DeployOptions::new("ssh-1");
         first.env_text = Some(env_text.clone());
         let first = ctx.deploy(first);
-        ctx.check("first deploy over ssh succeeds", first.ok, failure_detail(&first));
+        ctx.check(
+            "first deploy over ssh succeeds",
+            first.ok,
+            failure_detail(&first),
+        );
         let ssh_lines = first.output.matches("[ssh]").count();
         let local_after = first
             .output
@@ -1033,8 +1065,16 @@ impl Scenario for SshTransportScenario {
         let mut second = DeployOptions::new("ssh-2");
         second.env_text = Some(env_text.clone());
         let second = ctx.deploy(second);
-        ctx.measure("no-op deploy over ssh (multiplexed)", seconds(second.ms), "s");
-        ctx.check("no-op deploy over ssh succeeds", second.ok, failure_detail(&second));
+        ctx.measure(
+            "no-op deploy over ssh (multiplexed)",
+            seconds(second.ms),
+            "s",
+        );
+        ctx.check(
+            "no-op deploy over ssh succeeds",
+            second.ok,
+            failure_detail(&second),
+        );
         let after = ctx.snapshot().map_err(ScenarioError::Failed)?;
         let changed = ctx.diff(&before, &after);
         ctx.check(
@@ -1057,11 +1097,7 @@ impl Scenario for SshTransportScenario {
         ctx.check(
             "multiplexing is not slower than a connection per command",
             (second.ms as f64) <= plain.ms as f64 * 1.25,
-            Some(format!(
-                "{}s vs {}s",
-                seconds(second.ms),
-                seconds(plain.ms)
-            )),
+            Some(format!("{}s vs {}s", seconds(second.ms), seconds(plain.ms))),
         );
         let leftovers = ctx
             .try_shell(
@@ -1102,17 +1138,22 @@ impl Scenario for MultiNodeRolling {
     fn run(&self, ctx: &mut StressContext<'_>) -> Result<(), ScenarioError> {
         converge(ctx, "warmup")?;
         let mut env_text = ctx.options.env_text.clone();
-        for variable in ["CORE_NODES", "ADMIN_NODES", "MERCHANT_NODES", "CHECKOUT_NODES"] {
+        for variable in [
+            "CORE_NODES",
+            "ADMIN_NODES",
+            "MERCHANT_NODES",
+            "CHECKOUT_NODES",
+        ] {
             if ctx.env_value(variable).is_none() {
                 return Err(ScenarioError::Skipped(format!(
                     "{variable} is not set in the document"
                 )));
             }
-            env_text = scale_nodes(&env_text, variable, 2, 10)
-                .map_err(ScenarioError::Failed)?;
+            env_text = scale_nodes(&env_text, variable, 2, 10).map_err(ScenarioError::Failed)?;
         }
         ctx.on_cleanup_restore_base();
-        let mut scale_up = DeployOptions::new("scale-up").with_args(&["--update", "--rolling-batch=1"]);
+        let mut scale_up =
+            DeployOptions::new("scale-up").with_args(&["--update", "--rolling-batch=1"]);
         scale_up.env_text = Some(env_text.clone());
         let scale_up = ctx.deploy(scale_up);
         ctx.check(
@@ -1123,10 +1164,7 @@ impl Scenario for MultiNodeRolling {
         if !scale_up.ok {
             return Ok(());
         }
-        let apps = ctx
-            .snapshot()
-            .map_err(ScenarioError::Failed)?
-            .pg_apps;
+        let apps = ctx.snapshot().map_err(ScenarioError::Failed)?.pg_apps;
         let expected = [
             "core-1", "core-2", "admin-1", "admin-2", "merch-1", "merch-2", "chk-1", "chk-2",
         ];
@@ -1142,14 +1180,19 @@ impl Scenario for MultiNodeRolling {
         let workers = ctx.scale(20);
         let load = ctx.start_db_load(workers).map_err(ScenarioError::Failed)?;
         ctx.sleep(Duration::from_millis(1500));
-        let mut rolling = DeployOptions::new("rolling").with_args(&["--update", "--rolling-batch=1"]);
+        let mut rolling =
+            DeployOptions::new("rolling").with_args(&["--update", "--rolling-batch=1"]);
         rolling.env_text = Some(env_text);
         let rolling = ctx.deploy(rolling);
         ctx.sleep(Duration::from_millis(1500));
         let probes = probe.stop();
         let summary = load.stop();
         ctx.measure("rolling deploy duration", seconds(rolling.ms), "s");
-        ctx.check("rolling deploy succeeds", rolling.ok, failure_detail(&rolling));
+        ctx.check(
+            "rolling deploy succeeds",
+            rolling.ok,
+            failure_detail(&rolling),
+        );
         ctx.check(
             "rolling batches of one were used",
             rolling.output.contains("rolling batch 1/2"),
@@ -1253,7 +1296,11 @@ impl Scenario for Soak {
             summary.unrecovered == 0,
             Some(format!("{} stuck", summary.unrecovered)),
         );
-        ctx.measure("queries served across the soak", summary.queries as f64, "queries");
+        ctx.measure(
+            "queries served across the soak",
+            summary.queries as f64,
+            "queries",
+        );
         ctx.measure(
             "longest single-client outage",
             seconds(summary.max_outage_ms),
@@ -1308,8 +1355,10 @@ impl Scenario for FreshDatabaseStressSeed {
         let audit = safe_database(&ctx.env_or("AUDIT_DB_NAME", "pg_audit_db"))?;
         let log = safe_database(&ctx.env_or("LOG_DB_NAME", "pg_logs_db"))?;
         for database in [&application, &audit, &log] {
-            ctx.psql(&format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)"))
-                .map_err(ScenarioError::Failed)?;
+            ctx.psql(&format!(
+                "DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)"
+            ))
+            .map_err(ScenarioError::Failed)?;
         }
         ctx.redis("FLUSHALL").map_err(ScenarioError::Failed)?;
         ctx.on_cleanup_restore_base();
@@ -1437,13 +1486,22 @@ impl Scenario for ObjectStorageRestart {
             "find {} -type f -printf '%P\\t%s\\n' | sort | sha256sum | cut -d' ' -f1",
             crate::ssh::transport::shell_quote(&root)
         );
-        let before = ctx.sh(&hash_script, true, ctx.budget(120.0)).map_err(ScenarioError::Failed)?;
+        let before = ctx
+            .sh(&hash_script, true, ctx.budget(120.0))
+            .map_err(ScenarioError::Failed)?;
         let restart = ctx.try_shell(
-            &format!("systemctl restart {}", crate::ssh::transport::shell_quote(&unit)),
+            &format!(
+                "systemctl restart {}",
+                crate::ssh::transport::shell_quote(&unit)
+            ),
             true,
             ctx.budget(120.0),
         );
-        ctx.check("object-storage unit restarts", restart.ok, Some(restart.out));
+        ctx.check(
+            "object-storage unit restarts",
+            restart.ok,
+            Some(restart.out),
+        );
         ctx.sleep(Duration::from_millis(2000));
         let active = ctx.unit_active(&unit);
         ctx.check(
@@ -1451,7 +1509,9 @@ impl Scenario for ObjectStorageRestart {
             active,
             Some(format!("{unit} inactive")),
         );
-        let after = ctx.sh(&hash_script, true, ctx.budget(120.0)).map_err(ScenarioError::Failed)?;
+        let after = ctx
+            .sh(&hash_script, true, ctx.budget(120.0))
+            .map_err(ScenarioError::Failed)?;
         ctx.check(
             "the vault content is byte-identical after the restart",
             before.trim() == after.trim(),
@@ -1462,7 +1522,11 @@ impl Scenario for ObjectStorageRestart {
             "pg-object-storage-daemon fsck --json",
         );
         let report = ctx.try_shell(&fsck, true, ctx.budget(10.0 * 60.0));
-        ctx.check("object-storage fsck runs", report.ok, Some(report.out.clone()));
+        ctx.check(
+            "object-storage fsck runs",
+            report.ok,
+            Some(report.out.clone()),
+        );
         let value: serde_json::Value = serde_json::from_str(report.out.trim()).unwrap_or_default();
         let objects = value
             .get("objects")
@@ -1563,7 +1627,11 @@ impl Scenario for BackupRestoreUnderLoad {
             summary.max_outage_ms <= ctx.budget(30.0).as_millis() as u64,
             Some(format!("{}ms", summary.max_outage_ms)),
         );
-        ctx.measure("longest client outage during backup", seconds(summary.max_outage_ms), "s");
+        ctx.measure(
+            "longest client outage during backup",
+            seconds(summary.max_outage_ms),
+            "s",
+        );
         Ok(())
     }
 }
@@ -1674,7 +1742,11 @@ impl Scenario for ResourcePressure {
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(512);
         let disk_before = ctx
-            .try_shell("df -P / | tail -1 | awk '{print $5}'", true, ctx.budget(30.0))
+            .try_shell(
+                "df -P / | tail -1 | awk '{print $5}'",
+                true,
+                ctx.budget(30.0),
+            )
             .out;
         let memory_before = ctx
             .try_shell(
@@ -1696,7 +1768,11 @@ impl Scenario for ResourcePressure {
             Some(format!("{memory} MB")),
         );
         let swap = ctx
-            .try_shell("vmstat 1 2 | tail -1 | awk '{print $7+$8}'", true, ctx.budget(30.0))
+            .try_shell(
+                "vmstat 1 2 | tail -1 | awk '{print $7+$8}'",
+                true,
+                ctx.budget(30.0),
+            )
             .out;
         let swap = parse_number(&swap).unwrap_or(0);
         ctx.check(
@@ -1715,7 +1791,11 @@ impl Scenario for ResourcePressure {
             Some(format!("{} stuck", summary.unrecovered)),
         );
         let disk_after = ctx
-            .try_shell("df -P / | tail -1 | awk '{print $5}'", true, ctx.budget(30.0))
+            .try_shell(
+                "df -P / | tail -1 | awk '{print $5}'",
+                true,
+                ctx.budget(30.0),
+            )
             .out;
         let memory_after = ctx
             .try_shell(

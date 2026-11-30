@@ -48,15 +48,11 @@ use std::sync::Arc;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use pg_flow_engine::adapters::PgEgressAdapter;
 use pg_flow_engine::ports::{Attempt, Environment};
-use pg_flow_engine::{
-    EgressError, EgressPort, EgressRequest, HttpMethod, RetryPolicy, SideEffect,
-};
+use pg_flow_engine::{EgressError, EgressPort, EgressRequest, HttpMethod, RetryPolicy, SideEffect};
 use pg_workers::lifecycle_workers::{
     CredentialVerdict as CredentialVerifierVerdict, CredentialVerifier,
 };
-use pg_workers::platform_workers::{
-    CredentialCheckPort, CredentialVerdict as RouteProbeVerdict,
-};
+use pg_workers::platform_workers::{CredentialCheckPort, CredentialVerdict as RouteProbeVerdict};
 use pg_workers::runtime::WorkerError;
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -787,12 +783,8 @@ mod tests {
 
     #[test]
     fn an_unknown_environment_is_a_failing_reason_not_a_panic() {
-        let identity = CredentialSetIdentity::from_columns(
-            Uuid::nil(),
-            Uuid::nil(),
-            "STAGING",
-            "VERIFIED",
-        );
+        let identity =
+            CredentialSetIdentity::from_columns(Uuid::nil(), Uuid::nil(), "STAGING", "VERIFIED");
         let error = synthetic_attempt(&identity, Uuid::nil()).expect_err("unknown env");
         assert!(error.contains("STAGING"), "{error}");
     }
@@ -826,8 +818,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_service_debug_never_prints_the_vault_or_the_consumer() {
+    #[tokio::test]
+    async fn the_service_debug_never_prints_the_vault_or_the_consumer() {
         let egress = Arc::new(PgEgressAdapter::new(
             lazy_pool(),
             Arc::new(pg_flow_engine::adapters::PgVaultAdapter::from_process_env()),

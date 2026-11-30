@@ -71,6 +71,7 @@ impl Report {
 
     /// A precondition failure (exit 3): a documented feature that this build does not implement.
     #[must_use]
+    #[allow(dead_code)]
     pub fn not_implemented(what: &str) -> Self {
         Self {
             exit: EXIT_PRECONDITION,
@@ -140,8 +141,9 @@ pub fn execute(cli: &Cli) -> Report {
         Command::Pki { command } => crate::pki::commands::run(cli, command),
         Command::Secrets { command } => crate::commands_secrets::run(cli, command),
         Command::Local { command } => crate::commands_local::run(cli, command),
-        Command::Lab { .. } => Report::not_implemented("pgctl lab"),
-        Command::Stress { .. } => Report::not_implemented("pgctl stress"),
+        Command::Lab { command } => crate::commands_lab::run(cli, command),
+        Command::Cutover { command } => crate::commands_cutover::run_blocking(cli, command),
+        Command::Stress { command } => crate::commands_stress::run(cli, command),
     }
 }
 
@@ -754,14 +756,15 @@ DATABASE_URL=\"postgresql://gw_core_user:Kf9mQ2vLx7@10.0.0.21:5432/payment_gatew
 
     #[test]
     fn unimplemented_commands_exit_with_the_precondition_code() {
-        for args in [
-            vec!["pgctl", "local", "up"],
-            vec!["pgctl", "lab", "run"],
-            vec!["pgctl", "stress", "list"],
-        ] {
+        // `local up` remains a documented precondition (no per-service config.env/supervisor yet).
+        let report = execute(&cli(&["pgctl", "local", "up"]));
+        assert_eq!(report.exit, EXIT_PRECONDITION);
+        assert!(report.stderr[0].contains("not implemented"), "{report:?}");
+        // `lab` and `stress` are implemented: without a document they are usage/config errors,
+        // never the "not implemented" precondition.
+        for args in [vec!["pgctl", "lab", "run"], vec!["pgctl", "stress", "list"]] {
             let report = execute(&cli(&args));
-            assert_eq!(report.exit, EXIT_PRECONDITION, "{args:?}");
-            assert!(report.stderr[0].contains("not implemented"), "{args:?}");
+            assert_ne!(report.exit, EXIT_PRECONDITION, "{args:?}");
         }
         // `local smoke` exists now; without a document it is a usage error, not "not implemented".
         let report = execute(&cli(&["pgctl", "local", "smoke"]));

@@ -24,6 +24,7 @@
 
 pub mod diff;
 pub mod firewall;
+pub mod object_storage;
 pub mod plan;
 pub mod route;
 pub mod storage;

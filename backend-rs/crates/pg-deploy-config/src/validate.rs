@@ -496,9 +496,9 @@ pub fn is_optional_safe_file(value: &str) -> bool {
 pub fn is_timezone_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
-        && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '+' | '-' | '.')
-        })
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '+' | '-' | '.'))
 }
 
 /// True for a 3-character currency code (the TS schema trims and checks the length only).
@@ -604,8 +604,7 @@ fn check_core_runtime(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 && port.chars().all(|ch| ch.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|value| value > 0)
                 && host.chars().all(|ch| {
-                    ch.is_ascii_alphanumeric()
-                        || matches!(ch, '.' | '-' | '_' | ':' | '[' | ']')
+                    ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ':' | '[' | ']')
                 })
         });
         if !is_socket && !host_port {
@@ -1114,7 +1113,9 @@ fn check_ports(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
                 problems.push(ConfigProblem::error(
                     codes::PORT_COLLISION,
                     *name,
-                    format!("{name} and {other_name} must differ (two LAN listeners on the same port)"),
+                    format!(
+                        "{name} and {other_name} must differ (two LAN listeners on the same port)"
+                    ),
                 ));
             }
         }
@@ -2706,7 +2707,9 @@ mod tests {
         assert!(!is_postgres_url("mysql://db.internal/pg"));
         assert!(is_dedicated_data_dir("/var/lib/minio/data"));
         assert!(!is_dedicated_data_dir("/var/lib"));
-        assert!(is_object_storage_dir("/var/lib/pg-object-storage/shared/certs"));
+        assert!(is_object_storage_dir(
+            "/var/lib/pg-object-storage/shared/certs"
+        ));
         assert!(!is_object_storage_dir("/etc/pg"));
         assert!(is_timezone_identifier("Africa/Tripoli"));
         assert!(!is_timezone_identifier("Africa Tripoli"));

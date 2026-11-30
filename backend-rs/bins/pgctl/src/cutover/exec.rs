@@ -120,11 +120,8 @@ pub trait CutoverTransport {
     fn upload(&mut self, host: &str, path: &str, mode: u32, data: &[u8]) -> Result<(), String>;
 
     /// Probe an HTTPS endpoint from the operator (curl with the internal CA).
-    fn health(
-        &mut self,
-        target: &ProbeTarget,
-        timeout: Duration,
-    ) -> Result<HealthResponse, String>;
+    fn health(&mut self, target: &ProbeTarget, timeout: Duration)
+        -> Result<HealthResponse, String>;
 }
 
 /// Options for `cutover apply`/`rollback`.
@@ -239,9 +236,9 @@ pub fn apply(ctx: &mut ApplyContext<'_>) -> ApplyReport {
     }
     let Some(preflight) = &ctx.options.preflight else {
         report.failed = Some("preflight".to_owned());
-        report
-            .messages
-            .push("apply requires a preflight report; run `pgctl cutover preflight` first".to_owned());
+        report.messages.push(
+            "apply requires a preflight report; run `pgctl cutover preflight` first".to_owned(),
+        );
         return report;
     };
     if !preflight.ok {
@@ -255,15 +252,11 @@ pub fn apply(ctx: &mut ApplyContext<'_>) -> ApplyReport {
         return report;
     }
     if ctx.options.dry_run {
-        report.applied = ctx
-            .plan
-            .steps
-            .iter()
-            .map(|step| step.id.clone())
-            .collect();
-        report
-            .messages
-            .push(format!("dry run: {} step(s) would run", report.applied.len()));
+        report.applied = ctx.plan.steps.iter().map(|step| step.id.clone()).collect();
+        report.messages.push(format!(
+            "dry run: {} step(s) would run",
+            report.applied.len()
+        ));
         report.ok = true;
         return report;
     }
@@ -317,19 +310,18 @@ pub fn apply(ctx: &mut ApplyContext<'_>) -> ApplyReport {
                     .fail_step(&step.id, ctx.options.now_unix, error.clone());
                 let _ = ctx.state.save(ctx.state_dir);
                 report.failed = Some(step.id.clone());
-                report
-                    .messages
-                    .push(format!("{} failed: {error}", step.id));
+                report.messages.push(format!("{} failed: {error}", step.id));
                 if ctx.options.auto_rollback {
                     let rollback = rollback(ctx);
                     report.rolled_back = !rollback.actions.is_empty();
-                    report
-                        .messages
-                        .extend(rollback.actions.into_iter().map(|action| format!("rollback: {action}")));
+                    report.messages.extend(
+                        rollback
+                            .actions
+                            .into_iter()
+                            .map(|action| format!("rollback: {action}")),
+                    );
                     if let Some(failed) = rollback.failed {
-                        report
-                            .messages
-                            .push(format!("rollback problem: {failed}"));
+                        report.messages.push(format!("rollback problem: {failed}"));
                     }
                 } else {
                     ctx.state.mark_failed(ctx.options.now_unix, error);
@@ -375,12 +367,13 @@ pub fn rollback(ctx: &mut ApplyContext<'_>) -> RollbackReport {
 
     // 1. Traffic back to TypeScript before anything is stopped.
     if let TrafficSwitch::RouteTable { targets, .. } = &plan.switch {
-        let switched = plan.steps.iter().any(|step| {
-            step.id.starts_with("switch-batch-") && attempted(ctx.state, &step.id)
-        });
+        let switched = plan
+            .steps
+            .iter()
+            .any(|step| step.id.starts_with("switch-batch-") && attempted(ctx.state, &step.id));
         if switched {
             let content = {
-                let desired = crate::cutover::plan::plan(ctx.config);
+                let desired = pg_deploy_plan::plan(ctx.config);
                 crate::cutover::plan::render_route_table(
                     ctx.config,
                     &desired,
@@ -414,9 +407,9 @@ pub fn rollback(ctx: &mut ApplyContext<'_>) -> RollbackReport {
                             problems.push(format!("{}: {error}", target.host));
                         }
                     }
-                    report
-                        .actions
-                        .push("restored the TypeScript route table on every switched edge".to_owned());
+                    report.actions.push(
+                        "restored the TypeScript route table on every switched edge".to_owned(),
+                    );
                 }
                 Err(error) => problems.push(format!("route table: {error}")),
             }
@@ -465,13 +458,8 @@ pub fn rollback(ctx: &mut ApplyContext<'_>) -> RollbackReport {
                     shell_quote(unit),
                     shell_quote(unit)
                 );
-                if let Err(error) = run_ok(
-                    ctx.transport,
-                    &host,
-                    &script,
-                    true,
-                    ctx.options.timeout,
-                ) {
+                if let Err(error) = run_ok(ctx.transport, &host, &script, true, ctx.options.timeout)
+                {
                     problems.push(format!("{host}: {error}"));
                 }
             }
@@ -513,7 +501,7 @@ pub fn rollback(ctx: &mut ApplyContext<'_>) -> RollbackReport {
             client_cert: true,
         };
         match health_ok(ctx.transport, &target, ctx.options) {
-            Ok(()) => report
+            Ok(_) => report
                 .actions
                 .push(format!("TypeScript core healthy on :{}", core.port)),
             Err(error) => problems.push(format!("TypeScript core: {error}")),
@@ -580,9 +568,10 @@ fn check_backup(plan: &CutoverPlan, options: &ApplyOptions) -> Result<String, St
             proof.run_id
         ));
     }
-    if let (Some(schema), Some((min, max))) =
-        (proof.schema_version, plan.release.schema_range(None, None).bounds())
-    {
+    if let (Some(schema), Some((min, max))) = (
+        proof.schema_version,
+        plan.release.schema_range(None, None).bounds(),
+    ) {
         if schema < min || schema > max {
             return Err(format!(
                 "backup run {} was taken at schema {schema}, outside {min}..={max}",
@@ -726,8 +715,8 @@ fn upload_archive(
     archive: &Path,
     release_id: &str,
 ) -> Result<(), String> {
-    let mut file = std::fs::File::open(archive)
-        .map_err(|error| format!("{}: {error}", archive.display()))?;
+    let mut file =
+        std::fs::File::open(archive).map_err(|error| format!("{}: {error}", archive.display()))?;
     let mut parts = Vec::new();
     let mut buffer = vec![0u8; ARCHIVE_CHUNK_BYTES];
     let mut index = 0usize;
@@ -761,17 +750,21 @@ fn upload_archive(
         remote = shell_quote(&remote),
         digest = shell_quote(&digest),
     );
-    run_ok(transport, host, &script, false, Duration::from_secs(10 * 60))
+    run_ok(
+        transport,
+        host,
+        &script,
+        false,
+        Duration::from_secs(10 * 60),
+    )
+    .map(|_| ())
 }
 
 fn stage_units(plan: &CutoverPlan, ctx: &mut ApplyContext<'_>) -> Result<String, String> {
     let services: Vec<&CutoverService> = plan.rust_services();
     for service in &services {
-        let credentials = resolve_credentials(
-            ctx.config,
-            &service.service,
-            ctx.options.secrets.as_deref(),
-        )?;
+        let credentials =
+            resolve_credentials(ctx.config, &service.service, ctx.options.secrets.as_deref())?;
         let service_dir = format!("/etc/pg/{}", service.service);
         let credentials_dir = format!("/etc/pg/credentials/{}", service.service);
         let mut script = format!(
@@ -958,10 +951,7 @@ fn verify_canary(plan: &CutoverPlan, ctx: &mut ApplyContext<'_>) -> Result<Strin
     // The canary proved the binary; keep production listeners untouched.
     for edge in &plan.canary_edges {
         let unit = format!("pg-cutover-{}", edge.service);
-        let script = format!(
-            "systemctl stop {} 2>/dev/null || true",
-            shell_quote(&unit)
-        );
+        let script = format!("systemctl stop {} 2>/dev/null || true", shell_quote(&unit));
         run_ok(
             ctx.transport,
             &edge.host,
@@ -1023,10 +1013,7 @@ fn switch_batch(
         .filter(|target| step.hosts.iter().any(|host| host == &target.host))
         .collect();
     if selected.is_empty() {
-        return Err(format!(
-            "{} names no planned edge host",
-            step.id
-        ));
+        return Err(format!("{} names no planned edge host", step.id));
     }
     for target in &selected {
         ctx.transport
@@ -1311,15 +1298,11 @@ impl<'a> SshTransport<'a> {
                 .find(|candidate| candidate.name == host)
                 .map(SshTarget::from_host)
                 .ok_or_else(|| format!("host '{host}' is not in hosts[]"))?;
-            let lock = HostLock::acquire(self.state_dir, host).map_err(|error| error.to_string())?;
+            let lock =
+                HostLock::acquire(self.state_dir, host).map_err(|error| error.to_string())?;
             let known = KnownHosts::load(self.known_hosts).map_err(|error| error.to_string())?;
-            let runner = RemoteRunner::connect(
-                &target,
-                &known,
-                self.sudo_password.clone(),
-                false,
-            )
-            .map_err(|error| error.to_string())?;
+            let runner = RemoteRunner::connect(&target, &known, self.sudo_password.clone(), false)
+                .map_err(|error| error.to_string())?;
             self.runners.insert(host.to_owned(), (runner, lock));
         }
         self.runners
@@ -1388,9 +1371,7 @@ impl CutoverTransport for SshTransport<'_> {
             "https://{}:{}{}",
             target.host, target.port, target.path
         ));
-        let output = command
-            .output()
-            .map_err(|error| format!("curl: {error}"))?;
+        let output = command.output().map_err(|error| format!("curl: {error}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
@@ -1415,7 +1396,7 @@ impl CutoverTransport for SshTransport<'_> {
 
 impl Drop for SshTransport<'_> {
     fn drop(&mut self) {
-        for (_, (runner, _lock)) in self.runners.iter_mut() {
+        for (runner, _lock) in self.runners.values_mut() {
             let _ = runner.close();
         }
     }
@@ -1571,7 +1552,11 @@ mod tests {
             }
             if script.contains(".pgctl-complete") {
                 return Ok(CommandResult {
-                    status: if self.staged_hosts.contains(host) { 0 } else { 1 },
+                    status: if self.staged_hosts.contains(host) {
+                        0
+                    } else {
+                        1
+                    },
                     stdout: String::new(),
                     stderr: String::new(),
                 });
@@ -1597,7 +1582,9 @@ mod tests {
             _mode: u32,
             data: &[u8],
         ) -> Result<(), String> {
-            if path.ends_with("route-table.json") && data.windows(5).any(|w| w == b":4010".as_slice()) {
+            if path.ends_with("route-table.json")
+                && data.windows(5).any(|w| w == b":4010".as_slice())
+            {
                 self.route_tables += 1;
             }
             self.uploads
@@ -1610,32 +1597,20 @@ mod tests {
             target: &ProbeTarget,
             _timeout: Duration,
         ) -> Result<HealthResponse, String> {
-            if target.port >= 4100
-                && self.fail_switch_health
-                && self.route_tables > 0
-            {
+            if target.port >= 4100 && self.fail_switch_health && self.route_tables > 0 {
                 return Ok(HealthResponse {
                     status: 503,
                     body: "{}".to_owned(),
                 });
             }
-            let body = if target.port == 4000 {
-                format!(
-                    "{{\"status\":\"ok\",\"release\":\"{}\",\"workers\":[\"{}\"]}}",
-                    self.release,
-                    self.workers.join("\",\"")
-                )
-            } else if target.port >= 4010 && target.port < 4100 {
+            let body = if target.port == 4000 || (target.port >= 4010 && target.port < 4100) {
                 format!(
                     "{{\"status\":\"ok\",\"release\":\"{}\",\"workers\":[\"{}\"]}}",
                     self.release,
                     self.workers.join("\",\"")
                 )
             } else {
-                format!(
-                    "{{\"status\":\"ok\",\"version\":\"{}\"}}",
-                    self.version
-                )
+                format!("{{\"status\":\"ok\",\"version\":\"{}\"}}", self.version)
             };
             Ok(HealthResponse { status: 200, body })
         }
@@ -1703,20 +1678,24 @@ mod tests {
     fn apply_runs_the_whole_sequence_and_marks_live() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (config, plan, archive) = fixture(dir.path());
+        assert!(!plan.workers.is_empty(), "workers: {:?}", plan.workers);
+        assert!(!plan.ts_cores.is_empty(), "ts_cores: {:?}", plan.ts_cores);
         let mut state = CutoverState::default();
         let mut transport = FakeTransport::with_plan(&plan);
         let options = options(&config, dir.path());
-        let mut ctx = ApplyContext {
-            config: &config,
-            plan: &plan,
-            state: &mut state,
-            transport: &mut transport,
-            options: &options,
-            state_dir: dir.path(),
-            archive: Some(&archive),
-        };
-        let report = apply(&mut ctx);
-        assert!(report.ok, "{report:?}");
+        {
+            let mut ctx = ApplyContext {
+                config: &config,
+                plan: &plan,
+                state: &mut state,
+                transport: &mut transport,
+                options: &options,
+                state_dir: dir.path(),
+                archive: Some(&archive),
+            };
+            let report = apply(&mut ctx);
+            assert!(report.ok, "{report:?}");
+        }
         assert_eq!(state.phase, CutoverPhase::Live);
         assert!(state.live_since_unix.is_some());
         assert!(state.step_complete("mark-live"));
@@ -1724,7 +1703,9 @@ mod tests {
         assert!(transport
             .commands
             .iter()
-            .any(|(_, script)| script.contains("WORKER_DISABLED=OutboxRelayWorker")));
+            .any(|(_, script)| {
+                script.contains("WORKER_DISABLED=") && script.contains("OutboxRelayWorker")
+            }));
         assert!(transport
             .uploads
             .iter()
@@ -1738,15 +1719,23 @@ mod tests {
             .uploads
             .iter()
             .any(|(_, path, _)| path.contains(".part-0000")));
-        assert!(state
-            .events
-            .iter()
-            .any(|event| event.kind == "live"));
+        assert!(state.events.iter().any(|event| event.kind == "live"));
         // A second apply is a no-op and does not repeat the mutations.
         let before = transport.commands.len();
-        let report = apply(&mut ctx);
-        assert!(report.ok);
-        assert_eq!(report.applied.len(), 0);
+        {
+            let mut ctx = ApplyContext {
+                config: &config,
+                plan: &plan,
+                state: &mut state,
+                transport: &mut transport,
+                options: &options,
+                state_dir: dir.path(),
+                archive: Some(&archive),
+            };
+            let report = apply(&mut ctx);
+            assert!(report.ok);
+            assert_eq!(report.applied.len(), 0);
+        }
         assert_eq!(transport.commands.len(), before);
     }
 
@@ -1760,16 +1749,18 @@ mod tests {
             ..FakeTransport::with_plan(&plan)
         };
         let options = options(&config, dir.path());
-        let mut ctx = ApplyContext {
-            config: &config,
-            plan: &plan,
-            state: &mut state,
-            transport: &mut transport,
-            options: &options,
-            state_dir: dir.path(),
-            archive: Some(&archive),
+        let report = {
+            let mut ctx = ApplyContext {
+                config: &config,
+                plan: &plan,
+                state: &mut state,
+                transport: &mut transport,
+                options: &options,
+                state_dir: dir.path(),
+                archive: Some(&archive),
+            };
+            apply(&mut ctx)
         };
-        let report = apply(&mut ctx);
         assert!(!report.ok);
         assert!(report.rolled_back, "{report:?}");
         assert_eq!(state.phase, CutoverPhase::RolledBack);
@@ -1789,9 +1780,20 @@ mod tests {
             "the TypeScript route table must reach every edge"
         );
         // Rollback is idempotent.
-        let report = rollback(&mut ctx);
-        assert!(report.ok);
-        assert!(report
+        let rolled = {
+            let mut ctx = ApplyContext {
+                config: &config,
+                plan: &plan,
+                state: &mut state,
+                transport: &mut transport,
+                options: &options,
+                state_dir: dir.path(),
+                archive: Some(&archive),
+            };
+            rollback(&mut ctx)
+        };
+        assert!(rolled.ok);
+        assert!(rolled
             .actions
             .iter()
             .any(|action| action.contains("already rolled back")));
@@ -1856,7 +1858,10 @@ mod tests {
             .iter()
             .find(|step| step.id == "preflight")
             .expect("preflight state");
-        assert_eq!(preflight.attempts, 1, "a completed step is not attempted again");
+        assert_eq!(
+            preflight.attempts, 1,
+            "a completed step is not attempted again"
+        );
     }
 
     #[test]
@@ -1898,9 +1903,10 @@ mod tests {
             .collect();
         assert_eq!(parts.len(), 2);
         let digest = util::sha256_file(&archive).expect("sha");
-        assert!(transport.commands.iter().any(|(_, script)| {
-            script.contains(&digest) && script.contains("cat ")
-        }));
+        assert!(transport
+            .commands
+            .iter()
+            .any(|(_, script)| { script.contains(&digest) && script.contains("cat ") }));
     }
 
     #[test]
@@ -1916,7 +1922,10 @@ mod tests {
     fn canary_ports_match_the_plan_helper() {
         assert_eq!(canary_port(4101), 4111);
         assert_eq!(crate::cutover::canary_edge_port(4101), canary_port(4101));
-        assert_eq!(route_table_path("pg-admin-back"), "/etc/pg/pg-admin-back/route-table.json");
+        assert_eq!(
+            route_table_path("pg-admin-back"),
+            "/etc/pg/pg-admin-back/route-table.json"
+        );
     }
 
     #[test]

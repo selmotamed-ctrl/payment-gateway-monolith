@@ -906,6 +906,53 @@ build-environment or internal-representation choices.
   (Excel stores an IEEE double); money arithmetic never sees an `f64`.
 - Item / approval: coordinator permission for the workspace dependency; recorded here.
 
+## DEV-094 `secrets.age` is a real age v1 store (pgctl-only)
+- Date / task: 2026-11-30 / D4-T04
+- TS source: none. `deploy/` and `core-back/` have no age store; the design (`design/14-rust-port/07_deploy_engine_v2.md:261-271`) specifies one.
+- What Rust does: `pgctl secrets` encrypts the `NAME=value` staging file to ASCII-armored age v1 with X25519 recipients and decrypts it in memory for provision/release (never writes plaintext on the target). Existing plaintext 0600 stores remain readable; `--secrets` accepts either. Identity/recipient paths are `AGE_IDENTITY_FILE`/`AGE_FILE` with `AGE_RECIPIENTS*`; `AGE_IDENTITY` covers CI.
+- Item / approval: n/a — additive; the TS deployment keeps its own secret delivery.
+
+## DEV-095 CRL enforcement and TLS material reload are opt-in Rust capabilities
+- Date / task: 2026-11-30 / S-SEC / D4-T01
+- TS source: `core-back/index.ts` builds one `tls.createServer` with no CRL and no reload.
+- What Rust does: `pg-mtls` parses PEM/DER CRLs, rejects a revoked peer serial in the client and server verifiers (single-CRL default, `CrlPolicy::strict_chain` opt-in), and `ReloadableTlsMaterial` swaps the leaf/CA/CRL material atomically every `MTLS_RELOAD_SECONDS` (default 60) and on `SIGHUP`. `pgctl pki init/renew/revoke` publishes `crl.pem`; the systemd units deliver it as `LoadCredential=tls-crl` and set `MTLS_CRL_PATH=%d/tls-crl`. Without `MTLS_CRL_PATH` the behaviour is byte-for-byte TS (no CRL).
+- Item / approval: n/a — additive hardening; expired-CRL enforcement is off by default because the 30-day CRL is re-signed only by `pki renew|revoke`.
+
+## DEV-096 Object-storage provisioning is a first-class D5 target
+- Date / task: 2026-11-30 / P1-T04
+- TS source: `deploy/provisioners/objectStorageProvisioner.ts` + `deployObjectStorageDaemon()`.
+- What Rust does: `pg-deploy-plan::object_storage` renders the pure plan and `pgctl provision --target object-storage` converges it through the same D5 executor (`plan|apply`, markers, readiness). Deviations: the release binary is `/opt/pg/current/bin/object-storage-daemon-rs` (release switch is the rollback), mTLS material is delivered through `LoadCredential` (never copied into the vault tree), the unit is `Type=notify` with journald, and the listener firewall rule is reported for `pgctl firewall` rather than written here. The KEK keyring is a credential file, never an env value.
+- Item / approval: n/a — same host/ports/CNs; the daemon is the Rust implementation.
+
+## DEV-097 D6 cutover/lab/stress tooling is implemented but not executed in this environment
+- Date / task: 2026-11-30 / D6-T01/T02/T04
+- What Rust does: `pgctl cutover plan|preflight|status|apply|rollback` implements the TS↔Rust switch (schema gate, backup proof, parity-ledger gate, staged release, canary core/edges, route-table switch, worker handover, live verification, automatic rollback, resumable state); `pgctl lab` ports the test-matrix document/gates and `pgctl stress` the 11 stress scenarios; `backend-rs/tools/lab/vm` boots three Debian 13 VMs on an isolated L2. A cutover and a multi-host run remain lab actions, so the route ledger stays `ported` (0 `live-rs`) until the live-shadow runner is green.
+- Item / approval: n/a — tooling; D6-T04 (a real signed release per tag) is still a CI action.
+
+## DEV-098 `wal-fetch` standalone reads S3 with an in-process SigV4 signer
+- Date / task: 2026-11-30 / P9
+- TS source: `deploy/backup-daemon/src/walFetchCli.ts` (every repository tier).
+- What Rust does: local paths and `s3://bucket/prefix` (path or virtual addressing), SigV4 headers from the daemon env keys, bounded retries and the daemon exit-code mapping (0/1/2/3/4). The S3 object is fetched raw; a pg-native `wal/<target>/<file>.zst.enc` envelope still needs the daemon's `wal-fetch` subcommand for decryption/tier fallback. `curl` remains the transport (same as the daemon's S3 store); local mode needs no external tool.
+- Item / approval: n/a — same repositories; the decryption path is unchanged.
+
+## DEV-099 Reconciled refunds take a row lock and use the canonical system actor
+- Date / task: 2026-11-30 / AUTO-20
+- TS source: `engine/workers/RefundInquiry.ts:266-295` + `GovernanceExecution.ts:2823-2887`.
+- What Rust does: `respond`/`fail` take `SELECT … FOR UPDATE` on the adjustment before the conditional state transition, so two concurrent resolutions cannot double-book; the actor is the disabled `system-drafter@payment-gateway.internal` user (never the legacy `SYSTEM_AUTOMATION` literal). Finalize still posts the normal refund scenario with `approval_request_id = NULL`; fail writes `REJECTED` and the audit row without a ledger entry.
+- Item / approval: n/a — same observable states, shorter race window.
+
+## DEV-100 Monitoring adapters use the same checks with two narrow differences
+- Date / task: 2026-11-30 / DEV-039 closure
+- TS source: `engine/workers/{platform,backup,communication,objectStorage}MonitorChecks.ts`.
+- What Rust does: registers the certificate (first PEM block only), backup (daemon `/v1/overview` over mTLS), communication (settings + encrypted secrets, same merge rules), object-storage (vault health + scrub/quarantine counts) and KYB-backlog checks. Differences: the communication adapter opens the keyed operator case but does not fan out the `COMMUNICATION_ALERT` notices itself (the case is the durable record); an unconfigured object vault is reported as unhealthy (TS registers the check always too).
+- Item / approval: n/a — same check ids, priorities and case keys.
+
+## DEV-101 Derived report-context samples tolerate legacy inputs
+- Date / task: 2026-11-30 / DEV-089 closure
+- TS source: `api/internal/admin.ts:9500-9556`, `CanonicalReportContext.ts:201-315`.
+- What Rust does: the derived sources call the same canonical builder and PII masker; a non-UUID `sourceId` is treated as "no row" instead of surfacing PostgreSQL's cast error, and the attempt loader omits `payer_phone`/`payer_name` because those columns do not exist in schema.prisma (the TS loader also selects them and fails on PostgreSQL). `REGULATORY_REPORT` decrypts the stored payload, `AML_CASE` loads the case, `PAYMENT_ATTEMPT` loads attempt/merchant/wallet, and the audit row is `REGULATORY_REPORT_SCHEMA_CONTEXT_SAMPLED`.
+- Item / approval: n/a — parity for valid inputs; the TS payer-column bug is fixed in the TS source too.
+
 ## Deviation audit (2026-11-29)
 
 Every section above was checked against the current tree and the TS/design source. The file has 90
@@ -923,7 +970,7 @@ races.
 | DEV-003 | ACCEPTED | closed | The object-storage daemon returns the same 403 body from the handler after rustls verifies the client certificate. |
 | DEV-004 | ACCEPTED | closed | Unknown paths return the Express 404 page; the prefix 501 fallback was removed. |
 | DEV-005 | ACCEPTED | closed | The `SslMode` wrapper only maps URL semantics; `connect_options()` is tested. |
-| DEV-006 | PARITY GAP | open | 24 of 28 workers are registered; the credential verifier, route-health credential probe and backup/object-storage/communication/certificate monitor checks remain. |
+| DEV-006 | ACCEPTED | closed | All 28 worker classes are registered; the credential verifier, credential-aware route probe and backup/object-storage/communication/certificate monitor checks are wired (2026-11-30). |
 | DEV-007 | ACCEPTED | closed | The 18 scenario names come from `LedgerPoster.ts`; the design text is stale. |
 | DEV-008 | ACCEPTED | closed | The pure crate keeps FNV-1a; `pg-ledger::repair` binds approvals with the TypeScript SHA-256 plan hash. |
 | DEV-009 | ACCEPTED | closed | `pg-ledger::repair::plan_shard_repair` now performs the full checkpoint and duplicate-sequence comparison from `DeepRow`. |
@@ -940,13 +987,13 @@ races.
 | DEV-020 | ACCEPTED | closed | `jsonwebtoken` enables the RustCrypto provider in `pg-domain-auth`; the same DEV-001 build constraint. |
 | DEV-021 | ACCEPTED | closed | All 21 search providers are ported; only the design's "20 providers" text was stale. |
 | DEV-022 | ACCEPTED | open | `pg-compliance` still uses a fixed UTC+2 for current periods; historical or DST periods would need `chrono-tz`. |
-| DEV-023 | ADDED VALUE | closed | The whitelist XSD subset refuses include/import/DTD and cannot execute arbitrary XSD. |
+| DEV-023 | PARITY GAP | open | The whitelist XSD subset is safe but skips `xs:pattern` and choice-child cardinality, which TS enforces. |
 | DEV-024 | ACCEPTED | open | `spec_hash` still uses the local SHA-256; replacing it with `sha2` is a recorded tidy-up with identical bytes. |
 | DEV-025 | ACCEPTED | closed | Ports match `configSchema.ts`/`hostPlanner.ts`; 4010/4015 are the D2 coexistence listener. |
-| DEV-026 | PARITY GAP | open | The importer covers most of the 268 example keys; 97 keys remain untyped `[extra]` values and are not applied to services. |
+| DEV-026 | ACCEPTED | closed | Every key of `deploy.env.example` now has a typed home; `UNTYPED_ALLOW_LIST` is empty and `[extra]` is empty for the example (2026-11-30). |
 | DEV-027 | ACCEPTED | closed | `services.edges.{admin,merchant,checkout}` mirror the three independent TS listeners. |
 | DEV-028 | ACCEPTED | closed | External-database role keys are consumed and reported once as `IGNORED_ENV_KEY`; `DB_*` still wins. |
-| DEV-029 | STALE | stale | The status enum is `live-rs/ported/scaffold/deferred/todo`; the ledger is 1,150 ported and 2 deferred with no scaffold or todo. |
+| DEV-029 | ACCEPTED | closed | The generated ledger is 1,152 ported, 0 deferred, 0 scaffold, 0 todo; no route is `live-rs` until the shadow deployment proves one. |
 | DEV-030 | ACCEPTED | closed | `pgctl release build` still invokes deterministic system `tar`/`zstd`; a missing tool is a precondition error. |
 | DEV-031 | ACCEPTED | open | The SSH runner is unit-tested through a scripted transport; a real host run remains a lab action. |
 | DEV-032 | STALE | stale | `pgctl service install` now resolves and uploads every `LoadCredential` file before installing the unit. |
@@ -956,23 +1003,23 @@ races.
 | DEV-036 | ADDED VALUE | closed | `Worker::next_delay` shortens the outbox tick after a non-empty drain; the default interval is unchanged. |
 | DEV-037 | STALE | stale | `apply_attempt_read_model_deltas` and `rebuild_attempt_read_models` now write the `rm_*` projection in the relay transaction. |
 | DEV-038 | ADDED VALUE | closed | Auto-repair uses a compare-and-set on `(current_balance, line_seq)` instead of `FOR UPDATE` plus a tail read. |
-| DEV-039 | PARITY GAP | open | Backup, communication and object-storage checks are not registered by `create_standard_platform_checks`; certificate reader and credential verifier are `None`. |
+| DEV-039 | ACCEPTED | closed | The certificate, backup, communication, object-storage and KYB-backlog checks are registered by `worker_ports::monitoring` (2026-11-30). |
 | DEV-040 | STALE | stale | `core-back/index.ts` now mounts `requireAuthentication` on `auth/me`; Rust is authenticated too and adds a `principal` object. |
 | DEV-041 | ACCEPTED | closed | `MTLS_REQUIRED=false` is a development-only knob; the default is true and deploy never sets it. |
 | DEV-042 | ACCEPTED | closed | mimalloc is the default feature and global allocator in all nine binaries. |
 | DEV-043 | ACCEPTED | closed | The twin-cluster BL-1 setup is benchmark evidence, not a runtime difference. |
 | DEV-044 | ACCEPTED | closed | Two P2028 timeouts at 128 posters are recorded baseline evidence for GAP-065. |
 | DEV-045 | ACCEPTED | closed | The current Fake Rails default is 4104, matching TS; the 4100 value was a first-pass mistake. |
-| DEV-046 | ACCEPTED | open | HTTPS webhooks and `RSA_SHA256` now work; 499 close instead of TCP RST, fixed UTC+2 and the peer-only limiter remain. |
+| DEV-046 | PARITY GAP | open | HTTPS webhooks and `RSA_SHA256` work; 499 close instead of TCP RST, fixed UTC+2 and the peer-only limiter remain (not fixed before the quota stop). |
 | DEV-047 | STALE | stale | The statement XLSX writes numeric amount and fee cells and inline strings elsewhere. |
 | DEV-048 | ACCEPTED | open | The daemon still invokes the system `zstd` CLI (level 6, `-T0`); no zstd crate is in the workspace. |
-| DEV-049 | STALE | stale | The SigV4 S3 store and the SSH/rclone vault are implemented; only unconfigured-store health placeholders remain. |
+| DEV-049 | PARITY GAP | open | S3/SigV4 and SSH/rclone tiers work, but `wal-g`/`barman` are refused at boot; a TS deployment in either mode has no Rust backup engine. |
 | DEV-050 | STALE | stale | The `pg_receivewal` supervisor, object blob copy, KEK escrow and drill decryption are implemented. |
 | DEV-051 | ACCEPTED | open | One reqwest pool, no ETags, the sandbox headers/query and the TS cache-control behaviour remain. |
 | DEV-052 | ACCEPTED | open | Edges forward and log `x-request-id` but do not echo it; the core still does. |
 | DEV-053 | ACCEPTED | open | Byte relay, flat query parsing and no access-log sink remain; IPv6 `/56` grouping and `RateLimit-*` are now implemented. |
 | DEV-054 | ADDED VALUE | closed | `API_KEY` with `apply: BODY` injects before serialization and refuses multipart/XML/text with `API_BODY_PLACEMENT_UNSUPPORTED`. |
-| DEV-055 | ACCEPTED | closed | Credential CA augments platform roots; TLS 1.2/1.3 and the bounded client LRU are documented. |
+| DEV-055 | ACCEPTED | closed | A credential CA now replaces the platform trust store (`tls_certs_only`); platform roots are merged only when no credential CA is set. |
 | DEV-056 | ADDED VALUE | closed | Rotating refresh tokens are cached and sunk, and a forced 401 refresh keeps the newest token. |
 | DEV-057 | ACCEPTED | closed | Path templates and the nested query compiler are now ported; only the boundary token and XML/text default content type differ. |
 | DEV-058 | ACCEPTED | open | The token endpoint clears `allow_insecure_http` unless `allow_private_hosts` is set; 5xx retry matches TS. |
@@ -980,7 +1027,7 @@ races.
 | DEV-060 | STALE | stale | No section exists (numbering gap); nothing to audit. |
 | DEV-061 | STALE | stale | No section exists (numbering gap); nothing to audit. |
 | DEV-062 | STALE | stale | No section exists (numbering gap); nothing to audit. |
-| DEV-063 | ACCEPTED | closed | Raw-SQL-only posting, scoped currency, Rust ids and CAS repair; `gl_shard_repairs` is written but audit/case rows stay with their libraries. |
+| DEV-063 | ACCEPTED | closed | Raw-SQL-only posting, scoped currency, Rust ids and CAS repair; the manual route and auto worker both write `GL_SHARD_REPAIRED` and annotate the case. |
 | DEV-064 | ACCEPTED | closed | ECDSA P-256 chain, 90/825-day leaves, root-only trust anchor and a 30-day intermediate-signed CRL. |
 | DEV-065 | ACCEPTED | closed | D5 knobs live in `[storage.*]` with top-level component aliases; the loader removes them before deserialising. |
 | DEV-066 | ACCEPTED | closed | Internal-CA TLS with owner `verify-full`, app `verify-ca` behind PgBouncer and loopback `verify-ca`; per-role client certificates are issued. |
@@ -997,7 +1044,7 @@ races.
 | DEV-077 | ACCEPTED | closed | `worker_cursors` flow cursor, merchant-direct 409, slot wrap and non-2xx egress responses are implemented. |
 | DEV-078 | ACCEPTED | open | Fixed UTC+2 cron and the injected notice cipher remain; only `Africa/Tripoli` and `UTC` are accepted. |
 | DEV-079 | ACCEPTED | closed | A per-attempt `RailEngine` binds the pinned egress/credential ports over shared factories and caches. |
-| DEV-080 | ACCEPTED | closed | `pg-guard::run_guard` owns the single guard transaction; the route only loads the pinned configuration. |
+| DEV-080 | ACCEPTED | closed | `pg-guard::run_guard` joins the caller transaction and never commits; the route owns the boundary (same as DEV-083). |
 | DEV-081 | ACCEPTED | closed | The dispatcher covers commerce, finance, compliance, storage and gateway; backup policy and platform setting stay route-level as in TS. |
 | DEV-082 | ACCEPTED | closed | `lettre` (rustls SMTP) and `bcrypt` (cost 12) are workspace dependencies. |
 | DEV-083 | ACCEPTED | closed | `GuardError` keeps `sqlstate` only to recognise 23505 for the concurrent replay. |
@@ -1006,7 +1053,7 @@ races.
 | DEV-086 | STALE | stale | The tree now has 51 migrations, including `20261129160000_retention_role_and_purge`. |
 | DEV-087 | ADDED VALUE | closed | Committed, checksummed seed snapshots and the complete synthetic seeder remove transcription drift. |
 | DEV-088 | STALE | stale | `MockGatewayServer::start` now binds a real 127.0.0.1 listener; `MockEgress` remains for in-process runs. |
-| DEV-089 | PARITY GAP | open | Only the derived report-context sources answer 501; the stored `SCHEMA` sample is implemented. |
+| DEV-089 | ACCEPTED | closed | The derived `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` contexts are implemented with PII masking and audit (2026-11-30). |
 | DEV-090 | ACCEPTED | closed | Seeder enrichment uses the first matching template channel and leaves append-only synthetic storage rows; KYB bytes are read through `storage_object_id`/`storage_key`. |
 | DEV-091 | PARITY GAP | open | The scheduled baseline worker still stores `NOT_GENERATED` for DOCX, and a confirmed custom schema needs the generic XSD generator. |
 | DEV-092 | ACCEPTED | closed | The AuditShipper is a cluster singleton with a lease that keeps a manual second shipper safe. |

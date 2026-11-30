@@ -81,7 +81,6 @@ start_vm() {
     -rtc base=utc,clock=host
     -boot order=c
     -display none
-    -vga none
     -monitor none
     -object "rng-random,filename=/dev/urandom,id=rng0"
     -device "virtio-rng-pci,rng=rng0"

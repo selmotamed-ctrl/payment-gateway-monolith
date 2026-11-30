@@ -44,6 +44,8 @@ pub struct CoreConfig {
     /// so a developer or a test can call the shell without certificates.
     pub mtls_required: bool,
     pub mtls: Option<MtlsPaths>,
+    /// `MTLS_RELOAD_SECONDS` (default 60, 0 disables): re-read the leaf/CA/CRL material.
+    pub mtls_reload_seconds: u64,
     /// `KMS_MASTER_KEY`, used to derive the session signing key.
     pub master_key: Option<String>,
     pub execution_plane: ExecutionPlane,
@@ -169,6 +171,7 @@ impl CoreConfig {
             port,
             mtls_required,
             mtls,
+            mtls_reload_seconds: env.u64("MTLS_RELOAD_SECONDS", 60)?,
             master_key,
             execution_plane,
             redis_url,
@@ -226,6 +229,7 @@ impl CoreConfig {
             port: 0,
             mtls_required: false,
             mtls: None,
+            mtls_reload_seconds: 0,
             master_key: Some(master_key.to_owned()),
             execution_plane: ExecutionPlane::Live,
             redis_url: None,

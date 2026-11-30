@@ -32,9 +32,7 @@ use crate::lab::bootstrap::{
 use crate::lab::gates::{
     run_gates, topology_passed, CheckStatus, GateCheck, GateContext, GateOptions, GateStatus,
 };
-use crate::lab::model::{
-    ChaosFaultKind, LabDocument, LabError, ScenarioKind,
-};
+use crate::lab::model::{ChaosFaultKind, LabDocument, LabError, ScenarioKind};
 use crate::lab::plan::{DerivedTopology, LabPlan};
 use crate::lab::remote::LabRunner;
 use crate::lab::report::{
@@ -139,7 +137,11 @@ fn scenario_error(kind: ScenarioKind, started: Instant, error: &LabError) -> Sce
     }
 }
 
-fn unit_of(doc: &LabDocument, kind: ChaosFaultKind, topology: &DerivedTopology) -> (String, String) {
+fn unit_of(
+    doc: &LabDocument,
+    kind: ChaosFaultKind,
+    topology: &DerivedTopology,
+) -> (String, String) {
     match kind {
         ChaosFaultKind::CoreRestart | ChaosFaultKind::CoreKill => {
             let machine = topology
@@ -165,12 +167,7 @@ fn unit_of(doc: &LabDocument, kind: ChaosFaultKind, topology: &DerivedTopology) 
     }
 }
 
-fn wait_active(
-    runner: &mut dyn LabRunner,
-    machine: &str,
-    unit: &str,
-    budget: Duration,
-) -> bool {
+fn wait_active(runner: &mut dyn LabRunner, machine: &str, unit: &str, budget: Duration) -> bool {
     let started = Instant::now();
     while started.elapsed() < budget {
         let script = format!("systemctl is-active {}", shell_quote(unit));
@@ -193,8 +190,14 @@ fn restart_units(
     for node in &topology.nodes.core {
         targets.push((node.machine_id.clone(), doc.units.core.clone()));
     }
-    targets.push((topology.pg_primary.machine_id.clone(), doc.units.postgres.clone()));
-    targets.push((topology.pg_primary.machine_id.clone(), doc.units.pgbouncer.clone()));
+    targets.push((
+        topology.pg_primary.machine_id.clone(),
+        doc.units.postgres.clone(),
+    ));
+    targets.push((
+        topology.pg_primary.machine_id.clone(),
+        doc.units.pgbouncer.clone(),
+    ));
     if let Some(redis) = topology.redis.first() {
         targets.push((redis.machine_id.clone(), doc.units.redis.clone()));
     }
@@ -285,19 +288,17 @@ fn chaos_scenario(
         &format!("systemctl is-active {}", shell_quote(&unit)),
         true,
     );
-    checks.push(
-        if down.ok() && down.stdout.trim() != "active" {
-            GateCheck::pass(
-                format!("fault {} target is down", fault.as_str()),
-                down.stdout.trim().to_owned(),
-            )
-        } else {
-            GateCheck::fail(
-                format!("fault {} target is down", fault.as_str()),
-                down.stdout.trim().to_owned(),
-            )
-        },
-    );
+    checks.push(if down.ok() && down.stdout.trim() != "active" {
+        GateCheck::pass(
+            format!("fault {} target is down", fault.as_str()),
+            down.stdout.trim().to_owned(),
+        )
+    } else {
+        GateCheck::fail(
+            format!("fault {} target is down", fault.as_str()),
+            down.stdout.trim().to_owned(),
+        )
+    });
     let down_secs = intensity.chaos_down_sec.clamp(1, 60);
     std::thread::sleep(Duration::from_secs(down_secs));
     let restore = runner.try_capture(
@@ -357,8 +358,8 @@ fn host_loss_scenario(
             output.stderr.trim().to_owned(),
         )),
     }
-    let mut ctx = GateContext::new(doc, topology, intensity, secrets)
-        .with_expected_schema(expected_schema);
+    let mut ctx =
+        GateContext::new(doc, topology, intensity, secrets).with_expected_schema(expected_schema);
     let during = crate::lab::gates::migrations_gate(&mut ctx, runner);
     checks.push(if checks_status(&during) == GateStatus::Failed {
         GateCheck::pass(
@@ -404,13 +405,20 @@ fn host_loss_scenario(
     });
     let after = crate::lab::gates::migrations_gate(&mut ctx, runner);
     checks.push(if checks_status(&after) == GateStatus::Passed {
-        GateCheck::pass("the migrations gate recovers", "schema_versions is readable")
+        GateCheck::pass(
+            "the migrations gate recovers",
+            "schema_versions is readable",
+        )
     } else {
-        GateCheck::fail("the migrations gate recovers", "schema_versions is still unreadable")
+        GateCheck::fail(
+            "the migrations gate recovers",
+            "schema_versions is still unreadable",
+        )
     });
     checks
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_scenario(
     doc: &LabDocument,
     plan: &LabPlan,
@@ -463,11 +471,15 @@ fn run_scenario(
                 started,
                 vec![GateCheck::pass(
                     "SSH host keys pinned",
-                    format!("{} machine(s): {}", pinned.len(), pinned
-                        .iter()
-                        .map(|host| format!("{}={}", host.machine, host.fingerprint))
-                        .collect::<Vec<_>>()
-                        .join(", ")),
+                    format!(
+                        "{} machine(s): {}",
+                        pinned.len(),
+                        pinned
+                            .iter()
+                            .map(|host| format!("{}={}", host.machine, host.fingerprint))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                 )],
                 Vec::new(),
             ),
@@ -585,10 +597,11 @@ fn secrets_path(options: &RunOptions, doc: &LabDocument) -> Option<PathBuf> {
     if doc.release.is_none() || options.dry_run {
         return None;
     }
-    Some(options.configs_dir.join(format!(
-        "lab-secrets.{}.env",
-        doc.lab.name
-    )))
+    Some(
+        options
+            .configs_dir
+            .join(format!("lab-secrets.{}.env", doc.lab.name)),
+    )
 }
 
 /// Execute the selected scenarios and gates for every selected topology.
@@ -649,9 +662,9 @@ pub fn run_lab(
             let bootstrap_options = BootstrapOptions {
                 dry_run: options.dry_run,
                 pin,
-                storage_only: scenarios
-                    .iter()
-                    .all(|scenario| matches!(scenario, ScenarioKind::StorageOnly | ScenarioKind::Pin)),
+                storage_only: scenarios.iter().all(|scenario| {
+                    matches!(scenario, ScenarioKind::StorageOnly | ScenarioKind::Pin)
+                }),
                 mode: options.provision_mode,
                 secrets_env: secrets_path(options, doc),
                 timeout: std::time::Duration::from_secs(15 * 60),
@@ -769,8 +782,14 @@ mod tests {
 
     fn secrets() -> LabSecrets {
         LabSecrets::from_map(BTreeMap::from([
-            (crate::lab::secrets::PG_DB_PASSWORD.to_owned(), "pg-pass-123456".to_owned()),
-            (crate::lab::secrets::REDIS_PASSWORD.to_owned(), "redis-pass-123456".to_owned()),
+            (
+                crate::lab::secrets::PG_DB_PASSWORD.to_owned(),
+                "pg-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::REDIS_PASSWORD.to_owned(),
+                "redis-pass-123456".to_owned(),
+            ),
         ]))
     }
 
@@ -789,7 +808,10 @@ mod tests {
             .respond("PING", "PONG")
             .respond("DBSIZE", "3")
             .respond("find ", "2\n")
-            .respond("/v1/overview", r#"{"healthy":true,"latestDrill":null,"backups":[]}"#)
+            .respond(
+                "/v1/overview",
+                r#"{"healthy":true,"latestDrill":null,"backups":[]}"#,
+            )
             .respond("/health", "200")
             .respond("openssl s_client", "CONNECTION ESTABLISHED")
             .respond("systemctl is-active", "active")
@@ -819,7 +841,11 @@ mod tests {
         let outcome = run_lab(&doc, &plan, &mut runner, &secrets, &options).expect("run");
         assert!(outcome.paths.markdown.is_file());
         assert!(outcome.run.run_id.len() > 8);
-        assert!(outcome.run.topologies.iter().all(|topology| topology.passed));
+        assert!(outcome
+            .run
+            .topologies
+            .iter()
+            .all(|topology| topology.passed));
         let markdown = std::fs::read_to_string(&outcome.paths.markdown).expect("markdown");
         assert!(markdown.contains("CERTIFIED"));
         assert!(!markdown.contains("pg-pass-123456"));
@@ -870,7 +896,11 @@ mod tests {
         let outcome = run_lab(&doc, &plan, &mut runner, &secrets, &options).expect("run");
         assert!(!outcome.run.passed());
         assert_eq!(outcome.run.verdict(), "NOT CERTIFIED");
-        assert!(outcome.run.topologies.iter().any(|topology| topology.error.is_some()));
+        assert!(outcome
+            .run
+            .topologies
+            .iter()
+            .any(|topology| topology.error.is_some()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -178,7 +178,9 @@ fn apply_steps(
             .write_marker(&marker, &expected)
             .map_err(|message| failure(host, step, message))?;
         if step.restart != RestartPolicy::None {
-            report.restarts.push(format!("{}: restart if changed", step.id));
+            report
+                .restarts
+                .push(format!("{}: restart if changed", step.id));
         }
         report.changed.push(step.id.clone());
     }
@@ -398,14 +400,11 @@ fn sudo_password(env_name: &str) -> Option<String> {
 }
 
 fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<PgctlConfig, Report> {
-    let path = file
-        .clone()
-        .or_else(|| cli.config.clone())
-        .ok_or_else(|| {
-            Report::usage(
-                "provision object-storage requires --file <pgctl.toml> (or the global --config)",
-            )
-        })?;
+    let path = file.clone().or_else(|| cli.config.clone()).ok_or_else(|| {
+        Report::usage(
+            "provision object-storage requires --file <pgctl.toml> (or the global --config)",
+        )
+    })?;
     load_toml_file(&path).map_err(|error| Report::failure(redact::redact_line(&error.to_string())))
 }
 
@@ -465,6 +464,7 @@ fn credential_source_label(placement: &CredentialPlacement) -> String {
         pg_deploy_plan::object_storage::CredentialSource::Ca => "internal CA".to_owned(),
         pg_deploy_plan::object_storage::CredentialSource::ServerCert => "server leaf".to_owned(),
         pg_deploy_plan::object_storage::CredentialSource::ServerKey => "server key".to_owned(),
+        pg_deploy_plan::object_storage::CredentialSource::Crl => "signed CRL".to_owned(),
         pg_deploy_plan::object_storage::CredentialSource::KekSecret => placement
             .secret_name
             .as_deref()
@@ -681,12 +681,7 @@ pub fn run(
                 Ok((body, elapsed_ms)) => {
                     lines.push(format!(
                         "  {:<6}{:<12}{} ok={} freeBytes={} latency={}ms",
-                        "PASS",
-                        "mTLS health",
-                        probe.url,
-                        body.ok,
-                        body.free_bytes,
-                        elapsed_ms
+                        "PASS", "mTLS health", probe.url, body.ok, body.free_bytes, elapsed_ms
                     ));
                     passes += 1;
                     health = Some(Ok(body));
@@ -783,13 +778,7 @@ mod tests {
     }
 
     fn test_cli() -> Cli {
-        cli(&[
-            "pgctl",
-            "provision",
-            "plan",
-            "--target",
-            "object-storage",
-        ])
+        cli(&["pgctl", "provision", "plan", "--target", "object-storage"])
     }
 
     fn host(name: &str, role: Role, address: &str) -> Host {
@@ -889,7 +878,11 @@ mod tests {
             .collect()
     }
 
-    fn execute(plan: &ObjectStoragePlan, credentials: &[PlacementBytes], actuator: &mut FakeHost) -> Result<HostReport, StepFailure> {
+    fn execute(
+        plan: &ObjectStoragePlan,
+        credentials: &[PlacementBytes],
+        actuator: &mut FakeHost,
+    ) -> Result<HostReport, StepFailure> {
         let host = plan.host.clone().expect("planned host");
         apply_steps(plan, &host, credentials, actuator, &ApplyOptions::default())
     }
@@ -1004,8 +997,8 @@ mod tests {
             dry_run: true,
             ..ApplyOptions::default()
         };
-        let report = apply_steps(&plan, &host, &credentials, &mut actuator, &options)
-            .expect("dry run");
+        let report =
+            apply_steps(&plan, &host, &credentials, &mut actuator, &options).expect("dry run");
         let probes = host
             .steps
             .iter()
@@ -1047,7 +1040,10 @@ mod tests {
         // No file the plan writes carries a `{{secret:...}}` placeholder.
         for (_, (_, bytes)) in &actuator.files {
             let text = String::from_utf8_lossy(bytes);
-            assert!(!text.contains("{{secret:"), "a placeholder reached the host");
+            assert!(
+                !text.contains("{{secret:"),
+                "a placeholder reached the host"
+            );
         }
     }
 
@@ -1057,7 +1053,9 @@ mod tests {
         let probe = plan.readiness.as_ref().expect("probe");
         let missing = missing_material(probe, &|_| false);
         assert_eq!(missing.len(), 3);
-        assert!(missing.iter().any(|path| path.ends_with("object-storage-client.key")));
+        assert!(missing
+            .iter()
+            .any(|path| path.ends_with("object-storage-client.key")));
         assert!(missing_material(probe, &|_| true).is_empty());
         // The client command only references files, never their content.
         let command = probe.command();
@@ -1196,17 +1194,13 @@ mod tests {
     fn a_dry_run_prints_the_steps_and_the_credentials_without_a_connection() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config_path = dir.path().join("pgctl.toml");
-        std::fs::write(&config_path, toml::to_string_pretty(&config()).expect("toml"))
-            .expect("config");
+        std::fs::write(
+            &config_path,
+            toml::to_string_pretty(&config()).expect("toml"),
+        )
+        .expect("config");
         let cli = test_cli();
-        let report = run(
-            &cli,
-            Some(config_path),
-            "update",
-            false,
-            None,
-            &exec_args(),
-        );
+        let report = run(&cli, Some(config_path), "update", false, None, &exec_args());
         assert_eq!(report.exit, crate::commands::EXIT_OK, "{report:?}");
         let text = report.stdout.join("\n");
         assert!(text.contains("object-storage plan"));
@@ -1226,14 +1220,7 @@ mod tests {
         std::fs::write(&config_path, toml::to_string_pretty(&config).expect("toml"))
             .expect("config");
         let cli = test_cli();
-        let report = run(
-            &cli,
-            Some(config_path),
-            "update",
-            true,
-            None,
-            &exec_args(),
-        );
+        let report = run(&cli, Some(config_path), "update", true, None, &exec_args());
         assert_eq!(report.exit, crate::commands::EXIT_FAILURE);
         assert!(report
             .stderr

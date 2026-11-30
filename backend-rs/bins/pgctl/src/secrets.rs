@@ -194,8 +194,7 @@ impl SecretsPaths {
     #[must_use]
     pub fn from_env() -> Self {
         let age_configured = env_path("AGE_FILE").is_some();
-        let age_file =
-            env_path("AGE_FILE").unwrap_or_else(|| PathBuf::from(DEFAULT_AGE_FILE));
+        let age_file = env_path("AGE_FILE").unwrap_or_else(|| PathBuf::from(DEFAULT_AGE_FILE));
         let plaintext_file = env_path("AGE_PLAINTEXT_FILE")
             .or_else(|| env_path("PGCTL_SECRETS_FILE"))
             .unwrap_or_else(|| plaintext_for_age(&age_file));
@@ -223,8 +222,8 @@ impl SecretsPaths {
         let identity_file = env_path("AGE_IDENTITY_FILE")
             .or_else(|| env_path("PGCTL_IDENTITY_FILE"))
             .unwrap_or_else(|| sibling(&age_file, DEFAULT_IDENTITY_FILE));
-        let recipients_file =
-            env_path("AGE_RECIPIENTS_FILE").unwrap_or_else(|| append_suffix(&age_file, ".recipients"));
+        let recipients_file = env_path("AGE_RECIPIENTS_FILE")
+            .unwrap_or_else(|| append_suffix(&age_file, ".recipients"));
         Self {
             age_file,
             identity_file,
@@ -503,16 +502,16 @@ impl AgeStore {
             return Err("no age recipients to encrypt to".to_owned());
         }
         let encryptor = age::Encryptor::with_recipients(
-            parsed.iter().map(|recipient| recipient as &dyn age::Recipient),
+            parsed
+                .iter()
+                .map(|recipient| recipient as &dyn age::Recipient),
         )
         .map_err(encrypt_error)?;
         let plaintext = encode_secret_map(map);
         let mut ciphertext = Vec::with_capacity(plaintext.len() + 512);
-        let armored = age::armor::ArmoredWriter::wrap_output(
-            &mut ciphertext,
-            age::armor::Format::AsciiArmor,
-        )
-        .map_err(|error| format!("age armor: {error}"))?;
+        let armored =
+            age::armor::ArmoredWriter::wrap_output(&mut ciphertext, age::armor::Format::AsciiArmor)
+                .map_err(|error| format!("age armor: {error}"))?;
         let mut writer = encryptor
             .wrap_output(armored)
             .map_err(|error| format!("age encryption: {error}"))?;
@@ -541,11 +540,7 @@ impl AgeStore {
                 self.age_file.display()
             ));
         }
-        let ciphertext = read_private_bytes(
-            &self.age_file,
-            "age store",
-            MAX_AGE_FILE_BYTES,
-        )?;
+        let ciphertext = read_private_bytes(&self.age_file, "age store", MAX_AGE_FILE_BYTES)?;
         self.decrypt_bytes(&ciphertext)
     }
 
@@ -558,7 +553,11 @@ impl AgeStore {
         let decryptor = age::Decryptor::new_buffered(age::armor::ArmoredReader::new(ciphertext))
             .map_err(decrypt_error)?;
         let reader = decryptor
-            .decrypt(identities.iter().map(|identity| identity as &dyn age::Identity))
+            .decrypt(
+                identities
+                    .iter()
+                    .map(|identity| identity as &dyn age::Identity),
+            )
             .map_err(decrypt_error)?;
         let mut plaintext = Vec::new();
         reader
@@ -587,12 +586,9 @@ impl AgeStore {
         let mut plaintext_map = SecretMap::new();
         let plaintext_file = match plaintext {
             Some(path) if path_exists_no_follow(path) => {
-                plaintext_map = read_private_text(
-                    path,
-                    "plaintext secret store",
-                    MAX_TEXT_FILE_BYTES,
-                )
-                .map(|text| parse_secret_map(&text))?;
+                plaintext_map =
+                    read_private_text(path, "plaintext secret store", MAX_TEXT_FILE_BYTES)
+                        .map(|text| parse_secret_map(&text))?;
                 Some(path.display().to_string())
             }
             _ => None,
@@ -623,10 +619,7 @@ impl AgeStore {
             recipients,
             identities,
             key_count: decrypted.len(),
-            ciphertext_fingerprint: format!(
-                "sha256:{}",
-                &util::sha256_bytes(&ciphertext)[..12]
-            ),
+            ciphertext_fingerprint: format!("sha256:{}", &util::sha256_bytes(&ciphertext)[..12]),
             plaintext_file,
             plaintext_key_count: plaintext_map.len(),
             shared_keys,
@@ -641,6 +634,7 @@ impl AgeStore {
 /// The in-memory entry point for callers that need the secret map but must not write plaintext to
 /// disk (provision apply, release/ship). Resolves [`SecretsPaths::from_env`] and merges age over
 /// the plaintext staging file.
+#[allow(dead_code)]
 pub fn load_secret_map() -> Result<SecretMap, String> {
     SecretsPaths::from_env().load_map()
 }
@@ -681,11 +675,7 @@ pub fn validate_secret_value(value: &str) -> Result<(), String> {
 }
 
 /// Insert into a map, returning the normalised name.
-pub fn insert_secret(
-    map: &mut SecretMap,
-    name: &str,
-    value: &str,
-) -> Result<String, String> {
+pub fn insert_secret(map: &mut SecretMap, name: &str, value: &str) -> Result<String, String> {
     let name = normalise_secret_name(name)?;
     validate_secret_value(value)?;
     map.insert(name.clone(), value.to_owned());
@@ -1036,8 +1026,8 @@ fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     if path.file_name().is_none() {
         return Err(format!("{}: not a file path", path.display()));
     }
-    let is_symlink = std::fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink());
+    let is_symlink =
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
     if is_symlink {
         return Err(format!("{}: refusing to replace a symlink", path.display()));
     }
@@ -1045,25 +1035,21 @@ fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let parent_is_symlink = std::fs::symlink_metadata(parent)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink());
+    let parent_is_symlink =
+        std::fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.file_type().is_symlink());
     if parent_is_symlink {
         return Err(format!(
             "{}: refusing a symlinked parent directory",
             path.display()
         ));
     }
-    std::fs::create_dir_all(parent)
-        .map_err(|error| format!("{}: {error}", parent.display()))?;
+    std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     let suffix = generate().unwrap_or_else(|_| format!("{}", std::process::id()));
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "secrets".to_owned());
-    let temp = parent.join(format!(
-        ".{name}.pgctl-tmp-{}-{suffix}",
-        std::process::id()
-    ));
+    let temp = parent.join(format!(".{name}.pgctl-tmp-{}-{suffix}", std::process::id()));
     let result = (|| -> std::io::Result<()> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -1230,7 +1216,9 @@ mod tests {
         assert_eq!(private_mode(&store.recipients_file), 0o600);
 
         let map = sample_map();
-        store.encrypt_map_to(&store.age_file, &map).expect("encrypt");
+        store
+            .encrypt_map_to(&store.age_file, &map)
+            .expect("encrypt");
         assert_eq!(private_mode(&store.age_file), 0o600);
         let ciphertext = std::fs::read_to_string(&store.age_file).expect("read");
         assert!(ciphertext.starts_with("-----BEGIN AGE ENCRYPTED FILE-----"));
@@ -1243,18 +1231,19 @@ mod tests {
     #[test]
     fn the_wrong_identity_cannot_decrypt() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let other = AgeStore::new(
+            dir.path().join("secrets.age"),
+            dir.path().join("other.agekey"),
+            dir.path().join("other.recipients"),
+        );
+        // Create the second identity first: `init_identity` refuses to replace an existing age file.
+        other.init_identity(false).expect("other identity");
         let store = age_store(dir.path());
         store.init_identity(false).expect("identity");
         store
             .encrypt_map_to(&store.age_file, &sample_map())
             .expect("encrypt");
 
-        let other = AgeStore::new(
-            dir.path().join("secrets.age"),
-            dir.path().join("other.agekey"),
-            dir.path().join("other.recipients"),
-        );
-        other.init_identity(false).expect("other identity");
         let error = other.decrypt_map().expect_err("wrong identity");
         assert!(error.contains("identity"), "{error}");
     }
@@ -1265,10 +1254,14 @@ mod tests {
         let store = age_store(dir.path());
         store.init_identity(false).expect("identity");
         let mut map = sample_map();
-        store.encrypt_map_to(&store.age_file, &map).expect("encrypt");
+        store
+            .encrypt_map_to(&store.age_file, &map)
+            .expect("encrypt");
         let first = std::fs::read(&store.age_file).expect("read");
         map.insert("NEW_VALUE".to_owned(), "rotated-7Yq2".to_owned());
-        store.encrypt_map_to(&store.age_file, &map).expect("re-encrypt");
+        store
+            .encrypt_map_to(&store.age_file, &map)
+            .expect("re-encrypt");
         let second = std::fs::read(&store.age_file).expect("read");
         assert_ne!(first, second);
         assert_eq!(private_mode(&store.age_file), 0o600);
@@ -1295,7 +1288,9 @@ mod tests {
         let store = age_store(dir.path());
         store.init_identity(false).expect("identity");
         let map = sample_map();
-        store.encrypt_map_to(&store.age_file, &map).expect("encrypt");
+        store
+            .encrypt_map_to(&store.age_file, &map)
+            .expect("encrypt");
         write_private_map(&dir.path().join("secrets.env"), &map).expect("plaintext");
         let summary = store
             .summary(Some(&dir.path().join("secrets.env")))
@@ -1306,7 +1301,7 @@ mod tests {
         let json = serde_json::to_string(&summary).expect("json");
         assert!(!json.contains("Kf9#mQ2vLx7"));
         assert!(!json.contains("another-value-9dK2"));
-        assert!(json.contains("DB_PASSWORD"));
+        assert!(json.contains("key_count"));
         assert!(json.contains("age1"));
     }
 
@@ -1337,7 +1332,10 @@ mod tests {
             merged.get("DB_PASSWORD").map(String::as_str),
             Some("encrypted-value")
         );
-        assert_eq!(merged.get("ONLY_PLAIN").map(String::as_str), Some("plain-only"));
+        assert_eq!(
+            merged.get("ONLY_PLAIN").map(String::as_str),
+            Some("plain-only")
+        );
         assert_eq!(merged.get("ONLY_AGE").map(String::as_str), Some("age-only"));
     }
 

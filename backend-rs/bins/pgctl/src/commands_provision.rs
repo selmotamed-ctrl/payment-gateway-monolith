@@ -66,11 +66,16 @@ fn execute(
     out: Option<&Path>,
     exec: &ProvisionExecArgs,
 ) -> Report {
-    let Some(path) = file.or_else(|| cli.config.clone()) else {
+    let Some(path) = file.clone().or_else(|| cli.config.clone()) else {
         return Report::usage(
             "provision plan requires --file <pgctl.toml> (or the global --config)",
         );
     };
+    if target.eq_ignore_ascii_case("object-storage")
+        || target.eq_ignore_ascii_case("object_storage")
+    {
+        return crate::service_object_storage::run(cli, Some(path), mode, execute, out, exec);
+    }
     let Some(target) = ProvisionTarget::parse(target) else {
         return Report::usage(format!(
             "unknown --target; expected one of {}",

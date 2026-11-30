@@ -419,7 +419,11 @@ fn decode_report_payload(ciphertext: &str) -> Result<Value, ApiError> {
 }
 
 fn unreadable_payload() -> ApiError {
-    ApiError::new(409, "REPORT_PAYLOAD_UNREADABLE", "The stored report payload cannot be read")
+    ApiError::new(
+        409,
+        "REPORT_PAYLOAD_UNREADABLE",
+        "The stored report payload cannot be read",
+    )
 }
 
 /* --------------------------------------------------------------- row maps */
@@ -630,9 +634,7 @@ fn decimal_js(value: Decimal) -> String {
 
 /// `Date#toISOString()` for a `timestamp(3)` column.
 fn iso_naive(value: NaiveDateTime) -> String {
-    value
-        .and_utc()
-        .to_rfc3339_opts(SecondsFormat::Millis, true)
+    value.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 fn decode_error(column: &str) -> ApiError {
@@ -758,7 +760,10 @@ mod tests {
         assert_eq!(report.report_type, "PERIODIC_RETURN");
         assert_eq!(report.report_code.as_deref(), Some("PSP-M"));
         assert_eq!(report.authority, "CBL");
-        assert_eq!(report.period_start.as_deref(), Some("2026-11-29T10:15:30.987Z"));
+        assert_eq!(
+            report.period_start.as_deref(),
+            Some("2026-11-29T10:15:30.987Z")
+        );
         assert_eq!(report.period_end, report.period_start);
         assert_eq!(report.period_key.as_deref(), Some("2026-11"));
         assert!(report.due_at.is_none());
@@ -816,7 +821,10 @@ mod tests {
             context["institution"]["rentityId"],
             pg_compliance::context::PROVISIONAL_RENTITY_ID
         );
-        assert_eq!(context["aggregates"]["summaryRows"][0]["metric"], "Payment rails");
+        assert_eq!(
+            context["aggregates"]["summaryRows"][0]["metric"],
+            "Payment rails"
+        );
         assert_eq!(context["aggregates"]["summaryRows"][1]["value"], 0);
         assert_eq!(context["pending"], json!([]));
         assert_eq!(context["amlCase"], Value::Null);
@@ -838,7 +846,9 @@ mod tests {
         assert_eq!(context["amlCase"]["subjectType"], "MERCHANT");
         assert_eq!(context["amlCase"]["severity"], "HIGH");
         assert_eq!(context["amlCase"]["resolutionNotes"], Value::Null);
-        assert!(context["transactions"].as_array().is_some_and(Vec::is_empty));
+        assert!(context["transactions"]
+            .as_array()
+            .is_some_and(Vec::is_empty));
         assert_eq!(context["merchant"], Value::Null);
         assert_eq!(context["wallet"], Value::Null);
     }

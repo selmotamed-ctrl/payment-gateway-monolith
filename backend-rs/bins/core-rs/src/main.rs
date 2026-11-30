@@ -12,6 +12,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::io::Write;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use ntex::time::Seconds;
@@ -399,6 +400,7 @@ async fn serve() -> std::io::Result<()> {
     let bind = format!("{}:{}", config.host, config.port);
     let mtls_required = config.mtls_required;
     let mtls = config.mtls.clone();
+    let mtls_reload_seconds = config.mtls_reload_seconds;
 
     let state = AppState::connect(config)
         .await
@@ -408,15 +410,25 @@ async fn serve() -> std::io::Result<()> {
     core_rs::routes::report_host::startup::reconcile_report_chrome_defaults_best_effort(&state)
         .await;
 
+    let mut tls_material: Option<std::sync::Arc<pg_mtls::ReloadableTlsMaterial>> = None;
     let tls = match &mtls {
-        Some(paths) => Some(
-            pg_mtls::server_config(&pg_mtls::ServerTlsPaths {
-                ca_cert: paths.ca_cert.clone(),
-                server_cert: paths.server_cert.clone(),
-                server_key: paths.server_key.clone(),
-            })
-            .map_err(io_err)?,
-        ),
+        Some(paths) => Some({
+            let material = std::sync::Arc::new(
+                pg_mtls::ReloadableTlsMaterial::new(
+                    pg_mtls::ServerTlsPaths {
+                        ca_cert: paths.ca_cert.clone(),
+                        server_cert: paths.server_cert.clone(),
+                        server_key: paths.server_key.clone(),
+                    },
+                    paths.crl_paths.clone(),
+                    pg_mtls::CrlPolicy::default(),
+                )
+                .map_err(io_err)?,
+            );
+            let tls = material.server_tls();
+            tls_material = Some(material);
+            tls
+        }),
         None => {
             warn!("mTLS certificates are not configured; serving plain HTTP (MTLS_REQUIRED=false)");
             None
@@ -456,6 +468,9 @@ async fn serve() -> std::io::Result<()> {
     };
     info!(bind = %actual_bind, "core-rs listening");
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
+    if let Some(material) = tls_material {
+        spawn_tls_reload(material, mtls_reload_seconds);
+    }
 
     // Workers start only after the listener is bound (recorded deviation): a process that could not
     // serve must not drain a shared queue or take leader locks. `start` is a no-op when
@@ -489,6 +504,44 @@ fn worker_count() -> usize {
     std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
+}
+
+/// Reload the mTLS leaf/CA/CRL material on a timer and on `SIGHUP` without rebinding.
+fn spawn_tls_reload(material: std::sync::Arc<pg_mtls::ReloadableTlsMaterial>, seconds: u64) {
+    if seconds > 0 {
+        let material = material.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(seconds));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                reload_tls(&material);
+            }
+        });
+    }
+    #[cfg(unix)]
+    {
+        tokio::spawn(async move {
+            use tokio::signal::unix::{signal, SignalKind};
+            let Ok(mut hangup) = signal(SignalKind::hangup()) else {
+                return;
+            };
+            loop {
+                hangup.recv().await;
+                reload_tls(&material);
+            }
+        });
+    }
+}
+
+fn reload_tls(material: &std::sync::Arc<pg_mtls::ReloadableTlsMaterial>) {
+    match material.reload_from_disk() {
+        Ok(pg_mtls::ReloadOutcome::Reloaded { generation }) => {
+            info!(generation, "mTLS material reloaded")
+        }
+        Ok(pg_mtls::ReloadOutcome::Unchanged { .. }) => {}
+        Err(error) => warn!(%error, "mTLS reload failed; keeping the previous material"),
+    }
 }
 
 async fn shutdown_signal() {

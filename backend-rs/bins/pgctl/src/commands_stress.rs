@@ -74,7 +74,7 @@ fn list(cli: &Cli) -> Report {
             },
         });
         return Report::ok(vec![
-            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned()),
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
         ]);
     }
     let mut lines = vec![
@@ -164,7 +164,7 @@ fn run_one(
     };
     if cli.json {
         return Report::ok(vec![
-            serde_json::to_string_pretty(&outcome.to_json()).unwrap_or_else(|_| "{}".to_owned()),
+            serde_json::to_string_pretty(&outcome.to_json()).unwrap_or_else(|_| "{}".to_owned())
         ]);
     }
     let ok_checks = outcome
@@ -180,10 +180,7 @@ fn run_one(
             outcome.result.status.label(),
             outcome.result.ms as f64 / 1000.0
         ),
-        format!(
-            "checks {ok_checks}/{}",
-            outcome.result.checks.len()
-        ),
+        format!("checks {ok_checks}/{}", outcome.result.checks.len()),
         format!("report {}", outcome.paths.markdown.display()),
         format!("report {}", outcome.paths.json.display()),
     ];
@@ -191,12 +188,7 @@ fn run_one(
         lines.push(format!("skipped: {reason}"));
     }
     let mut stderr = Vec::new();
-    for check in outcome
-        .result
-        .checks
-        .iter()
-        .filter(|check| !check.ok)
-    {
+    for check in outcome.result.checks.iter().filter(|check| !check.ok) {
         stderr.push(format!(
             "FAILED {}: {}{}",
             outcome.result.id,
@@ -311,9 +303,10 @@ mod tests {
             &StressCommand::List,
         );
         assert_eq!(report.exit, EXIT_OK);
-        let value: serde_json::Value =
-            serde_json::from_str(&report.stdout[0]).expect("json");
-        assert!(value["scenarios"].as_array().is_some_and(|items| items.len() >= 15));
+        let value: serde_json::Value = serde_json::from_str(&report.stdout[0]).expect("json");
+        assert!(value["scenarios"]
+            .as_array()
+            .is_some_and(|items| items.len() >= 15));
         assert!(value["scenarios"]
             .as_array()
             .is_some_and(|items| items.iter().any(|item| item["id"] == "soak")));
@@ -404,7 +397,10 @@ mod tests {
             },
         );
         assert_eq!(report.exit, 3, "{report:?}");
-        assert!(report.stderr[0].contains("PGCTL_STRESS_CONFIRM"), "{report:?}");
+        assert!(
+            report.stderr[0].contains("PGCTL_STRESS_CONFIRM"),
+            "{report:?}"
+        );
     }
 
     #[test]

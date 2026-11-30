@@ -22,10 +22,9 @@ use crate::lab::model::{
     IntensityPreset, LabDocument, LabError, LabProblem, LabRole, ScenarioKind, TopologyFamily,
 };
 use crate::lab::secrets::{
-    LabSecrets, AUDIT_DB_PASSWORD, BACKUP_ENCRYPTION_KEY_HEX, FAKE_RAILS_ADMIN_PASSWORD,
-    FAKE_RAILS_JWT_SECRET, FAKE_RAILS_SEEDER_TOKEN, KMS_MASTER_KEY_HEX, LOG_DB_PASSWORD,
-    OBJECT_STORE_ACCESS_KEY, OBJECT_STORE_SECRET_KEY, PG_DB_PASSWORD, PG_REPLICATION_PASSWORD,
-    REDIS_PASSWORD,
+    AUDIT_DB_PASSWORD, BACKUP_ENCRYPTION_KEY_HEX, FAKE_RAILS_ADMIN_PASSWORD, FAKE_RAILS_JWT_SECRET,
+    FAKE_RAILS_SEEDER_TOKEN, KMS_MASTER_KEY_HEX, LOG_DB_PASSWORD, OBJECT_STORE_ACCESS_KEY,
+    OBJECT_STORE_SECRET_KEY, PG_DB_PASSWORD, PG_REPLICATION_PASSWORD, REDIS_PASSWORD,
 };
 
 /// Resolved intensity: the preset plus every override, fully specified.
@@ -136,7 +135,9 @@ impl ResolvedIntensity {
     #[must_use]
     pub fn seed_profile(&self) -> &'static str {
         match self.preset {
-            IntensityPreset::Smoke | IntensityPreset::Standard | IntensityPreset::Chaos => "COMPACT",
+            IntensityPreset::Smoke | IntensityPreset::Standard | IntensityPreset::Chaos => {
+                "COMPACT"
+            }
             IntensityPreset::Stress => "STANDARD",
         }
     }
@@ -158,17 +159,42 @@ pub fn resolve_intensity(
 ) -> Result<ResolvedIntensity, LabError> {
     let mut resolved = ResolvedIntensity::preset_base(preset);
     let mut changed: Vec<String> = Vec::new();
-    apply(&mut resolved.duration_sec, overrides.duration_sec, "durationSec", &mut changed);
-    apply(&mut resolved.ramp_up_sec, overrides.ramp_up_sec, "rampUpSec", &mut changed);
-    apply(&mut resolved.target_tps, overrides.target_tps, "targetTps", &mut changed);
-    apply(&mut resolved.concurrency, overrides.concurrency, "concurrency", &mut changed);
+    apply(
+        &mut resolved.duration_sec,
+        overrides.duration_sec,
+        "durationSec",
+        &mut changed,
+    );
+    apply(
+        &mut resolved.ramp_up_sec,
+        overrides.ramp_up_sec,
+        "rampUpSec",
+        &mut changed,
+    );
+    apply(
+        &mut resolved.target_tps,
+        overrides.target_tps,
+        "targetTps",
+        &mut changed,
+    );
+    apply(
+        &mut resolved.concurrency,
+        overrides.concurrency,
+        "concurrency",
+        &mut changed,
+    );
     apply(
         &mut resolved.request_timeout_ms,
         overrides.request_timeout_ms,
         "requestTimeoutMs",
         &mut changed,
     );
-    apply(&mut resolved.read_samples, overrides.read_samples, "readSamples", &mut changed);
+    apply(
+        &mut resolved.read_samples,
+        overrides.read_samples,
+        "readSamples",
+        &mut changed,
+    );
     apply(
         &mut resolved.backup_timeout_sec,
         overrides.backup_timeout_sec,
@@ -181,8 +207,18 @@ pub fn resolve_intensity(
         "queueDrainSec",
         &mut changed,
     );
-    apply(&mut resolved.recovery_sec, overrides.recovery_sec, "recoverySec", &mut changed);
-    apply(&mut resolved.attempts, overrides.attempts, "attempts", &mut changed);
+    apply(
+        &mut resolved.recovery_sec,
+        overrides.recovery_sec,
+        "recoverySec",
+        &mut changed,
+    );
+    apply(
+        &mut resolved.attempts,
+        overrides.attempts,
+        "attempts",
+        &mut changed,
+    );
     if let Some(chaos) = &overrides.chaos {
         apply(
             &mut resolved.chaos_enabled,
@@ -242,13 +278,41 @@ fn validate_resolved(intensity: &ResolvedIntensity) -> Result<(), LabError> {
             ))
         }
     };
-    check(intensity.duration_sec > 0 && intensity.duration_sec <= 86_400, "durationSec", "must be 1-86400")?;
-    check(intensity.ramp_up_sec <= 3_600, "rampUpSec", "must be 0-3600")?;
-    check(intensity.target_tps > 0 && intensity.target_tps <= 100_000, "targetTps", "must be 1-100000")?;
-    check(intensity.concurrency > 0 && intensity.concurrency <= 10_000, "concurrency", "must be 1-10000")?;
-    check(intensity.request_timeout_ms > 0, "requestTimeoutMs", "must be positive")?;
-    check(intensity.attempts >= 1 && intensity.attempts <= 5, "attempts", "must be 1-5")?;
-    check(intensity.chaos_down_sec <= 3_600, "chaos.downSec", "must be 0-3600")?;
+    check(
+        intensity.duration_sec > 0 && intensity.duration_sec <= 86_400,
+        "durationSec",
+        "must be 1-86400",
+    )?;
+    check(
+        intensity.ramp_up_sec <= 3_600,
+        "rampUpSec",
+        "must be 0-3600",
+    )?;
+    check(
+        intensity.target_tps > 0 && intensity.target_tps <= 100_000,
+        "targetTps",
+        "must be 1-100000",
+    )?;
+    check(
+        intensity.concurrency > 0 && intensity.concurrency <= 10_000,
+        "concurrency",
+        "must be 1-10000",
+    )?;
+    check(
+        intensity.request_timeout_ms > 0,
+        "requestTimeoutMs",
+        "must be positive",
+    )?;
+    check(
+        intensity.attempts >= 1 && intensity.attempts <= 5,
+        "attempts",
+        "must be 1-5",
+    )?;
+    check(
+        intensity.chaos_down_sec <= 3_600,
+        "chaos.downSec",
+        "must be 0-3600",
+    )?;
     Ok(())
 }
 
@@ -594,7 +658,10 @@ fn plan_steps(
             scope.clone(),
             Some(machine.id.clone()),
             "pin",
-            format!("pin the SSH host key of {} ({})", machine.id, machine.address),
+            format!(
+                "pin the SSH host key of {} ({})",
+                machine.id, machine.address
+            ),
         );
         push(
             scope.clone(),
@@ -619,7 +686,10 @@ fn plan_steps(
                 scope.clone(),
                 Some(machine.id.clone()),
                 "peer-key",
-                format!("authorise the peer SSH key on {} (restricted to the lab IPs)", machine.id),
+                format!(
+                    "authorise the peer SSH key on {} (restricted to the lab IPs)",
+                    machine.id
+                ),
             );
         }
     }
@@ -641,16 +711,35 @@ fn plan_steps(
             "service".to_owned(),
             Some(vault.machine.clone()),
             "vault",
-            format!("create the backup vault {} on {}", vault.base_path, vault.machine),
+            format!(
+                "create the backup vault {} on {}",
+                vault.base_path, vault.machine
+            ),
         );
     }
     for topology in topologies {
         let scope = format!("topology:{}", topology.id);
         let targets: [(LabRole, String, &str); 4] = [
-            (LabRole::Storage, topology.pg_primary.machine_id.clone(), "postgres"),
-            (LabRole::Storage, topology.pg_primary.machine_id.clone(), "pgbouncer"),
-            (LabRole::Cache, topology.redis[0].machine_id.clone(), "redis"),
-            (LabRole::Logs, topology.audit_db.machine_id.clone(), "audit-log"),
+            (
+                LabRole::Storage,
+                topology.pg_primary.machine_id.clone(),
+                "postgres",
+            ),
+            (
+                LabRole::Storage,
+                topology.pg_primary.machine_id.clone(),
+                "pgbouncer",
+            ),
+            (
+                LabRole::Cache,
+                topology.redis[0].machine_id.clone(),
+                "redis",
+            ),
+            (
+                LabRole::Logs,
+                topology.audit_db.machine_id.clone(),
+                "audit-log",
+            ),
         ];
         for (role, machine, component) in targets {
             if doc.first_with_role(role).is_some() {
@@ -658,7 +747,10 @@ fn plan_steps(
                     scope.clone(),
                     Some(machine.clone()),
                     &format!("provision:{component}"),
-                    format!("converge the D5 {component} provisioner on {machine} ({})", topology.id),
+                    format!(
+                        "converge the D5 {component} provisioner on {machine} ({})",
+                        topology.id
+                    ),
                 );
             }
         }
@@ -667,7 +759,10 @@ fn plan_steps(
                 scope.clone(),
                 None,
                 "release",
-                format!("install the configured release on {} services ({})", topology.id, topology.id),
+                format!(
+                    "install the configured release on {} services ({})",
+                    topology.id, topology.id
+                ),
             );
         }
         for scenario in scenarios {
@@ -769,9 +864,7 @@ fn pick(
     let candidates: Vec<&crate::lab::model::LabMachine> = doc
         .with_role(role)
         .into_iter()
-        .filter(|machine| {
-            within.is_none_or(|ids| ids.iter().any(|id| id == &machine.id))
-        })
+        .filter(|machine| within.is_none_or(|ids| ids.iter().any(|id| id == &machine.id)))
         .collect();
     for id in prefer {
         if let Some(machine) = candidates
@@ -787,11 +880,7 @@ fn pick(
         .map(|machine| machine.id.clone())
 }
 
-fn backup_for(
-    doc: &LabDocument,
-    primary: &str,
-    avoid: &[&str],
-) -> Option<(String, BackupMode)> {
+fn backup_for(doc: &LabDocument, primary: &str, avoid: &[&str]) -> Option<(String, BackupMode)> {
     if let Some(machine) = pick(doc, LabRole::Backup, &[], avoid, None) {
         return Some((machine, BackupMode::PgNative));
     }
@@ -832,8 +921,22 @@ fn build_topology(
 ) -> Result<DerivedTopology, LabError> {
     let mut ports = PortBook::default();
     let mut counters: BTreeMap<&'static str, usize> = BTreeMap::new();
-    let core = compute_nodes(&mut counters, &mut ports, "core", &layout.core, PORT_CORE, PORT_CORE_STEP);
-    let admin = compute_nodes(&mut counters, &mut ports, "admin", &layout.admin, PORT_ADMIN, PORT_COMPUTE_STEP);
+    let core = compute_nodes(
+        &mut counters,
+        &mut ports,
+        "core",
+        &layout.core,
+        PORT_CORE,
+        PORT_CORE_STEP,
+    );
+    let admin = compute_nodes(
+        &mut counters,
+        &mut ports,
+        "admin",
+        &layout.admin,
+        PORT_ADMIN,
+        PORT_COMPUTE_STEP,
+    );
     let merchant = compute_nodes(
         &mut counters,
         &mut ports,
@@ -895,7 +998,9 @@ fn build_topology(
         .as_ref()
         .map(|store| store.machine.clone())
         .or_else(|| pick(doc, LabRole::Object, &[], &[], None))
-        .ok_or_else(|| LabError::invalid("machines", "LAB_ROLE_MISSING", "no object-storage machine"))?;
+        .ok_or_else(|| {
+            LabError::invalid("machines", "LAB_ROLE_MISSING", "no object-storage machine")
+        })?;
     let object_storage = NodeRef {
         node_id: "obj-1".to_owned(),
         machine_id: object_machine.clone(),
@@ -1053,7 +1158,8 @@ fn split(doc: &LabDocument) -> Result<Vec<DerivedTopology>, LabError> {
                 continue;
             }
             let avoid = [compute.id.as_str()];
-            let Some(redis) = pick(doc, LabRole::Cache, &[storage.id.as_str()], &avoid, None) else {
+            let Some(redis) = pick(doc, LabRole::Cache, &[storage.id.as_str()], &avoid, None)
+            else {
                 continue;
             };
             let Some(logs) = pick(doc, LabRole::Logs, &[storage.id.as_str()], &avoid, None) else {
@@ -1171,7 +1277,10 @@ fn replicated(doc: &LabDocument) -> Result<Vec<DerivedTopology>, LabError> {
             doc,
             TopologyFamily::Replicated,
             &id,
-            &format!("Primary on {} with local + cross-host streaming replicas", primary.id),
+            &format!(
+                "Primary on {} with local + cross-host streaming replicas",
+                primary.id
+            ),
             &format!(
                 "Primary on {}; replicas on {}; {} on {}",
                 primary.id,
@@ -1201,21 +1310,42 @@ fn dmz(doc: &LabDocument) -> Result<Vec<DerivedTopology>, LabError> {
         let Some(core) = pick(doc, LabRole::Core, &[], &[], Some(private_ids.as_slice())) else {
             continue;
         };
-        let Some(primary) = pick(doc, LabRole::Storage, &[core.as_str()], &[], Some(private_ids.as_slice()))
-        else {
+        let Some(primary) = pick(
+            doc,
+            LabRole::Storage,
+            &[core.as_str()],
+            &[],
+            Some(private_ids.as_slice()),
+        ) else {
             continue;
         };
-        let Some(redis) = pick(doc, LabRole::Cache, &[primary.as_str()], &[], Some(private_ids.as_slice()))
-            .or_else(|| pick(doc, LabRole::Cache, &[], &[], Some(private_ids.as_slice())))
-        else {
+        let Some(redis) = pick(
+            doc,
+            LabRole::Cache,
+            &[primary.as_str()],
+            &[],
+            Some(private_ids.as_slice()),
+        )
+        .or_else(|| pick(doc, LabRole::Cache, &[], &[], Some(private_ids.as_slice()))) else {
             continue;
         };
-        let Some(logs) = pick(doc, LabRole::Logs, &[primary.as_str()], &[], Some(private_ids.as_slice()))
-            .or_else(|| pick(doc, LabRole::Logs, &[], &[], Some(private_ids.as_slice())))
-        else {
+        let Some(logs) = pick(
+            doc,
+            LabRole::Logs,
+            &[primary.as_str()],
+            &[],
+            Some(private_ids.as_slice()),
+        )
+        .or_else(|| pick(doc, LabRole::Logs, &[], &[], Some(private_ids.as_slice()))) else {
             continue;
         };
-        let Some(backup) = pick(doc, LabRole::Backup, &[primary.as_str()], &[], Some(private_ids.as_slice())) else {
+        let Some(backup) = pick(
+            doc,
+            LabRole::Backup,
+            &[primary.as_str()],
+            &[],
+            Some(private_ids.as_slice()),
+        ) else {
             continue;
         };
         let backup_mode = BackupMode::PgNative;
@@ -1282,9 +1412,7 @@ fn mesh_layout(doc: &LabDocument) -> Option<Layout> {
         checkout: across(doc, &apps, 2),
         fake_rails: last,
         primary: primary.clone(),
-        replicas: std::iter::once(primary)
-            .chain(other_dbs)
-            .collect(),
+        replicas: std::iter::once(primary).chain(other_dbs).collect(),
         redis,
         audit: logs.clone(),
         log: logs,
@@ -1379,7 +1507,10 @@ pub fn derive_topologies(doc: &LabDocument) -> Result<Derivation, LabError> {
         topologies.extend(produced);
     }
     assign_aliases(doc, &mut topologies);
-    Ok(Derivation { topologies, skipped })
+    Ok(Derivation {
+        topologies,
+        skipped,
+    })
 }
 
 fn skip_reason(family: TopologyFamily) -> String {
@@ -1388,11 +1519,13 @@ fn skip_reason(family: TopologyFamily) -> String {
             "no machine carries core, storage, cache, logs and backup together".to_owned()
         }
         TopologyFamily::Split => {
-            "needs a core machine and a different storage machine, with cache/logs available".to_owned()
+            "needs a core machine and a different storage machine, with cache/logs available"
+                .to_owned()
         }
         TopologyFamily::Replicated => "needs at least two storage machines".to_owned(),
         TopologyFamily::Dmz => {
-            "needs an edge machine plus private core, storage, cache, logs and backup machines".to_owned()
+            "needs an edge machine plus private core, storage, cache, logs and backup machines"
+                .to_owned()
         }
         TopologyFamily::Mesh | TopologyFamily::Scale | TopologyFamily::Chaos => {
             "needs at least two machines with core, storage, cache, logs and backup".to_owned()
@@ -1455,7 +1588,12 @@ pub fn select_topologies(
     };
     let unknown = |keys: &[String]| -> Vec<String> {
         keys.iter()
-            .filter(|key| !derived.topologies.iter().any(|topology| matches(topology, key)))
+            .filter(|key| {
+                !derived
+                    .topologies
+                    .iter()
+                    .any(|topology| matches(topology, key))
+            })
             .cloned()
             .collect()
     };
@@ -1556,7 +1694,10 @@ fn lan_cidrs(doc: &LabDocument) -> String {
     cidrs.join(",")
 }
 
-fn machine_of<'a>(doc: &'a LabDocument, node: &NodeRef) -> Option<&'a crate::lab::model::LabMachine> {
+fn machine_of<'a>(
+    doc: &'a LabDocument,
+    node: &NodeRef,
+) -> Option<&'a crate::lab::model::LabMachine> {
     doc.machine(&node.machine_id)
 }
 
@@ -1598,8 +1739,16 @@ pub fn render_deploy_env(
     set_env(&mut env, "GATEWAY_TIMEZONE", "Africa/Tripoli");
     set_env(&mut env, "IS_TEST_SERVER", "true");
     for prefix in SSH_PREFIXES {
-        set_env(&mut env, &format!("{prefix}_SSH_USER"), doc.ssh.user.clone());
-        set_env(&mut env, &format!("{prefix}_SSH_KEY_PATH"), doc.ssh.key_path.clone());
+        set_env(
+            &mut env,
+            &format!("{prefix}_SSH_USER"),
+            doc.ssh.user.clone(),
+        );
+        set_env(
+            &mut env,
+            &format!("{prefix}_SSH_KEY_PATH"),
+            doc.ssh.key_path.clone(),
+        );
         set_env(&mut env, &format!("{prefix}_SUDO_PASSWORD"), "***");
     }
     set_env(&mut env, "FAKE_RAILS_ENABLED", "true");
@@ -1620,8 +1769,13 @@ pub fn render_deploy_env(
     set_env(&mut env, "FAKE_RAILS_SEEDER_TOKEN", "***");
     set_env(&mut env, "FAKE_RAILS_NGINX_PORT", "8444");
     set_env(&mut env, "FAKE_RAILS_SSL", "false");
-    set_env(&mut env, "FAKE_RAILS_NODE", node_spec(doc, &topology.fake_rails));
-    set_env(&mut env, 
+    set_env(
+        &mut env,
+        "FAKE_RAILS_NODE",
+        node_spec(doc, &topology.fake_rails),
+    );
+    set_env(
+        &mut env,
         "FAKE_RAILS_PUBLIC_BASE_URL",
         machine_of(doc, &topology.fake_rails)
             .map(|machine| format!("http://{}:8444", machine.private_ip()))
@@ -1630,8 +1784,16 @@ pub fn render_deploy_env(
     set_env(&mut env, "RUN_PRISMA_SEED", "true");
     set_env(&mut env, "RUN_SYNTHETIC_HISTORY_SEED", "true");
     set_env(&mut env, "SYNTHETIC_SEED_PROFILE", intensity.seed_profile());
-    set_env(&mut env, "SYNTHETIC_YEARS_SPAN", intensity.seed_years_span());
-    set_env(&mut env, "STORAGE_SHARD_COUNT", topology.shard_count.to_string());
+    set_env(
+        &mut env,
+        "SYNTHETIC_YEARS_SPAN",
+        intensity.seed_years_span(),
+    );
+    set_env(
+        &mut env,
+        "STORAGE_SHARD_COUNT",
+        topology.shard_count.to_string(),
+    );
     set_env(&mut env, "PG_MANAGE_VIA_SSH", "true");
     set_env(&mut env, "PG_VERSION", "18");
     set_env(&mut env, "PG_DB_NAME", "payment_gateway_prod");
@@ -1645,8 +1807,16 @@ pub fn render_deploy_env(
     set_env(&mut env, "PGBOUNCER_DEFAULT_POOL_SIZE", "40");
     set_env(&mut env, "PGBOUNCER_MAX_CLIENT_CONN", "1000");
     set_env(&mut env, "PGBOUNCER_MAX_PREPARED_STATEMENTS", "256");
-    set_env(&mut env, "PG_PRIMARY_NODE", node_spec(doc, &topology.pg_primary));
-    set_env(&mut env, "PG_REPLICA_NODES", node_list(doc, &topology.pg_replicas));
+    set_env(
+        &mut env,
+        "PG_PRIMARY_NODE",
+        node_spec(doc, &topology.pg_primary),
+    );
+    set_env(
+        &mut env,
+        "PG_REPLICA_NODES",
+        node_list(doc, &topology.pg_replicas),
+    );
     set_env(&mut env, "REDIS_MANAGE_VIA_SSH", "true");
     set_env(&mut env, "REDIS_PASSWORD", "***");
     set_env(&mut env, "REDIS_NODES", node_list(doc, &topology.redis));
@@ -1654,7 +1824,11 @@ pub fn render_deploy_env(
     set_env(&mut env, "AUDIT_DB_NAME", "pg_audit_db");
     set_env(&mut env, "AUDIT_DB_USER", "audit_writer");
     set_env(&mut env, "AUDIT_DB_PASSWORD", "***");
-    set_env(&mut env, "AUDIT_DB_NODE", node_spec(doc, &topology.audit_db));
+    set_env(
+        &mut env,
+        "AUDIT_DB_NODE",
+        node_spec(doc, &topology.audit_db),
+    );
     set_env(&mut env, "LOG_DB_MANAGE_VIA_SSH", "true");
     set_env(&mut env, "LOG_DB_NAME", "pg_logs_db");
     set_env(&mut env, "LOG_DB_USER", "log_writer");
@@ -1662,14 +1836,22 @@ pub fn render_deploy_env(
     set_env(&mut env, "LOG_DB_NODE", node_spec(doc, &topology.log_db));
     set_env(&mut env, "BACKUP_ENABLED", "true");
     set_env(&mut env, "BACKUP_NODE", node_spec(doc, &topology.backup));
-    set_env(&mut env, "BACKUP_ENGINE_MODE", topology.backup_mode.as_str());
+    set_env(
+        &mut env,
+        "BACKUP_ENGINE_MODE",
+        topology.backup_mode.as_str(),
+    );
     set_env(&mut env, "BACKUP_COMPRESSION", "zstd");
     set_env(&mut env, "BACKUP_ENCRYPTION_KEY_HEX", "***");
     set_env(&mut env, "BACKUP_S3_MODE", "external");
     set_env(&mut env, "BACKUP_ALLOW_INSECURE_HTTP", "false");
     set_env(&mut env, "OBJECT_STORAGE_ENABLED", "true");
     set_env(&mut env, "OBJECT_STORAGE_MANAGE_VIA_SSH", "true");
-    set_env(&mut env, "OBJECT_STORAGE_NODE", node_spec(doc, &topology.object_storage));
+    set_env(
+        &mut env,
+        "OBJECT_STORAGE_NODE",
+        node_spec(doc, &topology.object_storage),
+    );
     set_env(&mut env, "OBJECT_STORAGE_KEK_KEYRING", "***");
     set_env(&mut env, "OBJECT_STORAGE_ACTIVE_KEK_VERSION", "1");
     if let Some(store) = &doc.services.object_store {
@@ -1678,11 +1860,16 @@ pub fn render_deploy_env(
             .map(|machine| format!("http://{}:{}", machine.private_ip(), store.port))
             .unwrap_or_default();
         set_env(&mut env, "BACKUP_PRIMARY_S3_ENDPOINT", endpoint);
-        set_env(&mut env, "BACKUP_PRIMARY_S3_BUCKET", format!("s3://{}", store.bucket));
+        set_env(
+            &mut env,
+            "BACKUP_PRIMARY_S3_BUCKET",
+            format!("s3://{}", store.bucket),
+        );
         set_env(&mut env, "BACKUP_PRIMARY_S3_ACCESS_KEY", "***");
         set_env(&mut env, "BACKUP_PRIMARY_S3_SECRET_KEY", "***");
     }
-    set_env(&mut env, 
+    set_env(
+        &mut env,
         "BACKUP_SECONDARY_SSH_TARGET",
         topology
             .vault
@@ -1700,12 +1887,27 @@ pub fn render_deploy_env(
             .unwrap_or_default(),
     );
     set_env(&mut env, "CORE_NODES", node_list(doc, &topology.nodes.core));
-    set_env(&mut env, "ADMIN_NODES", node_list(doc, &topology.nodes.admin));
-    set_env(&mut env, "MERCHANT_NODES", node_list(doc, &topology.nodes.merchant));
-    set_env(&mut env, "CHECKOUT_NODES", node_list(doc, &topology.nodes.checkout));
-    set_env(&mut env, 
+    set_env(
+        &mut env,
+        "ADMIN_NODES",
+        node_list(doc, &topology.nodes.admin),
+    );
+    set_env(
+        &mut env,
+        "MERCHANT_NODES",
+        node_list(doc, &topology.nodes.merchant),
+    );
+    set_env(
+        &mut env,
+        "CHECKOUT_NODES",
+        node_list(doc, &topology.nodes.checkout),
+    );
+    set_env(
+        &mut env,
         "PAY_RATE_LIMIT_MAX",
-        (u64::from(intensity.target_tps) * 120).clamp(10_000, 1_000_000).to_string(),
+        (u64::from(intensity.target_tps) * 120)
+            .clamp(10_000, 1_000_000)
+            .to_string(),
     );
     set_env(&mut env, "MERCHANT_DOMAIN", "merchant.lab.internal");
     set_env(&mut env, "CHECKOUT_DOMAIN", "checkout.lab.internal");
@@ -1763,17 +1965,14 @@ pub fn deploy_env_hash(env: &BTreeMap<String, String>) -> String {
 
 /// Convenience: the projection of a plan topology (used by the report and tests).
 #[must_use]
-pub fn plan_env(plan: &LabPlan, topology_id: &str) -> Option<&BTreeMap<String, String>> {
+pub fn plan_env<'a>(plan: &'a LabPlan, topology_id: &str) -> Option<&'a BTreeMap<String, String>> {
     plan.deploy_env.get(topology_id)
 }
 
 /// Confirm a value never appears in a plan projection (defence in depth for tests).
 #[must_use]
 pub fn env_contains_secret(env: &BTreeMap<String, String>, secret: &str) -> bool {
-    !secret.is_empty()
-        && env
-            .values()
-            .any(|value| value.contains(secret))
+    !secret.is_empty() && env.values().any(|value| value.contains(secret))
 }
 
 /// Render a topology as the human block `pgctl lab plan` prints.
@@ -1892,7 +2091,10 @@ mod tests {
     fn a_single_machine_derives_one_topology_with_unique_ports() {
         let document = doc(SINGLE);
         let derivation = derive_topologies(&document).expect("derive");
-        assert!(derivation.topologies.iter().any(|topology| topology.family == TopologyFamily::SingleHost));
+        assert!(derivation
+            .topologies
+            .iter()
+            .any(|topology| topology.family == TopologyFamily::SingleHost));
         let single = derivation
             .topologies
             .iter()
@@ -1924,12 +2126,24 @@ mod tests {
             .iter()
             .map(|topology| (topology.id.clone(), topology.aliases.clone()))
             .collect();
-        assert!(aliases.get("single-host@a").is_some_and(|list| list.contains(&"T1".to_owned())));
-        assert!(aliases.get("split@a/b").is_some_and(|list| list.contains(&"T2".to_owned())));
-        assert!(aliases.get("dmz@b").is_some_and(|list| list.contains(&"T5".to_owned())));
-        assert!(aliases.get("mesh").is_some_and(|list| list.contains(&"T6".to_owned())));
-        assert!(aliases.get("scale").is_some_and(|list| list.contains(&"T7".to_owned())));
-        assert!(aliases.get("chaos").is_some_and(|list| list.contains(&"T8".to_owned())));
+        assert!(aliases
+            .get("single-host@a")
+            .is_some_and(|list| list.contains(&"T1".to_owned())));
+        assert!(aliases
+            .get("split@a/b")
+            .is_some_and(|list| list.contains(&"T2".to_owned())));
+        assert!(aliases
+            .get("dmz@b")
+            .is_some_and(|list| list.contains(&"T5".to_owned())));
+        assert!(aliases
+            .get("mesh")
+            .is_some_and(|list| list.contains(&"T6".to_owned())));
+        assert!(aliases
+            .get("scale")
+            .is_some_and(|list| list.contains(&"T7".to_owned())));
+        assert!(aliases
+            .get("chaos")
+            .is_some_and(|list| list.contains(&"T8".to_owned())));
     }
 
     #[test]
@@ -1964,8 +2178,11 @@ mod tests {
     fn the_replicated_dmz_and_mesh_families_come_from_roles() {
         let document = doc(TWO);
         let derivation = derive_topologies(&document).expect("derive");
-        let families: BTreeSet<TopologyFamily> =
-            derivation.topologies.iter().map(|topology| topology.family).collect();
+        let families: BTreeSet<TopologyFamily> = derivation
+            .topologies
+            .iter()
+            .map(|topology| topology.family)
+            .collect();
         assert!(families.contains(&TopologyFamily::Replicated));
         assert!(families.contains(&TopologyFamily::Dmz));
         assert!(families.contains(&TopologyFamily::Mesh));
@@ -1980,7 +2197,8 @@ mod tests {
 
     #[test]
     fn intensity_presets_resolve_and_track_overrides() {
-        let smoke = resolve_intensity(IntensityPreset::Smoke, &IntensityOverrides::default()).expect("smoke");
+        let smoke = resolve_intensity(IntensityPreset::Smoke, &IntensityOverrides::default())
+            .expect("smoke");
         assert_eq!(smoke.duration_sec, 10);
         assert_eq!(smoke.target_tps, 20);
         assert_eq!(smoke.seed_profile(), "COMPACT");
@@ -2021,13 +2239,25 @@ mod tests {
         assert!(!first.steps.is_empty());
         let env = first.deploy_env.get("split@a/b").expect("env");
         assert_eq!(env.get("DEPLOY_MODE").map(String::as_str), Some("fresh"));
-        assert_eq!(env.get("LAN_ALLOWED_CIDRS").map(String::as_str), Some("10.0.0.0/24,127.0.0.0/8"));
+        assert_eq!(
+            env.get("LAN_ALLOWED_CIDRS").map(String::as_str),
+            Some("10.0.0.0/24,127.0.0.0/8")
+        );
         assert_eq!(env.get("PG_DB_PASSWORD").map(String::as_str), Some("***"));
-        assert_eq!(env.get("KMS_MASTER_KEY_HEX").map(String::as_str), Some("***"));
+        assert_eq!(
+            env.get("KMS_MASTER_KEY_HEX").map(String::as_str),
+            Some("***")
+        );
         assert_eq!(env.get("KMS_MASTER_KEY").map(String::as_str), Some("***"));
-        assert!(env.get("FAKE_RAILS_NODE").is_some_and(|value| value.starts_with("fakerails-1@10.0.0.21:22:10.0.0.21:4400")));
-        assert!(env.get("PG_PRIMARY_NODE").is_some_and(|value| value.contains("@10.0.0.22:22:10.0.0.22:5432")));
-        assert!(env.get("REDIS_PASSWORD").is_some_and(|value| value == "***"));
+        assert!(env
+            .get("FAKE_RAILS_NODE")
+            .is_some_and(|value| value.starts_with("fakerails-1@10.0.0.21:22:10.0.0.21:4400")));
+        assert!(env
+            .get("PG_PRIMARY_NODE")
+            .is_some_and(|value| value.contains("@10.0.0.22:22:10.0.0.22:5432")));
+        assert!(env
+            .get("REDIS_PASSWORD")
+            .is_some_and(|value| value == "***"));
     }
 
     #[test]
@@ -2047,7 +2277,9 @@ mod tests {
     #[test]
     fn a_blocking_validation_error_stops_the_plan() {
         let mut document = doc(TWO);
-        document.machines[1].roles.retain(|role| *role != LabRole::Object);
+        document.machines[1]
+            .roles
+            .retain(|role| *role != LabRole::Object);
         let error = build_plan(&document, &[]).expect_err("invalid");
         assert!(error.to_string().contains("object"));
     }
@@ -2055,11 +2287,19 @@ mod tests {
     #[test]
     fn scenarios_run_in_the_safe_order() {
         let mut document = doc(TWO);
-        document.scenarios = vec![ScenarioKind::HostLoss, ScenarioKind::Pin, ScenarioKind::Deploy];
+        document.scenarios = vec![
+            ScenarioKind::HostLoss,
+            ScenarioKind::Pin,
+            ScenarioKind::Deploy,
+        ];
         let ordered = ordered_scenarios(&document);
         assert_eq!(
             ordered,
-            vec![ScenarioKind::Pin, ScenarioKind::Deploy, ScenarioKind::HostLoss]
+            vec![
+                ScenarioKind::Pin,
+                ScenarioKind::Deploy,
+                ScenarioKind::HostLoss
+            ]
         );
     }
 

@@ -24,6 +24,7 @@
 //! [`crate::ssh::Redactor`] before it reaches a log line or a report.
 
 #![forbid(unsafe_code)]
+#![allow(unused_imports)]
 // The harness surface is deliberately broader than the commands wired today: the gates, plan and
 // report types are used by the scenario engine, the tests and the next `pgctl stress` port.
 #![allow(dead_code)]

@@ -120,6 +120,20 @@ pub struct PlannedHost {
     pub deploy_order: u8,
 }
 
+impl PlannedHost {
+    /// The address another host uses to reach this one: the LAN address when set, else SSH.
+    ///
+    /// Mirrors the TypeScript `peerAddress` helper used by the cutover/lab plans.
+    #[must_use]
+    pub fn peer_address(&self) -> &str {
+        if self.private_ip.trim().is_empty() {
+            &self.address
+        } else {
+            &self.private_ip
+        }
+    }
+}
+
 /// One unit to install, start and verify.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlannedService {

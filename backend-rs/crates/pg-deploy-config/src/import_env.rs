@@ -212,7 +212,10 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("IS_TEST_SERVER", "services.core.is_test_server"),
     ("ADMIN_SSL", "services.edges.admin.ssl"),
     ("ADMIN_REMOTE_DIR", "services.edges.admin.remote_dir"),
-    ("ADMIN_SHOW_CHECKLISTS", "services.edges.admin.show_checklists"),
+    (
+        "ADMIN_SHOW_CHECKLISTS",
+        "services.edges.admin.show_checklists",
+    ),
     (
         "ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST",
         "services.edges.admin.show_snapshot_export_checklist",
@@ -228,7 +231,10 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
         "MERCHANT_SSL_CERT_PATH",
         "services.edges.merchant.ssl_cert_path",
     ),
-    ("MERCHANT_SSL_KEY_PATH", "services.edges.merchant.ssl_key_path"),
+    (
+        "MERCHANT_SSL_KEY_PATH",
+        "services.edges.merchant.ssl_key_path",
+    ),
     ("CHECKOUT_HTTP_PORT", "services.edges.checkout.http_port"),
     ("CHECKOUT_LAN_SSL", "services.edges.checkout.lan_ssl"),
     ("CHECKOUT_REMOTE_DIR", "services.edges.checkout.remote_dir"),
@@ -236,14 +242,23 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
         "CHECKOUT_SSL_CERT_PATH",
         "services.edges.checkout.ssl_cert_path",
     ),
-    ("CHECKOUT_SSL_KEY_PATH", "services.edges.checkout.ssl_key_path"),
+    (
+        "CHECKOUT_SSL_KEY_PATH",
+        "services.edges.checkout.ssl_key_path",
+    ),
     (
         "PAY_RATE_LIMIT_MAX",
         "services.edges.checkout.pay_rate_limit_max",
     ),
     ("FAKE_RAILS_ADMIN_USER", "services.fake_rails.admin_user"),
-    ("FAKE_RAILS_ALLOWED_CIDRS", "services.fake_rails.allowed_cidrs"),
-    ("FAKE_RAILS_ALLOWED_HOSTS", "services.fake_rails.allowed_hosts"),
+    (
+        "FAKE_RAILS_ALLOWED_CIDRS",
+        "services.fake_rails.allowed_cidrs",
+    ),
+    (
+        "FAKE_RAILS_ALLOWED_HOSTS",
+        "services.fake_rails.allowed_hosts",
+    ),
     ("FAKE_RAILS_PRIVATE_IP", "services.fake_rails.private_ip"),
     (
         "FAKE_RAILS_PUBLIC_BASE_URL",
@@ -317,10 +332,7 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("BACKUP_SCRATCH_AUDIT_PORT", "backup.scratch_audit_port"),
     ("BACKUP_SCRATCH_DIR", "backup.scratch_dir"),
     ("BACKUP_SCRATCH_PORT", "backup.scratch_port"),
-    (
-        "BACKUP_SECONDARY_SSH_TARGET",
-        "backup.secondary_ssh_target",
-    ),
+    ("BACKUP_SECONDARY_SSH_TARGET", "backup.secondary_ssh_target"),
     (
         "BACKUP_SECONDARY_MIRROR_DELETE",
         "backup.secondary_mirror_delete",
@@ -368,10 +380,7 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("GOOGLE_CLIENT_ID", "communication.google.client_id"),
     ("GOOGLE_HOSTED_DOMAIN", "communication.google.hosted_domain"),
     ("GOOGLE_REDIRECT_URI", "communication.google.redirect_uri"),
-    (
-        "PLATFORM_ALERT_EMAIL",
-        "communication.platform_alert_email",
-    ),
+    ("PLATFORM_ALERT_EMAIL", "communication.platform_alert_email"),
     ("PLATFORM_ALERT_SMS", "communication.platform_alert_sms"),
     ("SANDBOX_REMOTE_DIR", "sandbox.remote_dir"),
     ("SEED_FAKE_RAILS_BLUEPRINTS", "seed.fake_rails_blueprints"),
@@ -2589,10 +2598,7 @@ EMPTY=
         );
         for (key, reason) in UNTYPED_ALLOW_LIST {
             assert!(
-                outcome
-                    .unmapped
-                    .iter()
-                    .any(|entry| entry.as_str() == *key),
+                outcome.unmapped.iter().any(|entry| entry.as_str() == *key),
                 "{key} is allowed to stay untyped ({reason}) but is no longer untyped"
             );
         }
@@ -2677,10 +2683,7 @@ EMPTY=
         assert_eq!(fake_rails.remote_dir, "/var/www/pg-fake-rails");
         assert!(!fake_rails.ssl);
         assert_eq!(fake_rails.ssl_mode, TlsMode::SelfSigned);
-        assert_eq!(
-            fake_rails.public_base_url,
-            "http://10.10.0.60:8444"
-        );
+        assert_eq!(fake_rails.public_base_url, "http://10.10.0.60:8444");
         assert_eq!(fake_rails.allowed_cidrs.len(), 3);
         assert_eq!(fake_rails.allowed_hosts.len(), 4);
         assert_eq!(fake_rails.admin_user.as_deref(), Some("tester_admin"));
@@ -2713,10 +2716,7 @@ EMPTY=
         assert!(!audit.manage_via_ssh);
         assert_eq!(audit.name, "pg_audit_db");
         assert_eq!(audit.user, "gw_audit_writer");
-        assert_eq!(
-            audit.password.as_deref(),
-            Some("secret:audit_db_password")
-        );
+        assert_eq!(audit.password.as_deref(), Some("secret:audit_db_password"));
         assert_eq!(audit.ssh_user, "ubuntu");
         assert_eq!(audit.ssh_port, 22);
         let log = &config.log_database;
@@ -2735,7 +2735,10 @@ EMPTY=
         assert_eq!(backup.minio.data_dir, "/var/lib/minio/data");
         assert_eq!(backup.minio.console_port, 9001);
         assert_eq!(backup.minio.version, "latest");
-        assert_eq!(backup.secondary_ssh_target, "backup-vault@198.51.100.99:/mnt/offsite-vault/pg");
+        assert_eq!(
+            backup.secondary_ssh_target,
+            "backup-vault@198.51.100.99:/mnt/offsite-vault/pg"
+        );
         assert_eq!(backup.alert_lag_seconds, 300);
         assert!(backup.scheduler_enabled);
         assert_eq!(backup.scheduler_tick_ms, 30_000);
@@ -2749,7 +2752,10 @@ EMPTY=
         assert_eq!(backup.walg_version, "3.0.9");
         assert_eq!(backup.barman_version, "3.10.1");
         assert_eq!(backup.redis_cli_bin, "redis-cli");
-        assert_eq!(backup.encryption_key, None, "an empty key is not a reference");
+        assert_eq!(
+            backup.encryption_key, None,
+            "an empty key is not a reference"
+        );
         assert_eq!(backup.ssh_user, "ubuntu");
         assert_eq!(backup.ssh_port, 22);
 
@@ -2794,7 +2800,10 @@ EMPTY=
             ("GOOGLE_AUTH_ENABLED", "true"),
             ("GOOGLE_CLIENT_ID", "client.apps.googleusercontent.com"),
             ("GOOGLE_CLIENT_SECRET", "Gc9mQ2vLx7Rw4nZt8B"),
-            ("GOOGLE_REDIRECT_URI", "https://merchant.example.ly/auth/google/callback"),
+            (
+                "GOOGLE_REDIRECT_URI",
+                "https://merchant.example.ly/auth/google/callback",
+            ),
             ("AUDIT_DB_PASSWORD", "Aud9mQ2vLx7Rw4nZt8B"),
             ("LOG_DB_PASSWORD", "Log9mQ2vLx7Rw4nZt8B"),
             ("PG_MANAGE_VIA_SSH", "true"),
@@ -2874,7 +2883,10 @@ EMPTY=
             "SMTP_PORT",
             "ADMIN_SHOW_CHECKLISTS",
         ] {
-            assert!(invalid.contains(&expected), "{expected} was accepted: {invalid:?}");
+            assert!(
+                invalid.contains(&expected),
+                "{expected} was accepted: {invalid:?}"
+            );
         }
         // `BASE_CURRENCY` and `SYNTHETIC_YEARS_SPAN` are syntactically imported and rejected by
         // validation, not by the importer (TS coerces/validates in the second phase too).

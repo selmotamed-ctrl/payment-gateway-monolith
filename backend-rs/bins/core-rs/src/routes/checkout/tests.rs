@@ -148,6 +148,15 @@ async fn insert_link(state: &AppState, sandbox: bool) -> LinkFixture {
         if sandbox { "sbx_" } else { "test_" },
         Uuid::new_v4().simple()
     );
+    let mut tx = pool.begin().await.expect("begin checkout fixture");
+    if sandbox {
+        // The LIVE test database enables the strict plane fence; this fixture deliberately writes
+        // one SANDBOX link to exercise the route's mismatch check. The bypass is transaction-local.
+        sqlx::query("SET LOCAL app.plane_fence_strict = false")
+            .execute(&mut *tx)
+            .await
+            .expect("relax the plane fence for the sandbox fixture");
+    }
     sqlx::query(
         "INSERT INTO merchants (id, updated_at, legal_name, trade_name, status,
                                 onboarding_channel, country, risk_tier)
@@ -155,7 +164,7 @@ async fn insert_link(state: &AppState, sandbox: bool) -> LinkFixture {
                  'DIRECT', 'LY', 'STANDARD'::\"RiskTier\")",
     )
     .bind(merchant)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .expect("insert merchant");
     sqlx::query(
@@ -163,7 +172,7 @@ async fn insert_link(state: &AppState, sandbox: bool) -> LinkFixture {
          VALUES ($1, now(), 'MERCHANT_WALLET'::\"GlAccountType\", 'LYD', 1)",
     )
     .bind(gl_account)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .expect("insert gl account");
     sqlx::query(
@@ -173,7 +182,7 @@ async fn insert_link(state: &AppState, sandbox: bool) -> LinkFixture {
     .bind(wallet)
     .bind(merchant)
     .bind(gl_account)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .expect("insert wallet");
     sqlx::query(
@@ -183,7 +192,7 @@ async fn insert_link(state: &AppState, sandbox: bool) -> LinkFixture {
     .bind(application)
     .bind(merchant)
     .bind(wallet)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .expect("insert application");
     sqlx::query(
@@ -198,9 +207,10 @@ async fn insert_link(state: &AppState, sandbox: bool) -> LinkFixture {
     .bind(application)
     .bind(wallet)
     .bind(if sandbox { "SANDBOX" } else { "LIVE" })
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .expect("insert payment link");
+    tx.commit().await.expect("commit checkout fixture");
     LinkFixture {
         merchant,
         gl_account,

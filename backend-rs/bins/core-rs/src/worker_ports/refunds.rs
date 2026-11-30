@@ -162,7 +162,8 @@ impl RefundResolutionPort for RefundResolution {
     async fn fail(&self, adjustment_id: Uuid, reason: &str) -> Result<String, WorkerError> {
         self.resolve(adjustment_id, ResolutionAction::Fail(reason))
             .await
-    }}
+    }
+}
 
 /// `result.status ?? "SKIPPED"`: the string the handler logs.
 #[must_use]

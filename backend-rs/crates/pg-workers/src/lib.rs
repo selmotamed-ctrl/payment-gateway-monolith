@@ -96,10 +96,6 @@ pub use outbox::{
     OutboxRegistry, OutboxRelayConfig, OutboxRelayCounters, OutboxRelayWorker, RouteDailyDelta,
     DEFAULT_KNOWN_TOPICS, DEFAULT_OUTBOX_MAX_ATTEMPTS, OUTBOX_UNKNOWN_TOPIC_ERROR,
 };
-pub use webhook_fanout::{
-    attempt_status_event, endpoint_subscribes, serialize_webhook_body, webhook_event_id,
-    webhook_event_type_of, MerchantWebhookFanout, WebhookCandidate, WEBHOOK_EVENT_TYPES,
-};
 pub use poll::{compute_backoff_delay_seconds, PollConfig, PollPolicy, PollWorker};
 pub use remaining_workers::{
     create_remaining_workers, retention_days_from_setting, sanitize_error_message,
@@ -118,4 +114,8 @@ pub use remaining_workers::{
 pub use runtime::{
     LeaderLock, LocalLeaderLock, Worker, WorkerContext, WorkerError, WorkerHandle, WorkerOutcome,
     WorkerRuntime, WorkerRuntimeConfig,
+};
+pub use webhook_fanout::{
+    attempt_status_event, endpoint_subscribes, serialize_webhook_body, webhook_event_id,
+    webhook_event_type_of, MerchantWebhookFanout, WebhookCandidate, WEBHOOK_EVENT_TYPES,
 };

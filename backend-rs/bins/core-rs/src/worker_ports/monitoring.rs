@@ -101,7 +101,8 @@ fn config_error(key: &str, error: pg_config::ConfigError) -> MonitoringConfigErr
 }
 
 fn millis(env: &Env, key: &str, default: u64) -> Result<u64, MonitoringConfigError> {
-    env.u64(key, default).map_err(|error| config_error(key, error))
+    env.u64(key, default)
+        .map_err(|error| config_error(key, error))
 }
 
 /// The TLS material of the backup daemon client (`buildAgent` in `backupControlClient.ts`).
@@ -189,7 +190,8 @@ pub struct CommunicationEnvironment {
 impl CommunicationEnvironment {
     fn from_env(env: &Env) -> Result<Self, MonitoringConfigError> {
         let boolean = |key: &str, default: bool| {
-            env.bool(key, default).map_err(|error| config_error(key, error))
+            env.bool(key, default)
+                .map_err(|error| config_error(key, error))
         };
         Ok(Self {
             email_enabled: boolean("COMMUNICATION_EMAIL_ENABLED", false)?,
@@ -201,10 +203,14 @@ impl CommunicationEnvironment {
             smtp_password: env.get_non_empty("SMTP_PASSWORD").map(SecretValue::new),
             sms_enabled: boolean("COMMUNICATION_SMS_ENABLED", false)?,
             sms_webhook_url: env.get_non_empty("SMS_WEBHOOK_URL"),
-            sms_webhook_secret: env.get_non_empty("SMS_WEBHOOK_SECRET").map(SecretValue::new),
+            sms_webhook_secret: env
+                .get_non_empty("SMS_WEBHOOK_SECRET")
+                .map(SecretValue::new),
             google_enabled: boolean("GOOGLE_AUTH_ENABLED", false)?,
             google_client_id: env.get_non_empty("GOOGLE_CLIENT_ID"),
-            google_client_secret: env.get_non_empty("GOOGLE_CLIENT_SECRET").map(SecretValue::new),
+            google_client_secret: env
+                .get_non_empty("GOOGLE_CLIENT_SECRET")
+                .map(SecretValue::new),
             google_redirect_uri: env.get_non_empty("GOOGLE_REDIRECT_URI"),
         })
     }
@@ -332,7 +338,9 @@ fn kyb_scanner_configured_max_age(env: &Env) -> Result<Option<i64>, MonitoringCo
                 "PLATFORM_MONITOR_KYB_SCAN_MAX_AGE_MS",
                 u64::try_from(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS).unwrap_or(7_200_000),
             )?;
-            Ok(Some(i64::try_from(max_age).unwrap_or(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS)))
+            Ok(Some(
+                i64::try_from(max_age).unwrap_or(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS),
+            ))
         }
         Ok(None) => Ok(None),
         Err(error) => {
@@ -653,9 +661,8 @@ fn build_backup_client(settings: &BackupDaemonSettings) -> Result<reqwest::Clien
         // `rejectUnauthorized: true`: an internal CA must be configured explicitly, exactly like
         // Node with `ca: readFileIfPresent(...)` and no system trust override.
         if let Some(ca) = &settings.tls.ca_cert_path {
-            let bundle = std::fs::read(ca).map_err(|error| {
-                format!("BACKUP_DAEMON_CA_CERT_PATH cannot be read: {error}")
-            })?;
+            let bundle = std::fs::read(ca)
+                .map_err(|error| format!("BACKUP_DAEMON_CA_CERT_PATH cannot be read: {error}"))?;
             let roots = reqwest::Certificate::from_pem_bundle(&bundle).map_err(|error| {
                 format!("BACKUP_DAEMON_CA_CERT_PATH is not a PEM bundle: {error}")
             })?;
@@ -874,7 +881,11 @@ impl CommunicationSettingsSource for DatabaseCommunicationSettingsSource {
             }
         }
 
-        Ok(build_communication_snapshot(&latest, &secrets, &self.environment))
+        Ok(build_communication_snapshot(
+            &latest,
+            &secrets,
+            &self.environment,
+        ))
     }
 }
 
@@ -963,7 +974,11 @@ fn build_communication_snapshot(
     let email_row = settings.get(COMMUNICATION_SETTING_EMAIL);
     let email_value = email_row.map(|row| &row.value);
     let email_disabled = explicitly_disabled(email_row);
-    let host = text_of(email_value, &["smtpHost", "host"], environment.smtp_host.as_deref());
+    let host = text_of(
+        email_value,
+        &["smtpHost", "host"],
+        environment.smtp_host.as_deref(),
+    );
     let from_email = text_of(
         email_value,
         &["fromEmail", "from"],
@@ -1022,7 +1037,11 @@ fn build_communication_snapshot(
     let google_row = settings.get(COMMUNICATION_SETTING_GOOGLE);
     let google_value = google_row.map(|row| &row.value);
     let google_disabled = explicitly_disabled(google_row);
-    let client_id = text_of(google_value, &["clientId"], environment.google_client_id.as_deref());
+    let client_id = text_of(
+        google_value,
+        &["clientId"],
+        environment.google_client_id.as_deref(),
+    );
     let client_secret = secret_or_env(
         secrets,
         COMMUNICATION_SETTING_GOOGLE,
@@ -1198,7 +1217,9 @@ pub fn checks_from_config(
         DatabaseCommunicationSettingsSource::new(pool, config.communication.clone()),
     ))));
     checks.push(Arc::new(ObjectStorageCheck::new(
-        Arc::new(BlobStoreObjectStorageProbe::new(config.object_storage.clone())),
+        Arc::new(BlobStoreObjectStorageProbe::new(
+            config.object_storage.clone(),
+        )),
         DEFAULT_QUARANTINE_MAX_AGE_MS,
     )));
     // AUTO-27: a deployment without a backup daemon has nothing to watch.
@@ -1218,7 +1239,10 @@ pub fn checks_from_config(
         )));
     }
     if let Some(max_age_ms) = config.kyb_scan_backlog_max_age_ms {
-        checks.push(Arc::new(KybScanBacklogCheck::new(max_age_ms, MonitorPriority::P2)));
+        checks.push(Arc::new(KybScanBacklogCheck::new(
+            max_age_ms,
+            MonitorPriority::P2,
+        )));
     }
     checks
 }
@@ -1286,17 +1310,14 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
 -----END CERTIFICATE-----";
 
     fn temp_pem(contents: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "pg-monitor-test-{}.pem",
-            uuid::Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("pg-monitor-test-{}.pem", uuid::Uuid::new_v4()));
         std::fs::write(&path, contents).expect("write fixture");
         path
     }
 
     fn lazy_pool() -> PgPool {
-        PgPool::connect_lazy("postgres://monitor:monitor@127.0.0.1:1/monitor")
-            .expect("lazy pool")
+        PgPool::connect_lazy("postgres://monitor:monitor@127.0.0.1:1/monitor").expect("lazy pool")
     }
 
     // ------------------------------------------------------------------ certificates
@@ -1311,7 +1332,9 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         let _ = std::fs::remove_file(&path);
         assert_eq!(
             valid_to,
-            Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0).single().expect("date")
+            Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0)
+                .single()
+                .expect("date")
         );
 
         // Reversed order proves the first certificate wins, not the earliest notAfter.
@@ -1323,7 +1346,9 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         let _ = std::fs::remove_file(&path);
         assert_eq!(
             valid_to,
-            Utc.with_ymd_and_hms(2036, 11, 25, 11, 0, 40).single().expect("date")
+            Utc.with_ymd_and_hms(2036, 11, 25, 11, 0, 40)
+                .single()
+                .expect("date")
         );
     }
 
@@ -1403,7 +1428,10 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert!(config.backup.is_none());
         assert_eq!(config.backup_max_full_age_ms, 129_600_000);
         assert_eq!(config.backup_max_drill_age_ms, 691_200_000);
-        assert_eq!(config.object_storage.timeout_ms, DEFAULT_OBJECT_STORAGE_TIMEOUT_MS);
+        assert_eq!(
+            config.object_storage.timeout_ms,
+            DEFAULT_OBJECT_STORAGE_TIMEOUT_MS
+        );
         assert!(!config.object_storage.allow_insecure_http);
         assert!(config.kyb_scan_backlog_max_age_ms.is_none());
         assert!(!config.communication.email_enabled);
@@ -1424,8 +1452,14 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert_eq!(backup.url, "https://backup.internal:4090");
         assert_eq!(backup.timeout_ms, 3_000);
         assert_eq!(backup.tls.ca_cert_path.as_deref(), Some("/certs/ca.pem"));
-        assert_eq!(backup.tls.client_cert_path.as_deref(), Some("/certs/client.pem"));
-        assert_eq!(backup.tls.client_key_path.as_deref(), Some("/certs/client.key"));
+        assert_eq!(
+            backup.tls.client_cert_path.as_deref(),
+            Some("/certs/client.pem")
+        );
+        assert_eq!(
+            backup.tls.client_key_path.as_deref(),
+            Some("/certs/client.key")
+        );
     }
 
     #[test]
@@ -1489,8 +1523,7 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
                 json!({ "enabled": true, "smtpHost": "smtp.example.test" }),
             ),
         );
-        let snapshot =
-            build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
+        let snapshot = build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
         assert!(!snapshot.email_configured);
     }
 
@@ -1545,7 +1578,10 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert!(snapshot.sms_missing_fields.is_empty());
         assert!(!snapshot.google_enabled);
         assert!(!snapshot.google_configured);
-        assert_eq!(snapshot.google_missing_fields, vec!["clientSecret".to_owned()]);
+        assert_eq!(
+            snapshot.google_missing_fields,
+            vec!["clientSecret".to_owned()]
+        );
     }
 
     #[test]
@@ -1561,8 +1597,7 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
             COMMUNICATION_SETTING_EMAIL.to_owned(),
             setting(1, json!({ "enabled": false })),
         );
-        let snapshot =
-            build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
+        let snapshot = build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
         assert!(!snapshot.email_configured);
 
         // Without the row, the environment fallback configures the channel.
@@ -1619,8 +1654,7 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
             COMMUNICATION_SETTING_SMS.to_owned(),
             setting(1, json!({ "enabled": true })),
         );
-        let snapshot =
-            build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
+        let snapshot = build_communication_snapshot(&settings, &BTreeMap::new(), &environment);
         assert!(snapshot.sms_enabled);
         assert!(!snapshot.sms_configured);
         assert_eq!(
@@ -1698,9 +1732,19 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert_eq!(overview.backups[0].status, "FAILED");
         assert_eq!(
             overview.backups[0].completed_at,
-            Some(Utc.with_ymd_and_hms(2026, 11, 28, 10, 5, 0).single().expect("date"))
+            Some(
+                Utc.with_ymd_and_hms(2026, 11, 28, 10, 5, 0)
+                    .single()
+                    .expect("date")
+            )
         );
-        assert_eq!(overview.policy.as_ref().and_then(|policy| policy.alert_lag_seconds), Some(300));
+        assert_eq!(
+            overview
+                .policy
+                .as_ref()
+                .and_then(|policy| policy.alert_lag_seconds),
+            Some(300)
+        );
         let drill = overview.latest_drill.expect("drill");
         assert_eq!(drill.status, "FAILED");
         assert_eq!(drill.double_entry_drift.as_deref(), Some("0.0100"));
@@ -1911,18 +1955,24 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         }
     }
 
-    #[test]
-    fn the_additional_checks_register_every_adapter() {
+    #[tokio::test]
+    async fn the_additional_checks_register_every_adapter() {
         let checks = checks_from_config(&sample_config(), lazy_pool());
         let ids: Vec<&str> = checks.iter().map(|check| check.id()).collect();
         assert_eq!(
             ids,
-            vec!["communication", "object_storage", "backup", "cert_expiry", "kyb_scan_backlog"]
+            vec![
+                "communication",
+                "object_storage",
+                "backup",
+                "cert_expiry",
+                "kyb_scan_backlog"
+            ]
         );
     }
 
-    #[test]
-    fn a_config_without_external_dependencies_registers_only_the_vault_and_communication() {
+    #[tokio::test]
+    async fn a_config_without_external_dependencies_registers_only_the_vault_and_communication() {
         let config = MonitoringConfig {
             certificate_files: Vec::new(),
             backup: None,
@@ -1934,8 +1984,8 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert_eq!(ids, vec!["communication", "object_storage"]);
     }
 
-    #[test]
-    fn the_public_entry_point_reads_the_environment() {
+    #[tokio::test]
+    async fn the_public_entry_point_reads_the_environment() {
         let env = Env::default()
             .with_value("KYB_SCANNER_MODE", "eicar")
             .with_value("MTLS_SERVER_CERT_PATH", "/certs/core.pem");
@@ -1943,7 +1993,12 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         let ids: Vec<&str> = checks.iter().map(|check| check.id()).collect();
         assert_eq!(
             ids,
-            vec!["communication", "object_storage", "cert_expiry", "kyb_scan_backlog"]
+            vec![
+                "communication",
+                "object_storage",
+                "cert_expiry",
+                "kyb_scan_backlog"
+            ]
         );
     }
 }

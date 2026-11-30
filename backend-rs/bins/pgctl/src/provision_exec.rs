@@ -110,6 +110,7 @@ impl std::error::Error for StepFailure {}
 
 /// Failure to resolve or use a secret. Never carries a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum SecretError {
     /// A referenced name is not in the store.
     Missing(String),
@@ -177,6 +178,7 @@ impl Secrets {
     }
 
     /// Read a `NAME=value` file. Refuses group/world-readable files.
+    #[allow(dead_code)]
     pub fn load(path: &Path) -> Result<Self, SecretError> {
         let metadata = std::fs::metadata(path)
             .map_err(|error| SecretError::Store(format!("{}: {error}", path.display())))?;

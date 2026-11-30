@@ -237,15 +237,18 @@ pub fn load_or_create_lab_secrets(
     let path = secrets_path(doc, directory);
     let mut secrets = match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let values: BTreeMap<String, String> = serde_json::from_str(&text).map_err(|error| {
-                LabError::config(
-                    path.display().to_string(),
-                    format!("invalid lab secrets file: {error}; delete it to regenerate"),
-                )
-            })?;
+            let values: BTreeMap<String, String> =
+                serde_json::from_str(&text).map_err(|error| {
+                    LabError::config(
+                        path.display().to_string(),
+                        format!("invalid lab secrets file: {error}; delete it to regenerate"),
+                    )
+                })?;
             LabSecrets::from_map(values)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => LabSecrets::from_map(BTreeMap::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            LabSecrets::from_map(BTreeMap::new())
+        }
         Err(error) => {
             return Err(LabError::Io {
                 path: path.display().to_string(),
@@ -253,7 +256,8 @@ pub fn load_or_create_lab_secrets(
             })
         }
     };
-    secrets.fill_missing(random_hex)?;    if let Some(store) = &doc.services.object_store {
+    secrets.fill_missing(random_hex)?;
+    if let Some(store) = &doc.services.object_store {
         if let Some(name) = &store.access_key_env {
             if let Some(value) = env.get(name).filter(|value| !value.is_empty()) {
                 secrets
@@ -398,7 +402,10 @@ mod tests {
             "audit_writer_password",
             "log_db_password",
         ] {
-            assert!(map.get(name).is_some_and(|value| !value.is_empty()), "{name}");
+            assert!(
+                map.get(name).is_some_and(|value| !value.is_empty()),
+                "{name}"
+            );
         }
         let store = crate::provision_exec::Secrets::from_map(&map);
         assert!(store.get("PGW_OWNER_PASSWORD").is_some());
@@ -413,7 +420,10 @@ mod tests {
         let path = dir.join("secrets.env");
         secrets.write_env_file(&path).expect("write");
         let parsed = pg_deploy_config::parse_env_file(&path).expect("parse");
-        assert_eq!(parsed.get(PG_DB_PASSWORD), Some(&secrets.value(PG_DB_PASSWORD).to_owned()));
+        assert_eq!(
+            parsed.get(PG_DB_PASSWORD),
+            Some(&secrets.value(PG_DB_PASSWORD).to_owned())
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

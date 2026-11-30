@@ -270,9 +270,7 @@ impl CutoverState {
     /// Adopt a plan. A different fingerprint resets the step outcomes (only with `force`; the
     /// caller enforces that) and records a new attempt.
     pub fn adopt_plan(&mut self, plan: &CutoverPlan, now: u64, force: bool) -> Result<(), String> {
-        if !self.plan_fingerprint.is_empty()
-            && self.plan_fingerprint != plan.fingerprint
-            && !force
+        if !self.plan_fingerprint.is_empty() && self.plan_fingerprint != plan.fingerprint && !force
         {
             return Err(format!(
                 "the recorded plan ({}…) differs from the current plan ({}…); re-run `pgctl cutover plan`, then `apply --force` to accept the new plan",
@@ -436,9 +434,9 @@ fn short(fingerprint: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pg_deploy_config::{Environment, Host, ImplKind, PgctlConfig, Role};
     use crate::cutover::plan::build_plan;
     use crate::cutover::preflight::ParitySummary;
+    use pg_deploy_config::{Environment, Host, ImplKind, PgctlConfig, Role};
 
     fn host(name: &str, role: Role, ip: &str) -> Host {
         Host {
@@ -499,11 +497,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let path = CutoverState::path(dir.path());
             assert_eq!(
-                std::fs::metadata(&path)
-                    .expect("meta")
-                    .permissions()
-                    .mode()
-                    & 0o777,
+                std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777,
                 0o600
             );
         }
@@ -527,7 +521,11 @@ mod tests {
     fn events_are_bounded_and_live_is_terminal() {
         let mut state = CutoverState::default();
         for index in 0..520 {
-            state.event("apply", format!("event {index}"), u64::from(index));
+            state.event(
+                "apply",
+                format!("event {index}"),
+                u64::try_from(index).unwrap_or_default(),
+            );
         }
         assert_eq!(state.events.len(), 500);
         assert_eq!(state.events[0].message, "event 20");
@@ -561,6 +559,9 @@ mod tests {
             state.plan.as_ref().map(|plan| plan.fingerprint.clone()),
             Some(plan.fingerprint.clone())
         );
-        assert_eq!(state.release.map(|release| release.release_id), Some("1-abc".to_owned()));
+        assert_eq!(
+            state.release.map(|release| release.release_id),
+            Some("1-abc".to_owned())
+        );
     }
 }

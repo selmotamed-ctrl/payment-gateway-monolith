@@ -27,7 +27,7 @@ use crate::MtlsError;
 ///
 /// A CRL set is opt-in: with no CRL paths configured nothing is checked (the TypeScript stack has
 /// no CRL support either). Once at least one CRL is configured every check below applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CrlPolicy {
     /// Check every certificate in the chain instead of only the end entity.
     ///
@@ -46,16 +46,6 @@ pub struct CrlPolicy {
     /// lifetime; otherwise every new handshake fails when the file goes stale. The revoked-serial
     /// list itself is still enforced while expired.
     pub enforce_expiry: bool,
-}
-
-impl Default for CrlPolicy {
-    fn default() -> Self {
-        Self {
-            check_chain: false,
-            allow_unknown_status: false,
-            enforce_expiry: false,
-        }
-    }
 }
 
 impl CrlPolicy {
@@ -274,27 +264,20 @@ fn starts_with_pem(bytes: &[u8]) -> bool {
 fn parse_pem_blocks(path: &Path, bytes: &[u8]) -> Result<Vec<Vec<u8>>, MtlsError> {
     let mut rest = bytes;
     let mut out = Vec::new();
-    loop {
-        let Some(start) = rest.iter().position(|byte| !byte.is_ascii_whitespace()) else {
-            break;
-        };
+    while let Some(start) = rest.iter().position(|byte| !byte.is_ascii_whitespace()) {
         rest = &rest[start..];
         if rest.is_empty() {
             break;
         }
-        let (tail, pem) = x509_parser::pem::parse_x509_pem(rest).map_err(|error| {
-            MtlsError::InvalidCrl {
+        let (tail, pem) =
+            x509_parser::pem::parse_x509_pem(rest).map_err(|error| MtlsError::InvalidCrl {
                 path: path.to_path_buf(),
                 reason: format!("invalid PEM: {error:?}"),
-            }
-        })?;
+            })?;
         if pem.label != "X509 CRL" && pem.label != "CRL" {
             return Err(MtlsError::InvalidCrl {
                 path: path.to_path_buf(),
-                reason: format!(
-                    "unexpected PEM block '{}' (expected X509 CRL)",
-                    pem.label
-                ),
+                reason: format!("unexpected PEM block '{}' (expected X509 CRL)", pem.label),
             });
         }
         out.push(pem.contents);
@@ -418,7 +401,7 @@ mod tests {
         let pki = TestPki::new("crl-expired")?;
         let path = pki.write_crl("expired.pem", &[], -1)?;
         // Expiry is opt-in: the revoked list is still the latest published one.
-        assert!(CrlSet::load(&[path.clone()], &CrlPolicy::default()).is_ok());
+        assert!(CrlSet::load(std::slice::from_ref(&path), &CrlPolicy::default()).is_ok());
         let strict = CrlPolicy {
             enforce_expiry: true,
             ..CrlPolicy::default()

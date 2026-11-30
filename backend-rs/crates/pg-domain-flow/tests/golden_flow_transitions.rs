@@ -61,8 +61,7 @@ struct Case {
 }
 
 fn parse_status(raw: &str, case: &str) -> PaymentStatus {
-    PaymentStatus::parse(raw)
-        .unwrap_or_else(|| panic!("{case}: {raw:?} is not a PaymentStatus"))
+    PaymentStatus::parse(raw).unwrap_or_else(|| panic!("{case}: {raw:?} is not a PaymentStatus"))
 }
 
 fn guard_name(guard: FinalizeGuard) -> &'static str {
@@ -78,14 +77,17 @@ fn is_initial(status: PaymentStatus) -> bool {
 }
 
 fn target_names(targets: &[PaymentStatus]) -> Vec<String> {
-    targets.iter().map(|target| target.as_str().to_owned()).collect()
+    targets
+        .iter()
+        .map(|target| target.as_str().to_owned())
+        .collect()
 }
 
 fn governance_targets(status: PaymentStatus) -> Vec<String> {
     GOVERNANCE_TRANSITIONS
         .iter()
         .find(|(entry, _)| *entry == status)
-        .map(|(_, targets)| target_names(*targets))
+        .map(|(_, targets)| target_names(targets))
         .unwrap_or_default()
 }
 
@@ -135,10 +137,18 @@ fn state_sets_and_ordered_targets_match_the_typescript_table() {
         let label = format!("states[{index}] ({})", expected.name);
         assert_eq!(expected.name, status.as_str(), "{label}: status order");
         assert_eq!(expected.initial, is_initial(status), "{label}: initial");
-        assert_eq!(expected.in_flight, status.is_in_flight(), "{label}: inFlight");
+        assert_eq!(
+            expected.in_flight,
+            status.is_in_flight(),
+            "{label}: inFlight"
+        );
         assert_eq!(expected.terminal, status.is_terminal(), "{label}: terminal");
         assert_eq!(expected.settled, status.holds_money(), "{label}: settled");
-        assert_eq!(expected.slot_releasing, status.releases_slot(), "{label}: slotReleasing");
+        assert_eq!(
+            expected.slot_releasing,
+            status.releases_slot(),
+            "{label}: slotReleasing"
+        );
         assert_eq!(
             expected.finalize_guard,
             guard_name(finalize_guard(status)),
@@ -167,7 +177,7 @@ fn governance_edges_are_exactly_the_typescript_map() {
     let file: File = serde_json::from_str(VECTOR).expect("flow transitions vectors");
     let expected: BTreeMap<String, Vec<String>> = GOVERNANCE_TRANSITIONS
         .iter()
-        .map(|(status, targets)| (status.as_str().to_owned(), target_names(*targets)))
+        .map(|(status, targets)| (status.as_str().to_owned(), target_names(targets)))
         .collect();
     assert_eq!(
         file.governance_transitions, expected,
@@ -225,9 +235,10 @@ fn every_ordered_pair_matches_the_transition_decision() {
             Err(error) if error.code == "ATTEMPT_TERMINAL" => {
                 ("ATTEMPT_TERMINAL", Some("ATTEMPT_TERMINAL"))
             }
-            Err(error) if error.code == "INVALID_ATTEMPT_TRANSITION" => {
-                ("INVALID_ATTEMPT_TRANSITION", Some("INVALID_ATTEMPT_TRANSITION"))
-            }
+            Err(error) if error.code == "INVALID_ATTEMPT_TRANSITION" => (
+                "INVALID_ATTEMPT_TRANSITION",
+                Some("INVALID_ATTEMPT_TRANSITION"),
+            ),
             Err(error) => panic!(
                 "{}: {} -> {} produced unexpected error {} {:?}",
                 case.id, case.from, case.to, error.code, error.message
@@ -242,25 +253,34 @@ fn every_ordered_pair_matches_the_transition_decision() {
             case.error_code.as_deref(),
             error_code,
             "{}: errorCode for {} -> {}",
-            case.id, case.from, case.to
+            case.id,
+            case.from,
+            case.to
         );
         assert_eq!(
             case.finalize_guard,
             guard_name(finalize_guard(from)),
             "{}: finalizeGuard for {} -> {}",
-            case.id, case.from, case.to
+            case.id,
+            case.from,
+            case.to
         );
         assert_eq!(
             case.module,
             expected_module(from, to, engine_allowed, governance_allowed),
             "{}: module for {} -> {}",
-            case.id, case.from, case.to
+            case.id,
+            case.from,
+            case.to
         );
     }
 
     for from in PaymentStatus::ALL {
         for to in PaymentStatus::ALL {
-            assert!(seen.contains(&(from, to)), "the vector is missing the pair {from} -> {to}");
+            assert!(
+                seen.contains(&(from, to)),
+                "the vector is missing the pair {from} -> {to}"
+            );
         }
     }
 }

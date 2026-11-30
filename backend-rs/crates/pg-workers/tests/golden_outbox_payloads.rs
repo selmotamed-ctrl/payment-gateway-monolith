@@ -184,12 +184,19 @@ fn parse_time(raw: &str, label: &str) -> DateTime<Utc> {
 }
 
 fn assert_iso_millis(raw: &str, label: &str) {
-    assert!(raw.ends_with('Z'), "{label}: {raw:?} is not a UTC ISO timestamp");
+    assert!(
+        raw.ends_with('Z'),
+        "{label}: {raw:?} is not a UTC ISO timestamp"
+    );
     let (_, fraction) = raw
         .trim_end_matches('Z')
         .rsplit_once('.')
         .unwrap_or_else(|| panic!("{label}: {raw:?} has no millisecond fraction"));
-    assert_eq!(fraction.len(), 3, "{label}: {raw:?} must carry exactly three fraction digits");
+    assert_eq!(
+        fraction.len(),
+        3,
+        "{label}: {raw:?} must carry exactly three fraction digits"
+    );
     let _ = parse_time(raw, label);
 }
 
@@ -237,7 +244,10 @@ fn envelope_contract_matches_the_typescript_producers() {
         15,
         "every producer case must be present"
     );
-    assert!(!file.producers.is_empty(), "the vector must list the producer sites");
+    assert!(
+        !file.producers.is_empty(),
+        "the vector must list the producer sites"
+    );
     let mut covered_topics: BTreeSet<&str> = BTreeSet::new();
 
     for case in &file.cases {
@@ -352,7 +362,12 @@ fn envelope_contract_matches_the_typescript_producers() {
             let (_, fraction) = amount
                 .rsplit_once('.')
                 .unwrap_or_else(|| panic!("{}: amount {amount:?} has no fraction", case.id));
-            assert_eq!(fraction.len(), 4, "{}: amount {amount:?} must be toFixed(4)", case.id);
+            assert_eq!(
+                fraction.len(),
+                4,
+                "{}: amount {amount:?} must be toFixed(4)",
+                case.id
+            );
             let _ = decimal(amount, &case.id);
         }
 
@@ -375,9 +390,21 @@ fn envelope_contract_matches_the_typescript_producers() {
             .as_ref()
             .unwrap_or_else(|| panic!("{}: no captured enqueueOutboxEvent row", case.id));
         assert_eq!(row.topic, case.topic, "{}: row.topic", case.id);
-        assert_eq!(row.aggregate_type, case.aggregate_type, "{}: row.aggregateType", case.id);
-        assert_eq!(row.aggregate_id, case.aggregate_id, "{}: row.aggregateId", case.id);
-        assert_eq!(row.merchant_id, case.merchant_id, "{}: row.merchantId", case.id);
+        assert_eq!(
+            row.aggregate_type, case.aggregate_type,
+            "{}: row.aggregateType",
+            case.id
+        );
+        assert_eq!(
+            row.aggregate_id, case.aggregate_id,
+            "{}: row.aggregateId",
+            case.id
+        );
+        assert_eq!(
+            row.merchant_id, case.merchant_id,
+            "{}: row.merchantId",
+            case.id
+        );
         assert_eq!(
             row.payload_json, *payload,
             "{}: the writer must persist the payload unchanged",
@@ -491,7 +518,11 @@ fn attempt_transitioned_terminal_payloads_match_the_rust_builder() {
             "{}: builder aggregateType",
             case.id
         );
-        assert_eq!(built.aggregate_id, case.aggregate_id, "{}: builder aggregateId", case.id);
+        assert_eq!(
+            built.aggregate_id, case.aggregate_id,
+            "{}: builder aggregateId",
+            case.id
+        );
         assert_eq!(
             built.merchant_id.map(|id| id.to_string()),
             case.merchant_id,
@@ -546,7 +577,11 @@ fn attempt_read_model_batch_matches_the_typescript_aggregator() {
         .collect();
     let deltas = aggregate_attempt_transitions(&events);
 
-    assert_eq!(deltas.merchants.len(), expected.merchants.len(), "merchant delta row count");
+    assert_eq!(
+        deltas.merchants.len(),
+        expected.merchants.len(),
+        "merchant delta row count"
+    );
     for (actual, vector) in deltas.merchants.iter().zip(&expected.merchants) {
         assert_eq!(
             actual.merchant_id.to_string(),
@@ -601,9 +636,17 @@ fn attempt_read_model_batch_matches_the_typescript_aggregator() {
         );
     }
 
-    assert_eq!(deltas.routes.len(), expected.routes.len(), "route delta row count");
+    assert_eq!(
+        deltas.routes.len(),
+        expected.routes.len(),
+        "route delta row count"
+    );
     for (actual, vector) in deltas.routes.iter().zip(&expected.routes) {
-        assert_eq!(actual.route_id.to_string(), vector.route_id, "route delta order/identity");
+        assert_eq!(
+            actual.route_id.to_string(),
+            vector.route_id,
+            "route delta order/identity"
+        );
         assert_eq!(
             actual.day.format("%Y-%m-%d").to_string(),
             vector.day,
@@ -648,17 +691,28 @@ fn webhook_constants_match_pg_egress() {
         .iter()
         .map(|event| event.as_str())
         .collect();
-    assert_eq!(file.webhook_event_types, types, "WEBHOOK_EVENT_TYPES drifted from pg-egress");
+    assert_eq!(
+        file.webhook_event_types, types,
+        "WEBHOOK_EVENT_TYPES drifted from pg-egress"
+    );
     assert_eq!(
         file.webhook_event_types,
         pg_workers::WEBHOOK_EVENT_TYPES.to_vec(),
         "WEBHOOK_EVENT_TYPES drifted from pg_workers::webhook_fanout"
     );
-    assert_eq!(file.webhook_test_event, pg_egress::WEBHOOK_TEST_EVENT, "WEBHOOK_TEST_EVENT");
+    assert_eq!(
+        file.webhook_test_event,
+        pg_egress::WEBHOOK_TEST_EVENT,
+        "WEBHOOK_TEST_EVENT"
+    );
     assert_eq!(
         file.webhook_retry_delays_ms,
         pg_egress::WEBHOOK_RETRY_DELAYS_MS.to_vec(),
         "WEBHOOK_RETRY_DELAYS_MS"
     );
-    assert_eq!(file.webhook_max_attempts, pg_egress::WEBHOOK_MAX_ATTEMPTS, "WEBHOOK_MAX_ATTEMPTS");
+    assert_eq!(
+        file.webhook_max_attempts,
+        pg_egress::WEBHOOK_MAX_ATTEMPTS,
+        "WEBHOOK_MAX_ATTEMPTS"
+    );
 }

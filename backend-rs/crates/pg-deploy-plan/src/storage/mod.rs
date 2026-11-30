@@ -90,6 +90,9 @@ pub fn plan_storage(
         ProvisionTarget::Redis => plan_redis(config, &settings, &topology, mode),
         ProvisionTarget::AuditLog => plan_audit_log(config, &settings, &topology, mode),
         ProvisionTarget::Clamav => plan_clamav(config, &settings, &topology, mode),
+        ProvisionTarget::ObjectStorage => {
+            crate::object_storage::plan_object_storage(config, mode).into_provision_plan()
+        }
     }
 }
 

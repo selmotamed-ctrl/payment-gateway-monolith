@@ -11,20 +11,23 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pg_deploy_plan::storage::ProvisionMode;
 
 use crate::cli::{Cli, LabCommand};
-use crate::commands::{Report, EXIT_FAILURE, EXIT_USAGE};
-use crate::lab::bootstrap::{bootstrap, teardown, write_env_files, BootstrapOptions, TeardownOptions};
+use crate::commands::{Report, EXIT_FAILURE};
+use crate::lab::bootstrap::{
+    bootstrap, teardown, write_env_files, BootstrapOptions, TeardownOptions,
+};
 use crate::lab::model::{
     load_lab_document, validate_document, IntensityPreset, LabDocument, LabError, LabProblem,
     ScenarioKind,
 };
 use crate::lab::plan::{build_plan, describe_topology};
 use crate::lab::remote::{
-    default_known_hosts, default_state_dir, LabRunnerOptions, SshLabRunner, DEFAULT_TIMEOUT,
+    default_known_hosts, default_state_dir, LabRunner, LabRunnerOptions, SshLabRunner,
+    DEFAULT_TIMEOUT,
 };
 use crate::lab::report::{default_configs_dir, default_reports_dir};
 use crate::lab::run::{run_lab, RunOptions};
@@ -113,26 +116,16 @@ fn resolve_selection(
                 file.display()
             )
         };
-        Report::failure(format!(
-            "{}: {}{hint}",
-            file.display(),
-            error
-        ))
+        Report::failure(format!("{}: {}{hint}", file.display(), error))
     })?;
     if let Some(preset) = value(environment, "PGCTL_LAB_INTENSITY") {
-        doc.intensity.preset = preset
-            .parse::<IntensityPreset>()
-            .map_err(usage_report)?;
+        doc.intensity.preset = preset.parse::<IntensityPreset>().map_err(usage_report)?;
     }
     let scenarios = list(environment, "PGCTL_LAB_SCENARIOS");
     if !scenarios.is_empty() {
         let mut parsed = Vec::new();
         for scenario in scenarios {
-            parsed.push(
-                scenario
-                    .parse::<ScenarioKind>()
-                    .map_err(usage_report)?,
-            );
+            parsed.push(scenario.parse::<ScenarioKind>().map_err(usage_report)?);
         }
         doc.scenarios = parsed;
     }
@@ -275,11 +268,7 @@ fn run_validate(
                 let redactor = runner.redactor().clone();
                 runner.close();
                 for check in checks {
-                    connectivity.push((
-                        check.machine,
-                        check.ok,
-                        redactor.redact(&check.detail),
-                    ));
+                    connectivity.push((check.machine, check.ok, redactor.redact(&check.detail)));
                 }
             }
             Err(error) => connectivity.push((
@@ -434,14 +423,11 @@ fn run_bootstrap(
         Err(error) => return failure(error),
     };
     let dry_run = flag(environment, "PGCTL_LAB_DRY_RUN");
-    let secrets = match load_or_create_lab_secrets(
-        &selection.doc,
-        &secrets_dir(environment),
-        environment,
-    ) {
-        Ok(secrets) => secrets,
-        Err(error) => return failure(error),
-    };
+    let secrets =
+        match load_or_create_lab_secrets(&selection.doc, &secrets_dir(environment), environment) {
+            Ok(secrets) => secrets,
+            Err(error) => return failure(error),
+        };
     let secrets_env = match write_secrets_env(&selection.doc, &secrets, environment) {
         Ok(path) => path,
         Err(error) => return failure(error),
@@ -529,11 +515,7 @@ fn run_bootstrap(
 // run
 // ---------------------------------------------------------------------------
 
-fn run_run(
-    cli: &Cli,
-    selection: &Selection,
-    environment: &BTreeMap<String, String>,
-) -> Report {
+fn run_run(cli: &Cli, selection: &Selection, environment: &BTreeMap<String, String>) -> Report {
     let plan = match build_plan(&selection.doc, &selection.topologies) {
         Ok(plan) => plan,
         Err(error) => return failure(error),
@@ -544,14 +526,11 @@ fn run_run(
         );
     }
     let dry_run = flag(environment, "PGCTL_LAB_DRY_RUN");
-    let secrets = match load_or_create_lab_secrets(
-        &selection.doc,
-        &secrets_dir(environment),
-        environment,
-    ) {
-        Ok(secrets) => secrets,
-        Err(error) => return failure(error),
-    };
+    let secrets =
+        match load_or_create_lab_secrets(&selection.doc, &secrets_dir(environment), environment) {
+            Ok(secrets) => secrets,
+            Err(error) => return failure(error),
+        };
     let mut runner = match open_runner(&selection.doc, Some(&secrets), environment, dry_run) {
         Ok(runner) => runner,
         Err(error) => return failure(error),
@@ -587,13 +566,7 @@ fn run_run(
         configs_dir: default_configs_dir(),
         provision_mode: mode,
     };
-    let outcome = match run_lab(
-        &selection.doc,
-        &plan,
-        &mut runner,
-        &secrets,
-        &options,
-    ) {
+    let outcome = match run_lab(&selection.doc, &plan, &mut runner, &secrets, &options) {
         Ok(outcome) => outcome,
         Err(error) => {
             runner.close();
@@ -624,7 +597,11 @@ fn run_run(
         let mut text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned());
         text.push('\n');
         return Report {
-            exit: if outcome.run.passed() { 0 } else { EXIT_FAILURE },
+            exit: if outcome.run.passed() {
+                0
+            } else {
+                EXIT_FAILURE
+            },
             stdout: vec![text],
             stderr: Vec::new(),
         };
@@ -893,14 +870,14 @@ mod tests {
             list(&environment, "PGCTL_LAB_TOPOLOGIES"),
             Vec::<String>::new()
         );
-        environment.insert(
-            "PGCTL_LAB_TOPOLOGIES".to_owned(),
-            "T1, mesh".to_owned(),
-        );
+        environment.insert("PGCTL_LAB_TOPOLOGIES".to_owned(), "T1, mesh".to_owned());
         assert_eq!(
             list(&environment, "PGCTL_LAB_TOPOLOGIES"),
             vec!["T1".to_owned(), "mesh".to_owned()]
         );
-        assert_eq!(secrets_dir(&environment), default_configs_dir().join("secrets"));
+        assert_eq!(
+            secrets_dir(&environment),
+            default_configs_dir().join("secrets")
+        );
     }
 }

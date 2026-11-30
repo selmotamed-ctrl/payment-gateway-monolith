@@ -263,18 +263,10 @@ impl GateResult {
 }
 
 /// Options for a gate run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GateOptions {
     /// Trigger and wait for a full backup and a restore drill (the `backup-restore` scenario).
     pub trigger_backup: bool,
-}
-
-impl Default for GateOptions {
-    fn default() -> Self {
-        Self {
-            trigger_backup: false,
-        }
-    }
 }
 
 /// Everything a gate needs. The file cache keeps uploaded `PGPASSFILE`/Redis env files between
@@ -328,11 +320,18 @@ impl<'a> GateContext<'a> {
     }
 
     fn redis_machine(&self) -> Option<&str> {
-        self.topology.redis.first().map(|node| node.machine_id.as_str())
+        self.topology
+            .redis
+            .first()
+            .map(|node| node.machine_id.as_str())
     }
 
     fn redis_port(&self) -> u16 {
-        self.topology.redis.first().map(|node| node.port).unwrap_or(6379)
+        self.topology
+            .redis
+            .first()
+            .map(|node| node.port)
+            .unwrap_or(6379)
     }
 
     fn ip_of(&self, machine_id: &str) -> String {
@@ -418,11 +417,7 @@ impl<'a> GateContext<'a> {
     }
 
     /// Run one `redis-cli` command as root with the generated password in a 0600 env file.
-    pub fn redis(
-        &mut self,
-        runner: &mut dyn LabRunner,
-        args: &str,
-    ) -> Result<String, LabError> {
+    pub fn redis(&mut self, runner: &mut dyn LabRunner, args: &str) -> Result<String, LabError> {
         let Some(machine) = self.redis_machine().map(str::to_owned) else {
             return Err(LabError::precondition("topology has no Redis machine"));
         };
@@ -445,7 +440,8 @@ impl<'a> GateContext<'a> {
         mtls: bool,
         extra: &[&str],
     ) -> Result<String, LabError> {
-        let mut args: Vec<String> = vec!["-sS".to_owned(), "--max-time".to_owned(), "10".to_owned()];
+        let mut args: Vec<String> =
+            vec!["-sS".to_owned(), "--max-time".to_owned(), "10".to_owned()];
         if mtls && self.lab.tls.mtls_configured() {
             if let Some(ca) = &self.lab.tls.ca_cert_path {
                 args.push("--cacert".to_owned());
@@ -554,12 +550,23 @@ pub fn health_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> Vec
         .map(|node| {
             (
                 node.machine_id.clone(),
-                format!("{scheme}://{}:{}/health", ctx.ip_of(&node.machine_id), node.port),
+                format!(
+                    "{scheme}://{}:{}/health",
+                    ctx.ip_of(&node.machine_id),
+                    node.port
+                ),
             )
         })
         .collect();
     for (machine, url) in nodes {
-        checks.push(check_http(ctx, runner, &machine, &url, false, &format!("{machine} health")));
+        checks.push(check_http(
+            ctx,
+            runner,
+            &machine,
+            &url,
+            false,
+            &format!("{machine} health"),
+        ));
     }
     let fake_machine = ctx.topology.fake_rails.machine_id.clone();
     let fake_url = format!(
@@ -619,7 +626,11 @@ pub fn health_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> Vec
     } else {
         let unit = ctx.lab.units.object_storage.clone();
         let state = ctx.unit_active(runner, &object_machine, &unit);
-        checks.push(unit_check("object-storage unit", &state, "<units.objectStorage>"));
+        checks.push(unit_check(
+            "object-storage unit",
+            &state,
+            "<units.objectStorage>",
+        ));
         checks.push(GateCheck::skip(
             "object-storage HTTP health",
             "lab.tls has no client certificate; configure tls.caCertPath/clientCertPath/clientKeyPath",
@@ -633,11 +644,10 @@ pub fn pgbouncer_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> 
     let machine = ctx.primary_machine().to_owned();
     let unit = ctx.lab.units.pgbouncer.clone();
     let state = ctx.unit_active(runner, &machine, &unit);
-    let mut checks = vec![GateCheck::pass(
-        "PgBouncer unit",
-        format!("systemd={state}"),
-    )
-    .measured("unit", state.clone())];
+    let mut checks = vec![
+        GateCheck::pass("PgBouncer unit", format!("systemd={state}"))
+            .measured("unit", state.clone()),
+    ];
     if state != "active" {
         checks[0] = GateCheck::fail("PgBouncer unit", format!("systemd={state}"));
     }
@@ -648,8 +658,11 @@ pub fn pgbouncer_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> 
                 .measured("result", value.trim()),
         ),
         Ok(value) => checks.push(
-            GateCheck::fail("query through the pooler", format!("result={}", value.trim()))
-                .measured("result", value.trim()),
+            GateCheck::fail(
+                "query through the pooler",
+                format!("result={}", value.trim()),
+            )
+            .measured("result", value.trim()),
         ),
         Err(error) => checks.push(GateCheck::fail(
             "query through the pooler",
@@ -662,7 +675,10 @@ pub fn pgbouncer_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> 
 /// Gate 3 — Redis.
 pub fn redis_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> Vec<GateCheck> {
     let Some(machine) = ctx.redis_machine().map(str::to_owned) else {
-        return vec![GateCheck::fail("Redis machine", "topology has no Redis node")];
+        return vec![GateCheck::fail(
+            "Redis machine",
+            "topology has no Redis node",
+        )];
     };
     let unit = ctx.lab.units.redis.clone();
     let state = ctx.unit_active(runner, &machine, &unit);
@@ -672,9 +688,8 @@ pub fn redis_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> Vec<
         GateCheck::fail("Redis unit", format!("systemd={state}")).measured("unit", state)
     }];
     match ctx.redis(runner, "PING") {
-        Ok(value) if value.trim().eq_ignore_ascii_case("PONG") => checks.push(
-            GateCheck::pass("Redis PING", "PONG").measured("ping", value.trim().to_owned()),
-        ),
+        Ok(value) if value.trim().eq_ignore_ascii_case("PONG") => checks
+            .push(GateCheck::pass("Redis PING", "PONG").measured("ping", value.trim().to_owned())),
         Ok(value) => checks.push(
             GateCheck::fail("Redis PING", format!("reply={}", value.trim()))
                 .measured("ping", value.trim().to_owned()),
@@ -695,10 +710,7 @@ pub fn redis_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> Vec<
 }
 
 /// Gate 4 — migrations.
-pub fn migrations_gate(
-    ctx: &mut GateContext<'_>,
-    runner: &mut dyn LabRunner,
-) -> Vec<GateCheck> {
+pub fn migrations_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> Vec<GateCheck> {
     let mut checks = Vec::new();
     let count = ctx.psql_primary(runner, "SELECT count(*)::text FROM schema_versions");
     match count {
@@ -713,7 +725,10 @@ pub fn migrations_gate(
                 checks.push(GateCheck::fail("schema_versions has rows", "rows=0"));
             }
         }
-        Err(error) => checks.push(GateCheck::fail("schema_versions has rows", error.to_string())),
+        Err(error) => checks.push(GateCheck::fail(
+            "schema_versions has rows",
+            error.to_string(),
+        )),
     }
     let version = ctx.psql_primary(
         runner,
@@ -803,8 +818,11 @@ pub fn ledger_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> Vec
             let drift = value.trim().to_owned();
             let zero = is_zero_decimal(&drift);
             checks.push(if zero {
-                GateCheck::pass("double-entry drift is exactly zero", format!("drift={drift} LYD"))
-                    .measured("drift", drift)
+                GateCheck::pass(
+                    "double-entry drift is exactly zero",
+                    format!("drift={drift} LYD"),
+                )
+                .measured("drift", drift)
             } else {
                 GateCheck::fail(
                     "double-entry drift is exactly zero",
@@ -884,7 +902,10 @@ fn drill_check(value: &Value) -> Vec<GateCheck> {
     let mut checks = Vec::new();
     match value.get("status").and_then(Value::as_str) {
         Some(status) if status == "PASSED" => {
-            checks.push(GateCheck::pass("restore drill completes and passes", status));
+            checks.push(GateCheck::pass(
+                "restore drill completes and passes",
+                status,
+            ));
         }
         Some(status) => checks.push(GateCheck::fail(
             "restore drill completes and passes",
@@ -896,9 +917,18 @@ fn drill_check(value: &Value) -> Vec<GateCheck> {
         )),
     }
     for (key, label) in [
-        ("doubleEntryDrift", "restored copy has zero double-entry drift"),
-        ("balanceMismatches", "restored copy has no balance mismatches"),
-        ("auditBrokenLinks", "restored audit chain has no broken links"),
+        (
+            "doubleEntryDrift",
+            "restored copy has zero double-entry drift",
+        ),
+        (
+            "balanceMismatches",
+            "restored copy has no balance mismatches",
+        ),
+        (
+            "auditBrokenLinks",
+            "restored audit chain has no broken links",
+        ),
     ] {
         match json_is_zero(value, key) {
             Some(true) => checks.push(GateCheck::pass(label, format!("{key}=0"))),
@@ -935,11 +965,12 @@ pub fn backup_gate(
     let machine = ctx.topology.backup.machine_id.clone();
     let base = backup_base(ctx);
     match ctx.http_status(runner, &machine, &format!("{base}/health"), false) {
-        Ok(code) if code == "200" => checks.push(
-            GateCheck::pass("backup daemon health", "http=200").measured("http", code),
+        Ok(code) if code == "200" => {
+            checks.push(GateCheck::pass("backup daemon health", "http=200").measured("http", code))
+        }
+        Ok(code) => checks.push(
+            GateCheck::fail("backup daemon health", format!("http={code}")).measured("http", code),
         ),
-        Ok(code) => checks
-            .push(GateCheck::fail("backup daemon health", format!("http={code}")).measured("http", code)),
         Err(error) => checks.push(GateCheck::fail("backup daemon health", error.to_string())),
     }
     if !ctx.lab.tls.mtls_configured() {
@@ -965,7 +996,10 @@ pub fn backup_gate(
         return checks;
     };
     match overview.get("healthy").and_then(Value::as_bool) {
-        Some(true) => checks.push(GateCheck::pass("backup overview reports healthy", "healthy=true")),
+        Some(true) => checks.push(GateCheck::pass(
+            "backup overview reports healthy",
+            "healthy=true",
+        )),
         Some(false) => checks.push(GateCheck::fail(
             "backup overview reports healthy",
             "healthy=false",
@@ -1024,7 +1058,10 @@ fn trigger_backup_and_drill(
                 .map(str::to_owned)
         }),
         Err(error) => {
-            checks.push(GateCheck::fail("full backup is accepted", error.to_string()));
+            checks.push(GateCheck::fail(
+                "full backup is accepted",
+                error.to_string(),
+            ));
             return;
         }
     };
@@ -1098,7 +1135,10 @@ fn trigger_backup_and_drill(
                 .map(str::to_owned)
         }),
         Err(error) => {
-            checks.push(GateCheck::fail("restore drill is accepted", error.to_string()));
+            checks.push(GateCheck::fail(
+                "restore drill is accepted",
+                error.to_string(),
+            ));
             return;
         }
     };
@@ -1159,8 +1199,11 @@ pub fn object_storage_gate(
         Ok(value) => {
             let count = value.trim().parse::<u64>().unwrap_or(0);
             checks.push(
-                GateCheck::pass("object control plane is reachable", format!("active={count}"))
-                    .measured("activeObjects", count.to_string()),
+                GateCheck::pass(
+                    "object control plane is reachable",
+                    format!("active={count}"),
+                )
+                .measured("activeObjects", count.to_string()),
             );
             Some(count)
         }
@@ -1173,7 +1216,11 @@ pub fn object_storage_gate(
         }
     };
     let scheme = health_scheme(ctx);
-    let url = format!("{scheme}://{}:{}/v1/health", ctx.ip_of(&machine), ctx.topology.object_storage.port);
+    let url = format!(
+        "{scheme}://{}:{}/v1/health",
+        ctx.ip_of(&machine),
+        ctx.topology.object_storage.port
+    );
     if ctx.lab.tls.mtls_configured() {
         checks.push(check_http(
             ctx,
@@ -1242,7 +1289,10 @@ pub fn role_tls_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> V
             GateCheck::fail("PostgreSQL requires TLS", format!("ssl={}", value.trim()))
                 .measured("ssl", value.trim()),
         ),
-        Err(error) => checks.push(GateCheck::fail("PostgreSQL requires TLS", error.to_string())),
+        Err(error) => checks.push(GateCheck::fail(
+            "PostgreSQL requires TLS",
+            error.to_string(),
+        )),
     }
     let machine = ctx.primary_machine().to_owned();
     let unit = ctx.lab.units.pgbouncer.clone();
@@ -1296,8 +1346,11 @@ pub fn role_tls_gate(ctx: &mut GateContext<'_>, runner: &mut dyn LabRunner) -> V
                 .measured("http", code),
         ),
         Ok(code) => checks.push(
-            GateCheck::fail("core mTLS accepts the client certificate", format!("http={code}"))
-                .measured("http", code),
+            GateCheck::fail(
+                "core mTLS accepts the client certificate",
+                format!("http={code}"),
+            )
+            .measured("http", code),
         ),
         Err(error) => checks.push(GateCheck::fail(
             "core mTLS accepts the client certificate",
@@ -1368,7 +1421,7 @@ pub fn run_gates(
 ) -> Vec<GateResult> {
     let wanted: Vec<GateId> = GateId::all()
         .into_iter()
-        .filter(|gate| selected.is_empty() || selected.contains(&gate))
+        .filter(|gate| selected.is_empty() || selected.contains(gate))
         .collect();
     let mut results = Vec::new();
     let mut stop_reason: Option<String> = None;
@@ -1462,7 +1515,8 @@ mod tests {
         plan: &'a crate::lab::plan::LabPlan,
         secrets: &'a LabSecrets,
     ) -> GateContext<'a> {
-        GateContext::new(doc, &plan.topologies[0], &plan.intensity, secrets).with_expected_schema(Some(46))
+        GateContext::new(doc, &plan.topologies[0], &plan.intensity, secrets)
+            .with_expected_schema(Some(46))
     }
 
     fn secrets() -> LabSecrets {
@@ -1500,7 +1554,11 @@ mod tests {
         let mut ctx = context(&doc, &plan, &secrets);
         let mut runner = healthy_runner();
         let gates = run_gates(&mut ctx, &mut runner, &[], GateOptions::default());
-        assert!(gates.iter().all(|gate| gate.status == GateStatus::Passed), "{:?}", failed_gates(&gates));
+        assert!(
+            gates.iter().all(|gate| gate.status == GateStatus::Passed),
+            "{:?}",
+            failed_gates(&gates)
+        );
         assert!(topology_passed(&gates));
         assert!(failed_gates(&gates).is_empty());
     }
@@ -1537,9 +1595,7 @@ mod tests {
     fn a_missing_drill_is_skipped_not_passed() {
         let value: Value = serde_json::from_str(r#"{"id":"d","status":"RUNNING"}"#).expect("json");
         let checks = drill_check(&value);
-        assert!(checks
-            .iter()
-            .any(|check| check.status == CheckStatus::Fail));
+        assert!(checks.iter().any(|check| check.status == CheckStatus::Fail));
         let empty = drill_check(&serde_json::json!({}));
         assert!(empty.iter().all(|check| check.status == CheckStatus::Skip));
         let status = gate_status(&empty);
@@ -1586,7 +1642,12 @@ mod tests {
         let secrets = secrets();
         let mut ctx = context(&doc, &plan, &secrets);
         let mut runner = healthy_runner();
-        let gates = run_gates(&mut ctx, &mut runner, &[GateId::Pgbouncer], GateOptions::default());
+        let gates = run_gates(
+            &mut ctx,
+            &mut runner,
+            &[GateId::Pgbouncer],
+            GateOptions::default(),
+        );
         assert!(topology_passed(&gates));
         let uploads = runner.uploads();
         assert!(uploads
@@ -1611,11 +1672,9 @@ mod tests {
             GateOptions::default(),
         );
         let tls = &gates[0];
-        assert!(tls
-            .checks
-            .iter()
-            .any(|check| check.name == "core mTLS requires a client certificate"
-                && check.status == CheckStatus::Skip));
+        assert!(tls.checks.iter().any(|check| check.name
+            == "core mTLS requires a client certificate"
+            && check.status == CheckStatus::Skip));
         assert_eq!(tls.status, GateStatus::Passed);
     }
 

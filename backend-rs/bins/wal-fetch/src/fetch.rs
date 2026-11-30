@@ -178,7 +178,9 @@ impl FetchError {
             Self::NotFound { .. } | Self::UnsafeName { .. } | Self::Io { .. } => EXIT_FAILURE,
             Self::UnsupportedTarget(_) | Self::S3NotFound { .. } => EXIT_PRECONDITION,
             Self::S3Config { .. } => EXIT_CONFIG,
-            Self::S3Auth { .. } | Self::S3Status { .. } | Self::S3Transport { .. } => EXIT_TRANSPORT,
+            Self::S3Auth { .. } | Self::S3Status { .. } | Self::S3Transport { .. } => {
+                EXIT_TRANSPORT
+            }
         }
     }
 
@@ -407,7 +409,12 @@ mod tests {
 
     #[test]
     fn malformed_s3_targets_are_configuration_errors() {
-        for raw in ["s3://", "s3:///wal", "s3://bucket/a?b", "s3://bad bucket/wal"] {
+        for raw in [
+            "s3://",
+            "s3:///wal",
+            "s3://bucket/a?b",
+            "s3://bad bucket/wal",
+        ] {
             let error = parse_target(raw).expect_err(raw);
             assert_eq!(error.exit_code(), EXIT_CONFIG, "{raw}: {error}");
         }

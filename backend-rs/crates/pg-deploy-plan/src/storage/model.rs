@@ -32,6 +32,8 @@ pub enum ProvisionTarget {
     AuditLog,
     /// ClamAV `clamd` used by the KYB scanner (D5-T04).
     Clamav,
+    /// Shared object and asset storage daemon (`deploy/object-storage-daemon`).
+    ObjectStorage,
 }
 
 impl ProvisionTarget {
@@ -44,7 +46,7 @@ impl ProvisionTarget {
         Self::Clamav,
     ];
 
-    /// Parse the CLI spelling (`postgres|pgbouncer|redis|audit-log|clamav`).
+    /// Parse the CLI spelling (`postgres|pgbouncer|redis|audit-log|clamav|object-storage`).
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -53,6 +55,7 @@ impl ProvisionTarget {
             "redis" => Some(Self::Redis),
             "audit-log" => Some(Self::AuditLog),
             "clamav" => Some(Self::Clamav),
+            "object-storage" | "object_storage" | "objectstorage" => Some(Self::ObjectStorage),
             _ => None,
         }
     }
@@ -66,6 +69,7 @@ impl ProvisionTarget {
             Self::Redis => "redis",
             Self::AuditLog => "audit-log",
             Self::Clamav => "clamav",
+            Self::ObjectStorage => "object-storage",
         }
     }
 }

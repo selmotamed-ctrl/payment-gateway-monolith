@@ -380,7 +380,11 @@ pub fn http_request(
         body.len()
     );
     for (name, value) in headers {
-        if name.contains('\r') || name.contains('\n') || value.contains('\r') || value.contains('\n') {
+        if name.contains('\r')
+            || name.contains('\n')
+            || value.contains('\r')
+            || value.contains('\n')
+        {
             return Err("header contains a newline".to_owned());
         }
         request.push_str(name);
@@ -707,7 +711,13 @@ impl TempPgpass {
                 .map_err(|error| format!("{}: {error}", directory.display()))?;
         }
         let file = directory.join("pgpass");
-        let line = pgpass_line(&spec.host, spec.port, &spec.database, &spec.user, &spec.password);
+        let line = pgpass_line(
+            &spec.host,
+            spec.port,
+            &spec.database,
+            &spec.user,
+            &spec.password,
+        );
         util::write_atomic(&file, format!("{line}\n").as_bytes(), 0o600)
             .map_err(|error| format!("{}: {error}", file.display()))?;
         Ok(Self { directory, file })
@@ -744,9 +754,11 @@ pub fn pgpass_line(host: &str, port: u16, database: &str, user: &str, password: 
 // Availability probe
 // ---------------------------------------------------------------------------
 
+type ProbeThreadResult = (u64, Vec<(u64, bool)>);
+
 struct ThreadedProbe {
     stop: Arc<AtomicBool>,
-    threads: Vec<(String, std::thread::JoinHandle<(u64, Vec<(u64, bool)>)>)>,
+    threads: Vec<(String, std::thread::JoinHandle<ProbeThreadResult>)>,
     started: Instant,
 }
 
@@ -822,7 +834,7 @@ impl Drop for ThreadedProbe {
 
 struct ThreadedPaymentLoad {
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<(u64, Vec<(u64, bool)>)>>,
+    thread: Option<std::thread::JoinHandle<ProbeThreadResult>>,
     started: Instant,
 }
 
@@ -889,7 +901,9 @@ impl Drop for ThreadedPaymentLoad {
 }
 
 fn curl_payment(spec: &PaymentLoadSpec) -> Result<bool, String> {
-    let mut config = String::from("silent\nshow-error\noutput = \"/dev/null\"\nwrite-out = \"%{http_code}\"\nmax-time = 5\n");
+    let mut config = String::from(
+        "silent\nshow-error\noutput = \"/dev/null\"\nwrite-out = \"%{http_code}\"\nmax-time = 5\n",
+    );
     config.push_str(&format!(
         "url = \"{}\"\nrequest = \"POST\"\nheader = \"content-type: application/json\"\ndata = \"{}\"\n",
         curl_escape(&spec.url),
@@ -1080,7 +1094,9 @@ impl StressTransport for FakeTransport {
                 status: 0,
                 stdout: format!(
                     "{}\n",
-                    self.sentinel.clone().unwrap_or_else(|| "missing".to_owned())
+                    self.sentinel
+                        .clone()
+                        .unwrap_or_else(|| "missing".to_owned())
                 )
                 .into_bytes(),
                 stderr: Vec::new(),

@@ -116,11 +116,7 @@ impl ScenarioResult {
                     unit: measure.unit.clone(),
                 })
                 .collect(),
-            notes: self
-                .notes
-                .iter()
-                .map(|note| redactor.scrub(note))
-                .collect(),
+            notes: self.notes.iter().map(|note| redactor.scrub(note)).collect(),
             error: self.error.as_deref().map(|error| redactor.scrub(error)),
             skip_reason: self
                 .skip_reason
@@ -268,7 +264,9 @@ pub fn scrub_url_credentials(text: &str) -> String {
         out.push_str(&rest[..scheme + 3]);
         let after = &rest[scheme + 3..];
         let end = after
-            .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | ')' | ']' | '>' | ',' | ';'))
+            .find(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '"' | '\'' | ')' | ']' | '>' | ',' | ';')
+            })
             .unwrap_or(after.len());
         let token = &after[..end];
         match token.find('@') {
@@ -334,11 +332,7 @@ pub fn render_markdown(meta: &RunMeta, results: &[ScenarioResult]) -> String {
     }
     lines.push(String::new());
     for result in results {
-        lines.push(format!(
-            "## {} - {}",
-            result.id,
-            result.status.label()
-        ));
+        lines.push(format!("## {} - {}", result.id, result.status.label()));
         lines.push(String::new());
         lines.push(result.title.clone());
         lines.push(String::new());
@@ -356,12 +350,14 @@ pub fn render_markdown(meta: &RunMeta, results: &[ScenarioResult]) -> String {
             lines.push("| measurement | value |".to_owned());
             lines.push("| :--- | ---: |".to_owned());
             for measure in &result.measures {
-                lines.push(format!("| {} | {} {} |", measure.name, measure.value, measure.unit));
+                lines.push(format!(
+                    "| {} | {} {} |",
+                    measure.name, measure.value, measure.unit
+                ));
             }
             lines.push(String::new());
         }
-        let failed_checks: Vec<&Check> =
-            result.checks.iter().filter(|check| !check.ok).collect();
+        let failed_checks: Vec<&Check> = result.checks.iter().filter(|check| !check.ok).collect();
         if !failed_checks.is_empty() {
             lines.push("Failed checks:".to_owned());
             lines.push(String::new());
@@ -470,7 +466,10 @@ mod tests {
                 Check {
                     name: "deploy succeeds".to_owned(),
                     ok: false,
-                    detail: Some("auth postgresql://gw_core_user:S3cretDbPass!@127.0.0.1:6432/db failed".to_owned()),
+                    detail: Some(
+                        "auth postgresql://gw_core_user:S3cretDbPass!@127.0.0.1:6432/db failed"
+                            .to_owned(),
+                    ),
                 },
                 Check {
                     name: "redis".to_owned(),

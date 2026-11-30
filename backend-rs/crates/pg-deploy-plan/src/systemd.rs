@@ -44,19 +44,23 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
         push("tls-ca", "internal-ca.crt");
         push("tls-server-cert", "core-back.crt");
         push("tls-server-key", "core-back.key");
+        push("tls-crl", "crl.pem");
         push("kms-master-key", "kms_master_key");
     } else if service_name.starts_with("pg-admin-back") {
         push("tls-ca", "internal-ca.crt");
         push("tls-client-cert", "admin-back-client.crt");
         push("tls-client-key", "admin-back-client.key");
+        push("tls-crl", "crl.pem");
     } else if service_name.starts_with("pg-merchant-back") {
         push("tls-ca", "internal-ca.crt");
         push("tls-client-cert", "merchant-back-client.crt");
         push("tls-client-key", "merchant-back-client.key");
+        push("tls-crl", "crl.pem");
     } else if service_name.starts_with("pg-checkout-back") {
         push("tls-ca", "internal-ca.crt");
         push("tls-client-cert", "checkout-back-client.crt");
         push("tls-client-key", "checkout-back-client.key");
+        push("tls-crl", "crl.pem");
     } else if service_name.starts_with("pg-fake-rails-back") {
         push("tls-ca", "internal-ca.crt");
         push("jwt-secret", "fake_rails_jwt_secret");
@@ -65,11 +69,13 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
         push("tls-ca", "internal-ca.crt");
         push("tls-server-cert", "backup-daemon.crt");
         push("tls-server-key", "backup-daemon.key");
+        push("tls-crl", "crl.pem");
         push("backup-key", "backup_encryption_key");
     } else if service_name.starts_with("pg-object-storage-daemon") {
         push("tls-ca", "internal-ca.crt");
         push("tls-server-cert", "object-storage-daemon.crt");
         push("tls-server-key", "object-storage-daemon.key");
+        push("tls-crl", "crl.pem");
         push("kek", "object_storage_kek_keyring");
     }
     credentials
@@ -194,6 +200,15 @@ fn render_rust_unit(
             credential.id, credential.path
         ));
     }
+    let mut environment_lines = String::new();
+    if credentials
+        .iter()
+        .any(|credential| credential.id == "tls-crl")
+    {
+        // `%d` is systemd's credentials directory for this unit.
+        environment_lines.push_str("Environment=MTLS_CRL_PATH=%d/tls-crl\n");
+        environment_lines.push_str("Environment=MTLS_RELOAD_SECONDS=60\n");
+    }
     format!(
         "\
 # managed by pgctl, do not edit
@@ -210,7 +225,7 @@ Type=notify
 User={user}
 Group={user}
 EnvironmentFile=/etc/pg/{name}/config.env
-ExecStart=/opt/pg/current/bin/{binary} serve
+{environment}ExecStart=/opt/pg/current/bin/{binary} serve
 {credentials}Restart=always
 RestartSec=3
 TimeoutStopSec=15
@@ -235,6 +250,7 @@ WantedBy=multi-user.target
         binary = runtime.binary,
         writable = runtime.writable,
         credentials = credential_lines,
+        environment = environment_lines,
         mdwe = if runtime.memory_deny_write_execute {
             "yes"
         } else {

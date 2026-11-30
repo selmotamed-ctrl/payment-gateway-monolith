@@ -146,8 +146,7 @@ impl LabRun {
     /// True when every topology passed and there is at least one topology.
     #[must_use]
     pub fn passed(&self) -> bool {
-        !self.topologies.is_empty()
-            && self.topologies.iter().all(|topology| topology.passed)
+        !self.topologies.is_empty() && self.topologies.iter().all(|topology| topology.passed)
     }
 
     /// The verdict word used by the command output.
@@ -226,7 +225,7 @@ pub fn now_utc() -> String {
 /// A run id that is safe as a directory name.
 #[must_use]
 pub fn run_id(document_hash: &str) -> String {
-    let stamp = now_utc().replace('-', "").replace(':', "");
+    let stamp = now_utc().replace(['-', ':'], "");
     let short = document_hash.get(..8).unwrap_or(document_hash);
     format!("{stamp}-{short}")
 }
@@ -306,7 +305,9 @@ pub fn render_markdown(run: &LabRun) -> String {
             .join("; ")
     ));
     lines.push(String::new());
-    lines.push("| Topology | Family | Deploy | Passed | Failed | Skipped | Not run | Verdict |".to_owned());
+    lines.push(
+        "| Topology | Family | Deploy | Passed | Failed | Skipped | Not run | Verdict |".to_owned(),
+    );
     lines.push("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- |".to_owned());
     for topology in &run.topologies {
         let (passed, failed, skipped, not_run) = count_gates(&topology.gates);
@@ -336,9 +337,7 @@ pub fn render_markdown(run: &LabRun) -> String {
     lines.push("## Resolved intensity".to_owned());
     lines.push(String::new());
     lines.push("```json".to_owned());
-    lines.push(
-        serde_json::to_string_pretty(&run.intensity).unwrap_or_else(|_| "{}".to_owned()),
-    );
+    lines.push(serde_json::to_string_pretty(&run.intensity).unwrap_or_else(|_| "{}".to_owned()));
     lines.push("```".to_owned());
     lines.push(String::new());
     lines.push("## Gate detail".to_owned());

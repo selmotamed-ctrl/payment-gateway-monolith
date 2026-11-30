@@ -242,10 +242,7 @@ fn refresh_leaf(
 ) -> Result<(LeafFingerprint, bool), MtlsError> {
     let (cert, cert_changed) = fingerprint_file(cert, previous.map(|entry| &entry.cert))?;
     let (key, key_changed) = fingerprint_file(key, previous.map(|entry| &entry.key))?;
-    Ok((
-        LeafFingerprint { cert, key },
-        cert_changed || key_changed,
-    ))
+    Ok((LeafFingerprint { cert, key }, cert_changed || key_changed))
 }
 
 /// Install the process-default provider once and return it.
@@ -330,9 +327,9 @@ impl ClientTrust {
                 builder = builder.enforce_revocation_expiration();
             }
         }
-        let inner = builder.build().map_err(|error| {
-            MtlsError::Rustls(format!("client certificate verifier: {error}"))
-        })?;
+        let inner = builder
+            .build()
+            .map_err(|error| MtlsError::Rustls(format!("client certificate verifier: {error}")))?;
         Ok(Self { inner, crls })
     }
 
@@ -759,13 +756,8 @@ impl ServerCertVerifier for ReloadableServerCertVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        self.trust().verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        )
+        self.trust()
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
     }
 
     fn verify_tls12_signature(
@@ -1060,8 +1052,11 @@ impl ReloadableTlsMaterial {
         drop(state);
         let (_, trust_changed) =
             refresh_trust(Some(&previous.trust), &paths.server.ca_cert, &paths.crls)?;
-        let (_, leaf_changed) =
-            refresh_leaf(Some(&previous.leaf), &paths.server.server_cert, &paths.server.server_key)?;
+        let (_, leaf_changed) = refresh_leaf(
+            Some(&previous.leaf),
+            &paths.server.server_cert,
+            &paths.server.server_key,
+        )?;
         Ok(trust_changed || leaf_changed)
     }
 
@@ -1070,13 +1065,10 @@ impl ReloadableTlsMaterial {
             let state = read_lock(&self.state);
             (state.fingerprint.clone(), state.paths.clone())
         };
-        let same_paths = previous_paths.server == target.server && previous_paths.crls == target.crls;
+        let same_paths =
+            previous_paths.server == target.server && previous_paths.crls == target.crls;
         let (trust_fingerprint, trust_changed) = if same_paths {
-            refresh_trust(
-                Some(&previous.trust),
-                &target.server.ca_cert,
-                &target.crls,
-            )?
+            refresh_trust(Some(&previous.trust), &target.server.ca_cert, &target.crls)?
         } else {
             refresh_trust(None, &target.server.ca_cert, &target.crls)?
         };
@@ -1116,8 +1108,7 @@ impl ReloadableTlsMaterial {
         };
 
         if let Some(trust) = trust {
-            self.verifier
-                .replace(trust, trust_fingerprint.clone());
+            self.verifier.replace(trust, trust_fingerprint.clone());
         }
         if let Some(leaf) = leaf {
             self.resolver.replace(leaf, leaf_fingerprint.clone());
@@ -1154,7 +1145,13 @@ mod tests {
     #[test]
     fn valid_client_chain_is_accepted() -> Result<(), Box<dyn std::error::Error>> {
         let pki = TestPki::new("tls-valid-client")?;
-        let leaf = pki.write_leaf("merchant-back", &[0x01, 0x02, 0x03], Vec::new(), true, false)?;
+        let leaf = pki.write_leaf(
+            "merchant-back",
+            &[0x01, 0x02, 0x03],
+            Vec::new(),
+            true,
+            false,
+        )?;
 
         // No CRL configured: revocation checking is opt-in.
         let plain =
@@ -1163,11 +1160,8 @@ mod tests {
 
         // A configured but empty CRL: the chain is known-good, so it is still accepted.
         let crl = pki.write_crl("empty.pem", &[], 30)?;
-        let with_crl = ReloadableClientCertVerifier::new(
-            pki.ca_pem_path(),
-            vec![crl],
-            CrlPolicy::default(),
-        )?;
+        let with_crl =
+            ReloadableClientCertVerifier::new(pki.ca_pem_path(), vec![crl], CrlPolicy::default())?;
         with_crl.verify_client_cert(&leaf.cert_der, &[], now())?;
         Ok(())
     }
@@ -1177,11 +1171,8 @@ mod tests {
         let pki = TestPki::new("tls-revoked-client")?;
         let leaf = pki.write_leaf("revoked-back", &[0x2a, 0x2b, 0x2c], Vec::new(), true, false)?;
         let crl = pki.write_crl("revoked.pem", &[leaf.serial.as_slice()], 30)?;
-        let verifier = ReloadableClientCertVerifier::new(
-            pki.ca_pem_path(),
-            vec![crl],
-            CrlPolicy::default(),
-        )?;
+        let verifier =
+            ReloadableClientCertVerifier::new(pki.ca_pem_path(), vec![crl], CrlPolicy::default())?;
         let error = verifier
             .verify_client_cert(&leaf.cert_der, &[], now())
             .err()
@@ -1215,11 +1206,8 @@ mod tests {
             true,
         )?;
         let crl = pki.write_crl("revoked.pem", &[revoked.serial.as_slice()], 30)?;
-        let verifier = ReloadableServerCertVerifier::new(
-            pki.ca_pem_path(),
-            vec![crl],
-            CrlPolicy::default(),
-        )?;
+        let verifier =
+            ReloadableServerCertVerifier::new(pki.ca_pem_path(), vec![crl], CrlPolicy::default())?;
         let name = ServerName::try_from("core-back.internal")?;
         verifier.verify_server_cert(&good.cert_der, &[], &name, &[], now())?;
         let error = verifier
@@ -1253,13 +1241,11 @@ mod tests {
             server_cert: leaf.cert_path.clone(),
             server_key: leaf.key_path.clone(),
         };
-        assert!(crate::server_config_with_crls(&server_paths, &[bad.clone()]).is_err());
-        assert!(ReloadableTlsMaterial::new(
-            server_paths,
-            vec![bad.clone()],
-            CrlPolicy::default()
-        )
-        .is_err());
+        assert!(crate::server_config_with_crls(&server_paths, std::slice::from_ref(&bad)).is_err());
+        assert!(
+            ReloadableTlsMaterial::new(server_paths, vec![bad.clone()], CrlPolicy::default())
+                .is_err()
+        );
 
         let client_paths = crate::ClientTlsPaths {
             ca_cert: pki.ca_pem_path(),
@@ -1293,8 +1279,7 @@ mod tests {
             server_cert: first.cert_path.clone(),
             server_key: first.key_path.clone(),
         };
-        let material =
-            ReloadableTlsMaterial::new(paths.clone(), vec![crl], CrlPolicy::default())?;
+        let material = ReloadableTlsMaterial::new(paths.clone(), vec![crl], CrlPolicy::default())?;
         assert_eq!(material.generation(), 1);
         assert_eq!(
             material.current_leaf().cert.as_slice(),
@@ -1347,8 +1332,8 @@ mod tests {
     }
 
     #[test]
-    fn crl_reload_is_picked_up_by_the_existing_verifier(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn crl_reload_is_picked_up_by_the_existing_verifier() -> Result<(), Box<dyn std::error::Error>>
+    {
         let pki = TestPki::new("tls-reload-crl")?;
         let leaf = pki.write_leaf("edge-back", &[0x61, 0x62], Vec::new(), true, false)?;
         let crl = pki.write_crl("live.pem", &[], 30)?;

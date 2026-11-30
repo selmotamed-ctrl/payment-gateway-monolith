@@ -214,6 +214,17 @@ pub struct SshLabRunner {
     redactor: Redactor,
 }
 
+impl std::fmt::Debug for SshLabRunner {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SshLabRunner")
+            .field("machines", &self.doc.machines.len())
+            .field("open_connections", &self.runners.len())
+            .field("known_hosts", &self.known_hosts)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SshLabRunner {
     /// Open the runner. Fails when a named sudo variable is unset.
     pub fn open(doc: &LabDocument, options: LabRunnerOptions) -> Result<Self, LabError> {
@@ -266,9 +277,7 @@ impl SshLabRunner {
                 sudo,
                 self.options.allow_unpinned,
             )
-            .map_err(|error| {
-                LabError::transport(machine, redactor.redact(&error.to_string()))
-            })?;
+            .map_err(|error| LabError::transport(machine, redactor.redact(&error.to_string())))?;
             self.runners.insert(machine.to_owned(), runner);
         }
         self.runners.get_mut(machine).ok_or_else(|| {
@@ -486,7 +495,7 @@ pub(crate) mod fake {
             data: &[u8],
         ) -> Result<(), LabError> {
             self.uploads
-                .push((machine.to_owned(), remote.to_owned(), mode));
+                .push((machine.to_owned(), remote.to_owned(), mode as usize));
             self.calls.push(FakeCall {
                 machine: machine.to_owned(),
                 script: format!("upload {remote} {} bytes", data.len()),
@@ -570,7 +579,9 @@ mod tests {
         assert_eq!(error.code(), "LAB_COMMAND");
         let probe = runner.try_capture("vm1", "systemctl is-active redis", false);
         assert!(!probe.ok());
-        assert!(runner.is_marked("vm1", "/etc/pg-lab-matrix").expect("marked"));
+        assert!(runner
+            .is_marked("vm1", "/etc/pg-lab-matrix")
+            .expect("marked"));
         assert_eq!(runner.calls().len(), 3);
         assert_eq!(runner.scripts()[0], "psql -c 'SELECT 1'");
     }

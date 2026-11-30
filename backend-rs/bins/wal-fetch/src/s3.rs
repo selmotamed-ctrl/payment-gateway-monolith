@@ -25,8 +25,7 @@ use crate::fetch::{hex_lower, is_safe_wal_name, FetchError, FetchOutcome};
 type HmacSha256 = Hmac<Sha256>;
 
 /// SHA-256 of an empty payload (the hash SigV4 uses for a bodyless GET).
-pub const EMPTY_SHA256: &str =
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /// Endpoint the daemon and this helper read (MinIO, S3, R2, ...).
 pub const ENV_ENDPOINT: &str = "BACKUP_PRIMARY_S3_ENDPOINT";
@@ -90,9 +89,7 @@ impl S3Target {
                 .chars()
                 .any(|character| matches!(character, '?' | '#' | '@' | ':'))
         {
-            return Err(config_error(
-                "s3:// URL has an invalid bucket name",
-            ));
+            return Err(config_error("s3:// URL has an invalid bucket name"));
         }
         if prefix_raw
             .chars()
@@ -166,9 +163,7 @@ fn parse_endpoint(raw: &str) -> Result<Endpoint, FetchError> {
         .chars()
         .any(|character| character.is_control() || character.is_whitespace())
     {
-        return Err(config_error(format!(
-            "{ENV_ENDPOINT} has an invalid host"
-        )));
+        return Err(config_error(format!("{ENV_ENDPOINT} has an invalid host")));
     }
     Ok(Endpoint {
         scheme,
@@ -236,8 +231,8 @@ impl S3Config {
                 "{ENV_REGION} is not a SigV4 region name"
             )));
         }
-        let endpoint_raw = value(ENV_ENDPOINT)
-            .unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+        let endpoint_raw =
+            value(ENV_ENDPOINT).unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
         let endpoint = parse_endpoint(&endpoint_raw)?;
 
         let access_key = value(ENV_ACCESS_KEY).ok_or_else(|| {
@@ -365,7 +360,7 @@ fn build_request(
             )
         }
     };
-    let authorization = authorization_header(&SigningRequest {
+    let authorization = authorization_header(&SigningInput {
         method: "GET",
         canonical_uri: &canonical_uri,
         query: "",
@@ -377,10 +372,7 @@ fn build_request(
         secret_key: &config.secret_key,
         session_token: config.session_token.as_deref(),
     })?;
-    let url = format!(
-        "{}://{}{canonical_uri}",
-        config.endpoint.scheme, host
-    );
+    let url = format!("{}://{}{canonical_uri}", config.endpoint.scheme, host);
     Ok(SignedRequest {
         url,
         authorization,
@@ -473,8 +465,8 @@ fn authorization_header(request: &SigningInput<'_>) -> Result<String, FetchError
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, FetchError> {
-    let mut mac = HmacSha256::new_from_slice(key)
-        .map_err(|_| config_error("invalid SigV4 HMAC key"))?;
+    let mut mac =
+        HmacSha256::new_from_slice(key).map_err(|_| config_error("invalid SigV4 HMAC key"))?;
     mac.update(data);
     Ok(mac.finalize().into_bytes().to_vec())
 }
@@ -584,9 +576,11 @@ fn run_curl(config: &S3Config, request: &SignedRequest, output: &Path) -> Result
             });
         }
     }
-    let output = child.wait_with_output().map_err(|error| FetchError::S3Transport {
-        message: format!("could not read curl output: {error}"),
-    })?;
+    let output = child
+        .wait_with_output()
+        .map_err(|error| FetchError::S3Transport {
+            message: format!("could not read curl output: {error}"),
+        })?;
     if output.status.code() != Some(0) {
         let code = output
             .status
@@ -610,11 +604,12 @@ fn run_curl(config: &S3Config, request: &SignedRequest, output: &Path) -> Result
         });
     }
     let status_text = String::from_utf8_lossy(&output.stdout);
-    let status = status_text.trim().parse::<u16>().map_err(|_| {
-        FetchError::S3Transport {
+    let status = status_text
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| FetchError::S3Transport {
             message: "curl returned no HTTP status".to_owned(),
-        }
-    })?;
+        })?;
     if status < 100 {
         return Err(FetchError::S3Transport {
             message: format!("curl returned an invalid HTTP status: {status}"),
@@ -739,10 +734,9 @@ fn finalize_temp(temp: &Path, destination: &Path) -> Result<(u64, String), Fetch
 fn status_error(status: u16, temp: &Path, target: &S3Target, file: &str) -> FetchError {
     let code = error_code(temp).unwrap_or_default();
     match status {
-        404 if code == "NoSuchBucket" => config_error(format!(
-            "S3 bucket '{}' does not exist",
-            target.bucket
-        )),
+        404 if code == "NoSuchBucket" => {
+            config_error(format!("S3 bucket '{}' does not exist", target.bucket))
+        }
         404 => FetchError::S3NotFound {
             key: target.display(file),
         },
@@ -752,7 +746,7 @@ fn status_error(status: u16, temp: &Path, target: &S3Target, file: &str) -> Fetc
 }
 
 fn error_code(temp: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(temp).ok()?;
+    let file = std::fs::File::open(temp).ok()?;
     let mut bytes = Vec::new();
     let _ = file.take(MAX_ERROR_BYTES).read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes);
@@ -824,7 +818,7 @@ mod tests {
             .is_ok()
     }
 
-    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + '_ {
+    fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |key| {
             pairs
                 .iter()
@@ -847,7 +841,12 @@ mod tests {
         }
     }
 
-    fn fake_config(server: &FakeS3, attempts: u32, timeout_ms: u64, token: Option<&str>) -> S3Config {
+    fn fake_config(
+        server: &FakeS3,
+        attempts: u32,
+        timeout_ms: u64,
+        token: Option<&str>,
+    ) -> S3Config {
         S3Config {
             endpoint: parse_endpoint(&server.url()).expect("endpoint"),
             region: "us-east-1".to_owned(),
@@ -894,7 +893,11 @@ mod tests {
             "bucket@host/wal",
         ] {
             let error = S3Target::parse_url(bad).expect_err(bad);
-            assert_eq!(error.exit_code(), crate::fetch::EXIT_CONFIG, "{bad}: {error}");
+            assert_eq!(
+                error.exit_code(),
+                crate::fetch::EXIT_CONFIG,
+                "{bad}: {error}"
+            );
         }
     }
 
@@ -913,7 +916,11 @@ mod tests {
             "https:///bucket",
         ] {
             let error = parse_endpoint(bad).expect_err(bad);
-            assert_eq!(error.exit_code(), crate::fetch::EXIT_CONFIG, "{bad}: {error}");
+            assert_eq!(
+                error.exit_code(),
+                crate::fetch::EXIT_CONFIG,
+                "{bad}: {error}"
+            );
         }
     }
 
@@ -1035,16 +1042,26 @@ mod tests {
     fn path_and_virtual_addressing_build_the_expected_urls() {
         let mut config = example_config();
         let target = S3Target::parse_url("bucket/prod/wal").expect("target");
-        let request = build_request(&config, &target, "000000010000000000000001", "20260101T000000Z")
-            .expect("path request");
+        let request = build_request(
+            &config,
+            &target,
+            "000000010000000000000001",
+            "20260101T000000Z",
+        )
+        .expect("path request");
         assert_eq!(
             request.url,
             "https://s3.example.com/bucket/prod/wal/000000010000000000000001"
         );
 
         config.addressing = AddressingStyle::Virtual;
-        let request = build_request(&config, &target, "000000010000000000000001", "20260101T000000Z")
-            .expect("virtual request");
+        let request = build_request(
+            &config,
+            &target,
+            "000000010000000000000001",
+            "20260101T000000Z",
+        )
+        .expect("virtual request");
         assert_eq!(
             request.url,
             "https://bucket.s3.example.com/prod/wal/000000010000000000000001"
@@ -1052,8 +1069,13 @@ mod tests {
 
         config.endpoint = parse_endpoint("http://127.0.0.1:9000/minio/").expect("endpoint");
         config.addressing = AddressingStyle::Path;
-        let request = build_request(&config, &target, "000000010000000000000001", "20260101T000000Z")
-            .expect("base path request");
+        let request = build_request(
+            &config,
+            &target,
+            "000000010000000000000001",
+            "20260101T000000Z",
+        )
+        .expect("base path request");
         assert_eq!(
             request.url,
             "http://127.0.0.1:9000/minio/bucket/prod/wal/000000010000000000000001"
@@ -1075,10 +1097,18 @@ mod tests {
         let mut config = example_config();
         config.session_token = Some("tok/en+=".to_owned());
         let target = S3Target::parse_url("bucket/prefix").expect("target");
-        let request = build_request(&config, &target, "000000010000000000000001", "20260101T000000Z")
-            .expect("request");
+        let request = build_request(
+            &config,
+            &target,
+            "000000010000000000000001",
+            "20260101T000000Z",
+        )
+        .expect("request");
         let headers = header_config(&request);
-        assert!(headers.contains("x-amz-security-token: tok/en+="), "{headers}");
+        assert!(
+            headers.contains("x-amz-security-token: tok/en+="),
+            "{headers}"
+        );
         assert!(
             request.authorization.contains("x-amz-security-token"),
             "{}",
@@ -1106,8 +1136,8 @@ mod tests {
         let dir = temp_dir("200");
         let destination = dir.join("000000010000000000000001");
 
-        let outcome = fetch_s3(&config, &target, "000000010000000000000001", &destination)
-            .expect("fetched");
+        let outcome =
+            fetch_s3(&config, &target, "000000010000000000000001", &destination).expect("fetched");
         assert_eq!(outcome.bytes, body.len() as u64);
         assert_eq!(outcome.sha256, crate::fetch::sha256_hex(&body));
         assert_eq!(std::fs::read(&destination).expect("read"), body);
@@ -1229,8 +1259,8 @@ mod tests {
         let dir = temp_dir("retry");
         let destination = dir.join("000000010000000000000001");
 
-        let outcome = fetch_s3(&config, &target, "000000010000000000000001", &destination)
-            .expect("retried");
+        let outcome =
+            fetch_s3(&config, &target, "000000010000000000000001", &destination).expect("retried");
         assert_eq!(outcome.bytes, 7);
         assert_eq!(std::fs::read(&destination).expect("read"), b"segment");
         assert_eq!(server.requests().len(), 2);
@@ -1367,7 +1397,9 @@ mod tests {
                 Ok(0) => break,
                 Ok(read) => {
                     buffer.extend_from_slice(&chunk[..read]);
-                    if buffer.windows(4).any(|window| window == b"\r\n\r\n".as_slice())
+                    if buffer
+                        .windows(4)
+                        .any(|window| window == b"\r\n\r\n".as_slice())
                         || buffer.len() > 16 * 1024
                     {
                         break;

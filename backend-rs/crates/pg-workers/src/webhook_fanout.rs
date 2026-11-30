@@ -415,7 +415,12 @@ impl OutboxConsumer for MerchantWebhookFanout {
                     let Some(row) = links.get(&link_id) else {
                         continue;
                     };
-                    candidates.push(Self::link_candidate(entry.event, row, &created, merchant_id));
+                    candidates.push(Self::link_candidate(
+                        entry.event,
+                        row,
+                        &created,
+                        merchant_id,
+                    ));
                 }
                 _ => {
                     if let Some(candidate) =
@@ -460,11 +465,10 @@ impl OutboxConsumer for MerchantWebhookFanout {
         let now = self.now.unwrap_or_else(Utc::now);
         for candidate in &candidates {
             for endpoint in &endpoints {
-                let matches = candidate
-                    .application_id
-                    .map_or(endpoint.merchant_id == candidate.merchant_id, |application_id| {
-                        endpoint.application_id == application_id
-                    });
+                let matches = candidate.application_id.map_or(
+                    endpoint.merchant_id == candidate.merchant_id,
+                    |application_id| endpoint.application_id == application_id,
+                );
                 if !matches {
                     continue;
                 }
@@ -517,13 +521,25 @@ mod tests {
             ("REFUNDED", "payment.refunded"),
         ] {
             let payload = json!({"event": "terminal", "status": status});
-            assert_eq!(webhook_event_type_of("attempt.transitioned", &payload), Some(expected));
+            assert_eq!(
+                webhook_event_type_of("attempt.transitioned", &payload),
+                Some(expected)
+            );
         }
         assert_eq!(
-            webhook_event_type_of("attempt.transitioned", &json!({"event": "progress", "status": "SUCCEEDED"})),
+            webhook_event_type_of(
+                "attempt.transitioned",
+                &json!({"event": "progress", "status": "SUCCEEDED"})
+            ),
             None
         );
-        assert_eq!(webhook_event_type_of("attempt.transitioned", &json!({"event": "terminal", "status": "CREATED"})), None);
+        assert_eq!(
+            webhook_event_type_of(
+                "attempt.transitioned",
+                &json!({"event": "terminal", "status": "CREATED"})
+            ),
+            None
+        );
         assert_eq!(webhook_event_type_of("outbox.created", &json!({})), None);
     }
 
@@ -549,8 +565,14 @@ mod tests {
     #[test]
     fn subscription_filter_matches_json_array() {
         assert!(endpoint_subscribes(&json!([]), "payment.succeeded"));
-        assert!(endpoint_subscribes(&json!(["payment.succeeded"]), "payment.succeeded"));
-        assert!(!endpoint_subscribes(&json!(["payment.failed"]), "payment.succeeded"));
+        assert!(endpoint_subscribes(
+            &json!(["payment.succeeded"]),
+            "payment.succeeded"
+        ));
+        assert!(!endpoint_subscribes(
+            &json!(["payment.failed"]),
+            "payment.succeeded"
+        ));
         assert!(endpoint_subscribes(&Value::Null, "payment.succeeded"));
     }
 
@@ -590,9 +612,12 @@ mod tests {
             "cashout.paid",
             json!({"occurredAt": "2026-11-29T00:00:00.000Z", "cashoutId": "c1", "amount": "5.0000"}),
         );
-        let candidate =
-            MerchantWebhookFanout::merchant_candidate(&event, "cashout.paid", "2026-11-29T00:00:00.000Z")
-                .expect("candidate");
+        let candidate = MerchantWebhookFanout::merchant_candidate(
+            &event,
+            "cashout.paid",
+            "2026-11-29T00:00:00.000Z",
+        )
+        .expect("candidate");
         assert_eq!(
             candidate.body,
             r#"{"id":"evt_42","type":"cashout.paid","created":"2026-11-29T00:00:00.000Z","data":{"cashoutId":"c1","amount":"5.0000"}}"#

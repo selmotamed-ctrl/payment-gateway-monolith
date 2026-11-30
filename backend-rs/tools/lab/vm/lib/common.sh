@@ -313,7 +313,7 @@ PY
 }
 
 check_forwarded_ports() {
-  local idx ip port failed=0
+  local idx="$1" ip port failed=0
   [[ "${LAB_TRANSPORT:-socket}" == "socket" ]] || return 0
   ip="${VM_LOOPBACK_IPS[$idx]}"
   for port in $(vm_ports "$idx") "${VM_SSH_PORTS[$idx]}"; do

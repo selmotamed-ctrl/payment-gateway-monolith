@@ -104,7 +104,8 @@ mod tests {
         assert!(cli.dest.is_some());
         assert!(cli.destination.is_none());
         assert!(!cli.quiet);
-        let cli = Cli::try_parse_from(["wal-fetch", "-q", "file:///wal", "x", "y"]).expect("parses");
+        let cli =
+            Cli::try_parse_from(["wal-fetch", "-q", "file:///wal", "x", "y"]).expect("parses");
         assert!(cli.quiet);
         let cli = Cli::try_parse_from([
             "wal-fetch",

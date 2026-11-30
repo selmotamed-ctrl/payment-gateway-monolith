@@ -24,9 +24,7 @@ use pg_deploy_config::{ImplKind, PgctlConfig, Role};
 use pg_deploy_plan::{credentials_for, is_provisioner_managed, plan};
 use serde::{Deserialize, Serialize};
 
-use crate::cutover::{
-    BackupProof, ParitySummary, ReleaseIdentity, SchemaRange,
-};
+pub use crate::cutover::{BackupProof, ParitySummary, ReleaseIdentity, SchemaRange};
 
 /// Disk space below this is a hard blocker (2 GiB).
 pub const MIN_DISK_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -381,11 +379,23 @@ pub fn evaluate(
                 CheckStatus::Skip
             },
             true,
-            match (&release.archive, release.archive_exists, release.archive_sha256_ok) {
-                (Some(path), true, true) => format!("{} exists and its SHA-256 matches", path.display()),
-                (Some(path), true, false) => format!("{} exists but its SHA-256 does not match the sidecar", path.display()),
+            match (
+                &release.archive,
+                release.archive_exists,
+                release.archive_sha256_ok,
+            ) {
+                (Some(path), true, true) => {
+                    format!("{} exists and its SHA-256 matches", path.display())
+                }
+                (Some(path), true, false) => format!(
+                    "{} exists but its SHA-256 does not match the sidecar",
+                    path.display()
+                ),
                 (Some(path), false, _) => format!("{} is missing", path.display()),
-                (None, _, _) => "no archive supplied; the staged release directory must already exist".to_owned(),
+                (None, _, _) => {
+                    "no archive supplied; the staged release directory must already exist"
+                        .to_owned()
+                }
             },
         ));
         checks.push(check(
@@ -400,10 +410,18 @@ pub fn evaluate(
             release.manifest.is_some(),
             match &release.manifest {
                 Some(path) if release.manifest_ok => {
-                    format!("{} parses, validates and matches the release", path.display())
+                    format!(
+                        "{} parses, validates and matches the release",
+                        path.display()
+                    )
                 }
-                Some(path) => format!("{} does not validate or does not match the release", path.display()),
-                None => "no manifest supplied; the release identity cannot be re-verified".to_owned(),
+                Some(path) => format!(
+                    "{} does not validate or does not match the release",
+                    path.display()
+                ),
+                None => {
+                    "no manifest supplied; the release identity cannot be re-verified".to_owned()
+                }
             },
         ));
         checks.push(check(
@@ -454,7 +472,10 @@ pub fn evaluate(
                 ),
                 (None, None) => "current schema and release range are both unknown".to_owned(),
             };
-            let status = match (schema.current, schema.range.accepts(schema.current.unwrap_or(0))) {
+            let status = match (
+                schema.current,
+                schema.range.accepts(schema.current.unwrap_or(0)),
+            ) {
                 (Some(_), Some(true)) => CheckStatus::Pass,
                 (Some(_), Some(false)) => CheckStatus::Fail,
                 _ => CheckStatus::Warn,
@@ -523,7 +544,10 @@ pub fn evaluate(
         if facts.tls.insecure.is_empty() {
             "private keys are not group/world readable".to_owned()
         } else {
-            format!("keys readable by group/others: {}", facts.tls.insecure.join(", "))
+            format!(
+                "keys readable by group/others: {}",
+                facts.tls.insecure.join(", ")
+            )
         },
     ));
     checks.push(check(
@@ -759,7 +783,9 @@ pub fn evaluate(
         generated_at_unix: facts.now_unix,
         deployment: config.deployment.name.clone(),
         environment: config.deployment.environment.as_str().to_owned(),
-        release: release.cloned().or_else(|| facts.release.as_ref().map(|facts| facts.identity.clone())),
+        release: release
+            .cloned()
+            .or_else(|| facts.release.as_ref().map(|facts| facts.identity.clone())),
         checks,
         parity: facts.parity.clone(),
         blockers,
@@ -935,13 +961,7 @@ fn endpoint_facts(
             .host(&core.host)
             .map(|host| host.peer_address().to_owned())
             .unwrap_or_else(|| core.host.clone());
-        endpoints.push(endpoint(
-            "core-rs",
-            Some(address),
-            core.port,
-            true,
-            timeout,
-        ));
+        endpoints.push(endpoint("core-rs", Some(address), core.port, true, timeout));
     }
     endpoints
 }
@@ -1043,8 +1063,8 @@ fn coexistence_facts(config: &PgctlConfig, desired: &pg_deploy_plan::Plan) -> Co
     let mut ts_core_services = Vec::new();
     let mut rust_edge_services = Vec::new();
     for service in &desired.services {
-        let core = service.name.starts_with("pg-core-back")
-            || service.name.starts_with("pg-core-sandbox");
+        let core =
+            service.name.starts_with("pg-core-back") || service.name.starts_with("pg-core-sandbox");
         let edge = service.name.starts_with("pg-admin-back")
             || service.name.starts_with("pg-merchant-back")
             || service.name.starts_with("pg-checkout-back");
@@ -1218,10 +1238,7 @@ fn parse_parity_markdown(text: &str, path: &Path) -> Result<ParitySummary, Strin
             continue;
         }
         let key = cells[1].trim_matches('`').trim_matches('*').trim();
-        let value = cells[2]
-            .trim_matches('`')
-            .trim_matches('*')
-            .trim();
+        let value = cells[2].trim_matches('`').trim_matches('*').trim();
         if key == "total" {
             if let Ok(total) = value.parse::<u32>() {
                 summary.total = total;
@@ -1251,11 +1268,8 @@ fn parse_parity_markdown(text: &str, path: &Path) -> Result<ParitySummary, Strin
         ));
     }
     if summary.total == 0 {
-        summary.total = summary.live_rs
-            + summary.ported
-            + summary.scaffold
-            + summary.deferred
-            + summary.todo;
+        summary.total =
+            summary.live_rs + summary.ported + summary.scaffold + summary.deferred + summary.todo;
     }
     Ok(summary)
 }
@@ -1322,12 +1336,11 @@ mod tests {
     }
 
     fn passing_facts() -> PreflightFacts {
-        let mut required = Vec::new();
-        required.push(TlsFile {
+        let required = vec![TlsFile {
             service: "pg-core-back".to_owned(),
             file: "core-back.crt".to_owned(),
             path: PathBuf::from("/pki/core-back.crt"),
-        });
+        }];
         PreflightFacts {
             release: Some(ReleaseFacts {
                 identity: release(),
@@ -1404,8 +1417,10 @@ mod tests {
     fn a_complete_preflight_passes() {
         let report = evaluate(&config(), passing_facts(), Some(&release()));
         assert!(report.ok, "{:?}", report.blockers);
-        assert!(report.checks.iter().any(|check| check.id == "parity"
-            && check.status == CheckStatus::Pass));
+        assert!(report
+            .checks
+            .iter()
+            .any(|check| check.id == "parity" && check.status == CheckStatus::Pass));
     }
 
     #[test]
@@ -1488,10 +1503,7 @@ mod tests {
         facts.parity = None;
         let report = evaluate(&config(), facts, Some(&release()));
         assert!(!report.ok);
-        assert!(report
-            .blockers
-            .iter()
-            .any(|line| line.contains("parity")));
+        assert!(report.blockers.iter().any(|line| line.contains("parity")));
     }
 
     #[test]
@@ -1559,12 +1571,17 @@ mod tests {
         let report = evaluate(&config(), facts, Some(&release()));
         // TLS is missing in this fixture, so the report fails for that reason only; every other
         // local read (binaries, parity, schema, disk) worked.
-        assert!(report.blockers.iter().any(|line| line.contains("missing or empty")));
+        assert!(report
+            .blockers
+            .iter()
+            .any(|line| line.contains("missing or empty")));
         assert!(!report
             .blockers
             .iter()
             .any(|line| line.contains("release.binaries")));
-        assert!(report.checks.iter().any(|check| check.id == "parity"
-            && check.status == CheckStatus::Pass));
+        assert!(report
+            .checks
+            .iter()
+            .any(|check| check.id == "parity" && check.status == CheckStatus::Pass));
     }
 }

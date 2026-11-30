@@ -64,7 +64,9 @@ use url::Url;
 use uuid::Uuid;
 
 use pg_domain_auth::Principal;
-use pg_egress::{EgressError, EgressPolicy, HostAllowlist, ResolvedTarget, Resolver, SystemResolver};
+use pg_egress::{
+    EgressError, EgressPolicy, HostAllowlist, ResolvedTarget, Resolver, SystemResolver,
+};
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use pg_objstore::{
     build_storage_key, decrypt_pgos1, detect_mime, retention_until, seal_pgos1, validate_stage,
@@ -8441,7 +8443,10 @@ async fn dispatch_filing(
     };
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert(USER_AGENT, HeaderValue::from_static("PaymentGateway-Filing/1"));
+    headers.insert(
+        USER_AGENT,
+        HeaderValue::from_static("PaymentGateway-Filing/1"),
+    );
     if let (Some(name), Some(secret)) = (auth_header_name, secret) {
         match filing_auth_header(name, secret) {
             Ok((name, value)) => {
@@ -9534,7 +9539,10 @@ mod tests {
         assert!(target.secure);
         assert_eq!(target.port, 443);
         assert_eq!(target.addresses.len(), 2);
-        assert_eq!(target.pinned, FILING_PUBLIC_V4.parse().expect("ip"));
+        assert_eq!(
+            target.pinned,
+            FILING_PUBLIC_V4.parse::<std::net::IpAddr>().expect("ip")
+        );
         assert_eq!(target.host_header(), "fiu.gov.ly");
         assert_eq!(target.tls_server_name(), Some("fiu.gov.ly"));
         assert_eq!(
@@ -9544,9 +9552,7 @@ mod tests {
         // The request URL keeps the original host name; only the socket peer is pinned.
         assert_eq!(target.url.host_str(), Some("fiu.gov.ly"));
         assert_eq!(
-            filing_request_url(&target)
-                .expect("request url")
-                .host_str(),
+            filing_request_url(&target).expect("request url").host_str(),
             Some("fiu.gov.ly")
         );
         assert!(build_filing_client(&target, Duration::from_secs(5)).is_ok());
@@ -9555,8 +9561,7 @@ mod tests {
     #[test]
     fn a_trailing_root_dot_is_normalised_so_the_pin_matches_the_dialled_name() {
         let endpoint = filing_url("https://fiu.gov.ly./reports");
-        let resolver =
-            pg_egress::StaticResolver::new().with("fiu.gov.ly", &[FILING_PUBLIC_V4]);
+        let resolver = pg_egress::StaticResolver::new().with("fiu.gov.ly", &[FILING_PUBLIC_V4]);
         let target = filing_target(&endpoint, &resolver).expect("target");
         assert_eq!(target.host, "fiu.gov.ly");
         let url = filing_request_url(&target).expect("request url");
@@ -9584,8 +9589,8 @@ mod tests {
             );
         }
         // One non-public answer refuses the whole name.
-        let resolver = pg_egress::StaticResolver::new()
-            .with("fiu.gov.ly", &[FILING_PUBLIC_V4, "127.0.0.1"]);
+        let resolver =
+            pg_egress::StaticResolver::new().with("fiu.gov.ly", &[FILING_PUBLIC_V4, "127.0.0.1"]);
         assert_eq!(
             filing_target(&endpoint, &resolver).expect_err("mixed answer"),
             "A filing endpoint must be a public HTTPS address"
@@ -9601,7 +9606,9 @@ mod tests {
             fn resolve(&self, _host: &str) -> Result<Vec<std::net::IpAddr>, EgressError> {
                 let call = self.calls.fetch_add(1, Ordering::SeqCst);
                 let address = if call == 0 {
-                    FILING_PUBLIC_V4.parse().expect("public")
+                    FILING_PUBLIC_V4
+                        .parse::<std::net::IpAddr>()
+                        .expect("public")
                 } else {
                     "127.0.0.1".parse().expect("loopback")
                 };
@@ -9614,7 +9621,12 @@ mod tests {
         let endpoint = filing_url("https://fiu.gov.ly/reports");
         let target = filing_target(&endpoint, &resolver).expect("target");
         assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(target.pinned, FILING_PUBLIC_V4.parse().expect("public"));
+        assert_eq!(
+            target.pinned,
+            FILING_PUBLIC_V4
+                .parse::<std::net::IpAddr>()
+                .expect("public")
+        );
     }
 
     #[test]
@@ -9625,7 +9637,9 @@ mod tests {
         impl Resolver for CountingResolver {
             fn resolve(&self, _host: &str) -> Result<Vec<std::net::IpAddr>, EgressError> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![FILING_PUBLIC_V4.parse().expect("public")])
+                Ok(vec![FILING_PUBLIC_V4
+                    .parse::<std::net::IpAddr>()
+                    .expect("public")])
             }
         }
         let resolver = CountingResolver {
