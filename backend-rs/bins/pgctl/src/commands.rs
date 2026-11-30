@@ -124,6 +124,7 @@ pub fn execute(cli: &Cli) -> Report {
             run_plan(cli, &path)
         }
         Command::Provision { command } => crate::commands_provision::run(cli, command),
+        Command::Db { command } => crate::commands_ops::run_db(cli, command),
         Command::Hosts { command } => crate::commands_ops::run_hosts(cli, command),
         Command::Service { command } => crate::commands_ops::run_service(cli, command),
         Command::Deploy(args) => crate::commands_release::run_deploy(cli, args),
@@ -755,11 +756,12 @@ DATABASE_URL=\"postgresql://gw_core_user:Kf9mQ2vLx7@10.0.0.21:5432/payment_gatew
     }
 
     #[test]
-    fn unimplemented_commands_exit_with_the_precondition_code() {
-        // `local up` remains a documented precondition (no per-service config.env/supervisor yet).
+    fn implemented_commands_do_not_claim_they_are_missing() {
+        // `local up` is implemented; without a document it asks for one instead of claiming the
+        // feature is missing.
         let report = execute(&cli(&["pgctl", "local", "up"]));
         assert_eq!(report.exit, EXIT_PRECONDITION);
-        assert!(report.stderr[0].contains("not implemented"), "{report:?}");
+        assert!(report.stderr[0].contains("needs a document"), "{report:?}");
         // `lab` and `stress` are implemented: without a document they are usage/config errors,
         // never the "not implemented" precondition.
         for args in [vec!["pgctl", "lab", "run"], vec!["pgctl", "stress", "list"]] {

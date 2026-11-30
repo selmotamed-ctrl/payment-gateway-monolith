@@ -79,7 +79,11 @@ pub async fn handle(
     let method = req.method().as_str().to_owned();
     let path = req.path().to_owned();
     let query = req.query_string().to_owned();
+    let logged_method = method.clone();
+    let logged_path = path.clone();
+    let logged_query = query.clone();
     let headers = convert_headers(req.headers());
+    let actor = crate::access_log::actor_of(&headers);
     let peer = req
         .peer_addr()
         .map(|address| address.ip())
@@ -109,7 +113,15 @@ pub async fn handle(
                 response.set_header(&name, &value);
             }
             response.finalize(&state.config.cors, origin);
-            return response.into_http();
+            return finish(
+                response,
+                &request_id,
+                &logged_method,
+                &logged_path,
+                &logged_query,
+                started,
+                actor.as_deref(),
+            );
         }
     }
 
@@ -140,7 +152,15 @@ pub async fn handle(
             &request.path,
         ) {
             refusal.finalize(&state.config.cors, None);
-            return refusal.into_http();
+            return finish(
+                refusal,
+                &request_id,
+                &logged_method,
+                &logged_path,
+                &logged_query,
+                started,
+                actor.as_deref(),
+            );
         }
         request.upload_admitted = true;
     }
@@ -150,37 +170,95 @@ pub async fn handle(
         if content_length.is_some_and(|declared| declared > cap) {
             let mut refusal = EdgeResponse::from_error(&too_large(&request, policy));
             refusal.finalize(&state.config.cors, None);
-            return refusal.into_http();
+            return finish(
+                refusal,
+                &request_id,
+                &logged_method,
+                &logged_path,
+                &logged_query,
+                started,
+                actor.as_deref(),
+            );
         }
         match read_body(payload, cap).await {
             Ok(body) => request.body = body,
             Err(ReadError::TooLarge) => {
                 let mut refusal = EdgeResponse::from_error(&too_large(&request, policy));
                 refusal.finalize(&state.config.cors, None);
-                return refusal.into_http();
+                return finish(
+                    refusal,
+                    &request_id,
+                    &logged_method,
+                    &logged_path,
+                    &logged_query,
+                    started,
+                    actor.as_deref(),
+                );
             }
             Err(ReadError::Payload(error)) => {
                 warn!(error = %error, "request body read failed");
                 let mut refusal = EdgeResponse::from_error(&EdgeApiError::bad_request_body());
                 refusal.finalize(&state.config.cors, None);
-                return refusal.into_http();
+                return finish(
+                    refusal,
+                    &request_id,
+                    &logged_method,
+                    &logged_path,
+                    &logged_query,
+                    started,
+                    actor.as_deref(),
+                );
             }
         }
     }
 
     let head = request.method == "HEAD";
-    let mut response = crate::app::serve(&state, request).await;
+    let mut response =
+        crate::app::serve_with_request_id(&state, request, Some(request_id.clone())).await;
     if head {
         // Express sends the GET headers without a body for HEAD.
         response.body = ResponseBody::Bytes(Vec::new());
     }
-    let status = response.status;
-    let duration_ms = started.elapsed().as_millis();
-    if status >= 500 {
-        warn!(request_id = %request_id, method = %req.method(), path = %req.path(), status, duration_ms, "request failed");
-    } else {
-        info!(request_id = %request_id, method = %req.method(), path = %req.path(), status, duration_ms, "request");
-    }
+    finish(
+        response,
+        &request_id,
+        &logged_method,
+        &logged_path,
+        &logged_query,
+        started,
+        actor.as_deref(),
+    )
+}
+
+/// Echo the request id, emit the access-log line and render the response.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    mut response: EdgeResponse,
+    request_id: &str,
+    method: &str,
+    path: &str,
+    query: &str,
+    started: std::time::Instant,
+    actor: Option<&str>,
+) -> HttpResponse {
+    // Exactly one request-id header, even if a handler or relay produced one already.
+    response
+        .headers
+        .retain(|(name, _)| !name.eq_ignore_ascii_case(crate::access_log::REQUEST_ID_HEADER));
+    response.set_header(crate::access_log::REQUEST_ID_HEADER, request_id);
+    let upstream = response
+        .header(crate::access_log::UPSTREAM_HEADER)
+        .map(str::to_owned);
+    crate::access_log::record(&crate::access_log::AccessRecord {
+        request_id,
+        method,
+        path,
+        query,
+        status: response.status,
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        actor_id: actor,
+        upstream: upstream.as_deref(),
+    });
     response.into_http()
 }
 
@@ -237,5 +315,28 @@ mod tests {
         source.append(name, "b=2".parse().expect("value"));
         let converted = convert_headers(&source);
         assert_eq!(converted.get_all("cookie").iter().count(), 2);
+    }
+
+    #[test]
+    fn finish_echoes_the_request_id_exactly_once() {
+        let mut response = EdgeResponse::json(200, &serde_json::json!({}));
+        response.set_header("x-request-id", "stale");
+        response.set_header("x-pg-served-by", "core-1");
+        let http = finish(
+            response,
+            "req-1",
+            "GET",
+            "/health",
+            "",
+            std::time::Instant::now(),
+            None,
+        );
+        assert_eq!(
+            http.headers()
+                .get("x-request-id")
+                .and_then(|value| value.to_str().ok()),
+            Some("req-1")
+        );
+        assert_eq!(http.headers().get_all("x-request-id").count(), 1);
     }
 }

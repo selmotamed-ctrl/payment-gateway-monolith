@@ -3,7 +3,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { verifyFixture, type DbFixtureManifest } from "./db-fixture";
+import {
+  DB_SMOKE_DIR,
+  parsePlainDumpListing,
+  verifyFixture,
+  type DbFixtureManifest,
+} from "./db-fixture";
 
 const tempDirs: string[] = [];
 
@@ -53,5 +58,62 @@ describe("db fixture manifest", () => {
     const bytes = Buffer.from("dump");
     fs.writeFileSync(path.join(dir, "compact.json"), JSON.stringify(manifest(bytes), null, 2));
     expect(() => verifyFixture(dir)).toThrow("PARITY_FIXTURE_DUMP_MISSING");
+  });
+});
+
+describe("plain dump listing", () => {
+  test("accepts INSERT and COPY data blocks", () => {
+    const listing = parsePlainDumpListing(
+      [
+        "CREATE TABLE public.alpha (id integer);",
+        "CREATE TABLE public.beta (id integer);",
+        "CREATE VIEW public.gamma AS SELECT 1;",
+        "COPY public.alpha (id) FROM stdin;",
+        "INSERT INTO public.beta (id) VALUES (1);",
+      ].join("\n"),
+    );
+    expect(listing).toEqual({ tableCount: 2, viewCount: 1, dataTables: ["alpha", "beta"] });
+  });
+});
+
+describe("committed db-smoke fixture (P0-T11)", () => {
+  test("the checksum and restore listing match the committed dump", () => {
+    const fixture = verifyFixture(DB_SMOKE_DIR);
+    expect(fixture.format).toBe("pg_dump-plain");
+    expect(fixture.name).toBe("compact.sql");
+    expect(fixture.bytes).toBeLessThan(5 * 1024 * 1024);
+    expect(fixture.schemaVersion).toBe("46");
+    expect(fixture.seededProfile).toBe("COMPACT-SLICE");
+    expect(fixture.tableCount).toBeGreaterThan(150);
+    expect(fixture.dataTables).toContain("merchants");
+    expect(fixture.dataTables).toContain("payment_links");
+    expect(fixture.dataTables).toContain("system_execution_plane");
+  });
+
+  test("a changed data table listing is rejected", () => {
+    const dir = tempDir();
+    const sql = [
+      "CREATE TABLE public.one (id integer);",
+      "CREATE VIEW public.v AS SELECT 1;",
+      "INSERT INTO public.one VALUES (1);",
+    ].join("\n");
+    const bytes = Buffer.from(sql);
+    fs.writeFileSync(path.join(dir, "compact.sql"), bytes);
+    const fixture: DbFixtureManifest = {
+      ...manifest(bytes),
+      name: "compact.sql",
+      format: "pg_dump-plain",
+      tableCount: 1,
+      viewCount: 1,
+      dataTables: ["one"],
+    };
+    fs.writeFileSync(path.join(dir, "compact.json"), JSON.stringify(fixture, null, 2));
+    expect(verifyFixture(dir).dataTables).toEqual(["one"]);
+
+    fs.writeFileSync(
+      path.join(dir, "compact.json"),
+      JSON.stringify({ ...fixture, dataTables: ["other"] }, null, 2),
+    );
+    expect(() => verifyFixture(dir)).toThrow("PARITY_FIXTURE_TABLE_LIST_MISMATCH");
   });
 });

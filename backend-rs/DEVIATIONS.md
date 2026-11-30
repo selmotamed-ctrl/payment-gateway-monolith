@@ -38,11 +38,10 @@ build-environment or internal-representation choices.
 - Date / task: 2026-11-28 / P0/P1; rewritten 2026-11-29
 - TS source: `core-back/api/**`, edges, fake rails, backup daemon.
 - What the plan said: each route registered through the policy macro.
-- What Rust does: `tools/parity/status.json` reports 1,150 ported and 2 deferred routes with none
-  scaffold or todo, and every one is registered through `pg_http::policy::Policy`. A path outside
-  the inventory answers the same `404 Cannot <METHOD> <path>` page as Express; the old
-  prefix-based `501 NOT_IMPLEMENTED_ROUTE` fallback was removed. A deferred handler still answers
-  its own precise 501 (the derived AML sample-context variants).
+- What Rust does: `tools/parity/status.json` reports 1,152 ported and 0 deferred routes with none
+  scaffold or todo. Every core route is registered through `pg_http::policy::Policy` (the edges use
+  their own route tables). A path outside the inventory answers the same `404 Cannot <METHOD>
+  <path>` page as Express; the old prefix-based `501 NOT_IMPLEMENTED_ROUTE` fallback was removed.
 - Item / approval: n/a — parity restored; the fallback no longer distinguishes a prefix.
 
 ## DEV-005 `SslMode` wrapper in `pg-db`
@@ -52,13 +51,13 @@ build-environment or internal-representation choices.
   `PgSslMode` implements neither `PartialEq` nor `Eq`. `connect_options()` maps it to sqlx.
 - Item / approval: n/a — representation only; the URL semantics are unchanged and tested.
 
-## DEV-006 `pg-workers` registers 24 of the 28 workers
-- Date / task: 2026-11-28 / P6-T01; rewritten 2026-11-29
-- What Rust does: the runtime registers 24 of the 28 `productionRuntime.ts` workers across the base,
-  six compliance and five lifecycle families, with production inquiry and screening ports for the
-  sweeper and poll worker. The remaining four are monitor/verification adapters that are still
-  missing: the credential verifier, the route-health credential probe, and the backup/object-storage/
-  communication/certificate monitor checks.
+## DEV-006 `pg-workers` registers all 28 workers
+- Date / task: 2026-11-28 / P6-T01; rewritten 2026-11-30
+- What Rust does: the runtime registers all 28 `productionRuntime.ts` worker classes: the 17 base
+  names (including `AuditShipperWorker`), six compliance workers and six lifecycle registrations,
+  with `AuditShipperWorker` shared by the base and lifecycle lists. The credential verifier,
+  credential-aware route-health probe and the backup/object-storage/communication/certificate/
+  KYB-backlog monitor adapters are wired in `worker_ports::{credentials,monitoring}`.
 - Item / approval: n/a — the worker registration count is tracked in `PARITY.md`.
 
 ## DEV-007 Ledger scenarios are 18, not 17
@@ -121,11 +120,11 @@ build-environment or internal-representation choices.
 ## DEV-013 Token-cache margin and deterministic jitter
 - Date / task: 2026-11-28 / P5-T02
 - TS source: `ApiConsumer.ts` token cache
-- What Rust does: default refresh margin 60 s (task instruction; `TokenCache::TS_MARGIN_MS` keeps
-  the TS 30 s), and jitter is deterministic FNV-1a over the cache key instead of `Math.random`.
-  A restart therefore does not move the refresh point.
-- Item / approval: n/a for jitter; the 60 s margin is a hardening choice to confirm against TS
-  during P5-T02 parity (the TS value wins if a golden vector pins it).
+- What Rust does: `EgressConfig` (the production path) sets `token_margin_ms` to
+  `TokenCache::TS_MARGIN_MS` (30 s), matching `ApiConsumer.ts`; `TokenCache::DEFAULT_MARGIN_MS` is
+  the same 30 s value. Jitter is deterministic FNV-1a over the cache key instead of `Math.random`,
+  so a restart does not move the refresh point.
+- Item / approval: n/a — the wire cadence matches TS; only the jitter implementation differs.
 
 ## DEV-014 `pg-edge` cookie decision returns the caller Authorization verbatim
 - Date / task: 2026-11-28 / P2-T02
@@ -204,8 +203,10 @@ build-environment or internal-representation choices.
 - Date / task: 2026-11-28 / P8-T03
 - TS source: `core-back/engine/compliance/reporting/xsdCompiler.ts`
 - What Rust does: allows element/sequence/choice/attribute/simpleType and rejects
-  DTD/ENTITY/include/import; `xs:pattern` is not enforced (no regex dependency) and inside
-  `xs:choice` per-child `minOccurs` is not enforced (the exactly-one rule is). No arbitrary XSD
+  DTD/ENTITY/include/import; `xs:pattern` is translated into an anchored `regex` program (the
+  supported subset is documented in `crates/pg-compliance/src/xml.rs`) and a pattern outside it
+  fails closed with a validation issue. Inside `xs:choice` every child's own `minOccurs`/
+  `maxOccurs` is enforced, and the exactly-one-emitted rule is unchanged. No arbitrary XSD
   execution is possible.
 - Item / approval: n/a — a stricter, smaller language; FIU XSD confirmation remains the gate.
 
@@ -226,18 +227,15 @@ build-environment or internal-representation choices.
   do not exist in the TS planner (4010/4015 is the D2 Rust-coexistence listener).
 - Item / approval: n/a — TS wins.
 
-## DEV-026 `pgctl config import` maps 86 of the 282 keys in this first pass
-- Date / task: 2026-11-28 / D0-T02
+## DEV-026 `pgctl config import` maps every example key
+- Date / task: 2026-11-28 / D0-T02; rewritten 2026-11-30
 - TS source: `deploy/deploy.env.example`
-- What Rust does: imports 86 keys, keeps 115 unmapped keys in `[extra]` with `UNMAPPED` warnings,
-  extracts 23 secret names as `secret:<name>` references and never returns secret values. The full
-  282-key map and `secrets.age` writing remain D0-T02 work.
+- What Rust does: the importer maps every key of the 268-key `deploy/deploy.env.example` into a
+  typed field; `UNTYPED_ALLOW_LIST` is empty and the example produces no `[extra]` entries. Unknown
+  future keys still land in `[extra]` with an `UNMAPPED` warning, so nothing is dropped silently.
+  Secrets are extracted as `secret:<name>` references and never returned; `secrets.age` is written
+  by `pgctl secrets encrypt` (DEV-094).
 - Item / approval: n/a — lossless: nothing is dropped silently.
-- UPDATE (2026-11-29): the importer now covers most of the example's 268 keys; 97 keys have no typed
-  home and stay in `[extra]` with `UNMAPPED` warnings (`UNMAPPED_BASELINE` in
-  `crates/pg-deploy-config/src/import_env.rs`). Secrets are still extracted as `secret:<name>`
-  references; `secrets.age` is not written (the store is a 0600 file, see
-  `bins/pgctl/src/secrets.rs`).
 
 ## DEV-027 pgctl config models each edge separately
 - Date / task: 2026-11-28 / D0-T01
@@ -255,7 +253,7 @@ build-environment or internal-representation choices.
 - Date / task: 2026-11-28 / P0-T10; rewritten 2026-11-29
 - What Rust does: `tools/parity/parity-md.ts` maps every route in the TS inventory to
   `live-rs|ported|scaffold|deferred|todo` from `tools/parity/status.json` and fails if a status is
-  missing or the markdown is stale. The current ledger is 1,150 ported, 2 deferred, 0 scaffold and
+  missing or the markdown is stale. The current ledger is 1,152 ported, 0 deferred, 0 scaffold and
   0 todo; no route is `live-rs` because nothing is deployed yet. The hand-written `PARITY.md`
   remains the narrative.
 - Item / approval: n/a — tooling.
@@ -290,12 +288,15 @@ build-environment or internal-representation choices.
   table/pools, not duplicate edge processes.
 - Item / approval: n/a — chapter 7 only defines core coexistence ports.
 
-## DEV-034 Zero-downtime socket handoff is not implemented
-- Date / task: 2026-11-28 / D3-T03
-- What Rust does: units document `SO_REUSEPORT` and a 15 s drain, but the listener option and the
-  `@next` dual-instance handoff are a service-code change, not yet implemented. Rollback/watch and
-  release history exist.
-- Item / approval: n/a — D3-T02 remains open.
+## DEV-034 Zero-downtime socket handoff is planned but the listener is not implemented
+- Date / task: 2026-11-28 / D3-T03; rewritten 2026-11-30
+- What Rust does: `pgctl` now has the `@next` handoff planner/executor (`release/handoff.rs`,
+  `pg-deploy-plan::systemd::render_handoff_units`) and the units set `PGCTL_LISTEN_REUSE_PORT=1`
+  and a private readiness port. The service binaries do not read those variables yet: the ntex
+  listener has no `SO_REUSEPORT` option and no readiness listener, so starting `@next` beside the
+  current instance would fail with `EADDRINUSE`. Rollback/watch and release history exist.
+- Item / approval: n/a — the handoff stays unusable until the listener/readiness half lands; until
+  then a single-node deploy is a plain restart (GAP-039).
 
 ## DEV-035 Generated enum `sqlx(type_name)` values are quoted
 - Date / task: 2026-11-28 / P3/P6
@@ -332,11 +333,11 @@ build-environment or internal-representation choices.
   `cert_expiry` needs a reader to be wired by the runtime. Communication readiness opens a case but
   does not fan out `COMMUNICATION_ALERT` notices yet (P6-T04).
 - Item / approval: n/a.
-- UPDATE (2026-11-29): Redis is now wired, and the backup, communication and object-storage checks
-  exist in `pg-workers` but are not added by `create_standard_platform_checks`. The certificate
-  reader is still `None` (no X.509 reader adapter in `core-rs`), the credential verifier is `None`
-  and the route-health probe has no credential checker. Communication readiness still opens a case
-  without fanning out `COMMUNICATION_ALERT` notices.
+- UPDATE (2026-11-30): `worker_ports::monitoring` registers the certificate (PEM reader), backup,
+  communication (including the `COMMUNICATION_ALERT` staff notices), object-storage and KYB-backlog
+  checks; Redis is wired. The credential verifier and the credential-aware route probe are also
+  wired. The only remaining notice difference is the address-only `PLATFORM_ALERT_SMS`/
+  `PLATFORM_ALERT_EMAIL` fallback (see DEV-100).
 
 ## DEV-040 Core `admin/auth/me` is authenticated in both stacks
 - Date / task: 2026-11-28 / P3-T08; rewritten 2026-11-29
@@ -384,13 +385,15 @@ build-environment or internal-representation choices.
 - The first Rust pass defaulted to 4100 from the task prompt; corrected to the TS default 4104. Deploys
   set `PORT` explicitly, but local runs now match TS.
 
-## DEV-046 Fake Rails transport limitations
-- Date / task: 2026-11-28 / P9-T01; rewritten 2026-11-29
-- What Rust does: webhook delivery now supports HTTP and HTTPS (the HTTPS path uses pinned `curl`
-  with `--proto =https`); `RSA_SHA256` signing uses the `openssl` CLI and no longer answers 501.
-  Remaining differences: `SOCKET_RESET` closes with 499/`Connection: close` instead of a true TCP
-  RST; business dates are fixed UTC+2 Tripoli; the login limiter keys on the transport peer and does
-  not trust `X-Forwarded-For`.
+## DEV-046 Fake Rails transport and business-time limitations
+- Date / task: 2026-11-28 / P9-T01; rewritten 2026-11-30
+- What Rust does: webhook delivery supports HTTP and HTTPS (the HTTPS path uses pinned `curl`
+  with `--proto =https`); `RSA_SHA256` signing uses the `openssl` CLI; `SOCKET_RESET_MID_STREAM`
+  terminates the connection through `req.io().terminate()` (a real transport abort, not a 499
+  response); `FAKE_RAILS_TIMEZONE` is honoured for `Africa/Tripoli` (DST-aware) and `UTC` and any
+  other IANA zone is refused at boot; the login limiter uses the trusted-proxy-resolved client IP
+  (`FAKE_RAILS_TRUST_PROXY`/`TRUSTED_PROXY_CIDRS`). The only remaining difference is the two-zone
+  business calendar (TS accepts any IANA zone).
 - Item / approval: n/a — documented in `bins/fake-rails-rs/README.md`.
 
 ## DEV-047 Fake Rails statement XLSX writes numeric amount and fee cells
@@ -408,15 +411,17 @@ build-environment or internal-representation choices.
   when the root manifest next changes.
 - Item / approval: n/a — build/tooling.
 
-## DEV-049 Backup S3/MinIO and SSH/rclone vault tiers are implemented
-- Date / task: 2026-11-28 / P9-T02; rewritten 2026-11-29
+## DEV-049 Backup S3/MinIO, SSH/rclone and wal-g/barman tiers are implemented
+- Date / task: 2026-11-28 / P9-T02; rewritten 2026-11-30
 - What Rust does: `s3_store.rs` performs path-style S3/MinIO requests with an in-process SigV4
   signer and the `curl` CLI for transport (the secret never appears on the command line).
   `ssh_vault.rs` implements the `user@host:/path` rsync tier and `rclone:` remotes with remote
-  SHA-256 verification. Local filesystem tiers remain complete, and an unconfigured tier fails
-  closed with `S3_NOT_CONFIGURED`/`SSH_VAULT_NOT_PORTED` only as a health placeholder.
-  `wal-g`/`barman` are explicit configuration errors, never silently emulated.
-- Item / approval: n/a — both tiers are covered by `s3_store`/`ssh_vault` tests.
+  SHA-256 verification. Local filesystem tiers remain complete. `create_backup_engine` now builds
+  `pg-native`, `wal-g` and `barman`; the two alternate engines drive the configured binaries through
+  `tokio::process` with the TS argument sets. `build_repository` uses the real S3/SSH stores when
+  configured and fails closed with "no backup storage tier is configured" when none is.
+- Item / approval: n/a — all three engines and both remote tiers are covered by tests; a live
+  WAL-G/Barman host run remains a lab action.
 
 ## DEV-050 Backup daemon runs a continuous `pg_receivewal` supervisor
 - Date / task: 2026-11-28 / P9-T02; rewritten 2026-11-29
@@ -439,26 +444,30 @@ build-environment or internal-representation choices.
   malformed percent escapes map to `400 BAD_REQUEST`; the request log uses tracing fields.
 - Item / approval: n/a — TS parity; brotli now supported.
 
-## DEV-052 Edge responses do not echo x-request-id
-- Date / task: 2026-11-28 / P2-T03..05
+## DEV-052 Edge request-id echo differs by edge
+- Date / task: 2026-11-28 / P2-T03..05; rewritten 2026-11-30
 - TS source: `*/lib/requestLogger/index.ts` resolves and forwards the id but never sets a response
   header (chapter 2 §2 says edges echo it).
-- What Rust does: forwards and logs the resolved id; does not add the response header (TS wins).
-  The core still echoes `x-request-id`.
-- Item / approval: n/a — chapter 2 stale; fix the chapter or add an S-item to both implementations.
+- What Rust does: admin-edge now echoes the resolved `x-request-id` and writes the structured
+  access log (`bins/admin-edge/src/access_log.rs`); merchant-edge has the same access-log module but
+  does not call `apply_request_id`/`record` yet, and checkout-edge keeps the TS behaviour (forward
+  and log only). The core still echoes `x-request-id`.
+- Item / approval: n/a — the remaining merchant/checkout difference is tracked here; chapter 2 is
+  stale for checkout.
 
 ## DEV-053 Admin edge relays bytes and parses bodies after LAN/auth
 - Date / task: 2026-11-28 / P2-T05
 - What Rust does: response bodies are relayed byte-for-byte instead of JSON re-serialisation;
   multipart is hand-parsed after the LAN/auth limiters (so an unauthenticated upload is refused
-  before buffering); query parsing is flat (no qs bracket syntax); no access-log sink or coloured
-  request line; one shared reqwest pool instead of per-node agents; HEAD/OPTIONS differences;
-  no IPv6 /56 grouping or `RateLimit-*` headers; `x-request-id` forwarded but not echoed (TS).
-- Item / approval: n/a — all routes are served; access-log sink arrives with S-OPS-01.
-- UPDATE (2026-11-29): the IPv6 `/56` limiter grouping and the `RateLimit-*`/`Retry-After` headers
-  are now implemented in all three edges (`limits.rs`), matching `express-rate-limit`. The flat
-  query parser, the missing access-log sink, the single reqwest pool and the HEAD/OPTIONS details
-  remain.
+  before buffering); query parsing is flat (no qs bracket syntax); one shared reqwest pool instead
+  of per-node agents; HEAD/OPTIONS differences; `x-request-id` forwarded (admin echoes it).
+- Item / approval: n/a — all routes are served; admin-edge has the access-log sink, merchant-edge
+  still needs it (DEV-053 update).
+- UPDATE (2026-11-30): admin-edge now writes the structured access log and echoes `x-request-id`;
+  merchant-edge has the module and relays `RateLimit-*`/`Retry-After` but does not yet call
+  `apply_request_id`/`record`. The IPv6 `/56` limiter grouping and the `RateLimit-*`/`Retry-After`
+  headers are implemented in all three edges (`limits.rs`), matching `express-rate-limit`. The flat
+  query parser, the merchant access-log sink and the HEAD/OPTIONS details remain.
 
 ## DEV-074 Gateway egress error codes are an `API_*` family
 - Date / task: 2026-11-28 / P5-T02
@@ -636,18 +645,18 @@ build-environment or internal-representation choices.
 - What Rust does: `db/audit/migrations/20261129130000_audit_database_bootstrap` plus
   `20261129130100_audit_integrity` and the matching `db/log` pair own the DDL;
   `core-rs migrate audit deploy|status` and `migrate log deploy|status` run them through a separate
-  `schema_migrations` table (never Prisma's). The planner no longer renders inline SQL steps. Both
-  tiers normally share `pgw_owner`, so they must use one owner password reference; the planner
-  rejects two different references when both are present.
+  `schema_migrations` table (never Prisma's). The plan no longer carries the audit/log DDL as an
+  inline SQL step. Both tiers normally share `pgw_owner`, so they must use one owner password
+  reference; the planner rejects two different references when both are present.
 - Item / approval: n/a — P10-T02 is complete.
 
 ## DEV-072 Provisioner execution converges hosts through D5
 - Date / task: 2026-11-28 / D5-T01..T05; rewritten 2026-11-29
 - What Rust does: `pgctl provision plan` prints the JSON plan; `--execute` and `provision apply`
   converge it through `provision_exec`: host-key-pinned SSH, hash-verified uploads, secrets from the
-  0600 store, fact probes, convergence markers and a fail-closed stop on the first error. nftables
-  (`firewall plan|apply|verify`) and `local status|smoke` are implemented; `secrets.age` is still a
-  plain 0600 store because `age` is not a workspace dependency.
+  age v1 store (or the legacy 0600 plaintext store), fact probes, convergence markers and a
+  fail-closed stop on the first error. nftables (`firewall plan|apply|verify`) and
+  `local status|smoke` are implemented.
 - Item / approval: n/a — the D5 planner/executor split is complete; a live multi-host run is a lab
   action.
 
@@ -687,9 +696,11 @@ build-environment or internal-representation choices.
   append the same `audit_log`/`audit_outbox` rows as TS. Report-engine transcript and a few
   authoring artefacts are deferred with explicit 501s.
 - Item / approval: n/a — same successful responses, no 500 for caller input.
-- UPDATE (2026-11-29): the report-engine transcript and authoring routes are ported (only the
-  derived report-context sample remains deferred, see DEV-089); the replica router is still
-  `pools.main` for these reads.
+- UPDATE (2026-11-30): the report-engine transcript and authoring routes, including the derived
+  report-context samples (DEV-089/DEV-101), are ported. Replica-safe reads use
+  `routes::common::read_pool` (`ReplicaRouter`, 2,000 ms lag or `x-pg-min-lsn`); reads that must
+  observe the caller's write still use `pools.main`, and the TypeScript routes also read the primary
+  Prisma client, so this is not an observable difference.
 
 ## DEV-077 Flow adapters use worker_cursors and keep egress statuses as responses
 - Date / task: 2026-11-28 / P5-T05
@@ -849,14 +860,14 @@ build-environment or internal-representation choices.
   are real.
 - Item / approval: n/a — same report for the same input; no scenario is fabricated.
 
-## DEV-089 Only the derived report-context samples remain deferred
-- Date / task: 2026-11-29 / P7/P8; rewritten 2026-11-29
+## DEV-089 Derived report-context samples are implemented
+- Date / task: 2026-11-29 / P7/P8; rewritten 2026-11-30
 - What Rust does: gateway AI transcript/spec verify/import, credential/route probes, report asset
-  ZIPs, XSD authoring/compile/simulate, regulatory XML/XLSX/DOCX output and the mock gateway are all
-  mounted; `tools/parity/status.json` reports 1,150 ported routes and 2 deferred (the core route and
-  its admin-edge forward for `POST /report-schemas/:id/sample-context`). That route returns the
-  stored `SCHEMA` sample; the derived `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` sources answer
-  `501 REPORT_CONTEXT_BUILDER_NOT_PORTED`. `SERVER_PDF` answers the same TS 501 for that mode.
+  ZIPs, XSD authoring/compile/simulate, regulatory XML/XLSX/DOCX output, the mock gateway and the
+  derived `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` sample contexts are all mounted;
+  `tools/parity/status.json` reports 1,152 ported routes and 0 deferred. The stored `SCHEMA` sample
+  and the derived sources answer the same payloads as TS; `SERVER_PDF` answers the same TS 501 for
+  that mode.
 - Item / approval: n/a — a refused authoring request changes no money, case or audit state.
 
 ## DEV-090 KYB document bytes come from the vault row, not a dropped ciphertext column
@@ -878,14 +889,15 @@ build-environment or internal-representation choices.
   transforms) and renders any schema; PORTAL/PDF/DOCX renderers are separate modules.
 - What Rust does: the four provisional baselines (STR/LTR XML, PSP-M/AML-Q/AML-A XLSX + LTR
   supporting workbook) are rendered by `pg_compliance::baseline` (fixed goAML shape) and
-  `pg_office::render_workbook` (`rust_xlsxwriter`). XML validation is a safe parse plus the
-  provisional-schema state, not a full XSD validation; a DOCX or an unbounded custom schema stores a
-  `NOT_GENERATED` output with an explicit error.
+  `pg_office::render_workbook` (`rust_xlsxwriter`). The scheduled worker now also renders a custom
+  XML schema through `render_custom_xml` and the DOCX narrative through
+  `pg_office::render_regulatory_docx`; a schema that is missing, not compiled or fails validation
+  stores a `NOT_GENERATED` output with an explicit error. XML validation is a safe parse plus the
+  schema state.
 - Item / approval: n/a — the provisional schemas cannot file (`REPORT_SCHEMA_NOT_CONFIRMED`); a
-  confirmed custom schema still needs the generic generator (P8 follow-up).
-- UPDATE (2026-11-29): the DOCX narrative renderer (`pg-office::render_regulatory_docx`) is now used
-  by the manual `generate-output`/authoring routes; only the scheduled baseline worker still stores
-  `NOT_GENERATED` for DOCX, and the generic XSD generator for a confirmed custom schema remains open.
+  confirmed schema is rendered by the same generic generator.
+- UPDATE (2026-11-30): the scheduled worker renders DOCX and custom XML; the earlier
+  `NOT_GENERATED` branches are gone.
 
 ## DEV-092 AuditShipperWorker is a cluster singleton
 - Date / task: 2026-11-29 / P6 AuditShipper
@@ -941,22 +953,22 @@ build-environment or internal-representation choices.
 - What Rust does: `respond`/`fail` take `SELECT … FOR UPDATE` on the adjustment before the conditional state transition, so two concurrent resolutions cannot double-book; the actor is the disabled `system-drafter@payment-gateway.internal` user (never the legacy `SYSTEM_AUTOMATION` literal). Finalize still posts the normal refund scenario with `approval_request_id = NULL`; fail writes `REJECTED` and the audit row without a ledger entry.
 - Item / approval: n/a — same observable states, shorter race window.
 
-## DEV-100 Monitoring adapters use the same checks with two narrow differences
+## DEV-100 Monitoring adapters use the same checks with one narrow difference
 - Date / task: 2026-11-30 / DEV-039 closure
 - TS source: `engine/workers/{platform,backup,communication,objectStorage}MonitorChecks.ts`.
-- What Rust does: registers the certificate (first PEM block only), backup (daemon `/v1/overview` over mTLS), communication (settings + encrypted secrets, same merge rules), object-storage (vault health + scrub/quarantine counts) and KYB-backlog checks. Differences: the communication adapter opens the keyed operator case but does not fan out the `COMMUNICATION_ALERT` notices itself (the case is the durable record); an unconfigured object vault is reported as unhealthy (TS registers the check always too).
+- What Rust does: registers the certificate (first PEM block only), backup (daemon `/v1/overview` over mTLS), communication (settings + encrypted secrets, same merge rules, including the `COMMUNICATION_ALERT` staff notices), object-storage (vault health + scrub/quarantine counts) and KYB-backlog checks. Difference: the address-only `PLATFORM_ALERT_SMS`/`PLATFORM_ALERT_EMAIL` fallback notices are not queued (the staff notices and the keyed case are); an unconfigured object vault is reported as unhealthy (TS registers the check always too).
 - Item / approval: n/a — same check ids, priorities and case keys.
 
 ## DEV-101 Derived report-context samples tolerate legacy inputs
 - Date / task: 2026-11-30 / DEV-089 closure
 - TS source: `api/internal/admin.ts:9500-9556`, `CanonicalReportContext.ts:201-315`.
-- What Rust does: the derived sources call the same canonical builder and PII masker; a non-UUID `sourceId` is treated as "no row" instead of surfacing PostgreSQL's cast error, and the attempt loader omits `payer_phone`/`payer_name` because those columns do not exist in schema.prisma (the TS loader also selects them and fails on PostgreSQL). `REGULATORY_REPORT` decrypts the stored payload, `AML_CASE` loads the case, `PAYMENT_ATTEMPT` loads attempt/merchant/wallet, and the audit row is `REGULATORY_REPORT_SCHEMA_CONTEXT_SAMPLED`.
-- Item / approval: n/a — parity for valid inputs; the TS payer-column bug is fixed in the TS source too.
+- What Rust does: the derived sources call the same canonical builder and PII masker; a non-UUID `sourceId` is treated as "no row" instead of surfacing PostgreSQL's cast error, and the attempt loader omits `payer_phone`/`payer_name` because those columns do not exist in schema.prisma (the TypeScript `loadAttempt` selects no payer columns either, so both sides return null). `REGULATORY_REPORT` decrypts the stored payload, `AML_CASE` loads the case, `PAYMENT_ATTEMPT` loads attempt/merchant/wallet, and the audit row is `REGULATORY_REPORT_SCHEMA_CONTEXT_SAMPLED`.
+- Item / approval: n/a — parity for valid inputs.
 
 ## Deviation audit (2026-11-29)
 
-Every section above was checked against the current tree and the TS/design source. The file has 90
-sections for 89 IDs: DEV-059..DEV-062 have no section, and DEV-090 is used twice (synthetic-seeder
+Every section above was checked against the current tree and the TS/design source. The file has 98
+sections for 97 IDs: DEV-059..DEV-062 have no section, and DEV-090 is used twice (synthetic-seeder
 enrichment and the KYB byte source); the single DEV-090 row below covers both. `Status` is `closed`
 when the claim is resolved or correctly recorded, `open` when a difference remains, and `stale` when
 the text no longer describes the tree. After the audit, the unknown-path `501` fallback was removed
@@ -977,7 +989,7 @@ races.
 | DEV-010 | STALE | stale | `attempts_for_request` ignores the `Idempotency-Key` and matches the TS one-attempt POST rule. |
 | DEV-011 | ACCEPTED | closed | Classification inspects the reqwest source chain; the external code and status stay the TS ones. |
 | DEV-012 | ACCEPTED | closed | A bad core URL is a boot/config error; TS's per-request 502 is unreachable after startup validation. |
-| DEV-013 | ACCEPTED | open | The 60 s refresh margin and deterministic jitter remain; `TokenCache::TS_MARGIN_MS` keeps the 30 s TS value available. |
+| DEV-013 | ACCEPTED | closed | `EgressConfig` uses the TS 30 s margin; only the unused `TokenCache` default differed. Jitter is deterministic. |
 | DEV-014 | ACCEPTED | closed | `CookieDecision::Bearer` forwards the caller Authorization header verbatim. |
 | DEV-015 | ACCEPTED | closed | UUID v4 supplies the CSPRNG bytes; prefixes, length, modulo and hashes are unchanged. |
 | DEV-016 | ACCEPTED | closed | `exp` is checked against one supplied clock; `exp`/`iss`/`aud` presence and the channel check remain. |
@@ -987,7 +999,7 @@ races.
 | DEV-020 | ACCEPTED | closed | `jsonwebtoken` enables the RustCrypto provider in `pg-domain-auth`; the same DEV-001 build constraint. |
 | DEV-021 | ACCEPTED | closed | All 21 search providers are ported; only the design's "20 providers" text was stale. |
 | DEV-022 | ACCEPTED | open | `pg-compliance` still uses a fixed UTC+2 for current periods; historical or DST periods would need `chrono-tz`. |
-| DEV-023 | PARITY GAP | open | The whitelist XSD subset is safe but skips `xs:pattern` and choice-child cardinality, which TS enforces. |
+| DEV-023 | ACCEPTED | closed | `xs:pattern` is translated into a bounded anchored `regex` (untranslatable patterns fail closed) and `xs:choice` enforces each child's occurrence bounds. |
 | DEV-024 | ACCEPTED | open | `spec_hash` still uses the local SHA-256; replacing it with `sha2` is a recorded tidy-up with identical bytes. |
 | DEV-025 | ACCEPTED | closed | Ports match `configSchema.ts`/`hostPlanner.ts`; 4010/4015 are the D2 coexistence listener. |
 | DEV-026 | ACCEPTED | closed | Every key of `deploy.env.example` now has a typed home; `UNTYPED_ALLOW_LIST` is empty and `[extra]` is empty for the example (2026-11-30). |
@@ -1036,7 +1048,7 @@ races.
 | DEV-069 | ACCEPTED | closed | PGDG is the default source; `io_method = auto` renders `worker` and re-renders from the probe. |
 | DEV-070 | ACCEPTED | closed | Synchronous standbys stay opt-in and render `ANY 1 (...)` only when enabled. |
 | DEV-071 | STALE | stale | Audit/log DDL now lives in `db/audit` and `db/log` migrations `20261129130000`/`130100`, run by `core-rs migrate audit` and `migrate log`. |
-| DEV-072 | STALE | stale | `provision --execute` and `provision apply` now converge through D5; `secrets.age` is still a plain 0600 store. |
+| DEV-072 | ACCEPTED | closed | `provision --execute` and `provision apply` converge through D5; `secrets.age` is an age v1 store (DEV-094). |
 | DEV-073 | ACCEPTED | closed | The pgctl-owned PgBouncer unit keeps `KillSignal=SIGINT`/`Type=notify` and adds sandboxing. |
 | DEV-074 | ADDED VALUE | closed | The stable `API_*` family covers errors TS leaves codeless; SSRF/refusal codes are unchanged. |
 | DEV-075 | ADDED VALUE | closed | Per-step persistence, response retention, 3xx mapping and safe `to_number`/`to_int` are deliberate hardening. |

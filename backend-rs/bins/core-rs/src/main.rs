@@ -397,7 +397,11 @@ async fn serve() -> std::io::Result<()> {
         config.background_jobs_drained_externally,
     )
     .map_err(io_err)?;
-    let bind = format!("{}:{}", config.host, config.port);
+    let listener_options = pg_http::net::listener_options_from_env().map_err(io_err)?;
+    pg_http::net::validate_readiness_port(config.port, listener_options).map_err(io_err)?;
+    let host = config.host.clone();
+    let port = config.port;
+    let readiness_release = config.release.clone().unwrap_or_else(|| "dev".to_owned());
     let mtls_required = config.mtls_required;
     let mtls = config.mtls.clone();
     let mtls_reload_seconds = config.mtls_reload_seconds;
@@ -450,21 +454,30 @@ async fn serve() -> std::io::Result<()> {
     .disable_signals()
     .graceful_shutdown_timeout(Seconds(10));
 
+    let listener = pg_http::net::service_listener(&host, port, listener_options.reuse_port)?;
+    let local_address = listener.local_addr()?;
     let server = match &tls {
-        Some(tls) => server.bind_rustls(bind.clone(), &tls.config, SharedCfg::new("core-rs"))?,
-        None => server.bind(bind.clone(), SharedCfg::new("core-rs"))?,
+        Some(tls) => server.listen_rustls(
+            listener,
+            SharedCfg::new("core-rs"),
+            tls.config.as_ref().clone(),
+        )?,
+        None => server.listen(listener, SharedCfg::new("core-rs"))?,
     };
+    if let Some(readiness_port) = listener_options.readiness_port {
+        pg_http::net::spawn_readiness_listener(readiness_port, readiness_release)?;
+    }
     let mut server = server.run();
     let actual_bind = match &tls {
         Some(_) => format!(
-            "{bind} (TLS 1.3, client certificates {})",
+            "{local_address} (TLS 1.3, client certificates {})",
             if mtls_required {
                 "required"
             } else {
                 "optional"
             }
         ),
-        None => bind.clone(),
+        None => local_address.to_string(),
     };
     info!(bind = %actual_bind, "core-rs listening");
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);

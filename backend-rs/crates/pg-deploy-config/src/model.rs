@@ -1693,6 +1693,257 @@ impl Default for Seed {
     }
 }
 
+/// Prometheus listener of the optional monitoring stack (D5-T07).
+pub const PROMETHEUS_PORT: u16 = 9090;
+/// Alertmanager listener.
+pub const ALERTMANAGER_PORT: u16 = 9093;
+/// Grafana listener (loopback or LAN, never public).
+pub const GRAFANA_PORT: u16 = 3000;
+/// `node_exporter` listener.
+pub const NODE_EXPORTER_PORT: u16 = 9100;
+/// `postgres_exporter` listener.
+pub const POSTGRES_EXPORTER_PORT: u16 = 9187;
+/// `redis_exporter` listener (operator-provided binary).
+pub const REDIS_EXPORTER_PORT: u16 = 9121;
+/// Loopback metrics listener of `core-rs` (`METRICS_BIND`, S-OPS-02).
+pub const CORE_METRICS_PORT: u16 = 9600;
+
+/// Alert severity, rendered as the `severity` label of a Prometheus rule.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlertSeverity {
+    /// Paging: the money path or its evidence is at risk.
+    Critical,
+    /// Ticket: degraded, but the money path still settles.
+    Warning,
+    /// Recorded for dashboards and the weekly review.
+    Info,
+}
+
+impl AlertSeverity {
+    /// The label value written to the rule (`critical`, `warning`, `info`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::Warning => "warning",
+            Self::Info => "info",
+        }
+    }
+}
+
+/// One operator-supplied Prometheus alert rule appended to the baseline money-path set.
+///
+/// The baseline set ships with `pgctl` (core down, ledger checkpoint age, outbox backlog, backup
+/// age, WAL lag, open route breakers, shard parity). This table adds site-specific rules without
+/// editing the rendered file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct AlertRuleConfig {
+    /// Alert name (`[A-Za-z_][A-Za-z0-9_]*`, unique among the inline rules).
+    pub name: String,
+    /// PromQL expression; single line, no secret.
+    pub expr: String,
+    /// `for:` of the rule, in seconds (0 renders `0s`).
+    pub for_seconds: u32,
+    /// Severity label.
+    pub severity: AlertSeverity,
+    /// One-line `annotations.summary`.
+    pub summary: String,
+}
+
+impl Default for AlertRuleConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            expr: String::new(),
+            for_seconds: 300,
+            severity: AlertSeverity::Warning,
+            summary: String::new(),
+        }
+    }
+}
+
+/// `[observability.prometheus]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Prometheus {
+    /// Host override; empty uses `[observability] host`.
+    pub host: Option<String>,
+    /// Listener (9090, LAN only).
+    pub port: u16,
+    /// TSDB retention (`15d`, `6h`, `1y`); Prometheus time syntax.
+    pub retention: String,
+    /// `global.scrape_interval` in seconds.
+    pub scrape_interval_seconds: u32,
+    /// `global.evaluation_interval` in seconds.
+    pub evaluation_interval_seconds: u32,
+    /// Port of the loopback `/metrics` listener of `core-rs` (`METRICS_BIND`, S-OPS-02).
+    pub core_metrics_port: u16,
+}
+
+impl Default for Prometheus {
+    fn default() -> Self {
+        Self {
+            host: None,
+            port: PROMETHEUS_PORT,
+            retention: "30d".to_owned(),
+            scrape_interval_seconds: 15,
+            evaluation_interval_seconds: 30,
+            core_metrics_port: CORE_METRICS_PORT,
+        }
+    }
+}
+
+/// `[observability.alertmanager]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Alertmanager {
+    /// Host override; empty uses `[observability] host`.
+    pub host: Option<String>,
+    /// Listener (9093, LAN only).
+    pub port: u16,
+}
+
+impl Default for Alertmanager {
+    fn default() -> Self {
+        Self {
+            host: None,
+            port: ALERTMANAGER_PORT,
+        }
+    }
+}
+
+/// `[observability.grafana]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Grafana {
+    /// Host override; empty uses `[observability] host`.
+    pub host: Option<String>,
+    /// Listener (3000, LAN or loopback, never public).
+    pub port: u16,
+    /// Initial administrator account (`GF_SECURITY_ADMIN_USER`).
+    pub admin_user: String,
+    /// Reference to the administrator password (`secret:<name>`), delivered as a systemd
+    /// credential; never the value.
+    pub admin_password: Option<String>,
+}
+
+impl Default for Grafana {
+    fn default() -> Self {
+        Self {
+            host: None,
+            port: GRAFANA_PORT,
+            admin_user: "admin".to_owned(),
+            admin_password: None,
+        }
+    }
+}
+
+/// `[observability.node_exporter]`: one exporter per host, planned on every host by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct NodeExporter {
+    /// Whether `node_exporter` is deployed.
+    pub enabled: bool,
+    /// Listener (9100).
+    pub port: u16,
+    /// Hosts to place it on (names, addresses or private IPs); empty means every host.
+    pub hosts: Vec<String>,
+}
+
+impl Default for NodeExporter {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: NODE_EXPORTER_PORT,
+            hosts: Vec::new(),
+        }
+    }
+}
+
+/// `[observability.postgres_exporter]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct PostgresExporter {
+    /// Whether `postgres_exporter` is deployed.
+    pub enabled: bool,
+    /// Host override; empty uses the PostgreSQL primary host.
+    pub host: Option<String>,
+    /// Listener (9187).
+    pub port: u16,
+    /// Reference to the read-only DSN (`secret:<name>`), delivered as a systemd credential.
+    pub data_source: Option<String>,
+}
+
+impl Default for PostgresExporter {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            host: None,
+            port: POSTGRES_EXPORTER_PORT,
+            data_source: None,
+        }
+    }
+}
+
+/// `[observability.redis_exporter]`: scrape target of an operator-provided exporter.
+///
+/// `pgctl` does not install this binary in D5-T07 (it is not one of the five managed components),
+/// so it is disabled by default. When enabled, Prometheus scrapes it and `pgctl` opens its port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct RedisExporter {
+    /// Whether the exporter exists and is scraped.
+    pub enabled: bool,
+    /// Host override; empty uses the Redis host.
+    pub host: Option<String>,
+    /// Listener (9121).
+    pub port: u16,
+}
+
+impl Default for RedisExporter {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: None,
+            port: REDIS_EXPORTER_PORT,
+        }
+    }
+}
+
+/// `[observability]`: the optional Prometheus + Alertmanager + Grafana stack (D5-T07).
+///
+/// Disabled by default: a deployment without it is unchanged. When enabled, the planner adds the
+/// monitor services, the plan renders their files and units, and the plan reports the ports the
+/// firewall must allow to the LAN.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Observability {
+    /// Whether the monitoring stack is deployed.
+    pub enabled: bool,
+    /// Monitor node: a `[[hosts]]` name, address or private IP. Required when enabled.
+    pub host: Option<String>,
+    /// Prometheus.
+    pub prometheus: Prometheus,
+    /// Alertmanager.
+    pub alertmanager: Alertmanager,
+    /// Grafana.
+    pub grafana: Grafana,
+    /// `node_exporter` on every host.
+    pub node_exporter: NodeExporter,
+    /// `postgres_exporter` beside the primary.
+    pub postgres_exporter: PostgresExporter,
+    /// Operator-provided `redis_exporter` scrape target.
+    pub redis_exporter: RedisExporter,
+    /// Absolute path of an operator rule file on the monitor host (added to `rule_files`).
+    pub alert_rules_path: Option<String>,
+    /// Extra alert rules appended after the baseline money-path set.
+    pub alert_rules: Vec<AlertRuleConfig>,
+}
+
 /// The whole `pgctl.toml` document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -1727,6 +1978,8 @@ pub struct PgctlConfig {
     pub tls: Tls,
     /// Sandbox plane.
     pub sandbox: Sandbox,
+    /// Optional observability stack (Prometheus, Alertmanager, Grafana, exporters).
+    pub observability: Observability,
     /// Seeding.
     pub seed: Seed,
     /// Imported `deploy.env` keys that have no TOML home, persisted verbatim under `[extra]` so
@@ -1755,6 +2008,7 @@ impl Default for PgctlConfig {
             network: Network::default(),
             tls: Tls::default(),
             sandbox: Sandbox::default(),
+            observability: Observability::default(),
             seed: Seed::default(),
             extra: BTreeMap::new(),
         }
@@ -1884,6 +2138,43 @@ impl PgctlConfig {
         }
         if self.redis.enabled {
             listeners.push((self.redis.port, "redis.port".to_owned()));
+        }
+        let observability = &self.observability;
+        if observability.enabled {
+            listeners.push((
+                observability.prometheus.port,
+                "observability.prometheus.port".to_owned(),
+            ));
+            listeners.push((
+                observability.prometheus.core_metrics_port,
+                "observability.prometheus.core_metrics_port".to_owned(),
+            ));
+            listeners.push((
+                observability.alertmanager.port,
+                "observability.alertmanager.port".to_owned(),
+            ));
+            listeners.push((
+                observability.grafana.port,
+                "observability.grafana.port".to_owned(),
+            ));
+            if observability.node_exporter.enabled {
+                listeners.push((
+                    observability.node_exporter.port,
+                    "observability.node_exporter.port".to_owned(),
+                ));
+            }
+            if observability.postgres_exporter.enabled {
+                listeners.push((
+                    observability.postgres_exporter.port,
+                    "observability.postgres_exporter.port".to_owned(),
+                ));
+            }
+            if observability.redis_exporter.enabled {
+                listeners.push((
+                    observability.redis_exporter.port,
+                    "observability.redis_exporter.port".to_owned(),
+                ));
+            }
         }
         listeners
     }
@@ -2103,5 +2394,75 @@ mod tests {
         assert!(ports.contains(&4101));
         assert!(!ports.contains(&4104));
         assert!(!ports.contains(&6432));
+    }
+
+    #[test]
+    fn observability_defaults_are_disabled_and_on_the_standard_ports() {
+        let config = PgctlConfig::default();
+        assert!(!config.observability.enabled);
+        assert!(config.observability.host.is_none());
+        assert_eq!(config.observability.prometheus.port, PROMETHEUS_PORT);
+        assert_eq!(config.observability.prometheus.retention, "30d");
+        assert_eq!(config.observability.prometheus.scrape_interval_seconds, 15);
+        assert_eq!(
+            config.observability.prometheus.evaluation_interval_seconds,
+            30
+        );
+        assert_eq!(
+            config.observability.prometheus.core_metrics_port,
+            CORE_METRICS_PORT
+        );
+        assert_eq!(config.observability.alertmanager.port, ALERTMANAGER_PORT);
+        assert_eq!(config.observability.grafana.port, GRAFANA_PORT);
+        assert_eq!(config.observability.grafana.admin_user, "admin");
+        assert!(config.observability.grafana.admin_password.is_none());
+        assert!(config.observability.node_exporter.enabled);
+        assert_eq!(config.observability.node_exporter.port, NODE_EXPORTER_PORT);
+        assert!(config.observability.node_exporter.hosts.is_empty());
+        assert!(config.observability.postgres_exporter.enabled);
+        assert_eq!(
+            config.observability.postgres_exporter.port,
+            POSTGRES_EXPORTER_PORT
+        );
+        assert!(!config.observability.redis_exporter.enabled);
+        assert_eq!(
+            config.observability.redis_exporter.port,
+            REDIS_EXPORTER_PORT
+        );
+        assert!(config.observability.alert_rules.is_empty());
+        assert!(config.observability.alert_rules_path.is_none());
+        assert_eq!(
+            AlertSeverity::Critical.as_str(),
+            "critical",
+            "the severity label is the Prometheus spelling"
+        );
+    }
+
+    #[test]
+    fn observability_ports_join_the_listener_table_only_when_enabled() {
+        let mut config = PgctlConfig::default();
+        let ports = |config: &PgctlConfig| -> Vec<u16> {
+            config
+                .backend_listeners()
+                .into_iter()
+                .map(|(port, _)| port)
+                .collect()
+        };
+        assert!(!ports(&config).contains(&PROMETHEUS_PORT));
+        config.observability.enabled = true;
+        let enabled = ports(&config);
+        for expected in [
+            PROMETHEUS_PORT,
+            ALERTMANAGER_PORT,
+            GRAFANA_PORT,
+            NODE_EXPORTER_PORT,
+            POSTGRES_EXPORTER_PORT,
+            CORE_METRICS_PORT,
+        ] {
+            assert!(enabled.contains(&expected), "{expected} is missing");
+        }
+        assert!(!enabled.contains(&REDIS_EXPORTER_PORT));
+        config.observability.redis_exporter.enabled = true;
+        assert!(ports(&config).contains(&REDIS_EXPORTER_PORT));
     }
 }

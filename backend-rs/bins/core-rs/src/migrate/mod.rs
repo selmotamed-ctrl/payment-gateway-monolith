@@ -12,7 +12,7 @@
 //! | `core-rs migrate new <name>` | scaffolds a Prisma-shaped migration directory |
 //! | `core-rs schema version` | `schema_versions.version` vs the compiled `REQUIRED_SCHEMA_VERSION` |
 //! | `core-rs schema check-sql-objects` | reviewed SQL-only object fingerprints (GAP-076) |
-//! | `core-rs schema codegen` | precondition: introspection codegen is P10-T02 |
+//! | `core-rs schema codegen [--check]` | read-only catalog introspection into `db/schema/introspected.rs`, or a diff against the Prisma metadata (P10-T01) |
 //!
 //! The history in `backend-rs/db/migrations` is a byte-for-byte copy of
 //! `core-back/prisma/migrations`; see `backend-rs/db/README.md`.
@@ -105,6 +105,12 @@ pub enum MigrateError {
         /// Human-readable summary.
         detail: String,
     },
+    /// `schema codegen --check` found differences from the committed Prisma metadata.
+    #[error("SCHEMA_CODEGEN_MISMATCH: {detail}")]
+    CodegenMismatch {
+        /// Counts per finding kind.
+        detail: String,
+    },
     /// A required precondition is not met (exit code 3).
     #[error("PRECONDITION_FAILED: {0}")]
     Precondition(String),
@@ -128,7 +134,8 @@ impl MigrateError {
             | Self::LockTimeout
             | Self::NotUpToDate
             | Self::LintFailed { .. }
-            | Self::CheckFailed { .. } => 1,
+            | Self::CheckFailed { .. }
+            | Self::CodegenMismatch { .. } => 1,
         }
     }
 
@@ -155,6 +162,9 @@ impl MigrateError {
                 schema: clean(schema),
             },
             Self::CheckFailed { detail } => Self::CheckFailed {
+                detail: clean(detail),
+            },
+            Self::CodegenMismatch { detail } => Self::CodegenMismatch {
                 detail: clean(detail),
             },
             Self::Precondition(text) => Self::Precondition(clean(text)),
@@ -307,7 +317,7 @@ pub enum SchemaCommand {
     /// Fingerprint the reviewed SQL-only objects (GAP-076).
     #[command(name = "check-sql-objects")]
     CheckSqlObjects(CheckSqlObjectsArgs),
-    /// Introspection codegen (P10-T02; currently a precondition error).
+    /// Introspect the live catalog, or compare it with the committed Prisma metadata (P10-T01).
     Codegen(CodegenArgs),
 }
 
@@ -339,9 +349,21 @@ pub struct CheckSqlObjectsArgs {
 /// `schema codegen`.
 #[derive(Debug, Args)]
 pub struct CodegenArgs {
-    /// Output directory for generated Rust types (not implemented yet).
+    /// Output directory (default: `db/schema`), or an explicit `.rs` file path.
     #[arg(long)]
     pub out: Option<PathBuf>,
+    /// Compare the live database with the committed Prisma metadata instead of writing a snapshot.
+    #[arg(long)]
+    pub check: bool,
+    /// Ignore an extra live table that Prisma does not model (repeatable).
+    #[arg(long = "allow-table")]
+    pub allow_table: Vec<String>,
+    /// Ignore an extra live enum type that Prisma does not model (repeatable).
+    #[arg(long = "allow-enum")]
+    pub allow_enum: Vec<String>,
+    /// Print JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Resolve the migration connection URL.
@@ -784,29 +806,21 @@ pub async fn run_schema(pool: &PgPool, command: SchemaCommand) -> Result<(), Mig
             )
             .await
         }
-        SchemaCommand::Codegen(_) => schema_check::codegen(),
+        SchemaCommand::Codegen(args) => schema_check::codegen(pool, &args).await,
     }
 }
 
-/// `core-rs schema …` with the process environment (`codegen` stays database-free).
+/// `core-rs schema …` with the process environment.
 pub async fn run_schema_env(env: &Env, command: SchemaCommand) -> Result<(), MigrateError> {
-    match command {
-        SchemaCommand::Codegen(_) => schema_check::codegen(),
-        other => {
-            let url = resolve_database_url(env, None)?;
-            run_schema_url(&url, other).await
-        }
-    }
+    let url = resolve_database_url(env, None)?;
+    run_schema_url(&url, command).await
 }
 
-/// `core-rs schema …` with a connection URL (`codegen` stays database-free).
+/// `core-rs schema …` with a connection URL.
 pub async fn run_schema_url(
     database_url: &str,
     command: SchemaCommand,
 ) -> Result<(), MigrateError> {
-    if matches!(&command, SchemaCommand::Codegen(_)) {
-        return schema_check::codegen();
-    }
     validate_postgres_url(database_url)?;
     let result = async {
         let pool = connect(database_url).await?;
@@ -1006,6 +1020,52 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn codegen_cli_shapes_parse() {
+        let schema =
+            TestSchemaCli::try_parse_from(["x", "codegen", "--check", "--out", "db/schema"])
+                .expect("codegen");
+        match schema.command {
+            SchemaCommand::Codegen(args) => {
+                assert!(args.check);
+                assert!(!args.json);
+                assert!(args.allow_table.is_empty());
+                assert!(args.allow_enum.is_empty());
+                assert_eq!(args.out.as_deref(), Some(std::path::Path::new("db/schema")));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let schema = TestSchemaCli::try_parse_from([
+            "x",
+            "codegen",
+            "--allow-table",
+            "local_test_table",
+            "--allow-enum",
+            "LocalTestEnum",
+            "--json",
+        ])
+        .expect("codegen overrides");
+        match schema.command {
+            SchemaCommand::Codegen(args) => {
+                assert!(!args.check);
+                assert!(args.json);
+                assert_eq!(args.allow_table, vec!["local_test_table".to_owned()]);
+                assert_eq!(args.allow_enum, vec!["LocalTestEnum".to_owned()]);
+                assert!(args.out.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn codegen_mismatch_exits_one_with_its_own_code() {
+        let error = MigrateError::CodegenMismatch {
+            detail: "1 mismatch(es): 1 COLUMN_TYPE".to_owned(),
+        };
+        assert_eq!(error.exit_code(), 1);
+        assert!(error.to_string().contains("SCHEMA_CODEGEN_MISMATCH"));
     }
 
     #[test]

@@ -100,13 +100,15 @@ total; the original eight are byte-identical to their previous contents):
 | `spec-importer-schema.json` | 1 | `pg-spec-importer/tests/golden_spec_schema.rs` |
 | `pgbkv2.json` | 4 | `pg-crypto/tests/golden_pgbkv2.rs` |
 | `redis-messages.json` | 9 | `pg-redis/tests/golden_redis_messages.rs` |
-| `content-disposition.json` | 20 | reference only (no `pg-office` dev-dep yet) |
-| `fake-rails-prng.json` | 8 | reference only (binary-local PRNG) |
-| `zod-transforms.json` | 60 | reference only (schemas live in the binaries) |
-| `academy-exam.json` | 10 | reference only (binary-local exam builder) |
+| `content-disposition.json` | 20 | `pg-office/tests/golden_content_disposition.rs` (generated table) |
+| `fake-rails-prng.json` | 8 | `fake-rails-rs/tests/golden_prng.rs` |
+| `zod-transforms.json` | 60 | reference only: the phone validator lives in `merchant-edge`; `zNationalId`/`zPassportNumber` have no Rust production caller yet |
+| `academy-exam.json` | 10 | `pg-domain-academy/tests/golden_academy_exam.rs` (selector mirror + production grader) |
 | `flow-transitions.json` | 196 | `pg-domain-flow/tests/golden_flow_transitions.rs` |
 | `outbox-payloads.json` | 16 | `pg-workers/tests/golden_outbox_payloads.rs` |
 
-Remaining vector work is recorded in `DEVIATIONS.md` and the tracker: Rust consumers for the
-binary-only helpers. `flow-transitions` and `outbox-payloads` are generated from the TS code and
-their Rust consumers pass.
+The three newly consumed vectors pass; `tools/golden/check.ts` gates the consumer bindings and
+the P0-T11 smoke fixture. `zod-transforms` remains reference-only because the phone transform is
+binary-local to `merchant-edge` and the national-id/passport validators have no production caller
+in either stack. `flow-transitions` and `outbox-payloads` are generated from the TS code and their
+Rust consumers pass.

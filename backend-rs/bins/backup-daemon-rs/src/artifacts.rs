@@ -4,8 +4,10 @@
 //! Every artifact is addressed by a relative, forward-slash key
 //! (`backups/postgres_core/<id>.tar.zst.enc`, `wal/postgres_core/<segment>.zst.enc`, ...) that
 //! means the same thing on every tier. The local repository is tier 1, the S3/MinIO SigV4 store is
-//! tier 2 (`s3_store.rs`) and the off-site SSH/rclone vault is tier 3 (`ssh_vault.rs`). The
-//! `UnsupportedStore` values remain only as an explicit failure mode for an impossible build.
+//! tier 2 (`s3_store.rs`) and the off-site SSH/rclone vault is tier 3 (`ssh_vault.rs`). All three
+//! tiers are real: there is no placeholder store. The local repository stays tier 1 whenever
+//! `BACKUP_LOCAL_REPO_DIR` is set (the default in `pg-native` mode), so a restore never depends on
+//! the network first.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -50,8 +52,6 @@ pub struct StoreHealth {
 pub enum StoreError {
     NotFound(String),
     UnsafeKey(String),
-    S3NotConfigured,
-    SshVaultNotPorted,
     Io(String),
     Other(String),
 }
@@ -61,16 +61,6 @@ impl std::fmt::Display for StoreError {
         match self {
             Self::NotFound(key) => write!(formatter, "{key} not found"),
             Self::UnsafeKey(key) => write!(formatter, "unsafe artifact key: {key}"),
-            Self::S3NotConfigured => write!(
-                formatter,
-                "S3_NOT_CONFIGURED: the S3/MinIO tier needs the AWS SDK, which this build does not include; \
-                 configure BACKUP_LOCAL_REPO_DIR only, or run the TypeScript daemon for an S3 deployment"
-            ),
-            Self::SshVaultNotPorted => write!(
-                formatter,
-                "SSH_VAULT_NOT_PORTED: the off-site rsync/rclone vault is not ported yet; \
-                 use the local repository or the TypeScript daemon for a secondary tier"
-            ),
             Self::Io(message) => write!(formatter, "{message}"),
             Self::Other(message) => write!(formatter, "{message}"),
         }
@@ -551,109 +541,6 @@ impl ArtifactStore for MemoryArtifactStore {
 }
 
 // ---------------------------------------------------------------------------
-// Unsupported tiers (documented gaps, never pretend to store data)
-// ---------------------------------------------------------------------------
-
-pub struct UnsupportedStore {
-    id: String,
-    name: String,
-    kind: StoreKind,
-    error: StoreError,
-}
-
-impl UnsupportedStore {
-    #[must_use]
-    pub fn s3() -> Self {
-        Self {
-            id: "primary-s3".to_owned(),
-            name: "Primary S3 Bucket".to_owned(),
-            kind: StoreKind::S3,
-            error: StoreError::S3NotConfigured,
-        }
-    }
-
-    #[must_use]
-    pub fn ssh_vault() -> Self {
-        Self {
-            id: "secondary-ssh".to_owned(),
-            name: "Secondary Off-site Target".to_owned(),
-            kind: StoreKind::Ssh,
-            error: StoreError::SshVaultNotPorted,
-        }
-    }
-}
-
-impl ArtifactStore for UnsupportedStore {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn kind(&self) -> StoreKind {
-        self.kind
-    }
-
-    fn allow_delete(&self) -> bool {
-        false
-    }
-
-    fn put_file<'a>(
-        &'a self,
-        _key: &'a str,
-        _local_path: &'a Path,
-    ) -> StoreFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move { Err(self.error.clone()) })
-    }
-
-    fn put_buffer<'a>(
-        &'a self,
-        _key: &'a str,
-        _data: &'a [u8],
-    ) -> StoreFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move { Err(self.error.clone()) })
-    }
-
-    fn get_file<'a>(
-        &'a self,
-        _key: &'a str,
-        _dest_path: &'a Path,
-    ) -> StoreFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move { Err(self.error.clone()) })
-    }
-
-    fn get_buffer<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> StoreFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
-        Box::pin(async move { Ok(None) })
-    }
-
-    fn exists<'a>(&'a self, _key: &'a str) -> StoreFuture<'a, Result<bool, StoreError>> {
-        Box::pin(async move { Ok(false) })
-    }
-
-    fn list<'a>(&'a self, _prefix: &'a str) -> StoreFuture<'a, Result<Vec<String>, StoreError>> {
-        Box::pin(async move { Ok(Vec::new()) })
-    }
-
-    fn delete<'a>(&'a self, _key: &'a str) -> StoreFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move { Ok(()) })
-    }
-
-    fn health(&self) -> StoreFuture<'_, StoreHealth> {
-        Box::pin(async move {
-            StoreHealth {
-                healthy: false,
-                detail: self.error.to_string(),
-            }
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Multi-tier repository
 // ---------------------------------------------------------------------------
 
@@ -971,8 +858,47 @@ pub fn parse_bucket_spec(value: &str) -> ParsedBucket {
     ParsedBucket { bucket, prefix }
 }
 
+/// Credentials the rclone-based vault reads from the environment (`rcloneEnvironment` in
+/// `repository.ts`). `rclone` is only used for an object remote; the secret never reaches argv.
+#[must_use]
+pub fn rclone_environment(config: &Config) -> Vec<(String, String)> {
+    let mut env = vec![
+        (
+            "AWS_ENDPOINT".to_owned(),
+            config.primary_s3_endpoint.clone(),
+        ),
+        (
+            "AWS_ENDPOINT_URL".to_owned(),
+            config.primary_s3_endpoint.clone(),
+        ),
+        (
+            "AWS_ENDPOINT_URL_S3".to_owned(),
+            config.primary_s3_endpoint.clone(),
+        ),
+        ("AWS_S3_FORCE_PATH_STYLE".to_owned(), "true".to_owned()),
+        ("AWS_REGION".to_owned(), config.primary_s3_region.clone()),
+    ];
+    if !config.primary_s3_access_key.is_empty() {
+        env.push((
+            "AWS_ACCESS_KEY_ID".to_owned(),
+            config.primary_s3_access_key.clone(),
+        ));
+    }
+    if !config.primary_s3_secret_key.is_empty() {
+        env.push((
+            "AWS_SECRET_ACCESS_KEY".to_owned(),
+            config.primary_s3_secret_key.clone(),
+        ));
+    }
+    env
+}
+
 /// Builds the configured storage tiers, in restore-preference order:
 /// local repository -> S3/MinIO -> off-site vault.
+///
+/// The local repository is tier 1 whenever it is configured (the `pg-native` default); a restore
+/// that finds a good local copy never goes to the network. An absent tier is simply absent: this
+/// function never substitutes a placeholder that fails later.
 pub fn build_repository(
     config: &Config,
     runner: std::sync::Arc<dyn CommandRunner>,
@@ -990,12 +916,15 @@ pub fn build_repository(
         )?));
     }
     if let Some(target) = config.secondary_ssh_target.clone() {
-        stores.push(std::sync::Arc::new(crate::ssh_vault::SshVaultStore::new(
-            &target,
-            std::sync::Arc::clone(&runner),
-            config.secondary_mirror_delete,
-            config.command_timeout_ms,
-        )?));
+        stores.push(std::sync::Arc::new(
+            crate::ssh_vault::SshVaultStore::new(
+                &target,
+                std::sync::Arc::clone(&runner),
+                config.secondary_mirror_delete,
+                config.command_timeout_ms,
+            )?
+            .with_env(rclone_environment(config)),
+        ));
     }
     if stores.is_empty() {
         return Err(StoreError::Other(
@@ -1031,5 +960,66 @@ mod tests {
             }
         );
         assert_eq!(parse_bucket_spec("bucket").bucket, "bucket");
+    }
+
+    fn config(directory: &Path, target: Option<&str>) -> Config {
+        let repo = directory.join("repo").to_string_lossy().into_owned();
+        let mut env = pg_config::Env::default()
+            .with_value("BACKUP_ENGINE_MODE", "wal-g")
+            .with_value(
+                "BACKUP_ENCRYPTION_KEY_HEX",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            )
+            .with_value("BACKUP_PRIMARY_S3_ENDPOINT", "https://s3.example.test")
+            .with_value("BACKUP_PRIMARY_S3_BUCKET", "s3://test-bucket/prod")
+            .with_value("BACKUP_PRIMARY_S3_ACCESS_KEY", "AKIA-TEST")
+            .with_value("BACKUP_PRIMARY_S3_SECRET_KEY", "s3-vault-secret")
+            .with_value("BACKUP_PRIMARY_S3_REGION", "eu-central-1")
+            .with_value("BACKUP_LOCAL_REPO_DIR", repo.as_str());
+        if let Some(target) = target {
+            env = env.with_value("BACKUP_SECONDARY_SSH_TARGET", target);
+        }
+        Config::from_env(&env).expect("config")
+    }
+
+    #[test]
+    fn rclone_reads_credentials_from_the_environment() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let env = rclone_environment(&config(directory.path(), None));
+        let value = |key: &str| {
+            env.iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("AWS_ENDPOINT"), Some("https://s3.example.test"));
+        assert_eq!(value("AWS_S3_FORCE_PATH_STYLE"), Some("true"));
+        assert_eq!(value("AWS_REGION"), Some("eu-central-1"));
+        assert_eq!(value("AWS_ACCESS_KEY_ID"), Some("AKIA-TEST"));
+        assert_eq!(value("AWS_SECRET_ACCESS_KEY"), Some("s3-vault-secret"));
+    }
+
+    #[test]
+    fn the_off_site_vault_is_a_real_tier_and_never_a_required_one() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let runner: std::sync::Arc<dyn CommandRunner> =
+            std::sync::Arc::new(crate::engine::test_support::RecordingRunner::ok());
+        let repository =
+            build_repository(&config(directory.path(), Some("rclone:offsite:pg")), runner)
+                .expect("repository");
+        let kinds: Vec<StoreKind> = repository
+            .stores()
+            .iter()
+            .map(|store| store.kind())
+            .collect();
+        assert_eq!(kinds, vec![StoreKind::Local, StoreKind::S3, StoreKind::Ssh]);
+        // The local repository is tier 1; the append-only vault is best effort, never required.
+        assert_eq!(
+            repository.local().map(|store| store.id()),
+            Some("local-repo")
+        );
+        assert_eq!(
+            repository.required_store_ids(),
+            vec!["local-repo".to_owned(), "primary-s3".to_owned()]
+        );
     }
 }

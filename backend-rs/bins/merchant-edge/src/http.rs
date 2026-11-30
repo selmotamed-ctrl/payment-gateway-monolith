@@ -422,4 +422,20 @@ mod tests {
         map.append("cookie", http::HeaderValue::from_static("b=2"));
         assert_eq!(header_value(&map, "cookie").as_deref(), Some("a=1; b=2"));
     }
+
+    #[test]
+    fn request_id_headers_are_not_duplicated() {
+        let mut response = EdgeResponse::json(200, &serde_json::json!({}));
+        response.set_header("x-request-id", "req-1");
+        response.set_header("x-request-id", "req-2");
+        assert_eq!(
+            response
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-request-id"))
+                .count(),
+            1
+        );
+        assert_eq!(response.header("x-request-id"), Some("req-2"));
+    }
 }

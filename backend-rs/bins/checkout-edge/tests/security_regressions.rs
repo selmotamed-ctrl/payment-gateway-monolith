@@ -324,7 +324,7 @@ async fn the_pay_limiter_runs_before_the_body_is_read() {
 }
 
 #[ntex::test]
-async fn a_request_id_is_forwarded_but_not_echoed_on_the_response() {
+async fn a_request_id_is_forwarded_and_echoed_on_the_response() {
     let core = fake_core();
     let app = TestApp::with_core(core.clone()).await;
     let response = app
@@ -334,8 +334,8 @@ async fn a_request_id_is_forwarded_but_not_echoed_on_the_response() {
                 .to_request(),
         )
         .await;
-    // TS parity: the edge forwards the id but never sets the response header.
-    assert_eq!(response.header("x-request-id"), None);
+    // Chapter 2 §2 / DEV-052: the edge forwards and echoes the resolved id exactly once.
+    assert_eq!(response.header("x-request-id"), Some("request-id-123"));
     assert_eq!(
         core.last().expect("forwarded").header("x-request-id"),
         Some("request-id-123")
@@ -344,7 +344,10 @@ async fn a_request_id_is_forwarded_but_not_echoed_on_the_response() {
     let generated = app
         .call(common::get("/api/v1/pay/LNKOKAY0001").to_request())
         .await;
-    assert_eq!(generated.header("x-request-id"), None);
+    let generated_id = generated
+        .header("x-request-id")
+        .expect("a generated request id is echoed");
+    assert!(!generated_id.is_empty());
     assert_eq!(
         core.last()
             .expect("forwarded")

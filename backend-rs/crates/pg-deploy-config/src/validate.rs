@@ -399,6 +399,48 @@ pub fn is_redis_memory(value: &str) -> bool {
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// True for a Prometheus duration such as `15d`, `6h`, `1y` or `500ms` (TSDB retention syntax).
+#[must_use]
+pub fn is_prometheus_duration(value: &str) -> bool {
+    let value = value.trim();
+    if value.len() < 2 || value.len() > 12 {
+        return false;
+    }
+    let (number, unit) = if let Some(number) = value.strip_suffix("ms") {
+        (number, "ms")
+    } else if let Some(number) = value.strip_suffix('s') {
+        (number, "s")
+    } else if let Some(number) = value.strip_suffix('m') {
+        (number, "m")
+    } else if let Some(number) = value.strip_suffix('h') {
+        (number, "h")
+    } else if let Some(number) = value.strip_suffix('d') {
+        (number, "d")
+    } else if let Some(number) = value.strip_suffix('w') {
+        (number, "w")
+    } else if let Some(number) = value.strip_suffix('y') {
+        (number, "y")
+    } else {
+        return false;
+    };
+    !number.is_empty()
+        && number.chars().all(|ch| ch.is_ascii_digit())
+        && number.parse::<u64>().is_ok_and(|amount| amount > 0)
+        && matches!(unit, "ms" | "s" | "m" | "h" | "d" | "w" | "y")
+}
+
+/// True for a Prometheus alert name (`[A-Za-z_][A-Za-z0-9_]*`).
+#[must_use]
+pub fn is_prometheus_alert_name(value: &str) -> bool {
+    let mut characters = value.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && value.len() <= 128
+        && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 /// True for a command name or path using the TS `binName` alphabet.
 #[must_use]
 pub fn is_bin_name(value: &str) -> bool {
@@ -529,6 +571,7 @@ pub fn validate(config: &PgctlConfig) -> Vec<ConfigProblem> {
     check_backup(config, &mut problems);
     check_sandbox_and_seed(config, &mut problems);
     check_services(config, &mut problems);
+    check_observability(config, &mut problems);
     check_secret_references(config, &mut problems);
     check_watch_and_ssh(config, &mut problems);
     problems.extend(pan_rail_guard(&config.extra));
@@ -2189,6 +2232,276 @@ fn check_services(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
     }
 }
 
+fn check_observability(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
+    let observability = &config.observability;
+    if !observability.enabled {
+        return;
+    }
+    // Every component lives on a document host: pgctl can only deploy to a machine it can reach.
+    match observability.host.as_deref().map(str::trim) {
+        Some(host) if !host.is_empty() => {
+            check_observability_host(config, host, "observability.host", problems);
+        }
+        _ => problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_HOST_REQUIRED,
+            "observability.host",
+            "the monitoring stack needs a monitor node: name a [[hosts]] entry, address or private IP",
+        )),
+    }
+    for (path, host) in [
+        (
+            "observability.prometheus.host",
+            observability.prometheus.host.as_deref(),
+        ),
+        (
+            "observability.alertmanager.host",
+            observability.alertmanager.host.as_deref(),
+        ),
+        (
+            "observability.grafana.host",
+            observability.grafana.host.as_deref(),
+        ),
+    ] {
+        if let Some(host) = host.map(str::trim).filter(|host| !host.is_empty()) {
+            check_observability_host(config, host, path, problems);
+        }
+    }
+    // An exporter that is disabled cannot be deployed, so a stale host on it is not an error.
+    for (path, host, enabled) in [
+        (
+            "observability.postgres_exporter.host",
+            observability.postgres_exporter.host.as_deref(),
+            observability.postgres_exporter.enabled,
+        ),
+        (
+            "observability.redis_exporter.host",
+            observability.redis_exporter.host.as_deref(),
+            observability.redis_exporter.enabled,
+        ),
+    ] {
+        if !enabled {
+            continue;
+        }
+        if let Some(host) = host.map(str::trim).filter(|host| !host.is_empty()) {
+            check_observability_host(config, host, path, problems);
+        }
+    }
+    if observability.node_exporter.enabled {
+        for host in &observability.node_exporter.hosts {
+            check_observability_host(
+                config,
+                host.trim(),
+                "observability.node_exporter.hosts",
+                problems,
+            );
+        }
+    }
+
+    let mut listeners: Vec<(&str, u16)> = vec![
+        (
+            "observability.prometheus.port",
+            observability.prometheus.port,
+        ),
+        (
+            "observability.prometheus.core_metrics_port",
+            observability.prometheus.core_metrics_port,
+        ),
+        (
+            "observability.alertmanager.port",
+            observability.alertmanager.port,
+        ),
+        ("observability.grafana.port", observability.grafana.port),
+    ];
+    if observability.node_exporter.enabled {
+        listeners.push((
+            "observability.node_exporter.port",
+            observability.node_exporter.port,
+        ));
+    }
+    if observability.postgres_exporter.enabled {
+        listeners.push((
+            "observability.postgres_exporter.port",
+            observability.postgres_exporter.port,
+        ));
+    }
+    if observability.redis_exporter.enabled {
+        listeners.push((
+            "observability.redis_exporter.port",
+            observability.redis_exporter.port,
+        ));
+    }
+    for (index, (path, port)) in listeners.iter().enumerate() {
+        if *port == 0 {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_SERVICE_PORT,
+                *path,
+                "port must be 1..65535",
+            ));
+        }
+        for (other_path, other_port) in listeners.iter().skip(index + 1) {
+            if port == other_port {
+                problems.push(ConfigProblem::error(
+                    codes::PORT_COLLISION,
+                    *other_path,
+                    format!("{path} and {other_path} must differ"),
+                ));
+            }
+        }
+    }
+
+    if !is_prometheus_duration(&observability.prometheus.retention) {
+        problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_RETENTION_INVALID,
+            "observability.prometheus.retention",
+            "must be a Prometheus duration such as 15d, 6h or 1y",
+        ));
+    }
+    if !(1..=3_600).contains(&observability.prometheus.scrape_interval_seconds) {
+        problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_SETTING_INVALID,
+            "observability.prometheus.scrape_interval_seconds",
+            "must be between 1 and 3600 seconds",
+        ));
+    }
+    if !(1..=3_600).contains(&observability.prometheus.evaluation_interval_seconds) {
+        problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_SETTING_INVALID,
+            "observability.prometheus.evaluation_interval_seconds",
+            "must be between 1 and 3600 seconds",
+        ));
+    }
+
+    let grafana = &observability.grafana;
+    if grafana.admin_user.trim().is_empty()
+        || grafana
+            .admin_user
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == ':')
+    {
+        problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_SETTING_INVALID,
+            "observability.grafana.admin_user",
+            "must be a non-empty account name without whitespace or ':'",
+        ));
+    }
+    match &grafana.admin_password {
+        Some(reference) if is_secret_reference(reference) => {}
+        Some(_) => problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_SECRET_REQUIRED,
+            "observability.grafana.admin_password",
+            "must be a reference (secret:<name>); the password is never stored in pgctl.toml",
+        )),
+        None if config.is_production() => problems.push(ConfigProblem::warning(
+            codes::OBSERVABILITY_SETTING_INVALID,
+            "observability.grafana.admin_password",
+            "no administrator password reference: Grafana starts with its built-in default account",
+        )),
+        None => {}
+    }
+
+    let postgres_exporter = &observability.postgres_exporter;
+    match (&postgres_exporter.data_source, postgres_exporter.enabled) {
+        (Some(reference), _) if !is_secret_reference(reference) => {
+            problems.push(ConfigProblem::error(
+                codes::OBSERVABILITY_SECRET_REQUIRED,
+                "observability.postgres_exporter.data_source",
+                "must be a reference (secret:<name>); the DSN is never stored in pgctl.toml",
+            ));
+        }
+        (None, true) => problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_SECRET_REQUIRED,
+            "observability.postgres_exporter.data_source",
+            "set data_source = \"secret:<name>\" or disable postgres_exporter",
+        )),
+        _ => {}
+    }
+    if observability.redis_exporter.enabled && !config.redis.enabled {
+        problems.push(ConfigProblem::warning(
+            codes::OBSERVABILITY_SETTING_INVALID,
+            "observability.redis_exporter",
+            "redis is disabled; the scrape target has nothing to observe",
+        ));
+    }
+
+    if let Some(path) = &observability.alert_rules_path {
+        if !is_safe_abs_path(path) {
+            problems.push(ConfigProblem::error(
+                codes::PATH_INVALID,
+                "observability.alert_rules_path",
+                "must be a normalized absolute path on the monitor host",
+            ));
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for (index, rule) in observability.alert_rules.iter().enumerate() {
+        let path = format!("observability.alert_rules[{index}]");
+        if !is_prometheus_alert_name(&rule.name) {
+            problems.push(ConfigProblem::error(
+                codes::OBSERVABILITY_ALERT_RULE_INVALID,
+                format!("{path}.name"),
+                "must match [A-Za-z_][A-Za-z0-9_]*",
+            ));
+        } else if !names.insert(rule.name.as_str()) {
+            problems.push(ConfigProblem::error(
+                codes::OBSERVABILITY_ALERT_RULE_DUPLICATE,
+                format!("{path}.name"),
+                format!("duplicate alert name \"{}\"", rule.name),
+            ));
+        }
+        if rule.expr.trim().is_empty() || rule.expr.contains('\n') || rule.expr.len() > 4_096 {
+            problems.push(ConfigProblem::error(
+                codes::OBSERVABILITY_ALERT_RULE_INVALID,
+                format!("{path}.expr"),
+                "must be a single-line PromQL expression of at most 4096 bytes",
+            ));
+        }
+        if rule.for_seconds > 86_400 {
+            problems.push(ConfigProblem::error(
+                codes::OBSERVABILITY_ALERT_RULE_INVALID,
+                format!("{path}.for_seconds"),
+                "must be at most 86400 seconds",
+            ));
+        }
+        if rule.summary.trim().is_empty() || rule.summary.contains('\n') {
+            problems.push(ConfigProblem::error(
+                codes::OBSERVABILITY_ALERT_RULE_INVALID,
+                format!("{path}.summary"),
+                "must be a one-line summary",
+            ));
+        }
+    }
+}
+
+/// A monitor/exporter host must be a `[[hosts]]` entry (matched by name, address or private IP):
+/// pgctl can only place a service on a machine it can reach.
+fn check_observability_host(
+    config: &PgctlConfig,
+    value: &str,
+    path: &str,
+    problems: &mut Vec<ConfigProblem>,
+) {
+    if value.is_empty() || !is_host_like(value) {
+        problems.push(ConfigProblem::error(
+            codes::OBSERVABILITY_HOST_UNKNOWN,
+            path,
+            "must be a host name, address or private IP of a [[hosts]] entry",
+        ));
+        return;
+    }
+    if config
+        .hosts
+        .iter()
+        .any(|host| host.name == value || host.address == value || host.private_ip == value)
+    {
+        return;
+    }
+    problems.push(ConfigProblem::error(
+        codes::OBSERVABILITY_HOST_UNKNOWN,
+        path,
+        format!("no [[hosts]] entry matches \"{value}\" (name, address or private_ip)"),
+    ));
+}
+
 fn check_watch_and_ssh(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
     let watch = &config.deployment.watch;
     if !(1..=120).contains(&watch.window_minutes) {
@@ -2870,5 +3183,113 @@ mod tests {
         assert!(found.contains(&codes::PATH_INVALID));
         assert!(found.contains(&codes::INVALID_SEED_SETTING));
         assert!(found.contains(&codes::SEED_PRODUCTION_GUARD));
+    }
+
+    #[test]
+    fn observability_is_optional_and_needs_a_document_host() {
+        let mut config = base();
+        // Disabled: nothing is validated and nothing changes.
+        assert!(!config.observability.enabled);
+        assert!(
+            !validate(&config)
+                .iter()
+                .any(|problem| problem.path.starts_with("observability")),
+            "a disabled stack must not produce findings"
+        );
+
+        config.observability.enabled = true;
+        let found = codes(&config);
+        assert!(found.contains(&codes::OBSERVABILITY_HOST_REQUIRED));
+
+        config.observability.host = Some("mon.example.ly".to_owned());
+        let found = codes(&config);
+        assert!(
+            found.contains(&codes::OBSERVABILITY_HOST_UNKNOWN),
+            "a host outside [[hosts]] cannot be deployed to"
+        );
+
+        config.observability.host = Some("core-1".to_owned());
+        config.observability.postgres_exporter.enabled = false;
+        let problems = validate(&config);
+        assert!(
+            !problems.iter().any(|problem| problem.is_error()),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn observability_ports_retention_and_secrets_are_validated() {
+        let mut config = base();
+        let observability = &mut config.observability;
+        observability.enabled = true;
+        observability.host = Some("10.0.0.11".to_owned());
+        observability.prometheus.port = 4000; // collides with the core listener
+        observability.alertmanager.port = 9090; // collides with Prometheus
+        observability.grafana.port = 0;
+        observability.prometheus.retention = "a month".to_owned();
+        observability.prometheus.scrape_interval_seconds = 0;
+        observability.prometheus.evaluation_interval_seconds = 5_000;
+        observability.grafana.admin_password = Some("hunter2".to_owned());
+        observability.postgres_exporter.data_source = Some("postgres://x".to_owned());
+        observability.alert_rules_path = Some("relative.yml".to_owned());
+        observability.node_exporter.hosts = vec!["ghost-1".to_owned()];
+        observability.redis_exporter.enabled = true;
+        observability.alert_rules = vec![
+            crate::model::AlertRuleConfig {
+                name: "not a name".to_owned(),
+                expr: "up == 0\n".to_owned(),
+                for_seconds: 100_000,
+                severity: crate::model::AlertSeverity::Critical,
+                summary: String::new(),
+            },
+            crate::model::AlertRuleConfig {
+                name: "PgCoreDown".to_owned(),
+                expr: "up == 0".to_owned(),
+                ..crate::model::AlertRuleConfig::default()
+            },
+        ];
+        let found = codes(&config);
+        for expected in [
+            codes::PORT_COLLISION,
+            codes::INVALID_SERVICE_PORT,
+            codes::OBSERVABILITY_RETENTION_INVALID,
+            codes::OBSERVABILITY_SETTING_INVALID,
+            codes::OBSERVABILITY_SECRET_REQUIRED,
+            codes::OBSERVABILITY_HOST_UNKNOWN,
+            codes::OBSERVABILITY_ALERT_RULE_INVALID,
+            codes::PATH_INVALID,
+        ] {
+            assert!(found.contains(&expected), "missing {expected}: {found:?}");
+        }
+
+        // Duplicate inline names are refused; the summary of the second rule is empty.
+        config.observability.alert_rules[1].name = "PgCoreDown".to_owned();
+        config.observability.alert_rules[1].summary = "duplicate".to_owned();
+        config
+            .observability
+            .alert_rules
+            .push(crate::model::AlertRuleConfig {
+                name: "PgCoreDown".to_owned(),
+                expr: "up == 0".to_owned(),
+                summary: "again".to_owned(),
+                ..crate::model::AlertRuleConfig::default()
+            });
+        assert!(codes(&config).contains(&codes::OBSERVABILITY_ALERT_RULE_DUPLICATE));
+    }
+
+    #[test]
+    fn observability_duration_and_alert_name_helpers_match_prometheus() {
+        for value in ["15d", "6h", "1y", "30m", "500ms", "1s", "2w"] {
+            assert!(is_prometheus_duration(value), "{value}");
+        }
+        for value in ["", "d", "0d", "15", "-1d", "15 d", "1.5h", "15dd"] {
+            assert!(!is_prometheus_duration(value), "{value}");
+        }
+        for value in ["PgCoreDown", "_internal", "A1_b2"] {
+            assert!(is_prometheus_alert_name(value), "{value}");
+        }
+        for value in ["", "1Up", "has space", "has-dash", "a.b"] {
+            assert!(!is_prometheus_alert_name(value), "{value}");
+        }
     }
 }

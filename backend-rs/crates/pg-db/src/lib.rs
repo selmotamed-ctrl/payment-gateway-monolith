@@ -80,7 +80,7 @@ pub use url::{
 /// The schema version the running binaries require. Kept in lockstep with
 /// `core-back/prisma/schemaVersion.ts`. The release window is N-1 (`[version - 1, version]`) and
 /// enforced at boot by [`schema_gate::assert_schema_compatible`] (S-DB-01).
-pub const REQUIRED_SCHEMA_VERSION: u32 = 46;
+pub const REQUIRED_SCHEMA_VERSION: u32 = pg_types::generated::meta::REQUIRED_SCHEMA_VERSION;
 
 pub const APP_NAME_CORE: &str = "pg-core-back";
 pub const APP_NAME_LEADER: &str = "pg-core-back-leader";

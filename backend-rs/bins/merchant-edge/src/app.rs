@@ -507,6 +507,16 @@ fn account_key(body: &Value) -> Option<(bool, String)> {
 /// Match the route, read/validate the body policy, run cookie/CSRF/audience and the group
 /// limiters. A refusal is a complete response (no body side effects).
 pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeResponse> {
+    prepare_with_request_id(app, req, None)
+}
+
+/// [`prepare`] with an already resolved request id (the HTTP shell echoes the same id it
+/// forwards, so an absent caller header must not produce two different UUIDs).
+fn prepare_with_request_id(
+    app: &AppState,
+    req: &IncomingRequest,
+    request_id: Option<String>,
+) -> Result<Prepared, EdgeResponse> {
     let Some((route, params)) = routes::match_route(&req.method, &req.path) else {
         return Err(EdgeResponse::from_error(&EdgeApiError::not_found(
             &req.method,
@@ -665,7 +675,7 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
         idempotency_key: req
             .header("idempotency-key")
             .filter(|value| !value.is_empty()),
-        request_id: resolve_request_id(&req.headers),
+        request_id: request_id.unwrap_or_else(|| resolve_request_id(&req.headers)),
         client_ip,
         user_agent: req.header("user-agent").filter(|value| !value.is_empty()),
         content_type: req.header("content-type"),
@@ -677,7 +687,16 @@ pub fn prepare(app: &AppState, req: &IncomingRequest) -> Result<Prepared, EdgeRe
 
 /// Prepare, execute and finalize one request.
 pub async fn serve(app: &AppState, req: IncomingRequest) -> EdgeResponse {
-    let prepared = match prepare(app, &req) {
+    serve_with_request_id(app, req, None).await
+}
+
+/// [`serve`] with an already resolved request id (the HTTP shell echoes the same id it forwards).
+pub async fn serve_with_request_id(
+    app: &AppState,
+    req: IncomingRequest,
+    request_id: Option<String>,
+) -> EdgeResponse {
+    let prepared = match prepare_with_request_id(app, &req, request_id) {
         Ok(prepared) => prepared,
         Err(mut response) => {
             response.finalize(&app.config.cors, req.origin().as_deref());
@@ -720,7 +739,13 @@ pub async fn execute(app: &AppState, prepared: &Prepared, req: &IncomingRequest)
     };
     match outcome {
         Ok(response) => response,
-        Err(error) => EdgeResponse::from_error(&error),
+        Err(error) => {
+            let mut response = EdgeResponse::from_error(&error);
+            for (name, value) in &error.relay_headers {
+                response.set_header(name, value);
+            }
+            response
+        }
     }
 }
 
@@ -798,6 +823,15 @@ mod tests {
         use base64::Engine as _;
         base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&value).expect("json"))
+    }
+
+    #[test]
+    fn a_pre_resolved_request_id_is_used_for_the_forwarded_call() {
+        let (app, _core) = state();
+        let request = IncomingRequest::synthetic("GET", "/health");
+        let prepared = prepare_with_request_id(&app, &request, Some("req-fixed".to_owned()))
+            .expect("prepared");
+        assert_eq!(prepared.request_id, "req-fixed");
     }
 
     struct Harness {

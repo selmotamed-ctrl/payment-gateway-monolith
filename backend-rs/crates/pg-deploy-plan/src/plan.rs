@@ -15,7 +15,9 @@
 //!   `pg-redis`, `pg-audit-db`, `pg-log-db`, `pg-backup-daemon`,
 //!   `pg-object-storage-daemon`;
 //! - nginx sites are services too (`pg-admin-nginx`, `pg-merchant-nginx`,
-//!   `pg-checkout-nginx`, `pg-fake-rails-nginx`) so verification can probe them.
+//!   `pg-checkout-nginx`, `pg-fake-rails-nginx`) so verification can probe them;
+//! - the optional observability stack adds `pg-prometheus`, `pg-alertmanager`, `pg-grafana`,
+//!   `pg-node-exporter[-<node>]` and `pg-postgres-exporter` (D5-T07), and nothing else.
 
 #![forbid(unsafe_code)]
 
@@ -215,6 +217,8 @@ pub fn plan(config: &PgctlConfig) -> Plan {
     // Object storage before the backup daemon: the daemon depends on the vault.
     builder.plan_object_storage();
     builder.plan_backup();
+    // Last: the monitor scrapes the services above, so they must already be planned.
+    builder.plan_observability();
     builder.finish()
 }
 
@@ -862,6 +866,30 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Optional Prometheus + Alertmanager + Grafana stack (D5-T07).
+    ///
+    /// Disabled by default. The services are third-party binaries (not `ts`/`rs` release
+    /// artefacts), so they are reported as `ts` and their units are rendered by
+    /// [`crate::observability::render_units`], never by [`crate::systemd`].
+    fn plan_observability(&mut self) {
+        let planned = self.services.clone();
+        let monitoring = crate::observability::plan_observability(self.config, &planned);
+        for note in &monitoring.notes {
+            self.warn(&note.code, note.path.clone(), note.message.clone());
+        }
+        for service in &monitoring.services {
+            self.push(
+                service.name.clone(),
+                service.host.clone(),
+                ImplKind::Ts,
+                service.port,
+                &service.unit,
+                Vec::new(),
+                1,
+            );
+        }
+    }
+
     fn finish(mut self) -> Plan {
         self.services
             .sort_by(|left, right| left.name.cmp(&right.name));
@@ -1242,6 +1270,63 @@ mod tests {
         let plan = plan(&config);
         assert!(plan.service("pg-postgres-primary").is_none());
         assert!(plan.service("pg-core-back").is_some());
+    }
+
+    #[test]
+    fn observability_is_planned_only_when_enabled() {
+        let mut config = single_host();
+        let disabled = plan(&config);
+        assert!(
+            !disabled
+                .services
+                .iter()
+                .any(|service| service.name.starts_with("pg-prometheus")),
+            "a disabled stack adds no service"
+        );
+
+        config.observability.enabled = true;
+        config.observability.host = Some("core-1".to_owned());
+        config.observability.node_exporter.hosts = vec!["core-1".to_owned()];
+        config.observability.postgres_exporter.data_source =
+            Some("secret:pg_exporter_dsn".to_owned());
+        let enabled = plan(&config);
+        assert_eq!(
+            enabled.service("pg-prometheus").map(|s| s.host.as_str()),
+            Some("core-1")
+        );
+        assert_eq!(
+            enabled
+                .service("pg-prometheus")
+                .map(|s| s.systemd_unit.as_str()),
+            Some("pg-prometheus")
+        );
+        assert_eq!(
+            enabled.service("pg-node-exporter").map(|s| s.port),
+            Some(9100),
+            "one monitored host keeps the unsuffixed name"
+        );
+        assert_eq!(
+            enabled
+                .service("pg-postgres-exporter")
+                .map(|s| s.host.as_str()),
+            Some("db-1")
+        );
+        // The monitor scrapes the core it is co-located with on the loopback metrics port.
+        assert!(enabled
+            .verification()
+            .iter()
+            .any(|check| check.name == "pg-grafana.tcp"));
+        // Notes become non-blocking plan warnings.
+        assert!(enabled
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "OBSERVABILITY_FIREWALL_UNMANAGED"));
+        assert!(!enabled.has_errors());
+        // Removing the stack returns the plan to its previous service set.
+        let mut off = config.clone();
+        off.observability.enabled = false;
+        let back = plan(&off);
+        assert_eq!(back.services, disabled.services);
     }
 
     #[test]

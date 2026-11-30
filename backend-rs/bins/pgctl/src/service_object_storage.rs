@@ -420,8 +420,8 @@ fn resolve_placements(
     let Some(settings) = plan.settings.as_ref() else {
         return Err(Report::failure("the plan has no settings"));
     };
-    let files = resolve_credentials(config, &settings.service, secrets_path)
-        .map_err(|message| Report::failure(message))?;
+    let files =
+        resolve_credentials(config, &settings.service, secrets_path).map_err(Report::failure)?;
     let mut resolved = Vec::with_capacity(plan.credentials.len());
     for placement in &plan.credentials {
         let file = file_name(&placement.path);
@@ -1038,7 +1038,7 @@ mod tests {
             .iter()
             .any(|script| script.contains("systemctl restart")));
         // No file the plan writes carries a `{{secret:...}}` placeholder.
-        for (_, (_, bytes)) in &actuator.files {
+        for (_, bytes) in actuator.files.values() {
             let text = String::from_utf8_lossy(bytes);
             assert!(
                 !text.contains("{{secret:"),

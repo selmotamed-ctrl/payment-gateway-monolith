@@ -684,12 +684,15 @@ async fn expiry_housekeeping_expires_the_documented_rows_and_never_emergency_app
     );
     let summary = worker.tick_once().await.expect("tick");
     assert!(summary.failed.is_empty());
-    assert_eq!(summary.counts.approvals, 2);
-    assert_eq!(summary.counts.invitations, 1);
-    assert_eq!(summary.counts.payment_links, 1);
-    assert_eq!(summary.counts.mfa_challenges, 1);
-    assert_eq!(summary.counts.secrets, 1);
-    assert_eq!(summary.counts.revocations, 1);
+    // The worker scans the shared test database, so a previous run (or another test) may leave
+    // other due rows behind. The fixture states below are the exact contract; the counters only
+    // have to prove that each pass ran and did not skip its own fixture.
+    assert!(summary.counts.approvals >= 2, "{summary:?}");
+    assert!(summary.counts.invitations >= 1, "{summary:?}");
+    assert!(summary.counts.payment_links >= 1, "{summary:?}");
+    assert!(summary.counts.mfa_challenges >= 1, "{summary:?}");
+    assert!(summary.counts.secrets >= 1, "{summary:?}");
+    assert!(summary.counts.revocations >= 1, "{summary:?}");
 
     for (id, expected) in [
         (expired_standard, "EXPIRED"),

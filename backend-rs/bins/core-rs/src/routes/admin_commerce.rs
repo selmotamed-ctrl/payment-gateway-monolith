@@ -41,6 +41,14 @@
 //!
 //! `routes::find` resolves `:id` policies with its pattern matcher; the handlers also read the last
 //! path segment so a direct call (tests, future dispatchers) behaves the same.
+//!
+//! # Read replicas
+//!
+//! The merchant, application, payment-link, POS-terminal and access-token lists go through
+//! `routes::common::read_pool`: a healthy replica within the 2,000 ms lag budget, or one that
+//! replayed the caller's `x-pg-min-lsn`, else the primary. The approval/join-request counts and the
+//! token statistics follow the list on the primary (as the TS handler does), and every wallet row,
+//! merchant/application detail and dependent freshness read stays on the primary.
 
 #![forbid(unsafe_code)]
 
@@ -206,10 +214,27 @@ macro_rules! list_route {
             $module::list(&state.pools.main, principal, request.query_string()).await
         }
     };
+    ($name:ident, $module:ident, $read:ident) => {
+        async fn $name(
+            state: &AppState,
+            request: &HttpRequest,
+            principal: Option<&Principal>,
+        ) -> Result<Value, ApiError> {
+            $module::$read(
+                &state.pools.main,
+                crate::routes::common::request_read_consistency(request),
+                principal,
+                request.query_string(),
+            )
+            .await
+        }
+    };
 }
 
-list_route!(merchants_list, merchants);
-list_route!(applications_list, applications);
+// Replica-safe lists (`x-pg-min-lsn` or the 2,000 ms lag budget); wallets show live balances and
+// stay on the primary.
+list_route!(merchants_list, merchants, list_with);
+list_route!(applications_list, applications, list_with);
 list_route!(wallets_list, wallets);
 
 async fn merchant_detail(
@@ -241,7 +266,13 @@ async fn payment_links(
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    catalog::payment_links(&state.pools.main, principal, request.query_string()).await
+    catalog::list_payment_links(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+        principal,
+        request.query_string(),
+    )
+    .await
 }
 
 async fn pos_terminals(
@@ -249,7 +280,13 @@ async fn pos_terminals(
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    catalog::pos_terminals(&state.pools.main, principal, request.query_string()).await
+    catalog::list_pos_terminals(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+        principal,
+        request.query_string(),
+    )
+    .await
 }
 
 async fn access_tokens(
@@ -257,7 +294,13 @@ async fn access_tokens(
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    catalog::access_tokens(&state.pools.main, principal, request.query_string()).await
+    catalog::list_access_tokens(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+        principal,
+        request.query_string(),
+    )
+    .await
 }
 
 async fn assets(

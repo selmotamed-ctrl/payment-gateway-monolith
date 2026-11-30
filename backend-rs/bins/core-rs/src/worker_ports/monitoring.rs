@@ -8,7 +8,7 @@
 //! | :--- | :--- | :--- |
 //! | `cert_expiry` | `platformMonitorChecks.ts` `certificateExpiryCheck` | [`PemCertificateValidityReader`] |
 //! | `backup` | `backupMonitorChecks.ts` + `lib/storageEngine/backupControlClient.ts` | [`BackupDaemonOverviewSource`] |
-//! | `communication` | `communicationMonitorChecks.ts` + `lib/communication/settings.ts` | [`DatabaseCommunicationSettingsSource`] |
+//! | `communication` | `communicationMonitorChecks.ts` + `lib/communication/settings.ts` | [`DatabaseCommunicationSettingsSource`] + [`CommunicationAlertCheck`] |
 //! | `object_storage` | `objectStorageMonitorChecks.ts` + `lib/objectStorageSdk/index.ts` | [`BlobStoreObjectStorageProbe`] |
 //! | `kyb_scan_backlog` | `productionRuntime.ts:781-785` | the shared [`pg_workers::monitor_checks::KybScanBacklogCheck`] |
 //!
@@ -26,10 +26,13 @@
 //! - `PLATFORM_MONITOR_CERT_FILES` and the default certificate paths come from the environment with
 //!   no development fallbacks (`./certs/internal-ca.crt` in the TS env schema): a path that is not
 //!   configured is skipped instead of producing an "unreadable certificate" case every tick.
-//! - `notifyCommunicationGap` (in-app/SMS notices to staff) is not started from the adapter. The
-//!   keyed operator case is the durable record; the notice fan-out lives with the notification
-//!   transports, and a monitor check must not send notifications (see the module docs of
-//!   `pg_workers::monitor_checks`).
+//! - `notifyCommunicationGap` is started from [`CommunicationAlertCheck`] when the check produced
+//!   the keyed `platform.communication:email` finding (the monitor worker raises the operator case
+//!   from it), like the TypeScript check: the same `COMMUNICATION_ALERT` template, day-scoped event
+//!   key, authorised staff population and channel policy. The
+//!   `PLATFORM_ALERT_SMS`/`PLATFORM_ALERT_EMAIL` fallbacks are queued as address-only notices
+//!   (`recipient_user_id`/`recipient_merchant_id` `NULL`) through
+//!   `pg_workers::notices::queue_address_notice`.
 
 #![forbid(unsafe_code)]
 
@@ -41,8 +44,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pg_config::{Env, SecretValue};
 use pg_crypto::vault::{EnvironmentKeyResolver, Vault};
+use pg_domain_auth::parse_authorities;
 use pg_objstore::{BlobHealthReport, BlobStore, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig};
+use pg_types::generated::enums::{ConfidentialityClass, NotificationChannel, NotificationLang};
 use pg_workers::compliance_workers::create_kyb_scanner;
+use pg_workers::lifecycle_workers::VaultNoticeCipher;
 use pg_workers::monitor_checks::{
     BackupCheck, BackupDrill, BackupOverview, BackupOverviewSource, BackupPolicySummary, BackupRun,
     BackupTargetStatus, BackupWalStatus, CertificateExpiryCheck, CertificateFile,
@@ -51,11 +57,19 @@ use pg_workers::monitor_checks::{
     ObjectStorageProbe, DEFAULT_BACKUP_MAX_DRILL_AGE_MS, DEFAULT_BACKUP_MAX_FULL_AGE_MS,
     DEFAULT_QUARANTINE_MAX_AGE_MS,
 };
-use pg_workers::{MonitorPriority, PlatformMonitorCheck};
+use pg_workers::notices::{
+    bilingual_notice, queue_address_notice, queue_notice, AddressNoticeInput, NoticeAddressCipher,
+    NoticeDefinition, NoticeTemplate, QueueNoticeInput,
+};
+use pg_workers::{
+    MonitorCheckResult, MonitorContext, MonitorFinding, MonitorPriority, PlatformMonitorCheck,
+    WorkerError,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
-use tracing::warn;
+use tracing::{debug, warn};
+use uuid::Uuid;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// `DAY_MS` (`platformMonitorChecks.ts:12`).
@@ -230,6 +244,8 @@ pub struct MonitoringConfig {
     /// `PLATFORM_MONITOR_BACKUP_MAX_DRILL_AGE_MS` (default 8 days).
     pub backup_max_drill_age_ms: i64,
     pub communication: CommunicationEnvironment,
+    /// `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL` fallback recipients of the communication alert.
+    pub platform_alerts: PlatformAlertRecipients,
     pub object_storage: ObjectStorageSettings,
     /// `PLATFORM_MONITOR_KYB_SCAN_MAX_AGE_MS` when a KYB scanner is configured.
     pub kyb_scan_backlog_max_age_ms: Option<i64>,
@@ -317,6 +333,10 @@ impl MonitoringConfig {
             backup_max_full_age_ms,
             backup_max_drill_age_ms,
             communication: CommunicationEnvironment::from_env(env)?,
+            platform_alerts: PlatformAlertRecipients {
+                sms: env.get_non_empty("PLATFORM_ALERT_SMS"),
+                email: env.get_non_empty("PLATFORM_ALERT_EMAIL"),
+            },
             object_storage,
             kyb_scan_backlog_max_age_ms,
         })
@@ -1079,6 +1099,394 @@ fn build_communication_snapshot(
 }
 
 // ------------------------------------------------------------------------------------------------
+// Communication alert notices
+// ------------------------------------------------------------------------------------------------
+
+/// The maximum number of authorised staff one tick alerts. TypeScript reads every authorised staff
+/// row; the bound keeps a pathological user table from turning a monitor tick into an unbounded
+/// fan-out. Hitting it is logged, never silent.
+pub const MAX_COMMUNICATION_ALERT_RECIPIENTS: i64 = 200;
+
+/// The `COMMUNICATION_ALERT` template code (`communicationMonitorChecks.ts:19`).
+pub const COMMUNICATION_ALERT_TEMPLATE: &str = "COMMUNICATION_ALERT";
+
+/// `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL`: optional fallback recipients that have no staff
+/// account. The addresses are held as configuration and never logged.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PlatformAlertRecipients {
+    pub sms: Option<String>,
+    pub email: Option<String>,
+}
+
+impl std::fmt::Debug for PlatformAlertRecipients {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PlatformAlertRecipients")
+            .field("sms", &self.sms.as_ref().map(|_| "<configured>"))
+            .field("email", &self.email.as_ref().map(|_| "<configured>"))
+            .finish()
+    }
+}
+
+impl PlatformAlertRecipients {
+    /// True when at least one fallback destination is configured.
+    #[must_use]
+    pub fn configured(&self) -> bool {
+        self.sms.is_some() || self.email.is_some()
+    }
+}
+
+/// `alertTemplate` (`communicationMonitorChecks.ts:18-49`): the four bilingual in-app/e-mail
+/// templates plus the two SMS templates, `INTERNAL` class.
+#[must_use]
+pub fn communication_alert_notice() -> NoticeDefinition {
+    let mut notice = bilingual_notice(
+        COMMUNICATION_ALERT_TEMPLATE,
+        ConfidentialityClass::Internal,
+        (
+            "Email delivery is not configured",
+            "Merchant registration and sign-in are in maintenance because email delivery is not configured. Open Admin → Platform Settings → Communication and configure the SMTP mailbox.",
+        ),
+        (
+            "البريد الإلكتروني غير مُهيأ",
+            "تسجيل التجار وتسجيل الدخول متوقفان لأن البريد الإلكتروني غير مُهيأ. افتح الإدارة ← إعدادات المنصة ← الاتصالات وهيئ خادم SMTP.",
+        ),
+    );
+    notice.templates.push(NoticeTemplate {
+        channel: NotificationChannel::Sms,
+        lang: NotificationLang::En,
+        subject: None,
+        body: "Payment Gateway: email delivery is not configured, so merchant registration/sign-in are in maintenance. Configure it in Platform Settings.",
+    });
+    notice.templates.push(NoticeTemplate {
+        channel: NotificationChannel::Sms,
+        lang: NotificationLang::Ar,
+        subject: None,
+        body: "بوابة الدفع: البريد الإلكتروني غير مُهيأ، لذا تسجيل التجار والدخول قيد الصيانة. هيّئه من إعدادات المنصة.",
+    });
+    notice
+}
+
+/// One staff row eligible for the alert (the `select` of `notifyCommunicationGap`).
+#[derive(Debug, Clone)]
+struct AlertCandidate {
+    id: Uuid,
+    merchant_id: Option<Uuid>,
+    email: Option<String>,
+    phone: Option<String>,
+    role: String,
+    authorities: Value,
+}
+
+/// `canConfigure` (`communicationMonitorChecks.ts:51-62`): a gateway or security administrator, or
+/// any staff principal holding `settings:write`. The authority column may be an array of strings or
+/// an object whose `true` keys are granted, which is exactly what `parseAuthorities` accepts.
+fn can_configure_communication(role: &str, authorities: &Value) -> bool {
+    matches!(role, "GATEWAY_ADMIN" | "SECURITY_ADMIN")
+        || parse_authorities(authorities)
+            .iter()
+            .any(|authority| authority == "settings:write")
+}
+
+/// `where: { merchantId: null, status: "ACTIVE" }` plus `canConfigure`.
+fn is_communication_alert_recipient(candidate: &AlertCandidate) -> bool {
+    candidate.merchant_id.is_none()
+        && can_configure_communication(&candidate.role, &candidate.authorities)
+}
+
+/// The channels of one recipient (`communicationMonitorChecks.ts:78-80`): in-app always, SMS when
+/// that channel is configured and the user has a phone, e-mail when it is configured and the user
+/// has an address. An unconfigured channel is skipped, never queued undeliverable.
+fn communication_alert_channels(
+    email_configured: bool,
+    sms_configured: bool,
+    candidate: &AlertCandidate,
+) -> Vec<NotificationChannel> {
+    let mut channels = vec![NotificationChannel::InApp];
+    if sms_configured
+        && candidate
+            .phone
+            .as_deref()
+            .is_some_and(|phone| !phone.is_empty())
+    {
+        channels.push(NotificationChannel::Sms);
+    }
+    if email_configured
+        && candidate
+            .email
+            .as_deref()
+            .is_some_and(|email| !email.is_empty())
+    {
+        channels.push(NotificationChannel::Email);
+    }
+    channels
+}
+
+/// `communication-alert:<utc-day>:<user-id>` (`communicationMonitorChecks.ts:84`). `queue_notice`
+/// turns it into `notice:<event-key>:<channel>`, so a re-tick, a restart or a second node on the
+/// same UTC day cannot queue a second notice for the same recipient.
+fn communication_alert_event_key(day: &str, user_id: Uuid) -> String {
+    format!("communication-alert:{day}:{user_id}")
+}
+
+/// `notifyCommunicationGap` runs only for the missing e-mail channel, never for the SMS/Google
+/// findings: the SMS channel cannot carry the "configure the SMTP mailbox" instruction and the
+/// Google gap does not put the portals in maintenance.
+fn has_email_gap(findings: &[MonitorFinding]) -> bool {
+    findings
+        .iter()
+        .any(|finding| finding.key.as_deref() == Some("email"))
+}
+
+/// The staff population of `notifyCommunicationGap`. The predicate repeats
+/// `is_communication_alert_recipient` so the bound applies to the alerted recipients rather than
+/// to unrelated rows; the Rust filter keeps the semantics authoritative if the two ever differ.
+const COMMUNICATION_ALERT_RECIPIENTS_SQL: &str = r#"SELECT id, merchant_id, email, phone, role::text AS role,
+        authorities_map
+   FROM users
+  WHERE merchant_id IS NULL
+    AND status = 'ACTIVE'
+    AND (role::text IN ('GATEWAY_ADMIN', 'SECURITY_ADMIN')
+         OR authorities_map @> '["settings:write"]'::jsonb
+         OR authorities_map @> '{"settings:write": true}'::jsonb)
+  ORDER BY created_at ASC, id ASC
+  LIMIT $1"#;
+
+/// The communication readiness check plus the `COMMUNICATION_ALERT` notice fan-out.
+///
+/// A decorator, not a replacement: `pg_workers` owns the findings (and therefore the keyed
+/// `platform.communication:email` case) and this adapter only adds the staff notices the TypeScript
+/// check queues beside them. Alerting is best effort — a notice failure is logged and never fails
+/// the monitor tick, because the keyed case is the durable record. Like TypeScript, a notice row
+/// carries no case id: the linkage is the check id and the UTC day inside the event key.
+pub struct CommunicationAlertCheck {
+    inner: CommunicationReadinessCheck,
+    source: Arc<dyn CommunicationSettingsSource>,
+    fallbacks: PlatformAlertRecipients,
+    cipher: Arc<dyn NoticeAddressCipher>,
+}
+
+impl CommunicationAlertCheck {
+    #[must_use]
+    pub fn new(
+        source: Arc<dyn CommunicationSettingsSource>,
+        fallbacks: PlatformAlertRecipients,
+    ) -> Self {
+        Self {
+            inner: CommunicationReadinessCheck::new(source.clone()),
+            source,
+            fallbacks,
+            cipher: Arc::new(VaultNoticeCipher::new()),
+        }
+    }
+
+    /// Test seam: seal addresses with an explicit cipher instead of the process Vault.
+    #[must_use]
+    pub fn with_cipher(mut self, cipher: Arc<dyn NoticeAddressCipher>) -> Self {
+        self.cipher = cipher;
+        self
+    }
+
+    /// One `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL` fallback: an address-only notice with no
+    /// staff row (`queueCommunicationNotice` called without a `userId`).
+    async fn queue_environment_notice(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        definition: &NoticeDefinition,
+        event_key: &str,
+        channel: NotificationChannel,
+        address: &str,
+    ) -> Result<u32, String> {
+        let channels = [channel];
+        queue_address_notice(
+            conn,
+            &AddressNoticeInput {
+                definition,
+                event_key,
+                email: (channel == NotificationChannel::Email).then_some(address),
+                phone: (channel == NotificationChannel::Sms).then_some(address),
+                channels: channels.as_slice(),
+                lang: NotificationLang::En,
+                cipher: Some(self.cipher.as_ref()),
+            },
+        )
+        .await
+        .map_err(|error| format!("the environment alert notice could not be queued: {error}"))
+    }
+
+    /// `notifyCommunicationGap` (`communicationMonitorChecks.ts:64-109`): queues one notice per
+    /// authorised staff recipient and channel, then the `PLATFORM_ALERT_*` fallbacks. Returns how
+    /// many NEW notification rows were created.
+    ///
+    /// # Errors
+    /// The settings, the recipient query or a notice insert failed. The caller logs it and keeps the
+    /// findings; the alert never fails the tick.
+    async fn notify_communication_gap(&self, ctx: &MonitorContext<'_>) -> Result<u32, String> {
+        let config =
+            self.source.configuration().await.map_err(|error| {
+                format!("the communication settings could not be read: {error}")
+            })?;
+        // The check calls this only for a missing e-mail channel; the guard mirrors TypeScript.
+        if config.email_configured {
+            return Ok(0);
+        }
+        let day = ctx.now.format("%Y-%m-%d").to_string();
+        let rows = sqlx::query(COMMUNICATION_ALERT_RECIPIENTS_SQL)
+            .bind(MAX_COMMUNICATION_ALERT_RECIPIENTS.saturating_add(1))
+            .fetch_all(ctx.pool)
+            .await
+            .map_err(|error| format!("the staff recipient query failed: {error}"))?;
+        let mut recipients = Vec::with_capacity(rows.len());
+        for row in rows {
+            let candidate = AlertCandidate {
+                id: row
+                    .try_get("id")
+                    .map_err(|error| format!("the staff recipient row is invalid: {error}"))?,
+                merchant_id: row
+                    .try_get("merchant_id")
+                    .map_err(|error| format!("the staff recipient row is invalid: {error}"))?,
+                email: row
+                    .try_get("email")
+                    .map_err(|error| format!("the staff recipient row is invalid: {error}"))?,
+                phone: row
+                    .try_get("phone")
+                    .map_err(|error| format!("the staff recipient row is invalid: {error}"))?,
+                role: row
+                    .try_get("role")
+                    .map_err(|error| format!("the staff recipient row is invalid: {error}"))?,
+                authorities: row
+                    .try_get("authorities_map")
+                    .map_err(|error| format!("the staff recipient row is invalid: {error}"))?,
+            };
+            if is_communication_alert_recipient(&candidate) {
+                recipients.push(candidate);
+            }
+        }
+        let limit = usize::try_from(MAX_COMMUNICATION_ALERT_RECIPIENTS).unwrap_or(usize::MAX);
+        if recipients.len() > limit {
+            recipients.truncate(limit);
+            warn!(
+                limit = MAX_COMMUNICATION_ALERT_RECIPIENTS,
+                "communication monitor: the staff alert recipient list was truncated; later recipients are not alerted this tick"
+            );
+        }
+        let definition = communication_alert_notice();
+        let mut conn = ctx
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| format!("a notice connection could not be acquired: {error}"))?;
+        let mut created = 0_u32;
+        for recipient in &recipients {
+            let channels = communication_alert_channels(
+                config.email_configured,
+                config.sms_configured,
+                recipient,
+            );
+            let event_key = communication_alert_event_key(&day, recipient.id);
+            let queued = queue_notice(
+                &mut conn,
+                &QueueNoticeInput {
+                    definition: &definition,
+                    event_key: event_key.as_str(),
+                    payload: Value::Object(serde_json::Map::new()),
+                    user_id: Some(recipient.id),
+                    merchant_id: None,
+                    channels: Some(channels.as_slice()),
+                    lang: NotificationLang::En,
+                    cipher: Some(self.cipher.as_ref()),
+                },
+            )
+            .await
+            .map_err(|error| {
+                format!("the communication alert notice could not be queued: {error}")
+            })?;
+            created = created.saturating_add(queued);
+        }
+        // `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL`: the same notice to an address that has no
+        // staff row, exactly like `queueCommunicationNotice` without a `userId`. Only a configured
+        // channel is used. The e-mail fallback is unreachable while the check calls this only for a
+        // missing e-mail channel, which mirrors the TypeScript guard.
+        if let Some(address) = self
+            .fallbacks
+            .sms
+            .as_deref()
+            .filter(|_| config.sms_configured)
+        {
+            let event_key = format!("communication-alert:{day}:env-sms");
+            created = created.saturating_add(
+                self.queue_environment_notice(
+                    &mut conn,
+                    &definition,
+                    event_key.as_str(),
+                    NotificationChannel::Sms,
+                    address,
+                )
+                .await?,
+            );
+        }
+        if let Some(address) = self
+            .fallbacks
+            .email
+            .as_deref()
+            .filter(|_| config.email_configured)
+        {
+            let event_key = format!("communication-alert:{day}:env-email");
+            created = created.saturating_add(
+                self.queue_environment_notice(
+                    &mut conn,
+                    &definition,
+                    event_key.as_str(),
+                    NotificationChannel::Email,
+                    address,
+                )
+                .await?,
+            );
+        }
+        Ok(created)
+    }
+}
+
+#[async_trait]
+impl PlatformMonitorCheck for CommunicationAlertCheck {
+    fn id(&self) -> &'static str {
+        self.inner.id()
+    }
+
+    async fn run(&self, ctx: &MonitorContext<'_>) -> Result<MonitorCheckResult, WorkerError> {
+        let result = self.inner.run(ctx).await;
+        let email_gap = match &result {
+            Ok(result) => has_email_gap(&result.findings),
+            // TypeScript queues the notices before it reads the channel status rows, so a failing
+            // status query must not suppress them: re-read the settings to learn the e-mail state.
+            Err(_) => self
+                .source
+                .configuration()
+                .await
+                .map(|config| !config.email_configured)
+                .unwrap_or(false),
+        };
+        if email_gap {
+            match self.notify_communication_gap(ctx).await {
+                Ok(created) => {
+                    if created > 0 {
+                        debug!(
+                            created = created,
+                            "communication monitor: alert notices queued"
+                        );
+                    }
+                }
+                Err(error) => warn!(
+                    %error,
+                    "communication monitor: the alert notices could not be queued; the keyed operator case is the durable record"
+                ),
+            }
+        }
+        result
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
 // Object storage
 // ------------------------------------------------------------------------------------------------
 
@@ -1213,9 +1621,13 @@ pub fn checks_from_config(
     pool: PgPool,
 ) -> Vec<Arc<dyn PlatformMonitorCheck>> {
     let mut checks: Vec<Arc<dyn PlatformMonitorCheck>> = Vec::new();
-    checks.push(Arc::new(CommunicationReadinessCheck::new(Arc::new(
-        DatabaseCommunicationSettingsSource::new(pool, config.communication.clone()),
-    ))));
+    let communication_source: Arc<dyn CommunicationSettingsSource> = Arc::new(
+        DatabaseCommunicationSettingsSource::new(pool.clone(), config.communication.clone()),
+    );
+    checks.push(Arc::new(CommunicationAlertCheck::new(
+        communication_source,
+        config.platform_alerts.clone(),
+    )));
     checks.push(Arc::new(ObjectStorageCheck::new(
         Arc::new(BlobStoreObjectStorageProbe::new(
             config.object_storage.clone(),
@@ -1437,6 +1849,7 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert!(!config.communication.email_enabled);
         assert!(!config.communication.sms_enabled);
         assert!(!config.communication.google_enabled);
+        assert!(!config.platform_alerts.configured());
     }
 
     #[test]
@@ -1661,6 +2074,191 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
             snapshot.sms_missing_fields,
             vec!["webhookUrl".to_owned(), "webhookSecret".to_owned()]
         );
+    }
+
+    // ------------------------------------------------------------------ communication alert notices
+
+    fn alert_candidate(role: &str, authorities: Value) -> AlertCandidate {
+        AlertCandidate {
+            id: Uuid::now_v7(),
+            merchant_id: None,
+            email: Some("ops@example.test".to_owned()),
+            phone: Some("+218910000000".to_owned()),
+            role: role.to_owned(),
+            authorities,
+        }
+    }
+
+    #[test]
+    fn only_staff_who_can_configure_the_channel_are_alerted() {
+        // GATEWAY_ADMIN / SECURITY_ADMIN by role.
+        assert!(is_communication_alert_recipient(&alert_candidate(
+            "GATEWAY_ADMIN",
+            json!([])
+        )));
+        assert!(is_communication_alert_recipient(&alert_candidate(
+            "SECURITY_ADMIN",
+            json!([])
+        )));
+        // settings:write in either shape of authoritiesMap.
+        assert!(is_communication_alert_recipient(&alert_candidate(
+            "COMPLIANCE",
+            json!(["settings:write"])
+        )));
+        assert!(is_communication_alert_recipient(&alert_candidate(
+            "COMPLIANCE",
+            json!({ "settings:write": true, "merchant:read": true })
+        )));
+        // A disabled authority and an unrelated staff principal are not alerted.
+        assert!(!is_communication_alert_recipient(&alert_candidate(
+            "COMPLIANCE",
+            json!({ "settings:write": false })
+        )));
+        assert!(!is_communication_alert_recipient(&alert_candidate(
+            "SUPPORT",
+            json!(["merchant:read", "finance:read"])
+        )));
+
+        // A merchant principal is never part of the staff population.
+        let mut merchant = alert_candidate("GATEWAY_ADMIN", json!([]));
+        merchant.merchant_id = Some(Uuid::now_v7());
+        assert!(!is_communication_alert_recipient(&merchant));
+    }
+
+    #[test]
+    fn the_alert_event_key_is_scoped_to_the_day_and_the_recipient() {
+        let first = Uuid::parse_str("019ac0de-0000-7000-8000-000000000001").expect("uuid");
+        let second = Uuid::parse_str("019ac0de-0000-7000-8000-000000000002").expect("uuid");
+
+        let key = communication_alert_event_key("2026-11-30", first);
+        assert_eq!(
+            key,
+            "communication-alert:2026-11-30:019ac0de-0000-7000-8000-000000000001"
+        );
+        // A re-tick on the same UTC day produces the same event id: `queue_notice` inserts
+        // `notice:<event-key>:<channel>` with ON CONFLICT DO NOTHING, so nothing is sent twice.
+        assert_eq!(
+            key,
+            communication_alert_event_key("2026-11-30", first),
+            "the same day and recipient must dedupe"
+        );
+        assert_ne!(key, communication_alert_event_key("2026-12-01", first));
+        assert_ne!(key, communication_alert_event_key("2026-11-30", second));
+        // The channel suffix stays inside the 191-character event id bound.
+        let event_id = format!("notice:{key}:IN_APP");
+        assert!(event_id.chars().count() <= 191, "{event_id}");
+    }
+
+    #[test]
+    fn only_the_missing_email_channel_triggers_the_staff_alert() {
+        assert!(has_email_gap(&[MonitorFinding::keyed(
+            "email",
+            "Email delivery is not configured",
+            "Merchant registration and sign-in are in maintenance.",
+            MonitorPriority::P1,
+        )]));
+        assert!(
+            !has_email_gap(&[
+                MonitorFinding::keyed("sms", "SMS", "incomplete", MonitorPriority::P2),
+                MonitorFinding::keyed("google", "Google", "incomplete", MonitorPriority::P2),
+                MonitorFinding::keyed("delivery-email", "failing", "3", MonitorPriority::P2),
+                MonitorFinding::keyed("test-sms", "failed", "x", MonitorPriority::P3),
+            ]),
+            "only the e-mail readiness finding alerts the staff"
+        );
+        assert!(!has_email_gap(&[]));
+    }
+
+    #[test]
+    fn the_sms_channel_is_added_only_when_it_is_configured_and_reachable() {
+        let configured = alert_candidate("GATEWAY_ADMIN", json!([]));
+        assert_eq!(
+            communication_alert_channels(false, false, &configured),
+            vec![NotificationChannel::InApp],
+            "an unconfigured e-mail and SMS channel must not be queued"
+        );
+        assert_eq!(
+            communication_alert_channels(false, true, &configured),
+            vec![NotificationChannel::InApp, NotificationChannel::Sms]
+        );
+        assert_eq!(
+            communication_alert_channels(true, true, &configured),
+            vec![
+                NotificationChannel::InApp,
+                NotificationChannel::Sms,
+                NotificationChannel::Email
+            ]
+        );
+
+        let mut without_phone = alert_candidate("GATEWAY_ADMIN", json!([]));
+        without_phone.phone = None;
+        assert_eq!(
+            communication_alert_channels(false, true, &without_phone),
+            vec![NotificationChannel::InApp],
+            "a user without a phone gets no SMS"
+        );
+        assert_eq!(
+            communication_alert_channels(true, false, &without_phone),
+            vec![NotificationChannel::InApp, NotificationChannel::Email]
+        );
+    }
+
+    #[test]
+    fn the_alert_notice_matches_the_typescript_templates() {
+        let notice = communication_alert_notice();
+        assert_eq!(notice.code, COMMUNICATION_ALERT_TEMPLATE);
+        assert_eq!(notice.audience, ConfidentialityClass::Internal);
+        assert_eq!(notice.templates.len(), 6);
+        let in_app_en = notice
+            .templates
+            .iter()
+            .find(|template| {
+                template.channel == NotificationChannel::InApp
+                    && template.lang == NotificationLang::En
+            })
+            .expect("in-app EN template");
+        assert!(in_app_en.subject.is_none());
+        assert!(in_app_en
+            .body
+            .contains("Merchant registration and sign-in are in maintenance"));
+        let email_en = notice
+            .templates
+            .iter()
+            .find(|template| {
+                template.channel == NotificationChannel::Email
+                    && template.lang == NotificationLang::En
+            })
+            .expect("email EN template");
+        assert_eq!(email_en.subject, Some("Email delivery is not configured"));
+        let sms_ar = notice
+            .templates
+            .iter()
+            .find(|template| {
+                template.channel == NotificationChannel::Sms
+                    && template.lang == NotificationLang::Ar
+            })
+            .expect("SMS AR template");
+        assert!(sms_ar.subject.is_none());
+        assert!(sms_ar.body.contains("إعدادات المنصة"));
+    }
+
+    #[test]
+    fn the_platform_alert_fallbacks_are_read_from_the_environment() {
+        let env = Env::default()
+            .with_value("PLATFORM_ALERT_SMS", "+218910000111")
+            .with_value("PLATFORM_ALERT_EMAIL", "platform@example.test");
+        let config = MonitoringConfig::from_env(&env).expect("config");
+        assert!(config.platform_alerts.configured());
+        assert_eq!(config.platform_alerts.sms.as_deref(), Some("+218910000111"));
+        assert_eq!(
+            config.platform_alerts.email.as_deref(),
+            Some("platform@example.test")
+        );
+
+        // The Debug representation is used in logs: it must not print an address.
+        let rendered = format!("{:?}", config.platform_alerts);
+        assert!(!rendered.contains("218910000111"), "{rendered}");
+        assert!(!rendered.contains("platform@example.test"), "{rendered}");
     }
 
     // ------------------------------------------------------------------ backup
@@ -1950,6 +2548,7 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
             backup_max_full_age_ms: DEFAULT_BACKUP_MAX_FULL_AGE_MS,
             backup_max_drill_age_ms: DEFAULT_BACKUP_MAX_DRILL_AGE_MS,
             communication: CommunicationEnvironment::default(),
+            platform_alerts: PlatformAlertRecipients::default(),
             object_storage: ObjectStorageSettings::default(),
             kyb_scan_backlog_max_age_ms: Some(DEFAULT_KYB_SCAN_BACKLOG_MAX_AGE_MS),
         }

@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDateTime;
+use pg_db::replica::ReadConsistency;
 use pg_db::{
     build_list_query, count_unless_skipped, ColumnKind, ColumnMap, DateFilter, ListSpec,
     SortDirection,
@@ -327,6 +328,17 @@ pub async fn list(
     principal: Option<&Principal>,
     query_string: &str,
 ) -> Result<Value, ApiError> {
+    list_with(pool, ReadConsistency::Primary, principal, query_string).await
+}
+
+/// The replica-safe application list: the rows and the total are one read-only query and the
+/// per-application token statistics stay on the primary, the same split as the merchant list.
+pub async fn list_with(
+    pool: &PgPool,
+    consistency: ReadConsistency,
+    principal: Option<&Principal>,
+    query_string: &str,
+) -> Result<Value, ApiError> {
     let query = common::parse_query(query_string);
     let flags = common::flags(principal);
     common::assert_enum_filter(&query, "status", APPLICATION_STATUSES)?;
@@ -335,12 +347,13 @@ pub async fn list(
     let built = build_list_query(&query, &spec(), &columns()).map_err(common::list_error)?;
 
     let sql = built.select_sql(FROM, COLUMNS);
+    let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
-        .fetch_all(pool)
+        .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, FROM, pool)
+    let total = count_unless_skipped(&built, FROM, read)
         .await
         .map_err(common::list_error)?;
 

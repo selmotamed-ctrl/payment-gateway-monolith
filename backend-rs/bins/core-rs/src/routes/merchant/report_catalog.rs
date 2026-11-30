@@ -40,8 +40,8 @@ use super::report_engine::{
     REPORT_CHROME_SPEC_VERSION, REPORT_ENGINE_VERSION, REPORT_SPEC_VERSION,
 };
 use super::{
-    assert_merchant_authority, path_segment, path_uuid, positive_int, query_scalar,
-    require_merchant_session,
+    application_scope, assert_merchant_authority, path_segment, path_uuid, positive_int,
+    query_scalar, require_merchant_session,
 };
 use crate::http::error_response;
 use crate::routes::common::database_error;
@@ -1275,6 +1275,26 @@ const MERCHANT_SAFE_SOURCES: [&str; 4] = [
 ];
 const CURRENCIES: [&str; 7] = ["LYD", "USD", "EUR", "GBP", "AED", "TND", "EGP"];
 
+/// `GET /report-engine/autocomplete/applications` (S-SEC-02 scoped, `$4` = `app_scope_ids`).
+const AUTOCOMPLETE_APPLICATIONS_SQL: &str = "SELECT id, name FROM applications \
+      WHERE merchant_id = $1 AND name ILIKE $2 ESCAPE '\\' \
+        AND ($4::uuid[] = '{}'::uuid[] OR id = ANY($4::uuid[])) \
+      ORDER BY name LIMIT $3";
+
+/// `GET /report-engine/autocomplete/payment_links` (S-SEC-02 scoped through the application).
+const AUTOCOMPLETE_PAYMENT_LINKS_SQL: &str = "SELECT pl.id, pl.key FROM payment_links pl \
+     JOIN applications a ON a.id = pl.application_id \
+      WHERE a.merchant_id = $1 AND pl.key ILIKE $2 ESCAPE '\\' \
+        AND ($4::uuid[] = '{}'::uuid[] OR a.id = ANY($4::uuid[])) \
+      ORDER BY pl.created_at DESC LIMIT $3";
+
+/// `GET /report-engine/autocomplete/pos_terminals` (S-SEC-02 scoped through the application).
+const AUTOCOMPLETE_POS_TERMINALS_SQL: &str = "SELECT pt.id, pt.name FROM pos_terminals pt \
+     JOIN applications a ON a.id = pt.application_id \
+      WHERE a.merchant_id = $1 AND pt.name ILIKE $2 ESCAPE '\\' \
+        AND ($4::uuid[] = '{}'::uuid[] OR a.id = ANY($4::uuid[])) \
+      ORDER BY pt.name LIMIT $3";
+
 fn like_pattern(query: &str) -> String {
     let mut escaped = String::with_capacity(query.len());
     for ch in query.chars() {
@@ -1300,10 +1320,14 @@ pub fn autocomplete<'a>(
             let source = path_segment(request, 5).unwrap_or_default().to_owned();
             Ok((principal, merchant_id, source))
         })();
-        let (_principal, merchant_id, source) = match result {
+        let (principal, merchant_id, source) = match result {
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
+        // S-SEC-02: a user restricted by `app_scope_ids` only finds the applications, links and
+        // terminals of those applications. TS passes `applicationIds` to the merchant provider,
+        // which appends `AND <application> = ANY(...)`; an empty list means "the whole merchant".
+        let scope: Vec<Uuid> = application_scope(principal).unwrap_or_default();
         if !MERCHANT_SAFE_SOURCES.contains(&source.as_str()) {
             return error_response(
                 request,
@@ -1331,16 +1355,13 @@ pub fn autocomplete<'a>(
                     .collect()
             }
             "applications" => {
-                let rows = sqlx::query(
-                    "SELECT id, name FROM applications \
-                      WHERE merchant_id = $1 AND name ILIKE $2 ESCAPE '\\' \
-                      ORDER BY name LIMIT $3",
-                )
-                .bind(merchant_id)
-                .bind(like_pattern(&query))
-                .bind(limit)
-                .fetch_all(&state.pools.main)
-                .await;
+                let rows = sqlx::query(AUTOCOMPLETE_APPLICATIONS_SQL)
+                    .bind(merchant_id)
+                    .bind(like_pattern(&query))
+                    .bind(limit)
+                    .bind(scope.clone())
+                    .fetch_all(&state.pools.main)
+                    .await;
                 match rows {
                     Ok(rows) => rows
                         .iter()
@@ -1355,17 +1376,13 @@ pub fn autocomplete<'a>(
                 }
             }
             "payment_links" => {
-                let rows = sqlx::query(
-                    "SELECT pl.id, pl.key FROM payment_links pl \
-                     JOIN applications a ON a.id = pl.application_id \
-                      WHERE a.merchant_id = $1 AND pl.key ILIKE $2 ESCAPE '\\' \
-                      ORDER BY pl.created_at DESC LIMIT $3",
-                )
-                .bind(merchant_id)
-                .bind(like_pattern(&query))
-                .bind(limit)
-                .fetch_all(&state.pools.main)
-                .await;
+                let rows = sqlx::query(AUTOCOMPLETE_PAYMENT_LINKS_SQL)
+                    .bind(merchant_id)
+                    .bind(like_pattern(&query))
+                    .bind(limit)
+                    .bind(scope.clone())
+                    .fetch_all(&state.pools.main)
+                    .await;
                 match rows {
                     Ok(rows) => rows
                         .iter()
@@ -1380,17 +1397,13 @@ pub fn autocomplete<'a>(
                 }
             }
             "pos_terminals" => {
-                let rows = sqlx::query(
-                    "SELECT pt.id, pt.name FROM pos_terminals pt \
-                     JOIN applications a ON a.id = pt.application_id \
-                      WHERE a.merchant_id = $1 AND pt.name ILIKE $2 ESCAPE '\\' \
-                      ORDER BY pt.name LIMIT $3",
-                )
-                .bind(merchant_id)
-                .bind(like_pattern(&query))
-                .bind(limit)
-                .fetch_all(&state.pools.main)
-                .await;
+                let rows = sqlx::query(AUTOCOMPLETE_POS_TERMINALS_SQL)
+                    .bind(merchant_id)
+                    .bind(like_pattern(&query))
+                    .bind(limit)
+                    .bind(scope.clone())
+                    .fetch_all(&state.pools.main)
+                    .await;
                 match rows {
                     Ok(rows) => rows
                         .iter()
@@ -1702,6 +1715,29 @@ pub fn catalog<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scoped_autocomplete_sources_narrow_to_the_application_scope() {
+        // S-SEC-02: `app_scope_ids` arrives as `$4`; the empty-array short-circuit keeps an
+        // unrestricted user's whole-merchant result. TS passes `applicationIds` to the provider,
+        // which appends `AND <application> = ANY(...)` (autocompleteProviders.ts:73/115/157).
+        for (sql, column) in [
+            (AUTOCOMPLETE_APPLICATIONS_SQL, "id = ANY($4::uuid[])"),
+            (AUTOCOMPLETE_PAYMENT_LINKS_SQL, "a.id = ANY($4::uuid[])"),
+            (AUTOCOMPLETE_POS_TERMINALS_SQL, "a.id = ANY($4::uuid[])"),
+        ] {
+            assert!(sql.contains("$4::uuid[] = '{}'::uuid[]"), "{sql}");
+            assert!(sql.contains(column), "{sql}");
+        }
+        // The merchant predicate is on every scoped source.
+        for sql in [
+            AUTOCOMPLETE_APPLICATIONS_SQL,
+            AUTOCOMPLETE_PAYMENT_LINKS_SQL,
+            AUTOCOMPLETE_POS_TERMINALS_SQL,
+        ] {
+            assert!(sql.contains("merchant_id = $1"), "{sql}");
+        }
+    }
 
     #[test]
     fn the_snapshot_has_the_six_merchant_models() {

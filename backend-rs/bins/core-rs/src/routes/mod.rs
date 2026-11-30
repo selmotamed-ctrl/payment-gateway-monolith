@@ -269,6 +269,20 @@ pub async fn authorize(
         }
     };
     if let Some(principal) = &principal {
+        // TS refuses an API token on every non-`/external/` merchant route with this precise
+        // code, before any authority check. Enforce it centrally so a handler that only checks
+        // authorities cannot turn the answer into AUTHORITY_REQUIRED.
+        if rejects_api_token_on_merchant_session(
+            route.policy.authn,
+            route.policy.channel,
+            principal.kind,
+        ) {
+            return Err(ApiError::new(
+                403,
+                "API_TOKEN_SCOPE_VIOLATION",
+                "API access tokens can only call the external API",
+            ));
+        }
         match route.guard {
             PrincipalGuard::None => {}
             PrincipalGuard::Staff => {
@@ -379,6 +393,19 @@ pub const COMMITTED_POLICY: &str = include_str!("../../routes-policy.json");
 /// Header name used by the shell (kept next to the route table so it cannot drift).
 pub const X_REQUEST_ID: &str = REQUEST_ID_HEADER;
 
+/// `/external/*` is the only merchant surface an API token may call; every portal route is
+/// session-only and answers `403 API_TOKEN_SCOPE_VIOLATION` when presented with one.
+#[must_use]
+fn rejects_api_token_on_merchant_session(
+    authn: Authn,
+    channel: Channel,
+    kind: pg_domain_auth::PrincipalKind,
+) -> bool {
+    authn == Authn::Session
+        && channel == Channel::Merchant
+        && kind == pg_domain_auth::PrincipalKind::ApiToken
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,6 +496,35 @@ mod tests {
         ));
         assert!(!path_matches("/health", "/health/"));
         assert!(!path_matches("/a/:", "/a/x"));
+    }
+
+    #[test]
+    fn an_api_token_is_rejected_on_a_merchant_session_route_before_authorities() {
+        use pg_domain_auth::PrincipalKind;
+
+        assert!(rejects_api_token_on_merchant_session(
+            Authn::Session,
+            Channel::Merchant,
+            PrincipalKind::ApiToken
+        ));
+        // `/external/*` uses SessionOrApiToken and stays reachable.
+        assert!(!rejects_api_token_on_merchant_session(
+            Authn::SessionOrApiToken,
+            Channel::Merchant,
+            PrincipalKind::ApiToken
+        ));
+        // A human merchant session is unaffected.
+        assert!(!rejects_api_token_on_merchant_session(
+            Authn::Session,
+            Channel::Merchant,
+            PrincipalKind::Session
+        ));
+        // Staff/checkout channels are not merchant token surfaces.
+        assert!(!rejects_api_token_on_merchant_session(
+            Authn::Session,
+            Channel::Admin,
+            PrincipalKind::ApiToken
+        ));
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub struct EdgeApiError {
     pub message: String,
     pub details: Option<Value>,
     pub reference: Option<String>,
+    /// Response headers that must survive the error mapping (core `Retry-After`/`RateLimit-*`).
+    pub relay_headers: Vec<(String, String)>,
 }
 
 impl EdgeApiError {
@@ -33,6 +35,7 @@ impl EdgeApiError {
             message: message.into(),
             details: None,
             reference: None,
+            relay_headers: Vec::new(),
         }
     }
 
@@ -150,6 +153,18 @@ impl EdgeApiError {
             error.details = envelope.2;
             error.reference = envelope.3;
         }
+        error
+    }
+
+    /// [`Self::from_core`] plus the response headers that must survive the mapping.
+    #[must_use]
+    pub fn from_core_with_headers(
+        status: u16,
+        payload: &Value,
+        relay_headers: Vec<(String, String)>,
+    ) -> Self {
+        let mut error = Self::from_core(status, payload);
+        error.relay_headers = relay_headers;
         error
     }
 

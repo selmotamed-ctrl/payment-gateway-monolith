@@ -11,16 +11,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pg_deploy_config::{load_toml_file, Host, ImplKind, PgctlConfig};
+use pg_deploy_plan::storage::{
+    codes, db_nodes, load_storage_file, patroni, plan_storage, HaMode, PatroniAction,
+    ProvisionMode, ProvisionTarget, StorageConfigFile, StorageSettings, Topology,
+};
 use pg_deploy_plan::{
     is_provisioner_managed, plan, render_systemd_unit, route_table_json, workers_json,
     writable_path, PlannedService, WorkerTarget,
 };
 
 use crate::cli::{
-    Cli, EnrolArgs, HostsCommand, PushArgs, RouteTableArgs, ServiceCommand, ServiceInstallArgs,
-    WorkersCommand, WorkersHandoverArgs,
+    Cli, DbActionArgs, DbCommand, EnrolArgs, HostsCommand, PushArgs, RouteTableArgs,
+    ServiceCommand, ServiceInstallArgs, WorkersCommand, WorkersHandoverArgs,
 };
-use crate::commands::{Report, EXIT_OK, EXIT_PRECONDITION};
+use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
 use crate::ssh::{
     enrol_with, CommandOutput, HostLock, KnownHosts, RemoteRunner, SshTarget, Transport,
 };
@@ -659,6 +663,260 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
     }
 }
 
+fn precondition(message: impl Into<String>) -> Report {
+    Report {
+        exit: EXIT_PRECONDITION,
+        stdout: Vec::new(),
+        stderr: vec![message.into()],
+    }
+}
+
+fn load_storage_config(cli: &Cli, file: &Option<PathBuf>) -> Result<StorageConfigFile, Report> {
+    let path = file.clone().or_else(|| cli.config.clone()).ok_or_else(|| {
+        Report::usage(
+            "db switchover/failover requires --file <pgctl.toml> (or the global --config)",
+        )
+    })?;
+    load_storage_file(&path).map_err(|error| Report::failure(error.to_string()))
+}
+
+/// Findings that block a Patroni switchover/failover.
+///
+/// The storage plan also validates Redis, ClamAV and the audit/log tiers; those are unrelated to
+/// the HA action, so they are reported by `provision plan` but do not block `pgctl db`.
+const DB_BLOCKING_CODES: &[&str] = &[
+    codes::PORT_COLLISION,
+    codes::PORT_RANGE,
+    codes::POSTGRES_VERSION,
+    codes::POSTGRES_RAM,
+    codes::POSTGRES_MAX_CONNECTIONS,
+    codes::POSTGRES_ROLE,
+    codes::POSTGRES_ROLE_DUPLICATE,
+    codes::POSTGRES_SLOTS,
+    codes::PGBOUNCER_BUDGET,
+    codes::INVALID_ADDRESS,
+];
+
+fn db_blocking(finding: &pg_deploy_plan::storage::ProvisionFinding) -> bool {
+    if !finding.is_error() {
+        return false;
+    }
+    let code = finding.code.as_str();
+    code.starts_with("PROVISION_PATRONI_")
+        || DB_BLOCKING_CODES.contains(&code)
+        || (code == codes::POSTGRES_SECRET_MISSING
+            && (finding.path.starts_with("database.")
+                || finding.path.starts_with("storage.postgres.")
+                || finding.path.starts_with("storage.patroni.")))
+        || (code == codes::CONFIG_INVALID
+            && (finding.path == "database"
+                || finding.path.starts_with("database.")
+                || finding.path == "hosts"
+                || finding.path.starts_with("hosts[")
+                || finding.path.starts_with("tls.pki_")
+                || finding.path == "tls.rotate"
+                || finding.path == "tls.leaf_days"
+                || finding.path == "tls.renew_within_days"))
+}
+
+/// `pgctl db …` (D5-T06).
+#[must_use]
+pub fn run_db(cli: &Cli, command: &DbCommand) -> Report {
+    match command {
+        DbCommand::Switchover(args) => run_db_action(cli, args, PatroniAction::Switchover),
+        DbCommand::Failover(args) => run_db_action(cli, args, PatroniAction::Failover),
+    }
+}
+
+fn run_db_action(cli: &Cli, args: &DbActionArgs, action: PatroniAction) -> Report {
+    let loaded = match load_storage_config(cli, &args.file) {
+        Ok(loaded) => loaded,
+        Err(report) => return report,
+    };
+    let settings = StorageSettings::resolve(&loaded.config, &loaded.overrides);
+    let topology = Topology::from_config(&loaded.config);
+    if settings.postgres.ha != HaMode::Patroni {
+        return precondition(format!(
+            "db {} requires storage.postgres.ha = \"patroni\" (this document has \"{}\")",
+            action.as_str(),
+            settings.postgres.ha.as_str()
+        ));
+    }
+    let nodes = db_nodes(&topology);
+    if nodes.is_empty() {
+        return Report::failure("no database node is planned; add a host with the pg-primary role");
+    }
+    let requested = patroni::member_name(&args.candidate);
+    let Some(candidate) = nodes
+        .iter()
+        .find(|node| node.id == args.candidate || patroni::member_name(&node.id) == requested)
+        .copied()
+    else {
+        let known = nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Report::failure(format!(
+            "candidate '{}' is not a database node (known: {known})",
+            args.candidate
+        ));
+    };
+    let planned_primary_candidate = topology
+        .primary
+        .as_ref()
+        .is_some_and(|primary| primary.id == candidate.id);
+    let plan = plan_storage(
+        &loaded.config,
+        &loaded.overrides,
+        ProvisionTarget::Postgres,
+        ProvisionMode::Update,
+    );
+    let errors: Vec<&pg_deploy_plan::storage::ProvisionFinding> = plan
+        .findings
+        .iter()
+        .filter(|finding| db_blocking(finding))
+        .collect();
+    if !errors.is_empty() {
+        let mut report = Report {
+            exit: EXIT_FAILURE,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        for finding in errors {
+            report.stderr.push(finding.to_string());
+        }
+        report
+            .stderr
+            .push("the Patroni plan has blocking findings; nothing was changed".to_owned());
+        return report;
+    }
+    let config_path = args
+        .config_path
+        .clone()
+        .unwrap_or_else(|| settings.patroni.patroni_yml());
+    let member = patroni::member_name(&candidate.id);
+    let command = patroni::patronictl_command(action, &config_path, &member);
+    let run_on = match action {
+        PatroniAction::Switchover => topology.primary.as_ref().unwrap_or(candidate),
+        PatroniAction::Failover => candidate,
+    };
+    let planned_primary = topology
+        .primary
+        .as_ref()
+        .map_or_else(|| "unknown".to_owned(), |primary| primary.id.clone());
+    if !args.execute {
+        if cli.json {
+            return Report::ok(vec![serde_json::json!({
+                "action": action.as_str(),
+                "candidate": candidate.id.clone(),
+                "member": member,
+                "planned_primary": planned_primary,
+                "planned_primary_candidate": planned_primary_candidate,
+                "host": run_on.id.clone(),
+                "command": command,
+                "config": config_path,
+                "execute": false,
+            })
+            .to_string()]);
+        }
+        let preflight = match action {
+            PatroniAction::Switchover => {
+                "one leader, candidate running, no stopped members (enforced by --execute)"
+            }
+            PatroniAction::Failover => {
+                "candidate running/streaming; the failed leader may be absent (enforced by --execute)"
+            }
+        };
+        let mut lines = vec![
+            format!("{} -> {} (dry run)", action.as_str(), candidate.id),
+            format!("  planned primary  {planned_primary}"),
+            format!(
+                "  candidate        {} (member {member}, {})",
+                candidate.id, candidate.private_ip
+            ),
+            format!("  run on           {} ({})", run_on.id, run_on.private_ip),
+            format!("  command          {command}"),
+            format!("  preflight        {preflight}"),
+            "  after            patronictl list (the resulting leader is printed)".to_owned(),
+            "  note             no password is printed or passed in argv".to_owned(),
+        ];
+        if planned_primary_candidate {
+            lines.push(
+                "  note             candidate is the planned primary; the execute preflight refuses only if it is the current leader"
+                    .to_owned(),
+            );
+        }
+        return Report::ok(lines);
+    }
+    let script = patroni::patronictl_script(action, &config_path, &member);
+    let known = args.known_hosts.clone().unwrap_or_else(default_known_hosts);
+    let state = state_dir(&args.state_dir);
+    let (mut runner, _lock, _host) = match connect(
+        &loaded.config,
+        &run_on.id,
+        &known,
+        &state,
+        &args.sudo_password_env,
+        false,
+    ) {
+        Ok(connection) => connection,
+        Err(report) => return report,
+    };
+    let output = runner.run_privileged(&script, std::time::Duration::from_secs(300));
+    let _ = runner.close();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            return Report::failure(format!(
+                "patronictl {} on {}: {error}",
+                action.as_str(),
+                run_on.id
+            ));
+        }
+    };
+    if !output.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        return Report::failure(format!(
+            "patronictl {} on {} failed (status {}): {detail}",
+            action.as_str(),
+            run_on.id,
+            output.status
+        ));
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut leader: Option<String> = None;
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(value) = trimmed.strip_prefix("leader:") {
+            leader = Some(value.trim().to_owned());
+        }
+        lines.push(trimmed.to_owned());
+    }
+    if cli.json {
+        return Report::ok(vec![serde_json::json!({
+            "action": action.as_str(),
+            "candidate": candidate.id.clone(),
+            "member": member,
+            "leader": leader,
+            "host": run_on.id.clone(),
+            "execute": true,
+            "output": lines,
+        })
+        .to_string()]);
+    }
+    let mut report = Report::ok(lines);
+    if let Some(leader) = leader {
+        report.stdout.push(format!("resulting leader: {leader}"));
+    }
+    report
+}
+
 /// `pgctl route-table`.
 #[must_use]
 pub fn run_route_table(cli: &Cli, args: &RouteTableArgs) -> Report {
@@ -900,9 +1158,10 @@ mod tests {
         assert!(
             matches!(&upload.action, Action::Upload { remote, mode, .. } if remote == "/etc/systemd/system/pg-core-back-rs.service" && *mode == 0o644)
         );
-        assert!(steps.iter().any(|step| step
-            .render()
-            .contains("systemctl enable --now pg-core-back-rs")));
+        assert!(steps.iter().any(|step| {
+            step.render()
+                .contains("systemctl enable --now pg-core-back-rs")
+        }));
     }
 
     #[test]
@@ -1108,5 +1367,169 @@ mod tests {
         assert!(known.ends_with("pgctl/known_hosts"));
         let state = state_dir(&None);
         assert!(state.ends_with("pgctl"));
+    }
+
+    fn patroni_document(ha: &str) -> String {
+        format!(
+            r#"
+version = 1
+[deployment]
+environment = "test"
+[[hosts]]
+name = "db-1"
+address = "10.0.0.21"
+private_ip = "10.0.0.21"
+roles = ["pg-primary", "pgbouncer"]
+[[hosts]]
+name = "db-2"
+address = "10.0.0.22"
+private_ip = "10.0.0.22"
+roles = ["pg-replica"]
+[[hosts]]
+name = "db-3"
+address = "10.0.0.23"
+private_ip = "10.0.0.23"
+roles = ["pg-replica"]
+[[hosts]]
+name = "core-1"
+address = "10.0.0.11"
+private_ip = "10.0.0.11"
+roles = ["core"]
+[database]
+mode = "managed"
+host = "10.0.0.21"
+owner_password = "secret:pg_db_password"
+app_password = "secret:pg_app_password"
+replication_password = "secret:pg_replication_password"
+pgbouncer = true
+tls = true
+[storage.postgres]
+ha = "{ha}"
+[storage.pgbouncer]
+listen_addr = "10.0.0.21"
+"#
+        )
+    }
+
+    fn patroni_file(ha: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("pgctl.toml"), patroni_document(ha)).expect("document");
+        dir
+    }
+
+    #[test]
+    fn db_switchover_parses_and_dispatches() {
+        let parsed = cli(&["pgctl", "db", "switchover", "--candidate", "db-2"]);
+        match parsed.command {
+            crate::cli::Command::Db {
+                command: crate::cli::DbCommand::Switchover(args),
+            } => assert_eq!(args.candidate, "db-2"),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn db_switchover_is_a_dry_run_by_default() {
+        let dir = patroni_file("patroni");
+        let path = dir.path().join("pgctl.toml");
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "db",
+            "switchover",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--candidate",
+            "db-2",
+        ]));
+        assert_eq!(report.exit, 0, "{report:?}");
+        let text = report.stdout.join("\n");
+        assert!(text.contains("switchover -> db-2 (dry run)"), "{text}");
+        assert!(text.contains("patronictl"));
+        assert!(text.contains("switchover --leader '<current>' --candidate 'db-2' --force"));
+        assert!(text.contains("one leader"));
+        assert!(!text.contains("secret:"));
+        assert!(!text.contains("password:"));
+    }
+
+    #[test]
+    fn db_failover_json_reports_the_candidate_and_command() {
+        let dir = patroni_file("patroni");
+        let path = dir.path().join("pgctl.toml");
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "--json",
+            "db",
+            "failover",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--candidate",
+            "db-3",
+        ]));
+        assert_eq!(report.exit, 0, "{report:?}");
+        let json: serde_json::Value = serde_json::from_str(&report.stdout[0]).expect("json report");
+        assert_eq!(json["action"], "failover");
+        assert_eq!(json["candidate"], "db-3");
+        assert!(json["execute"] == serde_json::json!(false));
+        assert!(json["command"]
+            .as_str()
+            .is_some_and(|command| command.contains("failover --candidate 'db-3' --force")));
+    }
+
+    #[test]
+    fn db_switchover_rejects_an_unknown_candidate_and_notes_the_primary() {
+        let dir = patroni_file("patroni");
+        let path = dir.path().join("pgctl.toml");
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "db",
+            "switchover",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--candidate",
+            "db-9",
+            "--execute",
+        ]));
+        assert_eq!(report.exit, 1, "{report:?}");
+        let text = report.stderr.join("\n");
+        assert!(text.contains("db-9"));
+        assert!(text.contains("db-1, db-2, db-3"));
+
+        // The planned primary may be a standby after an earlier switchover: the static check only
+        // warns, and the execute preflight refuses when it really is the current leader.
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "db",
+            "switchover",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--candidate",
+            "db-1",
+        ]));
+        assert_eq!(report.exit, 0, "{report:?}");
+        assert!(report
+            .stdout
+            .join("\n")
+            .contains("candidate is the planned primary"));
+    }
+
+    #[test]
+    fn db_requires_patroni_ha() {
+        let dir = patroni_file("none");
+        let path = dir.path().join("pgctl.toml");
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "db",
+            "switchover",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--candidate",
+            "db-2",
+        ]));
+        assert_eq!(
+            report.exit,
+            crate::commands::EXIT_PRECONDITION,
+            "{report:?}"
+        );
+        assert!(report.stderr.join("\n").contains("patroni"));
     }
 }

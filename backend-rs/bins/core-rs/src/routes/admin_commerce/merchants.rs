@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDateTime;
+use pg_db::replica::ReadConsistency;
 use pg_db::{
     build_list_query, count_unless_skipped, ColumnKind, ColumnMap, ColumnMap as Columns,
     DateFilter, ListSpec, SortDirection, SqlBind,
@@ -524,6 +525,20 @@ pub async fn list(
     principal: Option<&Principal>,
     query_string: &str,
 ) -> Result<Value, ApiError> {
+    list_with(pool, ReadConsistency::Primary, principal, query_string).await
+}
+
+/// The replica-safe half of `GET /internal/admin/merchants`.
+///
+/// The merchant rows and the total are one read-only, lag-bounded query — the TS handler wraps
+/// exactly those two calls in `readThroughReplicaOrPrimary`. The approval counts and the latest
+/// join request stay on the primary, like the TS handler's `client.*` follow-ups.
+pub async fn list_with(
+    pool: &PgPool,
+    consistency: ReadConsistency,
+    principal: Option<&Principal>,
+    query_string: &str,
+) -> Result<Value, ApiError> {
     let query = common::parse_query(query_string);
     let flags = common::flags(principal);
     let mut built = build_list_query(&query, &spec(flags.can_sensitive), &columns())
@@ -573,12 +588,13 @@ pub async fn list(
     }
 
     let sql = built.select_sql(FROM, COLUMNS);
+    let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
-        .fetch_all(pool)
+        .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, FROM, pool)
+    let total = count_unless_skipped(&built, FROM, read)
         .await
         .map_err(common::list_error)?;
 

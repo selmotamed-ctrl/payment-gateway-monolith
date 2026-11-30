@@ -48,6 +48,24 @@ const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 
 export const FIXTURES_ROOT = path.join(REPO_ROOT, "backend-rs", "tests", "parity-fixtures");
 
+/**
+ * Ids of the committed small database image `db-smoke/compact.sql` (P0-T11).
+ *
+ * The inventory sample values below point at these rows, so a `--seed-from-inventory` fixture
+ * addresses real records after `db-fixture.sh smoke-restore`. Keep this in sync with the fixture
+ * README.
+ */
+export const SMOKE_FIXTURE = {
+  userId: "11111111-1111-4111-8111-111111111111",
+  merchantId: "22222222-2222-4222-8222-222222222222",
+  walletId: "44444444-4444-4444-8444-444444444444",
+  applicationId: "55555555-5555-4555-8555-555555555555",
+  linkKey: "LNKPARITY001",
+  gatewayId: "77777777-7777-4777-8777-777777777777",
+  railId: "88888888-8888-4888-8888-888888888888",
+  routeId: "99999999-9999-4999-8999-999999999999",
+} as const;
+
 const readJson = <T>(file: string): T => JSON.parse(fs.readFileSync(file, "utf8")) as T;
 
 const channelFromFilename = (file: string): EdgeChannel | undefined => {
@@ -203,20 +221,20 @@ export interface SeededFixture {
 
 /** Sample values used to make parameterised inventory routes replayable. */
 export const INVENTORY_PARAM_VALUES: Record<string, string> = {
-  linkKey: "LNKPARITY01",
+  linkKey: SMOKE_FIXTURE.linkKey,
   attemptToken: "RETPARITYTOKEN01",
   attemptId: "ATT-PARITY-0001",
   publicId: "ABCDEF0123456789",
   trackId: "FOUNDATION",
   identifier: "ABCDEF0123456789",
-  key: "LNKPARITY01",
+  key: SMOKE_FIXTURE.linkKey,
   id: "00000000-0000-4000-8000-000000000001",
-  merchantId: "00000000-0000-4000-8000-000000000002",
-  applicationId: "00000000-0000-4000-8000-000000000003",
-  walletId: "00000000-0000-4000-8000-000000000004",
+  merchantId: SMOKE_FIXTURE.merchantId,
+  applicationId: SMOKE_FIXTURE.applicationId,
+  walletId: SMOKE_FIXTURE.walletId,
   caseId: "00000000-0000-4000-8000-000000000005",
   examId: "FOUNDATION",
-  railId: "00000000-0000-4000-8000-000000000006",
+  railId: SMOKE_FIXTURE.railId,
 };
 
 const concretePath = (routePath: string): string =>

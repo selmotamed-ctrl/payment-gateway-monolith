@@ -12,6 +12,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 ntex.workspace = true
 chrono.workspace = true
+socket2.workspace = true
 uuid.workspace = true
 dashmap.workspace = true
 parking_lot.workspace = true

@@ -166,8 +166,8 @@ fn login(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> 
     let ip_bucket = format!(
         "ip:{}",
         request
-            .peer
-            .map_or_else(|| "unknown".to_owned(), |peer| peer.to_string())
+            .client_ip
+            .map_or_else(|| "unknown".to_owned(), |client_ip| client_ip.to_string())
     );
     let account_bucket = format!("acct:{}", attempted_user.trim().to_ascii_lowercase());
     if is_rate_limited(state, &ip_bucket, state.config.portal_rate_limit)

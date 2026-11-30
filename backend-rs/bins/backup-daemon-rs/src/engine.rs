@@ -1,12 +1,19 @@
 //! Engine contract, target expansion, psql/WAL health helpers and engine selection.
 //! Port of `deploy/backup-daemon/src/backupEngine.ts`.
 //!
-//! `pg-native` is the ported engine. `wal-g` and `barman` are explicit alternatives that return a
-//! configuration error instead of pretending to back anything up.
+//! All three engines the TS daemon supports are implemented: `pg-native` (see [`pg_native`]),
+//! `wal-g` (see [`wal_g`]) and `barman` (see [`barman`]). The alternate engines resolve their
+//! binaries at boot and refuse to start when one is missing; an unknown mode is refused too.
 
+pub mod alternate;
+pub mod barman;
 pub mod pg_native;
+pub mod wal_g;
 
-use std::path::PathBuf;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -668,8 +675,74 @@ pub struct EngineDeps {
     pub clock: Option<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
 }
 
-/// Builds the configured engine. `wal-g` and `barman` are NOT implemented in this crate: they fail
-/// with a configuration error rather than producing a backup the daemon cannot verify or restore.
+/// Resolves an executable from an absolute/relative path or from `PATH`.
+#[must_use]
+pub fn resolve_program(binary: &str) -> Option<PathBuf> {
+    let trimmed = binary.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    if trimmed.contains('/') || trimmed.contains('\\') || candidate.is_absolute() {
+        if is_executable_file(candidate) {
+            return Some(candidate.to_path_buf());
+        }
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(trimmed))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Resolves a configured tool, or returns the boot-time precondition error.
+///
+/// The message names the configuration key and the mode so a failed deployment says which binary to
+/// install; nothing is spawned and nothing panics.
+pub fn require_program(binary: &str, config_key: &str, mode: &str) -> Result<String, EngineError> {
+    resolve_program(binary)
+        .map(|path| path.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            EngineError::Configuration(format!(
+                "BACKUP_ENGINE_MODE={mode}: {config_key}='{binary}' was not found on PATH or as an \
+                 executable file; the {mode} engine is not implemented on this host without it \
+                 (install the tool or point {config_key} at it)"
+            ))
+        })
+}
+
+/// Repository for an engine: the injected one (tests/drills) or the configured tiers.
+fn engine_repository(
+    config: &Arc<Config>,
+    runner: &Arc<dyn CommandRunner>,
+    deps: &EngineDeps,
+) -> Result<Arc<ArtifactRepository>, EngineError> {
+    match &deps.repository {
+        Some(repository) => Ok(Arc::clone(repository)),
+        None => crate::artifacts::build_repository(config, Arc::clone(runner))
+            .map(Arc::new)
+            .map_err(|error| EngineError::Configuration(error.to_string())),
+    }
+}
+
+/// Builds the configured engine (all three TS modes are ported).
 pub fn create_backup_engine(
     config: Arc<Config>,
     runner: Arc<dyn CommandRunner>,
@@ -677,21 +750,26 @@ pub fn create_backup_engine(
 ) -> Result<Arc<dyn BackupEngine>, EngineError> {
     match config.engine_mode.as_str() {
         "pg-native" => {
-            let repository = match &deps.repository {
-                Some(repository) => Arc::clone(repository),
-                None => Arc::new(
-                    crate::artifacts::build_repository(&config, Arc::clone(&runner))
-                        .map_err(|error| EngineError::Configuration(error.to_string()))?,
-                ),
-            };
+            let repository = engine_repository(&config, &runner, &deps)?;
             Ok(Arc::new(pg_native::PgNativeEngine::new(
                 config, runner, repository, deps,
             )?))
         }
+        "wal-g" => {
+            let repository = engine_repository(&config, &runner, &deps)?;
+            Ok(Arc::new(wal_g::WalGEngine::new(
+                config, runner, repository, deps,
+            )?))
+        }
+        "barman" => {
+            let repository = engine_repository(&config, &runner, &deps)?;
+            Ok(Arc::new(barman::BarmanEngine::new(
+                config, runner, repository, deps,
+            )?))
+        }
         other => Err(EngineError::Configuration(format!(
-            "BACKUP_ENGINE_MODE={other} is not implemented by backup-daemon-rs (P9-T02): the \
-             {other} engine remains an explicit TypeScript-daemon option; use BACKUP_ENGINE_MODE=pg-native \
-             or run deploy/backup-daemon for {other}"
+            "BACKUP_ENGINE_MODE={other} is not implemented by backup-daemon-rs; supported modes \
+             are pg-native, wal-g and barman"
         ))),
     }
 }

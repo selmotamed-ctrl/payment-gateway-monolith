@@ -5,12 +5,50 @@
 //! provisioner-managed, so their "unit" is an explanatory stub that `pgctl apply` never writes.
 //!
 //! Templates are plain `format!` strings (no minijinja yet, no placeholders left behind):
-//! `ExecStart` always points at `/opt/pg/current`, never at an absolute release path, which is the
-//! fix for the PM2 rollback trap (§12, GAP-039).
+//! The base `ExecStart` points at `/opt/pg/current` (or a per-service current link after a
+//! handoff), never at an absolute release path, which is the fix for the PM2 rollback trap (§12,
+//! GAP-039).
+//!
+//! # Dual-instance handoff (D3-T02 / DEV-034)
+//!
+//! Chapter 7 §10's single-node zero-downtime restart is modelled by [`render_handoff_units`]: a
+//! `pg-<service>@.service` template runs the staged release from a per-service next link beside the
+//! main unit. The immutable tree `/opt/pg/releases` is shared by the node, but every handoff
+//! service gets its own `/opt/pg/services/<service>/{current,next}` pair: two services on one host
+//! can then be handed off independently (a single `/opt/pg/current` would be switched by the first
+//! one and collide with the second). The listener must set `SO_REUSEPORT`, so both processes bind
+//! the same port; `@next` is never enabled, is guarded by an `flock` (one instance per service) and
+//! reports readiness on a private loopback port. [`supports_handoff`] is deliberately false for
+//! the stateful daemons (fake rails SQLite, backup, object storage): a second writer beside the
+//! first is not safe, so those services take a plain restart.
 
 #![forbid(unsafe_code)]
 
+use pg_deploy_config::ImplKind;
+
 use crate::plan::PlannedService;
+
+/// Instance name of the incoming release (`pg-core-back@next.service`).
+pub const NEXT_INSTANCE: &str = "next";
+/// Node-wide next symlink (provisioner/legacy; the handoff uses per-service links).
+pub const NEXT_RELEASE_LINK: &str = "/opt/pg/next";
+/// Node-wide current symlink (provisioner/legacy; the handoff uses per-service links).
+pub const CURRENT_RELEASE_LINK: &str = "/opt/pg/current";
+/// Root of the immutable release directories.
+pub const RELEASE_ROOT: &str = "/opt/pg/releases";
+/// Per-service release links (`/opt/pg/services/<service>/current|next`).
+///
+/// The node-wide `/opt/pg/current` cannot be switched by two services independently, so every
+/// handoff-capable service gets its own pair of links into the shared immutable release tree.
+pub const SERVICE_LINK_ROOT: &str = "/opt/pg/services";
+/// Offset from the service port to the current instance's loopback readiness port.
+pub const READINESS_PORT_OFFSET: u16 = 40_000;
+/// Offset from the service port to the next instance's loopback readiness port.
+pub const NEXT_READINESS_PORT_OFFSET: u16 = 40_001;
+/// Hard cap on the graceful drain (`TimeoutStopSec` in the rendered units).
+pub const HANDOFF_DRAIN_SECONDS: u32 = 15;
+/// How long `pgctl handoff` waits for an instance to report ready.
+pub const HANDOFF_READY_TIMEOUT_SECONDS: u32 = 60;
 
 /// One systemd `LoadCredential=` entry: the service reads the file from `$CREDENTIALS_DIRECTORY/<id>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +131,8 @@ struct Runtime {
     user: &'static str,
     writable: &'static str,
     memory_deny_write_execute: bool,
+    /// A second instance can serve beside the first (stateless request handler).
+    handoff: bool,
 }
 
 /// Map a planned service to its Rust binary, service account and writable state directory.
@@ -104,6 +144,7 @@ fn runtime_for(name: &str) -> Option<Runtime> {
             writable: "/var/lib/pg-core",
             // A wasmtime-enabled core needs W+X (E-F07); keep the door open.
             memory_deny_write_execute: false,
+            handoff: true,
         });
     }
     if name.starts_with("pg-admin-back") {
@@ -112,6 +153,7 @@ fn runtime_for(name: &str) -> Option<Runtime> {
             user: "pgadmin",
             writable: "/var/lib/pg-admin",
             memory_deny_write_execute: true,
+            handoff: true,
         });
     }
     if name.starts_with("pg-merchant-back") {
@@ -120,6 +162,7 @@ fn runtime_for(name: &str) -> Option<Runtime> {
             user: "pgmerchant",
             writable: "/var/lib/pg-merchant",
             memory_deny_write_execute: true,
+            handoff: true,
         });
     }
     if name.starts_with("pg-checkout-back") {
@@ -128,6 +171,7 @@ fn runtime_for(name: &str) -> Option<Runtime> {
             user: "pgcheckout",
             writable: "/var/lib/pg-checkout",
             memory_deny_write_execute: true,
+            handoff: true,
         });
     }
     if name.starts_with("pg-fake-rails-back") {
@@ -136,6 +180,9 @@ fn runtime_for(name: &str) -> Option<Runtime> {
             user: "pgfakerails",
             writable: "/var/lib/pg-fake-rails",
             memory_deny_write_execute: true,
+            // Fake Rails keeps its accounts/hosted sessions in a local SQLite database: a second
+            // writer beside the first would fork the emulator state.
+            handoff: false,
         });
     }
     if name.starts_with("pg-backup-daemon") {
@@ -144,6 +191,9 @@ fn runtime_for(name: &str) -> Option<Runtime> {
             user: "pgbackup",
             writable: "/var/lib/pg-backup",
             memory_deny_write_execute: true,
+            // One writer only: a second daemon beside the first would duplicate schedules and
+            // contend for the same repository lock.
+            handoff: false,
         });
     }
     if name.starts_with("pg-object-storage-daemon") {
@@ -152,9 +202,78 @@ fn runtime_for(name: &str) -> Option<Runtime> {
             user: "pgobjstore",
             writable: "/var/lib/pg-object-storage",
             memory_deny_write_execute: true,
+            // The vault is a single writer; the daemon takes a plain restart.
+            handoff: false,
         });
     }
     None
+}
+
+/// The binary that serves a planned service (`core-rs`, `admin-edge`, ...).
+#[must_use]
+pub fn binary_for(service_name: &str) -> Option<&'static str> {
+    runtime_for(service_name).map(|runtime| runtime.binary)
+}
+
+/// True when a service may use the `@next` dual-instance handoff.
+///
+/// Provisioner-managed components have no Rust unit, TypeScript services run under PM2, and the
+/// stateful daemons (`pg-backup-daemon`, `pg-object-storage-daemon`) must not run two writers.
+#[must_use]
+pub fn supports_handoff(service_name: &str) -> bool {
+    runtime_for(service_name).is_some_and(|runtime| runtime.handoff)
+}
+
+/// Loopback readiness port of the current instance (`port + 40 000`).
+#[must_use]
+pub fn readiness_port(port: u16) -> Option<u16> {
+    port.checked_add(READINESS_PORT_OFFSET)
+}
+
+/// Loopback readiness port of the `@next` instance (`port + 40 001`).
+#[must_use]
+pub fn next_readiness_port(port: u16) -> Option<u16> {
+    port.checked_add(NEXT_READINESS_PORT_OFFSET)
+}
+
+/// Normalise a planned `systemd_unit` (`pg-core-back` or `pg-core-back.service`).
+#[must_use]
+pub fn unit_name(systemd_unit: &str) -> String {
+    if systemd_unit.ends_with(".service") {
+        systemd_unit.to_owned()
+    } else {
+        format!("{systemd_unit}.service")
+    }
+}
+
+/// Template unit name (`pg-core-back@.service`).
+#[must_use]
+pub fn template_unit_name(systemd_unit: &str) -> String {
+    let base = systemd_unit
+        .strip_suffix(".service")
+        .unwrap_or(systemd_unit);
+    format!("{base}@.service")
+}
+
+/// Instance unit name (`pg-core-back@next.service`).
+#[must_use]
+pub fn instance_unit_name(systemd_unit: &str, instance: &str) -> String {
+    let base = systemd_unit
+        .strip_suffix(".service")
+        .unwrap_or(systemd_unit);
+    format!("{base}@{instance}.service")
+}
+
+/// Per-service current release link (`/opt/pg/services/<service>/current`).
+#[must_use]
+pub fn service_current_link(service_name: &str) -> String {
+    format!("{SERVICE_LINK_ROOT}/{service_name}/current")
+}
+
+/// Per-service next release link (`/opt/pg/services/<service>/next`).
+#[must_use]
+pub fn service_next_link(service_name: &str) -> String {
+    format!("{SERVICE_LINK_ROOT}/{service_name}/next")
 }
 
 /// True when `pg-deploy-provision` (not the release) owns the unit: PostgreSQL, PgBouncer, Redis
@@ -162,6 +281,162 @@ fn runtime_for(name: &str) -> Option<Runtime> {
 #[must_use]
 pub fn is_provisioner_managed(service_name: &str) -> bool {
     runtime_for(service_name).is_none()
+}
+
+/// One file of the dual-instance handoff, relative to `/etc/systemd/system`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffUnit {
+    /// Relative path below `/etc/systemd/system`.
+    pub path: String,
+    /// Full unit/drop-in content.
+    pub content: String,
+}
+
+/// Render the handoff template, the `@next` drop-in and the current-unit drop-in of a service.
+///
+/// Returns an empty vector when the service is not a stateless Rust service ([`supports_handoff`]).
+/// The files are pure templates: the local handoff executor installs them, starts `@next`, and
+/// performs the release switch. Nothing here starts a process.
+#[must_use]
+pub fn render_handoff_units(service: &PlannedService) -> Vec<HandoffUnit> {
+    if service.impl_ != ImplKind::Rs {
+        return Vec::new();
+    }
+    let Some(runtime) = runtime_for(&service.name) else {
+        return Vec::new();
+    };
+    if !runtime.handoff {
+        return Vec::new();
+    }
+    let Some(current_ready) = readiness_port(service.port) else {
+        return Vec::new();
+    };
+    let Some(next_ready) = next_readiness_port(service.port) else {
+        return Vec::new();
+    };
+
+    let unit = unit_name(&service.systemd_unit);
+    let template = template_unit_name(&service.systemd_unit);
+    let next = instance_unit_name(&service.systemd_unit, NEXT_INSTANCE);
+    let current_link = service_current_link(&service.name);
+    let next_link = service_next_link(&service.name);
+    let mdwe = if runtime.memory_deny_write_execute {
+        "yes"
+    } else {
+        "no"
+    };
+
+    let template_content = format!(
+        "\
+# managed by pgctl, do not edit
+# dual-instance handoff template (chapter 7 §10): pgctl starts `@next` beside `{unit}`,
+# verifies the release on the private readiness port, switches the per-service current link,
+# drains the old unit, then starts it again from the new release. `@next` is never enabled.
+[Unit]
+Description=%p next instance (SO_REUSEPORT handoff)
+Documentation=file:/opt/pg/current/manifest.json
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User={user}
+Group={user}
+EnvironmentFile=/etc/pg/%p/config.env
+EnvironmentFile=-/etc/pg/%p/next.env
+Environment=PGCTL_INSTANCE=%i
+Environment=PGCTL_RELEASE_LINK={link_root}/%p/%i
+Environment=PGCTL_LISTEN_REUSE_PORT=1
+# One @next per service, even if an operator starts the unit by hand.
+ExecStart=/usr/bin/flock -n /run/%p-%i/handoff.lock {link_root}/%p/%i/bin/{binary} serve
+# readiness: Type=exec (READY=1); pgctl also probes /health on PGCTL_READINESS_PORT and
+# compares the reported release with `readlink -f /opt/pg/%i` before switching the current link.
+Restart=no
+RestartSec=0
+TimeoutStartSec={ready_timeout}
+TimeoutStopSec={drain}
+KillSignal=SIGTERM
+LimitNOFILE=1048576
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RuntimeDirectory=%p-%i
+StateDirectory=%p-%i
+ReadWritePaths=/var/lib/%p-%i
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+MemoryDenyWriteExecute={mdwe}
+# no [Install]: @next is started by pgctl only and must never be enabled at boot.
+",
+        unit = unit,
+        link_root = SERVICE_LINK_ROOT,
+        user = runtime.user,
+        binary = runtime.binary,
+        ready_timeout = HANDOFF_READY_TIMEOUT_SECONDS,
+        drain = HANDOFF_DRAIN_SECONDS,
+        mdwe = mdwe,
+    );
+
+    let next_dropin = format!(
+        "\
+# managed by pgctl, do not edit
+# Instance @next of {unit}: the staged release, started beside the current unit.
+[Service]
+Environment=PGCTL_INSTANCE={instance}
+Environment=PGCTL_RELEASE_LINK={next_link}
+Environment=PGCTL_READINESS_PORT={next_ready}
+Restart=no
+TimeoutStartSec={ready_timeout}
+TimeoutStopSec={drain}
+ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{next_ready}/health
+# readiness endpoint: http://127.0.0.1:{next_ready}/health
+",
+        unit = unit,
+        instance = NEXT_INSTANCE,
+        next_link = next_link,
+        next_ready = next_ready,
+        ready_timeout = HANDOFF_READY_TIMEOUT_SECONDS,
+        drain = HANDOFF_DRAIN_SECONDS,
+    );
+
+    let current_dropin = format!(
+        "\
+# managed by pgctl, do not edit
+# Current instance of {unit}: the steady-state unit after a handoff.
+[Service]
+EnvironmentFile=-/etc/pg/{name}/current.env
+Environment=PGCTL_INSTANCE=current
+Environment=PGCTL_RELEASE_LINK={current_link}
+Environment=PGCTL_READINESS_PORT={current_ready}
+Environment=PGCTL_LISTEN_REUSE_PORT=1
+ExecStart=
+ExecStart={current_link}/bin/{binary} serve
+ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{current_ready}/health
+# readiness endpoint: http://127.0.0.1:{current_ready}/health
+",
+        unit = unit,
+        name = service.name,
+        current_link = current_link,
+        current_ready = current_ready,
+        binary = runtime.binary,
+    );
+
+    vec![
+        HandoffUnit {
+            path: template,
+            content: template_content,
+        },
+        HandoffUnit {
+            path: format!("{next}.d/handoff.conf"),
+            content: next_dropin,
+        },
+        HandoffUnit {
+            path: format!("{unit}.d/handoff.conf"),
+            content: current_dropin,
+        },
+    ]
 }
 
 /// Render the unit file of a planned service.
@@ -209,10 +484,32 @@ fn render_rust_unit(
         environment_lines.push_str("Environment=MTLS_CRL_PATH=%d/tls-crl\n");
         environment_lines.push_str("Environment=MTLS_RELOAD_SECONDS=60\n");
     }
+    let current_env_file = if runtime.handoff {
+        format!("EnvironmentFile=-/etc/pg/{}/current.env\n", service.name)
+    } else {
+        String::new()
+    };
+    // The base unit keeps the node-wide current link so a first install (no handoff yet) works.
+    // The handoff `current` drop-in overrides ExecStart with the per-service link.
+    let exec_start = format!("/opt/pg/current/bin/{}", runtime.binary);
+    if runtime.handoff {
+        environment_lines.push_str("Environment=PGCTL_INSTANCE=current\n");
+        environment_lines.push_str("Environment=PGCTL_LISTEN_REUSE_PORT=1\n");
+        if let Some(port) = readiness_port(service.port) {
+            environment_lines.push_str(&format!("Environment=PGCTL_READINESS_PORT={port}\n"));
+        }
+    }
+    let listener_comment = if runtime.handoff {
+        "# listener: the service listener must set SO_REUSEPORT (chapter 7 §10); pgctl performs the\n\
+# @next handoff: start pg-<name>@next, verify the release, switch the per-service current link,\n\
+# drain this unit for up to 15 s, then start it again from the new release."
+    } else {
+        "# listener: stateful service; pgctl restarts it in place (no @next handoff)."
+    };
     format!(
         "\
 # managed by pgctl, do not edit
-# listener: SO_REUSEPORT is set by the service (chapter 7 §10); the unit keeps a 15 s drain and restarts.
+{listener_comment}
 [Unit]
 Description={name} ({impl_} implementation, port {port})
 Documentation=file:/opt/pg/releases/current/manifest.json
@@ -221,14 +518,15 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=notify
+Type=exec
 User={user}
 Group={user}
 EnvironmentFile=/etc/pg/{name}/config.env
-{environment}ExecStart=/opt/pg/current/bin/{binary} serve
+{current_env}{environment}ExecStart={exec_start} serve
 {credentials}Restart=always
 RestartSec=3
-TimeoutStopSec=15
+TimeoutStopSec={drain}
+KillSignal=SIGTERM
 LimitNOFILE=1048576
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -243,14 +541,17 @@ MemoryDenyWriteExecute={mdwe}
 [Install]
 WantedBy=multi-user.target
 ",
+        listener_comment = listener_comment,
         name = service.name,
         impl_ = service.impl_.as_str(),
         port = service.port,
         user = runtime.user,
-        binary = runtime.binary,
+        exec_start = exec_start,
         writable = runtime.writable,
+        current_env = current_env_file,
         credentials = credential_lines,
         environment = environment_lines,
+        drain = HANDOFF_DRAIN_SECONDS,
         mdwe = if runtime.memory_deny_write_execute {
             "yes"
         } else {
@@ -302,7 +603,7 @@ mod tests {
             unit.contains("ExecStart=/opt/pg/current/bin/core-rs serve"),
             "{unit}"
         );
-        assert!(unit.contains("Type=notify"));
+        assert!(unit.contains("Type=exec"));
         assert!(unit.contains("EnvironmentFile=/etc/pg/pg-core-back/config.env"));
         assert!(unit.contains("User=pgcore"));
         assert!(unit.contains("NoNewPrivileges=yes"));
@@ -312,8 +613,127 @@ mod tests {
             unit.contains("MemoryDenyWriteExecute=no"),
             "core may embed wasmtime"
         );
+        assert!(unit.contains("Environment=PGCTL_INSTANCE=current"));
+        assert!(unit.contains("Environment=PGCTL_LISTEN_REUSE_PORT=1"));
+        assert!(unit.contains("Environment=PGCTL_READINESS_PORT=44000"));
+        assert!(unit.contains("EnvironmentFile=-/etc/pg/pg-core-back/current.env"));
+        assert!(unit.contains("TimeoutStopSec=15"));
+        assert!(unit.contains("KillSignal=SIGTERM"));
         assert!(!unit.contains('{'), "no placeholder may survive: {unit}");
         assert!(unit.ends_with('\n'));
+    }
+
+    #[test]
+    fn handoff_unit_names_are_stable() {
+        assert_eq!(template_unit_name("pg-core-back"), "pg-core-back@.service");
+        assert_eq!(
+            instance_unit_name("pg-core-back", NEXT_INSTANCE),
+            "pg-core-back@next.service"
+        );
+        assert_eq!(
+            instance_unit_name("pg-core-back.service", NEXT_INSTANCE),
+            "pg-core-back@next.service"
+        );
+        assert_eq!(unit_name("pg-core-back"), "pg-core-back.service");
+        assert_eq!(unit_name("pg-core-back.service"), "pg-core-back.service");
+        assert_eq!(readiness_port(4000), Some(44_000));
+        assert_eq!(next_readiness_port(4000), Some(44_001));
+        assert_eq!(readiness_port(30_000), None);
+        assert_eq!(next_readiness_port(30_000), None);
+    }
+
+    #[test]
+    fn only_stateless_single_writer_services_support_handoff() {
+        for name in [
+            "pg-core-back",
+            "pg-core-sandbox",
+            "pg-admin-back",
+            "pg-merchant-back",
+            "pg-checkout-back",
+        ] {
+            assert!(supports_handoff(name), "{name}");
+        }
+        for name in [
+            "pg-fake-rails-back",
+            "pg-backup-daemon",
+            "pg-object-storage-daemon",
+        ] {
+            assert!(!supports_handoff(name), "{name}");
+            assert!(binary_for(name).is_some(), "{name} still has a binary");
+        }
+        assert!(binary_for("pg-postgres-primary").is_none());
+    }
+
+    #[test]
+    fn a_handoff_renders_template_next_and_current_dropins() {
+        let service = service("pg-core-back", 4000, "pg-core-back");
+        let units = render_handoff_units(&service);
+        let paths: Vec<&str> = units.iter().map(|unit| unit.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "pg-core-back@.service",
+                "pg-core-back@next.service.d/handoff.conf",
+                "pg-core-back.service.d/handoff.conf",
+            ]
+        );
+
+        let template = &units[0].content;
+        assert!(template.contains("Description=%p next instance (SO_REUSEPORT handoff)"));
+        assert!(template.contains(
+            "ExecStart=/usr/bin/flock -n /run/%p-%i/handoff.lock /opt/pg/services/%p/%i/bin/core-rs serve"
+        ));
+        assert!(template.contains("Environment=PGCTL_LISTEN_REUSE_PORT=1"));
+        assert!(template.contains("Environment=PGCTL_INSTANCE=%i"));
+        assert!(template.contains("Restart=no"));
+        assert!(template.contains("TimeoutStartSec=60"));
+        assert!(template.contains("TimeoutStopSec=15"));
+        assert!(template.contains("RuntimeDirectory=%p-%i"));
+        assert!(template.contains("StateDirectory=%p-%i"));
+        assert!(template.contains("ReadWritePaths=/var/lib/%p-%i"));
+        assert!(
+            !template.lines().any(|line| line.trim() == "[Install]"),
+            "an @next instance must never be enabled at boot: {template}"
+        );
+
+        let next = &units[1].content;
+        assert!(next.contains("Environment=PGCTL_INSTANCE=next"));
+        assert!(next.contains("Environment=PGCTL_RELEASE_LINK=/opt/pg/services/pg-core-back/next"));
+        assert!(next.contains("Environment=PGCTL_READINESS_PORT=44001"));
+        assert!(next.contains(
+            "ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:44001/health"
+        ));
+        assert!(next.contains("http://127.0.0.1:44001/health"));
+
+        let current = &units[2].content;
+        assert!(current.contains("Environment=PGCTL_INSTANCE=current"));
+        assert!(current
+            .contains("Environment=PGCTL_RELEASE_LINK=/opt/pg/services/pg-core-back/current"));
+        assert!(current.contains("Environment=PGCTL_READINESS_PORT=44000"));
+        assert!(
+            current.contains("ExecStart=/opt/pg/services/pg-core-back/current/bin/core-rs serve")
+        );
+        assert!(current.contains("EnvironmentFile=-/etc/pg/pg-core-back/current.env"));
+    }
+
+    #[test]
+    fn stateful_and_scripted_services_have_no_handoff_units() {
+        assert!(
+            render_handoff_units(&service("pg-backup-daemon", 4090, "pg-backup-daemon")).is_empty()
+        );
+        assert!(render_handoff_units(&service(
+            "pg-object-storage-daemon",
+            4095,
+            "pg-object-storage-daemon"
+        ))
+        .is_empty());
+        assert!(
+            render_handoff_units(&service("pg-fake-rails-back", 4104, "pg-fake-rails-back"))
+                .is_empty()
+        );
+        let mut ts = service("pg-core-back", 4000, "pg-core-back");
+        ts.impl_ = ImplKind::Ts;
+        assert!(render_handoff_units(&ts).is_empty());
     }
 
     #[test]
@@ -407,7 +827,10 @@ mod tests {
             "LoadCredential=tls-ca:/etc/pg/credentials/pg-object-storage-daemon/internal-ca.crt"
         ));
         assert!(unit.contains("LoadCredential=kek:"));
-        assert!(unit.contains("SO_REUSEPORT is set by the service"));
+        assert!(
+            unit.contains("stateful service; pgctl restarts it in place"),
+            "{unit}"
+        );
         assert_eq!(
             writable_path("pg-object-storage-daemon"),
             Some("/var/lib/pg-object-storage")
@@ -446,11 +869,7 @@ mod tests {
             assert!(!unit.is_empty());
             assert!(!unit.contains('{'), "{}: {unit}", service.name);
             if unit.contains("[Service]") {
-                assert!(
-                    unit.contains("ExecStart=/opt/pg/current/"),
-                    "{}",
-                    service.name
-                );
+                assert!(unit.contains("ExecStart=/opt/pg/"), "{}", service.name);
             }
         }
     }

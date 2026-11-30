@@ -434,7 +434,9 @@ impl EdgeService {
             }
         };
         if response.status >= 400 {
-            return to_public_inbound_error(response.status).to_response();
+            let mut out = to_public_inbound_error(response.status).to_response();
+            crate::logging::relay_rate_limit_headers(&response, &mut out);
+            return out;
         }
         inbound_success_response(response)
     }
@@ -671,7 +673,8 @@ impl EdgeService {
         let response = self.core.call(call).await.map_err(map_pool_error)?;
         let value = parse_json_buffer(&response.body);
         if response.status >= 400 {
-            return Err(map_core_http_error(response.status, &value));
+            return Err(map_core_http_error(response.status, &value)
+                .with_relay_headers(crate::logging::rate_limit_headers(&response)));
         }
         let serialized = serde_json::to_vec(&value).unwrap_or(response.body);
         Ok((response.status, serialized, value))
@@ -816,7 +819,8 @@ impl EdgeService {
                 }
             };
             let value = parse_json_buffer(&body);
-            return Err(map_core_http_error(response.status, &value));
+            return Err(map_core_http_error(response.status, &value)
+                .with_relay_headers(crate::logging::rate_limit_headers_from(&response.headers)));
         }
         let content_type = response
             .header("content-type")
@@ -968,7 +972,7 @@ pub fn json_response(status: StatusCode, value: &serde_json::Value) -> HttpRespo
         .body(body)
 }
 
-fn inbound_success_response(response: CoreResponse) -> HttpResponse {
+fn inbound_success_response(mut response: CoreResponse) -> HttpResponse {
     let mut builder = HttpResponse::builder(
         StatusCode::from_u16(response.status).unwrap_or(StatusCode::BAD_GATEWAY),
     );
@@ -977,7 +981,10 @@ fn inbound_success_response(response: CoreResponse) -> HttpResponse {
     }
     // HEAD suppression happens once in the ntex adapter so `content-length` keeps the length the
     // body would have had.
-    builder.body(response.body)
+    let body = std::mem::take(&mut response.body);
+    let mut out = builder.body(body);
+    crate::logging::relay_rate_limit_headers(&response, &mut out);
+    out
 }
 
 fn return_limiter_key(config: &CheckoutConfig, meta: &RequestMeta) -> String {

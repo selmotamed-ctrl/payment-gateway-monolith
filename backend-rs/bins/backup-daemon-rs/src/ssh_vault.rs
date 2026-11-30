@@ -29,6 +29,7 @@ pub struct SshVaultStore {
     base_path: String,
     allow_delete: bool,
     timeout_ms: u64,
+    env: Vec<(String, String)>,
 }
 
 impl SshVaultStore {
@@ -58,6 +59,7 @@ impl SshVaultStore {
                 base_path: String::new(),
                 allow_delete,
                 timeout_ms,
+                env: Vec::new(),
             });
         }
         let Some(split) = target.rfind(':') else {
@@ -79,7 +81,15 @@ impl SshVaultStore {
             base_path: target[split + 1..].trim_end_matches('/').to_owned(),
             allow_delete,
             timeout_ms,
+            env: Vec::new(),
         })
+    }
+
+    /// Credentials `rclone` reads from the environment (`AWS_*`); never argv.
+    #[must_use]
+    pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
     }
 
     async fn run(
@@ -93,9 +103,9 @@ impl SshVaultStore {
                 command,
                 args,
                 RunOptions {
+                    env: self.env.clone(),
                     input,
                     timeout_ms: Some(self.timeout_ms),
-                    ..RunOptions::default()
                 },
             )
             .await
@@ -632,6 +642,10 @@ pub fn classify_target(target: &str) -> (&'static str, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
+
+    use crate::command_runner::CommandResult;
+    use crate::engine::test_support::RecordingRunner;
 
     #[test]
     fn targets_are_classified_like_the_ts_vault() {
@@ -661,5 +675,191 @@ mod tests {
     fn shell_quoting_cannot_break_out() {
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
         assert_eq!(remote_dir("/mnt/offsite/a/b"), "/mnt/offsite/a");
+    }
+
+    fn ok() -> CommandResult {
+        CommandResult {
+            code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn rclone_puts_carry_credentials_in_the_environment_only() {
+        let runner = Arc::new(RecordingRunner::ok());
+        let store = SshVaultStore::new("rclone:offsite:pg", runner.clone(), true, 1_000)
+            .expect("store")
+            .with_env(vec![(
+                "AWS_SECRET_ACCESS_KEY".to_owned(),
+                "vault-secret".to_owned(),
+            )]);
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("artifact");
+        tokio::fs::write(&source, b"payload").await.expect("write");
+        store
+            .put_file("backups/core/a.enc", &source)
+            .await
+            .expect("put");
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].command, "rclone");
+        assert_eq!(
+            calls[0].args,
+            vec![
+                "copyto".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "offsite:pg/backups/core/a.enc".to_owned(),
+            ]
+        );
+        assert!(calls[0]
+            .env
+            .iter()
+            .any(|(key, value)| key == "AWS_SECRET_ACCESS_KEY" && value == "vault-secret"));
+        for argument in &calls[0].args {
+            assert!(!argument.contains("vault-secret"), "{argument}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rclone_failures_keep_the_tool_detail_bounded() {
+        let runner = Arc::new(RecordingRunner::new(|_command, _args| CommandResult {
+            code: 1,
+            stdout: String::new(),
+            stderr: "permission denied".to_owned(),
+        }));
+        let store = SshVaultStore::new("rclone:offsite:pg", runner, true, 1_000).expect("store");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("artifact");
+        tokio::fs::write(&source, b"payload").await.expect("write");
+        let error = store
+            .put_file("backups/core/a.enc", &source)
+            .await
+            .expect_err("denied");
+        assert!(error.to_string().contains("rclone copyto failed"));
+        assert!(error.to_string().contains("permission denied"));
+    }
+
+    #[tokio::test]
+    async fn the_ssh_path_mkdirs_rsyncs_and_proves_the_remote_checksum() {
+        let expected = hex::encode(sha2::Sha256::digest(b"payload"));
+        let runner = Arc::new(RecordingRunner::new(move |command, args| {
+            if command == "ssh" {
+                if let Some(script) = args.last() {
+                    if script.starts_with("sha256sum") {
+                        return CommandResult {
+                            code: 0,
+                            stdout: format!("{expected}  /mnt/offsite/backups/core/a.enc\n"),
+                            stderr: String::new(),
+                        };
+                    }
+                }
+            }
+            ok()
+        }));
+        let store = SshVaultStore::new(
+            "vault@198.51.100.9:/mnt/offsite",
+            runner.clone(),
+            true,
+            1_000,
+        )
+        .expect("store");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("artifact");
+        tokio::fs::write(&source, b"payload").await.expect("write");
+        store
+            .put_file("backups/core/a.enc", &source)
+            .await
+            .expect("put");
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].command, "ssh");
+        assert!(calls[0]
+            .args
+            .last()
+            .expect("script")
+            .starts_with("mkdir -p"));
+        assert_eq!(calls[1].command, "rsync");
+        assert!(calls[1].args.iter().any(|arg| arg == "--partial"));
+        assert_eq!(calls[2].command, "ssh");
+        assert!(calls[2]
+            .args
+            .last()
+            .expect("script")
+            .starts_with("sha256sum"));
+    }
+
+    #[tokio::test]
+    async fn a_checksum_mismatch_fails_the_off_site_copy() {
+        let runner = Arc::new(RecordingRunner::new(|command, args| {
+            if command == "ssh"
+                && args
+                    .last()
+                    .is_some_and(|script| script.starts_with("sha256sum"))
+            {
+                return CommandResult {
+                    code: 0,
+                    stdout: format!("{}  /mnt/offsite/backups/core/a.enc\n", "0".repeat(64)),
+                    stderr: String::new(),
+                };
+            }
+            ok()
+        }));
+        let store = SshVaultStore::new("vault@198.51.100.9:/mnt/offsite", runner, true, 1_000)
+            .expect("store");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let source = directory.path().join("artifact");
+        tokio::fs::write(&source, b"payload").await.expect("write");
+        let error = store
+            .put_file("backups/core/a.enc", &source)
+            .await
+            .expect_err("mismatch");
+        assert!(error.to_string().contains("off-site checksum mismatch"));
+    }
+
+    #[tokio::test]
+    async fn an_append_only_vault_never_deletes_and_a_deletable_one_does() {
+        let append_only = Arc::new(RecordingRunner::ok());
+        let store = SshVaultStore::new("rclone:offsite:pg", append_only.clone(), false, 1_000)
+            .expect("store");
+        store.delete("backups/core/a.enc").await.expect("noop");
+        assert!(append_only.calls().is_empty());
+
+        let deletable = Arc::new(RecordingRunner::ok());
+        let store =
+            SshVaultStore::new("rclone:offsite:pg", deletable.clone(), true, 1_000).expect("store");
+        store.delete("backups/core/a.enc").await.expect("delete");
+        let calls = deletable.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args,
+            vec![
+                "deletefile".to_owned(),
+                "offsite:pg/backups/core/a.enc".to_owned(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn health_reports_the_remote_listing_result() {
+        let healthy = Arc::new(RecordingRunner::ok());
+        let store =
+            SshVaultStore::new("rclone:offsite:pg", healthy.clone(), true, 1_000).expect("store");
+        assert!(store.health().await.healthy);
+        assert_eq!(healthy.calls()[0].command, "rclone");
+        assert_eq!(
+            healthy.calls()[0].args,
+            vec!["lsd".to_owned(), "offsite:pg".to_owned()]
+        );
+
+        let broken = Arc::new(RecordingRunner::new(|_command, _args| CommandResult {
+            code: 1,
+            stdout: String::new(),
+            stderr: "no such remote".to_owned(),
+        }));
+        let store = SshVaultStore::new("rclone:offsite:pg", broken, true, 1_000).expect("store");
+        let health = store.health().await;
+        assert!(!health.healthy);
+        assert!(health.detail.contains("no such remote"));
     }
 }

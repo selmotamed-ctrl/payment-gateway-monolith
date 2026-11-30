@@ -10,6 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::chaos::{resolve_rail, RailDescriptor, RAIL_DESCRIPTORS};
+use crate::clock::BusinessZone;
 use crate::db::{int, now_iso, text, uuid_v7, Db};
 use crate::error::{ApiError, ApiResult};
 use crate::money::{lyd, micros};
@@ -23,11 +24,11 @@ pub const QUICK_PRESETS: [&str; 4] = [
     "RESET_DAILY_SPENT",
 ];
 
-/// The business date (`YYYY-MM-DD`, Africa/Tripoli = fixed UTC+2) used by the daily limits.
+/// The `Africa/Tripoli` business date (`YYYY-MM-DD`), retained for callers without a store handle.
+/// The store-backed paths use [`Db::business_date`], which follows `FAKE_RAILS_TIMEZONE`.
 #[must_use]
 pub fn business_date() -> String {
-    let shifted = chrono::Utc::now() + chrono::Duration::hours(2);
-    shifted.format("%Y-%m-%d").to_string()
+    BusinessZone::Tripoli.today()
 }
 
 #[derive(Debug, Clone)]
@@ -209,7 +210,7 @@ fn persona(rail: &RailDescriptor, index: usize) -> Persona {
 /// Seeds the five test personas of every rail and its clearing pool, idempotently.
 pub fn ensure_default_accounts(db: &Db) -> ApiResult<()> {
     let now = now_iso();
-    let today = business_date();
+    let today = db.business_date();
     db.transaction(|connection| {
         for (rail_index, rail) in RAIL_DESCRIPTORS.iter().enumerate() {
             connection.execute(
@@ -430,7 +431,7 @@ pub fn ensure_merchant_presets(db: &Db, merchant_id: &str) -> ApiResult<()> {
     }
     ensure_default_accounts(db)?;
     let now = now_iso();
-    let today = business_date();
+    let today = db.business_date();
     db.transaction(|connection| {
         let mut statement = connection.prepare(
             "SELECT * FROM fake_accounts WHERE merchant_id IS NULL ORDER BY created_at ASC, identifier ASC",
@@ -478,6 +479,7 @@ fn materialize_global_for_merchant(
     connection: &Connection,
     global: &Account,
     merchant_id: &str,
+    today: &str,
 ) -> ApiResult<Account> {
     let now = now_iso();
     connection.execute(
@@ -500,7 +502,7 @@ fn materialize_global_for_merchant(
             global.currency,
             global.available_balance_lyd,
             global.daily_limit_lyd,
-            business_date(),
+            today,
             global.status,
             global.static_otp,
             global.preset_fault,
@@ -541,12 +543,18 @@ pub fn find_or_auto_create_account(db: &Db, input: &AutoCreate<'_>) -> ApiResult
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect();
+    let today = db.business_date();
     db.transaction(|connection| {
         if !clean.is_empty() {
             if let Some(exact) = by_rail_identifier(connection, input.rail_code, &clean, merchant_id)? {
                 if let Some(merchant_id) = merchant_id {
                     if exact.merchant_id.is_none() {
-                        return materialize_global_for_merchant(connection, &exact, merchant_id);
+                        return materialize_global_for_merchant(
+                            connection,
+                            &exact,
+                            merchant_id,
+                            &today,
+                        );
                     }
                 }
                 return Ok(exact);
@@ -580,7 +588,12 @@ pub fn find_or_auto_create_account(db: &Db, input: &AutoCreate<'_>) -> ApiResult
                     )
                     .optional()?;
                 if let Some(shared) = shared {
-                    return materialize_global_for_merchant(connection, &shared, merchant_id);
+                    return materialize_global_for_merchant(
+                        connection,
+                        &shared,
+                        merchant_id,
+                        &today,
+                    );
                 }
             }
 
@@ -606,7 +619,7 @@ pub fn find_or_auto_create_account(db: &Db, input: &AutoCreate<'_>) -> ApiResult
                     clean,
                     format!("Ad-hoc Test Account ({clean})"),
                     spec.as_ref().map_or("1234", |s| s.pin),
-                    business_date(),
+                    today,
                     now,
                     now
                 ],
@@ -659,9 +672,8 @@ fn get_account_in(connection: &Connection, id: &str) -> ApiResult<Option<Account
         .optional()?)
 }
 
-fn roll_daily_spent(connection: &Connection, account: &Account) -> ApiResult<Account> {
-    let today = business_date();
-    if account.daily_spent_date.as_deref() == Some(today.as_str()) {
+fn roll_daily_spent(connection: &Connection, account: &Account, today: &str) -> ApiResult<Account> {
+    if account.daily_spent_date.as_deref() == Some(today) {
         return Ok(account.clone());
     }
     let now = now_iso();
@@ -671,7 +683,7 @@ fn roll_daily_spent(connection: &Connection, account: &Account) -> ApiResult<Acc
     )?;
     let mut rolled = account.clone();
     rolled.daily_spent_lyd = "0.0000".to_owned();
-    rolled.daily_spent_date = Some(today);
+    rolled.daily_spent_date = Some(today.to_owned());
     rolled.updated_at = now;
     Ok(rolled)
 }
@@ -758,8 +770,9 @@ pub fn reserve_account_funds(db: &Db, input: &Reserve<'_>) -> ApiResult<HoldResu
             merchant_id: input.merchant_id,
         },
     )?;
+    let today = db.business_date();
     db.transaction(|connection| {
-        let account = roll_daily_spent(connection, &account)?;
+        let account = roll_daily_spent(connection, &account, &today)?;
         if let Some(decline) = decline_for_status(&account) {
             return Ok(decline);
         }
@@ -920,6 +933,7 @@ pub fn capture_hold(
     transaction_id: &str,
     settled_override: Option<&str>,
 ) -> ApiResult<Option<Account>> {
+    let today = db.business_date();
     db.transaction(|connection| {
         let hold: Option<(String, String, String)> = connection
             .query_row(
@@ -937,7 +951,7 @@ pub fn capture_hold(
         if hold_state == "CAPTURED" {
             return Ok(Some(found));
         }
-        let account = roll_daily_spent(connection, &found)?;
+        let account = roll_daily_spent(connection, &found, &today)?;
         let transaction = connection
             .query_row(
                 "SELECT gateway_code, rail_code, our_reference, provider_reference, currency, gateway_fee_lyd
@@ -989,7 +1003,7 @@ pub fn capture_hold(
                 lyd(next_available),
                 lyd(next_reserved),
                 lyd(next_spent),
-                business_date(),
+                today,
                 now,
                 account.id
             ],
@@ -1200,6 +1214,7 @@ pub struct AdjustAccount<'a> {
 }
 
 pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> {
+    let today = db.business_date();
     db.transaction(|connection| {
         let found = get_account_in(connection, input.account_id)?.ok_or_else(|| {
             ApiError::new(
@@ -1208,7 +1223,7 @@ pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> 
                 format!("Fake account {} not found", input.account_id),
             )
         })?;
-        let account = roll_daily_spent(connection, &found)?;
+        let account = roll_daily_spent(connection, &found, &today)?;
         let next_available = if let Some(value) = input.available_balance_lyd {
             micros(value)
         } else if let Some(delta) = input.delta_lyd {
@@ -1255,7 +1270,7 @@ pub fn adjust_account(db: &Db, input: &AdjustAccount<'_>) -> ApiResult<Account> 
                 lyd(next_available),
                 lyd(next_limit),
                 lyd(next_spent),
-                business_date(),
+                today,
                 next_status,
                 next_otp,
                 next_fault,
@@ -1634,6 +1649,7 @@ pub struct NewAccount<'a> {
 pub fn create_account(db: &Db, input: &NewAccount<'_>) -> ApiResult<Account> {
     ensure_default_accounts(db)?;
     let identifier = input.identifier.trim();
+    let today = db.business_date();
     db.transaction(|connection| {
         let existing: Option<String> = if let Some(merchant_id) = input.merchant_id {
             connection
@@ -1680,7 +1696,7 @@ pub fn create_account(db: &Db, input: &NewAccount<'_>) -> ApiResult<Account> {
                 input.expiry.unwrap_or("12/28"),
                 lyd(micros(input.available_balance_lyd)),
                 lyd(micros(input.daily_limit_lyd)),
-                business_date(),
+                today,
                 input.status,
                 input.static_otp,
                 input.notes,
@@ -1995,6 +2011,36 @@ mod tests {
         assert!(!list_account_movements(&db, &account.id, 100)
             .expect("movements")
             .is_empty());
+    }
+
+    #[test]
+    fn a_stale_daily_spent_date_is_rolled_to_the_configured_business_date() {
+        let db = Db::memory().expect("db");
+        let rich = rich_account(&db, "sadad");
+        db.execute(
+            "UPDATE fake_accounts SET daily_spent_lyd = '12.0000', daily_spent_date = '1999-01-01' WHERE id = ?",
+            vec![rusqlite::types::Value::Text(rich.id.clone())],
+        )
+        .expect("seed stale date");
+        let adjusted = adjust_account(
+            &db,
+            &AdjustAccount {
+                account_id: &rich.id,
+                available_balance_lyd: None,
+                delta_lyd: None,
+                daily_limit_lyd: None,
+                daily_spent_lyd: None,
+                status: None,
+                static_otp: None,
+                preset_fault: None,
+                actor: None,
+                reason: Some("daily rollover"),
+            },
+        )
+        .expect("adjust");
+        let today = db.business_date();
+        assert_eq!(adjusted.daily_spent_lyd, "0.0000");
+        assert_eq!(adjusted.daily_spent_date.as_deref(), Some(today.as_str()));
     }
 
     #[test]

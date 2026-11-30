@@ -1,0 +1,602 @@
+name: Release
+
+# D6-T04: signed Rust/ntex release per tag.
+#
+# This workflow is tag-only (`v*`) plus a manual dispatch for an existing tag. It deliberately does
+# not run on pull requests, so the pull-request gates in ci.yml are not executed twice. The jobs
+# below re-run the deterministic gates on the tagged commit, build all nine release binaries, build
+# the `pgctl` release archive (manifest + SPDX-lite SBOM + deterministic tar.zst), attach a
+# dependency-inventory SBOM and SHA-256 checksums, sign with minisign and fail closed when the
+# signing secret is absent. A separate job verifies the signature/checksums before the GitHub
+# release is created. See docs/developer/rust-release.md for the operator procedure and key
+# generation/rotation.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release (for example v2026.11.30)"
+        required: true
+        type: string
+      publish:
+        description: "Create the GitHub release after the bundle has been verified"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Pinned tool versions. Bun 1.4.4 is the version used by the test-server deployment and reads
+  # the repository's version-2 bun.lock. nextest/deny match design/14-rust-port/03_target_architecture.md.
+  BUN_VERSION: "1.4.4"
+  CARGO_NEXTEST_VERSION: "0.9.152"
+  CARGO_DENY_VERSION: "0.22.2"
+
+jobs:
+  prepare:
+    name: Resolve the release identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      ref: ${{ steps.meta.outputs.ref }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      epoch: ${{ steps.meta.outputs.epoch }}
+      release_id: ${{ steps.meta.outputs.release_id }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Validate the tag and compute the release identity
+        id: meta
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          tag="${REQUESTED_TAG}"
+          if [[ ! "${tag}" =~ ^v[0-9A-Za-z]([0-9A-Za-z._-]*[0-9A-Za-z])?$ ]]; then
+            echo "::error::release tags must start with v, use only [A-Za-z0-9._-], and start/end with a letter or digit (got '${tag}')"
+            exit 1
+          fi
+          version="${tag#v}"
+          if [[ -z "${version}" ]]; then
+            echo "::error::release tag '${tag}' has no version after the leading v"
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null; then
+            echo "::error::tag '${tag}' does not exist in this checkout"
+            exit 1
+          fi
+          commit="$(git rev-parse --short=12 HEAD)"
+          epoch="$(git log -1 --pretty=%ct HEAD)"
+          if [[ ! "${epoch}" =~ ^[0-9]+$ ]]; then
+            echo "::error::could not derive SOURCE_DATE_EPOCH from the tagged commit"
+            exit 1
+          fi
+          release_id="${version}-${commit}"
+          case "${version}" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            publish=true
+          else
+            publish="${INPUT_PUBLISH:-true}"
+          fi
+          {
+            printf 'tag=%s\n' "${tag}"
+            printf 'ref=refs/tags/%s\n' "${tag}"
+            printf 'version=%s\n' "${version}"
+            printf 'commit=%s\n' "${commit}"
+            printf 'epoch=%s\n' "${epoch}"
+            printf 'release_id=%s\n' "${release_id}"
+            printf 'prerelease=%s\n' "${prerelease}"
+            printf 'publish=%s\n' "${publish}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Require the release signing key
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MINISIGN_SECRET_KEY}" ]]; then
+            echo "::error::MINISIGN_SECRET_KEY is not configured; refusing to build an unsigned release."
+            exit 1
+          fi
+
+      - name: Require the verification public key
+        shell: bash
+        env:
+          MINISIGN_PUBLIC_KEY: ${{ secrets.MINISIGN_PUBLIC_KEY || vars.MINISIGN_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MINISIGN_PUBLIC_KEY}" ]]; then
+            echo "::error::MINISIGN_PUBLIC_KEY is not configured (repository secret or variable); cannot verify the release."
+            exit 1
+          fi
+
+  gates:
+    name: Deterministic gates
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_DB: payment_gateway_monolith_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
+      AUDIT_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_audit_test
+      LOG_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_log_test
+      STORAGE_TEST_REDIS_URL: redis://127.0.0.1:56379
+      SCHEMA_GATE_DB_TESTS: "1"
+      REQUIRE_DB_TESTS: "1"
+      EXECUTION_PLANE: LIVE
+      CARGO_TERM_COLOR: always
+      # Installed tools live outside ~/.cargo/bin so the cache never replaces the rustup shims.
+      CARGO_TOOLS: ${{ github.workspace }}/.release-tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          fetch-depth: 1
+
+      - name: Read the workspace Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' backend-rs/rust-toolchain.toml)"
+          if [[ -z "${channel}" ]]; then
+            echo "::error::backend-rs/rust-toolchain.toml has no channel"
+            exit 1
+          fi
+          printf 'channel=%s\n' "${channel}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies, tools and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend-rs/target
+            .release-tools
+          key: ${{ runner.os }}-rust-gates-${{ hashFiles('backend-rs/Cargo.lock') }}-nextest-${{ env.CARGO_NEXTEST_VERSION }}-deny-${{ env.CARGO_DENY_VERSION }}
+          restore-keys: |
+            ${{ runner.os }}-rust-gates-${{ hashFiles('backend-rs/Cargo.lock') }}-
+
+      - name: Install pinned cargo-nextest and cargo-deny
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.channel }}
+        run: |
+          set -euo pipefail
+          cargo install --root "${CARGO_TOOLS}" cargo-nextest --version "${CARGO_NEXTEST_VERSION}" --locked
+          cargo install --root "${CARGO_TOOLS}" cargo-deny --version "${CARGO_DENY_VERSION}" --locked
+          printf '%s\n' "${CARGO_TOOLS}/bin" >> "$GITHUB_PATH"
+
+      - name: Require tar and zstd
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v tar
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zstd
+          fi
+
+      - name: Format
+        working-directory: backend-rs
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        working-directory: backend-rs
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Dependency policy
+        working-directory: backend-rs
+        run: cargo deny check
+
+      - name: Create the audit and log databases
+        shell: bash
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE payment_gateway_audit_test'
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE payment_gateway_log_test'
+
+      - name: Apply migrations to the test databases
+        working-directory: backend-rs
+        run: |
+          cargo run -p core-rs -- migrate deploy
+          cargo run -p core-rs -- migrate audit deploy
+          cargo run -p core-rs -- migrate log deploy
+
+      - name: Test (all targets, live PostgreSQL + Redis)
+        working-directory: backend-rs
+        run: cargo nextest run --workspace --no-fail-fast
+
+      - name: Doc tests
+        working-directory: backend-rs
+        run: cargo test --workspace --doc
+
+      - name: Install Bun (pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BUN_INSTALL="$RUNNER_TEMP/bun"
+          curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
+          printf '%s\n' "${BUN_INSTALL}/bin" >> "$GITHUB_PATH"
+          "${BUN_INSTALL}/bin/bun" --version | grep -Fx "${BUN_VERSION}"
+
+      - name: Install core-back dependencies (seed snapshot generator)
+        working-directory: core-back
+        run: bun install --frozen-lockfile
+
+      - name: Generated Prisma types are current (P0-T05)
+        run: bun backend-rs/tools/codegen/gen.ts --check
+
+      - name: Route inventory is current (P0-T04)
+        run: bun backend-rs/tools/route-inventory/index.ts --check
+
+      - name: Golden vectors are current (P0-T06)
+        run: bun backend-rs/tools/golden/check.ts
+
+      - name: Seed snapshots are current (P9-T05)
+        run: bun backend-rs/tools/seed-snapshot/gen.ts --check
+
+      - name: Report authoring transcripts are current (P8-T01)
+        run: bun backend-rs/tools/report-transcripts/gen.ts --check
+
+      - name: Route parity ledger and PARITY.md are current (P0-T10)
+        run: bun backend-rs/tools/parity/parity-md.ts --check --strict
+
+  build:
+    name: Build, SBOM and sign
+    needs: [prepare, gates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      EPOCH: ${{ needs.prepare.outputs.epoch }}
+      TARGET: x86_64-unknown-linux-gnu
+      SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.epoch }}
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          fetch-depth: 1
+
+      - name: Read the workspace Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' backend-rs/rust-toolchain.toml)"
+          if [[ -z "${channel}" ]]; then
+            echo "::error::backend-rs/rust-toolchain.toml has no channel"
+            exit 1
+          fi
+          printf 'channel=%s\n' "${channel}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+
+      - name: Cache Cargo dependencies and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend-rs/target
+          key: ${{ runner.os }}-rust-build-${{ hashFiles('backend-rs/Cargo.lock') }}-${{ needs.prepare.outputs.commit }}
+          restore-keys: |
+            ${{ runner.os }}-rust-build-${{ hashFiles('backend-rs/Cargo.lock') }}-
+            ${{ runner.os }}-rust-gates-${{ hashFiles('backend-rs/Cargo.lock') }}-
+
+      - name: Require tar and zstd
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v tar
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zstd
+          fi
+
+      - name: Build the nine release binaries
+        working-directory: backend-rs
+        run: cargo build --release --workspace --locked
+
+      - name: Build the deterministic release archive
+        working-directory: backend-rs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          target/release/pgctl release build \
+            --out ../dist \
+            --bin-dir target/release \
+            --version "${VERSION}" \
+            --commit "${COMMIT}" \
+            --target "${TARGET}" \
+            --epoch "${EPOCH}" \
+            --workers rs
+          test -s "../dist/pg-release-${RELEASE_ID}.tar.zst"
+          test -s "../dist/pg-release-${RELEASE_ID}.tar.zst.sha256"
+          test -s ../dist/manifest.json
+
+      - name: Install Bun (pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BUN_INSTALL="$RUNNER_TEMP/bun"
+          curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
+          printf '%s\n' "${BUN_INSTALL}/bin" >> "$GITHUB_PATH"
+          "${BUN_INSTALL}/bin/bun" --version | grep -Fx "${BUN_VERSION}"
+
+      - name: Generate the dependency-inventory SBOM
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.channel }}
+        run: |
+          set -euo pipefail
+          bun scripts/release/sbom.ts \
+            --out "dist/sbom-${RELEASE_ID}.inventory.json" \
+            --version "${VERSION}" \
+            --commit "${COMMIT}" \
+            --target "${TARGET}" \
+            --manifest-path backend-rs/Cargo.toml
+          test -s "dist/sbom-${RELEASE_ID}.inventory.json"
+
+      - name: Write SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="pg-release-${RELEASE_ID}.tar.zst"
+          inventory="sbom-${RELEASE_ID}.inventory.json"
+          files=("${archive}" "${archive}.sha256" manifest.json "${inventory}")
+          # `pgctl release build` writes a deploy-plan.json sidecar when a config is rendered. The
+          # workflow currently passes no config, but cover it so a future rendered release cannot
+          # ship an unchecked sidecar.
+          if [[ -f dist/deploy-plan.json ]]; then
+            files+=(deploy-plan.json)
+          fi
+          (
+            cd dist
+            sha256sum "${files[@]}" > SHA256SUMS
+          )
+          test -s dist/SHA256SUMS
+          cat dist/SHA256SUMS
+
+      - name: Materialize the minisign secret key
+        shell: bash
+        env:
+          MINISIGN_KEY_MATERIAL: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          scripts/release/materialize-key.sh "$RUNNER_TEMP/minisign.key" secret
+
+      - name: Sign the archive and SHA256SUMS (minisign, fail closed)
+        shell: bash
+        env:
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/minisign.key"
+          if [[ ! -s "${key}" ]]; then
+            echo "::error::the materialized minisign secret key is missing"
+            exit 1
+          fi
+          trap 'rm -f "${key}"' EXIT
+          pgctl="backend-rs/target/release/pgctl"
+          archive="dist/pg-release-${RELEASE_ID}.tar.zst"
+          "${pgctl}" release sign --file "${archive}" --key "${key}" \
+            --trusted-comment "pg-release ${RELEASE_ID} commit ${COMMIT}"
+          "${pgctl}" release sign --file dist/SHA256SUMS --key "${key}" \
+            --trusted-comment "pg-release ${RELEASE_ID} SHA256SUMS commit ${COMMIT}"
+          rm -f "${key}"
+          test -s "${archive}.minisig"
+          test -s dist/SHA256SUMS.minisig
+
+      - name: Upload the built bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg-release-${{ needs.prepare.outputs.release_id }}-build
+          path: dist/**
+          if-no-files-found: error
+          retention-days: 90
+
+  verify:
+    name: Verify signature and checksums
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          fetch-depth: 1
+
+      - name: Read the workspace Rust toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' backend-rs/rust-toolchain.toml)"
+          if [[ -z "${channel}" ]]; then
+            echo "::error::backend-rs/rust-toolchain.toml has no channel"
+            exit 1
+          fi
+          printf 'channel=%s\n' "${channel}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+
+      - name: Cache Cargo dependencies and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            backend-rs/target
+          key: ${{ runner.os }}-rust-verify-${{ hashFiles('backend-rs/Cargo.lock') }}-${{ needs.prepare.outputs.commit }}
+          restore-keys: |
+            ${{ runner.os }}-rust-verify-${{ hashFiles('backend-rs/Cargo.lock') }}-
+            ${{ runner.os }}-rust-build-${{ hashFiles('backend-rs/Cargo.lock') }}-
+            ${{ runner.os }}-rust-gates-${{ hashFiles('backend-rs/Cargo.lock') }}-
+
+      - name: Require tar and zstd
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v tar
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zstd
+          fi
+
+      - name: Download the built bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: pg-release-${{ needs.prepare.outputs.release_id }}-build
+          path: dist
+
+      - name: Require and materialize the minisign public key
+        shell: bash
+        env:
+          MINISIGN_KEY_MATERIAL: ${{ secrets.MINISIGN_PUBLIC_KEY || vars.MINISIGN_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MINISIGN_KEY_MATERIAL}" ]]; then
+            echo "::error::MINISIGN_PUBLIC_KEY is not configured (repository secret or variable); cannot verify."
+            exit 1
+          fi
+          scripts/release/materialize-key.sh "$RUNNER_TEMP/minisign.pub" public
+
+      - name: Build a trusted pgctl from the tagged commit
+        working-directory: backend-rs
+        run: cargo build --release -p pgctl --locked
+
+      - name: Verify checksums, manifest and signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/release/verify.sh \
+            --dist dist \
+            --public-key "$RUNNER_TEMP/minisign.pub" \
+            --pgctl backend-rs/target/release/pgctl
+
+      - name: Upload the verified bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg-release-${{ needs.prepare.outputs.release_id }}
+          path: dist/**
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    name: Create the GitHub release
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the verified bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: pg-release-${{ needs.prepare.outputs.release_id }}
+          path: dist
+
+      - name: Create the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::a GitHub release for ${TAG} already exists; delete it before re-running this workflow."
+            exit 1
+          fi
+          archive="dist/pg-release-${RELEASE_ID}.tar.zst"
+          test -s "${archive}"
+          sha="$(sha256sum "${archive}" | cut -d' ' -f1)"
+          {
+            echo "Signed Rust/ntex release \`${RELEASE_ID}\`."
+            echo
+            echo "- Tag: \`${TAG}\`"
+            echo "- Commit: \`${COMMIT}\`"
+            echo "- Archive SHA-256: \`${sha}\`"
+            echo
+            echo "Assets: \`pg-release-${RELEASE_ID}.tar.zst\`, its \`.sha256\` and \`.minisig\`, \`manifest.json\`, \`sbom-${RELEASE_ID}.inventory.json\`, \`SHA256SUMS\` and \`SHA256SUMS.minisig\`."
+            echo
+            echo "Verify on a host with a locally built \`pgctl\`:"
+            echo
+            echo '```'
+            echo "scripts/release/verify.sh --dist . --public-key minisign.pub --pgctl ./pgctl"
+            echo '```'
+          } > "$RUNNER_TEMP/release-notes.md"
+          prerelease=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
+            --title "PG release ${VERSION} (${COMMIT})" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "${prerelease[@]}" \
+            dist/*

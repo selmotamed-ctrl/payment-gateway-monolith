@@ -174,6 +174,9 @@ pub fn plan_postgres(
             "update assumes the cluster already exists; use --mode fresh on a new host".to_owned(),
         );
     }
+    if settings.postgres.ha == super::settings::HaMode::Patroni {
+        return super::patroni::plan_patroni_postgres(config, settings, topology, mode, plan);
+    }
 
     let primary_cluster = cluster_for("primary", &primary.id, primary.port);
     let replica_slots: Vec<(String, String)> = topology

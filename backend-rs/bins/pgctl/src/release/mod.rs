@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod build;
+pub mod handoff;
 pub mod manifest;
 pub mod sign;
 
@@ -44,6 +45,8 @@ pub enum ReleaseError {
     Json(String),
     /// Manifest validation failed.
     Manifest(String),
+    /// The deploy handoff sidecar could not be written or parsed.
+    DeployPlan(String),
     /// Signing failed.
     Sign(String),
     /// Verification failed.
@@ -86,6 +89,7 @@ impl fmt::Display for ReleaseError {
             ),
             Self::Json(message) => write!(f, "release JSON: {message}"),
             Self::Manifest(message) => write!(f, "release manifest: {message}"),
+            Self::DeployPlan(message) => write!(f, "deploy plan: {message}"),
             Self::Sign(message) => write!(f, "release signature: {message}"),
             Self::Verify(message) => write!(f, "release verification: {message}"),
         }

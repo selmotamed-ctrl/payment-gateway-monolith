@@ -15,6 +15,7 @@ use rusqlite::{params_from_iter, Connection};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::clock::BusinessZone;
 use crate::error::{ApiError, ApiResult};
 
 pub const SCHEMA_SQL: &str = include_str!("schema.sql");
@@ -34,6 +35,9 @@ pub fn uuid_v7() -> String {
 #[derive(Clone)]
 pub struct Db {
     connection: Arc<Mutex<Connection>>,
+    /// The configured business calendar. The emulator has a single store per process, so the
+    /// zone travels with the handle instead of being re-read from the environment per request.
+    business_zone: BusinessZone,
 }
 
 impl std::fmt::Debug for Db {
@@ -44,6 +48,11 @@ impl std::fmt::Debug for Db {
 
 impl Db {
     pub fn open(path: &str) -> ApiResult<Self> {
+        Self::open_with_zone(path, BusinessZone::Tripoli)
+    }
+
+    /// Opens (and migrates) the store with the process's configured business calendar.
+    pub fn open_with_zone(path: &str, business_zone: BusinessZone) -> ApiResult<Self> {
         if path != ":memory:" {
             if let Some(parent) = Path::new(path).parent() {
                 if !parent.as_os_str().is_empty() {
@@ -66,6 +75,7 @@ impl Db {
         })?;
         let db = Self {
             connection: Arc::new(Mutex::new(connection)),
+            business_zone,
         };
         db.with(|connection| {
             connection.execute_batch(
@@ -83,6 +93,18 @@ impl Db {
 
     pub fn memory() -> ApiResult<Self> {
         Self::open(":memory:")
+    }
+
+    /// The business calendar this store was opened with.
+    #[must_use]
+    pub fn business_zone(&self) -> BusinessZone {
+        self.business_zone
+    }
+
+    /// The current business date (`YYYY-MM-DD`) in the configured zone.
+    #[must_use]
+    pub fn business_date(&self) -> String {
+        self.business_zone.today()
     }
 
     /// Runs a closure while holding the connection. Never `.await` inside.

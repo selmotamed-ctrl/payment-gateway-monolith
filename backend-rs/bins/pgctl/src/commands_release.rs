@@ -2,15 +2,22 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use pg_deploy_config::{load_toml_file, PgctlConfig};
-use pg_deploy_plan::WorkerTarget;
+use pg_deploy_plan::diff::plan_diff_with_artifacts;
+use pg_deploy_plan::systemd::supports_handoff;
+use pg_deploy_plan::{plan, WorkerTarget};
 
 use crate::cli::{
     Cli, DeployArgs, ReleaseBuildArgs, ReleaseSignArgs, ReleaseVerifyArgs, RollbackArgs, WatchArgs,
 };
 use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
+use crate::release::handoff::{
+    changed_services, DeployPlan, ExecuteBatchOutcome, ExecuteOptions, ExecuteRefusal, HandoffPlan,
+    HttpProber, SystemRunner,
+};
 use crate::release::{build, load_manifest, sign_file, verify_file, BuildOptions};
 use crate::state::{ReleaseRecord, ReleaseState};
 use crate::util;
@@ -123,7 +130,7 @@ pub fn run_release_build(cli: &Cli, args: &ReleaseBuildArgs) -> Report {
                     Err(error) => Report::failure(error.to_string()),
                 }
             } else {
-                Report::ok(vec![
+                let mut lines = vec![
                     format!("release {}", output.manifest.release_id()),
                     format!("archive  {}", output.archive.display()),
                     format!("manifest {}", output.manifest_path.display()),
@@ -135,7 +142,11 @@ pub fn run_release_build(cli: &Cli, args: &ReleaseBuildArgs) -> Report {
                         output.manifest.files.len(),
                         output.manifest.sbom
                     ),
-                ])
+                ];
+                if let Some(path) = &output.deploy_plan_path {
+                    lines.push(format!("deploy   {}", path.display()));
+                }
+                Report::ok(lines)
             }
         }
         Err(error) => Report::failure(error.to_string()),
@@ -229,15 +240,57 @@ fn switch_steps(record: &ReleaseRecord) -> Vec<String> {
             "2. switch /opt/pg/current -> /opt/pg/releases/{}",
             record.release_id()
         ),
-        "3. systemctl daemon-reload && restart the services changed by this release".to_owned(),
-        "4. run the verification suite and the post-deploy watch window".to_owned(),
-        "5. migrations are never rolled back automatically (N-1 rule)".to_owned(),
+        "3. for every single-instance Rust service: pgctl deploy --execute (start @next, verify the release id, switch current, drain the old unit, stop @next)".to_owned(),
+        "4. systemctl daemon-reload && restart the remaining changed services (PM2, stateful daemons, rolling tiers)".to_owned(),
+        "5. run the verification suite and the post-deploy watch window".to_owned(),
+        "6. migrations are never rolled back automatically (N-1 rule)".to_owned(),
     ]
 }
 
-/// `pgctl deploy` (state recording only; remote changes belong to `apply`).
+/// True when the operator asked for the local systemd execution.
+///
+/// `DeployArgs` does not carry the flag yet (it lives in `cli.rs`, outside this module); the argv
+/// check is forward-compatible, and `PGCTL_DEPLOY_EXECUTE=1` is the supported switch in this build.
+fn execute_requested<I, S>(argv: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    if std::env::var("PGCTL_DEPLOY_EXECUTE").ok().as_deref() == Some("1") {
+        return true;
+    }
+    let flag = std::ffi::OsStr::new("--execute");
+    argv.into_iter().any(|argument| argument.as_ref() == flag)
+}
+
+fn precondition(message: String) -> Report {
+    Report {
+        exit: EXIT_PRECONDITION,
+        stdout: Vec::new(),
+        stderr: vec![message],
+    }
+}
+
+fn desired_deploy_plan(cli: &Cli, manifest_path: &Path) -> Result<Option<DeployPlan>, String> {
+    if let Some(plan) = DeployPlan::load_next_to_manifest(manifest_path)? {
+        return Ok(Some(plan));
+    }
+    let Some(path) = cli.config.as_ref() else {
+        return Ok(None);
+    };
+    let config = load_toml_file(path).map_err(|error| error.to_string())?;
+    let desired = plan(&config);
+    Ok(Some(DeployPlan::from_plan(&desired, None)))
+}
+
+/// `pgctl deploy` (state recording; the local systemd handoff only with `--execute`).
 #[must_use]
 pub fn run_deploy(cli: &Cli, args: &DeployArgs) -> Report {
+    let execute = execute_requested(std::env::args_os());
+    run_deploy_with(cli, args, execute)
+}
+
+fn run_deploy_with(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
     let manifest_path = args.manifest.clone().unwrap_or_else(|| {
         args.archive
             .parent()
@@ -282,6 +335,152 @@ pub fn run_deploy(cli: &Cli, args: &DeployArgs) -> Report {
         Ok(state) => state,
         Err(error) => return Report::failure(error),
     };
+    let previous_record = state.current.clone();
+
+    let desired = match desired_deploy_plan(cli, &manifest_path) {
+        Ok(plan) => plan,
+        Err(error) => return Report::failure(error),
+    };
+    let expected_release = manifest.release_id();
+    if let Some(release) = desired.as_ref().and_then(|plan| plan.release.as_deref()) {
+        if release != expected_release.as_str() {
+            return Report::failure(format!(
+                "deploy-plan.json belongs to release {release}, not {expected_release}"
+            ));
+        }
+    }
+    let previous_manifest = previous_record
+        .as_ref()
+        .and_then(|previous| load_manifest(Path::new(&previous.manifest)).ok());
+
+    let mut notes = Vec::new();
+    let mut handoff = Vec::new();
+    let mut other_changes = Vec::new();
+    match (&desired, &previous_record) {
+        (None, _) => notes.push(
+            "no deploy-plan.json next to the manifest and no global --config; handoff planning skipped"
+                .to_owned(),
+        ),
+        (Some(_), None) => {
+            notes.push("first release: there is no previous instance to hand off".to_owned());
+        }
+        (Some(desired), Some(previous)) => {
+            if previous.release_id() == manifest.release_id() {
+                notes.push(format!(
+                    "release {} is already recorded; nothing to hand off",
+                    manifest.release_id()
+                ));
+            } else {
+                let previous_release_id = previous.release_id();
+                let previous_plan =
+                    match DeployPlan::load_next_to_manifest(Path::new(&previous.manifest)) {
+                        Ok(Some(plan))
+                            if plan
+                                .release
+                                .as_deref()
+                                .is_some_and(|release| release != previous_release_id.as_str()) =>
+                        {
+                            notes.push(format!(
+                                "previous deploy-plan.json does not belong to {previous_release_id}; using the binary hashes only"
+                            ));
+                            None
+                        }
+                        Ok(plan) => plan,
+                        Err(error) => return Report::failure(error),
+                    };
+                let changed: BTreeSet<String> = if previous_manifest.is_some() {
+                    changed_services(previous_manifest.as_ref(), &manifest, desired)
+                } else {
+                    notes.push(
+                        "previous manifest is missing; every handoff-eligible service is treated as changed"
+                            .to_owned(),
+                    );
+                    desired
+                        .services
+                        .iter()
+                        .filter(|service| supports_handoff(service.name.as_str()))
+                        .map(|service| service.name.clone())
+                        .collect()
+                };
+                if previous_plan.is_none() {
+                    notes.push(
+                        "previous release has no deploy-plan.json; only the binary hashes select changed services"
+                            .to_owned(),
+                    );
+                }
+                let desired_plan = desired.to_plan();
+                let baseline = previous_plan
+                    .as_ref()
+                    .map_or_else(|| desired_plan.clone(), DeployPlan::to_plan);
+                let diff = plan_diff_with_artifacts(&baseline, &desired_plan, &changed);
+                let release_id = manifest.release_id();
+                let previous_release = previous.release_id();
+                handoff = match HandoffPlan::from_diff(
+                    &diff,
+                    &release_id,
+                    Some(previous_release.as_str()),
+                ) {
+                    Ok(plans) => plans,
+                    Err(error) => return Report::failure(error),
+                };
+                for change in diff.changes.iter().filter(|change| {
+                    change.restart != pg_deploy_plan::diff::RestartPlan::Nothing
+                        && change.restart != pg_deploy_plan::diff::RestartPlan::Handoff
+                }) {
+                    other_changes.push(format!(
+                        "{} ({}: {})",
+                        change.name,
+                        change.restart.as_str(),
+                        change.restart_reason
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut execution_lines = Vec::new();
+    if execute {
+        if args.dry_run {
+            return precondition(ExecuteRefusal::DryRunConflict.to_string());
+        }
+        if handoff.is_empty() {
+            return precondition(
+                "no handoff-eligible service changed; use the rolling or restart path".to_owned(),
+            );
+        }
+        let runner = SystemRunner;
+        let prober = HttpProber;
+        match crate::release::handoff::execute_all(
+            &handoff,
+            &ExecuteOptions::default(),
+            &runner,
+            &prober,
+        ) {
+            ExecuteBatchOutcome::Completed(outcomes) => {
+                for outcome in outcomes {
+                    execution_lines.push(format!(
+                        "executed {} -> {} ({} steps, serving {})",
+                        outcome.service,
+                        outcome.release,
+                        outcome.steps_run,
+                        outcome.serving.as_str()
+                    ));
+                }
+            }
+            ExecuteBatchOutcome::Refused { service, refusal } => {
+                return precondition(format!("handoff for {service} refused: {refusal}"));
+            }
+            ExecuteBatchOutcome::Failed { completed, failure } => {
+                let done = completed
+                    .iter()
+                    .map(|outcome| outcome.service.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return precondition(format!("{failure}; completed before the failure: [{done}]"));
+            }
+        }
+    }
+
     if !args.dry_run {
         state.record(record.clone());
         if let Err(error) = state.save(&path) {
@@ -294,11 +493,48 @@ pub fn run_deploy(cli: &Cli, args: &DeployArgs) -> Report {
         if args.dry_run { "dry run" } else { "recorded" }
     )];
     lines.extend(switch_steps(&record));
+    if handoff.is_empty() {
+        lines.push("handoff: none".to_owned());
+    } else {
+        lines.push(format!(
+            "handoff: {} single-instance Rust service(s)",
+            handoff.len()
+        ));
+        for plan in &handoff {
+            lines.extend(
+                plan.render_lines()
+                    .into_iter()
+                    .map(|line| format!("  {line}")),
+            );
+        }
+    }
+    if !other_changes.is_empty() {
+        lines.push(format!(
+            "not handoff-eligible (not executed by this handoff): {}",
+            other_changes.join(", ")
+        ));
+    }
+    for note in &notes {
+        lines.push(format!("note: {note}"));
+    }
+    if execute {
+        lines.extend(execution_lines.iter().cloned());
+    } else {
+        lines.push(
+            "execute: not requested (pass --execute on the target host, or set PGCTL_DEPLOY_EXECUTE=1); this output is a read-only plan"
+                .to_owned(),
+        );
+    }
     if cli.json {
         let payload = serde_json::json!({
             "record": record,
             "dry_run": args.dry_run,
             "state": path.display().to_string(),
+            "handoff": handoff,
+            "other_changes": other_changes,
+            "notes": notes,
+            "executed": execute,
+            "execution": execution_lines,
         });
         return Report::ok(vec![
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
@@ -461,22 +697,37 @@ mod tests {
     }
 
     fn build_release(dir: &Path, version: &str, commit: &str) -> PathBuf {
-        let out = dir.join(format!("out-{version}"));
-        let report = crate::commands::execute(&cli(&[
-            "pgctl",
-            "release",
-            "build",
-            "--out",
-            out.to_str().unwrap_or_default(),
-            "--bin-dir",
-            dir.join("bin").to_str().unwrap_or_default(),
-            "--epoch",
-            "0",
-            "--version",
-            version,
-            "--commit",
-            commit,
-        ]));
+        build_release_with_config(dir, version, commit, None)
+    }
+
+    fn build_release_with_config(
+        dir: &Path,
+        version: &str,
+        commit: &str,
+        config: Option<&Path>,
+    ) -> PathBuf {
+        let out = dir.join(format!("out-{version}-{commit}"));
+        let mut arguments = vec![
+            "pgctl".to_owned(),
+            "release".to_owned(),
+            "build".to_owned(),
+            "--out".to_owned(),
+            out.to_str().unwrap_or_default().to_owned(),
+            "--bin-dir".to_owned(),
+            dir.join("bin").to_str().unwrap_or_default().to_owned(),
+            "--epoch".to_owned(),
+            "0".to_owned(),
+            "--version".to_owned(),
+            version.to_owned(),
+            "--commit".to_owned(),
+            commit.to_owned(),
+        ];
+        if let Some(config) = config {
+            arguments.push("--file".to_owned());
+            arguments.push(config.to_str().unwrap_or_default().to_owned());
+        }
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let report = crate::commands::execute(&cli(&arguments));
         assert_eq!(report.exit, 0, "{report:?}");
         out
     }
@@ -617,6 +868,136 @@ mod tests {
         };
         let steps = switch_steps(&record).join("\n");
         assert!(steps.contains("/opt/pg/releases/2-abc"));
+        assert!(steps.contains("pgctl deploy --execute"));
         assert!(steps.contains("migrations are never rolled back"));
+    }
+
+    #[test]
+    fn execute_is_requested_by_the_forward_compatible_flag() {
+        assert!(execute_requested(["--execute"]));
+    }
+
+    const HANDOFF_CONFIG: &str = r#"
+version = 1
+[deployment]
+environment = "development"
+[[hosts]]
+name = "core-1"
+address = "10.0.0.11"
+ssh_user = "deploy"
+roles = ["core"]
+private_ip = "10.0.0.11"
+[services.core]
+impl = "rs"
+"#;
+
+    fn deploy_release(out: &Path, version: &str, commit: &str, state: &Path, json: bool) -> Report {
+        let archive = out.join(format!("pg-release-{version}-{commit}.tar.zst"));
+        let mut arguments = vec![
+            "pgctl".to_owned(),
+            "deploy".to_owned(),
+            "--archive".to_owned(),
+            archive.to_str().unwrap_or_default().to_owned(),
+            "--manifest".to_owned(),
+            out.join("manifest.json")
+                .to_str()
+                .unwrap_or_default()
+                .to_owned(),
+            "--state".to_owned(),
+            state.to_str().unwrap_or_default().to_owned(),
+        ];
+        if json {
+            arguments.push("--json".to_owned());
+        }
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        crate::commands::execute(&cli(&arguments))
+    }
+
+    #[test]
+    fn a_release_update_emits_the_dual_instance_handoff_plan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fake_bin(&dir.path().join("bin"));
+        let config = dir.path().join("pgctl.toml");
+        std::fs::write(&config, HANDOFF_CONFIG).expect("config");
+        let first = build_release_with_config(dir.path(), "1", "aaa", Some(&config));
+
+        let text_state = dir.path().join("text-state.json");
+        let report = deploy_release(&first, "1", "aaa", &text_state, false);
+        assert_eq!(report.exit, 0, "{report:?}");
+        assert!(report
+            .stdout
+            .iter()
+            .any(|line| line.contains("handoff: none")));
+
+        // A new binary makes the service a release change even though the plan is identical.
+        std::fs::write(
+            dir.path().join("bin/core-rs"),
+            "#!/bin/true\n# core-rs v2\n",
+        )
+        .expect("new binary");
+        let second = build_release_with_config(dir.path(), "2", "bbb", Some(&config));
+        let report = deploy_release(&second, "2", "bbb", &text_state, false);
+        assert_eq!(report.exit, 0, "{report:?}");
+        let printed = report.stdout.join("\n");
+        assert!(
+            printed.contains("handoff: 1 single-instance Rust service(s)"),
+            "{printed}"
+        );
+        assert!(printed.contains("pg-core-back@next.service"), "{printed}");
+        assert!(printed.contains("start-next"), "{printed}");
+        assert!(printed.contains("wait-next-ready"), "{printed}");
+        assert!(printed.contains("mark-current"), "{printed}");
+        assert!(printed.contains("drain-old"), "{printed}");
+        assert!(printed.contains("stop-next"), "{printed}");
+        assert!(
+            printed.contains("execute: not requested"),
+            "the plan must be read-only unless --execute is used: {printed}"
+        );
+
+        let json_state = dir.path().join("json-state.json");
+        let report = deploy_release(&first, "1", "aaa", &json_state, false);
+        assert_eq!(report.exit, 0, "{report:?}");
+        let report = deploy_release(&second, "2", "bbb", &json_state, true);
+        assert_eq!(report.exit, 0, "{report:?}");
+        let payload: serde_json::Value =
+            serde_json::from_str(&report.stdout[0]).expect("deploy JSON");
+        assert_eq!(payload["handoff"][0]["service"], "pg-core-back");
+        assert_eq!(
+            payload["handoff"][0]["next_unit"],
+            "pg-core-back@next.service"
+        );
+        assert_eq!(payload["handoff"][0]["unit"], "pg-core-back.service");
+        assert_eq!(payload["executed"], false);
+    }
+
+    #[test]
+    fn execute_without_a_handoff_candidate_is_refused_before_systemd() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fake_bin(&dir.path().join("bin"));
+        let config = dir.path().join("pgctl.toml");
+        std::fs::write(&config, HANDOFF_CONFIG).expect("config");
+        let first = build_release_with_config(dir.path(), "1", "aaa", Some(&config));
+        let state = dir.path().join("state.json");
+        let archive = first.join("pg-release-1-aaa.tar.zst");
+        let cli = cli(&[
+            "pgctl",
+            "deploy",
+            "--archive",
+            archive.to_str().unwrap_or_default(),
+            "--manifest",
+            first.join("manifest.json").to_str().unwrap_or_default(),
+            "--state",
+            state.to_str().unwrap_or_default(),
+        ]);
+        let crate::cli::Command::Deploy(args) = &cli.command else {
+            panic!("deploy command");
+        };
+        let report = run_deploy_with(&cli, args, true);
+        assert_eq!(report.exit, EXIT_PRECONDITION, "{report:?}");
+        assert!(report.stderr[0].contains("no handoff-eligible service changed"));
+        assert!(
+            !state.exists(),
+            "a refused execute must not record the release"
+        );
     }
 }

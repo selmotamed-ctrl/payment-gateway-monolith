@@ -12,6 +12,7 @@
 #![allow(clippy::result_large_err)]
 #![warn(missing_debug_implementations)]
 
+pub mod access_log;
 pub mod app;
 pub mod config;
 pub mod contract;

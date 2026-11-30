@@ -8,7 +8,8 @@
 //! Boot order kept:
 //! 1. open the main pool, prove the schema window (`[N-1, N]`) and the process/database
 //!    execution-plane match;
-//! 2. open the remaining pools (audit, log, leader);
+//! 2. open the remaining pools (audit, log, leader) and the read replicas of
+//!    `DATABASE_REPLICA_URLS`;
 //! 3. prove the leader-election endpoint preserves a session when workers are enabled
 //!    (`verifySessionSafety`);
 //! 4. connect Redis for session revocation and the realtime bus (a failure only disables the
@@ -29,6 +30,7 @@ use thiserror::Error;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{info, warn};
 
+use pg_db::replica::{ReplicaNode, ReplicaRouter, ReplicaState};
 use pg_db::{connect_pool, DbError, PgLeaderElection, PoolKind, PoolSpec};
 use pg_redis::{AttemptTransitionEvent, RealtimeBus};
 
@@ -52,6 +54,42 @@ pub fn realtime_bus() -> &'static RealtimeBus {
     REALTIME_BUS
         .get_or_init(|| Arc::new(RealtimeBus::local()))
         .as_ref()
+}
+
+/// The read-replica router built by [`AppState::connect`].
+///
+/// It is a module singleton for the same reason as [`REALTIME_BUS`]: the route modules receive a
+/// `&PgPool`, not the whole state, and a process serves exactly one database. It is never created
+/// before `AppState::connect`, so a test or embedder that builds a state by hand keeps reading the
+/// primary it passed in (see [`read_router_for`]).
+static READ_ROUTER: OnceLock<Arc<ReplicaRouter>> = OnceLock::new();
+
+/// The installed read-replica router, if this process opened one.
+#[must_use]
+pub fn read_router() -> Option<&'static ReplicaRouter> {
+    READ_ROUTER.get().map(|router| router.as_ref())
+}
+
+/// The installed router when it was built for exactly `primary`.
+///
+/// `Arc::ptr_eq` on the pool's connect options identifies the pool instance, so a second `AppState`
+/// in the same process (tests with their own database) can never be routed to another state's
+/// replicas. `None` means "read the primary you were given": no replicas are configured, or the
+/// router belongs to a different database.
+#[must_use]
+pub fn read_router_for(primary: &PgPool) -> Option<&'static ReplicaRouter> {
+    let router = read_router()?;
+    if !router.has_replicas() {
+        return None;
+    }
+    if Arc::ptr_eq(
+        &primary.connect_options(),
+        &router.primary.connect_options(),
+    ) {
+        Some(router)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Error)]
@@ -120,6 +158,10 @@ impl std::fmt::Debug for AppState {
             .field("release", &self.config.release)
             .field("plane", &self.config.execution_plane)
             .field("pools", &self.pools)
+            .field(
+                "read_replicas",
+                &read_router().map_or(0, ReplicaRouter::len),
+            )
             .field("leader", &self.leader.is_some())
             .field("workers", &self.workers.len())
             .finish()
@@ -172,6 +214,71 @@ impl AppState {
             Some(spec) => Some(connect_pool(spec).await?),
             None => None,
         };
+
+        // Read replicas (`DATABASE_REPLICA_URLS`) are best-effort: the TS adapter tolerates a
+        // failing replica, so a replica that cannot be opened is logged and skipped instead of
+        // failing the boot; its reads stay on the primary. The router is installed once per
+        // process.
+        let mut replica_nodes = Vec::with_capacity(config.database.replicas.len());
+        for spec in &config.database.replicas {
+            match connect_pool(spec).await {
+                Ok(pool) => {
+                    // A replica must serve the same execution plane as the primary: a sandbox
+                    // process reading a Live standby would leak Live payments into the sandbox.
+                    match crate::security::plane_fence::assert_boot_fence(
+                        &pool,
+                        config.execution_plane,
+                    )
+                    .await
+                    {
+                        Ok(()) => replica_nodes.push(ReplicaNode {
+                            pool,
+                            state: Arc::new(ReplicaState::default()),
+                        }),
+                        Err(error) if config.mtls_required => {
+                            return Err(StartupError::PlaneFence(format!("read replica: {error}")));
+                        }
+                        Err(error) => {
+                            warn!(
+                                error = %error,
+                                "read replica belongs to another execution plane; skipped outside the production identity posture"
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    let endpoint = pg_db::EndpointIdentity::from_spec(spec)
+                        .map_or_else(|| "configured".to_owned(), |endpoint| endpoint.display());
+                    let detail = match &error {
+                        DbError::Sqlx(inner) => pg_db::error_detail(inner),
+                        _ => "invalid replica configuration".to_owned(),
+                    };
+                    warn!(
+                        %endpoint,
+                        error = %detail,
+                        "read replica unavailable; its reads stay on the primary"
+                    );
+                }
+            }
+        }
+        let configured_replicas = replica_nodes.len();
+        let router = Arc::new(ReplicaRouter::new(main.clone(), replica_nodes));
+        if router.has_replicas() {
+            // Prime the watermarks in the background so the first request never pays the probe
+            // (the TS adapter also monitors from boot); the request path keeps the same 150 ms
+            // cadence.
+            let primer = router.clone();
+            tokio::spawn(async move {
+                primer.refresh_if_stale().await;
+            });
+        }
+        let _ = READ_ROUTER.set(router);
+        if configured_replicas > 0 {
+            info!(
+                replicas = configured_replicas,
+                "read replica routing enabled (lag-bounded reads fall back to the primary)"
+            );
+        }
 
         // The leader connection must be pinned to a single backend, so its pool is sized 1
         // (TS uses one dedicated `pg.Client`).
@@ -294,6 +401,13 @@ impl AppState {
         }
         if let Some(pool) = &self.pools.log {
             pool.close().await;
+        }
+        // Only the state the router was built for closes its replica pools; a hand-built test
+        // state shares the process singleton but not the primary.
+        if let Some(router) = read_router_for(&self.pools.main) {
+            for node in &router.replicas {
+                node.pool.close().await;
+            }
         }
         self.pools.main.close().await;
     }

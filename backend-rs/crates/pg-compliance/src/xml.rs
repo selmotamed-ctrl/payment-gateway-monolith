@@ -10,10 +10,23 @@
 //! the TS compiler, which only blacklists external `schemaLocation`s).
 //!
 //! Documented limitations (open questions for the coordinator):
-//! - `xs:pattern` facets are **not** enforced: there is no regex dependency, and a hand-written
-//!   XSD regex engine would be a security surface. Every other facet is checked.
 //! - `xs:group`, `xs:attributeGroup`, `xs:any` and `xs:anyAttribute` are outside the whitelist.
 //! - Namespace prefixes are stripped to local names, exactly like the TS compiler.
+//!
+//! `xs:pattern` facets are enforced by translating the pattern into an anchored `regex`
+//! program (the TypeScript validator wraps every pattern in `^(?:…)$`). The supported subset is
+//! literals, `.`, character classes (ranges and `[^…]` negation), the class escapes
+//! `\d \D \w \W \s \S`, `\n \r \t`, escaped punctuation, groups, alternation, the anchors
+//! `\A`/`\z` (plus `^`/`$`, which the TypeScript validator also treats as anchors), and the
+//! quantifiers `? * + {m} {m,} {m,n}` with bounds up to 1000. `\d`, `\w` and `\s` use the
+//! `regex` crate's Unicode definitions (XSD's `\d` is also Unicode; the JS validator's classes
+//! are ASCII). Everything else — lookaround, backreferences, named groups, inline flags,
+//! `\p{…}`, `\i`/`\c`/`\b`, class subtraction and set operators, and nested quantifiers such as
+//! `(a+)+` — is refused. Patterns longer than 512 characters, repeat bounds above 1000 and more
+//! than 30 nested groups are refused; a compiled program is capped at 1 MiB and at most 128
+//! distinct patterns are compiled per schema (further patterns fail closed). A pattern that
+//! cannot be translated produces a validation issue with rule `pattern` (fail closed, never a
+//! silent pass).
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +34,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, NaiveDate};
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 /// `MAX_XSD_BYTES` (2 MiB).
@@ -31,6 +45,17 @@ pub const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
 /// `MAX_REPEAT` (the bound applied to `maxOccurs="unbounded"`).
 pub const MAX_REPEAT: usize = 5_000;
+
+/// The longest accepted `xs:pattern`, in characters.
+const MAX_PATTERN_CHARS: usize = 512;
+/// The largest compiled program accepted for one `xs:pattern`, in bytes.
+const MAX_PATTERN_PROGRAM_BYTES: usize = 1024 * 1024;
+/// The largest number of distinct patterns compiled for one schema.
+const MAX_PATTERN_COUNT: usize = 128;
+/// The largest bound accepted in a `{m,n}` quantifier.
+const MAX_PATTERN_REPEAT: u32 = 1_000;
+/// The deepest group nesting accepted in one pattern (the compiled program allows two more).
+const MAX_PATTERN_NESTING: usize = 30;
 
 /// The XSD elements the compiler understands. Anything else is refused.
 pub const ALLOWED_XSD_ELEMENTS: &[&str] = &[
@@ -1315,6 +1340,395 @@ pub struct XmlValidation {
     pub issues: Vec<ValidationIssue>,
 }
 
+/// What the previous `xs:pattern` token can accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatternAtom {
+    /// The start of the pattern, `(` or `|`: there is nothing to repeat.
+    None,
+    /// A literal, `.`, a character class or a group. The flag records whether a group body
+    /// already contains a quantifier; a quantifier applied to such a group is refused.
+    Repeatable {
+        /// The group body contains a quantifier (or the atom is not a group and the flag is
+        /// always false).
+        group_contains_quantifier: bool,
+    },
+    /// A quantifier: another one immediately after it is refused.
+    Quantified,
+    /// `\A` or `\z`: anchors are not repeatable.
+    Anchor,
+}
+
+impl PatternAtom {
+    /// A literal, `.` or a character class.
+    const LITERAL: Self = Self::Repeatable {
+        group_contains_quantifier: false,
+    };
+}
+
+/// Translates the supported `xs:pattern` subset into an anchored Rust `regex` program.
+///
+/// The pattern is matched against the whole value, like the TypeScript validator's
+/// `new RegExp("^(?:" + pattern + ")$")`.
+///
+/// # Errors
+/// A human-readable reason when the pattern uses a construct outside the subset.
+fn translate_xsd_pattern(pattern: &str) -> Result<String, String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    if chars.len() > MAX_PATTERN_CHARS {
+        return Err(format!(
+            "the pattern exceeds {MAX_PATTERN_CHARS} characters"
+        ));
+    }
+    let mut translated = String::with_capacity(chars.len() + 8);
+    translated.push_str(r"\A(?:");
+    let mut groups: Vec<bool> = Vec::new();
+    let mut last = PatternAtom::None;
+    let mut index = 0usize;
+    while let Some(&character) = chars.get(index) {
+        match character {
+            '(' => {
+                if chars.get(index + 1) == Some(&'?') {
+                    return Err("lookaround, flags and named groups are not supported".to_owned());
+                }
+                if groups.len() >= MAX_PATTERN_NESTING {
+                    return Err(format!(
+                        "the pattern nests groups deeper than {MAX_PATTERN_NESTING}"
+                    ));
+                }
+                groups.push(false);
+                translated.push_str("(?:");
+                last = PatternAtom::None;
+                index += 1;
+            }
+            ')' => {
+                let Some(contains_quantifier) = groups.pop() else {
+                    return Err("unmatched ')'".to_owned());
+                };
+                translated.push(')');
+                last = PatternAtom::Repeatable {
+                    group_contains_quantifier: contains_quantifier,
+                };
+                index += 1;
+            }
+            '[' => {
+                let (class, next) = translate_character_class(&chars, index)?;
+                translated.push_str(&class);
+                last = PatternAtom::LITERAL;
+                index = next;
+            }
+            '\\' => {
+                let Some(&escape) = chars.get(index + 1) else {
+                    return Err("trailing '\\'".to_owned());
+                };
+                last = translate_escape(&mut translated, escape)?;
+                index += 2;
+            }
+            '*' | '+' | '?' => {
+                ensure_repeatable(last)?;
+                translated.push(character);
+                mark_quantifier(&mut groups);
+                last = PatternAtom::Quantified;
+                index += 1;
+            }
+            '{' => {
+                let (quantifier, next) = parse_bounded_quantifier(&chars, index)?;
+                ensure_repeatable(last)?;
+                translated.push_str(&quantifier);
+                mark_quantifier(&mut groups);
+                last = PatternAtom::Quantified;
+                index = next;
+            }
+            '|' => {
+                translated.push('|');
+                last = PatternAtom::None;
+                index += 1;
+            }
+            '^' | '$' => {
+                // XSD treats these as literal characters; the TypeScript validator treats them
+                // as anchors, so this validator does too (the whole pattern is anchored).
+                translated.push(character);
+                last = PatternAtom::Anchor;
+                index += 1;
+            }
+            '.' => {
+                // XSD's `.` excludes #xA and #xD; the `regex` crate's `.` excludes only #xA.
+                translated.push_str(r"[^\n\r]");
+                last = PatternAtom::LITERAL;
+                index += 1;
+            }
+            '}' => return Err("unmatched '}'".to_owned()),
+            ']' => return Err("unmatched ']'".to_owned()),
+            _ => {
+                translated.push(character);
+                last = PatternAtom::LITERAL;
+                index += 1;
+            }
+        }
+    }
+    if !groups.is_empty() {
+        return Err("unclosed group".to_owned());
+    }
+    translated.push_str(r")\z");
+    Ok(translated)
+}
+
+/// Translates one escape outside a character class.
+fn translate_escape(translated: &mut String, escape: char) -> Result<PatternAtom, String> {
+    match escape {
+        'A' => {
+            translated.push_str(r"\A");
+            Ok(PatternAtom::Anchor)
+        }
+        'z' => {
+            translated.push_str(r"\z");
+            Ok(PatternAtom::Anchor)
+        }
+        'd' | 'D' | 'w' | 'W' | 's' | 'S' => {
+            translated.push('\\');
+            translated.push(escape);
+            Ok(PatternAtom::LITERAL)
+        }
+        'n' | 'r' | 't' | '\\' | '|' | '.' | '?' | '*' | '+' | '(' | ')' | '{' | '}' | '-'
+        | '[' | ']' | '^' | '$' => {
+            translated.push('\\');
+            translated.push(escape);
+            Ok(PatternAtom::LITERAL)
+        }
+        _ => Err(format!("unsupported escape '\\{escape}'")),
+    }
+}
+
+/// Translates one `[...]` character class, returning the class and the index after `]`.
+fn translate_character_class(chars: &[char], start: usize) -> Result<(String, usize), String> {
+    let mut translated = String::from("[");
+    let mut index = start + 1;
+    if chars.get(index) == Some(&'^') {
+        translated.push('^');
+        index += 1;
+    }
+    let mut items = 0usize;
+    loop {
+        let Some(&character) = chars.get(index) else {
+            return Err("unclosed character class".to_owned());
+        };
+        index += 1;
+        match character {
+            ']' => {
+                if items == 0 {
+                    return Err("an empty character class is not supported".to_owned());
+                }
+                translated.push(']');
+                return Ok((translated, index));
+            }
+            '[' => return Err("nested character classes are not supported".to_owned()),
+            '\\' => {
+                let Some(&escape) = chars.get(index) else {
+                    return Err("trailing '\\' in a character class".to_owned());
+                };
+                index += 1;
+                match escape {
+                    'd' | 'D' | 'w' | 'W' | 's' | 'S' | 'n' | 'r' | 't' | '\\' | ']' | '-'
+                    | '^' | '.' | '?' | '*' | '+' | '{' | '}' | '(' | ')' | '[' | '|' => {
+                        translated.push('\\');
+                        translated.push(escape);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "unsupported escape '\\{escape}' in a character class"
+                        ));
+                    }
+                }
+            }
+            '&' | '~' | '-' => {
+                if chars.get(index) == Some(&character) {
+                    return Err(
+                        "character-class set operators ('&&', '--', '~~') are not supported"
+                            .to_owned(),
+                    );
+                }
+                translated.push(character);
+            }
+            _ => translated.push(character),
+        }
+        items += 1;
+    }
+}
+
+/// Parses `{m}`, `{m,}` or `{m,n}` at `start`, returning the canonical quantifier and the index
+/// after `}`.
+fn parse_bounded_quantifier(chars: &[char], start: usize) -> Result<(String, usize), String> {
+    let (minimum, mut index) = parse_repeat_number(chars, start + 1)?;
+    let maximum = if chars.get(index) == Some(&',') {
+        index += 1;
+        if chars.get(index) == Some(&'}') {
+            None
+        } else {
+            let (maximum, after_maximum) = parse_repeat_number(chars, index)?;
+            index = after_maximum;
+            Some(maximum)
+        }
+    } else {
+        Some(minimum)
+    };
+    if chars.get(index) != Some(&'}') {
+        return Err("a '{' quantifier must end with '}'".to_owned());
+    }
+    if minimum > MAX_PATTERN_REPEAT {
+        return Err(format!(
+            "a repeat bound above {MAX_PATTERN_REPEAT} is not supported"
+        ));
+    }
+    if let Some(maximum) = maximum {
+        if maximum > MAX_PATTERN_REPEAT {
+            return Err(format!(
+                "a repeat bound above {MAX_PATTERN_REPEAT} is not supported"
+            ));
+        }
+        if maximum < minimum {
+            return Err("a quantifier maximum is below its minimum".to_owned());
+        }
+    }
+    let quantifier = match maximum {
+        None => format!("{{{minimum},}}"),
+        Some(maximum) => format!("{{{minimum},{maximum}}}"),
+    };
+    Ok((quantifier, index + 1))
+}
+
+/// Parses a non-empty decimal repeat bound at `start`.
+fn parse_repeat_number(chars: &[char], start: usize) -> Result<(u32, usize), String> {
+    let mut index = start;
+    let mut value: u32 = 0;
+    while let Some(&character) = chars.get(index) {
+        let Some(digit) = character.to_digit(10) else {
+            break;
+        };
+        value = value
+            .checked_mul(10)
+            .and_then(|value| value.checked_add(digit))
+            .ok_or_else(|| "a repeat bound is too large".to_owned())?;
+        index += 1;
+    }
+    if index == start {
+        return Err("a repeat bound must be a number".to_owned());
+    }
+    Ok((value, index))
+}
+
+/// Refuses a quantifier that has nothing to repeat, repeats a quantifier, repeats an anchor or
+/// wraps a group that already contains a quantifier.
+fn ensure_repeatable(atom: PatternAtom) -> Result<(), String> {
+    match atom {
+        PatternAtom::Repeatable {
+            group_contains_quantifier: true,
+        } => Err("nested quantifiers are not supported".to_owned()),
+        PatternAtom::Repeatable {
+            group_contains_quantifier: false,
+        } => Ok(()),
+        PatternAtom::None => Err("nothing to repeat".to_owned()),
+        PatternAtom::Quantified => Err("a quantifier cannot be repeated".to_owned()),
+        PatternAtom::Anchor => Err("an anchor cannot be repeated".to_owned()),
+    }
+}
+
+/// Records that the innermost open group (if any) contains a quantifier.
+fn mark_quantifier(groups: &mut [bool]) {
+    if let Some(flag) = groups.last_mut() {
+        *flag = true;
+    }
+}
+
+/// Compiles one `xs:pattern` into an anchored Rust regex with bounded size and nesting.
+///
+/// # Errors
+/// The translation reason, or a reason when the compiled program exceeds the nesting/size
+/// limits.
+fn compile_xsd_pattern(pattern: &str) -> Result<Regex, String> {
+    let translated = translate_xsd_pattern(pattern)?;
+    RegexBuilder::new(&translated)
+        .nest_limit(u32::try_from(MAX_PATTERN_NESTING + 2).unwrap_or(u32::MAX))
+        .size_limit(MAX_PATTERN_PROGRAM_BYTES)
+        .dfa_size_limit(MAX_PATTERN_PROGRAM_BYTES)
+        .build()
+        .map_err(|_| {
+            "the translated pattern is not valid or exceeds the regular-expression size limits"
+                .to_owned()
+        })
+}
+
+/// The distinct `xs:pattern` facets of one compiled schema, translated once per validation run.
+struct PatternCache<'a> {
+    compiled: BTreeMap<&'a str, Result<Regex, String>>,
+}
+
+impl<'a> PatternCache<'a> {
+    /// Translates every pattern in the compiled schema once.
+    fn for_schema(schema: &'a CompiledSchema) -> Self {
+        let mut compiled = BTreeMap::new();
+        for info in schema.paths.values() {
+            let Some(pattern) = info
+                .facets
+                .as_ref()
+                .and_then(|facets| facets.pattern.as_deref())
+            else {
+                continue;
+            };
+            if !compiled.contains_key(pattern) && compiled.len() >= MAX_PATTERN_COUNT {
+                compiled.insert(
+                    pattern,
+                    Err("the schema has too many distinct patterns".to_owned()),
+                );
+                continue;
+            }
+            compiled
+                .entry(pattern)
+                .or_insert_with(|| compile_xsd_pattern(pattern));
+        }
+        Self { compiled }
+    }
+
+    /// Enforces one pattern, recording a fail-closed `pattern` issue when it cannot be
+    /// translated.
+    fn check(&self, pattern: &str, value: &str, path: &str, issues: &mut Vec<ValidationIssue>) {
+        match self.compiled.get(pattern) {
+            Some(compiled) => report_pattern(compiled, pattern, value, path, issues),
+            None => {
+                // A facet built outside `paths` (for example a hand-built node in a test).
+                let compiled = compile_xsd_pattern(pattern);
+                report_pattern(&compiled, pattern, value, path, issues);
+            }
+        }
+    }
+}
+
+/// Records the outcome of one translated pattern against one value.
+fn report_pattern(
+    compiled: &Result<Regex, String>,
+    pattern: &str,
+    value: &str,
+    path: &str,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    match compiled {
+        Ok(regex) => {
+            if !regex.is_match(value) {
+                issues.push(ValidationIssue::new(
+                    path,
+                    "pattern",
+                    "Does not match the required pattern",
+                    Some(value.to_owned()),
+                ));
+            }
+        }
+        Err(reason) => issues.push(ValidationIssue::new(
+            path,
+            "pattern",
+            format!("The XSD pattern is invalid: {reason}"),
+            Some(pattern.to_owned()),
+        )),
+    }
+}
+
 /// `^[-+]?(\d+(\.\d*)?|\.\d+)$` (the XSD decimal lexical space, without exponents).
 fn is_decimal_lexical(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -1412,6 +1826,7 @@ fn validate_facets(
     value: &str,
     facets: &XsdTypeFacets,
     path: &str,
+    patterns: &PatternCache<'_>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let length = value.chars().count();
@@ -1444,6 +1859,9 @@ fn validate_facets(
                 Some(value.to_owned()),
             ));
         }
+    }
+    if let Some(pattern) = facets.pattern.as_deref() {
+        patterns.check(pattern, value, path, issues);
     }
     if !facets.enumeration.is_empty() && !facets.enumeration.iter().any(|allowed| allowed == value)
     {
@@ -1565,7 +1983,12 @@ fn validate_facets(
     }
 }
 
-fn validate_node(ast: &XsdElementNode, xml: &XmlNode, issues: &mut Vec<ValidationIssue>) {
+fn validate_node(
+    ast: &XsdElementNode,
+    xml: &XmlNode,
+    patterns: &PatternCache<'_>,
+    issues: &mut Vec<ValidationIssue>,
+) {
     let path = ast.path.as_str();
     if xml.local_name != ast.name {
         issues.push(ValidationIssue::new(
@@ -1592,6 +2015,7 @@ fn validate_node(ast: &XsdElementNode, xml: &XmlNode, issues: &mut Vec<Validatio
                 value,
                 &attribute.facets,
                 &format!("{path}/@{}", attribute.name),
+                patterns,
                 issues,
             ),
         }
@@ -1609,7 +2033,7 @@ fn validate_node(ast: &XsdElementNode, xml: &XmlNode, issues: &mut Vec<Validatio
         }
         if !value.is_empty() {
             if let Some(facets) = &ast.facets {
-                validate_facets(value, facets, path, issues);
+                validate_facets(value, facets, path, patterns, issues);
             }
         }
         return;
@@ -1630,7 +2054,11 @@ fn validate_node(ast: &XsdElementNode, xml: &XmlNode, issues: &mut Vec<Validatio
         if !matches.is_empty() {
             choice_count += 1;
         }
-        if ast.compositor != Some(Compositor::Choice) && matches.len() < child.min_occurs {
+        // Every child's own occurrence bounds apply for every compositor, including a choice:
+        // `minOccurs="0"` makes a branch optional and `minOccurs="1"` keeps it required. The
+        // exactly-one-emitted rule below is enforced on top (the TypeScript validator does the
+        // same).
+        if matches.len() < child.min_occurs {
             issues.push(ValidationIssue::new(
                 child.path.clone(),
                 "minOccurs",
@@ -1655,7 +2083,7 @@ fn validate_node(ast: &XsdElementNode, xml: &XmlNode, issues: &mut Vec<Validatio
             ));
         }
         for matched in matches {
-            validate_node(child, matched, issues);
+            validate_node(child, matched, patterns, issues);
         }
     }
     if ast.compositor == Some(Compositor::Choice) {
@@ -1699,7 +2127,8 @@ pub fn validate_xml(schema: &CompiledSchema, xml: &str) -> XmlValidation {
         }
     };
     let mut issues = Vec::new();
-    validate_node(&schema.root_element, &root, &mut issues);
+    let patterns = PatternCache::for_schema(schema);
+    validate_node(&schema.root_element, &root, &patterns, &mut issues);
     XmlValidation {
         valid: issues.is_empty(),
         issues,
@@ -1898,16 +2327,19 @@ mod tests {
 
     #[test]
     fn choice_requires_exactly_one_branch() {
+        // Both branches are optional so that either one can be the single emitted branch; a
+        // branch with the default `minOccurs="1"` stays required even inside a choice.
         let schema = compile_schema(
             r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
               <xs:element name="Root"><xs:complexType><xs:choice>
-                <xs:element name="A" type="xs:string"/>
-                <xs:element name="B" type="xs:string"/>
+                <xs:element name="A" type="xs:string" minOccurs="0"/>
+                <xs:element name="B" type="xs:string" minOccurs="0"/>
               </xs:choice></xs:complexType></xs:element>
             </xs:schema>"#,
         )
         .expect("schema");
         assert!(validate_xml(&schema, "<Root><A>x</A></Root>").valid);
+        assert!(validate_xml(&schema, "<Root><B>x</B></Root>").valid);
         let both = validate_xml(&schema, "<Root><A>x</A><B>y</B></Root>");
         assert!(both.issues.iter().any(|issue| issue.rule == "choice"));
         let neither = validate_xml(&schema, "<Root><C>x</C></Root>");
@@ -1942,5 +2374,209 @@ mod tests {
             compile_schema(&deep).expect_err("too deep").code(),
             "XSD_NESTING_TOO_DEEP"
         );
+    }
+
+    const PATTERN_SCHEMA: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:element name="Root"><xs:complexType><xs:sequence>
+        <xs:element name="Code">
+          <xs:simpleType><xs:restriction base="xs:string">
+            <xs:pattern value="\A[A-Z]{3}\d{2}\z"/>
+          </xs:restriction></xs:simpleType>
+        </xs:element>
+      </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+
+    #[test]
+    fn pattern_facets_match_the_whole_value() {
+        let schema = compile_schema(PATTERN_SCHEMA).expect("schema");
+        let accepted = validate_xml(&schema, "<Root><Code>ABC12</Code></Root>");
+        assert!(accepted.valid, "unexpected issues: {:?}", accepted.issues);
+
+        let rejected = validate_xml(&schema, "<Root><Code>abc12</Code></Root>");
+        assert!(!rejected.valid);
+        assert!(rejected.issues.iter().any(|issue| {
+            issue.rule == "pattern"
+                && issue.path == "/Root/Code"
+                && issue.actual.as_deref() == Some("abc12")
+        }));
+
+        // The pattern is anchored to the whole value: a matching prefix or suffix is not enough.
+        let prefixed = validate_xml(&schema, "<Root><Code>xABC12</Code></Root>");
+        assert!(prefixed.issues.iter().any(|issue| issue.rule == "pattern"));
+        let suffixed = validate_xml(&schema, "<Root><Code>ABC12x</Code></Root>");
+        assert!(suffixed.issues.iter().any(|issue| issue.rule == "pattern"));
+    }
+
+    #[test]
+    fn pattern_facets_apply_to_attributes() {
+        let schema = compile_schema(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Root"><xs:complexType>
+                <xs:sequence><xs:element name="Value" type="xs:string"/></xs:sequence>
+                <xs:attribute name="kind" type="Kind" use="required"/>
+              </xs:complexType></xs:element>
+              <xs:simpleType name="Kind"><xs:restriction base="xs:string">
+                <xs:pattern value="[A-Z]+"/>
+              </xs:restriction></xs:simpleType>
+            </xs:schema>"#,
+        )
+        .expect("schema");
+        let accepted = validate_xml(&schema, "<Root kind=\"SETTLED\"><Value>x</Value></Root>");
+        assert!(accepted.valid, "unexpected issues: {:?}", accepted.issues);
+        let rejected = validate_xml(&schema, "<Root kind=\"settled\"><Value>x</Value></Root>");
+        assert!(rejected
+            .issues
+            .iter()
+            .any(|issue| { issue.rule == "pattern" && issue.path == "/Root/@kind" }));
+    }
+
+    #[test]
+    fn untranslatable_patterns_fail_closed() {
+        for pattern in [
+            r"\p{L}+",
+            r"(?=ABC)",
+            r"(a+)+",
+            r"a{1001}",
+            r"\1",
+            r"\bword",
+            r"[a-z&&[^b]]",
+            r"(ABC",
+        ] {
+            assert!(
+                compile_xsd_pattern(pattern).is_err(),
+                "pattern should be refused: {pattern}"
+            );
+        }
+        assert!(compile_xsd_pattern(&"a".repeat(MAX_PATTERN_CHARS + 1)).is_err());
+        let nested_groups = format!(
+            "{}a{}",
+            "(".repeat(MAX_PATTERN_NESTING + 1),
+            ")".repeat(MAX_PATTERN_NESTING + 1)
+        );
+        assert!(compile_xsd_pattern(&nested_groups).is_err());
+
+        let schema = compile_schema(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Root"><xs:complexType><xs:sequence>
+                <xs:element name="Code">
+                  <xs:simpleType><xs:restriction base="xs:string">
+                    <xs:pattern value="\p{L}+"/>
+                  </xs:restriction></xs:simpleType>
+                </xs:element>
+              </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .expect("schema");
+        let result = validate_xml(&schema, "<Root><Code>ABC</Code></Root>");
+        assert!(!result.valid);
+        let issue = result
+            .issues
+            .iter()
+            .find(|issue| issue.rule == "pattern")
+            .expect("pattern issue");
+        assert_eq!(issue.path, "/Root/Code");
+        assert!(issue.message.contains("invalid"));
+        assert_eq!(issue.actual.as_deref(), Some(r"\p{L}+"));
+    }
+
+    #[test]
+    fn the_number_of_distinct_patterns_is_bounded() {
+        let mut schema_xml = String::from(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Root"><xs:complexType><xs:sequence>"#,
+        );
+        for index in 0..=MAX_PATTERN_COUNT {
+            schema_xml.push_str(&format!(
+                "<xs:element name=\"F{index:03}\" minOccurs=\"0\"><xs:simpleType><xs:restriction base=\"xs:string\"><xs:pattern value=\"P{index:03}\"/></xs:restriction></xs:simpleType></xs:element>"
+            ));
+        }
+        schema_xml.push_str("</xs:sequence></xs:complexType></xs:element></xs:schema>");
+        let schema = compile_schema(&schema_xml).expect("schema");
+
+        let accepted = validate_xml(&schema, "<Root><F000>P000</F000></Root>");
+        assert!(accepted.valid, "unexpected issues: {:?}", accepted.issues);
+
+        let overflow = format!(
+            "<Root><F{MAX_PATTERN_COUNT:03}>P{MAX_PATTERN_COUNT:03}</F{MAX_PATTERN_COUNT:03}></Root>"
+        );
+        let overflow_path = format!("/Root/F{MAX_PATTERN_COUNT:03}");
+        let rejected = validate_xml(&schema, &overflow);
+        assert!(!rejected.valid);
+        assert!(rejected
+            .issues
+            .iter()
+            .any(|issue| issue.rule == "pattern" && issue.path == overflow_path));
+    }
+
+    #[test]
+    fn the_pattern_translator_accepts_the_documented_subset() {
+        for (pattern, value) in [
+            (r"^[A-Z]{3}-\d{2}$", "LYD-26"),
+            (r"\A[a-z]+\z", "abc"),
+            (r"(LYD|USD)", "USD"),
+            (r"\d{4}-\d{2}-\d{2}", "2026-11-30"),
+            (r"[^0-9]{2,4}", "abcd"),
+            (r"\w+@\w+\.\w{2,}", "ops@example.ly"),
+        ] {
+            let compiled = compile_xsd_pattern(pattern).expect(pattern);
+            assert!(compiled.is_match(value), "{pattern} should match {value}");
+        }
+        let anchored = compile_xsd_pattern(r"\A[A-Z]{3}\z").expect("anchored pattern");
+        assert!(anchored.is_match("ABC"));
+        assert!(!anchored.is_match("xABC"));
+        assert!(!anchored.is_match("ABCx"));
+
+        let any_character = compile_xsd_pattern(r"a.c").expect("dot pattern");
+        assert!(any_character.is_match("abc"));
+        assert!(!any_character.is_match("a\nc"));
+        assert!(!any_character.is_match("a\rc"));
+    }
+
+    #[test]
+    fn choice_children_enforce_their_own_occurrence_bounds() {
+        let schema = compile_schema(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Root"><xs:complexType><xs:choice>
+                <xs:element name="A" type="xs:string" minOccurs="0"/>
+                <xs:element name="B" type="xs:string" minOccurs="1" maxOccurs="2"/>
+              </xs:choice></xs:complexType></xs:element>
+            </xs:schema>"#,
+        )
+        .expect("schema");
+
+        // A is optional, so emitting B alone satisfies the required branch.
+        let required_branch = validate_xml(&schema, "<Root><B>x</B></Root>");
+        assert!(
+            required_branch.valid,
+            "unexpected issues: {:?}",
+            required_branch.issues
+        );
+
+        // B is required inside the choice: choosing the optional A branch does not satisfy it.
+        let optional_branch = validate_xml(&schema, "<Root><A>x</A></Root>");
+        assert!(!optional_branch.valid);
+        assert!(optional_branch
+            .issues
+            .iter()
+            .any(|issue| issue.rule == "minOccurs" && issue.path == "/Root/B"));
+
+        // B may repeat up to maxOccurs="2", but not three times.
+        let repeated = validate_xml(&schema, "<Root><B>x</B><B>y</B></Root>");
+        assert!(repeated.valid, "unexpected issues: {:?}", repeated.issues);
+        let too_many = validate_xml(&schema, "<Root><B>x</B><B>y</B><B>z</B></Root>");
+        assert!(too_many
+            .issues
+            .iter()
+            .any(|issue| issue.rule == "maxOccurs" && issue.path == "/Root/B"));
+
+        // The exactly-one-emitted rule still applies on top of the per-child bounds.
+        let both = validate_xml(&schema, "<Root><A>x</A><B>y</B></Root>");
+        assert!(both.issues.iter().any(|issue| issue.rule == "choice"));
+        let neither = validate_xml(&schema, "<Root/>");
+        assert!(neither.issues.iter().any(|issue| issue.rule == "choice"));
+        assert!(neither
+            .issues
+            .iter()
+            .any(|issue| issue.rule == "minOccurs" && issue.path == "/Root/B"));
     }
 }

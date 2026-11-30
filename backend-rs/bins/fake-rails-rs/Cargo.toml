@@ -26,5 +26,6 @@ sha2.workspace = true
 hmac.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 pg-config.workspace = true
 mimalloc = { workspace = true, optional = true }

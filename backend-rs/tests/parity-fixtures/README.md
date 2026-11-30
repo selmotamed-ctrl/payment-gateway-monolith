@@ -7,15 +7,18 @@ reads/              edge read replay (10 curated cases, fake core)
 core-reads/         core read replay against a running TS/Rust core (mTLS)
 writes/             dual-database write scenarios (captured variables + db rules)
 generated/          optional output of `replay.ts --seed-from-inventory` (not committed)
-db/                 optional COMPACT pg_dump + manifest (CI artefact, not committed)
+db/                 optional full COMPACT pg_dump + manifest (CI artefact, not committed)
+db-smoke/           committed small schema-46 image + MANIFEST (P0-T11, ~0.7 MB)
 ```
 
 `reads/` is the deterministic edge smoke set for `replay.ts` (fake core).
 `core-reads/` is consumed by `read-replay.ts --surface core`: both cores must point at the same
-restored COMPACT fixture, and the runner only sends GET/HEAD.
+restored fixture, and the runner only sends GET/HEAD.
 `writes/` is consumed by `write-replay.ts`: one ordered scenario, run once against A and once
 against B, then compared response-by-response and database-by-database. Adapt the template paths
 to the seeded link before a real run.
+`db-smoke/` is restored into an empty database in CI; its checksum, table count and data-table
+listing are verified without a database. `db/` stays the full COMPACT volume artefact.
 
 ## Fixture format
 
@@ -99,19 +102,33 @@ point: check the query contract, add a fake-core branch when the response shape 
 the curated case into `reads/` once it is meaningful. The default replay input is `reads/`, so
 generated files never replace the smoke set silently.
 
-## Database fixture (P0-T11)
+## Database fixtures (P0-T11)
 
-`backend-rs/tools/parity/db-fixture.ts` writes `db/compact.dump` + `db/compact.json` from a
-COMPACT-seeded database. The dump is not committed; store it as a CI artefact.
+`backend-rs/tools/parity/db-fixture.ts` and `db-fixture.sh` share one manifest shape
+(`compact.json`) and two dump formats:
+
+- `db-smoke/compact.sql` — committed, deterministic, 658,198 bytes (~0.7 MB), schema 46 plus a
+  COMPACT-shaped reference slice (1 merchant/user/wallet/application/link and one gateway/rail/
+  route). Restore it into an empty database and run the smoke replay. Details and the stable ids:
+  `db-smoke/README.md`.
+- `db/compact.dump` — the full COMPACT seed; a CI artefact, never committed.
 
 ```bash
-DATABASE_URL=postgres://.../seeded bun backend-rs/tools/parity/db-fixture.ts dump
-bun backend-rs/tools/parity/db-fixture.ts verify
-DATABASE_URL_B=postgres://.../parity_rs bun backend-rs/tools/parity/db-fixture.ts restore --yes
+# no Bun and no database: checksum + schema/table restore listing
+backend-rs/tools/parity/db-fixture.sh smoke
+
+# CI restore into an empty database
+DATABASE_URL_B=postgres://.../parity_rs backend-rs/tools/parity/db-fixture.sh smoke-restore --yes
+
+# full COMPACT artefact (needs a COMPACT-seeded database)
+DATABASE_URL=postgres://.../seeded backend-rs/tools/parity/db-fixture.sh dump
+backend-rs/tools/parity/db-fixture.sh verify --strict
+DATABASE_URL_B=postgres://.../parity_rs backend-rs/tools/parity/db-fixture.sh restore --yes
 ```
 
-`restore` is destructive (`--clean --if-exists`) and refuses without `--yes`. After a write
-scenario, compare the two databases with `tools/parity/db-diff.ts`.
+`restore` is destructive for a custom dump (`--clean --if-exists`) and needs an empty database for
+a plain dump; both refuse without `--yes`. After a write scenario, compare the two databases with
+`tools/parity/db-diff.ts`.
 
 ## Adding a case
 

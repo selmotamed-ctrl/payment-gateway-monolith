@@ -1624,6 +1624,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "chrono-tz",
  "clap",
  "hmac 0.13.0",
  "ipnet",
@@ -3676,6 +3677,7 @@ name = "pg-compliance"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3953,6 +3955,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "serde",
  "serde_json",
+ "socket2",
  "thiserror 2.0.21",
  "tracing",
  "uuid",

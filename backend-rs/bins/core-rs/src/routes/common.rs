@@ -6,9 +6,14 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use ntex::http::StatusCode;
-use ntex::web::HttpResponse;
+use ntex::web::{HttpRequest, HttpResponse};
+use pg_db::replica::{
+    PgLsn, ReadConsistency, ReplicaRouter, DEFAULT_LSN_WAIT_MS, DEFAULT_MAX_ACCEPTABLE_LAG_MS,
+    MAX_LSN_WAIT_MS,
+};
 use pg_domain_auth::Principal;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -17,7 +22,7 @@ use uuid::Uuid;
 use crate::http::{parse_json_body, read_payload};
 use crate::state::AppState;
 use pg_http::ApiError;
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 
 /// Parsed query-string values (first value wins, like Express `req.query` for scalar reads).
 #[derive(Debug, Clone, Default)]
@@ -212,6 +217,98 @@ pub fn money4(value: Option<Decimal>) -> String {
 #[must_use]
 pub fn database_error(error: sqlx::Error) -> ApiError {
     crate::auth::db_error(pg_db::DbError::from(error))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Read-replica routing (`storageEngine/readStoreAdapter.ts`, `storageEngine/index.ts:267`)
+// ---------------------------------------------------------------------------------------------
+
+/// `consistencyFor`: the `x-pg-min-lsn` header asks for a replica that replayed at least that
+/// write's commit LSN (`atLeastLsn`, 250 ms budget); a request without it accepts any healthy
+/// replica within the 2,000 ms lag budget, and a request whose header is not an LSN uses the
+/// primary (the TS adapter parses it as an impossible watermark and ends on the primary too).
+#[must_use]
+pub fn read_consistency(min_lsn_header: Option<&str>) -> ReadConsistency {
+    match min_lsn_header
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None => ReadConsistency::Replica {
+            max_lag_ms: DEFAULT_MAX_ACCEPTABLE_LAG_MS,
+        },
+        Some(raw) => match PgLsn::parse(raw) {
+            Some(lsn) => ReadConsistency::AtLeastLsn {
+                lsn,
+                max_wait_ms: DEFAULT_LSN_WAIT_MS,
+            },
+            None => ReadConsistency::Primary,
+        },
+    }
+}
+
+/// [`read_consistency`] for an inbound request.
+#[must_use]
+pub fn request_read_consistency(request: &HttpRequest) -> ReadConsistency {
+    read_consistency(
+        request
+            .headers()
+            .get("x-pg-min-lsn")
+            .and_then(|value| value.to_str().ok()),
+    )
+}
+
+/// The pool a replica-safe read should use.
+///
+/// Returns `primary` unchanged when the process has no read replicas, when the installed router
+/// belongs to another database (a hand-built test state), or when no replica can meet the
+/// consistency. `AtLeastLsn` waits a bounded time for a replica to catch up (`waitForReplica`)
+/// and then falls back to the primary, exactly like the TS adapter.
+///
+/// Only call this for reads that tolerate bounded staleness: never for a write, a lock-taking
+/// read, an audit/log query, or a read that must observe the caller's own write.
+///
+/// A replica that fails the query itself surfaces the error to the caller instead of being retried
+/// here; the 150 ms watermark probe records the failure and two consecutive failures take the
+/// replica out of rotation, so the following read is served by the primary.
+pub async fn read_pool(primary: &PgPool, consistency: ReadConsistency) -> &PgPool {
+    match crate::state::read_router_for(primary) {
+        Some(router) => read_pool_from(router, primary, consistency).await,
+        None => primary,
+    }
+}
+
+/// Selection against an explicit router (also the unit-test seam of [`read_pool`]).
+async fn read_pool_from<'a>(
+    router: &'a ReplicaRouter,
+    primary: &'a PgPool,
+    consistency: ReadConsistency,
+) -> &'a PgPool {
+    match consistency {
+        // `Primary` is the caller's own pool: it is the database the caller wrote to.
+        ReadConsistency::Primary => primary,
+        ReadConsistency::Replica { .. } => {
+            router.refresh_if_stale().await;
+            router.pick(consistency)
+        }
+        ReadConsistency::AtLeastLsn { max_wait_ms, .. } => {
+            router.refresh_if_stale().await;
+            let first = router.pick(consistency);
+            if !std::ptr::eq(first, &router.primary) {
+                return first;
+            }
+            let deadline = Instant::now() + Duration::from_millis(max_wait_ms.min(MAX_LSN_WAIT_MS));
+            while Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                router.refresh_if_stale().await;
+                let candidate = router.pick(consistency);
+                if !std::ptr::eq(candidate, &router.primary) {
+                    return candidate;
+                }
+            }
+            // `primary` is the caller's own pool: the router's primary is the same database.
+            primary
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -663,5 +760,129 @@ mod tests {
     fn money_is_four_places() {
         assert_eq!(money4(None), "0.0000");
         assert_eq!(money4(Some(Decimal::new(5, 0))), "5.0000");
+    }
+
+    #[test]
+    fn read_consistency_matches_the_ts_adapter() {
+        assert_eq!(
+            read_consistency(None),
+            ReadConsistency::Replica { max_lag_ms: 2_000 }
+        );
+        assert_eq!(
+            read_consistency(Some("   ")),
+            ReadConsistency::Replica { max_lag_ms: 2_000 }
+        );
+        let lsn = PgLsn::parse("0/16B6C50").expect("lsn");
+        assert_eq!(
+            read_consistency(Some(" 0/16B6C50 ")),
+            ReadConsistency::AtLeastLsn {
+                lsn,
+                max_wait_ms: 250,
+            }
+        );
+        // An invalid watermark can never be met; the TS adapter also ends on the primary.
+        assert_eq!(
+            read_consistency(Some("not-an-lsn")),
+            ReadConsistency::Primary
+        );
+    }
+
+    #[test]
+    fn the_min_lsn_header_selects_the_consistency() {
+        let tagged = ntex::web::test::TestRequest::get()
+            .header("x-pg-min-lsn", "0/16B6C50")
+            .to_http_request();
+        assert!(matches!(
+            request_read_consistency(&tagged),
+            ReadConsistency::AtLeastLsn { .. }
+        ));
+        let plain = ntex::web::test::TestRequest::get().to_http_request();
+        assert_eq!(
+            request_read_consistency(&plain),
+            ReadConsistency::Replica { max_lag_ms: 2_000 }
+        );
+    }
+
+    #[tokio::test]
+    async fn read_pool_is_a_passthrough_without_replicas() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://reader@127.0.0.1:5432/app")
+            .expect("lazy pool");
+        for consistency in [
+            ReadConsistency::Primary,
+            ReadConsistency::Replica { max_lag_ms: 2_000 },
+            ReadConsistency::AtLeastLsn {
+                lsn: PgLsn(1),
+                max_wait_ms: 250,
+            },
+        ] {
+            let selected = read_pool(&pool, consistency).await;
+            assert!(std::ptr::eq(selected, &pool), "{consistency:?}");
+        }
+    }
+
+    fn lazy_pool() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://reader@127.0.0.1:5432/app")
+            .expect("lazy pool")
+    }
+
+    fn replica_node(lag_ms: i64, lsn: u64) -> pg_db::replica::ReplicaNode {
+        let state = pg_db::replica::ReplicaState::default();
+        state.record_success(lag_ms, PgLsn(lsn));
+        pg_db::replica::ReplicaNode {
+            pool: lazy_pool(),
+            state: std::sync::Arc::new(state),
+        }
+    }
+
+    #[tokio::test]
+    async fn read_pool_uses_a_replica_only_when_it_can_meet_the_consistency() {
+        let primary = lazy_pool();
+        // `i64::MAX` freezes the watermark monitor, so the selection is decided by the states
+        // below and the lazy pools are never dialled.
+        let router = ReplicaRouter::with_monitor_interval(
+            primary.clone(),
+            vec![replica_node(50, 5), replica_node(9_000, 9)],
+            i64::MAX,
+        );
+
+        let picked = read_pool_from(
+            &router,
+            &primary,
+            ReadConsistency::Replica { max_lag_ms: 2_000 },
+        )
+        .await;
+        assert!(std::ptr::eq(picked, &router.replicas[0].pool));
+
+        let picked = read_pool_from(
+            &router,
+            &primary,
+            ReadConsistency::Replica { max_lag_ms: 10 },
+        )
+        .await;
+        assert!(std::ptr::eq(picked, &router.primary));
+
+        let picked = read_pool_from(
+            &router,
+            &primary,
+            ReadConsistency::AtLeastLsn {
+                lsn: PgLsn(100),
+                max_wait_ms: 0,
+            },
+        )
+        .await;
+        assert!(std::ptr::eq(picked, &primary));
+
+        let picked = read_pool_from(
+            &router,
+            &primary,
+            ReadConsistency::AtLeastLsn {
+                lsn: PgLsn(4),
+                max_wait_ms: 250,
+            },
+        )
+        .await;
+        assert!(std::ptr::eq(picked, &router.replicas[0].pool));
     }
 }

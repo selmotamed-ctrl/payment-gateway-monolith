@@ -28,6 +28,12 @@ pub const MAINTENANCE_DATABASE: &str = "postgres";
 pub const CLAMD_PORT: u16 = 3310;
 /// Default Sentinel listener.
 pub const SENTINEL_PORT: u16 = 26379;
+/// Default Patroni REST API listener (D5-T06).
+pub const PATRONI_RESTAPI_PORT: u16 = 8008;
+/// Default etcd client listener.
+pub const ETCD_CLIENT_PORT: u16 = 2379;
+/// Default etcd peer listener.
+pub const ETCD_PEER_PORT: u16 = 2380;
 /// The KYB upload limit clamd must accept.
 pub const KYB_UPLOAD_LIMIT_MB: u32 = 25;
 
@@ -119,7 +125,7 @@ pub enum HaMode {
     None,
     /// Operator-driven standby promotion (`manual-standby`).
     ManualStandby,
-    /// Patroni + etcd (D5-T06, not implemented yet).
+    /// Patroni + etcd (D5-T06).
     Patroni,
 }
 
@@ -519,6 +525,162 @@ impl PgbouncerSettings {
     }
 }
 
+/// Patroni + etcd settings (D5-T06).
+///
+/// One etcd member runs on every PostgreSQL node, so the member count is the database-node count
+/// and must be odd (three or more). The defaults match the design chapter 7 §9 table: Patroni's
+/// REST API on 8008, etcd on 2379/2380, and PostgreSQL data under the Patroni-owned directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PatroniSettings {
+    /// DCS scope shared by every member (`scope` in `patroni.yml`).
+    pub scope: String,
+    /// DCS namespace.
+    pub namespace: String,
+    /// Patroni REST API listener.
+    pub restapi_port: u16,
+    /// etcd client listener.
+    pub etcd_client_port: u16,
+    /// etcd peer listener.
+    pub etcd_peer_port: u16,
+    /// etcd state directory.
+    pub etcd_data_dir: String,
+    /// etcd configuration directory.
+    pub etcd_config_dir: String,
+    /// Patroni configuration directory.
+    pub patroni_config_dir: String,
+    /// PostgreSQL data directory managed by Patroni.
+    pub data_dir: String,
+    /// PostgreSQL `bin_dir`; empty lets Patroni find the binaries on `PATH` (Arch).
+    pub bin_dir: String,
+    /// Superuser Patroni bootstraps with.
+    pub superuser: String,
+    /// Reference to the superuser password (`secret:<name>`).
+    pub superuser_password: Option<String>,
+    /// Reference to the Patroni REST API password.
+    pub restapi_password: Option<String>,
+    /// DCS `ttl` in seconds.
+    pub ttl: u32,
+    /// DCS `loop_wait` in seconds.
+    pub loop_wait: u32,
+    /// DCS `retry_timeout` in seconds.
+    pub retry_timeout: u32,
+    /// DCS `maximum_lag_on_failover` in bytes.
+    pub maximum_lag_on_failover: u64,
+    /// `synchronous_mode`; `None` follows `storage.postgres.sync_standbys` (opt-in).
+    pub synchronous_mode: Option<bool>,
+    /// `use_pg_rewind` (requires `wal_log_hints`).
+    pub use_pg_rewind: bool,
+}
+
+impl Default for PatroniSettings {
+    fn default() -> Self {
+        Self {
+            scope: "payment-gateway".to_owned(),
+            namespace: "/service/".to_owned(),
+            restapi_port: PATRONI_RESTAPI_PORT,
+            etcd_client_port: ETCD_CLIENT_PORT,
+            etcd_peer_port: ETCD_PEER_PORT,
+            etcd_data_dir: "/var/lib/pg-etcd".to_owned(),
+            etcd_config_dir: "/etc/etcd".to_owned(),
+            patroni_config_dir: "/etc/patroni".to_owned(),
+            data_dir: format!("/var/lib/postgresql/{POSTGRES_MAJOR}/patroni"),
+            bin_dir: format!("/usr/lib/postgresql/{POSTGRES_MAJOR}/bin"),
+            superuser: "postgres".to_owned(),
+            superuser_password: Some("secret:pg_superuser_password".to_owned()),
+            restapi_password: Some("secret:patroni_restapi_password".to_owned()),
+            ttl: 30,
+            loop_wait: 10,
+            retry_timeout: 10,
+            maximum_lag_on_failover: 1_048_576,
+            synchronous_mode: None,
+            use_pg_rewind: true,
+        }
+    }
+}
+
+impl PatroniSettings {
+    /// `synchronous_mode` resolved from the opt-in `storage.postgres.sync_standbys`.
+    #[must_use]
+    pub fn synchronous_mode(&self, postgres: &PostgresSettings) -> bool {
+        self.synchronous_mode.unwrap_or(postgres.sync_standbys)
+    }
+
+    /// `patroni.yml` path.
+    #[must_use]
+    pub fn patroni_yml(&self) -> String {
+        format!("{}/patroni.yml", self.patroni_config_dir)
+    }
+
+    /// `post_bootstrap.sh` path.
+    #[must_use]
+    pub fn post_bootstrap_script(&self) -> String {
+        format!("{}/post_bootstrap.sh", self.patroni_config_dir)
+    }
+
+    /// `etcd.conf.yml` path.
+    #[must_use]
+    pub fn etcd_yml(&self) -> String {
+        format!("{}/etcd.conf.yml", self.etcd_config_dir)
+    }
+
+    /// TLS directory next to `patroni.yml`.
+    #[must_use]
+    pub fn tls_dir(&self) -> String {
+        format!("{}/tls", self.patroni_config_dir)
+    }
+
+    /// TLS directory next to `etcd.conf.yml`.
+    #[must_use]
+    pub fn etcd_tls_dir(&self) -> String {
+        format!("{}/tls", self.etcd_config_dir)
+    }
+}
+
+/// `[storage.patroni]` overlay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PatroniOverrides {
+    /// DCS scope.
+    pub scope: Option<String>,
+    /// DCS namespace.
+    pub namespace: Option<String>,
+    /// REST API port.
+    pub restapi_port: Option<u16>,
+    /// etcd client port.
+    pub etcd_client_port: Option<u16>,
+    /// etcd peer port.
+    pub etcd_peer_port: Option<u16>,
+    /// etcd state directory.
+    pub etcd_data_dir: Option<String>,
+    /// etcd configuration directory.
+    pub etcd_config_dir: Option<String>,
+    /// Patroni configuration directory.
+    pub patroni_config_dir: Option<String>,
+    /// PostgreSQL data directory.
+    pub data_dir: Option<String>,
+    /// PostgreSQL `bin_dir` (empty means `PATH`).
+    pub bin_dir: Option<String>,
+    /// Superuser name.
+    pub superuser: Option<String>,
+    /// Reference to the superuser password.
+    pub superuser_password: Option<String>,
+    /// Reference to the REST API password.
+    pub restapi_password: Option<String>,
+    /// DCS `ttl`.
+    pub ttl: Option<u32>,
+    /// DCS `loop_wait`.
+    pub loop_wait: Option<u32>,
+    /// DCS `retry_timeout`.
+    pub retry_timeout: Option<u32>,
+    /// DCS `maximum_lag_on_failover`.
+    pub maximum_lag_on_failover: Option<u64>,
+    /// `synchronous_mode` (opt-in; `None` follows `sync_standbys`).
+    pub synchronous_mode: Option<bool>,
+    /// `use_pg_rewind`.
+    pub use_pg_rewind: Option<bool>,
+}
+
 /// Redis/Valkey settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RedisSettings {
@@ -677,6 +839,8 @@ pub struct StorageSettings {
     pub postgres: PostgresSettings,
     /// PgBouncer.
     pub pgbouncer: PgbouncerSettings,
+    /// Patroni + etcd (D5-T06).
+    pub patroni: PatroniSettings,
     /// Redis/Valkey.
     pub redis: RedisSettings,
     /// Audit database.
@@ -835,6 +999,7 @@ impl StorageSettings {
                 core_nodes: u32::try_from(topology.core.len()).unwrap_or(1).max(1),
                 ..PgbouncerSettings::default()
             },
+            patroni: PatroniSettings::default(),
             redis: RedisSettings {
                 enabled: config.redis.enabled,
                 port: config.redis.port,
@@ -1040,6 +1205,9 @@ pub struct StorageOverrides {
     /// PgBouncer.
     #[serde(default)]
     pub pgbouncer: PgbouncerOverrides,
+    /// Patroni + etcd.
+    #[serde(default)]
+    pub patroni: PatroniOverrides,
     /// Redis.
     #[serde(default)]
     pub redis: RedisOverrides,
@@ -1140,6 +1308,45 @@ impl StorageOverrides {
             &mut pgbouncer.server_idle_timeout,
             &self.pgbouncer.server_idle_timeout,
         );
+
+        let patroni = &mut settings.patroni;
+        assign(&mut patroni.scope, &self.patroni.scope);
+        assign(&mut patroni.namespace, &self.patroni.namespace);
+        assign(&mut patroni.restapi_port, &self.patroni.restapi_port);
+        assign(
+            &mut patroni.etcd_client_port,
+            &self.patroni.etcd_client_port,
+        );
+        assign(&mut patroni.etcd_peer_port, &self.patroni.etcd_peer_port);
+        assign(&mut patroni.etcd_data_dir, &self.patroni.etcd_data_dir);
+        assign(&mut patroni.etcd_config_dir, &self.patroni.etcd_config_dir);
+        assign(
+            &mut patroni.patroni_config_dir,
+            &self.patroni.patroni_config_dir,
+        );
+        assign(&mut patroni.data_dir, &self.patroni.data_dir);
+        assign(&mut patroni.bin_dir, &self.patroni.bin_dir);
+        assign(&mut patroni.superuser, &self.patroni.superuser);
+        assign_option(
+            &mut patroni.superuser_password,
+            &self.patroni.superuser_password,
+        );
+        assign_option(
+            &mut patroni.restapi_password,
+            &self.patroni.restapi_password,
+        );
+        assign(&mut patroni.ttl, &self.patroni.ttl);
+        assign(&mut patroni.loop_wait, &self.patroni.loop_wait);
+        assign(&mut patroni.retry_timeout, &self.patroni.retry_timeout);
+        assign(
+            &mut patroni.maximum_lag_on_failover,
+            &self.patroni.maximum_lag_on_failover,
+        );
+        assign_option(
+            &mut patroni.synchronous_mode,
+            &self.patroni.synchronous_mode,
+        );
+        assign(&mut patroni.use_pg_rewind, &self.patroni.use_pg_rewind);
 
         let redis = &mut settings.redis;
         assign(&mut redis.engine, &self.redis.engine);
@@ -1322,11 +1529,7 @@ pub fn validate_storage(
         ));
     }
     if postgres.ha == HaMode::Patroni {
-        findings.push(ProvisionFinding::error(
-            codes::PATRONI_NOT_IMPLEMENTED,
-            "storage.postgres.ha",
-            "Patroni HA is D5-T06 and is not implemented; use ha = \"manual-standby\" or \"none\"",
-        ));
+        super::patroni::validate_patroni(settings, topology, config, &mut findings);
     }
     if matches!(postgres.ha, HaMode::ManualStandby) && topology.replicas.is_empty() {
         findings.push(ProvisionFinding::warning(
@@ -1404,6 +1607,14 @@ pub fn validate_storage(
         ),
         ("storage.log.owner_password", &settings.log.owner_password),
         ("storage.log.writer_password", &settings.log.writer_password),
+        (
+            "storage.patroni.superuser_password",
+            &settings.patroni.superuser_password,
+        ),
+        (
+            "storage.patroni.restapi_password",
+            &settings.patroni.restapi_password,
+        ),
         ("storage.redis.password", &settings.redis.password),
         ("storage.redis.core_password", &settings.redis.core_password),
         (

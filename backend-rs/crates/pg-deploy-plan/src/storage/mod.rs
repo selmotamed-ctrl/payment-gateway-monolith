@@ -30,6 +30,7 @@
 pub mod audit_log;
 pub mod clamav;
 pub mod model;
+pub mod patroni;
 pub mod pgbouncer;
 pub mod postgres;
 pub mod redact;
@@ -54,13 +55,14 @@ pub use model::{
     ProvisionTarget, RestartPolicy, ScriptSpec, SqlSpec, StepApply, StepKind, UnitAction,
     VerifyExpect, VerifySpec, PROVISION_PLAN_SCHEMA,
 };
+pub use patroni::{db_nodes, member_name, plan_patroni_postgres, tls_enabled, PatroniAction};
 pub use pgbouncer::plan_pgbouncer;
 pub use postgres::plan_postgres;
 pub use redis::plan_redis;
 pub use settings::{
-    ClamavMode, ClientCertMode, HaMode, HostRef, IoMethod, PgRoles, PgSource, PgbouncerSettings,
-    PostgresSettings, RedisEngine, RedisSettings, SentinelMode, StorageOverrides, StorageSettings,
-    SyncCommit, TierSettings, TlsVerify, Topology,
+    ClamavMode, ClientCertMode, HaMode, HostRef, IoMethod, PatroniSettings, PgRoles, PgSource,
+    PgbouncerSettings, PostgresSettings, RedisEngine, RedisSettings, SentinelMode,
+    StorageOverrides, StorageSettings, SyncCommit, TierSettings, TlsVerify, Topology,
 };
 pub use steps::sha256_hex;
 
@@ -177,16 +179,16 @@ pub enum StorageConfigError {
     },
 }
 
-const STORAGE_SECTIONS: [&str; 5] = ["postgres", "pgbouncer", "clamav", "audit", "log"];
+const STORAGE_SECTIONS: [&str; 6] = ["postgres", "pgbouncer", "patroni", "clamav", "audit", "log"];
 
 /// Read a `pgctl.toml` that may contain the D5 `[storage]` overlay.
 ///
-/// The canonical form is `[storage.postgres]`, `[storage.pgbouncer]`, `[storage.redis]`,
-/// `[storage.audit]`, `[storage.log]` and `[storage.clamav]`; the top-level `[postgres]`,
-/// `[pgbouncer]`, `[clamav]`, `[audit]` and `[log]` tables are accepted as aliases (the spelling
-/// of chapter 7 §7). They are removed before `PgctlConfig` deserialises, because that document
-/// rejects unknown keys by design. `[redis]` stays part of `PgctlConfig`; only the new keys
-/// (`engine`, `acl`, `maxmemory`, `ha`, ...) live under `[storage.redis]`.
+/// The canonical form is `[storage.postgres]`, `[storage.pgbouncer]`, `[storage.patroni]`,
+/// `[storage.redis]`, `[storage.audit]`, `[storage.log]` and `[storage.clamav]`; the top-level
+/// `[postgres]`, `[pgbouncer]`, `[patroni]`, `[clamav]`, `[audit]` and `[log]` tables are accepted
+/// as aliases (the spelling of chapter 7 §7). They are removed before `PgctlConfig` deserialises,
+/// because that document rejects unknown keys by design. `[redis]` stays part of `PgctlConfig`;
+/// only the new keys (`engine`, `acl`, `maxmemory`, `ha`, ...) live under `[storage.redis]`.
 pub fn load_storage_file(path: &Path) -> Result<StorageConfigFile, StorageConfigError> {
     let text = std::fs::read_to_string(path).map_err(|error| StorageConfigError::Io {
         path: path.display().to_string(),

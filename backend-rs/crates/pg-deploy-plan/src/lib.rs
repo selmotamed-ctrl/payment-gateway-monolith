@@ -25,6 +25,7 @@
 pub mod diff;
 pub mod firewall;
 pub mod object_storage;
+pub mod observability;
 pub mod plan;
 pub mod route;
 pub mod storage;
@@ -35,6 +36,15 @@ pub use diff::{plan_diff, ChangeKind, PlanDiff, RestartPlan, ServiceDiff, Servic
 pub use firewall::{
     parse_rule_ports, plan_firewall, render_ruleset, FirewallPlan, FirewallRule, Proto,
     FIREWALL_TABLE, MANAGED_MARKER,
+};
+pub use observability::{
+    baseline_alert_rules, plan_observability, render_alert_rules, render_alertmanager_config,
+    render_grafana_dashboard, render_grafana_datasource, render_grafana_provider,
+    render_prometheus_config, render_units, AlertRule, AlertmanagerSettings, ConfigFile,
+    CredentialFile, CredentialSource, GrafanaSettings, HostRef, NodeExporterSettings,
+    ObservabilityPlan, ObservabilityService, ObservabilitySettings, PlanNote, PortRule,
+    PostgresExporterSettings, PrometheusSettings, RedisExporterSettings, ScrapeJob, ScrapeTarget,
+    UnitFile, OBSERVABILITY_PLAN_SCHEMA,
 };
 pub use plan::{
     check_kind_for, plan, plan_codes, role_order, slug, CorePool, Plan, PlanWarning, Plane,

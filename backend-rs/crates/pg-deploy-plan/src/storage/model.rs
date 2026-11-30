@@ -536,8 +536,18 @@ pub mod codes {
     pub const CLAMAV_BIND: &str = "PROVISION_CLAMAV_BIND";
     /// ClamAV stream/file limit below the 25 MB KYB upload.
     pub const CLAMAV_STREAM: &str = "PROVISION_CLAMAV_STREAM";
-    /// Patroni HA is not implemented in D5.
-    pub const PATRONI_NOT_IMPLEMENTED: &str = "PROVISION_PATRONI_NOT_IMPLEMENTED";
+    /// Patroni needs at least three database nodes (one etcd member each).
+    pub const PATRONI_NODES: &str = "PROVISION_PATRONI_NODES";
+    /// Patroni etcd membership must be an odd number (quorum).
+    pub const PATRONI_ETCD_QUORUM: &str = "PROVISION_PATRONI_ETCD_QUORUM";
+    /// Patroni/etcd TLS is enabled but the PKI material cannot be located.
+    pub const PATRONI_TLS: &str = "PROVISION_PATRONI_TLS";
+    /// PgBouncer cannot follow a moving Patroni leader with the current settings.
+    pub const PATRONI_PGBOUNCER: &str = "PROVISION_PATRONI_PGBOUNCER";
+    /// A password reference Patroni needs is missing.
+    pub const PATRONI_SECRET: &str = "PROVISION_PATRONI_SECRET";
+    /// A Patroni setting (scope, directory, superuser) is empty or malformed.
+    pub const PATRONI_CONFIG: &str = "PROVISION_PATRONI_CONFIG";
     /// A certificate file must be issued by `pgctl pki` (D4-T02) before apply.
     pub const PKI_LEAF_REQUIRED: &str = "PROVISION_PKI_LEAF_REQUIRED";
     /// A configuration error from `pg_deploy_config::validate`.

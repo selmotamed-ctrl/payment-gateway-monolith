@@ -9,13 +9,42 @@
 //!
 //! The edge never logs a request body, a callback body, an authorization header or a payer
 //! secret: only the line `<ISO> <request-id> <METHOD> <redacted-path> <status> <duration>` plus
-//! the request-id response header.
+//! the request-id response header. Chapter 2 §2 requires that response header; the TypeScript
+//! edge resolves and forwards the id but never echoes it.
 
 #![forbid(unsafe_code)]
 
+use ntex::http::header::{HeaderName, HeaderValue};
+use ntex::web::HttpResponse;
 use serde_json::{Map, Value};
 
+use crate::core::CoreResponse;
+
 pub const REDACTED: &str = "[REDACTED]";
+
+/// The response header carrying the request id (also the accepted request header).
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
+/// The core header naming the node that answered.
+pub const UPSTREAM_HEADER: &str = "x-pg-served-by";
+
+/// The channel name used by the access log.
+pub const CHANNEL: &str = "checkout";
+
+/// Core response headers that keep their meaning through the edge.
+///
+/// `retry-after` and the `express-rate-limit` draft-6 set are produced by core (for example the
+/// inbound `503` redelivery hint). The TypeScript edge drops them when it maps an error;
+/// preserving them is safe and observable, and a gateway can honour the retry window.
+pub const RELAYED_RATE_LIMIT_HEADERS: [&str; 5] = [
+    "retry-after",
+    "ratelimit-policy",
+    "ratelimit-limit",
+    "ratelimit-remaining",
+    "ratelimit-reset",
+];
+
+const MAX_LOGGED_URL: usize = 512;
 const MAX_STRING_LENGTH: usize = 256;
 
 /// `SENSITIVE_KEY_PATTERN`, as a case-insensitive substring predicate.
@@ -221,9 +250,120 @@ pub fn redact_headers(headers: &ntex::http::HeaderMap) -> Vec<(String, String)> 
         .collect()
 }
 
+/// One logged request.
+#[derive(Debug, Clone)]
+pub struct AccessRecord<'a> {
+    pub request_id: &'a str,
+    pub method: &'a str,
+    /// The raw request path, before redaction.
+    pub path: &'a str,
+    /// The raw query string without the leading `?`.
+    pub query: &'a str,
+    pub status: u16,
+    pub duration_ms: u64,
+    /// The session subject when a session was parsed (checkout payer flows have none).
+    pub actor_id: Option<&'a str>,
+    /// The core node that answered, when the edge knows it.
+    pub upstream: Option<&'a str>,
+}
+
+/// Emit the one access-log line of a request.
+///
+/// 4xx/5xx lines log at `warn` (the TypeScript logger routes them to `console.warn`/`error`),
+/// everything else at `info`. The path and query go through [`redact_url`] and are bounded.
+pub fn record(entry: &AccessRecord<'_>) {
+    let path = truncate(redact_url(entry.path), MAX_LOGGED_URL);
+    let query = if entry.query.is_empty() {
+        String::new()
+    } else {
+        truncate(redact_url(&format!("?{}", entry.query)), MAX_LOGGED_URL)
+    };
+    let actor = entry.actor_id.unwrap_or("-");
+    let upstream = entry.upstream.unwrap_or("-");
+    if entry.status >= 400 {
+        tracing::warn!(
+            target: "checkout_edge::request",
+            request_id = entry.request_id,
+            channel = CHANNEL,
+            method = entry.method,
+            path = %path,
+            query = %query,
+            status = entry.status,
+            duration_ms = entry.duration_ms,
+            actor_id = actor,
+            upstream = upstream,
+            "request"
+        );
+    } else {
+        tracing::info!(
+            target: "checkout_edge::request",
+            request_id = entry.request_id,
+            channel = CHANNEL,
+            method = entry.method,
+            path = %path,
+            query = %query,
+            status = entry.status,
+            duration_ms = entry.duration_ms,
+            actor_id = actor,
+            upstream = upstream,
+            "request"
+        );
+    }
+}
+
+fn truncate(mut value: String, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value;
+    }
+    value = value.chars().take(max.saturating_sub(3)).collect();
+    value.push_str("...");
+    value
+}
+
+/// Echo the resolved request id on a response, exactly once (`insert` replaces).
+pub fn apply_request_id(headers: &mut ntex::http::HeaderMap, request_id: &str) {
+    if let Ok(value) = HeaderValue::from_str(request_id) {
+        headers.insert(HeaderName::from_static(REQUEST_ID_HEADER), value);
+    }
+}
+
+/// Copy the core rate-limit/retry headers onto an edge response (`insert`, never append).
+pub fn relay_rate_limit_headers(upstream: &CoreResponse, response: &mut HttpResponse) {
+    for (name, value) in rate_limit_headers(upstream) {
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) else {
+            continue;
+        };
+        response.headers_mut().insert(name, value);
+    }
+}
+
+/// The rate-limit/retry pairs of a core response.
+#[must_use]
+pub fn rate_limit_headers(upstream: &CoreResponse) -> Vec<(String, String)> {
+    rate_limit_headers_from(&upstream.headers)
+}
+
+/// The rate-limit/retry pairs of a raw header list (buffered or streamed core response).
+#[must_use]
+pub fn rate_limit_headers_from(headers: &[(String, String)]) -> Vec<(String, String)> {
+    RELAYED_RATE_LIMIT_HEADERS
+        .iter()
+        .filter_map(|name| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| ((*name).to_owned(), value.clone()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ntex::http::StatusCode;
     use serde_json::json;
 
     #[test]
@@ -296,5 +436,70 @@ mod tests {
         let redacted = redact_headers(&headers);
         assert!(redacted.contains(&("authorization".to_owned(), REDACTED.to_owned())));
         assert!(redacted.contains(&("user-agent".to_owned(), "checkout-front/1.0".to_owned())));
+    }
+
+    #[test]
+    fn request_ids_are_echoed_exactly_once() {
+        let mut response = HttpResponse::new(StatusCode::OK);
+        apply_request_id(response.headers_mut(), "req-1");
+        apply_request_id(response.headers_mut(), "req-2");
+        let values: Vec<&str> = response
+            .headers()
+            .get_all(REQUEST_ID_HEADER)
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        assert_eq!(values, vec!["req-2"]);
+    }
+
+    #[test]
+    fn a_header_injection_value_is_ignored() {
+        let mut response = HttpResponse::new(StatusCode::OK);
+        apply_request_id(response.headers_mut(), "req\r\nx-evil: 1");
+        assert!(response.headers().get(REQUEST_ID_HEADER).is_none());
+    }
+
+    #[test]
+    fn cookies_and_tokens_in_a_query_are_redacted() {
+        let redacted = redact_url(
+            "/api/v1/pay/key/return?token=pg_live_secret&cookie=session%3Dabc&otp=123456&note=ok",
+        );
+        assert!(redacted.contains("token=[REDACTED]"));
+        assert!(redacted.contains("cookie=[REDACTED]"));
+        assert!(redacted.contains("otp=[REDACTED]"));
+        assert!(!redacted.contains("pg_live_secret"));
+        assert!(!redacted.contains("123456"));
+        assert!(redacted.contains("note=ok"));
+    }
+
+    #[test]
+    fn rate_limit_headers_are_preserved_without_duplicates() {
+        let upstream = CoreResponse {
+            status: 503,
+            headers: vec![
+                ("retry-after".to_owned(), "30".to_owned()),
+                ("ratelimit-limit".to_owned(), "10".to_owned()),
+                ("x-secret".to_owned(), "do-not-relay".to_owned()),
+            ],
+            body: Vec::new(),
+        };
+        let mut response = HttpResponse::new(StatusCode::SERVICE_UNAVAILABLE);
+        relay_rate_limit_headers(&upstream, &mut response);
+        relay_rate_limit_headers(&upstream, &mut response);
+        assert_eq!(
+            response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok()),
+            Some("30")
+        );
+        assert_eq!(response.headers().get_all("ratelimit-limit").count(), 1);
+        assert!(response.headers().get("x-secret").is_none());
+        assert_eq!(
+            rate_limit_headers(&upstream),
+            vec![
+                ("retry-after".to_owned(), "30".to_owned()),
+                ("ratelimit-limit".to_owned(), "10".to_owned())
+            ]
+        );
     }
 }

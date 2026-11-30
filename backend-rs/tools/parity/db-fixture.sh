@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # P0-T11 database fixture without Bun.
 #
-# Same fixture directory and manifest as db-fixture.ts, for CI images that have PostgreSQL
-# client tools but no Bun. The manifest is plain JSON; db-fixture.ts can verify a dump produced
-# here and this script can verify one produced by db-fixture.ts.
+# Two fixture formats share one directory convention and one manifest (`compact.json`):
+#
+#   pg_dump-custom  db/compact.dump        the full COMPACT seed (CI artefact, not committed)
+#   pg_dump-plain   db-smoke/compact.sql   the small committed schema-46 smoke image
 #
 #   tools/parity/db-fixture.sh dump
+#   tools/parity/db-fixture.sh dump-plain
 #   tools/parity/db-fixture.sh adopt
 #   tools/parity/db-fixture.sh verify [--strict]
 #   tools/parity/db-fixture.sh status
+#   tools/parity/db-fixture.sh smoke
+#   tools/parity/db-fixture.sh smoke-status
+#   tools/parity/db-fixture.sh smoke-restore --yes
 #   tools/parity/db-fixture.sh restore --yes
 #   tools/parity/db-fixture.sh prepare --yes
 #
@@ -20,8 +25,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../../.." && pwd)"
 DEFAULT_DIR="$REPO_ROOT/backend-rs/tests/parity-fixtures/db"
+SMOKE_DIR="$REPO_ROOT/backend-rs/tests/parity-fixtures/db-smoke"
 FIXTURE_DIR="${PARITY_DB_FIXTURE_DIR:-$DEFAULT_DIR}"
+SMOKE_FIXTURE_DIR="${PARITY_DB_FIXTURE_DIR:-$SMOKE_DIR}"
 DUMP_NAME="compact.dump"
+SMOKE_DUMP_NAME="compact.sql"
 MANIFEST_NAME="compact.json"
 FORMAT_VERSION=2
 
@@ -61,6 +69,24 @@ redact() {
   printf '%s\n' "$url" | sed -E 's#(://[^:/@]+):[^@]*@#\1:***@#'
 }
 
+count_matches() {
+  local pattern="$1" file="$2"
+  grep -cE "$pattern" "$file" 2>/dev/null || true
+}
+
+dump_table_list() {
+  local file="$1"
+  grep -oE '^(INSERT INTO|COPY) public\.[a-z0-9_]+' "$file" 2>/dev/null \
+    | sed -E 's/^(INSERT INTO|COPY) public\.//' \
+    | sort -u || true
+}
+
+manifest_table_list() {
+  sed -n '/"dataTables": \[/,/^  \]/p' "$FIXTURE_DIR/$MANIFEST_NAME" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*"\([a-z0-9_]*\)",\{0,1\}[[:space:]]*$/\1/p' \
+    | sort -u || true
+}
+
 migration_info() {
   local dir="$REPO_ROOT/backend-rs/db/migrations"
   local count=0
@@ -81,37 +107,49 @@ query_scalar() {
 }
 
 write_manifest() {
+  local file_name="$1" format="$2"
   local schema_version="null" required_version="null" history_hash="null" migrations="0"
-  local bytes sha created pg_version note seed_profile seed_marker
+  local bytes sha created pg_version note seed_profile seed_marker listing_fields=""
   local url="${DATABASE_URL:-}"
 
   if [[ -n "$url" ]]; then
     local value
     value="$(query_scalar "$url" 'select max(version)::text from schema_versions')"
-    [[ -n "$value" ]] && schema_version="$value"
+    if [[ -n "$value" ]]; then schema_version="$value"; fi
     value="$(query_scalar "$url" 'select version::text from schema_versions order by updated_at desc limit 1')"
-    [[ -n "$value" ]] && required_version="$value"
+    if [[ -n "$value" ]]; then required_version="$value"; fi
   fi
   read -r migrations history_hash < <(migration_info)
 
-  bytes="$(file_bytes "$FIXTURE_DIR/$DUMP_NAME")"
-  sha="$(sha256_file "$FIXTURE_DIR/$DUMP_NAME")"
+  bytes="$(file_bytes "$FIXTURE_DIR/$file_name")"
+  sha="$(sha256_file "$FIXTURE_DIR/$file_name")"
   created="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
   pg_version="$("$(bin pg_dump)" --version 2>/dev/null | tr -d '"\\')"
   seed_profile="${SYNTHETIC_SEED_PROFILE:-COMPACT}"
   seed_profile="$(printf '%s' "$seed_profile" | tr -cd 'A-Za-z0-9_.-')"
   if [[ -n "${PARITY_SEED_MARKER:-}" ]]; then
-    seed_marker="\"$(printf '%s' "$PARITY_SEED_MARKER" | tr -cd 'A-Za-z0-9_.:@-')"\"
+    seed_marker="\"$(printf '%s' "$PARITY_SEED_MARKER" | tr -cd 'A-Za-z0-9_.:@-')\""
   else
     seed_marker="null"
   fi
-  note="Restore with db-fixture.sh prepare --yes (or db-fixture.ts); compare with db-diff.ts."
+  if [[ "$format" == "pg_dump-plain" ]]; then
+    local table_count view_count data_tables data_json
+    table_count="$(count_matches '^CREATE TABLE ' "$FIXTURE_DIR/$file_name")"
+    view_count="$(count_matches '^CREATE (OR REPLACE )?(MATERIALIZED )?VIEW ' "$FIXTURE_DIR/$file_name")"
+    data_tables="$(dump_table_list "$FIXTURE_DIR/$file_name")"
+    data_json="$(printf '%s\n' "$data_tables" | sed '/^$/d; s/^/    "/; s/$/",/' | sed '$ s/,$//')"
+    listing_fields="$(printf ',\n  "tableCount": %s,\n  "viewCount": %s,\n  "dataTables": [\n%s\n  ]' \
+      "$table_count" "$view_count" "$data_json")"
+    note="Restore into a fresh database with db-fixture.sh smoke-restore --yes (or psql -v ON_ERROR_STOP=1 -f). The full COMPACT seed stays in db/compact.dump."
+  else
+    note="Restore with db-fixture.ts prepare --yes (or db-fixture.sh prepare --yes); compare with db-diff.ts."
+  fi
 
   cat >"$FIXTURE_DIR/$MANIFEST_NAME" <<JSON
 {
   "formatVersion": $FORMAT_VERSION,
-  "name": "$DUMP_NAME",
-  "format": "pg_dump-custom",
+  "name": "$file_name",
+  "format": "$format",
   "bytes": $bytes,
   "sha256": "$sha",
   "createdAt": "$created",
@@ -121,28 +159,61 @@ write_manifest() {
   "seedMarker": $seed_marker,
   "pgDumpVersion": "$pg_version",
   "migrations": $migrations,
-  "historySha256": $history_hash,
+  "historySha256": $history_hash$listing_fields,
   "note": "$note"
 }
 JSON
 }
 
 manifest_value() {
-  # manifest_value <key>: first string or number value on a pretty-printed line.
   grep -m1 "\"$1\"" "$FIXTURE_DIR/$MANIFEST_NAME" \
     | sed -E 's/^[^:]*:[[:space:]]*//; s/,$//; s/^"//; s/"$//'
+}
+
+fail() {
+  printf 'db-fixture: %s\n' "$1" >&2
+  exit 2
+}
+
+verify_listing() {
+  local file="$1"
+  local table_count view_count actual_tables manifest_tables
+  table_count="$(manifest_value tableCount)"
+  view_count="$(manifest_value viewCount)"
+  if [[ -n "$table_count" ]]; then
+    local actual_tables_count
+    actual_tables_count="$(count_matches '^CREATE TABLE ' "$file")"
+    [[ "$actual_tables_count" == "$table_count" ]] \
+      || fail "table count mismatch: manifest $table_count, dump $actual_tables_count"
+  fi
+  if [[ -n "$view_count" ]]; then
+    local actual_view_count
+    actual_view_count="$(count_matches '^CREATE (OR REPLACE )?(MATERIALIZED )?VIEW ' "$file")"
+    [[ "$actual_view_count" == "$view_count" ]] \
+      || fail "view count mismatch: manifest $view_count, dump $actual_view_count"
+  fi
+  if grep -q '"dataTables"' "$FIXTURE_DIR/$MANIFEST_NAME"; then
+    manifest_tables="$(manifest_table_list)"
+    actual_tables="$(dump_table_list "$file")"
+    if [[ "$manifest_tables" != "$actual_tables" ]]; then
+      printf 'db-fixture: data table list mismatch\n' >&2
+      diff -u <(printf '%s\n' "$manifest_tables") <(printf '%s\n' "$actual_tables") >&2 || true
+      exit 2
+    fi
+  fi
 }
 
 verify_fixture() {
   local strict="${1:-}"
   if [[ ! -f "$FIXTURE_DIR/$MANIFEST_NAME" ]]; then
-    printf 'db-fixture: no %s in %s; run dump or adopt first\n' "$MANIFEST_NAME" "$FIXTURE_DIR" >&2
+    printf 'db-fixture: no %s in %s; run dump, dump-plain or adopt first\n' "$MANIFEST_NAME" "$FIXTURE_DIR" >&2
     exit 2
   fi
-  local name bytes sha actual_bytes actual_sha
+  local name bytes sha actual_bytes actual_sha format
   name="$(manifest_value name)"
   bytes="$(manifest_value bytes)"
   sha="$(manifest_value sha256)"
+  format="$(manifest_value format)"
   if [[ ! -f "$FIXTURE_DIR/$name" ]]; then
     printf 'db-fixture: manifest names %s but the file is missing\n' "$name" >&2
     exit 2
@@ -157,10 +228,20 @@ verify_fixture() {
     printf 'db-fixture: sha256 mismatch: manifest %s, file %s\n' "$sha" "$actual_sha" >&2
     exit 2
   fi
-  if [[ "$strict" == "--strict" ]]; then
-    "$(bin pg_restore)" --list "$FIXTURE_DIR/$name" >/dev/null
-  fi
-  printf 'OK %s: %s bytes, sha256 %s\n' "$name" "$bytes" "$sha"
+  case "$format" in
+    pg_dump-custom)
+      if [[ "$strict" == "--strict" ]]; then
+        "$(bin pg_restore)" --list "$FIXTURE_DIR/$name" >/dev/null
+      fi
+      ;;
+    pg_dump-plain)
+      verify_listing "$FIXTURE_DIR/$name"
+      ;;
+    *)
+      fail "unknown manifest format: ${format:-<missing>}"
+      ;;
+  esac
+  printf 'OK %s (%s): %s bytes, sha256 %s\n' "$name" "$format" "$bytes" "$sha"
 }
 
 require_yes() {
@@ -172,30 +253,67 @@ require_yes() {
 
 restore_into() {
   local url="$1"
+  local format name
+  format="$(manifest_value format)"
+  name="$(manifest_value name)"
+  if [[ "$format" == "pg_dump-plain" ]]; then
+    "$(bin psql)" --no-psqlrc -q -v ON_ERROR_STOP=1 --single-transaction \
+      --dbname="$url" --file="$FIXTURE_DIR/$name"
+    return
+  fi
   "$(bin pg_restore)" --clean --if-exists --no-owner --no-privileges --exit-on-error \
-    --dbname="$url" "$FIXTURE_DIR/$(manifest_value name)"
+    --dbname="$url" "$FIXTURE_DIR/$name"
+}
+
+dump() {
+  if [[ -z "${DATABASE_URL:-}" ]]; then
+    printf 'db-fixture: DATABASE_URL is required for dump\n' >&2
+    exit 2
+  fi
+  mkdir -p "$FIXTURE_DIR"
+  printf 'Dumping %s -> %s\n' "$(redact "$DATABASE_URL")" "$FIXTURE_DIR/$DUMP_NAME"
+  "$(bin pg_dump)" --format=custom --compress=9 --no-owner --no-privileges \
+    --file="$FIXTURE_DIR/$DUMP_NAME" "$DATABASE_URL"
+  write_manifest "$DUMP_NAME" "pg_dump-custom"
+  printf 'Wrote %s\n' "$FIXTURE_DIR/$MANIFEST_NAME"
+}
+
+dump_plain() {
+  if [[ -z "${DATABASE_URL:-}" ]]; then
+    printf 'db-fixture: DATABASE_URL is required for dump-plain\n' >&2
+    exit 2
+  fi
+  mkdir -p "$FIXTURE_DIR"
+  local scratch="$FIXTURE_DIR/$SMOKE_DUMP_NAME.tmp"
+  printf 'Dumping %s -> %s\n' "$(redact "$DATABASE_URL")" "$FIXTURE_DIR/$SMOKE_DUMP_NAME"
+  PGTZ=UTC "$(bin pg_dump)" --format=plain --no-owner --no-privileges --inserts \
+    --file="$scratch" "$DATABASE_URL"
+  sed -E '/^\\restrict /d; /^\\unrestrict /d; /^-- Dumped from database version/d; /^-- Dumped by pg_dump version/d' \
+    "$scratch" >"$FIXTURE_DIR/$SMOKE_DUMP_NAME"
+  rm -f "$scratch"
+  write_manifest "$SMOKE_DUMP_NAME" "pg_dump-plain"
+  printf 'Wrote %s\n' "$FIXTURE_DIR/$MANIFEST_NAME"
 }
 
 command="${1:-}"
 case "$command" in
   dump)
-    if [[ -z "${DATABASE_URL:-}" ]]; then
-      printf 'db-fixture: DATABASE_URL is required for dump\n' >&2
-      exit 2
-    fi
-    mkdir -p "$FIXTURE_DIR"
-    printf 'Dumping %s -> %s\n' "$(redact "$DATABASE_URL")" "$FIXTURE_DIR/$DUMP_NAME"
-    "$(bin pg_dump)" --format=custom --compress=9 --no-owner --no-privileges \
-      --file="$FIXTURE_DIR/$DUMP_NAME" "$DATABASE_URL"
-    write_manifest
-    printf 'Wrote %s\n' "$FIXTURE_DIR/$MANIFEST_NAME"
+    dump
+    ;;
+  dump-plain)
+    FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
+    dump_plain
     ;;
   adopt)
-    if [[ ! -f "$FIXTURE_DIR/$DUMP_NAME" ]]; then
-      printf 'db-fixture: %s does not exist\n' "$FIXTURE_DIR/$DUMP_NAME" >&2
+    mkdir -p "$FIXTURE_DIR"
+    if [[ -f "$FIXTURE_DIR/$SMOKE_DUMP_NAME" && ! -f "$FIXTURE_DIR/$DUMP_NAME" ]]; then
+      write_manifest "$SMOKE_DUMP_NAME" "pg_dump-plain"
+    elif [[ -f "$FIXTURE_DIR/$DUMP_NAME" ]]; then
+      write_manifest "$DUMP_NAME" "pg_dump-custom"
+    else
+      printf 'db-fixture: neither %s nor %s exists in %s\n' "$DUMP_NAME" "$SMOKE_DUMP_NAME" "$FIXTURE_DIR" >&2
       exit 2
     fi
-    write_manifest
     printf 'Adopted %s\n' "$FIXTURE_DIR/$MANIFEST_NAME"
     ;;
   verify)
@@ -207,6 +325,29 @@ case "$command" in
       exit 0
     fi
     cat "$FIXTURE_DIR/$MANIFEST_NAME"
+    ;;
+  smoke)
+    FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
+    verify_fixture --strict
+    ;;
+  smoke-status)
+    FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
+    if [[ ! -f "$FIXTURE_DIR/$MANIFEST_NAME" ]]; then
+      printf 'No fixture in %s\n' "$FIXTURE_DIR"
+      exit 2
+    fi
+    cat "$FIXTURE_DIR/$MANIFEST_NAME"
+    ;;
+  smoke-restore)
+    require_yes "${2:-}" smoke-restore
+    if [[ -z "${DATABASE_URL_B:-}" ]]; then
+      printf 'db-fixture: DATABASE_URL_B is required for smoke-restore\n' >&2
+      exit 2
+    fi
+    FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
+    verify_fixture
+    printf 'Restoring -> %s\n' "$(redact "$DATABASE_URL_B")"
+    restore_into "$DATABASE_URL_B"
     ;;
   restore)
     require_yes "${2:-}" restore
@@ -231,7 +372,7 @@ case "$command" in
     restore_into "$DATABASE_URL_B"
     ;;
   --help|-h|"")
-    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     [[ -n "$command" ]] || exit 2
     ;;
   *)

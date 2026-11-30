@@ -1,5 +1,3 @@
-# SHA-256 of every imported Prisma migration file. Regenerate with:
-#   cd backend-rs/db/migrations && { find . -type f -name 'migration.sql' | LC_ALL=C sort; echo migration_lock.toml; } | xargs sha256sum > ../migrations.sha256
 a3aa86db6995f000f5420bb87411c3d8075986b624b49351408e4cd837c3e88e  ./20261103000000_postgres18_init/migration.sql
 d15e28fc23a96abf25c6584c31c22a37a98705dcc836b396d41085f64767d7c9  ./20261103120000_postgres18_storage_engine/migration.sql
 a62a8ca49cdba3b4db34faf0c89f3c8dc6df0949d76d73b813386c47410cd7c2  ./20261103130000_cqrs_read_models/migration.sql
@@ -51,4 +49,5 @@ cf9fa96766f6fa7f9436361c00df4ad96c949c99f348f948937fc38dc972469a  ./202611241200
 64dfd90dcdb541ad26c6418d6235ba50e9a3123c683ad7cf3c4e047557b99536  ./20261124170000_attempt_wallet_snapshot/migration.sql
 2c0ba8ab3e7a50df5e2fdb41097e6820ff5b3f824facc365dd5ce0d869146547  ./20261126100000_communication_channels/migration.sql
 5d0f1d260a25b106cff14c134f28a5fda183b9328cffdd43f1e62e8fc5f5b4ef  ./20261129160000_retention_role_and_purge/migration.sql
+6819583fc39eec472b1f2b209e99989259c031c9577b47b74b5e5a1118d27fca  ./20261130120000_incident_array_not_null/migration.sql
 99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900  migration_lock.toml

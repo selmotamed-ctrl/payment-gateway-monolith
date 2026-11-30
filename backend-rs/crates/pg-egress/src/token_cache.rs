@@ -160,10 +160,10 @@ pub struct TokenCache {
 
 impl TokenCache {
     pub const DEFAULT_CAPACITY: usize = 256;
-    /// The task instruction's refresh margin.
-    pub const DEFAULT_MARGIN_MS: u64 = 60_000;
-    /// The TS API consumer's margin (`expires_in * 1000 - 30_000`).
-    pub const TS_MARGIN_MS: u64 = 30_000;
+    /// The TS API consumer's margin (`expires_in * 1000 - 30_000`); Track P keeps the TS value.
+    pub const DEFAULT_MARGIN_MS: u64 = 30_000;
+    /// Backwards-compatible alias for the TS margin.
+    pub const TS_MARGIN_MS: u64 = Self::DEFAULT_MARGIN_MS;
     /// `±10%` around the refresh point (`ApiConsumer.ts:902`).
     pub const DEFAULT_JITTER_PERCENT: u8 = 10;
 
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn the_ts_margin_is_available_for_parity_profiles() {
-        assert_eq!(TokenCache::DEFAULT_MARGIN_MS, 60_000);
+        assert_eq!(TokenCache::DEFAULT_MARGIN_MS, 30_000);
         assert_eq!(TokenCache::TS_MARGIN_MS, 30_000);
         let cache = TokenCache::with_margin(2, TokenCache::TS_MARGIN_MS).with_jitter(0);
         let entry = key("cs-1");

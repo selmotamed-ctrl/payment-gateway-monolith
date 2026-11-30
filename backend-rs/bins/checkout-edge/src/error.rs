@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use ntex::http::header::{HeaderName, HeaderValue};
 use ntex::http::StatusCode;
 use ntex::web::HttpResponse;
 use pg_http::ErrorEnvelope;
@@ -87,6 +88,8 @@ pub struct EdgeFailure {
     pub message: String,
     pub reference: Option<String>,
     pub details: Option<Value>,
+    /// Response headers that must survive the error mapping (core `Retry-After`/`RateLimit-*`).
+    pub relay_headers: Vec<(String, String)>,
 }
 
 impl EdgeFailure {
@@ -98,6 +101,7 @@ impl EdgeFailure {
             message: message.into(),
             reference: None,
             details: None,
+            relay_headers: Vec::new(),
         }
     }
 
@@ -110,6 +114,13 @@ impl EdgeFailure {
     #[must_use]
     pub fn with_reference(mut self, reference: impl Into<String>) -> Self {
         self.reference = Some(reference.into());
+        self
+    }
+
+    /// Carry the core response headers that must survive the error mapping.
+    #[must_use]
+    pub fn with_relay_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.relay_headers = headers;
         self
     }
 
@@ -222,9 +233,19 @@ impl EdgeFailure {
             br#"{"code":"SERVER_ERROR","message":"Unexpected server error"}"#.to_vec()
         });
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        HttpResponse::builder(status)
+        let mut out = HttpResponse::builder(status)
             .content_type("application/json; charset=utf-8")
-            .body(body)
+            .body(body);
+        for (name, value) in &self.relay_headers {
+            let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(value),
+            ) else {
+                continue;
+            };
+            out.headers_mut().insert(name, value);
+        }
+        out
     }
 }
 
@@ -274,6 +295,7 @@ pub fn map_core_http_error(status: u16, payload: &Value) -> EdgeFailure {
         message: message.unwrap_or(fallback_message),
         reference,
         details,
+        relay_headers: Vec::new(),
     }
 }
 
@@ -429,6 +451,25 @@ mod tests {
         assert_eq!(parse_json_buffer(b""), json!({}));
         assert_eq!(parse_json_buffer(b"   "), json!({}));
         assert_eq!(parse_json_buffer(b"{\"a\":1}"), json!({ "a": 1 }));
+    }
+
+    #[test]
+    fn relay_headers_survive_the_error_envelope_without_duplicates() {
+        let failure = map_core_http_error(429, &json!({ "code": "CORE_RATE_LIMITED" }))
+            .with_relay_headers(vec![
+                ("retry-after".to_owned(), "30".to_owned()),
+                ("ratelimit-limit".to_owned(), "10".to_owned()),
+            ]);
+        let response = failure.to_response();
+        assert_eq!(
+            response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok()),
+            Some("30")
+        );
+        assert_eq!(response.headers().get_all("retry-after").count(), 1);
+        assert_eq!(response.headers().get_all("ratelimit-limit").count(), 1);
     }
 
     #[test]

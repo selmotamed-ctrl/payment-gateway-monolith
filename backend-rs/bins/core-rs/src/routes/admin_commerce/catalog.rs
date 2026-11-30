@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use pg_db::replica::ReadConsistency;
 use pg_db::{
     build_list_query, count_unless_skipped, ColumnKind, ColumnMap, DateFilter, ListSpec,
     RangeFilter, RangeKind, SortDirection,
@@ -73,6 +74,16 @@ fn payment_link_spec() -> ListSpec {
 /// `GET /internal/admin/payment-links`.
 pub async fn payment_links(
     pool: &PgPool,
+    principal: Option<&Principal>,
+    query_string: &str,
+) -> Result<Value, ApiError> {
+    list_payment_links(pool, ReadConsistency::Primary, principal, query_string).await
+}
+
+/// The replica-safe payment-link list (a read-only page and its total).
+pub async fn list_payment_links(
+    pool: &PgPool,
+    consistency: ReadConsistency,
     _principal: Option<&Principal>,
     query_string: &str,
 ) -> Result<Value, ApiError> {
@@ -84,12 +95,13 @@ pub async fn payment_links(
     let built = build_list_query(&query, &payment_link_spec(), &payment_link_columns())
         .map_err(common::list_error)?;
     let sql = built.select_sql(PAYMENT_LINK_FROM, PAYMENT_LINK_COLUMNS);
+    let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
-        .fetch_all(pool)
+        .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, PAYMENT_LINK_FROM, pool)
+    let total = count_unless_skipped(&built, PAYMENT_LINK_FROM, read)
         .await
         .map_err(common::list_error)?;
 
@@ -147,6 +159,16 @@ fn pos_spec() -> ListSpec {
 /// `GET /internal/admin/pos-terminals`.
 pub async fn pos_terminals(
     pool: &PgPool,
+    principal: Option<&Principal>,
+    query_string: &str,
+) -> Result<Value, ApiError> {
+    list_pos_terminals(pool, ReadConsistency::Primary, principal, query_string).await
+}
+
+/// The replica-safe POS-terminal list (a read-only page and its total).
+pub async fn list_pos_terminals(
+    pool: &PgPool,
+    consistency: ReadConsistency,
     _principal: Option<&Principal>,
     query_string: &str,
 ) -> Result<Value, ApiError> {
@@ -157,12 +179,13 @@ pub async fn pos_terminals(
     let built =
         build_list_query(&query, &pos_spec(), &pos_columns()).map_err(common::list_error)?;
     let sql = built.select_sql(POS_TERMINAL_FROM, POS_TERMINAL_COLUMNS);
+    let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
-        .fetch_all(pool)
+        .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, POS_TERMINAL_FROM, pool)
+    let total = count_unless_skipped(&built, POS_TERMINAL_FROM, read)
         .await
         .map_err(common::list_error)?;
 
@@ -265,6 +288,18 @@ fn access_token_status_clause(query: &serde_json::Map<String, Value>) -> Option<
 /// `GET /internal/admin/access-tokens`.
 pub async fn access_tokens(
     pool: &PgPool,
+    principal: Option<&Principal>,
+    query_string: &str,
+) -> Result<Value, ApiError> {
+    list_access_tokens(pool, ReadConsistency::Primary, principal, query_string).await
+}
+
+/// The replica-safe access-token list. The page and its total are lag-bounded; the per-token
+/// CIDR allow-lists stay on the primary so a just-revoked address cannot be shown as still
+/// allowed.
+pub async fn list_access_tokens(
+    pool: &PgPool,
+    consistency: ReadConsistency,
     _principal: Option<&Principal>,
     query_string: &str,
 ) -> Result<Value, ApiError> {
@@ -289,12 +324,13 @@ pub async fn access_tokens(
     }
 
     let sql = built.select_sql(TOKEN_FROM, ACCESS_TOKEN_COLUMNS);
+    let read = crate::routes::common::read_pool(pool, consistency).await;
     let rows = built
         .bind_rows(&sql)
-        .fetch_all(pool)
+        .fetch_all(read)
         .await
         .map_err(common::database_error)?;
-    let total = count_unless_skipped(&built, TOKEN_FROM, pool)
+    let total = count_unless_skipped(&built, TOKEN_FROM, read)
         .await
         .map_err(common::list_error)?;
 

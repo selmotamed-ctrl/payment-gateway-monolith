@@ -18,11 +18,18 @@
 //!
 //! These handlers never write the ledger. `summary/export` appends one audit row (the TS handler
 //! does the same); the two export routes are otherwise read-only.
+//!
+//! Replica routing: the journal-entry summary, the journal-entry list and a GL account's posting
+//! lines are read-only and lag-tolerant, so they use `routes::common::read_pool` (any healthy
+//! replica within 2,000 ms, or one that replayed the caller's `x-pg-min-lsn`). The entry detail,
+//! the GL account snapshot (live balances and checkpoints), the shard repair plan, both exports
+//! and every finance aggregate stay on the primary: they must observe the caller's own write.
 
 #![forbid(unsafe_code)]
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use ntex::web::HttpRequest;
+use pg_db::replica::ReadConsistency;
 use pg_db::{
     build_list_query, count_unless_skipped, list_response, ColumnKind, ColumnMap, DateFilter,
     ListSpec, SortDirection,
@@ -58,11 +65,14 @@ fn totals_json(totals: &LineTotals) -> Value {
     })
 }
 
-async fn journal_entry_summary(state: &AppState) -> Result<Value, ApiError> {
+async fn journal_entry_summary(
+    state: &AppState,
+    consistency: ReadConsistency,
+) -> Result<Value, ApiError> {
     let now = Utc::now();
     let since_24h = now - chrono::Duration::hours(24);
     let since_window = now - chrono::Duration::days(UNBALANCED_WINDOW_DAYS);
-    let pool = &state.pools.main;
+    let pool = crate::routes::common::read_pool(&state.pools.main, consistency).await;
 
     let total_entries: i64 = sqlx::query_scalar("SELECT count(*) FROM journal_entries")
         .fetch_one(pool)
@@ -121,10 +131,14 @@ async fn journal_entry_summary(state: &AppState) -> Result<Value, ApiError> {
 
 async fn journal_summary_inner(
     state: &AppState,
-    _request: &HttpRequest,
+    request: &HttpRequest,
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    journal_entry_summary(state).await
+    journal_entry_summary(
+        state,
+        crate::routes::common::request_read_consistency(request),
+    )
+    .await
 }
 
 async fn journal_summary_export_inner(
@@ -132,7 +146,8 @@ async fn journal_summary_export_inner(
     request: &HttpRequest,
     principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    let snapshot = journal_entry_summary(state).await?;
+    // An export writes an audit row and is the operator's snapshot of record: primary only.
+    let snapshot = journal_entry_summary(state, ReadConsistency::Primary).await?;
     let query = query_map(request);
     let checklist = checklist(
         &query,
@@ -236,7 +251,11 @@ async fn journal_entries_inner(
         push_condition(&mut built, format!("({})", branches.join(" OR ")));
     }
 
-    let pool = &state.pools.main;
+    let pool = crate::routes::common::read_pool(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+    )
+    .await;
     let sql = built.select_sql(
         "journal_entries je",
         &[
@@ -491,7 +510,11 @@ async fn list_account_lines(
         push_condition(&mut built, entry_clauses.join(" AND "));
     }
 
-    let pool = &state.pools.main;
+    let pool = crate::routes::common::read_pool(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+    )
+    .await;
     let sql = built.select_sql(
         "journal_lines jl INNER JOIN journal_entries je ON je.id = jl.entry_id",
         &[

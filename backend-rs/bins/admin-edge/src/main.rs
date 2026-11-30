@@ -10,6 +10,7 @@
 // envelope shape at every call site (same decision as `bins/core-rs`).
 #![allow(clippy::result_large_err)]
 
+mod access_log;
 mod auth;
 mod client;
 mod config;
@@ -119,6 +120,9 @@ fn config_validate() -> io::Result<()> {
 
 async fn serve() -> io::Result<()> {
     let config = Arc::new(load_config()?);
+    let listener_options = pg_http::net::listener_options_from_env().map_err(io_err)?;
+    pg_http::net::validate_readiness_port(config.port, listener_options).map_err(io_err)?;
+    let readiness_release = config.release.clone();
     pg_mtls::install_crypto_provider();
     let sender = Arc::new(ReqwestSender::new(&config).map_err(io_err)?);
     let client = Arc::new(CoreClient::new(&config, sender));
@@ -128,9 +132,17 @@ async fn serve() -> io::Result<()> {
         routes::table(),
         routes::uploads(),
     ));
-    let bind = format!("{}:{}", config.bind_host, config.port);
+    let listener = pg_http::net::service_listener(
+        &config.bind_host,
+        config.port,
+        listener_options.reuse_port,
+    )?;
+    let local_address = listener.local_addr()?;
+    if let Some(readiness_port) = listener_options.readiness_port {
+        pg_http::net::spawn_readiness_listener(readiness_port, readiness_release)?;
+    }
     info!(
-        bind = %bind,
+        bind = %local_address,
         service = SERVICE,
         routes = state.routes.len(),
         core_nodes = config.core_urls.len(),
@@ -147,7 +159,7 @@ async fn serve() -> io::Result<()> {
             .service(web::resource("/").to(dispatch::handle))
     })
     .graceful_shutdown_timeout(Seconds(10))
-    .bind(bind, SharedCfg::new("pg-admin-edge"))?;
+    .listen(listener, SharedCfg::new("pg-admin-edge"))?;
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
     server.run().await
 }

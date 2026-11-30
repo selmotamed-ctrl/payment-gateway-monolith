@@ -2609,12 +2609,17 @@ pub fn cancel_external_link<'a>(
             Err(error) => return error_response(request, error),
         };
         let scope = application_scope(principal);
+        // S-SEC-02: the merchant predicate stays on both branches. TS narrows with
+        // `withAppScope(request, { key, application: { merchantId } })`, so a stale or foreign
+        // `app_scope_ids` entry can never reach another merchant's link.
         let row = if let Some(scope) = scope.as_deref() {
             sqlx::query(
                 "SELECT l.id FROM payment_links l \
-                  WHERE l.key = $1 AND l.application_id = ANY($2::uuid[])",
+                   JOIN applications a ON a.id = l.application_id \
+                  WHERE l.key = $1 AND a.merchant_id = $2 AND l.application_id = ANY($3::uuid[])",
             )
             .bind(&key)
+            .bind(merchant_id)
             .bind(scope)
             .fetch_optional(&state.pools.main)
             .await

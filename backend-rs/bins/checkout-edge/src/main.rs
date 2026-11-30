@@ -16,7 +16,7 @@ use tracing::info;
 
 use checkout_edge::config::CheckoutConfig;
 use checkout_edge::core::{CoreClient, ReqwestTransport};
-use checkout_edge::server::run_server;
+use checkout_edge::server::{run_server, run_server_with_listener};
 use checkout_edge::EdgeService;
 
 const SERVICE: &str = "checkout-back";
@@ -90,6 +90,9 @@ fn config_validate() -> std::io::Result<()> {
 
 async fn serve() -> std::io::Result<()> {
     let config = Arc::new(load_config()?);
+    let listener_options = pg_http::net::listener_options_from_env().map_err(io_err)?;
+    pg_http::net::validate_readiness_port(config.port, listener_options).map_err(io_err)?;
+    let readiness_release = config.release.clone();
     let transport = ReqwestTransport::new(&config.mtls, config.request_timeout).map_err(io_err)?;
     let core = Arc::new(CoreClient::from_config(&config, Arc::new(transport)));
     let service = Arc::new(EdgeService::new(config.clone(), core));
@@ -108,7 +111,16 @@ async fn serve() -> std::io::Result<()> {
         "checkout edge starting"
     );
 
-    run_server(service, bind).await
+    if let Some(readiness_port) = listener_options.readiness_port {
+        pg_http::net::spawn_readiness_listener(readiness_port, readiness_release)?;
+    }
+    if listener_options.reuse_port {
+        let listener =
+            pg_http::net::service_listener(&config.bind_host, config.port, true).map_err(io_err)?;
+        run_server_with_listener(service, listener).await
+    } else {
+        run_server(service, bind).await
+    }
 }
 
 /// Format an IPv4/IPv6 socket address for `HttpServer::bind` (`::` → `[::]:4103`).

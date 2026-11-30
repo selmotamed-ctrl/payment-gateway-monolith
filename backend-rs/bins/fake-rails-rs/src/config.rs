@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use pg_config::Env;
 
+use crate::clock::BusinessZone;
 use crate::error::ApiError;
+use crate::net::TrustProxy;
 
 const DEFAULT_PASSWORDS: &[&str] = &[
     "ChangeMe-Strong-Tester-Pass-2026!",
@@ -123,8 +125,12 @@ impl Config {
                 .get_non_empty("FAKE_RAILS_SEEDER_TOKEN")
                 .unwrap_or_default(),
             control_token: env.get_non_empty("FAKE_RAILS_CONTROL_TOKEN"),
+            // TS: `FAKE_RAILS_TRUST_PROXY` (default "loopback"). The shared edge variable is
+            // accepted as a fallback so a host that already defines `TRUSTED_PROXY_CIDRS` for the
+            // portals does not need a second copy for the emulator.
             trust_proxy: env
                 .get_non_empty("FAKE_RAILS_TRUST_PROXY")
+                .or_else(|| env.get_non_empty("TRUSTED_PROXY_CIDRS"))
                 .unwrap_or_else(|| "loopback".to_owned()),
             portal_account_lockout: env
                 .u64("FAKE_RAILS_PORTAL_ACCOUNT_LOCKOUT", 5)
@@ -263,6 +269,23 @@ impl Config {
                 "CORE_INBOUND_BASE_URL must be an absolute URL",
             ));
         }
+        if BusinessZone::parse(&self.timezone).is_none() {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                format!(
+                    "FAKE_RAILS_TIMEZONE must be 'Africa/Tripoli' or 'UTC' (got '{}'); another IANA zone is not supported by the Rust port",
+                    self.timezone
+                ),
+            ));
+        }
+        if let Err(reason) = TrustProxy::parse(&self.trust_proxy) {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                format!("FAKE_RAILS_TRUST_PROXY/TRUSTED_PROXY_CIDRS {reason}"),
+            ));
+        }
         Ok(())
     }
 
@@ -381,5 +404,23 @@ mod tests {
         assert_eq!(error.code, "FAKE_RAILS_PRODUCTION_GUARD_BLOCKED");
         config.allow_in_production = true;
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn timezone_and_trust_proxy_are_validated() {
+        let mut config = Config::test_config("/tmp/x.sqlite");
+        config.timezone = "UTC".to_owned();
+        assert!(config.validate().is_ok());
+        config.timezone = "Africa/Tripoli".to_owned();
+        config.trust_proxy = "loopback,10.0.0.0/8".to_owned();
+        assert!(config.validate().is_ok());
+        config.timezone = "Europe/London".to_owned();
+        assert_eq!(config.validate().expect_err("zone").code, "CONFIG_ERROR");
+        config.timezone = "Africa/Tripoli".to_owned();
+        config.trust_proxy = "not-a-proxy".to_owned();
+        assert_eq!(
+            config.validate().expect_err("trust proxy").code,
+            "CONFIG_ERROR"
+        );
     }
 }

@@ -1,6 +1,10 @@
 //! Merchant and staff notices queued by the background automations
 //! (`core-back/lib/automationNotices.ts`).
 //!
+//! [`queue_address_notice`] covers the address-only notices of `lib/communication/notices.ts`
+//! (the `PLATFORM_ALERT_*` fallbacks): no user or merchant recipient, the destination sealed and
+//! only its masked form stored.
+//!
 //! Every notice is queued on the notification outbox (rendered and sent by the outbox notification
 //! worker) with a stable event id, so a repeated tick, a restart or a second node never sends it
 //! twice. The helper only issues statements that cannot fail on a duplicate
@@ -319,6 +323,13 @@ async fn load_merchant_admin(
     }))
 }
 
+/// The event id of one notice row (`notice:<event_key>:<channel>`, capped at
+/// [`MAX_EVENT_ID_LENGTH`]), so every notice helper builds it the same way.
+fn notice_event_id(event_key: &str, channel: NotificationChannel) -> String {
+    let event_id = format!("notice:{event_key}:{}", channel.as_str());
+    event_id.chars().take(MAX_EVENT_ID_LENGTH).collect()
+}
+
 /// Queues the notice; returns how many NEW notifications were created (0 on a repeat).
 pub async fn queue_notice(
     conn: &mut PgConnection,
@@ -396,8 +407,7 @@ pub async fn queue_notice(
             NotificationChannel::InApp => "in-app".to_owned(),
             _ => mask_notice_address(address.as_deref()),
         };
-        let event_id = format!("notice:{}:{}", input.event_key, channel.as_str());
-        let event_id: String = event_id.chars().take(MAX_EVENT_ID_LENGTH).collect();
+        let event_id = notice_event_id(input.event_key, *channel);
         let affected = sqlx::query(
             "INSERT INTO notifications (
                 id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
@@ -417,6 +427,128 @@ pub async fn queue_notice(
         .bind(channel.as_str())
         .bind(input.lang.as_str())
         .bind(&input.payload)
+        .execute(&mut *conn)
+        .await
+        .map_err(notice_error)?
+        .rows_affected();
+        created += u32::try_from(affected).unwrap_or(0);
+    }
+    Ok(created)
+}
+
+/// One row [`queue_address_notice`] would insert, decided without touching the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AddressNoticeTarget<'a> {
+    channel: NotificationChannel,
+    /// The real destination; only ever sealed, never stored or logged in clear.
+    address: Option<&'a str>,
+    /// What the row stores in `address_masked`.
+    masked: String,
+}
+
+/// An address longer than this is not a usable e-mail or phone number: the row is skipped instead
+/// of sealing an unbounded value.
+const MAX_NOTICE_ADDRESS_LENGTH: usize = 320;
+
+/// The input of [`queue_address_notice`]: a notice with no staff or merchant recipient (the
+/// `PLATFORM_ALERT_*` fallbacks of `queueCommunicationNotice` called without a `userId`).
+pub struct AddressNoticeInput<'a> {
+    pub definition: &'a NoticeDefinition,
+    /// Unique per logical event: the event id becomes `notice:<event_key>:<channel>`.
+    pub event_key: &'a str,
+    pub email: Option<&'a str>,
+    pub phone: Option<&'a str>,
+    /// Channels to attempt; an addressed channel without a usable address is skipped.
+    pub channels: &'a [NotificationChannel],
+    pub lang: NotificationLang,
+    pub cipher: Option<&'a dyn NoticeAddressCipher>,
+}
+
+/// `queueCommunicationNotice`'s row selection (`lib/communication/notices.ts:28-53`): in-app has no
+/// address, e-mail needs a real address, SMS needs a non-empty phone. Order follows the request.
+fn address_notice_targets<'a>(input: &AddressNoticeInput<'a>) -> Vec<AddressNoticeTarget<'a>> {
+    let mut targets = Vec::with_capacity(input.channels.len());
+    for channel in input.channels {
+        let address = match channel {
+            NotificationChannel::Email => input
+                .email
+                .filter(|email| has_real_address(Some(*email)))
+                .filter(|email| email.len() <= MAX_NOTICE_ADDRESS_LENGTH),
+            NotificationChannel::Sms => input
+                .phone
+                .filter(|phone| !phone.is_empty())
+                .filter(|phone| phone.len() <= MAX_NOTICE_ADDRESS_LENGTH),
+            NotificationChannel::InApp => None,
+        };
+        if matches!(
+            channel,
+            NotificationChannel::Email | NotificationChannel::Sms
+        ) && address.is_none()
+        {
+            continue;
+        }
+        let masked = match channel {
+            NotificationChannel::InApp => "in-app".to_owned(),
+            _ => mask_notice_address(address),
+        };
+        targets.push(AddressNoticeTarget {
+            channel: *channel,
+            address,
+            masked,
+        });
+    }
+    targets
+}
+
+/// Queues a notice for an address that has no `users` or `merchants` row (the
+/// `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL` fallbacks). Both recipient ids are `NULL`; the
+/// real destination is sealed with [`NOTICE_ADDRESS_AAD`] and only the masked form is stored.
+///
+/// A channel whose address is missing, is a placeholder or exceeds `MAX_NOTICE_ADDRESS_LENGTH` is
+/// skipped. Without a [`NoticeAddressCipher`] an addressed channel is skipped with a warning rather
+/// than queued undeliverable (the in-app row needs no cipher). Duplicate-safe
+/// (`ON CONFLICT (event_id) DO NOTHING`), so a repeated tick never queues a second row.
+///
+/// # Errors
+/// A template or notification insert failed, or the cipher could not seal an address. The error
+/// never contains the address.
+pub async fn queue_address_notice(
+    conn: &mut PgConnection,
+    input: &AddressNoticeInput<'_>,
+) -> Result<u32, WorkerError> {
+    ensure_notice_templates(conn, &[input.definition]).await?;
+    let mut created = 0_u32;
+    for target in address_notice_targets(input) {
+        let ciphertext = match (target.address, input.cipher) {
+            (Some(address), Some(cipher)) => cipher.seal(address, NOTICE_ADDRESS_AAD)?,
+            (Some(_), None) => {
+                warn!(
+                    notice = input.definition.code,
+                    channel = target.channel.as_str(),
+                    "notice address cipher is not configured; skipping the addressed channel"
+                );
+                continue;
+            }
+            (None, _) => String::new(),
+        };
+        let event_id = notice_event_id(input.event_key, target.channel);
+        let affected = sqlx::query(
+            "INSERT INTO notifications (
+                id, created_at, updated_at, event_id, recipient_user_id, recipient_merchant_id,
+                address_masked, address_ciphertext, template_code, channel, lang, payload_json,
+                status, attempts
+             ) VALUES ($1, now(), now(), $2, NULL, NULL, $3, $4, $5, $6::\"NotificationChannel\",
+                       $7::\"NotificationLang\", $8::jsonb, 'QUEUED', 0)
+             ON CONFLICT (event_id) DO NOTHING",
+        )
+        .bind(Uuid::now_v7())
+        .bind(&event_id)
+        .bind(&target.masked)
+        .bind(&ciphertext)
+        .bind(input.definition.code)
+        .bind(target.channel.as_str())
+        .bind(input.lang.as_str())
+        .bind(Value::Object(serde_json::Map::new()))
         .execute(&mut *conn)
         .await
         .map_err(notice_error)?
@@ -464,5 +596,133 @@ mod tests {
             .any(|template| template.lang == NotificationLang::Ar
                 && template.channel == NotificationChannel::Email));
         assert!(notice.templates[0].body.contains("{{days}}"));
+    }
+
+    fn address_input<'a>(
+        definition: &'a NoticeDefinition,
+        email: Option<&'a str>,
+        phone: Option<&'a str>,
+        channels: &'a [NotificationChannel],
+    ) -> AddressNoticeInput<'a> {
+        AddressNoticeInput {
+            definition,
+            event_key: "communication-alert:2026-11-30:env-sms",
+            email,
+            phone,
+            channels,
+            lang: NotificationLang::En,
+            cipher: None,
+        }
+    }
+
+    #[test]
+    fn address_notices_only_target_channels_with_a_usable_address() {
+        let definition = approval_expired_notice();
+        let channels = [
+            NotificationChannel::InApp,
+            NotificationChannel::Sms,
+            NotificationChannel::Email,
+        ];
+
+        let input = address_input(
+            &definition,
+            Some("ops@example.test"),
+            Some("+218910000000"),
+            &channels,
+        );
+        let targets = address_notice_targets(&input);
+        assert_eq!(targets.len(), 3);
+        // In-app needs no address and is always first when requested.
+        assert_eq!(targets[0].channel, NotificationChannel::InApp);
+        assert!(targets[0].address.is_none());
+        assert_eq!(targets[0].masked, "in-app");
+        // The real addresses are only carried for sealing; the row keeps the masked form.
+        assert_eq!(targets[1].address, Some("+218910000000"));
+        assert_eq!(targets[1].masked, "*******0000");
+        assert_eq!(targets[2].address, Some("ops@example.test"));
+        assert_eq!(targets[2].masked, "op***@example.test");
+
+        // Without an address only the in-app channel remains.
+        let input = address_input(&definition, None, None, &channels);
+        let targets = address_notice_targets(&input);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].channel, NotificationChannel::InApp);
+
+        // A placeholder e-mail and an empty phone are not usable destinations.
+        let input = address_input(
+            &definition,
+            Some("x@invited.payment-gateway.local"),
+            Some(""),
+            &channels,
+        );
+        assert_eq!(address_notice_targets(&input).len(), 1);
+
+        // An over-long address is refused instead of sealed.
+        let oversized = format!("{}@example.test", "a".repeat(MAX_NOTICE_ADDRESS_LENGTH));
+        let input = address_input(
+            &definition,
+            Some(oversized.as_str()),
+            Some("+218910000000"),
+            &channels,
+        );
+        let targets = address_notice_targets(&input);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[1].channel, NotificationChannel::Sms);
+
+        // An e-mail-only request without an e-mail queues nothing at all.
+        let only_email = [NotificationChannel::Email];
+        let input = address_input(&definition, None, Some("+218910000000"), &only_email);
+        assert!(address_notice_targets(&input).is_empty());
+
+        // The same oversized address alone is refused even though it parses as an address.
+        assert!(has_real_address(Some(oversized.as_str())));
+        let input = address_input(&definition, Some(oversized.as_str()), None, &only_email);
+        assert!(address_notice_targets(&input).is_empty());
+    }
+
+    #[test]
+    fn address_notice_event_ids_are_stable_and_channel_scoped() {
+        let sms = notice_event_id(
+            "communication-alert:2026-11-30:env-sms",
+            NotificationChannel::Sms,
+        );
+        assert_eq!(sms, "notice:communication-alert:2026-11-30:env-sms:SMS");
+        // A re-tick on the same UTC day must produce the same dedupe key.
+        assert_eq!(
+            sms,
+            notice_event_id(
+                "communication-alert:2026-11-30:env-sms",
+                NotificationChannel::Sms
+            ),
+            "the same day and event must dedupe"
+        );
+        // Channel, day and recipient marker are all part of the key.
+        assert_ne!(
+            sms,
+            notice_event_id(
+                "communication-alert:2026-11-30:env-sms",
+                NotificationChannel::Email
+            )
+        );
+        assert_ne!(
+            sms,
+            notice_event_id(
+                "communication-alert:2026-12-01:env-sms",
+                NotificationChannel::Sms
+            )
+        );
+        assert_ne!(
+            sms,
+            notice_event_id(
+                "communication-alert:2026-11-30:env-email",
+                NotificationChannel::Sms
+            )
+        );
+
+        // The event id column is bounded at 191 characters.
+        let long_key = "k".repeat(MAX_EVENT_ID_LENGTH * 2);
+        let capped = notice_event_id(&long_key, NotificationChannel::InApp);
+        assert_eq!(capped.chars().count(), MAX_EVENT_ID_LENGTH);
+        assert!(capped.starts_with("notice:"));
     }
 }

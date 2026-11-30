@@ -828,6 +828,12 @@ pub fn get_application<'a>(
             .await;
         match row {
             Ok(Some(row)) => {
+                let row_merchant: Uuid = row.get("merchant_id");
+                if let Err(error) =
+                    super::require_resource_merchant(merchant_id, Some(row_merchant))
+                {
+                    return error_response(request, error);
+                }
                 if let Err(error) =
                     assert_application_in_scope(application_scope(principal).as_deref(), Some(id))
                 {

@@ -11,6 +11,7 @@
 //! pgctl config schema
 //! pgctl plan --file pgctl.toml [--json]
 //! pgctl provision plan --file pgctl.toml --target postgres [--mode fresh|update]
+//! pgctl db switchover|failover --file pgctl.toml --candidate <name> [--execute]
 //! pgctl release build|sign|verify
 //! pgctl pki dev
 //! pgctl local up|smoke
@@ -68,6 +69,12 @@ pub enum Command {
         /// `pgctl provision <command>`.
         #[command(subcommand)]
         command: ProvisionCommand,
+    },
+    /// PostgreSQL HA operations against a Patroni cluster (D5-T06).
+    Db {
+        /// `pgctl db <command>`.
+        #[command(subcommand)]
+        command: DbCommand,
     },
     /// Pin host keys and inspect SSH targets.
     Hosts {
@@ -262,6 +269,41 @@ pub struct ProvisionExecArgs {
     /// Per-step timeout in seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 900)]
     pub timeout_seconds: u64,
+}
+
+/// `pgctl db …` (D5-T06).
+#[derive(Debug, Subcommand)]
+pub enum DbCommand {
+    /// Switch the Patroni leader to another member (dry-run by default).
+    Switchover(DbActionArgs),
+    /// Fail the Patroni leader over to another member (dry-run by default).
+    Failover(DbActionArgs),
+}
+
+/// `pgctl db switchover|failover`.
+#[derive(Debug, Args)]
+pub struct DbActionArgs {
+    /// Path to `pgctl.toml` (may contain `[storage.*]`); defaults to the global `--config`.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Patroni member to promote (`hosts[].name`).
+    #[arg(long)]
+    pub candidate: String,
+    /// Actually run `patronictl` over SSH (default: print the command).
+    #[arg(long)]
+    pub execute: bool,
+    /// `patroni.yml` path on the database nodes (default: `storage.patroni.patroni_config_dir`).
+    #[arg(long, value_name = "PATH")]
+    pub config_path: Option<String>,
+    /// Known-hosts file.
+    #[arg(long, value_name = "PATH")]
+    pub known_hosts: Option<PathBuf>,
+    /// Runtime directory for the per-host lock.
+    #[arg(long, value_name = "PATH")]
+    pub state_dir: Option<PathBuf>,
+    /// Environment variable holding the sudo password (never argv).
+    #[arg(long, default_value = "PGCTL_SUDO_PASSWORD")]
+    pub sudo_password_env: String,
 }
 
 /// `pgctl firewall …` (D4-T03).
@@ -715,7 +757,7 @@ pub struct PkiStorageArgs {
 /// `pgctl local …`.
 #[derive(Debug, Subcommand)]
 pub enum LocalCommand {
-    /// Start the local stack (not implemented in this build).
+    /// Start and supervise the planned local Rust services.
     Up {
         /// Profile (`core`, `merchant-demo`, `full`).
         #[arg(long, value_name = "PROFILE")]
@@ -1022,6 +1064,25 @@ mod tests {
             &["pgctl", "pki", "verify", "--file", "pgctl.toml"],
             &["pgctl", "pki", "dev", "--dir", "/tmp/pki"],
             &["pgctl", "pki", "storage", "--file", "pgctl.toml"],
+            &[
+                "pgctl",
+                "db",
+                "switchover",
+                "--file",
+                "pgctl.toml",
+                "--candidate",
+                "db-2",
+            ],
+            &[
+                "pgctl",
+                "db",
+                "failover",
+                "--file",
+                "pgctl.toml",
+                "--candidate",
+                "db-3",
+                "--execute",
+            ],
             &["pgctl", "local", "up", "--profile", "merchant-demo"],
             &["pgctl", "local", "smoke"],
             &["pgctl", "lab", "run"],

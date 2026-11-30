@@ -35,14 +35,23 @@ struct Recorded {
 struct FakeCore {
     requests: Mutex<Vec<Recorded>>,
     responses: Mutex<VecDeque<(u16, Value)>>,
+    response_headers: Mutex<VecDeque<HeaderSet>>,
 }
 
 impl FakeCore {
     fn enqueue(&self, status: u16, body: Value) {
+        self.enqueue_with_headers(status, body, &[]);
+    }
+
+    fn enqueue_with_headers(&self, status: u16, body: Value, headers: &[(&str, &str)]) {
         self.responses
             .lock()
             .expect("lock")
             .push_back((status, body));
+        self.response_headers
+            .lock()
+            .expect("lock")
+            .push_back(HeaderSet::from_pairs(headers));
     }
 
     fn requests(&self) -> Vec<Recorded> {
@@ -85,6 +94,11 @@ impl NodeSender for FakeCore {
         let mut headers = HeaderSet::new();
         headers.set("content-type", "application/json");
         headers.set("x-pg-served-by", "core-1");
+        if let Some(extra) = self.response_headers.lock().expect("lock").pop_front() {
+            for (name, value) in extra.entries() {
+                headers.set(name, value);
+            }
+        }
         Ok(CoreResponse {
             status,
             headers,
@@ -202,6 +216,22 @@ impl Harness {
         test::call_service(&app, request.to_request()).await
     }
 
+    /// A request with no caller headers at all (no `x-request-id`).
+    async fn call_bare(&self, method: &str, uri: &str) -> ntex::http::Response {
+        let app_config = WebAppConfig::new().set_value(self.state.clone());
+        let app = test::init_service(
+            App::new()
+                .with_config(app_config)
+                .service(web::resource("/{tail}*").to(dispatch::handle)),
+        )
+        .await;
+        let request = test::TestRequest::get()
+            .method(ntex::http::Method::from_bytes(method.as_bytes()).expect("method"))
+            .uri(uri)
+            .peer_addr("127.0.0.1:5555".parse().expect("peer"));
+        test::call_service(&app, request.to_request()).await
+    }
+
     async fn json(
         &self,
         method: &str,
@@ -290,11 +320,52 @@ async fn health_and_security_headers() {
             .and_then(|value| value.to_str().ok()),
         Some("nosniff")
     );
-    // TS does not echo x-request-id on the response (chapter 2 §2 differs; TS wins).
-    assert!(response.headers().get("x-request-id").is_none());
+    // Chapter 2 §2: the resolved id is echoed on every response, exactly once.
+    assert_eq!(
+        header_of(&response, "x-request-id").as_deref(),
+        Some("req-test-1")
+    );
+    assert_eq!(response.headers().get_all("x-request-id").count(), 1);
     let body = body_text(response).await;
     assert!(body.contains("\"service\":\"admin-back\""));
     assert!(body.contains("\"impl\":\"rust\""));
+}
+
+#[ntex::test]
+async fn request_id_is_generated_when_absent_and_echoed_once() {
+    let harness = Harness::new(&[]).await;
+    let response = harness.call_bare("GET", "/health").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let generated = header_of(&response, "x-request-id").expect("generated id");
+    assert_eq!(generated.len(), 36, "a UUIDv4 when the caller sends none");
+    assert_eq!(response.headers().get_all("x-request-id").count(), 1);
+}
+
+#[ntex::test]
+async fn core_rate_limit_headers_survive_the_error_mapping() {
+    let harness = Harness::new(&[]).await;
+    harness.core.enqueue_with_headers(
+        429,
+        json!({"code":"CORE_RATE_LIMITED","message":"slow down"}),
+        &[
+            ("retry-after", "30"),
+            ("ratelimit-limit", "10"),
+            ("ratelimit-remaining", "0"),
+        ],
+    );
+    let response = harness
+        .call("GET", "/api/v1/admin/wallets", Some(&staff()), None, None)
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(header_of(&response, "retry-after").as_deref(), Some("30"));
+    assert_eq!(
+        header_of(&response, "ratelimit-limit").as_deref(),
+        Some("10")
+    );
+    assert_eq!(response.headers().get_all("retry-after").count(), 1);
+    // The error envelope is still the edge envelope.
+    let body: Value = serde_json::from_slice(&test::read_body(response).await).expect("json");
+    assert_eq!(body["code"], json!("CORE_RATE_LIMITED"));
 }
 
 #[ntex::test]

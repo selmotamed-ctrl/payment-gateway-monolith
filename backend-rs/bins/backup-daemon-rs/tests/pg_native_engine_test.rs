@@ -124,7 +124,7 @@ async fn store_manifest(store: &MemoryArtifactStore, target: &str, manifest: &Ba
 }
 
 #[test]
-fn selects_the_engine_from_the_mode_and_refuses_unported_engines() {
+fn selects_the_engine_from_the_mode_and_refuses_a_missing_alternate_binary() {
     let runner: Arc<dyn backup_daemon::command_runner::CommandRunner> =
         Arc::new(RecordingRunner::ok());
     let (repository, _store) = memory_repository();
@@ -138,14 +138,18 @@ fn selects_the_engine_from_the_mode_and_refuses_unported_engines() {
         }
     )
     .is_ok());
-    for mode in ["wal-g", "barman"] {
-        let config = Arc::new(make_config(&[("BACKUP_ENGINE_MODE", mode)]));
+    for (mode, key) in [("wal-g", "WALG_BIN"), ("barman", "BARMAN_BIN")] {
+        let config = Arc::new(make_config(&[
+            ("BACKUP_ENGINE_MODE", mode),
+            (key, "/nonexistent/pgctl-test-binary"),
+        ]));
         let error = match create_backup_engine(config, Arc::clone(&runner), EngineDeps::default()) {
-            Ok(_) => panic!("{mode} must not be ported"),
+            Ok(_) => panic!("{mode} should fail without {key}"),
             Err(error) => error,
         };
-        assert!(error.to_string().contains(mode));
-        assert!(error.to_string().contains("not implemented"));
+        let text = error.to_string();
+        assert!(text.contains(key), "{text}");
+        assert!(text.contains("not found"), "{text}");
     }
 }
 

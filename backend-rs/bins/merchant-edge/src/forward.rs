@@ -400,9 +400,10 @@ async fn send_to_core(
         .await
         .map_err(|error| EdgeApiError::from_pool(&error))?;
     if response.status >= 400 {
-        return Err(EdgeApiError::from_core(
+        return Err(EdgeApiError::from_core_with_headers(
             response.status,
             &response.json_body(),
+            crate::access_log::rate_limit_headers(&response),
         ));
     }
     let mut body_value = response.json_body();
@@ -421,6 +422,9 @@ async fn send_to_core(
     };
     let mut edge = EdgeResponse::json(status, &body_value);
     for (name, value) in relayed_headers(&response) {
+        edge.set_header(&name, &value);
+    }
+    for (name, value) in crate::access_log::rate_limit_headers(&response) {
         edge.set_header(&name, &value);
     }
     if let Some(cookie) = set_cookie {

@@ -192,7 +192,9 @@ pub fn assert_merchant_authority(principal: &Principal, required: &[&str]) -> Re
 /// A merchant SESSION principal for the non-`/external/` routes.
 ///
 /// TS mounts `requireMerchantPrincipal` and then refuses an API token on every path outside
-/// `/external/` with `403 API_TOKEN_SCOPE_VIOLATION`.
+/// `/external/` with `403 API_TOKEN_SCOPE_VIOLATION`. The order matches the TS middleware chain:
+/// the principal guard answers first (an unbound token is `MERCHANT_SCOPE_REQUIRED`), and only
+/// then is a bound token refused as out of channel.
 pub fn require_merchant_session(
     principal: Option<&Principal>,
 ) -> Result<(&Principal, Uuid), ApiError> {
@@ -203,6 +205,7 @@ pub fn require_merchant_session(
             "A bearer token is required for this endpoint",
         )
     })?;
+    let merchant_id = principal_merchant_id(principal)?;
     if principal.kind == PrincipalKind::ApiToken {
         return Err(ApiError::new(
             403,
@@ -210,7 +213,7 @@ pub fn require_merchant_session(
             "API access tokens can only call the external API",
         ));
     }
-    Ok((principal, principal_merchant_id(principal)?))
+    Ok((principal, merchant_id))
 }
 
 /// A merchant principal of either kind (`/external/*` and `/auth/me`).
@@ -228,21 +231,42 @@ pub fn require_merchant_principal(
 }
 
 /// `merchantIdOf`: the merchant the principal is bound to, never a query value.
+///
+/// S-SEC-02: the refusal codes are the ones the TypeScript helper uses after the channel guard —
+/// `403 MERCHANT_SCOPE_REQUIRED` for a merchant-shaped principal without a binding and
+/// `403 MERCHANT_PRINCIPAL_REQUIRED` for a staff session. The dispatcher's `ScopeRule::Required`
+/// check runs first for every mounted merchant route, so this is the same decision stated once
+/// more in the handler (and the only check for a handler reached without a policy).
 pub fn principal_merchant_id(principal: &Principal) -> Result<Uuid, ApiError> {
-    let raw = principal.merchant_id.as_deref().ok_or_else(|| {
-        ApiError::new(
-            403,
-            "MERCHANT_CONTEXT_REQUIRED",
-            "The principal is not bound to a merchant",
-        )
-    })?;
+    let raw = super::common::require_merchant_scope(Some(principal))?;
     Uuid::parse_str(raw).map_err(|_| {
         ApiError::new(
             403,
-            "MERCHANT_CONTEXT_REQUIRED",
-            "The principal is not bound to a merchant",
+            "MERCHANT_SCOPE_REQUIRED",
+            "A merchant principal must be bound to a merchant",
         )
     })
+}
+
+/// S-SEC-02: a resource loaded by id must belong to the caller's merchant.
+///
+/// Every merchant query already carries the tenant predicate
+/// (`WHERE id = $1 AND merchant_id = $2`, or through the owning application). This is the explicit
+/// second comparison for a handler that holds the resource (or its storage object) and would
+/// otherwise trust the SQL alone; a mismatch is `403 MERCHANT_SCOPE_VIOLATION`, like the resource
+/// id form of `requireMerchantScope`.
+pub fn require_resource_merchant(
+    merchant_id: Uuid,
+    resource_merchant_id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if resource_merchant_id == Some(merchant_id) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        403,
+        "MERCHANT_SCOPE_VIOLATION",
+        "The principal is not bound to this merchant",
+    ))
 }
 
 /// The applications the principal may touch (`app_scope_ids` for sessions, the issued application
@@ -766,13 +790,60 @@ mod tests {
         session.merchant_id = None;
         let error = require_merchant_session(Some(&session)).expect_err("no merchant");
         assert_eq!(error.status, 403);
-        assert_eq!(error.code, "MERCHANT_CONTEXT_REQUIRED");
+        assert_eq!(error.code, "MERCHANT_SCOPE_REQUIRED");
+        // A staff session is on the wrong channel, not an unbound merchant.
+        let mut staff = principal("COMPLIANCE", &["merchant:read"], PrincipalKind::Session);
+        staff.merchant_id = None;
+        assert_eq!(
+            require_merchant_session(Some(&staff))
+                .expect_err("staff")
+                .code,
+            "MERCHANT_PRINCIPAL_REQUIRED"
+        );
+        assert_eq!(
+            require_merchant_principal(Some(&staff))
+                .expect_err("staff")
+                .code,
+            "MERCHANT_PRINCIPAL_REQUIRED"
+        );
         // An API token never reaches a non-external route (the TS middleware runs before the handler).
         let mut token = principal("MERCHANT_API", &["payment:read"], PrincipalKind::ApiToken);
         token.merchant_id = Some("00000000-0000-4000-8000-000000000001".to_owned());
         let error = require_merchant_session(Some(&token)).expect_err("token on a session route");
         assert_eq!(error.code, "API_TOKEN_SCOPE_VIOLATION");
         require_merchant_principal(Some(&token)).expect("the external API accepts tokens");
+        // An API token with no merchant cannot be scoped to one either.
+        token.merchant_id = None;
+        assert_eq!(
+            principal_merchant_id(&token)
+                .expect_err("unbound token")
+                .code,
+            "MERCHANT_SCOPE_REQUIRED"
+        );
+        // The handler keeps the TS middleware order: the principal guard answers before the
+        // API-token gate, so an unbound token is a scope error, not an out-of-channel error.
+        assert_eq!(
+            require_merchant_session(Some(&token))
+                .expect_err("unbound token")
+                .code,
+            "MERCHANT_SCOPE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn a_resource_of_another_merchant_is_refused() {
+        let own = Uuid::parse_str("00000000-0000-4000-8000-000000000001").expect("uuid");
+        let other = Uuid::parse_str("00000000-0000-4000-8000-000000000002").expect("uuid");
+        assert!(require_resource_merchant(own, Some(own)).is_ok());
+        let error = require_resource_merchant(own, Some(other)).expect_err("another merchant");
+        assert_eq!(error.status, 403);
+        assert_eq!(error.code, "MERCHANT_SCOPE_VIOLATION");
+        assert_eq!(
+            require_resource_merchant(own, None)
+                .expect_err("unowned")
+                .code,
+            "MERCHANT_SCOPE_VIOLATION"
+        );
     }
 
     #[test]
@@ -819,6 +890,478 @@ mod tests {
             }
         }
         assert_eq!(map["state"], serde_json::json!(["ACTIVE", "PENDING"]));
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    //! S-SEC-02 decision table and handler-level guard tests (no database required).
+    //!
+    //! 1. Every mounted merchant route is classified once: a private route must declare
+    //!    `ScopeRule::Required` and `PrincipalGuard::Merchant`; only the fifteen pre-authentication
+    //!    auth routes are exempt. A new route that forgets its scope fails this test.
+    //! 2. The post-authentication half of the dispatcher (token gate, `require_merchant`, then
+    //!    `require_merchant_scope`) is run against fake principals for every route in the table.
+    //! 3. Two real handlers are called with fake principals: one that answers without SQL proves the
+    //!    "correct merchant -> allowed" path, one that refuses an out-of-scope application proves the
+    //!    `403 APP_SCOPE_VIOLATION` path before any query.
+
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use pg_domain_auth::{Channel, ExecutionPlane};
+    use pg_http::{Authn, Channel as PolicyChannel, ScopeRule};
+
+    use super::super::common;
+    use super::super::PrincipalGuard;
+    use super::*;
+    use crate::auth::AuthService;
+    use crate::config::CoreConfig;
+    use crate::routes::checkout::service::CheckoutPorts;
+    use crate::routes::Handler;
+    use crate::state::{AppState, LeaderProbe, Pools};
+    use crate::workers::WorkerRegistry;
+
+    const MASTER_KEY: &str = "core-rs-merchant-scope-tests-key-0123456789abcdef";
+    const DATABASE_URL: &str = "postgresql://merchant@127.0.0.1:1/merchant_scope_test";
+    const MERCHANT_A: &str = "00000000-0000-4000-8000-0000000000a1";
+    const APP_1: &str = "00000000-0000-4000-8000-0000000000c1";
+    const APP_2: &str = "00000000-0000-4000-8000-0000000000c2";
+
+    /// The routes mounted before `requireAuthentication` in `merchant.ts:848-1354`.
+    const PUBLIC_ROUTES: &[(&str, &str)] = &[
+        ("GET", "/internal/merchant/auth/me"),
+        ("GET", "/internal/merchant/auth/google/callback"),
+        ("POST", "/internal/merchant/auth/register"),
+        ("POST", "/internal/merchant/auth/verify-identity"),
+        ("POST", "/internal/merchant/auth/accept-invitation"),
+        ("POST", "/internal/merchant/auth/login"),
+        ("POST", "/internal/merchant/auth/google/start"),
+        ("POST", "/internal/merchant/auth/google"),
+        ("POST", "/internal/merchant/auth/google/exchange"),
+        ("POST", "/internal/merchant/auth/email/verify"),
+        ("POST", "/internal/merchant/auth/email/resend"),
+        ("POST", "/internal/merchant/auth/password/forgot"),
+        ("POST", "/internal/merchant/auth/password/reset"),
+        ("POST", "/internal/merchant/auth/mfa/verify"),
+        ("POST", "/internal/merchant/auth/mfa/resend"),
+    ];
+
+    fn is_public(route: &MountedRoute) -> bool {
+        PUBLIC_ROUTES
+            .iter()
+            .any(|(method, path)| route.policy.method == *method && route.policy.path == *path)
+    }
+
+    fn session_principal(
+        role: &str,
+        merchant_id: Option<&str>,
+        authorities: &[&str],
+        app_scope_ids: &[&str],
+    ) -> Principal {
+        Principal {
+            kind: PrincipalKind::Session,
+            user_id: Some("00000000-0000-4000-8000-0000000000a0".to_owned()),
+            role: Some(role.to_owned()),
+            merchant_id: merchant_id.map(str::to_owned),
+            application_id: None,
+            authorities: authorities
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            scopes: authorities
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            token_id: None,
+            token_plane: None,
+            session_jti: Some("session-jti".to_owned()),
+            session_exp: None,
+            session_channel: Some(Channel::Merchant),
+            app_scope_ids: app_scope_ids
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+        }
+    }
+
+    fn api_token_principal(merchant_id: Option<&str>) -> Principal {
+        Principal {
+            kind: PrincipalKind::ApiToken,
+            user_id: None,
+            role: Some("MERCHANT_API".to_owned()),
+            merchant_id: merchant_id.map(str::to_owned),
+            application_id: Some(APP_1.to_owned()),
+            authorities: vec!["link:write".to_owned(), "link:read".to_owned()],
+            scopes: vec!["link:write".to_owned(), "link:read".to_owned()],
+            token_id: Some("00000000-0000-4000-8000-0000000000f1".to_owned()),
+            token_plane: Some(ExecutionPlane::Live),
+            session_jti: None,
+            session_exp: None,
+            session_channel: None,
+            app_scope_ids: Vec::new(),
+        }
+    }
+
+    /// The post-authentication half of `routes::authorize` (channel guard, then merchant scope).
+    fn guard_error(route: &MountedRoute, principal: &Principal) -> Option<ApiError> {
+        if super::super::rejects_api_token_on_merchant_session(
+            route.policy.authn,
+            route.policy.channel,
+            principal.kind,
+        ) {
+            return Some(ApiError::new(
+                403,
+                "API_TOKEN_SCOPE_VIOLATION",
+                "API access tokens can only call the external API",
+            ));
+        }
+        match route.guard {
+            PrincipalGuard::None => {}
+            PrincipalGuard::Staff => {
+                if let Err(error) = principal.require_staff() {
+                    return Some(crate::auth::api_error(error));
+                }
+            }
+            PrincipalGuard::Merchant => {
+                if let Err(error) = principal.require_merchant() {
+                    return Some(crate::auth::api_error(error));
+                }
+            }
+        }
+        if route.policy.merchant_scope == ScopeRule::Required {
+            return common::require_merchant_scope(Some(principal)).err();
+        }
+        None
+    }
+
+    fn lazy_state() -> Arc<AppState> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy(DATABASE_URL)
+            .expect("a lazy pool parses the URL without connecting");
+        Arc::new(AppState {
+            config: Arc::new(CoreConfig::for_tests(DATABASE_URL, MASTER_KEY)),
+            pools: Pools {
+                main: pool.clone(),
+                audit: None,
+                log: None,
+                leader: None,
+            },
+            auth: AuthService::new(
+                pool.clone(),
+                MASTER_KEY.to_owned(),
+                ExecutionPlane::Live,
+                None,
+            ),
+            leader: None,
+            leader_probe: parking_lot::RwLock::new(LeaderProbe::default()),
+            workers: WorkerRegistry::new(),
+            checkout: CheckoutPorts::new(pool),
+            log_sink: None,
+            started_at: Instant::now(),
+        })
+    }
+
+    async fn read_response(response: ntex::web::HttpResponse) -> (u16, Value) {
+        let status = response.status().as_u16();
+        let body = ntex::web::test::read_body(response).await;
+        (
+            status,
+            serde_json::from_slice(body.as_ref()).unwrap_or(Value::Null),
+        )
+    }
+
+    fn empty_payload() -> ntex::web::types::Payload {
+        ntex::web::types::Payload(ntex::http::Payload::None)
+    }
+
+    #[test]
+    fn every_private_merchant_route_requires_scope_and_the_merchant_guard() {
+        let routes = routes();
+        let route_count = routes.len();
+        assert!(
+            route_count >= 90,
+            "merchant route table shrank: {route_count}"
+        );
+        // A module that stops registering its routes would otherwise remove them from the table.
+        for prefix in [
+            "/internal/merchant/wallets",
+            "/internal/merchant/applications",
+            "/internal/merchant/links",
+            "/internal/merchant/payments",
+            "/internal/merchant/disputes",
+            "/internal/merchant/cashouts",
+            "/internal/merchant/tokens",
+            "/internal/merchant/credential-sets",
+            "/internal/merchant/users",
+            "/internal/merchant/pos/",
+            "/internal/merchant/onboarding/",
+            "/internal/merchant/webhooks/",
+            "/internal/merchant/external/",
+            "/internal/merchant/stats/overview",
+            "/internal/merchant/report-engine/",
+        ] {
+            assert!(
+                routes
+                    .iter()
+                    .any(|route| route.policy.path.starts_with(prefix)),
+                "no merchant route under {prefix}"
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for route in &routes {
+            let key = route.key();
+            assert!(seen.insert(key.clone()), "duplicate route {key}");
+            assert_eq!(
+                route.policy.method,
+                route.policy.method.to_ascii_uppercase()
+            );
+            assert!(
+                route
+                    .policy
+                    .ts_origin
+                    .starts_with("core-back/api/internal/"),
+                "{key}: no TS origin"
+            );
+            if is_public(route) {
+                assert_eq!(route.policy.channel, PolicyChannel::Merchant, "{key}");
+                assert_eq!(route.policy.authn, Authn::None, "{key}");
+                assert_eq!(
+                    route.policy.merchant_scope,
+                    ScopeRule::NotApplicable,
+                    "{key}: a public route must not demand a merchant"
+                );
+                assert_eq!(route.guard, PrincipalGuard::None, "{key}");
+                assert!(matches!(route.handler, Handler::Custom(_)), "{key}");
+                continue;
+            }
+            assert_eq!(
+                route.policy.channel,
+                PolicyChannel::Merchant,
+                "{key}: wrong channel"
+            );
+            assert_ne!(
+                route.policy.authn,
+                Authn::None,
+                "{key}: a private merchant route must authenticate"
+            );
+            assert_eq!(
+                route.policy.merchant_scope,
+                ScopeRule::Required,
+                "{key}: S-SEC-02 requires ScopeRule::Required"
+            );
+            assert_eq!(
+                route.guard,
+                PrincipalGuard::Merchant,
+                "{key}: S-SEC-02 requires the merchant channel guard"
+            );
+            if route
+                .policy
+                .path
+                .starts_with("/internal/merchant/external/")
+            {
+                assert_eq!(
+                    route.policy.authn,
+                    Authn::SessionOrApiToken,
+                    "{key}: the external API accepts a session or a token"
+                );
+            } else {
+                assert_eq!(
+                    route.policy.authn,
+                    Authn::Session,
+                    "{key}: only /external/ is token-reachable"
+                );
+            }
+        }
+        let classified = routes.iter().filter(|route| is_public(route)).count();
+        assert_eq!(classified, PUBLIC_ROUTES.len());
+    }
+
+    #[test]
+    fn the_router_refuses_staff_unbound_and_unbound_token_principals() {
+        let staff = session_principal("COMPLIANCE", None, &["*"], &[]);
+        let unbound = session_principal("MERCHANT_ADMIN", None, &["merchant:read"], &[]);
+        let bound = session_principal("MERCHANT_ADMIN", Some(MERCHANT_A), &["merchant:read"], &[]);
+        let unbound_token = api_token_principal(None);
+        let bound_token = api_token_principal(Some(MERCHANT_A));
+        let routes = routes();
+        let mut checked = 0_u32;
+        for route in &routes {
+            if route.policy.merchant_scope != ScopeRule::Required {
+                continue;
+            }
+            checked += 1;
+            let key = route.key();
+            assert_eq!(
+                guard_error(route, &staff).expect("staff").code,
+                "MERCHANT_PRINCIPAL_REQUIRED",
+                "{key}"
+            );
+            assert_eq!(
+                guard_error(route, &unbound).expect("unbound").code,
+                "MERCHANT_SCOPE_REQUIRED",
+                "{key}"
+            );
+            // `routes::authorize` refuses a token on a portal route before the scope guard; the
+            // external routes accept a token, so there the missing merchant is the scope error.
+            let token_code = if route.policy.authn == Authn::Session {
+                "API_TOKEN_SCOPE_VIOLATION"
+            } else {
+                "MERCHANT_SCOPE_REQUIRED"
+            };
+            assert_eq!(
+                guard_error(route, &unbound_token)
+                    .expect("unbound token")
+                    .code,
+                token_code,
+                "{key}"
+            );
+            assert!(
+                guard_error(route, &bound).is_none(),
+                "{key}: a bound merchant must pass the scope guard"
+            );
+            if route.policy.authn == Authn::SessionOrApiToken {
+                assert!(
+                    guard_error(route, &bound_token).is_none(),
+                    "{key}: the external API accepts a bound token"
+                );
+            } else {
+                assert_eq!(
+                    guard_error(route, &bound_token)
+                        .expect("token on a portal route")
+                        .code,
+                    "API_TOKEN_SCOPE_VIOLATION",
+                    "{key}"
+                );
+            }
+        }
+        assert_eq!(checked as usize, routes.len() - PUBLIC_ROUTES.len());
+    }
+
+    #[tokio::test]
+    async fn the_event_types_handler_allows_only_a_bound_merchant_session() {
+        let state = lazy_state();
+        let path = "/internal/merchant/webhooks/event-types";
+        let request = || {
+            ntex::web::test::TestRequest::get()
+                .uri(path)
+                .to_http_request()
+        };
+
+        let (status, body) = read_response(
+            super::account::webhook_event_types(&state, &request(), None, empty_payload()).await,
+        )
+        .await;
+        assert_eq!(status, 401);
+        assert_eq!(body["code"], "AUTH_REQUIRED");
+
+        let staff = session_principal("COMPLIANCE", None, &["merchant:read"], &[]);
+        let (status, body) = read_response(
+            super::account::webhook_event_types(&state, &request(), Some(&staff), empty_payload())
+                .await,
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "MERCHANT_PRINCIPAL_REQUIRED");
+
+        let unbound = session_principal("MERCHANT_ADMIN", None, &["merchant:read"], &[]);
+        let (status, body) = read_response(
+            super::account::webhook_event_types(
+                &state,
+                &request(),
+                Some(&unbound),
+                empty_payload(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "MERCHANT_SCOPE_REQUIRED");
+
+        let token = api_token_principal(Some(MERCHANT_A));
+        let (status, body) = read_response(
+            super::account::webhook_event_types(&state, &request(), Some(&token), empty_payload())
+                .await,
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "API_TOKEN_SCOPE_VIOLATION");
+
+        // A token with no merchant fails the principal guard first (TS middleware order).
+        let unbound_token = api_token_principal(None);
+        let (status, body) = read_response(
+            super::account::webhook_event_types(
+                &state,
+                &request(),
+                Some(&unbound_token),
+                empty_payload(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "MERCHANT_SCOPE_REQUIRED");
+
+        let unprivileged =
+            session_principal("MERCHANT_STAFF", Some(MERCHANT_A), &["payment:read"], &[]);
+        let (status, body) = read_response(
+            super::account::webhook_event_types(
+                &state,
+                &request(),
+                Some(&unprivileged),
+                empty_payload(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "AUTHORITY_REQUIRED");
+
+        let reader = session_principal("MERCHANT_STAFF", Some(MERCHANT_A), &["merchant:read"], &[]);
+        let (status, body) = read_response(
+            super::account::webhook_event_types(&state, &request(), Some(&reader), empty_payload())
+                .await,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["eventTypes"].as_array().map(Vec::len), Some(9));
+        assert_eq!(body["signature"]["scheme"], "standard-webhooks");
+    }
+
+    #[tokio::test]
+    async fn an_application_outside_the_scope_is_refused_before_any_query() {
+        let state = lazy_state();
+        let scoped = session_principal(
+            "MERCHANT_STAFF",
+            Some(MERCHANT_A),
+            &["merchant:read"],
+            &[APP_1],
+        );
+        let path = format!("/internal/merchant/webhooks/endpoints?applicationId={APP_2}");
+        let request = ntex::web::test::TestRequest::get()
+            .uri(&path)
+            .to_http_request();
+        let (status, body) = read_response(
+            super::account::webhook_endpoints(&state, &request, Some(&scoped), empty_payload())
+                .await,
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "APP_SCOPE_VIOLATION");
+
+        // The same principal is allowed through the scope check for its own application; the query
+        // then fails on the unreachable lazy pool, which proves the guard ran before the database.
+        let path = format!("/internal/merchant/webhooks/endpoints?applicationId={APP_1}");
+        let request = ntex::web::test::TestRequest::get()
+            .uri(&path)
+            .to_http_request();
+        let (status, body) = read_response(
+            super::account::webhook_endpoints(&state, &request, Some(&scoped), empty_payload())
+                .await,
+        )
+        .await;
+        assert_eq!(status, 500, "{body}");
+        assert_ne!(body["code"], "APP_SCOPE_VIOLATION");
     }
 }
 

@@ -6,13 +6,17 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use ipnet::IpNet;
-use ntex::http::StatusCode;
+use ntex::http::{HeaderMap, StatusCode};
 use ntex::web::{self, HttpRequest, HttpResponse};
 use serde_json::{json, Map, Value};
 
 use crate::error::ApiError;
 use crate::state::AppState;
+
+pub use crate::net::{parse_trust_proxy, CidrAllowlist, TrustProxy};
+
+/// The forwarding header Express/proxy-addr reads for `request.ip`.
+pub const X_FORWARDED_FOR: &str = "x-forwarded-for";
 
 #[derive(Debug, Clone)]
 pub struct IncomingRequest {
@@ -21,7 +25,13 @@ pub struct IncomingRequest {
     pub query: BTreeMap<String, String>,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+    /// The real TCP peer. The `FAKE_RAILS_ALLOWED_CIDRS` decision uses this address, so no
+    /// forwarded header can widen or narrow the network boundary (TS `peerAllowlist`).
     pub peer: Option<IpAddr>,
+    /// The trusted-proxy resolved client (Express `request.ip`): equal to `peer` when the peer is
+    /// not a trusted proxy or the header is absent/invalid. Used by the login limiter and any
+    /// audit record that names the caller.
+    pub client_ip: Option<IpAddr>,
 }
 
 impl IncomingRequest {
@@ -91,6 +101,9 @@ pub struct AppResponse {
     pub content_type: Option<String>,
     pub headers: Vec<(String, String)>,
     pub body: ResponseBody,
+    /// TS `SOCKET_RESET_MID_STREAM`: the peer connection is terminated without waiting for a
+    /// response (`response.socket?.destroy()`). The 499 status is internal bookkeeping.
+    pub abort: bool,
 }
 
 impl std::fmt::Debug for AppResponse {
@@ -109,6 +122,7 @@ impl AppResponse {
             content_type: Some("application/json; charset=utf-8".to_owned()),
             headers: Vec::new(),
             body: ResponseBody::Json(body),
+            abort: false,
         }
     }
 
@@ -119,6 +133,7 @@ impl AppResponse {
             content_type: Some(content_type.to_owned()),
             headers: Vec::new(),
             body: ResponseBody::Text(body),
+            abort: false,
         }
     }
 
@@ -129,6 +144,7 @@ impl AppResponse {
             content_type: Some(content_type.to_owned()),
             headers: Vec::new(),
             body: ResponseBody::Bytes(body),
+            abort: false,
         }
     }
 
@@ -139,7 +155,25 @@ impl AppResponse {
             content_type: None,
             headers: Vec::new(),
             body: ResponseBody::Empty,
+            abort: false,
         }
+    }
+
+    /// TS `SOCKET_RESET_MID_STREAM`: no HTTP response is written; the connection is terminated.
+    #[must_use]
+    pub fn abort() -> Self {
+        Self {
+            status: 499,
+            content_type: None,
+            headers: Vec::new(),
+            body: ResponseBody::Empty,
+            abort: true,
+        }
+    }
+
+    #[must_use]
+    pub fn is_abort(&self) -> bool {
+        self.abort
     }
 
     #[must_use]
@@ -155,6 +189,7 @@ impl AppResponse {
                 ("x-accel-buffering".to_owned(), "no".to_owned()),
             ],
             body: ResponseBody::Sse,
+            abort: false,
         }
     }
 
@@ -226,60 +261,6 @@ pub fn parse_multipart(body: &[u8], content_type: &str) -> Map<String, Value> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// CIDR allowlist
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub struct CidrAllowlist {
-    networks: Vec<IpNet>,
-}
-
-impl CidrAllowlist {
-    #[must_use]
-    pub fn parse(cidrs: &str) -> Self {
-        let networks = cidrs
-            .split(',')
-            .filter_map(|entry| entry.trim().parse::<IpNet>().ok())
-            .collect();
-        Self { networks }
-    }
-
-    #[must_use]
-    pub fn allows(&self, address: IpAddr) -> bool {
-        let normalized = match address {
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(address, IpAddr::V4),
-            other => other,
-        };
-        if normalized.is_loopback() {
-            // TS: `::1` is allowed when either loopback form is listed.
-            if self
-                .networks
-                .iter()
-                .any(|network| network.contains(&IpAddr::from([127, 0, 0, 1])))
-            {
-                return true;
-            }
-        }
-        self.networks
-            .iter()
-            .any(|network| network.contains(&normalized))
-    }
-}
-
-/// TS `parseTrustProxy`, kept for configuration parity (the login limiter keys on the real peer).
-#[must_use]
-pub fn parse_trust_proxy(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed == "false" || trimmed.is_empty() {
-        "false".to_owned()
-    } else {
-        // TS returns a hop count for digits and a keyword/CIDR string otherwise; the Rust config
-        // keeps the textual form of both.
-        trimmed.to_owned()
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // Routing
 // ---------------------------------------------------------------------------------------------
 
@@ -335,6 +316,10 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
             raw_body: request.raw_text(),
         };
         let response = crate::rails::handle_rails(state, &rail_request).await?;
+        if response.abort {
+            // TS destroys the socket and sends nothing; the 499 is recorded for the caller.
+            return Ok(AppResponse::abort());
+        }
         let mut result = response.raw.map_or_else(
             || AppResponse::json(response.status, response.body),
             |(content_type, body)| AppResponse::text(response.status, &content_type, body),
@@ -374,9 +359,10 @@ pub async fn ntex_dispatch(req: HttpRequest, mut payload: web::types::Payload) -
         return error_response(&ApiError::server_error());
     };
     let peer = req.peer_addr().map(|address| address.ip());
-    let allowlist = CidrAllowlist::parse(&state.config.allowed_cidrs);
+    // The allowlist is a network boundary decided on the real peer, exactly like the TS
+    // `peerAllowlist`: no forwarded header, trusted or not, can widen or narrow it.
     let peer_allowed = match peer {
-        Some(address) => allowlist.allows(address),
+        Some(address) => state.allowlist.allows(address),
         // No transport peer exists only in the in-process test harness; production refuses it.
         None => state.config.node_env != "production",
     };
@@ -416,6 +402,8 @@ pub async fn ntex_dispatch(req: HttpRequest, mut payload: web::types::Payload) -
             headers.insert(name.as_str().to_ascii_lowercase(), value.to_owned());
         }
     }
+    let forwarded = forwarded_for(req.headers());
+    let client_ip = peer.map(|address| state.trust_proxy.client_ip(address, forwarded.as_deref()));
     let request = IncomingRequest {
         method: req.method().as_str().to_owned(),
         path: decoded_path(req.path()),
@@ -423,10 +411,40 @@ pub async fn ntex_dispatch(req: HttpRequest, mut payload: web::types::Payload) -
         headers,
         body,
         peer,
+        client_ip,
     };
-    match route(state, &request).await {
-        Ok(response) => response.into_http(state),
-        Err(error) => error_response(&error),
+    let response = match route(state, &request).await {
+        Ok(response) => response,
+        Err(error) => return error_response(&error),
+    };
+    if response.is_abort() {
+        // TS destroys the socket before writing a response. ntex's safe API exposes the same
+        // operation through the connection handle: `terminate` aborts the transport (the peer
+        // observes an RST rather than a clean end of stream) and discards buffered output.
+        if let Some(io) = req.io() {
+            io.terminate();
+        }
+        tracing::debug!(
+            status = response.status,
+            client = ?client_ip,
+            "SOCKET_RESET_MID_STREAM: terminated the connection without a response"
+        );
+    }
+    response.into_http(state)
+}
+
+/// Joins every `X-Forwarded-For` value the way Node does for Express (`", "`), so a duplicate
+/// header cannot hide a hop from the left-most-untrusted scan.
+fn forwarded_for(headers: &HeaderMap) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(X_FORWARDED_FOR)
+        .filter_map(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.join(", "))
     }
 }
 
@@ -444,6 +462,11 @@ impl AppResponse {
         }
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let mut builder = HttpResponse::builder(status);
+        if self.abort {
+            // When the connection handle is unavailable (the in-process test harness), the 499
+            // answer is still closed rather than left keep-alive, matching the TS socket close.
+            builder.force_close();
+        }
         match self.body {
             ResponseBody::Json(value) => {
                 builder.content_type(
@@ -495,6 +518,7 @@ fn error_response(error: &ApiError) -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ntex::http::header::{HeaderName, HeaderValue};
 
     #[test]
     fn cidr_allowlist_matches_the_ts_matcher() {
@@ -522,5 +546,32 @@ mod tests {
             "/rails/edfali/status/A/B"
         );
         assert_eq!(decoded_path("/"), "/");
+    }
+
+    #[test]
+    fn abort_response_has_the_ts_status_without_a_body() {
+        let response = AppResponse::abort();
+        assert_eq!(response.status, 499);
+        assert!(response.is_abort());
+        assert!(matches!(response.body, ResponseBody::Empty));
+        assert!(response.headers.is_empty());
+    }
+
+    #[test]
+    fn repeated_forwarded_for_headers_are_joined_like_node() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            HeaderName::from_static(X_FORWARDED_FOR),
+            HeaderValue::from_static("203.0.113.9"),
+        );
+        headers.append(
+            HeaderName::from_static(X_FORWARDED_FOR),
+            HeaderValue::from_static("198.51.100.4"),
+        );
+        assert_eq!(
+            forwarded_for(&headers).as_deref(),
+            Some("203.0.113.9, 198.51.100.4")
+        );
+        assert_eq!(forwarded_for(&HeaderMap::new()), None);
     }
 }

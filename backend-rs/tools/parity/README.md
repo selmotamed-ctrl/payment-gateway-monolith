@@ -31,7 +31,7 @@ client binaries are all it needs.
 | `db-fixture.sh` | the same fixture commands with no Bun dependency (CI) |
 | `parity-md.ts` | generates the per-route `PARITY.md` table from inventory + `status.json` and gates it with `--check` |
 | `status.json` | per-route ledger: `live-rs`, `ported`, `scaffold`, `deferred`, or `todo` |
-| `PARITY.md` | generated table (1,152 unique routes: 1,150 `ported`, 2 `deferred`; no route claims `live-rs` before a real Rust deployment) |
+| `PARITY.md` | generated table (1,152 unique routes: 1,152 `ported`, 0 `deferred`; no route claims `live-rs` before a real Rust deployment) |
 
 Fixtures live in `backend-rs/tests/parity-fixtures/`; see its README for the format and the
 10-case smoke set.
@@ -356,8 +356,8 @@ publishes it to the coordinator-owned root file).
   route) collapse into one row with an `N inventory aliases` note → **1,152 unique routes**
   (610 core, 417 admin, 106 merchant, 19 checkout). Each row carries the method, route, Rust
   target, TS origin (`file:line`) and notes.
-- Status values are exactly `live-rs`, `scaffold`, `todo`. Today: `/health` on core and the three
-  edges is `scaffold`; everything else is `todo`.
+- Status values are exactly `live-rs`, `ported`, `scaffold`, `deferred`, `todo`. Today all 1,152
+  routes are `ported`; none is `live-rs` until a Rust deployment proves it.
 - `--check` fails on a route with no status entry, an unknown status, a note for an unknown
   route, or a `PARITY.md` that no longer matches `status.json`. `--strict` also fails on stale
   entries. `--seed-status` adds new routes as `todo` and preserves existing entries. `--write`
@@ -381,10 +381,8 @@ can publish and restore the fixture. Both implementations verify each other's ma
 
 ## Limitations
 
-- The Rust edges are P2 scaffolds: only `/health` is live; every other route answers
-  501 (or 404 for an unmatched path). `EDGE_UNDER_TEST=rs` therefore reports deterministic
-  non-parity diffs until those routes land; that is expected and is why `--ts-vs-ts` is the
-  acceptance gate.
+- The Rust edges are ported; `EDGE_UNDER_TEST=rs` exercises the ported routes, so a diff is a
+  real parity finding rather than an expected scaffold answer.
 - The fake core covers the smoke read paths, not every route. A new parity case for an uncovered
   path needs a branch in `fakeCoreResponse` (or a recorded proxy) before it can pass.
 - SSE/streaming, multipart and redirect chains with external hosts are outside the read replayer.

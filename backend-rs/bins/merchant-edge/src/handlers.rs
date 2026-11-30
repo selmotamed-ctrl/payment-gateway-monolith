@@ -227,9 +227,10 @@ pub async fn bulk_users(app: &AppState, prepared: &Prepared) -> Result<EdgeRespo
         )
         .await?;
         if response.status >= 400 {
-            return Err(EdgeApiError::from_core(
+            return Err(EdgeApiError::from_core_with_headers(
                 response.status,
                 &response.json_body(),
+                crate::access_log::rate_limit_headers(&response),
             ));
         }
         users.push(response.json_body());
@@ -506,9 +507,10 @@ pub async fn dispute_evidence(
     )
     .await?;
     if response.status >= 400 {
-        return Err(EdgeApiError::from_core(
+        return Err(EdgeApiError::from_core_with_headers(
             response.status,
             &response.json_body(),
+            crate::access_log::rate_limit_headers(&response),
         ));
     }
     Ok(EdgeResponse::json(200, &response.json_body()))
@@ -630,9 +632,10 @@ pub async fn sandbox_upload(
     )
     .await?;
     if response.status >= 400 {
-        return Err(EdgeApiError::from_core(
+        return Err(EdgeApiError::from_core_with_headers(
             response.status,
             &response.json_body(),
+            crate::access_log::rate_limit_headers(&response),
         ));
     }
     Ok(EdgeResponse::json(201, &response.json_body()))
@@ -674,9 +677,10 @@ async fn forward_upload_with_path(
     )
     .await?;
     if response.status >= 400 {
-        return Err(EdgeApiError::from_core(
+        return Err(EdgeApiError::from_core_with_headers(
             response.status,
             &response.json_body(),
+            crate::access_log::rate_limit_headers(&response),
         ));
     }
     Ok(EdgeResponse::json(status, &response.json_body()))
@@ -785,6 +789,9 @@ pub async fn sandbox_proxy(
         if let Some(disposition) = response.header("content-disposition") {
             edge.set_header("content-disposition", disposition);
         }
+        for (name, value) in crate::access_log::rate_limit_headers(&response) {
+            edge.set_header(&name, &value);
+        }
         return Ok(edge);
     }
     let path = proxy_path(sub_path);
@@ -802,13 +809,17 @@ pub async fn sandbox_proxy(
     )
     .await?;
     if response.status >= 400 {
-        return Err(EdgeApiError::from_core(
+        return Err(EdgeApiError::from_core_with_headers(
             response.status,
             &response.json_body(),
+            crate::access_log::rate_limit_headers(&response),
         ));
     }
     let mut edge = EdgeResponse::json(response.status, &response.json_body());
     for (name, value) in relayed_headers(&response) {
+        edge.set_header(&name, &value);
+    }
+    for (name, value) in crate::access_log::rate_limit_headers(&response) {
         edge.set_header(&name, &value);
     }
     Ok(edge)
@@ -958,6 +969,15 @@ async fn open_stream(
         .await
         .map_err(|error| EdgeApiError::from_pool(&error))?;
     if upstream.status >= 400 {
+        let status = upstream.status;
+        let relay_headers: Vec<(String, String)> = crate::access_log::RELAYED_RATE_LIMIT_HEADERS
+            .iter()
+            .filter_map(|name| {
+                upstream
+                    .header(name)
+                    .map(|value| ((*name).to_owned(), value.to_owned()))
+            })
+            .collect();
         let mut stream = upstream.stream;
         let mut body = Vec::new();
         let cap = app.config.max_response_bytes;
@@ -972,9 +992,10 @@ async fn open_stream(
                 Err(_) => break,
             }
         }
-        return Err(EdgeApiError::from_core(
-            upstream.status,
+        return Err(EdgeApiError::from_core_with_headers(
+            status,
             &parse_json_buffer(&body),
+            relay_headers,
         ));
     }
     let content_type = upstream

@@ -24,6 +24,11 @@
 //!
 //! No new SQL shape is invented: the statement query is the same join, covering aggregation and
 //! partition-friendly predicates as `routes/admin_ledger/journal.rs`.
+//!
+//! Replica routing: `applications/summary` and `access-tokens/summary` are row-count summaries and
+//! read through `routes::common::read_pool` (2,000 ms lag budget or the caller's `x-pg-min-lsn`).
+//! The wallet summaries, the wallet statement and the wallet audit trail expose money or audit
+//! rows and stay on the primary.
 
 #![forbid(unsafe_code)]
 
@@ -163,18 +168,30 @@ async fn wallet_audit_events(
 
 async fn applications_summary(
     state: &AppState,
-    _request: &HttpRequest,
+    request: &HttpRequest,
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    applications_summary_value(&state.pools.main).await
+    // A row-count summary that tolerates the replica lag budget; the wallet summaries below show
+    // money and stay on the primary.
+    let read = crate::routes::common::read_pool(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+    )
+    .await;
+    applications_summary_value(read).await
 }
 
 async fn access_tokens_summary(
     state: &AppState,
-    _request: &HttpRequest,
+    request: &HttpRequest,
     _principal: Option<&Principal>,
 ) -> Result<Value, ApiError> {
-    access_tokens_summary_value(&state.pools.main).await
+    let read = crate::routes::common::read_pool(
+        &state.pools.main,
+        crate::routes::common::request_read_consistency(request),
+    )
+    .await;
+    access_tokens_summary_value(read).await
 }
 
 read_handler!(handle_wallets_summary, wallets_summary);

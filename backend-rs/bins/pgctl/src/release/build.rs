@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use pg_deploy_config::{ImplKind, PgctlConfig};
+use pg_deploy_plan::systemd::render_handoff_units;
 use pg_deploy_plan::{plan, render_systemd_unit, route_table_json, workers_json, WorkerTarget};
 
+use crate::release::handoff::DeployPlan;
 use crate::release::manifest::{sbom_for, validate_manifest, FileEntry, Manifest, MANIFEST_SCHEMA};
 use crate::release::ReleaseError;
 use crate::util;
@@ -59,6 +61,8 @@ pub struct BuildOutput {
     pub checksum: String,
     /// `<archive>.sha256` path.
     pub checksum_path: PathBuf,
+    /// `deploy-plan.json` written next to the manifest when the build had a configuration.
+    pub deploy_plan_path: Option<PathBuf>,
 }
 
 /// Build a release archive.
@@ -128,11 +132,23 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
     )
     .map_err(|error| ReleaseError::io("manifest.json", error))?;
 
-    // 5. Archive.
+    // 5. Deploy sidecar next to the manifest: the diff `pgctl deploy` needs. It is deliberately
+    // outside the archive (the archive already carries the full `rendered/plan.json`).
+    let deploy_plan_path = if let Some(config) = &options.config {
+        let desired = plan(config);
+        let sidecar = DeployPlan::from_plan(&desired, Some(manifest.release_id()));
+        let path = options.out_dir.join("deploy-plan.json");
+        sidecar.write(&path).map_err(ReleaseError::DeployPlan)?;
+        Some(path)
+    } else {
+        None
+    };
+
+    // 6. Archive.
     let archive = options.out_dir.join(manifest.archive_name());
     create_archive(staging.path(), &archive, options.built_at_unix)?;
 
-    // 6. Manifest and checksum next to the archive (used by `deploy` and `rollback`).
+    // 7. Manifest and checksum next to the archive (used by `deploy` and `rollback`).
     let manifest_path = options.out_dir.join("manifest.json");
     std::fs::write(&manifest_path, manifest_text.as_bytes())
         .map_err(|error| ReleaseError::io(manifest_path.display(), error))?;
@@ -155,6 +171,7 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
         manifest_path,
         checksum,
         checksum_path,
+        deploy_plan_path,
     })
 }
 
@@ -191,6 +208,11 @@ fn render_configuration(
         let path = units.join(format!("{}.service", service.systemd_unit));
         util::write_atomic(&path, unit.as_bytes(), 0o644)
             .map_err(|error| ReleaseError::io(path.display(), error))?;
+        for handoff in render_handoff_units(service) {
+            let path = units.join(handoff.path.as_str());
+            util::write_atomic(&path, handoff.content.as_bytes(), 0o644)
+                .map_err(|error| ReleaseError::io(path.display(), error))?;
+        }
     }
     Ok(())
 }
@@ -368,6 +390,10 @@ mod tests {
         assert!(output.manifest.file("bin/core-rs").is_some());
         assert!(output.manifest.file("sbom.json").is_some());
         assert!(output.manifest.file("rendered/plan.json").is_none());
+        assert!(
+            output.deploy_plan_path.is_none(),
+            "a release without a config has no deploy sidecar"
+        );
         assert_eq!(output.manifest.built_at_unix, 0);
         validate_manifest(&output.manifest).expect("valid manifest");
         assert_eq!(
@@ -390,6 +416,9 @@ mod tests {
             "rendered/route-table.json",
             "rendered/workers.json",
             "rendered/units/pg-core-back-rs.service",
+            "rendered/units/pg-core-back-rs@.service",
+            "rendered/units/pg-core-back-rs@next.service.d/handoff.conf",
+            "rendered/units/pg-core-back-rs.service.d/handoff.conf",
         ] {
             assert!(output.manifest.file(path).is_some(), "{path} is missing");
         }
@@ -398,6 +427,13 @@ mod tests {
             .manifest
             .file("rendered/units/pg-core-back.service")
             .is_none());
+        let sidecar_path = output.deploy_plan_path.as_ref().expect("deploy sidecar");
+        let sidecar = DeployPlan::load(sidecar_path).expect("load sidecar");
+        assert_eq!(sidecar.release.as_deref(), Some("2026.11.28-abc1234"));
+        assert!(sidecar
+            .services
+            .iter()
+            .any(|service| service.name == "pg-core-back-rs"));
     }
 
     #[test]

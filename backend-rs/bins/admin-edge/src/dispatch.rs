@@ -218,22 +218,33 @@ fn encode_uri_component(value: &str) -> String {
 /// ntex handler: pull the shared state out of the app config and dispatch.
 pub async fn handle(req: HttpRequest, body: Payload) -> HttpResponse {
     let Some(state) = req.app_value::<Arc<AppState>>().cloned() else {
-        return error_response(&ApiError::new(
+        let request_id = pg_http::request_id::request_id_from_header(
+            req.headers()
+                .get("x-request-id")
+                .and_then(|value| value.to_str().ok()),
+        );
+        let mut response = error_response(&ApiError::new(
             500,
             "SERVER_ERROR",
             "Unexpected server error",
         ));
+        crate::access_log::apply_request_id(response.headers_mut(), request_id.as_str());
+        return response;
     };
     dispatch(state, req, body).await
 }
 
 /// The whole request pipeline.
 pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) -> HttpResponse {
+    let started = Instant::now();
     let request_id = pg_http::request_id::request_id_from_header(
         req.headers()
             .get("x-request-id")
             .and_then(|value| value.to_str().ok()),
     );
+    // The actor is read once, before the request is consumed; it is only a log field and is
+    // never used for authorization (core re-verifies every credential).
+    let actor = crate::access_log::actor_of(req.headers());
     let origin = req
         .headers()
         .get("origin")
@@ -241,6 +252,9 @@ pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) 
         .map(str::to_owned);
     let method = req.method().as_str().to_owned();
     let path = req.path().to_owned();
+    let query = req.query_string().to_owned();
+    let logged_method = method.clone();
+    let logged_path = path.clone();
     let original_path = path.clone();
 
     let mut response = route_request(
@@ -264,9 +278,6 @@ pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) 
             }
         }
     }
-    // The TS edges resolve/generate `x-request-id` and forward it to core, but their request
-    // logger does not attach it to the response. Track P (TS wins) therefore does not echo it;
-    // chapter 2 §2 says echo, so this is recorded in README "Deviations".
     if req_path_is_search_or_academy(&original_path) {
         response.headers_mut().insert(
             ntex::http::header::CACHE_CONTROL,
@@ -289,6 +300,24 @@ pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) 
             }
         }
     }
+    // Chapter 2 §2: every response echoes the resolved request id. `insert` keeps exactly one
+    // copy; the id alphabet is validated, so the header value can never be split.
+    crate::access_log::apply_request_id(response.headers_mut(), request_id.as_str());
+    let upstream = response
+        .headers()
+        .get(crate::access_log::UPSTREAM_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    crate::access_log::record(&crate::access_log::AccessRecord {
+        request_id: request_id.as_str(),
+        method: &logged_method,
+        path: &logged_path,
+        query: &query,
+        status: response.status().as_u16(),
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        actor_id: actor.as_deref(),
+        upstream: upstream.as_deref(),
+    });
     response
 }
 
@@ -1284,7 +1313,9 @@ async fn forward(
         Err(error) => return error_response(&error),
     };
     if response.status >= 400 {
-        return error_response(&map_core_http_error(response.status, &response.json()));
+        let mut out = error_response(&map_core_http_error(response.status, &response.json()));
+        crate::access_log::relay_rate_limit_headers(&response, &mut out);
+        return out;
     }
     let status = if route.relay_status {
         response.status
@@ -1313,6 +1344,7 @@ async fn forward(
     }
     let mut out = body_response(status, &content_type, body);
     relay_response_headers(&response, &mut out, &["x-pg-served-by", "x-pg-min-lsn"]);
+    crate::access_log::relay_rate_limit_headers(&response, &mut out);
     if let Some(token) = cookie {
         if let Ok(value) = ntex::http::header::HeaderValue::from_str(&set_cookie_header(
             &state.config,
@@ -1375,13 +1407,16 @@ async fn forward_raw(
         Err(error) => return error_response(&error),
     };
     if response.status >= 400 {
-        return error_response(&map_core_http_error(response.status, &response.json()));
+        let mut out = error_response(&map_core_http_error(response.status, &response.json()));
+        crate::access_log::relay_rate_limit_headers(&response, &mut out);
+        return out;
     }
     let content_type = response
         .header("content-type")
         .unwrap_or("application/octet-stream")
         .to_owned();
     let mut out = body_response(response.status, &content_type, response.body.clone());
+    crate::access_log::relay_rate_limit_headers(&response, &mut out);
     match mode {
         RawMode::Plain => relay_response_headers(
             &response,
@@ -2052,11 +2087,15 @@ async fn upload_request(
     };
     match &mut result {
         Ok((response, _)) if response.status >= 400 => {
-            error_response(&map_core_http_error(response.status, &response.json()))
+            let mut out = error_response(&map_core_http_error(response.status, &response.json()));
+            crate::access_log::relay_rate_limit_headers(response, &mut out);
+            out
         }
         Ok((response, relay)) => {
             let status = if *relay { response.status } else { spec.status };
-            json_response(status, &response.json())
+            let mut out = json_response(status, &response.json());
+            crate::access_log::relay_rate_limit_headers(response, &mut out);
+            out
         }
         Err(error) => error_response(error),
     }
@@ -2229,12 +2268,17 @@ async fn sandbox_proxy(
             &mut out,
             &["content-type", "content-disposition"],
         );
+        crate::access_log::relay_rate_limit_headers(&response, &mut out);
         return out;
     }
     if response.status >= 400 {
-        return error_response(&map_core_http_error(response.status, &response.json()));
+        let mut out = error_response(&map_core_http_error(response.status, &response.json()));
+        crate::access_log::relay_rate_limit_headers(&response, &mut out);
+        return out;
     }
-    json_response(response.status, &response.json())
+    let mut out = json_response(response.status, &response.json());
+    crate::access_log::relay_rate_limit_headers(&response, &mut out);
+    out
 }
 
 #[cfg(test)]

@@ -18,8 +18,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { checkVectorBindings } from "./lib/consumer-fixtures.ts";
 import { generate } from "./generate.ts";
 import { defaultVectorDir } from "./lib/io.ts";
+import { DB_SMOKE_DIR, verifyFixture } from "../parity/db-fixture.ts";
 
 interface CommittedVector {
   generatedBy?: unknown;
@@ -107,6 +109,28 @@ const main = async (): Promise<void> => {
     }
     // Other vector families (for example `route-inventory/`) live in this directory but are owned
     // by their own generators; this checker compares every file returned by `generate`.
+    //
+    // Rust consumers (chapter-8 manifest): every vector that is not explicitly reference-only must
+    // name a committed integration test, and the generated Rust tables must match their vector.
+    // The consumers themselves run under `cargo test`; this gate catches a missing or stale
+    // binding before the Rust job starts.
+    const bindings = checkVectorBindings();
+    for (const line of bindings.lines) console.log(line);
+    problems.push(...bindings.problems);
+
+    // P0-T11: the committed small database image is checksum- and listing-verified here because
+    // this gate runs in CI without a database. The restore itself runs in the database parity job.
+    try {
+      const fixture = verifyFixture(DB_SMOKE_DIR);
+      console.log(
+        `ok   db-smoke/compact.sql    ${String(fixture.bytes).padStart(9)} bytes ` +
+          `sha256 ${fixture.sha256.slice(0, 12)}… ${fixture.tableCount ?? 0} tables`,
+      );
+    } catch (error) {
+      problems.push(
+        `db-smoke fixture: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

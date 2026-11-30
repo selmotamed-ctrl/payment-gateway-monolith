@@ -17,7 +17,7 @@ use ntex::http::{HeaderMap, Method, StatusCode};
 use ntex::web::{self, middleware::from_fn, App, HttpRequest, HttpResponse, WebAppConfig};
 use pg_http::RequestId;
 
-use crate::logging::redact_url;
+use crate::logging::{apply_request_id, record, AccessRecord, UPSTREAM_HEADER};
 use crate::routes::match_route;
 use crate::service::{Classification, EdgeService, RequestMeta};
 use crate::EdgeFailure;
@@ -94,7 +94,7 @@ macro_rules! app_for {
                                 &path,
                                 &query,
                                 started,
-                                service,
+                                Some(service),
                             );
                             return Ok(response);
                         }
@@ -102,17 +102,15 @@ macro_rules! app_for {
                 }
 
                 let mut response = next.call(req).await?;
-                if let Some(service) = &service {
-                    finish_response(
-                        &mut response,
-                        &request_id,
-                        &method,
-                        &path,
-                        &query,
-                        started,
-                        service,
-                    );
-                }
+                finish_response(
+                    &mut response,
+                    &request_id,
+                    &method,
+                    &path,
+                    &query,
+                    started,
+                    service.as_ref(),
+                );
                 Ok(response)
             }))
             .configure(configure)
@@ -121,9 +119,22 @@ macro_rules! app_for {
 
 /// Serve the edge on plain HTTP (Nginx terminates TLS).
 pub async fn run_server(service: Arc<EdgeService>, bind: String) -> std::io::Result<()> {
+    let listener = std::net::TcpListener::bind(&bind)?;
+    run_server_with_listener(service, listener).await
+}
+
+/// Serve on a pre-bound listener (SO_REUSEPORT handoff, chapter 7 §10).
+pub async fn run_server_with_listener(
+    service: Arc<EdgeService>,
+    listener: std::net::TcpListener,
+) -> std::io::Result<()> {
+    let bind = listener
+        .local_addr()
+        .map(|address| address.to_string())
+        .unwrap_or_else(|_| "<listener>".to_owned());
     let server = ntex::web::HttpServer::new(async move |_| app_for!(service.clone()))
         .graceful_shutdown_timeout(ntex::time::Seconds(10))
-        .bind(&bind, ntex::SharedCfg::new("pg-edge-rs"))?;
+        .listen(listener, ntex::SharedCfg::new("pg-edge-rs"))?;
     tracing::info!("checkout-back listening on {bind}");
     server.run().await
 }
@@ -150,7 +161,7 @@ fn finish_response(
     path: &str,
     query: &str,
     started: Instant,
-    service: &Arc<EdgeService>,
+    service: Option<&Arc<EdgeService>>,
 ) {
     for (name, value) in SECURITY_HEADERS {
         let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
@@ -163,48 +174,51 @@ fn finish_response(
             response.headers_mut().insert(name, value);
         }
     }
-    // TS parity: `checkout-back` resolves/forwards `x-request-id` but does not set a response
-    // header. Chapter 2 §2 says to echo it; the TS code wins in Track P (see README deviation 17).
-    if service.config().cors.is_enabled() {
-        let origin = response
-            .request()
-            .headers()
-            .get(ntex::http::header::ORIGIN)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        if let Some(origin) = origin {
-            // The cors package always varies by Origin when the option is configured, including
-            // for a disallowed origin (which then gets no allow-origin header).
-            response.headers_mut().insert(
-                HeaderName::from_static("vary"),
-                HeaderValue::from_static("Origin"),
-            );
-            if let Some(allowed) = service.config().cors.allow_origin(Some(origin.as_str())) {
-                if let Ok(value) = HeaderValue::from_str(&allowed) {
-                    response.headers_mut().insert(
-                        HeaderName::from_static("access-control-allow-origin"),
-                        value,
-                    );
+    if let Some(service) = service {
+        if service.config().cors.is_enabled() {
+            let origin = response
+                .request()
+                .headers()
+                .get(ntex::http::header::ORIGIN)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            if let Some(origin) = origin {
+                // The cors package always varies by Origin when the option is configured,
+                // including for a disallowed origin (which then gets no allow-origin header).
+                response.headers_mut().insert(
+                    HeaderName::from_static("vary"),
+                    HeaderValue::from_static("Origin"),
+                );
+                if let Some(allowed) = service.config().cors.allow_origin(Some(origin.as_str())) {
+                    if let Ok(value) = HeaderValue::from_str(&allowed) {
+                        response.headers_mut().insert(
+                            HeaderName::from_static("access-control-allow-origin"),
+                            value,
+                        );
+                    }
                 }
             }
         }
     }
-    let status = response.status();
-    let logged_query = if query.is_empty() {
-        String::new()
-    } else {
-        redact_url(&format!("?{query}"))
-    };
-    tracing::info!(
-        target: "checkout_edge::request",
-        request_id = %request_id,
-        method = %method,
-        path = %redact_url(path),
-        query = %logged_query,
-        status = status.as_u16(),
-        duration_ms = started.elapsed().as_millis() as u64,
-        "request"
-    );
+    // Chapter 2 §2: every response echoes the resolved request id. `insert` keeps exactly one
+    // copy; the id alphabet is validated, so the header value can never be split.
+    apply_request_id(response.headers_mut(), request_id.as_str());
+    let upstream = response
+        .headers()
+        .get(UPSTREAM_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    record(&AccessRecord {
+        request_id: request_id.as_str(),
+        method: method.as_str(),
+        path,
+        query,
+        status: response.status().as_u16(),
+        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        // Checkout payer and inbound requests carry no session: there is no actor to name.
+        actor_id: None,
+        upstream: upstream.as_deref(),
+    });
 }
 
 async fn dispatch(req: HttpRequest, payload: web::types::Payload) -> HttpResponse {

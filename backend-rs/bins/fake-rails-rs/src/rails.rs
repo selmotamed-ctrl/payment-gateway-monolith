@@ -55,6 +55,8 @@ pub struct RailResponse {
     pub raw: Option<(String, String)>,
     pub headers: Vec<(String, String)>,
     pub close_connection: bool,
+    /// TS `SOCKET_RESET_MID_STREAM`: the transport must be terminated instead of writing a reply.
+    pub abort: bool,
 }
 
 impl RailResponse {
@@ -66,6 +68,7 @@ impl RailResponse {
             raw: None,
             headers: Vec::new(),
             close_connection: false,
+            abort: false,
         }
     }
 
@@ -77,6 +80,20 @@ impl RailResponse {
             raw: Some((content_type.to_owned(), body)),
             headers: Vec::new(),
             close_connection: false,
+            abort: false,
+        }
+    }
+
+    /// TS `response.socket?.destroy()`: the 499 status is recorded, but no HTTP response is sent.
+    #[must_use]
+    pub fn abort() -> Self {
+        Self {
+            status: 499,
+            body: json!({}),
+            raw: None,
+            headers: Vec::new(),
+            close_connection: true,
+            abort: true,
         }
     }
 
@@ -1383,7 +1400,10 @@ async fn handle_request(state: &AppState, request: &RailRequest) -> ApiResult<Ra
     }
 
     if let Some(decision) = apply_hard_fault(state, &context).await {
-        record_rail_event(&context, &decision);
+        // TS returns without recording a step event when the socket is destroyed (499).
+        if !decision.abort {
+            record_rail_event(&context, &decision);
+        }
         return Ok(decision);
     }
     if let Some(decision) = context.fault.clone() {
@@ -1426,11 +1446,10 @@ async fn apply_hard_fault(state: &AppState, context: &RailContext<'_>) -> Option
             ))
         }
         FailureMode::SocketResetMidStream => {
-            // The transport cannot destroy the socket from the router; the response closes the
-            // connection with the TS status instead (documented deviation).
-            let mut response = RailResponse::json(499, json!({}));
-            response.close_connection = true;
-            Some(response)
+            // TS destroys the socket before writing a response. The transport terminates the
+            // accepted connection (the peer observes an RST, not a clean end of stream); the 499
+            // status is kept for the in-process route tests and any caller inspecting the result.
+            Some(RailResponse::abort())
         }
         FailureMode::Http500GatewayFault => Some(RailResponse::json(
             if fault.source == "OUTAGE" { 503 } else { 500 },
@@ -1870,5 +1889,15 @@ mod tests {
         assert_eq!(percent_decode("A%2FB"), "A/B");
         assert_eq!(percent_decode("caf%C3%A9"), "café");
         assert_eq!(percent_decode("plain"), "plain");
+    }
+
+    #[test]
+    fn socket_reset_is_an_aborted_close_with_the_ts_status() {
+        let response = RailResponse::abort();
+        assert_eq!(response.status, 499);
+        assert!(response.abort);
+        assert!(response.close_connection);
+        assert_eq!(response.body, json!({}));
+        assert!(response.headers.is_empty());
     }
 }
