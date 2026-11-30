@@ -2056,7 +2056,13 @@ mod tests {
         let ids: Vec<&str> = placements.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["tls-ca", "tls-server-cert", "tls-server-key", "kek"]
+            vec![
+                "tls-ca",
+                "tls-server-cert",
+                "tls-server-key",
+                "tls-crl",
+                "kek"
+            ]
         );
         assert!(placements.iter().all(|p| p.mode == 0o400));
         let kek = placements

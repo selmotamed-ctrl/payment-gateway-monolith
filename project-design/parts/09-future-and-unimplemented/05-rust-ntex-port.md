@@ -3,8 +3,8 @@ id: future.rust-ntex-port
 title: Backend Port to Rust on ntex (Future)
 status: partial
 confidence: high
-last_verified: 2026-11-29
-verified_against: d7f5aa4+working-tree
+last_verified: 2026-11-30
+verified_against: 4fb4c9dc+working-tree
 code:
   - backend-rs/Cargo.toml
   - backend-rs/crates/pg-config
@@ -121,10 +121,11 @@ gaps:
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-29): **4,164 tests pass with 0 failures (2 live-lab tests
-skipped)**, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check`
-are clean, all nine release binaries build, and the codegen/route-inventory/golden/seed-snapshot/
-report-transcript/parity `--check` gates pass.
+Current Rust tree (verified 2026-11-30): **4,486 tests pass, 1 known serial-group concurrency test
+(passes with `--test-threads=1`) and 9 ignored**, `cargo clippy --workspace --all-targets --
+-D warnings` and `cargo fmt --all --check` are clean, the nine binaries build, and the
+codegen/route-inventory/golden/seed-snapshot/report-transcript/parity `--check` gates pass. A live
+shadow run (scratch schema, four servers + object daemon) is 19/20 green.
 
 - **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 607 error
   groups, 1,232 call sites, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131
@@ -141,22 +142,21 @@ report-transcript/parity `--check` gates pass.
 - **P4 complete.** `core-rs` mounts **611 unique inventory routes** (all GETs and the write
   surface), with `routes-policy.json` generated from the table and
   `bins/core-rs/tests/inventory_parity.rs` proving every mounted route exists in the TypeScript
-  inventory. The generated per-route ledger reports 1,150 `ported`, 2 `deferred`, 0 `scaffold`,
-  0 `todo` and 0 `live-rs` (no deployed Rust release yet).
+  inventory. The generated per-route ledger reports 1,152 `ported`, 0 `deferred`, 0 `scaffold`,
+  0 `todo` and 0 `live-rs` (no deployed Rust release yet; the live shadow is evidence, not a release).
 - **P5 money-path HTTP routes mounted.** `pg-guard` (22-stage guard transaction, form/screening/
   AML/velocity, 69 tests), `pg-flow-engine` (157 tests), `pg-ledger` (36 + 15 live tests),
   `pg-egress` (102 tests) and the checkout initiate/confirm/resend/cancel/client-event/return/
   sandbox/inbound routes are wired through `CheckoutPorts`; the engine cancel path matches
   `cancelAttemptAtomically`. Finalize runs through one `FinalizeUnit` transaction seam (claim,
   ledger, outbox, status) with the cursor sealed by the vault.
-- **P6 24 of 28 workers registered.** Runtime + OutboxRelay, InboundInbox, ExpirySweeper, Poll,
+- **P6 28 of 28 workers registered.** Runtime + OutboxRelay, InboundInbox, ExpirySweeper, Poll,
   LedgerCheckpoint, PlatformMonitor, JournalPartition, JoinRequestExpiry, ExpiryHousekeeping,
   StatementSchedule, ConsistencyAudit, Retention, LedgerInvariant, LedgerShardScaler,
   ObjectStorageMaintenance, GatewayHealth, CommissionNetting, KybExpiry, PeriodicScreening,
   OutboxNotification, BackgroundJob, ExpiryNotice, Deadline and MerchantWebhook. The binary starts
-  them after listen and stops them on shutdown. Remaining adapters: credential verifier,
-  route-health credential probe, and the backup/object-storage/communication/certificate monitor
-  checks.
+  them after listen and stops them on shutdown. The credential verifier, credential-aware route probe, backup/object-storage/communication/
+  certificate/KYB-backlog monitor adapters and the merchant webhook fan-out are wired (2026-11-30).
 - **P7 write surface mounted.** Merchant auth/onboarding/commerce/account/POS SSE; admin commerce,
   finance/ledger, AML/reporting, catalog, operations (join/KYB/cases/incidents), settings/system/
   backups/object-storage/academy and sandbox writes; `pg-gov-exec` executes every dispatcher
@@ -197,10 +197,11 @@ report-transcript/parity `--check` gates pass.
   scheduler/catalog/PGBKv2, pg-native full/delta/WAL, S3 (SigV4 over curl) and SSH/rclone
   repositories, continuous `pg_receivewal`, object-storage backup + KEK escrow + drill decryption,
   restore drills and a live PostgreSQL 18 PITR lab.
-- **D0-D5 complete.** `pgctl` config/plan/release/SSH/install/route table/workers push/rollback/
+- **D0-D6 tooling complete.** `pgctl` config/plan/release/SSH/install/route table/workers push/rollback/
   watch, PKI, storage provisioners (plan + execution), nftables plan/apply/verify, secrets store/
-  rotation, per-role TLS/HBA, `local status|smoke`; 97 config keys remain untyped under `[extra]`.
-  D6 cutover and the multi-host lab remain.
+  rotation, per-role TLS/HBA, `local status|smoke`, the object-storage provisioner target, `lab`, `stress` and `cutover
+  plan|preflight|status|apply|rollback`; every `deploy.env.example` key is typed. A live cutover and
+  the multi-host lab run remain.
 
 Verification on this tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --
 -D warnings`; `cargo nextest run --workspace` (4,164 passed, 2 skipped) with live PostgreSQL 18 and

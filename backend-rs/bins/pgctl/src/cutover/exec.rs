@@ -1700,12 +1700,9 @@ mod tests {
         assert!(state.live_since_unix.is_some());
         assert!(state.step_complete("mark-live"));
         assert!(state.step_complete("verify-live"));
-        assert!(transport
-            .commands
-            .iter()
-            .any(|(_, script)| {
-                script.contains("WORKER_DISABLED=") && script.contains("OutboxRelayWorker")
-            }));
+        assert!(transport.commands.iter().any(|(_, script)| {
+            script.contains("WORKER_DISABLED=") && script.contains("OutboxRelayWorker")
+        }));
         assert!(transport
             .uploads
             .iter()

@@ -1665,7 +1665,6 @@ const run = async (args: Args): Promise<number> => {
     process.stdout.write("live-shadow: generating certificates and fixture\n");
     await generateCertificates(tlsDir, tmpDir);
     fixtures = await buildFixture({ runId });
-    await ensureFixture(mainUrl, fixtures);
 
     const migrationEnvPath = path.join(envDir, "migrate.env");
     writeEnvFile(migrationEnvPath, {
@@ -1750,6 +1749,7 @@ const run = async (args: Args): Promise<number> => {
       }
     }
 
+    await ensureFixture(mainUrl, fixtures);
     const plane = await readExecutionPlane(mainUrl);
     report.environment.postgres.executionPlane = plane?.plane ?? null;
     if (plane && plane.plane !== "LIVE") {
@@ -1866,6 +1866,11 @@ const run = async (args: Args): Promise<number> => {
     const blobBody = `live-shadow-object:${runId}`;
     const variables: Record<string, string> = {
       ...LIVE_COLLECTION.variables,
+      core: `https://127.0.0.1:${args.ports.core}`,
+      admin: `http://127.0.0.1:${args.ports.admin}`,
+      merchant: `http://127.0.0.1:${args.ports.merchant}`,
+      checkout: `http://127.0.0.1:${args.ports.checkout}`,
+      objectStorage: `https://127.0.0.1:${args.ports.object}`,
       staffEmail: fixtures.ids.staffEmail,
       merchantEmail: fixtures.ids.merchantEmail,
       staffPassword: fixtures.secrets.staffPassword,

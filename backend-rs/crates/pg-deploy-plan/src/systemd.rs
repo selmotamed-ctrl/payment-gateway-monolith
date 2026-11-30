@@ -386,7 +386,13 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec!["tls-ca", "tls-server-cert", "tls-server-key", "kek"]
+            vec![
+                "tls-ca",
+                "tls-server-cert",
+                "tls-server-key",
+                "tls-crl",
+                "kek"
+            ]
         );
         assert_eq!(
             credentials[0].path,

@@ -177,7 +177,7 @@ const WALLET_COLUMNS: &str = "w.id, w.created_at, w.updated_at, w.merchant_id, w
 const ACCOUNT_COLUMNS: &str = "g.id AS g_id, g.created_at AS g_created_at, \
      g.updated_at AS g_updated_at, g.account_type::text AS g_account_type, g.owner_id AS g_owner_id, \
      g.gateway_id AS g_gateway_id, g.credential_set_id AS g_credential_set_id, g.env AS g_env, \
-     g.currency AS g_currency, g.shard_count AS g_shard_count, \
+     g.currency AS g_currency, g.shard_count::int AS g_shard_count, \
      g.shard_scaled_at AS g_shard_scaled_at, g.seed_key AS g_seed_key";
 
 const GL_ACCOUNT_TYPES_DEBIT_POSITIVE: [&str; 5] = [

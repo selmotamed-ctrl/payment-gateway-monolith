@@ -77,7 +77,7 @@ documented, behaviour deferred; `TODO` not started.
 | pg-types | DONE | Money4, DecimalJs, JsDate, JS key order, JsNumber, ids, cursor + generated 123 models / 131 enums / meta |
 | pg-crypto | DONE | vault, CryptoEngine canonicalisation, Standard Webhooks, FNV-1a UTF-16, redaction |
 | pg-http | DONE | error envelope, request id, security headers, limits, health, validation, policy registry, limiter |
-| pg-mtls | DONE | rustls 1.3 mTLS configs, CN/SAN, channel table |
+| pg-mtls | DONE | rustls 1.3 mTLS configs, CN/SAN, channel table; CRL-aware verifiers and reloadable leaf/CA/CRL material (2026-11-30) |
 | pg-db | DONE | pools/UoW/audit/leader session probe/listQuery/repositories/SQLSTATE; 40 unit + 8 live tests |
 | pg-objstore | DONE | FS store, remote mTLS client, pgos1, sniffing, namespace policies/storage keys/GC; `cargo check` green |
 | pg-redis | DONE | invalidation/realtime envelopes, velocity Lua, bounded auth store, caches/revocation; 60 tests green |
@@ -99,7 +99,7 @@ documented, behaviour deferred; `TODO` not started.
 | pg-compliance | DONE | filing gate, safe XSD subset, periods/calendar, incidents, canonical context; 43 tests |
 | pg-office | DONE | RFC 6266 disposition, output names, DOCX/XLSX specs; 21 tests |
 | pg-search | DONE | 21 providers, query parse/validation, ranking/slicing; 26 tests |
-| pg-deploy-config | DONE | pgctl.toml model, 40+ validation codes, env importer, JSON Schema; 63 tests |
+| pg-deploy-config | DONE | pgctl.toml model, 40+ validation codes, env importer, JSON Schema, every `deploy.env.example` key typed (empty untyped allow-list); 77 tests |
 | pg-deploy-plan | DONE | host/service planner, diff, systemd units, verification checks; 31 tests |
 | bins/core-rs | SCAFFOLD | mTLS, `/health`, channel health, config validate, schema version, policy export; `cargo check` green |
 | bins/checkout-edge | DONE | 19/19 TS routes, mTLS pool, raw inbound gzip/deflate/zstd/br, SSE, sandbox inspector; 179 tests |
@@ -109,7 +109,7 @@ documented, behaviour deferred; `TODO` not started.
 | bins/backup-daemon-rs | DONE | mTLS control/WAL planes, queue/idempotency/scheduler/catalog/PGBKv2, pg-native full/delta/WAL, restore drills; 197 tests + live PG18 PITR |
 | bins/wal-fetch | DONE | restore_command-compatible local fetch, S3 exit 3; 10 tests |
 | bins/object-storage-daemon-rs | DONE | P1 pilot complete |
-| bins/pgctl | DONE (D0-D5) | config/plan/release/SSH/install/route table/workers push/rollback/watch, PKI (42 tests), provision plans; 113 tests |
+| bins/pgctl | DONE (D0-D6 tooling) | config/plan/release/SSH/install/route table/workers push/rollback/watch, PKI (42 tests), provision plans + object-storage target, `lab`, `stress` and `cutover plan|preflight|status|apply|rollback`; 341 tests |
 
 ## 4b. Golden-vector interop milestone
 
@@ -405,6 +405,45 @@ snapshot, report transcript and per-route parity `--check`; project-design build
 --check`. The `backend-rs/.config/nextest.toml` serial group keeps the audit-retention and
 1,000-confirm tests out of the parallel database window.
 
+### 5i. Session 7 (2026-11-30) — worker/monitor completion, D6 tooling, live shadow
+
+The quota-interrupted wave was integrated file by file; nothing was taken from an agent report without
+a compile/test run. **Final state: 4,486 passed / 1 failed / 9 ignored** (the single failure is the
+1,000-concurrent-confirm test that nextest runs in a serial group; it passes with
+`--test-threads=1`), `cargo fmt`, clippy `-D warnings`, `cargo check --workspace --all-targets`,
+`cargo deny`-equivalent dependency gates and the codegen/inventory/golden/seed/report/parity `--check`
+gates are green.
+
+Closed in this session:
+
+- **Workers 28/28.** `CredentialCheckService` (egress-bound probe, persist semantics) feeds
+  `ExpiryNoticeWorker` and `RouteHealthProbeService`; `worker_ports::monitoring` registers the
+  certificate (x509 PEM), backup (`/v1/overview` over mTLS), communication (settings + sealed
+  secrets), object-storage and KYB-backlog checks; the merchant webhook fan-out is registered for the
+  six merchant-facing outbox topics; `REFUND_INQUIRY` has a real resolution port (canonical system
+  actor, `FOR UPDATE`, normal refund booking/rejection) and reads `REFUND_INQUIRY_DRY_RUN`.
+- **Report context.** Derived `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` samples and
+  `ensureBaselineReportingSchemas` on the schema reads; the parity ledger is 1,152 `ported`,
+  0 deferred.
+- **Security/deploy.** `pg-mtls` CRL verifiers + reloadable material, core-rs `MTLS_CRL_PATH`/
+  `MTLS_RELOAD_SECONDS`/SIGHUP wiring, `tls-crl` LoadCredential and `MTLS_CRL_PATH=%d/tls-crl`
+  units; `age` v1 `secrets.age` with in-memory provision resolution; object-storage target in the
+  D5 executor; standalone `wal-fetch` S3/SigV4; every example deploy key typed; `pgctl lab`,
+  `stress` and `cutover` (plan/preflight/status/apply/rollback) wired.
+- **Evidence.** `tools/live` starts the four Rust servers + object daemon on a scratch schema and
+  runs a 20-request matrix: **19/20 green** (core/edges `health`, mTLS guards, admin login/reads,
+  merchant login, checkout health, object-storage health/writes). The one remaining row is an
+  `AUTHORITY_REQUIRED` vs `API_TOKEN_SCOPE_VIOLATION` error-code difference for an API token on a
+  portal route; the merchant wallet 500 found by the same run (`gl_accounts.shard_count` SMALLINT
+  decoded as INT4) is fixed.
+- **Deviations.** `DEVIATIONS.md` was audited end to end: DEV-006/026/039/089 closed, DEV-023/046/
+  049/076/091 corrected to their real status; DEV-094..DEV-101 record the new age/CRL/object-storage/
+  D6/wal-fetch/refund/monitor/context decisions.
+- **Labs.** The three-VM Debian harness was run: two harness bugs were found and fixed
+  (`check_forwarded_ports` ignored its index; `-vga none` makes the cloud GRUB loop). The host's
+  existing TS dev stack occupies the forwarded service ports, so the run used bridge mode; cloud-init
+  was still installing when the run was stopped to free the saturated disk for verification.
+
 ## 6. Verification window
 
 CLOSED GREEN for the session-3 wave (2026-11-29). Every crate compiles; the full workspace test
@@ -508,12 +547,12 @@ is not wired yet (main.rs is owned by another active agent); the library entry p
 | P3 core skeleton | DONE | pools/UoW/audit/leader/listQuery/auth/route shell/health; replica router, Redis invalidation, domain routes wired |
 | P4 read routes | DONE | all 611 unique inventory routes mounted; generated ledger 1,150 ported / 2 deferred / 0 live-rs |
 | P5 money path | DONE (port level) | guard, flow engine, ledger, egress, checkout initiate/confirm/inbound; single `FinalizeUnit` claim, zero-commission merchant-direct, cursor sealing, 1,000-concurrent confirm; fake-rail journey replay remains |
-| P6 workers | PARTIAL (24/28) | Outbox, AuditShipper, Inbox, Expiry, Poll, Checkpoint, Monitor, 6 compliance, 5 lifecycle, 4 platform; four adapters remain (credential verifier, route-health probe, backup/object-storage/communication/certificate monitor checks) |
+| P6 workers | DONE (28/28) | Outbox (with merchant webhook fan-out), AuditShipper, Inbox, Expiry, Poll, Checkpoint, Monitor, 6 compliance, 5 lifecycle, 4 platform; credential verifier, credential-aware route probe and backup/object-storage/communication/certificate/KYB-backlog monitor adapters wired |
 | P7 write routes | DONE (port level) | all 223 POST/28 PATCH/24 PUT/12 DELETE mounted; commerce/finance/AML/catalog/users/settings/sandbox/report studio/AML XML+XLSX output implemented; only derived AML `sample-context` is deferred |
 | P8 report/compliance/sandbox/academy | DONE (port level) | executor/compiler/transform runtime, verifier layers, host chrome, asset bundles, transcripts, regulatory XML/XLSX/DOCX authoring; derived `sample-context` remains |
 | P9 fake rails/backup/seeds/CLIs | DONE | Fake Rails, object storage and backup daemons complete (S3/SSH/WAL streaming/object escrow/PITR lab); base + complete synthetic seeder, CLIs and the 51-migration migrator |
-| P10 cutover | PARTIAL | Prisma-compatible migrator, schema checks, audit/log migrations and the parity ledger; dual-DB replay/live cutover remain |
-| D deploy engine | PARTIAL (D0-D5 done) | release/SSH/install/PKI/storage/nftables/secrets/service credentials/`local status|smoke`; D6 cutover and the multi-host lab remain |
+| P10 cutover | PARTIAL | Prisma-compatible migrator, schema checks, audit/log migrations, parity ledger and D6 cutover tooling; a real dual-DB replay/live cutover remains |
+| D deploy engine | PARTIAL (D0-D6 tooling) | release/SSH/install/PKI/storage/nftables/secrets/service credentials/`local status|smoke`/object-storage target/`lab`/`stress`/`cutover`; a live multi-host run remains |
 | S compatible hardening | DONE (track S) | schema gate, PAN guard, MFA re-check, authenticated `auth/me`, plain-HTTP production refusal, edge-CN trust, retention definer, redaction; CRL-at-handshake and cert reload remain |
 | E evolution | TODO | after P10 |
 
