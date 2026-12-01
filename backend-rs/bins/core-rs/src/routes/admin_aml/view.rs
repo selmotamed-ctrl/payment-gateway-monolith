@@ -17,9 +17,7 @@ use uuid::Uuid;
 
 use pg_crypto::vault::{EnvironmentKeyResolver, Vault};
 use pg_http::ApiError;
-use pg_objstore::{
-    decrypt_pgos1, BlobStore, BucketTier, KekKeyring, ObjectCryptoMetadata, StorageNamespace,
-};
+use pg_objstore::{decrypt_pgos1, BucketTier, KekKeyring, ObjectCryptoMetadata, StorageNamespace};
 use pg_types::{DecimalJs, Money4};
 
 /// `Date#toISOString()` for a `timestamp(3)` column (stored UTC, no zone).

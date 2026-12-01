@@ -490,8 +490,9 @@ ran every suite.
 ```
 cargo fmt --all --check                       # clean
 cargo clippy --workspace --all-targets -- -D warnings   # 0 warnings
-cargo nextest run --workspace --no-fail-fast  # 5,079 passed / 3 skipped / 0 failed
+cargo nextest run --workspace --no-fail-fast  # 5,092 passed / 3 skipped / 0 failed
 cargo test --workspace --doc                  # pass
+cargo deny check                              # advisories/bans/licenses/sources ok
 bun tools/codegen/gen.ts --check              # 123 models / 131 enums / schema 47
 bun tools/route-inventory/index.ts --check    # 611 core + edge routes
 bun tools/golden/check.ts                     # 25 files / 1,311 cases
@@ -504,9 +505,41 @@ bash tools/parity/db-fixture.sh smoke         # 658,182 bytes, sha256 verified
 
 `core-back` TypeScript: 25,534 pass / 85 skipped / 0 failed with Bun 1.4.5 (the same suite times out
 only in Bun 1.4.0-canary's `node:tls` manual-connection path). `bun run schema:sql-only-check`
-passes with 142 reviewed objects. Remaining: the live-shadow/double-DB journey replay and cutover
+passes with 142 reviewed objects. `cargo deny` is green after bumping `curve25519-dalek` to 5.1.0
+(the `jsonwebtoken`/`russh` path); the one remaining 4.1.3 consumer is `age -> x25519-dalek`
+(Montgomery x-only, explicitly unaffected by RUSTSEC-2026-0620), and the AVX-512 backend is never
+enabled, so the advisory is recorded in `deny.toml` with that reason (DEV-113). Remaining: the
+live-shadow/double-DB journey replay and cutover
 need release binaries and a live stack; the two-host object-storage/restore labs, `pgctl cutover`
 execution, Playwright and Track E are lab/future actions.
+
+### 5k. Object-storage production guard (2026-12-01)
+
+The request paths had ten private copies of the object-storage selector and every one fell back to
+this node's disk when `OBJECT_STORAGE_DAEMON_URL` was absent — including on a production (or
+multi-node) core. `routes/object_store.rs` is the one port of `blobStore.ts::createBlobStore`:
+daemon URL → mTLS store; no URL + `NODE_ENV=production` → `UnavailableBlobStore` refusal (no
+directory created); no URL + `CLUSTER_CORE_NODE_COUNT > 1` → `OBJECT_STORAGE_DAEMON_URL_REQUIRED`;
+development/test single node → `FsBlobStore` under `OBJECT_STORAGE_ROOT_DIR` or the TS default.
+`admin_extras/{storage,writes}`, `report_host/assets`, `admin_writes/{finance,ops,aml}`,
+`admin_aml/view`, `merchant/{object_storage,onboarding_writes,commerce_writes}`,
+`worker_runtime`, the object-storage monitor probe and `admin_system::storage_health` all use it;
+the worker and monitor degrade/report instead of writing to local disk. `pg-deploy-plan` now emits
+`OBJECT_STORAGE_DAEMON_URL` for a plaintext test vault as well as mTLS (omitting it would have made
+every storage route 503 on such a deployment). 9 selector tests + the monitor refusal tests +
+`a_plaintext_vault_still_gives_every_core_the_daemon_url`.
+
+The live-shadow run found two real defects: `GET /internal/merchant/external/links/:key` and
+`GET /internal/merchant/external/payments/:reference` read path segment 4 (the literal `links` /
+`payments`) instead of segment 5 (`:key`/`:reference`), so every external read answered
+`PAYMENT_LINK_NOT_FOUND`; both now share `external_resource_segment` with a regression test. The
+same audit fixed `GET /internal/merchant/options/:kind`, which read segment 3 (`options`); the TS
+edge route is dead code (never mounted in `merchant-back`), so the matrix does not call it, but the
+core route is now correct. The runner itself resolved `evidence.path` with only the collection
+variables, so a `{{walletId}}` URL threw `MISSING_VARIABLE: walletId` and aborted the matrix at 20
+rows; the path is resolved once with the fixture variables (`tools/live/evidence.test.ts`). Final
+run: **32/32 green** (health 5, guards 8, admin 5, merchant 7 — including the external link and
+payment reads, checkout 3, object storage 4) with exit 0.
 
 ## 6. Verification window
 

@@ -36,9 +36,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use pg_objstore::pgos1::{seal_pgos1, KekKeyring};
 use pg_objstore::sdk::{build_storage_key, validate_stage, StorageNamespace};
-use pg_objstore::{
-    BlobStore, BucketTier, FsBlobStore, RemoteMtlsBlobStore, StorageError,
-};
+use pg_objstore::{BlobStore, BucketTier, FsBlobStore, RemoteMtlsBlobStore, StorageError};
 
 use pg_report_engine::assets::{connector_mime, is_svg, StoredAsset};
 use pg_report_engine::diagnostics::{ReportDiagnostic, Severity, LAYER_ASSETS};

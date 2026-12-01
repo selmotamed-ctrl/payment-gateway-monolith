@@ -1007,15 +1007,23 @@ pub fn render_core_env(settings: &ObjectStorageSettings) -> BTreeMap<String, Str
             .unwrap_or("OBJECT_STORAGE_KEK_KEYRING");
         env.insert("OBJECT_STORAGE_KEK_REFERENCE".to_owned(), name.to_owned());
     }
+    // Every core gets the shared vault URL: a production core with no daemon URL now fails
+    // closed (the Rust `createBlobStore` parity guard), so omitting it for a plaintext test vault
+    // would 503 every storage route. TS emits http/https by the same flag (`hostPlanner.ts`).
+    let scheme = if settings.allow_insecure_http {
+        "http"
+    } else {
+        "https"
+    };
+    env.insert(
+        "OBJECT_STORAGE_DAEMON_URL".to_owned(),
+        format!(
+            "{scheme}://{}:{}",
+            bracketed(&settings.private_ip),
+            settings.port
+        ),
+    );
     if settings.require_mtls {
-        env.insert(
-            "OBJECT_STORAGE_DAEMON_URL".to_owned(),
-            format!(
-                "https://{}:{}",
-                bracketed(&settings.private_ip),
-                settings.port
-            ),
-        );
         env.insert(
             "OBJECT_STORAGE_TLS_CA_PATH".to_owned(),
             "shared/certs/internal-ca.crt".to_owned(),
@@ -2185,6 +2193,26 @@ mod tests {
             Some("true")
         );
         assert!(!env.values().any(|value| value.contains("secret:")));
+    }
+
+    #[test]
+    fn a_plaintext_vault_still_gives_every_core_the_daemon_url() {
+        let mut config = config();
+        config.object_storage.allow_insecure_http = true;
+        let settings = ObjectStorageSettings::resolve(&config);
+        let env = render_core_env(&settings);
+        assert_eq!(
+            env.get("OBJECT_STORAGE_DAEMON_URL").map(String::as_str),
+            Some("http://10.0.0.50:4095")
+        );
+        // The TLS material is not mounted when mTLS is off.
+        assert!(!env.contains_key("OBJECT_STORAGE_TLS_CA_PATH"));
+        assert!(!env.contains_key("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH"));
+        assert_eq!(
+            env.get("OBJECT_STORAGE_ALLOW_INSECURE_HTTP")
+                .map(String::as_str),
+            Some("true")
+        );
     }
 
     #[test]

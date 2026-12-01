@@ -90,9 +90,7 @@ use pg_compliance::incidents::{
 };
 use pg_domain_auth::{b64url, Principal};
 use pg_domain_gov::ApprovalSubjectType;
-use pg_objstore::{
-    build_storage_key, seal_pgos1, BlobStore, BucketTier, KekKeyring, StorageNamespace,
-};
+use pg_objstore::{build_storage_key, seal_pgos1, BucketTier, KekKeyring, StorageNamespace};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};

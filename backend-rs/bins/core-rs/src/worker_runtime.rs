@@ -50,7 +50,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use pg_config::Env;
-use pg_objstore::{BlobStore, FsBlobStore, KekKeyring, RemoteMtlsBlobStore, RemoteTlsConfig};
+use pg_objstore::{BlobStore, KekKeyring};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use tokio::runtime::{Builder, Runtime};
@@ -962,54 +962,42 @@ impl WorkerPorts {
     /// Builds the object-storage ports from `OBJECT_STORAGE_*`; every failure is a warning, never a boot
     /// error (the maintenance worker degrades to its DB-only operations).
     pub async fn from_env(env: &Env) -> Self {
-        // `OBJECT_STORAGE_ALLOW_INSECURE_HTTP`: a plaintext daemon URL is refused for a non-loopback
-        // host unless this is set, exactly like `createBlobStoreFromEnv`.
-        let allow_insecure = env
-            .get("OBJECT_STORAGE_ALLOW_INSECURE_HTTP")
-            .is_some_and(|raw| {
-                matches!(
-                    raw.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            });
-        let blob: Option<Arc<dyn BlobStore>> = match env.get_non_empty("OBJECT_STORAGE_DAEMON_URL")
+        // One selection for every path (`routes::object_store::plan`): a production or
+        // multi-node core without a daemon URL must not write to its own disk. The maintenance
+        // worker degrades to DB-only on a refusal instead of failing boot.
+        let settings = crate::routes::object_store::BlobStoreSettings {
+            daemon_url: env.get_non_empty("OBJECT_STORAGE_DAEMON_URL"),
+            ca_cert_path: env.get_non_empty("OBJECT_STORAGE_TLS_CA_PATH"),
+            client_cert_path: env.get_non_empty("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH"),
+            client_key_path: env.get_non_empty("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH"),
+            timeout_ms: env
+                .u64("OBJECT_STORAGE_DAEMON_TIMEOUT_MS", 30_000)
+                .unwrap_or(30_000),
+            root_dir: env.get_non_empty("OBJECT_STORAGE_ROOT_DIR"),
+            node_env: env.get_non_empty("NODE_ENV"),
+            core_node_count: env
+                .u64("CLUSTER_CORE_NODE_COUNT", 1)
+                .or_else(|_| env.u64("CORE_NODE_COUNT", 1))
+                .unwrap_or(1)
+                .max(1),
+            allow_insecure_http: env
+                .get("OBJECT_STORAGE_ALLOW_INSECURE_HTTP")
+                .is_some_and(|raw| {
+                    matches!(
+                        raw.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                }),
+        };
+        let blob: Option<Arc<dyn BlobStore>> = match crate::routes::object_store::open_with(
+            &settings,
+        )
+        .await
         {
-            Some(url) => {
-                let tls = RemoteTlsConfig {
-                    ca_cert_path: env.get_non_empty("OBJECT_STORAGE_TLS_CA_PATH"),
-                    client_cert_path: env.get_non_empty("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH"),
-                    client_key_path: env.get_non_empty("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH"),
-                    timeout_ms: env
-                        .u64("OBJECT_STORAGE_DAEMON_TIMEOUT_MS", 30_000)
-                        .unwrap_or(30_000),
-                };
-                let built = if allow_insecure {
-                    RemoteMtlsBlobStore::new_with_insecure_http(url.trim(), tls)
-                } else {
-                    RemoteMtlsBlobStore::new(url.trim(), tls)
-                };
-                match built {
-                    Ok(store) => Some(Arc::new(store)),
-                    Err(error) => {
-                        warn!(%error, "object storage: the daemon client could not be built");
-                        None
-                    }
-                }
-            }
-            None => {
-                match env.get_non_empty("OBJECT_STORAGE_ROOT_DIR") {
-                    Some(root) => match FsBlobStore::new(root).await {
-                        Ok(store) => Some(Arc::new(store)),
-                        Err(error) => {
-                            warn!(%error, "object storage: the local vault could not be opened");
-                            None
-                        }
-                    },
-                    None => {
-                        warn!("object storage: no daemon URL or root directory; maintenance runs DB-only");
-                        None
-                    }
-                }
+            Ok(store) => Some(store.into_arc()),
+            Err(error) => {
+                warn!(%error, "object storage: the store is unavailable; maintenance runs DB-only");
+                None
             }
         };
         let keyring = env

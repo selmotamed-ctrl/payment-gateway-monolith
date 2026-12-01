@@ -11,7 +11,7 @@
 
 ### 1.1 Why "Ported in Code" ≠ "Safe to Delete"
 
-As of 2026-12-01, the Rust workspace (`backend-rs/`) has ported the entire functional backend surface: all 9 server/daemon binaries build, 611 unique core routes and all 544 edge routes are mounted, all 28 background workers are registered, `pg-report-engine`/`pg-compliance`/`pg-office`/`pg-search`/`fake-rails-rs`/`backup-daemon-rs`/`object-storage-daemon-rs` are implemented, 53 Prisma-compatible migrations + 5 audit/log migrations live in `backend-rs/db/`, and 4,486+ workspace tests pass.
+As of 2026-12-01, the Rust workspace (`backend-rs/`) has ported the entire functional backend surface: all 9 server/daemon binaries build, 611 unique core routes and all 544 edge routes are mounted, all 28 background workers are registered, `pg-report-engine`/`pg-compliance`/`pg-office`/`pg-search`/`fake-rails-rs`/`backup-daemon-rs`/`object-storage-daemon-rs` are implemented, 53 Prisma-compatible migrations + 5 audit/log migrations live in `backend-rs/db/`, and 5,092+ workspace tests pass.
 
 However, a repository-wide static and operational audit shows that **deleting the TypeScript backend workspaces today would immediately break CI, release builds, documentation gates, unit tests, UAT Studio, `pgctl` itself, local/Codespaces startup, and unverified production assumptions**. Five concrete blocker classes must be closed in order before a single TS directory is removed:
 
@@ -94,7 +94,7 @@ Every utility script in `core-back/scripts/` must have an explicit Rust replacem
 | :--- | :--- | :--- | :--- |
 | `tools/parity/status.json` `audit/client-export` (2 rows) | Marked `todo` even though implemented; fixed 2026-12-01 (`0 todo`) | Unblocks `pgctl cutover` | **R0-T01 (done)** |
 | `backend-rs/PARITY.md:41` | Still claims "97 untyped `[extra]` keys remain" (contradicts `DEV-026` empty allow-list) | Documentation drift | **R0-T01** |
-| `tools/live` API-token row | 19/20 pass (`AUTHORITY_REQUIRED` vs `API_TOKEN_SCOPE_VIOLATION` on stale binary; fixed in `routes/mod.rs`) | Must be 20/20 green on release binary | **R1-T01** |
+| `tools/live` matrix | 32/32 pass on the release binaries (2026-12-01); the earlier 19/20 API-token row was a stale binary and is fixed in `routes/mod.rs` | Keep 32/32 green on every release binary | **R1-T01 (done)** |
 | `DEV-031` | `RusshTransport` tested only via scripted mock, never live `sshd` | High deployment risk | **R1-T06** |
 | `DEV-048` | `backup-daemon-rs` shells out to system `zstd` CLI | Document `zstd` host prerequisite in `pgctl preflight` / OS bootstrap | **R0-T03** |
 | `DEV-049` | `wal-g` / `barman` engines never tested on a live host | Must pass lab drill if those engines are supported | **R1-T05** |
@@ -565,7 +565,7 @@ Once Phase R8 passes, the single-codebase constraint is satisfied and Track E ev
 | 1 | **Accidental wire/mTLS break via blind rename** (renaming CN `admin-back` or `"core-back/notification-webhook/v1"`) | Medium | Critical | Enforce RD-07 allowlist; keep `tools/live/run.ts` + mTLS CN tests + golden webhook tests mandatory in CI | Revert commit immediately; re-run `tools/live/run.ts` and golden tests |
 | 2 | **Silent `core-back/` recreation** by `admin-front/scripts/extract-academy-content.ts` (`COMPAT_MIRROR`) | High (if missed) | Medium | Remove `COMPAT_MIRROR` in R4-T04 before R7 deletion; add CI check rejecting `core-back/` directory creation | Delete recreated dir and remove mirror code |
 | 3 | **Packaged `core-rs` fails to locate `db/migrations/` on production hosts** (`CARGO_MANIFEST_DIR` points to CI build runner path) | High (if missed) | High | Fix in R0-T06 (`share/db/` inside release tarball + exe-relative resolution); verify on a fresh clean VM in R1-T06 | Pass `--dir /opt/pg/current/share/db` or `PG_MIGRATIONS_DIR` |
-| 4 | **`pgctl cutover` blocked by stale `status.json`** (`2 todo` for `audit/client-export`) | Certain (today) | Medium | Fix in R0-T01 and enforce `parity-md.ts --check --strict` | Regenerate `status.json` + `PARITY.md` |
+| 4 | **`pgctl cutover` blocked by a stale `status.json`** (`2 todo` for `audit/client-export`) — fixed 2026-12-01 | Was certain | Medium | R0-T01 done; `parity-md.ts --check --strict` stays in CI | `status.json` + `PARITY.md` regenerated (0 todo) |
 | 5 | **CI `tests-workspace` fails after deleting `core-back/`** due to 3 `tests/unit/*.test.ts` imports | Certain (if missed) | High | Decouple all 3 unit tests + `academy-live.ts` in R4-T03 before R6 | Revert deletion PR; complete R4-T03 |
 | 6 | **CI `design` fails on 989 missing TS frontmatter paths** in `scripts/project-design/build.ts` | Certain (if missed) | High | Rewrite `build.ts` + all 53 parts in R5 before R7 | Complete R5 before running R7 |
 | 7 | **Tag push to `.github/workflows/release.yml` fails** because `gates` still runs `cd core-back && bun install` | Certain (if missed) | High | Update `release.yml` in R6-T02 and dry-run tag before R7 | Patch `release.yml` and push new tag |

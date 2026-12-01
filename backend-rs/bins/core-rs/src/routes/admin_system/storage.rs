@@ -14,7 +14,7 @@
 
 use ntex::web::HttpRequest;
 use pg_http::ApiError;
-use pg_objstore::{BlobHealthReport, BlobStore, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig};
+use pg_objstore::BlobHealthReport;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -93,72 +93,28 @@ fn health_value(report: BlobHealthReport) -> Value {
         .unwrap_or_else(|_| unavailable_health("The blob store health probe failed"))
 }
 
-fn env_trimmed(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
-fn env_flag(key: &str) -> bool {
-    std::env::var(key).ok().is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
-fn node_count() -> u64 {
-    std::env::var("CLUSTER_CORE_NODE_COUNT")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(1)
-}
-
-fn remote_tls_config() -> RemoteTlsConfig {
-    RemoteTlsConfig {
-        ca_cert_path: env_trimmed("OBJECT_STORAGE_TLS_CA_PATH"),
-        client_cert_path: env_trimmed("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH"),
-        client_key_path: env_trimmed("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH"),
-        timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(30_000),
-    }
-}
-
-/// `createBlobStore(...).healthCheck()` of `lib/objectStorageSdk/blobStore.ts`. It mirrors the
-/// store selection of the upload/download paths: mTLS daemon, then the local filesystem store in
-/// development only, otherwise the documented unavailable store.
+/// `createBlobStore(...).healthCheck()` of `lib/objectStorageSdk/blobStore.ts`, through the one
+/// shared selection (`routes::object_store`). The probe must judge the same store the upload and
+/// download paths use: a production or multi-node core without a daemon URL reports unavailable
+/// instead of a healthy local vault.
 async fn storage_health() -> Value {
-    if let Some(url) = env_trimmed("OBJECT_STORAGE_DAEMON_URL") {
-        let tls = remote_tls_config();
-        let store = if env_flag("OBJECT_STORAGE_ALLOW_INSECURE_HTTP") {
-            RemoteMtlsBlobStore::new_with_insecure_http(&url, tls)
-        } else {
-            RemoteMtlsBlobStore::new(&url, tls)
-        };
-        return match store {
-            Ok(store) => health_value(store.health_check().await),
-            Err(error) => unavailable_store("REMOTE_MTLS", &url, &error.to_string()),
-        };
-    }
-    if node_count() > 1 {
-        return unavailable_health(
-            "OBJECT_STORAGE_DAEMON_URL_REQUIRED: shared storage is mandatory on a multi-node core",
-        );
-    }
-    if std::env::var("NODE_ENV").as_deref() == Ok("production") {
-        return unavailable_health("OBJECT_STORAGE_DAEMON_URL is not configured");
-    }
-    let root = env_trimmed("OBJECT_STORAGE_ROOT_DIR")
-        .unwrap_or_else(|| "/tmp/pg-object-storage-dev".to_owned());
-    match FsBlobStore::new(root.clone()).await {
-        Ok(store) => health_value(store.health_check().await),
-        Err(error) => unavailable_store("FS_LOCAL", &root, &error.to_string()),
+    let settings = crate::routes::object_store::BlobStoreSettings::from_process_env();
+    let location = settings
+        .daemon_url
+        .clone()
+        .or_else(|| settings.root_dir.clone())
+        .unwrap_or_else(|| "unavailable".to_owned());
+    match crate::routes::object_store::open_with(&settings).await {
+        Ok(store) => health_value(store.into_arc().health_check().await),
+        Err(error) => match error.refusal() {
+            crate::routes::object_store::BlobStoreRefusal::NotConfigured => {
+                unavailable_health(crate::routes::object_store::NOT_CONFIGURED)
+            }
+            crate::routes::object_store::BlobStoreRefusal::MultiNode => {
+                unavailable_health(crate::routes::object_store::MULTI_NODE_REQUIRED)
+            }
+            _ => unavailable_store("REMOTE_MTLS", &location, error.message()),
+        },
     }
 }
 

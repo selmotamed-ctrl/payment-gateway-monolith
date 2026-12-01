@@ -47,7 +47,8 @@ OBJECT_STORAGE_NODE in deploy/deploy.env so all services read and write to the s
 server.";
 
 /// `createBlobStore`'s production plaintext refusal (`blobStore.ts:513-514`).
-pub const INSECURE_HTTP_FORBIDDEN: &str = "OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN: the shared vault \
+pub const INSECURE_HTTP_FORBIDDEN: &str =
+    "OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN: the shared vault \
 must use mTLS in production. Set OBJECT_STORAGE_ALLOW_INSECURE_HTTP=true only for an explicitly \
 isolated local test deployment.";
 
@@ -285,7 +286,10 @@ pub async fn open_with(
     settings: &BlobStoreSettings,
 ) -> Result<ConfiguredStore, BlobStoreUnavailable> {
     match plan(settings) {
-        BlobStorePlan::Remote { url } => remote_store(settings, &url).map(ConfiguredStore::Remote),
+        BlobStorePlan::Remote { url } => {
+            let store = remote_store(settings, &url)?;
+            Ok(ConfiguredStore::Remote(store))
+        }
         BlobStorePlan::Local { root } => match FsBlobStore::new(root).await {
             Ok(store) => Ok(ConfiguredStore::Local(store)),
             Err(error) => Err(BlobStoreUnavailable::new(
@@ -369,32 +373,30 @@ fn env_flag(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pg_objstore::BucketTier;
 
-    fn sample(daemon_url: Option<&str>, node_env: Option<&str>, nodes: u64) -> BlobStoreSettings {
+    fn settings(daemon: Option<&str>, env: Option<&str>, nodes: u64) -> BlobStoreSettings {
         BlobStoreSettings {
-            daemon_url: daemon_url.map(str::to_owned),
-            node_env: node_env.map(str::to_owned),
+            daemon_url: daemon.map(str::to_owned),
+            node_env: env.map(str::to_owned),
             core_node_count: nodes,
             ..BlobStoreSettings::default()
         }
     }
 
     fn temp_root(name: &str) -> String {
+        let unique = uuid::Uuid::new_v4();
         std::env::temp_dir()
-            .join(format!("pg-objstore-select-{name}-{}", uuid::Uuid::new_v4()))
+            .join(format!("pg-objstore-select-{name}-{unique}"))
             .to_string_lossy()
             .into_owned()
     }
 
     #[tokio::test]
     async fn production_without_a_daemon_refuses_a_local_vault() {
-        assert_eq!(
-            plan(&sample(None, Some("production"), 1)),
-            BlobStorePlan::Unavailable
-        );
-        let error = open_with(&sample(None, Some("production"), 1))
-            .await
-            .expect_err("production must refuse the local fallback");
+        let configured = settings(None, Some("production"), 1);
+        assert_eq!(plan(&configured), BlobStorePlan::Unavailable);
+        let error = open_with(&configured).await.expect_err("must refuse");
         assert_eq!(error.refusal(), BlobStoreRefusal::NotConfigured);
         assert!(error.message().starts_with(NOT_CONFIGURED));
         assert!(error.is_not_configured());
@@ -403,89 +405,70 @@ mod tests {
     #[tokio::test]
     async fn production_never_creates_the_local_root() {
         let root = temp_root("production");
-        let mut expected = sample(None, Some("production"), 1);
-        expected.root_dir = Some(root.clone());
-        let error = open_with(&expected)
-            .await
-            .expect_err("production must not open the local vault");
+        let mut configured = settings(None, Some("production"), 1);
+        configured.root_dir = Some(root.clone());
+        let error = open_with(&configured).await.expect_err("must refuse");
         assert_eq!(error.refusal(), BlobStoreRefusal::NotConfigured);
-        assert!(
-            !std::path::Path::new(&root).exists(),
-            "a refused selection must not create {root}"
-        );
+        assert!(!std::path::Path::new(&root).exists());
     }
 
     #[tokio::test]
     async fn multi_node_without_a_daemon_refuses_a_local_vault() {
-        match plan(&sample(None, Some("development"), 3)) {
+        let configured = settings(None, Some("development"), 3);
+        match plan(&configured) {
             BlobStorePlan::Refused { refusal, message } => {
                 assert_eq!(refusal, BlobStoreRefusal::MultiNode);
                 assert!(message.starts_with("OBJECT_STORAGE_DAEMON_URL_REQUIRED"));
             }
             other => panic!("multi-node must be refused, got {other:?}"),
         }
-        let error = open_with(&sample(None, Some("development"), 2))
-            .await
-            .expect_err("multi-node must refuse the local fallback");
+        let development = settings(None, Some("development"), 2);
+        let error = open_with(&development).await.expect_err("must refuse");
         assert_eq!(error.refusal(), BlobStoreRefusal::MultiNode);
         // A multi-node production core is a multi-node refusal, not the unavailable store.
-        let error = open_with(&sample(None, Some("production"), 2))
-            .await
-            .expect_err("multi-node production must refuse");
+        let production = settings(None, Some("production"), 2);
+        let error = open_with(&production).await.expect_err("must refuse");
         assert_eq!(error.refusal(), BlobStoreRefusal::MultiNode);
     }
 
     #[test]
     fn development_without_a_daemon_uses_the_configured_local_root() {
-        let mut expected = sample(None, None, 1);
-        expected.root_dir = Some("/srv/pg-object-storage-dev".to_owned());
-        assert_eq!(
-            plan(&expected),
-            BlobStorePlan::Local {
-                root: "/srv/pg-object-storage-dev".to_owned()
-            }
-        );
+        let mut configured = settings(None, None, 1);
+        configured.root_dir = Some("/srv/pg-object-storage-dev".to_owned());
+        let expected = BlobStorePlan::Local {
+            root: "/srv/pg-object-storage-dev".to_owned(),
+        };
+        assert_eq!(plan(&configured), expected);
 
         // `NODE_ENV=test` is a development value, not production.
-        assert_eq!(
-            plan(&sample(None, Some("test"), 1)),
-            BlobStorePlan::Local {
-                root: DEV_ROOT.to_owned()
-            }
-        );
+        let test_env = settings(None, Some("test"), 1);
+        let expected = BlobStorePlan::Local {
+            root: DEV_ROOT.to_owned(),
+        };
+        assert_eq!(plan(&test_env), expected);
+
         // An empty root falls back to the documented development directory.
-        let mut blank = sample(None, Some("development"), 1);
+        let mut blank = settings(None, Some("development"), 1);
         blank.root_dir = Some("   ".to_owned());
-        assert_eq!(
-            plan(&blank),
-            BlobStorePlan::Local {
-                root: DEV_ROOT.to_owned()
-            }
-        );
+        assert_eq!(plan(&blank), expected);
     }
 
     #[test]
     fn the_daemon_url_wins_over_a_local_root() {
-        let mut expected = sample(Some("https://obj-1:4095"), Some("production"), 4);
-        expected.root_dir = Some("/tmp/local-should-not-be-used".to_owned());
-        assert_eq!(
-            plan(&expected),
-            BlobStorePlan::Remote {
-                url: "https://obj-1:4095".to_owned()
-            }
-        );
+        let mut configured = settings(Some("https://obj-1:4095"), Some("production"), 4);
+        configured.root_dir = Some("/tmp/local-should-not-be-used".to_owned());
+        let expected = BlobStorePlan::Remote {
+            url: "https://obj-1:4095".to_owned(),
+        };
+        assert_eq!(plan(&configured), expected);
         // The same in development and with surrounding whitespace.
-        assert_eq!(
-            plan(&sample(Some("  https://obj-1:4095  "), None, 1)),
-            BlobStorePlan::Remote {
-                url: "https://obj-1:4095".to_owned()
-            }
-        );
+        let padded = settings(Some("  https://obj-1:4095  "), None, 1);
+        assert_eq!(plan(&padded), expected);
     }
 
     #[test]
-    fn production_refuses_a_plaintext_daemon_url_unless_explicitly_allowed() {
-        let insecure = sample(Some("http://10.10.14.10:4095"), Some("production"), 1);
+    fn production_refuses_a_plaintext_daemon_url_unless_allowed() {
+        let insecure = settings(Some("http://10.10.14.10:4095"), Some("production"), 1);
         match plan(&insecure) {
             BlobStorePlan::Refused { refusal, message } => {
                 assert_eq!(refusal, BlobStoreRefusal::InsecureHttp);
@@ -497,48 +480,39 @@ mod tests {
             allow_insecure_http: true,
             ..insecure
         };
-        assert!(matches!(
-            plan(&opted_in),
-            BlobStorePlan::Remote { ref url } if url.as_str() == "http://10.10.14.10:4095"
-        ));
+        let expected = BlobStorePlan::Remote {
+            url: "http://10.10.14.10:4095".to_owned(),
+        };
+        assert_eq!(plan(&opted_in), expected);
         // Development may use a plaintext daemon (the store still restricts it to loopback).
-        assert!(matches!(
-            plan(&sample(Some("http://127.0.0.1:4095"), None, 1)),
-            BlobStorePlan::Remote { .. }
-        ));
+        let development = settings(Some("http://127.0.0.1:4095"), None, 1);
+        assert!(matches!(plan(&development), BlobStorePlan::Remote { .. }));
     }
 
     #[tokio::test]
     async fn the_selected_store_round_trips_a_development_blob() {
         let root = temp_root("round-trip");
-        let mut expected = sample(None, Some("development"), 1);
-        expected.root_dir = Some(root.clone());
-        let store = open_with(&expected).await.expect("local store");
+        let mut configured = settings(None, Some("development"), 1);
+        configured.root_dir = Some(root.clone());
+        let store = open_with(&configured).await.expect("local store");
         assert!(!store.is_remote());
         let store = store.into_arc();
-        store
-            .put(BucketTier::Hot, "check/evidence.bin", b"evidence")
-            .await
-            .expect("write");
-        let bytes = store
-            .read_bytes(BucketTier::Hot, "check/evidence.bin")
-            .await
-            .expect("read");
-        assert_eq!(bytes, b"evidence".to_vec());
+        let written = store.put(BucketTier::Hot, "check/evidence.bin", b"evidence");
+        written.await.expect("write");
+        let read = store.read_bytes(BucketTier::Hot, "check/evidence.bin");
+        assert_eq!(read.await.expect("read"), b"evidence".to_vec());
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn a_daemon_url_builds_the_remote_store_without_dialling() {
         // HTTP on loopback is the development daemon form a local test deployment uses.
-        let store = open_with(&sample(Some("http://127.0.0.1:4095"), None, 1))
-            .await
-            .expect("remote store");
+        let configured = settings(Some("http://127.0.0.1:4095"), None, 1);
+        let store = open_with(&configured).await.expect("remote store");
         assert!(store.is_remote());
         // A malformed URL is a configuration refusal, never a silent local fallback.
-        let error = open_with(&sample(Some("not a url"), None, 1))
-            .await
-            .expect_err("a malformed daemon URL must not fall back to local disk");
+        let broken = settings(Some("not a url"), None, 1);
+        let error = open_with(&broken).await.expect_err("no local fallback");
         assert_eq!(error.refusal(), BlobStoreRefusal::Misconfigured);
     }
 
@@ -546,14 +520,10 @@ mod tests {
     fn node_environment_names_test_explicitly() {
         assert_eq!(node_environment(None), NodeEnvironment::Development);
         assert_eq!(node_environment(Some("")), NodeEnvironment::Development);
-        assert_eq!(
-            node_environment(Some("development")),
-            NodeEnvironment::Development
-        );
+        let development = node_environment(Some("development"));
+        assert_eq!(development, NodeEnvironment::Development);
         assert_eq!(node_environment(Some("test")), NodeEnvironment::Test);
-        assert_eq!(
-            node_environment(Some(" Production ")),
-            NodeEnvironment::Production
-        );
+        let production = node_environment(Some(" Production "));
+        assert_eq!(production, NodeEnvironment::Production);
     }
 }

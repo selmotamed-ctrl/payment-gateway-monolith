@@ -7,16 +7,16 @@
 //! `storage_object_access_logs` row for every decision.
 //!
 //! The control-plane columns are read from the core pool; blob bytes come from the shared vault
-//! (`OBJECT_STORAGE_DAEMON_URL`, mTLS) or the local filesystem store. Neither the storage key nor a
+//! (`OBJECT_STORAGE_DAEMON_URL`, mTLS) or, on a single-process development/test core only, the
+//! local filesystem store. A production or multi-node core without a daemon URL is refused by
+//! `routes::object_store::plan` rather than reading this node's disk. Neither the storage key nor a
 //! wrapped key ever appears in a response or a log line; a failure becomes the same
 //! `503 STORAGE_OBJECT_UNAVAILABLE` envelope the SDK produces.
 
 #![forbid(unsafe_code)]
 
 use pg_domain_auth::Principal;
-use pg_objstore::{
-    decrypt_pgos1, BlobStore, BucketTier, KekKeyring, ObjectCryptoMetadata, StorageNamespace,
-};
+use pg_objstore::{decrypt_pgos1, BucketTier, KekKeyring, ObjectCryptoMetadata, StorageNamespace};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;

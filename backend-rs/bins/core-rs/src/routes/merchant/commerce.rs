@@ -397,7 +397,8 @@ pub fn options_kind<'a>(
                     "payment:read",
                 ],
             )?;
-            let kind = path_segment(request, 3)
+            // `/internal/merchant/options/:kind`: the kind is segment 4 (`options` is 3).
+            let kind = path_segment(request, 4)
                 .ok_or_else(|| ApiError::new(400, "UNKNOWN_OPTION_KIND", "Unknown option kind"))?
                 .to_owned();
             Ok((principal, merchant_id, kind))
@@ -1698,6 +1699,15 @@ pub fn dispute_attachment_content<'a>(
 // External API reads
 // ---------------------------------------------------------------------------------------------
 
+/// The resource segment of an external API route (`.../external/links/:key`,
+/// `.../external/payments/:reference`): `/internal/merchant/external/<resource>/<value>` splits
+/// into `["", "internal", "merchant", "external", "<resource>", "<value>"]`, so the value is
+/// segment 5 (the earlier copy read segment 4, i.e. the literal `links`/`payments`, and every
+/// external read answered `PAYMENT_LINK_NOT_FOUND`).
+fn external_resource_segment(request: &HttpRequest) -> Option<&str> {
+    path_segment(request, 5).filter(|value| !value.is_empty())
+}
+
 /// `GET /internal/merchant/external/links/:key`.
 pub fn external_link<'a>(
     state: &'a AppState,
@@ -1709,7 +1719,7 @@ pub fn external_link<'a>(
         let result = (|| {
             let (principal, merchant_id) = require_merchant_principal(principal)?;
             assert_merchant_authority(principal, &["link:read", "link:write"])?;
-            let key = path_segment(request, 4)
+            let key = external_resource_segment(request)
                 .ok_or_else(link_not_found)?
                 .to_owned();
             Ok((principal, merchant_id, key))
@@ -1767,7 +1777,7 @@ pub fn external_payment<'a>(
         let result = (|| {
             let (principal, merchant_id) = require_merchant_principal(principal)?;
             assert_merchant_authority(principal, &["payment:read"])?;
-            let reference = path_segment(request, 4)
+            let reference = external_resource_segment(request)
                 .ok_or_else(|| {
                     ApiError::new(
                         404,
@@ -1836,6 +1846,30 @@ mod tests {
         assert!(item.get("subtitle").is_none());
         let item = option_item("id-1", "Name", Some("ACTIVE".to_owned()));
         assert_eq!(item["subtitle"], "ACTIVE");
+    }
+
+    #[test]
+    fn the_options_route_reads_the_kind_at_the_fifth_segment() {
+        let request = ntex::web::test::TestRequest::get()
+            .uri("/internal/merchant/options/applications")
+            .to_http_request();
+        assert_eq!(path_segment(&request, 4), Some("applications"));
+    }
+
+    #[test]
+    fn an_external_route_reads_its_resource_at_the_sixth_segment() {
+        let request = ntex::web::test::TestRequest::get()
+            .uri("/internal/merchant/external/links/pl_shadow")
+            .to_http_request();
+        assert_eq!(external_resource_segment(&request), Some("pl_shadow"));
+        let request = ntex::web::test::TestRequest::get()
+            .uri("/internal/merchant/external/payments/LSHADOW-0001")
+            .to_http_request();
+        assert_eq!(external_resource_segment(&request), Some("LSHADOW-0001"));
+        let request = ntex::web::test::TestRequest::get()
+            .uri("/internal/merchant/external/links/")
+            .to_http_request();
+        assert_eq!(external_resource_segment(&request), None);
     }
 
     #[test]

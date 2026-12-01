@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DEFAULT_WRITE_DIR,
   assertWriteGuards,
   captureValue,
   compareWriteResults,
@@ -204,7 +205,7 @@ describe("write replay runner", () => {
   });
 
   test("loads the shipped template scenario", () => {
-    const loaded = loadWriteScenario("backend-rs/tests/parity-fixtures/writes");
+    const loaded = loadWriteScenario(DEFAULT_WRITE_DIR);
     expect(loaded.name).toBe("checkout otp happy path");
     expect(loaded.steps.length).toBe(3);
     expect(loaded.dbRules?.tables?.payment_attempts?.keys).toEqual([

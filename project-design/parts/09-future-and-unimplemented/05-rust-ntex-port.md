@@ -3,8 +3,8 @@ id: future.rust-ntex-port
 title: Backend Port to Rust on ntex (Future)
 status: partial
 confidence: high
-last_verified: 2026-11-30
-verified_against: 4fb4c9dc+working-tree
+last_verified: 2026-12-01
+verified_against: 3bb236a3+working-tree
 code:
   - backend-rs/Cargo.toml
   - backend-rs/crates/pg-config
@@ -89,6 +89,7 @@ tests:
   - backend-rs/bins/core-rs/src/seed/
   - backend-rs/bins/core-rs/src/migrate/
   - backend-rs/bins/core-rs/src/cli/
+  - backend-rs/bins/core-rs/src/routes/object_store.rs
   - backend-rs/bins/core-rs/src/worker_runtime.rs
   - backend-rs/bins/core-rs/src/worker_transports.rs
   - backend-rs/db/migrations
@@ -122,12 +123,13 @@ gaps:
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-12-01): **5,079 tests pass / 3 skipped / 0 failed**;
+Current Rust tree (verified 2026-12-01): **5,092 tests pass / 3 skipped / 0 failed**;
 `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean,
 the nine binaries build, and the
 codegen/route-inventory/golden/seed-snapshot/report-transcript/parity `--check` gates pass. A live
-shadow run (scratch schema, four servers + object daemon) is 19/20 green; the remaining row was a
-stale binary and the source is fixed.
+shadow run on the release binaries (scratch PostgreSQL 18 schema 47, Redis, four servers + the
+object-storage daemon) is **32/32 green** across health, guards, admin, merchant, checkout and
+object-storage families (2026-12-01); the rows stay `ported` in the ledger until a real cutover.
 
 - **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 607 error
   groups, 1,232 call sites, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131
@@ -137,14 +139,16 @@ stale binary and the source is fixed.
   PGBKv2 and Redis messages; baselines BL-1/BL-2; mimalloc; `WORKER_DISABLED` in the TS core; real
   mTLS proven with the internal CA.
 - **P1 object-storage daemon complete.** All six `/v1/*` routes, `fsck`, ntex/rustls mTLS with peer
-  CN/SAN authorization, bounded bodies and TS error bodies.
+  CN/SAN authorization, bounded bodies and TS error bodies. The core request paths, worker and
+  monitor share one `createBlobStore` port: a production or multi-node core without
+  `OBJECT_STORAGE_DAEMON_URL` is refused (503/worker degrade) instead of writing to local disk.
 - **P2 edges complete.** `checkout-edge` 19/19 routes (179 tests), `merchant-edge` 106/106 (153
   tests), `admin-edge` 419/419 + sandbox catch-all (102 tests): mTLS pools, contract translation,
   uploads/limits, sandbox mirror, SSE and raw inbound compression.
 - **P4 complete.** `core-rs` mounts **611 unique inventory routes** (all GETs and the write
   surface), with `routes-policy.json` generated from the table and
   `bins/core-rs/tests/inventory_parity.rs` proving every mounted route exists in the TypeScript
-  inventory. The generated per-route ledger reports 1,152 `ported`, 0 `deferred`, 0 `scaffold`,
+  inventory. The generated per-route ledger reports 1,154 `ported`, 0 `deferred`, 0 `scaffold`,
   0 `todo` and 0 `live-rs` (no deployed Rust release yet; the live shadow is evidence, not a release).
 - **P5 money-path HTTP routes mounted.** `pg-guard` (22-stage guard transaction, form/screening/
   AML/velocity, 69 tests), `pg-flow-engine` (157 tests), `pg-ledger` (36 + 15 live tests),
@@ -206,7 +210,7 @@ stale binary and the source is fixed.
   the multi-host lab run remain.
 
 Verification on this tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --
--D warnings`; `cargo nextest run --workspace` (5,079 passed, 3 skipped) with live PostgreSQL 18 and
+-D warnings`; `cargo nextest run --workspace` (5,092 passed, 3 skipped) with live PostgreSQL 18 and
 Redis; `cargo test --workspace --doc`; `cargo build --release --workspace`; codegen, route
 inventory, golden, seed snapshot, report transcript and per-route parity `--check`;
 `cargo deny check`; `bun scripts/project-design/build.ts --check`; `git diff --check`.

@@ -48,10 +48,12 @@
 //!
 //! ## Object storage
 //!
-//! `RemoteMtlsBlobStore` (mTLS daemon) or `FsBlobStore` is selected by `OBJECT_STORAGE_DAEMON_URL`,
-//! exactly like the read helper of `admin_extras/storage.rs`; the `pgos1` envelope and keyring come
-//! from `pg_objstore` (no crypto is reimplemented here). Bytes, storage keys, SHA-256 values and
-//! evidence filenames never enter a log line, an audit row or an error message.
+//! `RemoteMtlsBlobStore` (mTLS daemon) or `FsBlobStore` is selected by the shared
+//! `routes::object_store::plan` (the same selection the read helpers use); the `pgos1` envelope and
+//! keyring come from `pg_objstore` (no crypto is reimplemented here). A production or multi-node
+//! core without `OBJECT_STORAGE_DAEMON_URL` is refused instead of staging evidence on local disk.
+//! Bytes, storage keys, SHA-256 values and evidence filenames never enter a log line, an audit row
+//! or an error message.
 //!
 //! ## Documented deferrals (reported as deviation candidates)
 //!

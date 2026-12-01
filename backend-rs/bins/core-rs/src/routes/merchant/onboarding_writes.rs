@@ -75,7 +75,7 @@ use pg_http::limits::RAW_KYB_DOCUMENT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, RateClass, ScopeRule};
 use pg_objstore::pgos1::{self, KekKeyring};
 use pg_objstore::sdk::{build_storage_key, ConfidentialityTier, StorageNamespace};
-use pg_objstore::{is_executable, BlobStore, BucketTier};
+use pg_objstore::{is_executable, BucketTier};
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};

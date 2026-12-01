@@ -14,6 +14,7 @@ ignore = [
   { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is a thin wrapper over rustls-pki-types; migrate when pg-mtls is next touched" },
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained but not vulnerable; time/jiff migration is a separate change" },
   { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained; Libya has no DST today and the fixed offset is recorded in DEV-022" },
+  { id = "RUSTSEC-2026-0620", reason = "the only remaining curve25519-dalek 4.x consumer is age -> x25519-dalek (x-only Montgomery multiplication, which the advisory says is unaffected); ed25519-dalek already uses 5.1.0, and the AVX-512 backend is never enabled (stable build, no target-cpu=native, no backend cfg)" },
 ]
 
 [licenses]

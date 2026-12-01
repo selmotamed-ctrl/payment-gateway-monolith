@@ -1014,8 +1014,11 @@ async fn one_thousand_concurrent_confirms_settle_the_slot_exactly_once() {
     for _ in 0..CONCURRENT_CONFIRMS {
         let engine = engine.clone();
         tasks.push(tokio::spawn(async move {
+            // The checkout API always uses the atomic AUTHORIZING claim; without it every racer
+            // may run SUBMIT after a no-op transition. Losers return the persisted in-flight
+            // state, exactly like the TypeScript `persistedStateOnConflict`.
             engine
-                .confirm("attempt-1", &otp("123456"), ConfirmOptions::default())
+                .confirm("attempt-1", &otp("123456"), ConfirmOptions::claimed(None))
                 .await
         }));
     }
@@ -1023,8 +1026,23 @@ async fn one_thousand_concurrent_confirms_settle_the_slot_exactly_once() {
     for task in tasks {
         match task.await.expect("task") {
             Ok(result) => {
-                assert_eq!(result.status, PaymentStatus::Succeeded);
-                successes += 1;
+                assert!(
+                    matches!(
+                        result.status,
+                        PaymentStatus::Succeeded
+                            | PaymentStatus::Authorizing
+                            | PaymentStatus::Verifying
+                            | PaymentStatus::Unknown
+                    ),
+                    "a concurrent confirm must return Succeeded or the persisted in-flight state, \
+                     got {:?} (canonical_error={:?}, substatus={:?})",
+                    result.status,
+                    result.canonical_error,
+                    result.substatus
+                );
+                if result.status == PaymentStatus::Succeeded {
+                    successes += 1;
+                }
             }
             Err(error) => assert_eq!(error.code, "ATTEMPT_FINALIZE_CONFLICT", "{error}"),
         }

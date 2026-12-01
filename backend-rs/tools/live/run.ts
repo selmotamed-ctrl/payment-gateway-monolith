@@ -1172,12 +1172,15 @@ const requirementsMissing = (
 ): string[] =>
   (request.requires ?? []).filter((name) => variables[name] === undefined);
 
-const evidenceBase = (request: LiveRequest): RequestEvidence => ({
+export const evidenceBase = (request: LiveRequest): RequestEvidence => ({
   id: request.id,
   family: request.family,
   description: request.description,
   method: request.method,
-  path: new URL(resolveVariables(request.url, { ...LIVE_COLLECTION.variables })).pathname,
+  // The real path is resolved with the fixture variables at the top of `runRequest`; resolving
+  // here with only the collection variables threw `MISSING_VARIABLE` for `{{walletId}}`/`{{attemptId}}`
+  // URLs before the request could run.
+  path: request.url,
   url: request.url,
   tls: request.tls,
   expectedStatus: Array.isArray(request.expect.status)
@@ -2029,4 +2032,6 @@ const main = async (): Promise<void> => {
   process.exitCode = await run(args);
 };
 
-await main();
+if (import.meta.main) {
+  await main();
+}

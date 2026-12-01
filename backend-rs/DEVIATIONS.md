@@ -38,7 +38,7 @@ build-environment or internal-representation choices.
 - Date / task: 2026-11-28 / P0/P1; rewritten 2026-11-29
 - TS source: `core-back/api/**`, edges, fake rails, backup daemon.
 - What the plan said: each route registered through the policy macro.
-- What Rust does: `tools/parity/status.json` reports 1,152 ported and 0 deferred routes with none
+- What Rust does: `tools/parity/status.json` reports 1,154 ported and 0 deferred routes with none
   scaffold or todo. Every core route is registered through `pg_http::policy::Policy` (the edges use
   their own route tables). A path outside the inventory answers the same `404 Cannot <METHOD>
   <path>` page as Express; the old prefix-based `501 NOT_IMPLEMENTED_ROUTE` fallback was removed.
@@ -253,7 +253,7 @@ build-environment or internal-representation choices.
 - Date / task: 2026-11-28 / P0-T10; rewritten 2026-11-29
 - What Rust does: `tools/parity/parity-md.ts` maps every route in the TS inventory to
   `live-rs|ported|scaffold|deferred|todo` from `tools/parity/status.json` and fails if a status is
-  missing or the markdown is stale. The current ledger is 1,152 ported, 0 deferred, 0 scaffold and
+  missing or the markdown is stale. The current ledger is 1,154 ported, 0 deferred, 0 scaffold and
   0 todo; no route is `live-rs` because nothing is deployed yet. The hand-written `PARITY.md`
   remains the narrative.
 - Item / approval: n/a — tooling.
@@ -864,7 +864,7 @@ build-environment or internal-representation choices.
 - What Rust does: gateway AI transcript/spec verify/import, credential/route probes, report asset
   ZIPs, XSD authoring/compile/simulate, regulatory XML/XLSX/DOCX output, the mock gateway and the
   derived `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` sample contexts are all mounted;
-  `tools/parity/status.json` reports 1,152 ported routes and 0 deferred. The stored `SCHEMA` sample
+  `tools/parity/status.json` reports 1,154 ported routes and 0 deferred. The stored `SCHEMA` sample
   and the derived sources answer the same payloads as TS; `SERVER_PDF` answers the same TS 501 for
   that mode.
 - Item / approval: n/a — a refused authoring request changes no money, case or audit state.
@@ -1073,10 +1073,36 @@ build-environment or internal-representation choices.
   link the adjustment; a WON chargeback is not booked by the Sandbox route (remaining gap).
 - Item / approval: n/a — same money semantics; the worker still has its own copy of the netting SQL.
 
+## DEV-113 curve25519-dalek 4.x remains through age (RUSTSEC-2026-0620)
+- Date / task: 2026-12-01 / dependency audit
+- TS source: n/a (Rust dependency graph; TS uses `node:crypto`).
+- What Rust does: `ed25519-dalek` (via `jsonwebtoken`/`russh`) now resolves to
+  `curve25519-dalek` 5.1.0, which fixes RUSTSEC-2026-0620. The only remaining 4.1.3 consumer is
+  `age` 0.11.5 → `x25519-dalek` 2.0.1, which uses x-only Montgomery multiplication — the advisory
+  states that path is unaffected. `age` 0.12 would pull `x25519-dalek` 3 but also a newer `kem`
+  crate that conflicts with the pinned `ml-kem`/`kem` versions in the tree, so the upgrade is a
+  separate dependency change. The AVX-512 backend is never enabled (stable build, no
+  `-C target-cpu=native`, no backend cfg). `deny.toml` records the advisory with this reason.
+- Item / approval: n/a — no behaviour change; revisit when `age`/`kem` versions align.
+
+## DEV-114 Object storage is refused per request, not at boot
+- Date / task: 2026-12-01 / S-SEC/S-OPS object-storage guard
+- TS source: `core-back/lib/objectStorageSdk/blobStore.ts:509-555` (`createBlobStore` throws at
+  store construction; the SDK builds it once per process).
+- What Rust does: `routes/object_store.rs::plan` implements the same precedence and refusals, but the
+  routes call it per request (`configured_blob_store`/`open_with`) and answer the documented 503
+  body instead of failing process boot. The worker runtime and the object-storage monitor degrade to
+  DB-only / an unhealthy probe. `CORE_NODE_COUNT` is accepted when `CLUSTER_CORE_NODE_COUNT` is
+  absent; `NODE_ENV`/flag comparisons are trimmed and case-insensitive (can only widen the guard);
+  a node count of 0/NaN is treated as 1. The deploy plan now always emits
+  `OBJECT_STORAGE_DAEMON_URL` (http/https by `OBJECT_STORAGE_ALLOW_INSECURE_HTTP`), matching TS.
+- Item / approval: n/a — same refusal, earlier per request; no local fallback on a production or
+  multi-node core.
+
 ## Deviation audit (2026-11-29)
 
-Every section above was checked against the current tree and the TS/design source. The file has 109
-sections for 108 IDs: DEV-059..DEV-062 have no section, and DEV-090 is used twice (synthetic-seeder
+Every section above was checked against the current tree and the TS/design source. The file has 111
+sections for 110 IDs: DEV-059..DEV-062 have no section, and DEV-090 is used twice (synthetic-seeder
 enrichment and the KYB byte source); the single DEV-090 row below covers both. `Status` is `closed`
 when the claim is resolved or correctly recorded, `open` when a difference remains, and `stale` when
 the text no longer describes the tree. After the audit, the unknown-path `501` fallback was removed
@@ -1113,7 +1139,7 @@ races.
 | DEV-026 | ACCEPTED | closed | Every key of `deploy.env.example` now has a typed home; `UNTYPED_ALLOW_LIST` is empty and `[extra]` is empty for the example (2026-11-30). |
 | DEV-027 | ACCEPTED | closed | `services.edges.{admin,merchant,checkout}` mirror the three independent TS listeners. |
 | DEV-028 | ACCEPTED | closed | External-database role keys are consumed and reported once as `IGNORED_ENV_KEY`; `DB_*` still wins. |
-| DEV-029 | ACCEPTED | closed | The generated ledger is 1,152 ported, 0 deferred, 0 scaffold, 0 todo; no route is `live-rs` until the shadow deployment proves one. |
+| DEV-029 | ACCEPTED | closed | The generated ledger is 1,154 ported, 0 deferred, 0 scaffold, 0 todo; no route is `live-rs` until the shadow deployment proves one. |
 | DEV-030 | ACCEPTED | closed | `pgctl release build` still invokes deterministic system `tar`/`zstd`; a missing tool is a precondition error. |
 | DEV-031 | ACCEPTED | open | The SSH runner is unit-tested through a scripted transport; a real host run remains a lab action. |
 | DEV-032 | STALE | closed | `pgctl service install` resolves and uploads every `LoadCredential` file before installing the unit. |
@@ -1197,4 +1223,6 @@ races.
 | DEV-110 | ACCEPTED | closed | Approved refunds use three short transactions; a crash between claim and gateway leaves `EXECUTING` to the AUTO-20 path and never double-refunds. |
 | DEV-111 | ADDED VALUE | closed | Shared Redis auth state with a bounded memory fallback; a Redis configured but unreachable at boot leaves the process store until restart. |
 | DEV-112 | ACCEPTED | open | Admin/Sandbox cash-out netting is shared and dry-run by default; a WON Sandbox chargeback is not booked (remaining gap). |
+| DEV-113 | ACCEPTED | closed | `ed25519-dalek` uses curve25519-dalek 5.1.0; the remaining 4.x path is `age` → `x25519-dalek` (x-only, unaffected by RUSTSEC-2026-0620) and AVX-512 is never enabled; advisory recorded in `deny.toml`. |
+| DEV-114 | ACCEPTED | closed | The shared object-storage selector refuses production/multi-node local disk per request (503) instead of at boot; worker/monitor degrade; the deploy plan always emits the daemon URL. |
 

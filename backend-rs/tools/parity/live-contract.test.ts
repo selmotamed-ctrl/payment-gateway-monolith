@@ -19,6 +19,12 @@ describe("live shadow API-token contract", () => {
     expect(request?.covers).toContain("core GET /internal/merchant/wallets");
   });
 
+  test("the matrix covers the merchant external payment read", () => {
+    const ids = new Set(requestsFor(null).map((entry) => entry.id));
+    expect(ids.has("merchant.external-payment")).toBe(true);
+    expect(ids.has("merchant.external-link")).toBe(true);
+  });
+
   test("the TypeScript spec answers the scope code before any authority check", () => {
     const merchant = read("core-back/api/internal/merchant.ts");
     // The middleware order is the contract: authentication, merchant principal, sensitive MFA,

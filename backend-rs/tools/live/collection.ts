@@ -574,6 +574,26 @@ export const LIVE_COLLECTION: LiveCollection = {
             "core GET /internal/merchant/external/links/:key",
           ],
         },
+        {
+          id: "merchant.external-payment",
+          family: "merchant",
+          description: "the seeded API token reads its own payment on the external API",
+          method: "GET",
+          url: "{{merchant}}/api/v1/external/payments/{{attemptReference}}",
+          headers: { authorization: "Bearer {{apiToken}}" },
+          tls: "none",
+          requires: ["apiToken", "attemptReference"],
+          expect: {
+            status: 200,
+            contentTypeIncludes: "application/json",
+            jsonKeys: ["reference", "status", "amount", "currency", "createdAt"],
+            bodyContains: ["{{attemptReference}}"],
+          },
+          covers: [
+            "merchant-back GET /api/v1/external/payments/:reference",
+            "core GET /internal/merchant/external/payments/:reference",
+          ],
+        },
       ],
     },
     {

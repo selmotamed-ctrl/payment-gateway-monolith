@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use pg_objstore::blob_store::{BlobStore, BucketTier};
+use pg_objstore::blob_store::BucketTier;
 use pg_objstore::pgos1::{self, KekKeyring, ObjectCryptoMetadata};
 use sqlx::Row;
 use uuid::Uuid;
@@ -313,7 +313,11 @@ pub async fn read_object(state: &AppState, object: &ObjectRow) -> Result<Vec<u8>
     let store = crate::routes::object_store::configured_blob_store()
         .await
         .map_err(|error| {
-            tracing::error!(object = %object.id, error = %error, "object-storage store could not be selected");
+            tracing::error!(
+                object = %object.id,
+                error = %error,
+                "object-storage store could not be selected"
+            );
             ApiError::server_error()
         })?;
     let ciphertext = store

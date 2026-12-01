@@ -45,7 +45,7 @@ use chrono::{DateTime, Utc};
 use pg_config::{Env, SecretValue};
 use pg_crypto::vault::{EnvironmentKeyResolver, Vault};
 use pg_domain_auth::parse_authorities;
-use pg_objstore::{BlobHealthReport, BlobStore, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig};
+use pg_objstore::{BlobHealthReport, BlobStore};
 use pg_types::generated::enums::{ConfidentialityClass, NotificationChannel, NotificationLang};
 use pg_workers::compliance_workers::create_kyb_scanner;
 use pg_workers::lifecycle_workers::VaultNoticeCipher;
@@ -157,6 +157,10 @@ pub struct ObjectStorageSettings {
     pub timeout_ms: u64,
     /// `OBJECT_STORAGE_ALLOW_INSECURE_HTTP`; plaintext is refused for a non-loopback host.
     pub allow_insecure_http: bool,
+    /// `NODE_ENV`; `production` refuses the local fallback (the shared selection guard).
+    pub node_env: Option<String>,
+    /// `CLUSTER_CORE_NODE_COUNT`/`CORE_NODE_COUNT`; more than one refuses the local fallback.
+    pub core_node_count: u64,
 }
 
 impl Default for ObjectStorageSettings {
@@ -167,6 +171,8 @@ impl Default for ObjectStorageSettings {
             tls: ObjectStorageTls::default(),
             timeout_ms: DEFAULT_OBJECT_STORAGE_TIMEOUT_MS,
             allow_insecure_http: false,
+            node_env: None,
+            core_node_count: 1,
         }
     }
 }
@@ -315,6 +321,12 @@ impl MonitoringConfig {
             },
             timeout_ms: object_storage_timeout.clamp(1, MAX_OBJECT_STORAGE_TIMEOUT_MS),
             allow_insecure_http: lenient_flag(env, "OBJECT_STORAGE_ALLOW_INSECURE_HTTP"),
+            node_env: env.get_non_empty("NODE_ENV"),
+            core_node_count: env
+                .u64("CLUSTER_CORE_NODE_COUNT", 1)
+                .or_else(|_| env.u64("CORE_NODE_COUNT", 1))
+                .unwrap_or(1)
+                .max(1),
         };
 
         let kyb_scan_backlog_max_age_ms = if env
@@ -1697,40 +1709,26 @@ impl BlobStoreObjectStorageProbe {
 async fn build_object_storage(
     settings: &ObjectStorageSettings,
 ) -> Result<Arc<dyn BlobStore>, String> {
-    if let Some(url) = &settings.daemon_url {
-        let tls = RemoteTlsConfig {
-            ca_cert_path: settings.tls.ca_cert_path.clone(),
-            client_cert_path: settings.tls.client_cert_path.clone(),
-            client_key_path: settings.tls.client_key_path.clone(),
-            timeout_ms: settings.timeout_ms,
-        };
-        let built = if settings.allow_insecure_http {
-            RemoteMtlsBlobStore::new_with_insecure_http(url, tls)
-        } else {
-            RemoteMtlsBlobStore::new(url, tls)
-        };
-        return match built {
-            Ok(store) => Ok(Arc::new(store)),
-            Err(error) => {
-                warn!(%error, "object storage monitor: the mTLS daemon client cannot be built");
-                Err(error.to_string())
-            }
-        };
-    }
-    if let Some(root) = &settings.root_dir {
-        return match FsBlobStore::new(root).await {
-            Ok(store) => Ok(Arc::new(store)),
-            Err(error) => {
-                warn!(%error, "object storage monitor: the local object vault cannot be opened");
-                Err(error.to_string())
-            }
-        };
-    }
-    Err(
-        "OBJECT_STORAGE_DAEMON_URL and OBJECT_STORAGE_ROOT_DIR are both unset, so the shared vault \
-         cannot be probed"
-            .to_owned(),
-    )
+    // The monitor must judge the same store the request paths use: a production or multi-node
+    // core with no daemon URL is unavailable, not a healthy local vault.
+    let selection = crate::routes::object_store::BlobStoreSettings {
+        daemon_url: settings.daemon_url.clone(),
+        ca_cert_path: settings.tls.ca_cert_path.clone(),
+        client_cert_path: settings.tls.client_cert_path.clone(),
+        client_key_path: settings.tls.client_key_path.clone(),
+        timeout_ms: settings.timeout_ms,
+        root_dir: settings.root_dir.clone(),
+        node_env: settings.node_env.clone(),
+        core_node_count: settings.core_node_count,
+        allow_insecure_http: settings.allow_insecure_http,
+    };
+    crate::routes::object_store::open_with(&selection)
+        .await
+        .map(crate::routes::object_store::ConfiguredStore::into_arc)
+        .map_err(|error| {
+            warn!(%error, "object storage monitor: the shared vault is unavailable");
+            error.to_string()
+        })
 }
 
 #[async_trait]
@@ -2828,18 +2826,37 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
     }
 
     #[tokio::test]
-    async fn an_unconfigured_object_store_reports_an_unhealthy_vault() {
-        let probe = BlobStoreObjectStorageProbe::new(ObjectStorageSettings::default());
+    async fn a_production_object_store_without_a_daemon_reports_unavailable() {
+        let settings = ObjectStorageSettings {
+            node_env: Some("production".to_owned()),
+            ..ObjectStorageSettings::default()
+        };
+        let probe = BlobStoreObjectStorageProbe::new(settings);
         let health = probe.health().await.expect("health");
         assert!(!health.ok);
         assert_eq!(
             health.mode, "REMOTE_MTLS",
-            "an unconfigured vault mirrors the TS UnavailableBlobStore"
+            "a refused vault mirrors the TS UnavailableBlobStore"
         );
         assert!(health
             .error
             .as_deref()
             .is_some_and(|error| error.contains("OBJECT_STORAGE_DAEMON_URL")));
+    }
+
+    #[tokio::test]
+    async fn a_multi_node_object_store_without_a_daemon_reports_unavailable() {
+        let settings = ObjectStorageSettings {
+            core_node_count: 3,
+            ..ObjectStorageSettings::default()
+        };
+        let probe = BlobStoreObjectStorageProbe::new(settings);
+        let health = probe.health().await.expect("health");
+        assert!(!health.ok);
+        assert!(health
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("OBJECT_STORAGE_DAEMON_URL_REQUIRED")));
     }
 
     #[tokio::test]
