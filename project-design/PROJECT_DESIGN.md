@@ -20673,6 +20673,32 @@ parity.
 Frontends, the documentation tooling, the frontend content pipeline (only its output path changes), the voucher
 system and server-side PDF rendering.
 
+## 5. Dev cutover (no production data)
+
+There is no production traffic or customer data, so the production R2 ceremony (progressive/shadow
+rollout, 7-day all-Rust soak, 30-day cold standby, production benchmark certification) can be waived
+by the owner. The shortened path is implemented in `scripts/dev-cutover-to-rust.sh`:
+
+- `preflight` validates the Rust binaries, the shared dev PKI, the parity ledger (0 non-`ported`),
+  the PostgreSQL connection and the `pgctl` document.
+- `switch --execute` tags the current commit `ts-dev-final-<UTC>`, stops only the TypeScript
+  backends, issues the missing object-storage client/daemon leaves from the existing dev CA, and
+  starts `core-rs`, the three edges, `fake-rails-rs` and the object-storage daemon with
+  `pgctl local up --profile full` against the same database. It then runs the real payer smoke test
+  and restores TypeScript automatically on failure.
+- `rollback` stops the Rust supervisor and restarts the TypeScript stack.
+- `verify`/`status` inspect the running cutover; `certs` only issues the missing dev leaves.
+
+`backend-rs/pgctl.dev.toml.example` is the desired-state document; the script copies it to
+`.local/rust-cutover/pgctl.toml`, reuses `.local/codespaces/secrets.env` (as the `PGCTL_SECRETS_FILE`),
+`core-back/certs/` and the TypeScript Fake Rails/vault state. The runbook is
+`docs/runbooks/dev-cutover-to-rust.md`.
+
+Deleting TypeScript is still gated: the script prints the `git tag ts-backend-final` + `git rm -r`
+command and the R4-R6 decoupling (tests, UAT Studio, scripts, CI, docs) must be completed first.
+The production cutover, parity replay, benchmark, soak/chaos, multi-host and two-host DR evidence in
+R0-R9 remain open.
+
 When implementation starts, update this part per phase; move it out of `09-future-and-unimplemented/` at P10-T10.
 
 ---

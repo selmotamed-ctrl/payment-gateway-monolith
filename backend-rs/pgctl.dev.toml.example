@@ -1,0 +1,97 @@
+# Local development cutover: Rust backends on the TypeScript launcher's ports.
+#
+# No secrets live here. Copy to .local/rust-cutover/pgctl.toml (the cutover script does this) and
+# run with PGCTL_SECRETS_FILE=.local/codespaces/secrets.env so the secret:<name> references
+# resolve. Certificates are reused from core-back/certs when present.
+version = 1
+
+[deployment]
+name = "pg-local-cutover"
+environment = "development"
+mode = "update"
+
+[[hosts]]
+name = "local"
+address = "127.0.0.1"
+private_ip = "127.0.0.1"
+roles = ["core", "admin", "merchant", "checkout", "fake-rails", "object-storage"]
+
+[services.core]
+enabled = true
+impl = "rs"
+kms_master_key = "secret:KMS_MASTER_KEY"
+storage_shard_count = 16
+kyb_scanner_mode = "eicar"
+is_test_server = true
+
+[services.edges]
+enabled = true
+impl = "rs"
+
+[services.edges.admin]
+enabled = true
+port = 4101
+ssl = false
+
+[services.edges.merchant]
+enabled = true
+port = 4102
+ssl = false
+lan_port = 0
+
+[services.edges.checkout]
+enabled = true
+port = 4103
+ssl = false
+lan_port = 0
+
+[services.fake_rails]
+enabled = true
+impl = "rs"
+allow_in_production = true
+public_base_url = "http://127.0.0.1:4104"
+admin_user = "tester_admin"
+admin_password = "secret:FAKE_RAILS_ADMIN_PASSWORD"
+jwt_secret = "secret:FAKE_RAILS_JWT_SECRET"
+seeder_token = "secret:FAKE_RAILS_SEEDER_TOKEN"
+control_token = "secret:FAKE_RAILS_CONTROL_TOKEN"
+
+[services.backup]
+enabled = false
+impl = "rs"
+
+[services.object_storage]
+enabled = true
+impl = "rs"
+
+[database]
+mode = "external"
+name = "payment_gateway_monolith"
+url = "secret:DATABASE_URL"
+pgbouncer = false
+tls = false
+
+[redis]
+enabled = false
+
+[object_storage]
+kek = "secret:OBJECT_STORAGE_KEK_KEYRING"
+active_kek_version = 1
+allow_insecure_http = false
+
+[tls]
+mode = "self-signed"
+pki_dir = "core-back/certs"
+
+[network]
+trusted_proxies = ["127.0.0.1/32", "::1/128"]
+lan_allowlist = ["127.0.0.1/32", "::1/128"]
+
+[sandbox]
+enabled = true
+db_name = "payment_gateway_monolith_sandbox"
+
+[seed]
+profile = "compact"
+run_base = false
+run_synthetic = false

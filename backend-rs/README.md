@@ -11,6 +11,11 @@ source is implemented) and 0 `live-rs` until a Rust deployment proves the routes
 flow, egress, governance, report-executor and seeder/migrator libraries are in place; 24 of the 28
 workers are registered. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and `DEVIATIONS.md`.
 
+For a development-only handover (no production data), use
+`scripts/dev-cutover-to-rust.sh` and `docs/runbooks/dev-cutover-to-rust.md`: it tags TypeScript,
+starts the Rust backends on the same database/ports, runs the real payer smoke test and can roll
+back. The production R2 programme is unchanged.
+
 ## Layout
 
 ```

@@ -311,6 +311,13 @@ flowchart TD
 
 ### Phase R2 — Production Cutover, Port Reclaim & 30-Day Cold-Standby Window
 
+> **Dev-only shortcut (2026-12-01).** When the installation has no production traffic or data, the
+> duration/risk controls of R2 can be waived by the owner: tag TS (`ts-dev-final`), stop its
+> backends, start the Rust backends against the same database and run the real smoke/E2E suite. The
+> implemented path is `scripts/dev-cutover-to-rust.sh` plus
+> `docs/runbooks/dev-cutover-to-rust.md`; it still keeps TS restartable and does not delete it.
+> Deletion remains gated by R4-R6 (tests, UAT Studio, scripts, CI, docs).
+
 **Goal:** Move 100% of production traffic, workers, and daemons to Rust reversibly, then prove sustained stability before permanently deleting TS code.
 
 1. **Pre-Cutover Preparation (`R2-T01`):**
