@@ -19,10 +19,12 @@ pub mod error;
 pub mod headers;
 pub mod limits;
 pub mod multipart;
+pub mod openapi;
 pub mod rate_limit;
 pub mod relay;
 pub mod session_cookie;
 pub mod sse;
+pub mod sse_v2;
 pub mod upload;
 
 pub use client_ip::{
@@ -46,6 +48,10 @@ pub use multipart::{
     extract_boundary, scan_multipart, MultipartError, MultipartLimits, MultipartMetadata,
     MultipartScanner, PartMetadata, DEFAULT_MAX_HEADER_BYTES, DEFAULT_MAX_PARTS,
 };
+pub use openapi::{
+    external_api_openapi_v31, idempotency_request_hash, published_merchant_event_catalogue,
+    ExternalEventSchemaEntry,
+};
 pub use rate_limit::{
     allowed_headers, ip_key, standard_headers, throttled_headers, IPV6_KEY_PREFIX_BITS,
 };
@@ -61,5 +67,8 @@ pub use sse::{
     apply_sse_headers, event_frame, sse_headers, status_event_frame,
     CHECKOUT_STATUS_STREAM_TIMEOUT_MS, POS_STREAM_TIMEOUT_MS, SSE_BUFFERING, SSE_CACHE_CONTROL,
     SSE_CONNECTION, SSE_CONTENT_TYPE, SSE_HEADERS,
+};
+pub use sse_v2::{
+    BufferedSseEvent, SseRingBuffer, SSE_RING_MAX_EVENTS, SSE_RING_RETENTION_SECONDS,
 };
 pub use upload::{upload_error, upload_rate_key, UploadGuard};

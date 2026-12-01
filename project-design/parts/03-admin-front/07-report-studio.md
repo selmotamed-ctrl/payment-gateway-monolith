@@ -15,7 +15,7 @@ code:
   - admin-front/src/constants/urlsMap/index.ts
   - admin-front/src/components/reports/**
   - admin-front/src/utils/reports/**
-  - admin-back/api/protected/reportEngine.ts
+  - backend-rs/bins/admin-edge/src/**
 design_sources:
   - design/12-reporting/dynamic_ai_transcript_report_engine_sdk_plan.md
 tests:

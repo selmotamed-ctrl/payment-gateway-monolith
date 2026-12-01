@@ -6,31 +6,20 @@ confidence: high
 last_verified: 2026-11-06
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/test/**
-  - core-back/test/storage-engine/performance/**
-  - deploy/backup-daemon/test/**
-  - deploy/test/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
   - tests/**
   - scripts/run-benchmarks.sh
   - scripts/run-exhaustive-suite.sh
 tests:
-  - core-back/test/**
-  - deploy/backup-daemon/test/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
   - tests/**
-  - core-back/test/security-regressions/c1-forged-success.test.ts
-  - core-back/test/security-regressions/c2-mfa.test.ts
-  - core-back/test/security-regressions/h1h2-authz.test.ts
-  - core-back/test/security-regressions/h3-admin-users-and-approvals.test.ts
-  - core-back/test/security-regressions/h4-cashout.test.ts
-  - core-back/test/security-regressions/h7-rounding.test.ts
-  - core-back/test/security-regressions/h8-webhook.test.ts
-  - core-back/test/security-regressions/m4-idempotency.test.ts
-  - core-back/test/security-regressions/m9-m12-upload-kyb.test.ts
-  - core-back/test/security-regressions/m10-ssrf.test.ts
-  - core-back/test/admin-commerce.test.ts
-  - core-back/test/admin-slice/**
-  - core-back/test/security-regressions/commerce-status-enforcement.test.ts
-  - core-back/test/commission-tiers.test.ts
+  - backend-rs/crates/pg-guard/tests/**
 gaps:
   - The historical 38,500+ assertion target is not met; the working tree has about 1,964 literal test declarations.
   - `core-back/test/exhaustive/09-storage-backup/` does not exist; the runner substitutes storage-engine and backup-admin suites.

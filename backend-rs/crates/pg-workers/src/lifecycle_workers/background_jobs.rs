@@ -540,6 +540,8 @@ pub enum StatementFormat {
     Csv,
     Xlsx,
     Json,
+    Mt940,
+    Camt053,
 }
 
 impl StatementFormat {
@@ -548,6 +550,8 @@ impl StatementFormat {
         match raw.trim().to_uppercase().as_str() {
             "JSON" => Self::Json,
             "XLSX" => Self::Xlsx,
+            "MT940" | "STA" => Self::Mt940,
+            "CAMT053" | "CAMT.053" | "XML" => Self::Camt053,
             _ => Self::Csv,
         }
     }
@@ -926,10 +930,58 @@ pub fn parse_statement_rows(
                 })
                 .collect())
         }
+        StatementFormat::Mt940 => {
+            let stmt = pg_domain_recon::parse_mt940(&text)
+                .map_err(|error| format!("STATEMENT_PARSE_FAILED: MT940 parse failed ({error})"))?;
+            Ok(recon_lines_to_maps(&stmt.lines))
+        }
+        StatementFormat::Camt053 => {
+            let lines = pg_domain_recon::parse_camt053(&text).map_err(|error| {
+                format!("STATEMENT_PARSE_FAILED: camt.053 parse failed ({error})")
+            })?;
+            Ok(recon_lines_to_maps(&lines))
+        }
         StatementFormat::Xlsx => Err(format!(
             "{XLSX_PARSER_UNAVAILABLE}: XLSX statement parsing requires a registered XLSX parser adapter"
         )),
     }
+}
+
+fn recon_lines_to_maps(lines: &[pg_domain_recon::StatementLine]) -> Vec<Map<String, Value>> {
+    lines
+        .iter()
+        .map(|line| {
+            let mut map = Map::new();
+            if let Some(our_ref) = &line.our_reference {
+                map.insert("ourReference".to_owned(), Value::String(our_ref.clone()));
+            }
+            if let Some(prov_ref) = &line.provider_reference {
+                map.insert(
+                    "providerReference".to_owned(),
+                    Value::String(prov_ref.clone()),
+                );
+            }
+            if let Some(batch_ref) = &line.batch_reference {
+                map.insert(
+                    "batchReference".to_owned(),
+                    Value::String(batch_ref.clone()),
+                );
+            }
+            map.insert("amount".to_owned(), Value::String(line.amount.to_string()));
+            map.insert("fee".to_owned(), Value::String(line.fee.to_string()));
+            if let Some(ccy) = &line.currency {
+                map.insert("currency".to_owned(), Value::String(ccy.clone()));
+            }
+            if let Some(dt) = line.occurred_on {
+                map.insert("occurredAt".to_owned(), Value::String(dt.to_string()));
+            }
+            map.insert(
+                "type".to_owned(),
+                Value::String(line.row_type.as_str().to_owned()),
+            );
+            map
+        })
+        .collect()
 }
 
 /// Parses `parser_config` of a `statement_sources` row.
@@ -1136,7 +1188,7 @@ impl ReconciliationJobHandler {
         statement_source_id: Uuid,
         file_hash: &str,
         content: &[u8],
-        _file_name: Option<&str>,
+        file_name: Option<&str>,
         window_start: Option<NaiveDateTime>,
         window_end: Option<NaiveDateTime>,
     ) -> Result<IngestResult, WorkerError> {
@@ -1159,7 +1211,25 @@ impl ReconciliationJobHandler {
         let source_env: Option<String> = source.try_get("env").unwrap_or(None);
         let source_credential_set: Option<Uuid> =
             source.try_get("credential_set_id").unwrap_or(None);
-        let config = statement_parser_config(&parser_config, self.config.xlsx_parser_available);
+        let mut config = statement_parser_config(&parser_config, self.config.xlsx_parser_available);
+        if config.format == StatementFormat::Csv {
+            let lower_name = file_name.unwrap_or_default().to_ascii_lowercase();
+            let prefix = String::from_utf8_lossy(&content[..content.len().min(512)]);
+            let trimmed = prefix.trim_start();
+            if lower_name.ends_with(".mt940")
+                || lower_name.ends_with(".sta")
+                || trimmed.starts_with(":20:")
+                || trimmed.starts_with("{1:")
+            {
+                config.format = StatementFormat::Mt940;
+            } else if lower_name.ends_with(".xml")
+                || trimmed.starts_with("<?xml")
+                || trimmed.starts_with("<Document")
+                || trimmed.starts_with("<BkToCstmrStmt")
+            {
+                config.format = StatementFormat::Camt053;
+            }
+        }
         let raw_rows = parse_statement_rows(&config, content).map_err(WorkerError::Failed)?;
         let normalized: Vec<StatementRow> = raw_rows
             .iter()

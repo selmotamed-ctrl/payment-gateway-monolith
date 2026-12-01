@@ -1,8 +1,8 @@
 # Payment Gateway Monorepo
 
-A multi-rail payment gateway and payment-links platform. One private core service owns PostgreSQL 18, the encryption keys, the double-entry ledger and outbound gateway execution. Three mutually-authenticated edge BFFs serve the admin, merchant and payer surfaces, and three Vue portals plus an optional Fake Payment Rails emulator exercise them.
+A multi-rail payment gateway and payment-links platform written in Rust (`ntex` + `sqlx`) with Vue 3.6 Vapor portals. One private core service (`core-rs`) owns PostgreSQL 18, the encryption keys, the double-entry ledger and outbound gateway execution. Three mutually-authenticated edge BFFs (`admin-edge`, `merchant-edge`, `checkout-edge`) serve the admin, merchant and payer surfaces, and four Vue portals exercise them.
 
-The only supported runtime database is PostgreSQL 18. Money is handled with `Decimal`/`decimal.js` and `NUMERIC(18,4)`, never floating point. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another service's certificates.
+The only supported runtime database is PostgreSQL 18. Money is handled with `rust_decimal::Decimal` and `NUMERIC(18,4)`, never floating point. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another service's certificates.
 
 ## Design entrypoint
 
@@ -20,19 +20,15 @@ Read the canonical design before changing behavior:
 
 | Workspace | Role |
 | :--- | :--- |
-| `core-back/` | PostgreSQL 18 storage engine, domain and rail engine, double-entry ledger, governance, workers, backup control client and synthetic seeder. |
-| `admin-back/` | LAN-only admin edge BFF. mTLS client to core; least-in-flight `CORE_BACK_URLS` pool. |
-| `merchant-back/` | Merchant portal and external `pg_live_` API edge BFF. mTLS client to core. |
-| `checkout-back/` | Public checkout, return and raw webhook edge BFF. mTLS client to core. |
+| `backend-rs/` | Rust/ntex platform (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`, `pgctl`, `wal-fetch`). |
 | `admin-front/` | Vue 3.6 Vapor + `@pg/ui` + TSX admin portal. |
 | `merchant-front/` | Vue 3.6 Vapor + `@pg/ui` + TSX merchant portal. |
 | `checkout-front/` | Vue 3.6 Vapor + `@pg/ui` + TSX hosted payer checkout. |
-| `fake-rails-back/`, `fake-rails-front/` | Optional Fake Payment Rails emulator and tester portal (Vue 3.6 Vapor + `@pg/ui`). |
-| `deploy/` | Multi-host deploy engine, PKI, firewall, storage provisioners, templates and `pg-backup-daemon`. |
-| `backend-rs/` | Rust/ntex port (foundation + object-storage daemon live; see `backend-rs/IMPLEMENTATION_TRACKER.md`). |
+| `fake-rails-front/` | Optional Fake Payment Rails tester portal (Vue 3.6 Vapor + `@pg/ui`). |
 | `tests/` | Playwright and Vitest suites, including mocked UI, exhaustive surface and live-stack journeys. |
 | `companion-app/` | Offline Android Guide + Academy companion (Capacitor/Vue), generated content bundle and signed APK build. |
 | `packages/ui/` | Shared 2026 Fintech Vapor design system (`@pg/ui`): tokens, primitives, table family, tests and the UI governance audit. |
+| `uat-studio/` | Interactive UAT walk-through studio and Data Lab. |
 | `project-design/` | Canonical design, generated status, tracker and appendices. |
 | `scripts/` | Local deployment, exhaustive-suite and storage-benchmark runners. |
 
@@ -41,36 +37,36 @@ Read the canonical design before changing behavior:
 ```text
 Admin browser
   -> LAN nginx :8443 (admin vhost)
-  -> admin-back :4101
-  -> mTLS 1.3 /internal/admin/* -> core-back :4000
+  -> admin-edge :4101
+  -> mTLS 1.3 /internal/admin/* -> core-rs :4000
 
 Merchant browser / merchant server
   -> public nginx :80/:443
-  -> merchant-back :4102
-  -> mTLS 1.3 /internal/merchant/* -> core-back
+  -> merchant-edge :4102
+  -> mTLS 1.3 /internal/merchant/* -> core-rs
 
 Payer browser
   -> public nginx :80/:443
-  -> checkout-back :4103
-  -> mTLS 1.3 /internal/checkout/* -> core-back
+  -> checkout-edge :4103
+  -> mTLS 1.3 /internal/checkout/* -> core-rs
 
 Gateway webhook
-  -> checkout-back /api/v1/inbound/:gateway/:env/:pathToken (raw body)
-  -> mTLS 1.3 -> core-back
+  -> checkout-edge /api/v1/inbound/:gateway/:env/:pathToken (raw body)
+  -> mTLS 1.3 -> core-rs
 
-core-back
+core-rs
   -> PostgreSQL 18 primary and optional replicas
   -> Redis (optional cache/velocity, never authoritative for money)
   -> AUDIT_DATABASE_URL (optional dedicated append-only audit DB)
   -> LOG_DATABASE_URL (optional dedicated step/access log DB)
   -> external gateways (HTTPS, host allowlist, SSRF guard)
-  -> pg-backup-daemon :4090 over mTLS -> WAL-G or Barman -> S3 and optional secondary vault
+  -> pg-backup-daemon (:4090) over mTLS -> WAL-G or pgBackRest -> S3 and optional secondary vault
 
 Admin portal :5101, Merchant portal :5102, Checkout portal :5103, Fake Rails portal :5104
 Fake Rails backend :4104 (optional)
 ```
 
-Default ports are schema defaults; every deployment can override them. `core-back` is never published by a reverse proxy. Each internal namespace accepts exactly one client-certificate common name: `admin-back`, `merchant-back` or `checkout-back`.
+Default ports are schema defaults; every deployment can override them. `core-rs` is never published by a reverse proxy. Each internal namespace accepts exactly one client-certificate common name (`admin-back`, `merchant-back` or `checkout-back` preserved on the wire for compatibility).
 
 ## Prerequisites
 
@@ -90,11 +86,10 @@ The repository has no root package manifest. Install dependencies per workspace 
 
 ### 1. All-in-one local stack
 
-`scripts/deploy-localhost.sh` is the fastest supported path. By default it creates the PostgreSQL database on `127.0.0.1:5432`, generates mTLS certificates if missing, applies migrations, runs the baseline seed, creates development users, seeds the Fake Rails catalogue, builds four portals and starts nine PM2 processes.
+`scripts/deploy-localhost.sh` is the fastest supported path. By default it provisions databases, generates mTLS certificates (`pgctl pki dev`), applies migrations (`core-rs migrate deploy`), seeds reference data and Fake Rails, builds four portals, and launches the Rust backends under `pgctl local up`.
 
 ```bash
 ./scripts/deploy-localhost.sh
-pm2 list
 ```
 
 It serves:
@@ -107,11 +102,11 @@ It serves:
 | Fake Rails portal | `http://127.0.0.1:5104` |
 | Core mTLS API | `https://127.0.0.1:4000` |
 
-The script reads `deploy/deploy.env` when present and lets explicit environment variables win. It refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`, requires `DB_PASSWORD`, and no longer ships default secrets: random secrets are generated with `openssl rand` into a mode 0600 `.local/secrets.env` (or the file named by `LOCAL_SECRETS_FILE`). Frontends read `.env`; on a fresh clone run `cp .env.example .env` in `admin-front`, `merchant-front` and `checkout-front` (the real `.env` files are no longer tracked).
+Random secrets are generated once into mode 0600 `.local/secrets.env` (or `LOCAL_SECRETS_FILE`). Frontends read `.env`; on a fresh clone run `cp .env.example .env` in `admin-front`, `merchant-front` and `checkout-front`.
 
 ### 1b. GitHub Codespaces (one command, no local install)
 
-The repository ships a dev container (`.devcontainer/`) with PostgreSQL 18, Bun and Node. In a Codespace run:
+The repository ships a dev container (`.devcontainer/`) with PostgreSQL 18, Rust, Bun and Node. In a Codespace run:
 
 ```bash
 ./scripts/codespaces-start.sh           # profile merchant-demo (default); `start full` adds the admin portal
@@ -121,7 +116,7 @@ The repository ships a dev container (`.devcontainer/`) with PostgreSQL 18, Bun 
 ./scripts/codespaces-start.sh stop
 ```
 
-It generates every secret and the mTLS certificates into git-ignored folders (`.local/codespaces/`, `core-back/certs/`), migrates and seeds the databases, creates development users and starts the services of the chosen profile (`core`, `merchant-demo`, `full`). Only the portals and the merchant edge API (4102) are forwarded; the core mTLS API (4000/4005) and the admin/checkout edges stay private behind the Vite preview proxy. Re-running it does not drop or re-seed the database. It does re-point the emulated gateways/widgets/webhooks at the current Codespace URL and refresh their derived crypto-profile secrets when that URL or the seeder changes; `reset-db --yes-delete-dev-database` is the only command that drops the database and must be typed explicitly. Full guide, port-visibility table and limits: [`project-design/parts/07-deploy/08-codespaces.md`](project-design/parts/07-deploy/08-codespaces.md).
+It generates every secret and the mTLS certificates into git-ignored folders (`.local/codespaces/`, `.local/certs/`), migrates and seeds the databases via `core-rs`, creates development users and starts the Rust backends via `pgctl local up` plus the Vite preview portals.
 
 ### 2. Core service only
 

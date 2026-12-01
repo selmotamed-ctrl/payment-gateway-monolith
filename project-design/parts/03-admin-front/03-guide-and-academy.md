@@ -18,10 +18,10 @@ code:
   - admin-front/src/constants/i18nAcademy/**
   - admin-front/src/styles/academy/**
   - admin-front/src/components/academy/ui/**
-  - admin-back/api/protected/academy.ts
-  - core-back/api/internal/academy.ts
-  - core-back/engine/academy/**
-  - core-back/content/academy/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/crates/pg-domain-academy/src/**
+  - backend-rs/content/academy/**
 design_sources:
   - design/07-guides-and-academy/guide_system_design_and_content.md
   - design/07-guides-and-academy/academy_system_design_and_content.md
@@ -49,10 +49,8 @@ tests:
   - tests/e2e/admin/academy-team.spec.ts
   - tests/e2e/admin/academy-a11y.spec.ts
   - admin-front/src/content/__tests__/content-completeness.test.ts
-  - core-back/test/academy-exam-engine.test.ts
-  - core-back/test/academy-progress.test.ts
-  - core-back/test/academy-team.test.ts
-  - admin-back/test/academy-progress.test.ts
+  - backend-rs/crates/pg-domain-academy/tests/**
+  - backend-rs/bins/admin-edge/src/**
 gaps:
   - The five Academy Playwright specs (`tests/e2e/admin/academy-*.spec.ts`) have been written and listed but not yet run against a live stack (their assertions were replayed against a mocked API after the 2026-11-05 visual redesign, see 7.6): they need a back-office account with a known password and MFA off (seeded accounts are `INVITED`, MFA required). The Prisma-backed academy store (compare-and-swap on `users.updated_at`) is exercised only through fake-store tests.
   - The Arabic article set (`articles.ar.json`) is not supplied; the loader falls back to English and the reader shows an "Arabic version pending" chip. Academy lesson/lab/exam CONTENT is English only (spec I-2); the Academy UI chrome is bilingual.

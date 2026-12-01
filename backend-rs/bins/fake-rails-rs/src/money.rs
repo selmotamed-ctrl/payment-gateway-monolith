@@ -112,7 +112,7 @@ pub fn normalize_amount(gateway_code: &str, wire: &str) -> (String, String, i64)
             let micros = integer.saturating_mul(10);
             (integer.to_string(), format_scaled(micros, 4), 1000)
         }
-        "ly_pay" | "neompay" => (
+        "ly_pay" | "cbl_lypay" | "neompay" => (
             trimmed.to_owned(),
             format_scaled(parse_scaled(trimmed, 4).unwrap_or(0), 4),
             1000,

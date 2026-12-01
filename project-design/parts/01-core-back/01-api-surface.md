@@ -3,38 +3,21 @@ id: core.api
 title: Core API Surface
 status: partial
 confidence: high
-last_verified: 2026-11-23
-verified_against: 53afea5+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - core-back/api/internal/sandboxControl.ts
-  - core-back/api/index.ts
-  - core-back/api/internal/admin.ts
-  - core-back/api/internal/merchant.ts
-  - core-back/api/internal/checkout.ts
-  - core-back/api/internal/backups.ts
-  - core-back/api/internal/reconciliationUpload.ts
-  - core-back/api/internal/json.ts
-  - core-back/api/public/index.ts
-  - core-back/api/middleware/authDoubleCheck.ts
-  - core-back/api/middleware/makerCheckerGuard.ts
-  - core-back/lib/listQuery.ts
-  - core-back/lib/approvalQueue.ts
-  - core-back/engine/governance/GovernanceExecution.ts
-  - core-back/lib/auth/merchantAuthorities.ts
-  - core-back/lib/auth/mfaChallenges.ts
-  - core-back/lib/auth/emailVerification.ts
-  - core-back/lib/auth/passwordReset.ts
-  - core-back/lib/auth/googleOAuth.ts
-  - core-back/lib/communication/settings.ts
-  - core-back/lib/auth/throttle.ts
-  - core-back/lib/cashoutBalance.ts
-  - core-back/api/internal/adminCommerce.ts
-  - core-back/api/internal/adminLedger.ts
-  - core-back/api/internal/ledgerLines.ts
-  - core-back/api/internal/adminOperations.ts
-  - core-back/api/internal/adminSystem.ts
-  - core-back/api/internal/adminSliceHelpers.ts
-  - core-back/lib/commerceStatus.ts
+  - backend-rs/bins/core-rs/src/routes/sandbox.rs
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/core-rs/src/routes/merchant/**
+  - backend-rs/bins/core-rs/src/routes/checkout/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/crates/pg-domain-auth/src/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/crates/pg-domain-gov/src/**
+  - backend-rs/crates/pg-gov-exec/src/**
+  - backend-rs/crates/pg-domain-comms/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#16-complete-multi-service-api-surface-mapping
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#161-checkout-back-public-api-apiv1pay-apiv1inbound--forwards-to-core-back-internalcheckout
@@ -44,30 +27,12 @@ design_sources:
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#154-the-four-eyes-action-matrix
   - design/10-fixes/_0001_operator_cases.md
 tests:
-  - core-back/test/sandboxPlane.test.ts
-  - core-back/test/internal-routes.test.ts
-  - core-back/test/list-query.test.ts
-  - core-back/test/approval-queue.test.ts
-  - core-back/test/governance-execution.test.ts
-  - core-back/test/checkout-confirm-concurrency.test.ts
-  - core-back/test/checkout-cancel.test.ts
-  - core-back/test/backup-admin/backup-admin-routes.test.ts
-  - core-back/test/merchant-read-scope.test.ts
-  - core-back/test/exhaustive/05-api-matrix/admin-endpoints-rbac-fuzz.test.ts
-  - core-back/test/exhaustive/05-api-matrix/list-query-filters-all-27-endpoints.test.ts
-  - core-back/test/security-regressions/c2-mfa.test.ts
-  - core-back/test/security-regressions/h1h2-authz.test.ts
-  - core-back/test/security-regressions/h3-admin-users-and-approvals.test.ts
-  - core-back/test/security-regressions/h4-cashout.test.ts
-  - core-back/test/security-regressions/m4-idempotency.test.ts
-  - core-back/test/security-regressions/c1-forged-success.test.ts
-  - core-back/test/admin-commerce.test.ts
-  - core-back/test/security-regressions/commerce-status-enforcement.test.ts
-  - core-back/test/admin-slice/admin-ledger.test.ts
-  - core-back/test/admin-slice/admin-operations.test.ts
-  - core-back/test/admin-slice/admin-system.test.ts
-  - core-back/test/commission-tiers.test.ts
-  - core-back/test/admin-slice/admin-rails-routes.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/crates/pg-guard/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
 gaps:
   - APPLICATION approvals have no executable handler and remain pending.
   - Cashout processing, some settings writes, commission creation and velocity-rule creation execute without the approval queue.
@@ -811,3 +776,12 @@ Login response codes: `EMAIL_NOT_VERIFIED` (403), `EMAIL_VERIFICATION_INVALID`
 (`smtpPassword`, `webhookSecret`, `clientSecret`) and expose `has<Field>` flags;
 exports redact them and restore keeps the previous ciphertext when a secret is
 not supplied.
+
+## Track E Evolution end-to-end HTTP surface (2026-12-01)
+
+Added 23 Evolution routes across [admin_evolution.rs](file:///home/salem/payment-gateway-monolith/backend-rs/bins/core-rs/src/routes/admin_evolution.rs) and [merchant_evolution.rs](file:///home/salem/payment-gateway-monolith/backend-rs/bins/core-rs/src/routes/merchant_evolution.rs) (bringing `core-rs` to 634 mounted routes in `routes-policy.json`):
+
+- **Admin (`admin_evolution.rs`):** `GET /internal/admin/config/v1/definitions`, `GET|PUT /internal/admin/config/v1/values`, `GET /internal/admin/config/v1/history`, `POST /internal/admin/config/v1/rollback`; `GET /internal/admin/workers/v1`, `PUT /internal/admin/workers/v1/:name` (returns `409 WORKER_APPROVAL_REQUIRED` when disabling/pausing/dry-running a money-critical worker without `proposeApproval: true`, or creates a `WORKER_CONTROL` approval executed via `pg-gov-exec`); `GET /internal/admin/operations/metrics`; `GET /internal/admin/feature-flags`, `PUT /internal/admin/feature-flags/:key`; `GET /internal/admin/policies/v1`, `POST /internal/admin/policies/v1/calendar`, `PUT /internal/admin/policies/v1/retry/:name`; `GET|POST /internal/admin/sandbox/sync` (safe reference-table allowlist & dry-run planning).
+- **Auth & Merchant (`merchant_evolution.rs` & `merchant/account*.rs`):** `GET /internal/auth/jwks.json` (Ed25519 JWKS), `GET /internal/merchant/events`, `GET /internal/merchant/webhooks/deliveries/:id/attempts`, `GET /internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url`, `GET /internal/merchant/reports/assets/download` (HMAC token verified), `GET /internal/merchant/external/events`, `GET /internal/merchant/external/events/schema`, `GET /internal/merchant/external/openapi.json` (OpenAPI 3.1). `POST /internal/merchant/tokens` accepts `tokenVersion` (`1` or `2` -> `pg_<plane>_<publicId>_<secret>`) and Evolution scopes (`event:read`, `webhook:manage`, `report:read`), and `AuthService::resolve_api_token` verifies v2 tokens by O(1) `public_id` lookup + constant-time HMAC comparison.
+- **Checkout & Search & Recon wiring:** `GET /internal/checkout/pay/:linkKey/stream` replays missed events via `pg_edge::SseRingBuffer` when `Last-Event-ID` is supplied; `POST /internal/checkout/inbound/webhook/:gateway` supports `202 Accepted` async queueing into `inbound_events_v2` via `x-pg-ack-mode: async` or `feature_flags.async_inbound_v2`; `search/providers.rs` adds `pgw_normalize_arabic(...)` branches on Arabic queries; MT940 and ISO 20022 `camt.053` parsing is auto-detected in `admin_writes/finance.rs` and `pg-workers` background ingestion.
+- **DB-gated verification:** [evolution_e2e.rs](file:///home/salem/payment-gateway-monolith/backend-rs/bins/core-rs/tests/evolution_e2e.rs) exercises config resolution/rollback, worker approval gating, feature flag evaluation, retry policy updates, sandbox sync exclusions, JWKS, and v2 API token creation + external event feed against PG18.

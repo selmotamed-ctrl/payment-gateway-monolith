@@ -39,7 +39,7 @@ use ntex_tls::PeerCertDer;
 use pg_db::{AccessTokenRow, DbError};
 use pg_domain_auth::{
     hash_access_token, is_api_token, parse_authorities, plane_mismatch_error, token_matches_plane,
-    verify_session, ApiToken, AuthError, ExecutionPlane, Principal, SessionClaims,
+    verify_session, ApiToken, ApiTokenV2, AuthError, ExecutionPlane, Principal, SessionClaims,
 };
 use pg_http::ApiError;
 use pg_redis::auth_state::{
@@ -338,17 +338,59 @@ impl AuthService {
         self.resolve_session(&token, now).await
     }
 
-    /// `resolveApiTokenPrincipal`.
+    /// `resolveApiTokenPrincipal` supporting v1 SHA-256 and v2 `public_id` + HMAC tokens (`E-SEC-04`).
     async fn resolve_api_token(&self, token: &str, client_ip: Option<String>) -> AuthResult {
-        let parsed = ApiToken::parse(token).map_err(api_error)?;
-        let row = pg_db::find_access_token(&self.pool, &hash_access_token(token))
-            .await
-            .map_err(db_error)?
-            .ok_or_else(|| {
-                api_error(AuthError::access_token_invalid(
-                    "The supplied access token is not recognised",
-                ))
-            })?;
+        enum ParsedToken {
+            V1(ApiToken),
+            V2(ApiTokenV2),
+        }
+
+        let (parsed, row) = match ApiTokenV2::parse(token) {
+            Ok(v2) => match pg_db::find_access_token_v2_by_public_id(&self.pool, v2.public_id())
+                .await
+                .map_err(db_error)?
+            {
+                Some((row, stored_hmac)) => {
+                    let expected_hmac = v2.secret_hmac_hex(self.master_key.as_bytes());
+                    let valid_secret = stored_hmac.as_deref().is_some_and(|hex| {
+                        pg_crypto::timing_safe_string_equal(
+                            hex.as_bytes(),
+                            expected_hmac.as_bytes(),
+                        )
+                    });
+                    if !valid_secret {
+                        return Err(api_error(AuthError::access_token_invalid(
+                            "The supplied access token is not recognised",
+                        )));
+                    }
+                    (ParsedToken::V2(v2), row)
+                }
+                None => {
+                    let parsed = ApiToken::parse(token).map_err(api_error)?;
+                    let row = pg_db::find_access_token(&self.pool, &hash_access_token(token))
+                        .await
+                        .map_err(db_error)?
+                        .ok_or_else(|| {
+                            api_error(AuthError::access_token_invalid(
+                                "The supplied access token is not recognised",
+                            ))
+                        })?;
+                    (ParsedToken::V1(parsed), row)
+                }
+            },
+            Err(_) => {
+                let parsed = ApiToken::parse(token).map_err(api_error)?;
+                let row = pg_db::find_access_token(&self.pool, &hash_access_token(token))
+                    .await
+                    .map_err(db_error)?
+                    .ok_or_else(|| {
+                        api_error(AuthError::access_token_invalid(
+                            "The supplied access token is not recognised",
+                        ))
+                    })?;
+                (ParsedToken::V1(parsed), row)
+            }
+        };
         if row.env != self.plane.as_str() {
             return Err(api_error(plane_mismatch_error(
                 plane_from_record(&row),
@@ -378,13 +420,22 @@ impl AuthService {
         }
         // `lastUsedAt` is best effort: a failed touch must not fail the request.
         let _ = pg_db::touch_access_token(&self.pool, row.id, Utc::now()).await;
-        Ok(Principal::from_api_token(
-            &parsed,
-            row.id.to_string(),
-            row.merchant_id.map(|id| id.to_string()),
-            row.application_id.map(|id| id.to_string()),
-            scopes,
-        ))
+        Ok(match &parsed {
+            ParsedToken::V1(v1) => Principal::from_api_token(
+                v1,
+                row.id.to_string(),
+                row.merchant_id.map(|id| id.to_string()),
+                row.application_id.map(|id| id.to_string()),
+                scopes,
+            ),
+            ParsedToken::V2(v2) => Principal::from_api_token_v2(
+                v2,
+                row.id.to_string(),
+                row.merchant_id.map(|id| id.to_string()),
+                row.application_id.map(|id| id.to_string()),
+                scopes,
+            ),
+        })
     }
 
     /// `resolveSessionPrincipal`.

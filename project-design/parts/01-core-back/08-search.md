@@ -3,26 +3,23 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-11-06
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - core-back/lib/globalSearch.ts
-  - core-back/lib/search/**
-  - core-back/api/internal/admin.ts
-  - admin-back/api/protected/search.ts
-  - admin-back/api/protected/index.ts
+  - backend-rs/crates/pg-search/src/**
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/admin-edge/src/**
   - admin-front/src/components/search/**
   - admin-front/src/composables/useOpenQuery.ts
-  - core-back/lib/search/types.ts
 tests:
-  - core-back/test/globalSearch.test.ts
+  - backend-rs/bins/core-rs/tests/**
   - tests/unit/global-search.test.ts
   - tests/e2e/admin/global-search.spec.ts
 gaps:
   - `supportsTokenKind` is wired into the engine but no built-in provider implements it.
-  - Search uses `contains` (ILIKE) filters, not PostgreSQL full-text search or SQL ranking.
+  - "Arabic normalization and `simple` prefix `tsquery` helpers (`pg_search::fts::{normalize_arabic_fts, build_simple_prefix_tsquery}`) and DB `pgw_normalize_arabic` function + GIN expression indexes are implemented (`E-F15`); some legacy providers still combine ILIKE fallbacks."
   - Several operator-relevant columns are absent from provider WHERE clauses.
-  - The admin-back rate limiter is per-process and not shared across nodes.
+  - "Distributed sliding-window rate limiting primitives exist in `pg_redis::sliding_window` (`E-SEC-07`); edge default remains local memory when Redis is absent."
   - There is no deep-search scale or latency benchmark.
   - The palette sends only query and limit; filter tabs are client-side, not `types` filters.
 ---

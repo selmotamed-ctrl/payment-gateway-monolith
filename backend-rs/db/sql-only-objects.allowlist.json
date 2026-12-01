@@ -726,6 +726,1906 @@
       "kind": "TABLE",
       "name": "schema_versions",
       "fingerprint": "46ddf3fa198fdf9e1f1eb8c4dd10e28a"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "approval_requests_checker_not_maker()",
+      "fingerprint": "9b560a7a9850b33b5d0227775d085010"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "audit_chain_anchors_append_only()",
+      "fingerprint": "d632624ef9a3164c6b85706cc7068ec7"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "enforce_execution_plane_env_fence()",
+      "fingerprint": "1deb3298e3c316d157eaae03fa0288fa"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "enforce_no_fake_rails_on_live_plane()",
+      "fingerprint": "4a90a004ffcd4dde44638835d9ed86f2"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "enforce_storage_access_log_append_only()",
+      "fingerprint": "6d7de7b6c344c8efdbbdc2cbeedf4a0e"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "enforce_storage_lock_invariants()",
+      "fingerprint": "6846c0b641448cada26a5e403aae68e1"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "enforce_storage_object_invariants()",
+      "fingerprint": "8fef583365af652db40a16f4f780776d"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "ensure_journal_line_partitions(months_ahead integer)",
+      "fingerprint": "0ce9dd71b1bdaa65f685ac5e55fe4015"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_append_only_maintenance_allowed()",
+      "fingerprint": "f2fa4d9212c6641c92832e9ea996152a"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_append_only_mutation()",
+      "fingerprint": "f422ffcfd516eeaefb530e682f8f6cc2"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_append_only_truncate()",
+      "fingerprint": "57bf1175167b8acfda2c1759048e35e5"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_gl_account_create_shards()",
+      "fingerprint": "1018ac064a0970516b4a56f55f25039e"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_guard_journal_line_partition(part regclass)",
+      "fingerprint": "55a441911c01e4846523188cc03a0e82"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_ledger_maintenance_allowed()",
+      "fingerprint": "2d2f705c707e89c52eb6b95743f65af4"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_reject_audit_log_mutation()",
+      "fingerprint": "5a2c87938b63a6153d600b25dc7c9258"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_reject_ledger_mutation()",
+      "fingerprint": "3950f7dfd982bf5f1797ce9a84aad6b5"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_reject_ledger_truncate()",
+      "fingerprint": "ccaff210f43122ff1da481d5974faa59"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_report_execution_audit_append_only()",
+      "fingerprint": "0b010b3eec8a9dfd9275f4813b7e3e83"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_retention_purge(p_table regclass, p_before timestamp with time zone, p_limit integer)",
+      "fingerprint": "fad1dff29498db7d766bb6099b5793d2"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_touch_updated_at()",
+      "fingerprint": "021401cd502f1bc484f0577437145ae0"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "prevent_merchant_report_audit_mutation()",
+      "fingerprint": "82c6644df9ba8ce1a7eeb05c7488c369"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "regulatory_schema_definition_guard()",
+      "fingerprint": "e6722d5cfe3c530cb9b85f89794bfa05"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "set_payment_attempt_health_markers()",
+      "fingerprint": "4e9384b7842e2eb706fdc2ede1215c71"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "academy_certificates.pgw_touch_updated_at",
+      "fingerprint": "b3a730a86da7486836099099fc611933"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "access_token_ips.pgw_touch_updated_at",
+      "fingerprint": "ce75255f6ed69faa432819a3c5e26a4f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "access_tokens.pgw_touch_updated_at",
+      "fingerprint": "6d55cacfb3b953da4f9713eb9631c57c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "access_tokens.trg_fence_plane_access_tokens",
+      "fingerprint": "e28103036ed3acf2d53f433a7acc7b3c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "adjustments.pgw_touch_updated_at",
+      "fingerprint": "cb31b2bf5b447c7513748cccc2fa2279"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "aml_cases.pgw_touch_updated_at",
+      "fingerprint": "55c5ad58f16fea19ace58bb72b031e0a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "aml_rules.pgw_touch_updated_at",
+      "fingerprint": "2e28048fa6cb5f7e93bbbe1d070f904e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "aml_screening_matches.pgw_touch_updated_at",
+      "fingerprint": "93e839f0d721592923e420e61b99eca2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "aml_screenings.pgw_touch_updated_at",
+      "fingerprint": "d24b2552d57607ecdf717453764c44a2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "applications.pgw_touch_updated_at",
+      "fingerprint": "2310eb00cee0855f757bdc7889659c36"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "approval_requests.approval_requests_checker_not_maker_update",
+      "fingerprint": "3a3cce96a4900024011e6084d7df2199"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "approval_requests.pgw_touch_updated_at",
+      "fingerprint": "30debb80175ce92a94368eacbfbb8f99"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "assets.pgw_touch_updated_at",
+      "fingerprint": "2299168bcf325fe4f6c2d0417b3a4d5f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "attempt_groups.pgw_touch_updated_at",
+      "fingerprint": "27a71945de940edd8c0902b8ecfdf758"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "attempt_step_logs.pgw_touch_updated_at",
+      "fingerprint": "04a1bbbe8813f506438541760858c86a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "audit_chain_anchors.pgw_audit_chain_anchors_no_truncate",
+      "fingerprint": "c1b929ad907a1213f164ff86ac72d85c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "audit_chain_anchors.trg_audit_chain_anchors_append_only",
+      "fingerprint": "91cd8e1e3e077421007f784af4f45443"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "audit_log.pgw_audit_log_append_only",
+      "fingerprint": "d232575a5d633ceff2481148f2e6f647"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "audit_log.pgw_audit_log_no_truncate",
+      "fingerprint": "572a61683591f28b6a90499fa2f8414b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "background_jobs.pgw_touch_updated_at",
+      "fingerprint": "9a16f70d3b2a055d65c8e4197cd5d4b4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "beneficial_owners.pgw_touch_updated_at",
+      "fingerprint": "fb44cf96aaeb03b0ee0ac1e09a20570c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "cashout_requests.pgw_touch_updated_at",
+      "fingerprint": "79d488186c1f32f109bf5f329fe619f6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "commission_profiles.pgw_touch_updated_at",
+      "fingerprint": "2a01d9c86dad4d48b69539780c05a2c9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "communication_channel_status.pgw_touch_updated_at",
+      "fingerprint": "749c27b1104e4c2284ef1dd88014cf84"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "confirmation_channels.pgw_touch_updated_at",
+      "fingerprint": "676d7dd44de507b6a845fbc04c2d06f1"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "credential_sets.pgw_touch_updated_at",
+      "fingerprint": "40971ab5fa77f5bce05cc0be3f7f9f4c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "crypto_profiles.pgw_touch_updated_at",
+      "fingerprint": "f06fad299c9ab81f606f20451fb05856"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "detail_change_logs.pgw_touch_updated_at",
+      "fingerprint": "a1fc63424e52ec48171e10e214007050"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "disputes.pgw_touch_updated_at",
+      "fingerprint": "48df460cba3502582ecc7747c8f9251b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "error_maps.pgw_touch_updated_at",
+      "fingerprint": "d3fbc6362460e6e9afd0e95531498b02"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "external_filing_adapters.pgw_touch_updated_at",
+      "fingerprint": "53f6fcbe0a840a0dfb1aef333dbd3706"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "external_submissions.pgw_touch_updated_at",
+      "fingerprint": "694444fc2527668889ba4b0c62eed22d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "flow_steps.pgw_touch_updated_at",
+      "fingerprint": "e311becd72299e0420166ed5d53c2f75"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "flows.pgw_touch_updated_at",
+      "fingerprint": "44478fe3c48dae610af9411c2cf1025c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_auth.pgw_touch_updated_at",
+      "fingerprint": "8c0c40f13af58396b35a939077673d07"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_environments.pgw_touch_updated_at",
+      "fingerprint": "cdd6b7293135087d0e9239f0791f5593"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_environments.trg_fence_fake_rails_gateway_environments",
+      "fingerprint": "ae97cab83b4267112f55489f4d003eaf"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_health_samples.pgw_touch_updated_at",
+      "fingerprint": "e82bb84a3583f7367cc4559574642a97"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_inquiry_schedules.pgw_touch_updated_at",
+      "fingerprint": "b12b23a4a3973d2dfaac35be492d090a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_settings.pgw_touch_updated_at",
+      "fingerprint": "2b604485221ff367626f820cd8bdba66"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_version_evidence.pgw_touch_updated_at",
+      "fingerprint": "1fe81d453b64cd00b6eaf2df8fc1d2ea"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateway_versions.pgw_touch_updated_at",
+      "fingerprint": "362a8ca8ffd5105ea3b9976a9a00af4b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateways.pgw_touch_updated_at",
+      "fingerprint": "38bb66fd62693a270aaaf5f0d39f676d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gateways.trg_fence_fake_rails_gateways",
+      "fingerprint": "d470c95916c2e4322213ac4ec20ca70a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gl_account_shards.pgw_touch_updated_at",
+      "fingerprint": "a5b035f14bee0adfcb755760c98996cd"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gl_accounts.gl_accounts_create_shards",
+      "fingerprint": "c0e2b0a7bca9eed32f5f9cd8be4cf5f7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gl_accounts.pgw_touch_updated_at",
+      "fingerprint": "0071455be9e1bd514e5b8193065b9d57"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gl_shard_repairs.pgw_gl_shard_repairs_append_only",
+      "fingerprint": "b413a48132ebb1fe606cf7609ac90eac"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "gl_shard_repairs.pgw_gl_shard_repairs_no_truncate",
+      "fingerprint": "a99f2ab38e21f4b78974824044b9dd7a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "inbound_events.pgw_touch_updated_at",
+      "fingerprint": "2769884075a580c4e86fd1d89ed33320"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "incident_action_items.pgw_touch_updated_at",
+      "fingerprint": "f703305098199803f0107ccb20e73c7c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "incidents.pgw_touch_updated_at",
+      "fingerprint": "d23c8f8753b89de650d34c591c7ad780"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "join_requests.pgw_touch_updated_at",
+      "fingerprint": "2332e8118fe69d993a3285c3f81e0a1b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_entries.pgw_journal_entries_append_only",
+      "fingerprint": "0d502fbb94b076e1e4bbec797f96d6bd"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_entries.pgw_journal_entries_no_truncate",
+      "fingerprint": "e3bc3696b0c1984ccc533078b54f55c8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines.pgw_journal_lines_append_only",
+      "fingerprint": "903b4d7a3eb3e0e2f3f8f2104901e26b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines.pgw_journal_lines_no_truncate",
+      "fingerprint": "8f45b38eb872466053c0d124cf71bd89"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_01.pgw_journal_lines_append_only",
+      "fingerprint": "36125342437630d07a7ed757dbb05645"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_01.pgw_journal_lines_no_truncate",
+      "fingerprint": "f22673447306c5a181e9daa5f4ff753f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_02.pgw_journal_lines_append_only",
+      "fingerprint": "996457aeb62d3564c53e9bcd32f9fd6a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_02.pgw_journal_lines_no_truncate",
+      "fingerprint": "265b06d28d900fc0106e8d076043fa67"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_03.pgw_journal_lines_append_only",
+      "fingerprint": "9ea05edf47f16eee7788e493d91100f8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_03.pgw_journal_lines_no_truncate",
+      "fingerprint": "5745c67664b869b8142e1f81efa27962"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_04.pgw_journal_lines_append_only",
+      "fingerprint": "f34946b155dfc404f6dcea4f02371dd7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_04.pgw_journal_lines_no_truncate",
+      "fingerprint": "bb6c9124d756fcdd36b388870a2f1a6f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_05.pgw_journal_lines_append_only",
+      "fingerprint": "1422500b8038c78dfe59d7497e643b65"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_05.pgw_journal_lines_no_truncate",
+      "fingerprint": "35775e230d84e4c7755bf5a4264cbdd7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_06.pgw_journal_lines_append_only",
+      "fingerprint": "93b6529c5a5ea3fd2dbdc31d1ebbe368"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_06.pgw_journal_lines_no_truncate",
+      "fingerprint": "2824056b52161b657226797aee4cc715"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_07.pgw_journal_lines_append_only",
+      "fingerprint": "d77a3efd4934f8067b217ad5925d9fab"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_07.pgw_journal_lines_no_truncate",
+      "fingerprint": "b6c8604a2b7091ca0facaf1465baa88a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_08.pgw_journal_lines_append_only",
+      "fingerprint": "ab291fbb098e3654c8bc13d0b181ca38"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_08.pgw_journal_lines_no_truncate",
+      "fingerprint": "eae7bc899f118e1100ead483f0cd7531"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_09.pgw_journal_lines_append_only",
+      "fingerprint": "bcc71e136167e70f4701a776fca64507"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_09.pgw_journal_lines_no_truncate",
+      "fingerprint": "bdc72364947d92f6295f4daccd076ca2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_10.pgw_journal_lines_append_only",
+      "fingerprint": "d0089c19f5a3fe4e735f30eca73af99b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_10.pgw_journal_lines_no_truncate",
+      "fingerprint": "145e5b90895661f4b20c2f40b3c49742"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_11.pgw_journal_lines_append_only",
+      "fingerprint": "58e52fe916ab07eab40bd2c1b9c6a8d0"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_11.pgw_journal_lines_no_truncate",
+      "fingerprint": "d8e0d5835fbb8a74ffde6231a45be8a1"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_12.pgw_journal_lines_append_only",
+      "fingerprint": "533320aff20cef31b079bc103d2fa87a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_12.pgw_journal_lines_no_truncate",
+      "fingerprint": "b854e361236fd8c53c94ae51f4776960"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_01.pgw_journal_lines_append_only",
+      "fingerprint": "bee21a89ed861273b35543cded6a823c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_01.pgw_journal_lines_no_truncate",
+      "fingerprint": "ebde8507326929a36ee7b40039307207"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_02.pgw_journal_lines_append_only",
+      "fingerprint": "359634115088117d682c2d931e521229"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_02.pgw_journal_lines_no_truncate",
+      "fingerprint": "3ad2c699b7fccdd6060d77e1e83f31fa"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_03.pgw_journal_lines_append_only",
+      "fingerprint": "762f7511ba2655fb9bb89d5e37898f62"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_03.pgw_journal_lines_no_truncate",
+      "fingerprint": "5473f6e6e41fc9d40ca9b74770998993"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_04.pgw_journal_lines_append_only",
+      "fingerprint": "2f509525f20e255a140085e80a98b20a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_04.pgw_journal_lines_no_truncate",
+      "fingerprint": "736173b3c2abda9fef7c79d6f3850a3d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_05.pgw_journal_lines_append_only",
+      "fingerprint": "d4538306a4854fa590564e431445b227"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_05.pgw_journal_lines_no_truncate",
+      "fingerprint": "28fa8664437946a9fb45ddb80ae92c9b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_06.pgw_journal_lines_append_only",
+      "fingerprint": "7f2461536546805fe0ff551e4d93d137"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_06.pgw_journal_lines_no_truncate",
+      "fingerprint": "cae882f89f35e77e594a13eaf94c39e7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_07.pgw_journal_lines_append_only",
+      "fingerprint": "9bb1b233c4ab3ca541d69ba4f7a38820"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_07.pgw_journal_lines_no_truncate",
+      "fingerprint": "ba38640207565d54c97052d190559ff8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_08.pgw_journal_lines_append_only",
+      "fingerprint": "fd16bee61e03dd64f471199050fbcbc9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_08.pgw_journal_lines_no_truncate",
+      "fingerprint": "acebbfe05f63d1481ec5c57b4914de04"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_09.pgw_journal_lines_append_only",
+      "fingerprint": "9c25a61310cd5a334b5b7e4c0e69cab4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_09.pgw_journal_lines_no_truncate",
+      "fingerprint": "a8da0f50379175bc084e8fa5d6f5a129"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_10.pgw_journal_lines_append_only",
+      "fingerprint": "4a8a2f975758796776b4516e7c695178"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_10.pgw_journal_lines_no_truncate",
+      "fingerprint": "3f9ab7647d347a51e8675711f907758a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_11.pgw_journal_lines_append_only",
+      "fingerprint": "07709db1776f84c456ec72b5b5468df3"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_11.pgw_journal_lines_no_truncate",
+      "fingerprint": "98b58bdbc5addbec77e54b160e2025ee"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_12.pgw_journal_lines_append_only",
+      "fingerprint": "962a29cbc55775837b92413d452b7506"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_12.pgw_journal_lines_no_truncate",
+      "fingerprint": "9743550a9b92142bd2446e2d93c07d99"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_01.pgw_journal_lines_append_only",
+      "fingerprint": "1f2501b598aa4c65e12fad4e35a0160a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_01.pgw_journal_lines_no_truncate",
+      "fingerprint": "14d3416e3afc201c31b9fde98b48efb7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_02.pgw_journal_lines_append_only",
+      "fingerprint": "ed54db414edead25a7985b57c86890b2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_02.pgw_journal_lines_no_truncate",
+      "fingerprint": "ef4d31f53a32d2f12141cc3f97f4bb20"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_03.pgw_journal_lines_append_only",
+      "fingerprint": "cc64ae8e70307a516a792857fad94936"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_03.pgw_journal_lines_no_truncate",
+      "fingerprint": "f94dbc6b8374f4d35477d1faa53cf2d7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_04.pgw_journal_lines_append_only",
+      "fingerprint": "3f4222ac6685171d61be3ce546036613"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_04.pgw_journal_lines_no_truncate",
+      "fingerprint": "71bd0138fd1f9da15224e5f7bd0abcec"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_05.pgw_journal_lines_append_only",
+      "fingerprint": "d472c6e14e22152a7205f2405c03c546"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_05.pgw_journal_lines_no_truncate",
+      "fingerprint": "e6aa8206a9ca8a4b929ebea4dd99d7e4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_06.pgw_journal_lines_append_only",
+      "fingerprint": "b80efefb86fb911c9939b384ab589dd5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_06.pgw_journal_lines_no_truncate",
+      "fingerprint": "c6026cfbd8a4aaf2b293893a393d42de"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_07.pgw_journal_lines_append_only",
+      "fingerprint": "5289175687388c119bbfb2b30b6084bd"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_07.pgw_journal_lines_no_truncate",
+      "fingerprint": "92da6297d8e2940d1e16a39e3ae41e30"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_08.pgw_journal_lines_append_only",
+      "fingerprint": "b3098a535a0f0ca91cb289587e6552f4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_08.pgw_journal_lines_no_truncate",
+      "fingerprint": "e3d7e89508dfb52d40fb6728e766f431"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_09.pgw_journal_lines_append_only",
+      "fingerprint": "78abcd2e80549a25f67d05d249dca297"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_09.pgw_journal_lines_no_truncate",
+      "fingerprint": "4a02b5a146cc41b7b29a85d0b11e38a9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_10.pgw_journal_lines_append_only",
+      "fingerprint": "74fe0c79a07ec55d7cffb509513b2282"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_10.pgw_journal_lines_no_truncate",
+      "fingerprint": "f6f5481e0cfd19f4312a23a79a17281c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_11.pgw_journal_lines_append_only",
+      "fingerprint": "7b3385983feb136743acbd524cc65883"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_11.pgw_journal_lines_no_truncate",
+      "fingerprint": "e05ee9c0ffa606749e5bb246d1f86573"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_12.pgw_journal_lines_append_only",
+      "fingerprint": "5848f314281a6a75392c62bef1f1d97b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_12.pgw_journal_lines_no_truncate",
+      "fingerprint": "697c7bef8344bee943986debb25fa5f2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_01.pgw_journal_lines_append_only",
+      "fingerprint": "ba97339cefbf01fb2f9d9d0a02c36535"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_01.pgw_journal_lines_no_truncate",
+      "fingerprint": "642158ceb95490670b503e3c8e59a57a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_02.pgw_journal_lines_append_only",
+      "fingerprint": "60f8ed1f6fe17098546f71f2cddd9bc6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_02.pgw_journal_lines_no_truncate",
+      "fingerprint": "c4ab76d64fc3465cade75e16e8f49da8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_03.pgw_journal_lines_append_only",
+      "fingerprint": "c510146044876aa178ba041f3a35b688"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_03.pgw_journal_lines_no_truncate",
+      "fingerprint": "d114c772ef402a3e94568c105c9c352e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_04.pgw_journal_lines_append_only",
+      "fingerprint": "0174bdfe4866edc88ef9762f41e50b52"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_04.pgw_journal_lines_no_truncate",
+      "fingerprint": "f87f54ee9ae9c2c1f39dc123d6d75a67"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_05.pgw_journal_lines_append_only",
+      "fingerprint": "134052defb35560545f8195527e2a84c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_05.pgw_journal_lines_no_truncate",
+      "fingerprint": "b5547c704746888dd94f6b4bee398d1b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_06.pgw_journal_lines_append_only",
+      "fingerprint": "8bde8199f7cba65492817a1b5ac19ed6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_06.pgw_journal_lines_no_truncate",
+      "fingerprint": "db98b3cd73b52a6eb9eda124882dbb02"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_07.pgw_journal_lines_append_only",
+      "fingerprint": "53057c50683bc7f7acb0e7d1b4c61700"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_07.pgw_journal_lines_no_truncate",
+      "fingerprint": "bf17a672600499e9e6bc22637d195386"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_08.pgw_journal_lines_append_only",
+      "fingerprint": "2a48cf7b73deb0b70089ec4c5a59e5cf"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_08.pgw_journal_lines_no_truncate",
+      "fingerprint": "fa9e57f7bb82c972b96a392c9d33b788"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_09.pgw_journal_lines_append_only",
+      "fingerprint": "65477c241c8b21d6fd8cdab311151dec"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_09.pgw_journal_lines_no_truncate",
+      "fingerprint": "b9a084a699066396a7dc89f079c7aea6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_10.pgw_journal_lines_append_only",
+      "fingerprint": "16f801cf0872a750823333c307e5df5f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_10.pgw_journal_lines_no_truncate",
+      "fingerprint": "59c680d9430219ff27c1839ca784cdd8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_11.pgw_journal_lines_append_only",
+      "fingerprint": "1428c081374c82ecc3205af679983049"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_11.pgw_journal_lines_no_truncate",
+      "fingerprint": "a3590255e98551e17300d426dee224af"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_12.pgw_journal_lines_append_only",
+      "fingerprint": "6c40248471be445d269c35f546198cbe"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_12.pgw_journal_lines_no_truncate",
+      "fingerprint": "d9184ec60734e916aed4441ee43124da"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_01.pgw_journal_lines_append_only",
+      "fingerprint": "deef2a472318285725bea6a6436c57a5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_01.pgw_journal_lines_no_truncate",
+      "fingerprint": "991bef65927ea8321abd4307131b9f32"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_02.pgw_journal_lines_append_only",
+      "fingerprint": "adec4b5edfcc5b2fe9fe927626d82c20"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_02.pgw_journal_lines_no_truncate",
+      "fingerprint": "3f08d5ebb5ca4dbc0107e8a013c94269"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_03.pgw_journal_lines_append_only",
+      "fingerprint": "4de76b44ce7646edecd59b68e8e9e20f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_03.pgw_journal_lines_no_truncate",
+      "fingerprint": "2aeb07ce95b43c02d068d8898a0ee740"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_04.pgw_journal_lines_append_only",
+      "fingerprint": "b27197bcb6f485b8cda7dc661fc36994"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_04.pgw_journal_lines_no_truncate",
+      "fingerprint": "b8dee7e947f4c195f39d461374c9802a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_05.pgw_journal_lines_append_only",
+      "fingerprint": "be06f094b80b3294cf15ba2e44a2ae80"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_05.pgw_journal_lines_no_truncate",
+      "fingerprint": "a0b24f1d9bb140b97ea1d2a8b3db48c9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_06.pgw_journal_lines_append_only",
+      "fingerprint": "aa723d0cadcde136696549ec71a70074"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_06.pgw_journal_lines_no_truncate",
+      "fingerprint": "935699928cbeec2ebcb0cfa452f2f377"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_07.pgw_journal_lines_append_only",
+      "fingerprint": "ffc6ea8faee134e68a102f43640f08a1"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_07.pgw_journal_lines_no_truncate",
+      "fingerprint": "7304b66f039e9c091fff2ecc440c91ab"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_08.pgw_journal_lines_append_only",
+      "fingerprint": "3fbe930ff5d5dc69bbd737f34e4cf771"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_08.pgw_journal_lines_no_truncate",
+      "fingerprint": "b40a60b046e7ed031397fc3d18ce9ab5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_09.pgw_journal_lines_append_only",
+      "fingerprint": "de90deaa549ef6da147866be13242e23"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_09.pgw_journal_lines_no_truncate",
+      "fingerprint": "1fb81576a9d635d29350f38d0073f54f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_10.pgw_journal_lines_append_only",
+      "fingerprint": "1a56f9a355f57226632fd6f092809481"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_10.pgw_journal_lines_no_truncate",
+      "fingerprint": "b1f53a6b467a848e4af8d92a2599ca29"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_11.pgw_journal_lines_append_only",
+      "fingerprint": "2742c75e4b691270c457618dbf2b922b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_11.pgw_journal_lines_no_truncate",
+      "fingerprint": "993555ff6726fb5d35d3564c6002df4d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_12.pgw_journal_lines_append_only",
+      "fingerprint": "a6984aa140a3e5d4e33d498636fbdc5d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_12.pgw_journal_lines_no_truncate",
+      "fingerprint": "51be341801c353c9acb67c1c77b4810e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_01.pgw_journal_lines_append_only",
+      "fingerprint": "43d87849cf032874dd51b512f3371112"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_01.pgw_journal_lines_no_truncate",
+      "fingerprint": "b52b5759ba9d66439ef57779fa3da568"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_02.pgw_journal_lines_append_only",
+      "fingerprint": "83a2c065b52a5ff50c1a352c7a20aa07"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_02.pgw_journal_lines_no_truncate",
+      "fingerprint": "e7eb7dc35d82db16fcd62a1007be2ac7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_03.pgw_journal_lines_append_only",
+      "fingerprint": "1b2da56740d3ade1764ecab3c1c47bc2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_03.pgw_journal_lines_no_truncate",
+      "fingerprint": "978989ab386314b37250ffdc9e04605d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_04.pgw_journal_lines_append_only",
+      "fingerprint": "c6ce6b774fe1bf3b146f5303597899b7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_04.pgw_journal_lines_no_truncate",
+      "fingerprint": "64b90abce18dd714d63be86c3cc763bf"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_05.pgw_journal_lines_append_only",
+      "fingerprint": "f65b17abb73736821e0afccefd3a9661"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_05.pgw_journal_lines_no_truncate",
+      "fingerprint": "b74c53d152bab039f61d15a503aa8c32"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_06.pgw_journal_lines_append_only",
+      "fingerprint": "d7c412be95a4ceb91de6ebb5c32b9d02"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_06.pgw_journal_lines_no_truncate",
+      "fingerprint": "65df799b0fc6af120be92bfeeb1a9a0e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_07.pgw_journal_lines_append_only",
+      "fingerprint": "6ec5ee95234f2d5b4e5263b348a79f60"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_07.pgw_journal_lines_no_truncate",
+      "fingerprint": "b52cbfc5d510696fa4c2987519f14766"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_08.pgw_journal_lines_append_only",
+      "fingerprint": "026e0022ec2aa3f602647f713df6cf5a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_08.pgw_journal_lines_no_truncate",
+      "fingerprint": "57e5142a979fe7c867f308604368d00f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_09.pgw_journal_lines_append_only",
+      "fingerprint": "e4340b2444dfc9f12e419d2903fe229e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_09.pgw_journal_lines_no_truncate",
+      "fingerprint": "84441895333a7d8b69b0185f22f276bc"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_10.pgw_journal_lines_append_only",
+      "fingerprint": "ac572766fb19aaae566ad48768349a15"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_10.pgw_journal_lines_no_truncate",
+      "fingerprint": "6a297ec881286b32bcfccc0da6a9457f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_11.pgw_journal_lines_append_only",
+      "fingerprint": "14e6ddfac06a727f60bb1778446b81da"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_11.pgw_journal_lines_no_truncate",
+      "fingerprint": "dd7ce2d3d0dec92153ea177ac5ddb7b7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_default.pgw_journal_lines_append_only",
+      "fingerprint": "fed9638ecc512837248353b6c8bd9975"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_default.pgw_journal_lines_no_truncate",
+      "fingerprint": "3472a63de97d078d669438a7e916c817"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "kyb_documents.pgw_touch_updated_at",
+      "fingerprint": "75016456a2624e85502bae9942c332f2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "kyb_revalidation_requests.pgw_touch_updated_at",
+      "fingerprint": "ce756b3617c9109528ede86d8fe9b3a7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "manual_instructions.pgw_touch_updated_at",
+      "fingerprint": "29aac7db8e7423d6511c2f8693ceaa6f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchant_report_chrome_specs.pgw_touch_updated_at",
+      "fingerprint": "4a7a9edf7810afcf2ffb0a8b5d27da36"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchant_report_execution_audit.merchant_report_execution_audit_append_only",
+      "fingerprint": "38dc2a3590391ec9e375979f30c22b89"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchant_report_execution_audit.merchant_report_execution_audit_no_truncate",
+      "fingerprint": "6ae6ff8f637a114f8b419e631f557c88"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchant_report_specs.pgw_touch_updated_at",
+      "fingerprint": "ef1b8905af20f99f3b997610a6c8ac00"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchant_report_studio_status.pgw_touch_updated_at",
+      "fingerprint": "af755c30fd41f7e67957bb169fa064d6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchant_webhook_deliveries.pgw_touch_updated_at",
+      "fingerprint": "9ff1d0f0eb2140692bf2d0f7c736951b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchant_webhook_endpoints.pgw_touch_updated_at",
+      "fingerprint": "42ff4bfa9862c6065a0d464a7b727ee8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "merchants.pgw_touch_updated_at",
+      "fingerprint": "896a51de538bd6c25d143fc89132b3ea"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "notification_templates.pgw_touch_updated_at",
+      "fingerprint": "b693868f974aec8cbca3be02102781b6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "notifications.pgw_touch_updated_at",
+      "fingerprint": "ab21e731eacc7b71d5497282d37e6492"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "operator_case_events.pgw_operator_case_events_append_only",
+      "fingerprint": "914dd5da149c560e35a1f3c656132bb3"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "operator_case_events.pgw_operator_case_events_no_truncate",
+      "fingerprint": "20a92d0a2bddabc13123c8221fdfa292"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "operator_cases.pgw_touch_updated_at",
+      "fingerprint": "a295a0fb53ab963f4163b9fbc4126a4d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_attempts.payment_attempts_health_markers",
+      "fingerprint": "361dcb89b7ee4e643f4212d3e5148c72"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_attempts.pgw_touch_updated_at",
+      "fingerprint": "0b58cb3911a9f8521fa5d580c5b13e2f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_attempts.trg_fence_plane_payment_attempts",
+      "fingerprint": "7b9019190eaa6e627d15b0ee27cd83d8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_links.pgw_touch_updated_at",
+      "fingerprint": "af3941c32e02a5911c384a111b7a322d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_links.trg_fence_plane_payment_links",
+      "fingerprint": "00e08bc29e7c63eee3b816b8a796ef4d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "platform_setting_secrets.pgw_touch_updated_at",
+      "fingerprint": "8e641b44848ece717e8ae1186e073a63"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "platform_settings.pgw_touch_updated_at",
+      "fingerprint": "33fd76682066deb144fc41fc946ba01c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "poll_policies.pgw_touch_updated_at",
+      "fingerprint": "3a52b48b7dcc50b57916941115b014c6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "pos_screens.pgw_touch_updated_at",
+      "fingerprint": "14db6bdfac9f85e040c128940e59f268"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "pos_terminals.pgw_touch_updated_at",
+      "fingerprint": "7ab166a6eb29986fcaf8908efabfe33d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "rail_fields.pgw_touch_updated_at",
+      "fingerprint": "1db4a0dbde8a1e325492beeceedba472"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "rail_routes.pgw_touch_updated_at",
+      "fingerprint": "c01ea42e71fda7e10abeafa7c69a870c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "rails.pgw_touch_updated_at",
+      "fingerprint": "ebb2bc0a79f8736fae1c78f306b5dc1e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "reconciliation_items.pgw_touch_updated_at",
+      "fingerprint": "506f0f7cb24ba88d54fd5b46c28cd295"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "reconciliation_runs.pgw_touch_updated_at",
+      "fingerprint": "4b3357565791a76c3b765ad0fdec0708"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "redirect_definitions.pgw_touch_updated_at",
+      "fingerprint": "bc7b2a0bf76ad93cdb2400605df194b4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "regulatory_report_outputs.pgw_touch_updated_at",
+      "fingerprint": "651d73f923acab558cbf1bea371ff66c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "regulatory_report_schemas.pgw_touch_updated_at",
+      "fingerprint": "dc38a90139dc13ba8510dccc18c9f641"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "regulatory_report_schemas.trg_regulatory_schema_definition_guard",
+      "fingerprint": "cf493df1366b2026c81bf4b7f08d5735"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "regulatory_reports.pgw_touch_updated_at",
+      "fingerprint": "16775d7acd5c2932e01b8a3de3e625ef"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "regulatory_schema_default_bindings.pgw_touch_updated_at",
+      "fingerprint": "3fd37d0a668bd6da3daeff12847e1405"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "report_chrome_specs.pgw_touch_updated_at",
+      "fingerprint": "b4330b906f251de5d939a0132c7cd220"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "report_definition_specs.pgw_touch_updated_at",
+      "fingerprint": "922e41c43fa019f1dab50c374c07e618"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "report_execution_audit.report_execution_audit_no_truncate",
+      "fingerprint": "9a4775ed32df606aee3777d67c9ab8d3"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "report_execution_audit.report_execution_audit_no_update_delete",
+      "fingerprint": "100ae1bfa092f0dd45acc1cf9c2d6cb5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "reporting_rules.pgw_touch_updated_at",
+      "fingerprint": "2e412b89062a49f482c03396b8a8fd33"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "rm_merchant_daily_stats.pgw_touch_updated_at",
+      "fingerprint": "03032895d1db447cd5094d6eafbde59f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "rm_route_daily_volumes.pgw_touch_updated_at",
+      "fingerprint": "0eb9e98086d9e69f4a09d260f6106280"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "statement_sources.pgw_touch_updated_at",
+      "fingerprint": "369e2f9c2f558c60e7f1813dbe5f2b1c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "status_rules.pgw_touch_updated_at",
+      "fingerprint": "e929aecbfc2981952fa81abcb5d58d4d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "step_outputs.pgw_touch_updated_at",
+      "fingerprint": "8e93ab0cdbba3fa0585749168c74eaf5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "step_parameters.pgw_touch_updated_at",
+      "fingerprint": "1a3b28b3e72dc8aec4fcce7a9a103fb2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_object_access_logs.pgw_storage_object_access_logs_no_truncate",
+      "fingerprint": "675d73e0dede15f1b3946b125d5f7d74"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_object_access_logs.storage_object_access_logs_append_only_trg",
+      "fingerprint": "8398cf1127c902d95e6a32286ac0defa"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_object_locks.storage_object_locks_guard_trg",
+      "fingerprint": "15baae204479ff246e9a16cdafb8f75e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_objects.pgw_storage_objects_no_truncate",
+      "fingerprint": "d4c5a9af3724af2bd7756eb10e755d80"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_objects.pgw_touch_updated_at",
+      "fingerprint": "8622126959522677accf875b5b3cab70"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "storage_objects.storage_objects_guard_trg",
+      "fingerprint": "95c1bbe70eb55b3fde10f83e8f278c09"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "system_execution_plane.pgw_touch_updated_at",
+      "fingerprint": "f9bb186ac2035039f66f06730e4d1a11"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "user_identities.pgw_touch_updated_at",
+      "fingerprint": "bbee791d0b9b89c60ba4c3d6379148dd"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "users.pgw_touch_updated_at",
+      "fingerprint": "f37f0f18848bfc8c640ee8c54b1958eb"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "velocity_rules.pgw_touch_updated_at",
+      "fingerprint": "1507f3bc349649459a0659da95109cd9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "wallets.pgw_touch_updated_at",
+      "fingerprint": "9d11d22f1ae4247baec9afedcaaa9c02"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "widget_definitions.pgw_touch_updated_at",
+      "fingerprint": "3399aecff873facd63a9b9b23d611589"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "worker_cursors.pgw_touch_updated_at",
+      "fingerprint": "2000730ab222a682b0e095b9a2924123"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_archive_attempts(p_before timestamp with time zone, p_limit integer)",
+      "fingerprint": "b32771bc135a3c3a36e5b7f9e7327c01"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_check_journal_entry_balanced()",
+      "fingerprint": "3282f0fa7027ab2cff02827c40a57f45"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_normalize_arabic(input text)",
+      "fingerprint": "fdd70248daa61d24a7ae0011519b2a29"
+    },
+    {
+      "kind": "FUNCTION",
+      "name": "pgw_sync_attempt_tz()",
+      "fingerprint": "99a8a0d80edbf3972847c4fa55a6e29b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "aml_policies.pgw_touch_updated_at",
+      "fingerprint": "bea5e194836b4d2db7dd00adbe75f4f6"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "approval_policies.pgw_touch_updated_at",
+      "fingerprint": "209b76a57891529b48d49ad2d159c8ef"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "background_jobs_v2.pgw_touch_updated_at",
+      "fingerprint": "119b256f8af4bf2d74f9c6cf2e1fce80"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "background_jobs_v2_default.pgw_touch_updated_at",
+      "fingerprint": "866eb9eb28155a90f938688e888e439d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "case_types.pgw_touch_updated_at",
+      "fingerprint": "897344bee0c354c430541dd3cacd78ea"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "config_definitions.pgw_touch_updated_at",
+      "fingerprint": "99a8805c769ce1ff29185af0390596c5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "currencies.pgw_touch_updated_at",
+      "fingerprint": "ab4216318f0988c41bcab67bc284cda3"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "feature_flags.pgw_touch_updated_at",
+      "fingerprint": "99f2776798096f0bbba48e18ff8759e8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines.journal_entry_balanced",
+      "fingerprint": "88c181fbcfcb6a3cc8de59fe0799259d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_01.journal_entry_balanced",
+      "fingerprint": "db68e2580e04d983c91832407699ccc3"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_02.journal_entry_balanced",
+      "fingerprint": "c5ad79ef802bc45d88c167e511a88db0"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_03.journal_entry_balanced",
+      "fingerprint": "46e8b4371b4a59828a8511171bd9879a"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_04.journal_entry_balanced",
+      "fingerprint": "0594dce44f7948f739e8d39152a071da"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_05.journal_entry_balanced",
+      "fingerprint": "9980acc1a7f4f5e2fe6c5ff31cde3afa"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_06.journal_entry_balanced",
+      "fingerprint": "a527f0e7733008c7506f5ec504e0e40f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_07.journal_entry_balanced",
+      "fingerprint": "69ec6576c6c07e78a7d2acd3725c9568"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_08.journal_entry_balanced",
+      "fingerprint": "f66a3209dad5cf6ac2fc1ab22fc677cf"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_09.journal_entry_balanced",
+      "fingerprint": "2ca2a34645688658060b32296530dd59"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_10.journal_entry_balanced",
+      "fingerprint": "870473bc5e196ae136cf57f8b2c057a9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_11.journal_entry_balanced",
+      "fingerprint": "43bb3ff06eb04c33a2b5683fa387c3cb"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2023_12.journal_entry_balanced",
+      "fingerprint": "39cacbcc33f4039dc076cb5b424e424e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_01.journal_entry_balanced",
+      "fingerprint": "1ad00e746c7e8a46746205b79f13c441"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_02.journal_entry_balanced",
+      "fingerprint": "c3bc68b430710f9298f15bc5f81d2576"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_03.journal_entry_balanced",
+      "fingerprint": "74b3f89d2690e9f5e2f86e945c479f15"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_04.journal_entry_balanced",
+      "fingerprint": "c7a762af95b51e2a8179b7cc20fe56c2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_05.journal_entry_balanced",
+      "fingerprint": "aa8e666217c946aa573cccab84a7302f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_06.journal_entry_balanced",
+      "fingerprint": "de06ca5be38f7f9ff90e95763893c648"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_07.journal_entry_balanced",
+      "fingerprint": "0a866b43513d4be9448d8bca298a7c0b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_08.journal_entry_balanced",
+      "fingerprint": "16ffd892dd98c4dbe8cf418d26ca38e2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_09.journal_entry_balanced",
+      "fingerprint": "7a04f4e9822b8653b51e6f7f3838d065"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_10.journal_entry_balanced",
+      "fingerprint": "d4d92dbbe70a6c4aed229e72e89346c8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_11.journal_entry_balanced",
+      "fingerprint": "12e70b56ba8f8b8a4b3237f597a3fd96"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2024_12.journal_entry_balanced",
+      "fingerprint": "1c1759c1d57ae910464fdfe04d442450"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_01.journal_entry_balanced",
+      "fingerprint": "787a0f5f1ea40019be32ddbe1192c1e7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_02.journal_entry_balanced",
+      "fingerprint": "f8273389f791d22a5810128e6a793e2d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_03.journal_entry_balanced",
+      "fingerprint": "30841665fc6332862770d8aa63a48d59"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_04.journal_entry_balanced",
+      "fingerprint": "12c9c36b1f2e3175dc619a324212faf3"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_05.journal_entry_balanced",
+      "fingerprint": "b771d38eee30505e4f7bffbe9cc5d42b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_06.journal_entry_balanced",
+      "fingerprint": "d3c697919d7d55be7cbd8f7439e9fb62"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_07.journal_entry_balanced",
+      "fingerprint": "26bd51a62eec3198f211c101da439860"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_08.journal_entry_balanced",
+      "fingerprint": "037a8c7535a984c32fbe3ec2bdd9dd8c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_09.journal_entry_balanced",
+      "fingerprint": "62fba76d82f5e83202d85e3be3d5b8dc"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_10.journal_entry_balanced",
+      "fingerprint": "5f4ed45f2046d29d4198034010a6d4f8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_11.journal_entry_balanced",
+      "fingerprint": "be790a0d868cb16e82a5c0c0bfda6313"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2025_12.journal_entry_balanced",
+      "fingerprint": "1c4c84eb852e2be74375a2489c704c4d"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_01.journal_entry_balanced",
+      "fingerprint": "55a91f7f6f5213776e7fb137dfb48a19"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_02.journal_entry_balanced",
+      "fingerprint": "788fab78dcc66d090bf8330e696cb6a2"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_03.journal_entry_balanced",
+      "fingerprint": "77e452c3b3079b347da6d2040132eb4e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_04.journal_entry_balanced",
+      "fingerprint": "e5426e6e5af540dd42628ff4262bbd05"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_05.journal_entry_balanced",
+      "fingerprint": "494286d76a5afad047c370ac49085cad"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_06.journal_entry_balanced",
+      "fingerprint": "a75fa71dc3971811ceac2a1b5e60c762"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_07.journal_entry_balanced",
+      "fingerprint": "4c7c74b33847df1538c32c6fc44275a3"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_08.journal_entry_balanced",
+      "fingerprint": "dc3347c8572bce9f5bb2ca9d66e4bec7"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_09.journal_entry_balanced",
+      "fingerprint": "1efe0fc7ae31499b83efa7527aedbc45"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_10.journal_entry_balanced",
+      "fingerprint": "f04c1a56a2ed2bb8b5842b26d85f6fbe"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_11.journal_entry_balanced",
+      "fingerprint": "5014da9fcecca459d0f635cc0c724c84"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2026_12.journal_entry_balanced",
+      "fingerprint": "a10788b4390741d398cb495137f6a020"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_01.journal_entry_balanced",
+      "fingerprint": "9c435864ae260cc1d30da232e495596e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_02.journal_entry_balanced",
+      "fingerprint": "dbec6467b06a6822603b5003671b4199"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_03.journal_entry_balanced",
+      "fingerprint": "1ab98590eff3f1e6b9abdb80c5d240cb"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_04.journal_entry_balanced",
+      "fingerprint": "74e6acbb3c3eb0043f34937b00ad9ac8"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_05.journal_entry_balanced",
+      "fingerprint": "405dfb5ba7fe28638b1c488959076fd1"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_06.journal_entry_balanced",
+      "fingerprint": "f3790b3242c63e749d308e4a34ba212e"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_07.journal_entry_balanced",
+      "fingerprint": "f23594f72538463c858378d415379bc5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_08.journal_entry_balanced",
+      "fingerprint": "9aa4318fb78da9ba16e0cf398aa79243"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_09.journal_entry_balanced",
+      "fingerprint": "76dccfcade02f827cd2c6121a3cfb0f5"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_10.journal_entry_balanced",
+      "fingerprint": "42f84b073bb14fa7a4f523ccb5409309"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_11.journal_entry_balanced",
+      "fingerprint": "5809f6be553abf6eaf4fcebdf3aee11f"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2027_12.journal_entry_balanced",
+      "fingerprint": "bdee3dc48a948659428e2e04b4003f69"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_01.journal_entry_balanced",
+      "fingerprint": "8e3bdde298e2f74b23cc9fd897bdacf9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_02.journal_entry_balanced",
+      "fingerprint": "4ee1469938611b71eb74f1b18ef1c07c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_03.journal_entry_balanced",
+      "fingerprint": "f7cbba2d67df3fd81ee714192544cdc0"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_04.journal_entry_balanced",
+      "fingerprint": "d421e2b7b65bb7af04645d47fbf22733"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_05.journal_entry_balanced",
+      "fingerprint": "097ed5ce576ebd721285ca4035344acd"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_06.journal_entry_balanced",
+      "fingerprint": "68a25f9e5e68f2ac427fae25772baf7b"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_07.journal_entry_balanced",
+      "fingerprint": "6ae6ceed7da8dfb68d236ec538de138c"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_08.journal_entry_balanced",
+      "fingerprint": "5ed8d6ae7a461bbf4832b130abcd6359"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_09.journal_entry_balanced",
+      "fingerprint": "8af837d859dea6eb554f8e755087c9d4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_10.journal_entry_balanced",
+      "fingerprint": "b7c13cd3b94c912b6637f3e03bcd34f9"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_2028_11.journal_entry_balanced",
+      "fingerprint": "c35387eccf7beba9caebf45f8f1e22b4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "journal_lines_default.journal_entry_balanced",
+      "fingerprint": "1c0a2cb23f0785ca76f942eedcc0b1ed"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "jurisdictions.pgw_touch_updated_at",
+      "fingerprint": "b6f08af0e8f84e1f219d0c9e49699f40"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_attempt_details.pgw_touch_updated_at",
+      "fingerprint": "46ef5c3f93665143973f26de07f4a636"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "payment_attempts.pgw_sync_attempt_tz",
+      "fingerprint": "9c97ded7eb04030d27e5370cadd369e4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "refresh_token_families.pgw_touch_updated_at",
+      "fingerprint": "fd244a891863586b3b77d826c48f5057"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "regulator_profiles.pgw_touch_updated_at",
+      "fingerprint": "d231d961dc4e6822a8560b1778aad2c1"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "retry_policies.pgw_touch_updated_at",
+      "fingerprint": "c1fcf8681a24c13a1a6deda04f9d86a4"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "rm_ledger_daily_balances.pgw_touch_updated_at",
+      "fingerprint": "39abdaa53d67618a4ac13e207aa88149"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "sla_policies.pgw_touch_updated_at",
+      "fingerprint": "a2ddb8a865dbf170be4a76d930191189"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "worker_controls.pgw_touch_updated_at",
+      "fingerprint": "14a92ded6d72f58c09d742c3d927a793"
+    },
+    {
+      "kind": "VIEW",
+      "name": "journal_lines_all",
+      "fingerprint": "ecddc20294b5586447dbde510d6015ef"
     }
   ]
 }

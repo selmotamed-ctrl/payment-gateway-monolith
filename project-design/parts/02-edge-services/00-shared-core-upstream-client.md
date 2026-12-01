@@ -6,31 +6,18 @@ confidence: high
 last_verified: 2026-11-08
 verified_against: 5a24f6f+working-tree
 code:
-  - admin-back/lib/coreInternalClient.ts
-  - merchant-back/lib/coreInternalClient.ts
-  - checkout-back/lib/coreInternalClient.ts
-  - admin-back/lib/env/index.ts
-  - merchant-back/lib/env/index.ts
-  - checkout-back/lib/env/index.ts
-  - admin-back/api/forward.ts
-  - merchant-back/api/forward.ts
-  - checkout-back/api/public/inbound.ts
+  - backend-rs/crates/pg-upstream/src/**
+  - backend-rs/crates/pg-edge/src/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/checkout-edge/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#62-edge-to-core-mtls-upstream-load-balancer--health-failover-admin-back-merchant-back-checkout-back
 tests:
-  - admin-back/test/core-internal-client.test.ts
-  - admin-back/test/mtls-client.test.ts
-  - admin-back/test/env-isolation.test.ts
-  - merchant-back/test/core-internal-client.test.ts
-  - merchant-back/test/mtls-client.test.ts
-  - merchant-back/test/env-isolation.test.ts
-  - checkout-back/test/core-internal-client.test.ts
-  - checkout-back/test/mtls-client.test.ts
-  - checkout-back/test/env-isolation.test.ts
-  - admin-back/test/security-regressions.test.ts
-  - merchant-back/test/security-regressions.test.ts
-  - checkout-back/test/security-regressions.test.ts
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/checkout-edge/tests/**
 gaps:
   - The client is copied into all three BFFs instead of living in a shared workspace package.
   - Client certificates are read when the per-node HTTPS agent is created; replacing files on disk does not reload them until the pool is reset or the process restarts.

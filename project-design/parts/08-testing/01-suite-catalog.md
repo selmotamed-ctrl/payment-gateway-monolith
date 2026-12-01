@@ -6,56 +6,40 @@ confidence: high
 last_verified: 2026-11-25
 verified_against: 53afea5+working-tree
 code:
-  - core-back/test/sandboxPlane.test.ts
-  - core-back/test/exhaustive/**
-  - core-back/test/storage-engine/**
-  - core-back/test/storage-engine/performance/ledger-query-pruning-and-accuracy.test.ts
-  - core-back/test/edge-cases/**
-  - admin-back/test/**
-  - merchant-back/test/**
-  - checkout-back/test/**
-  - fake-rails-back/test/**
-  - deploy/test/**
-  - deploy/backup-daemon/test/**
-  - deploy/object-storage-daemon/test/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/checkout-edge/tests/**
+  - backend-rs/bins/fake-rails-rs/tests/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/object-storage-daemon-rs/src/**
 design_sources:
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#1-master-test-volume-coverage-matrix-38500-assertions
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#2-suite-01-database-schema-66-models-100-enums-fks-triggers-indexes-2200-tests
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#13-opencode-phased-execution-tracker-master-runner-script
 tests:
-  - core-back/test/exhaustive/01-schema/models-and-columns.test.ts
-  - core-back/test/exhaustive/02-ledger/all-15-templates-matrix.test.ts
-  - core-back/test/exhaustive/03-transforms-crypto/transform-pipeline-matrix.test.ts
-  - core-back/test/exhaustive/04-rail-engine/all-20-gateways-24-scenarios.test.ts
-  - core-back/test/exhaustive/05-api-matrix/list-query-filters-all-27-endpoints.test.ts
-  - core-back/test/exhaustive/06-concurrency/single-and-multi-use-slot-races.test.ts
-  - core-back/test/exhaustive/07-workflows/onboarding-and-aml.test.ts
-  - core-back/test/exhaustive/08-security-edge/stride-24-and-15-safeguards.test.ts
-  - core-back/test/exhaustive/10-seeder-and-deploy/synthetic-seeder-safety-and-audit.test.ts
+  - backend-rs/bins/core-rs/tests/migrate_pg.rs
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-guard/tests/**
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
   - tests/e2e/exhaustive/exhaustive-admin-surface.spec.ts
-  - core-back/test/security-regressions/c1-forged-success.test.ts
-  - core-back/test/security-regressions/c2-mfa.test.ts
-  - core-back/test/security-regressions/h1h2-authz.test.ts
-  - core-back/test/security-regressions/h3-admin-users-and-approvals.test.ts
-  - core-back/test/security-regressions/h4-cashout.test.ts
-  - core-back/test/security-regressions/h7-rounding.test.ts
-  - core-back/test/security-regressions/h8-webhook.test.ts
-  - core-back/test/security-regressions/m4-idempotency.test.ts
-  - core-back/test/security-regressions/m9-m12-upload-kyb.test.ts
-  - core-back/test/security-regressions/m10-ssrf.test.ts
-  - admin-back/test/security-regressions.test.ts
-  - merchant-back/test/security-regressions.test.ts
-  - checkout-back/test/security-regressions.test.ts
-  - deploy/test/security-regressions.test.ts
-  - deploy/test/preflight.test.ts
-  - deploy/backup-daemon/test/mtlsAuthorization.test.ts
-  - deploy/object-storage-daemon/test/mtls.test.ts
-  - deploy/object-storage-daemon/test/sdk-mtls.test.ts
-  - fake-rails-back/test/security.test.ts
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/checkout-edge/tests/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/object-storage-daemon-rs/src/**
+  - backend-rs/bins/fake-rails-rs/tests/**
   - admin-front/src/pages/disputes/__tests__/queryFilters.test.ts
   - admin-front/src/pages/dashboard/__tests__/metricLabels.test.ts
-  - core-back/test/attempt-outcomes.test.ts
-  - core-back/test/operator-case-catalog.test.ts
   - tests/unit/frontend-security-admin.test.ts
   - tests/unit/frontend-security-checkout.test.ts
   - tests/unit/frontend-security-merchant.test.ts

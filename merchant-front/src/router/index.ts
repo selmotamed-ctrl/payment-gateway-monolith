@@ -191,6 +191,11 @@ const router = createRouter({
                     component: () => import("@/pages/developers/webhooks/index"),
                 },
                 {
+                    path: "developers/events",
+                    name: "DeveloperEvents",
+                    component: () => import("@/pages/developers/events/index"),
+                },
+                {
                     path: "reports",
                     name: "MerchantReports",
                     component: () => import("@/pages/reports/index"),

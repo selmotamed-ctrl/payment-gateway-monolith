@@ -3,15 +3,16 @@ id: admin-ui.operations
 title: Backups Settings and Operations
 status: partial
 confidence: high
-last_verified: 2026-11-26
-verified_against: working-tree 2026-11-26
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
   - admin-front/src/pages/system/backups/**
   - admin-front/src/pages/settings/platform/**
   - admin-front/src/pages/settings/platform/components/**
   - admin-front/src/pages/settings/platform/components/CommunicationTab.tsx
-  - core-back/lib/communication/**
-  - core-back/engine/notifications/CommunicationTransport.ts
+  - admin-front/src/pages/system/jobs-outbox/**
+  - admin-front/src/pages/reconciliation/**
+  - backend-rs/crates/pg-domain-comms/src/**
   - admin-front/src/components/builders/model/settingsSchemas.ts
   - admin-front/src/components/builders/model/settingsCatalog.ts
   - admin-front/src/components/builders/model/settingsSearch.ts
@@ -28,14 +29,13 @@ design_sources:
   - design/06-ui/portal_ui_implementation_plan.md
 tests:
   - tests/e2e/admin/backups.spec.ts
-  - core-back/test/backup-admin/backup-admin-routes.test.ts
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
   - admin-front/src/content/__tests__/content-completeness.test.ts
   - tests/unit/frontend-security-admin.test.ts
   - tests/unit/platform-settings.test.ts
   - tests/e2e/admin/platform-settings.spec.ts
-  - core-back/test/communication-settings.test.ts
-  - core-back/test/communication-settings-secrets.test.ts
-  - core-back/test/communication-transport.test.ts
+  - backend-rs/bins/core-rs/tests/**
 gaps:
   - Backup policy edits create an approval request but the backup page has no direct approvalRequestId continuation; the checker must use the general Approvals queue.
   - The Approvals filter/registry subject-type list does not include `BACKUP_POLICY`, so the subject cannot be selected from the shared filter options.
@@ -438,3 +438,9 @@ Backup trigger, restore drill and policy changes now require the shared checklis
 ## Second-pass restore-drill rendering (2026-11-25)
 
 The Backups page now reads the daemon's camelCase check objects (`doubleEntry`, `balanceParity`, `auditChain`, `objectStorage`) and their `ok` boolean before falling back to counters. A failed check with a successful query counter can no longer render as **Passed**. The object-storage parity check is shown as a fourth badge when the daemon includes it; the core DTO exposes `checks.objectStorage` as optional.
+
+## Track E Evolution Admin UI (2026-12-01)
+
+- **Platform Settings (`admin-front/src/pages/settings/platform/`):** Added `EvolutionConfigTab` (`Dynamic Configuration` — schema-driven `ConfigRegistry` list, scoped `PLATFORM -> JURISDICTION -> GATEWAY -> RAIL -> MERCHANT -> APPLICATION` resolution preview, JSON/structured override editor, history timeline, and version rollback) and `EvolutionFlagsPoliciesTab` (`Flags & Policies` — feature flag table/editor with deterministic merchant rollout simulator, retry policy editor, SLA/jurisdiction reference view, and regional business calendar holiday/override modal).
+- **Jobs & Outbox (`admin-front/src/pages/system/jobs-outbox/`):** Added `RuntimeWorkersOpsTab` (`Workers & Ops Health` — live KPI strip across active workers/outbox/jobs/inbound queues, worker control editor honoring money-critical maker-checker approval proposals, and `Sandbox` reference-table dry-run/execute sync panel).
+- **Reconciliation (`admin-front/src/pages/reconciliation/index.tsx`):** Added `MT940` and `CAMT053` formats to `STATEMENT_FORMATS` alongside a client-side parser preview for `:61:` SWIFT MT940 lines and ISO 20022 `camt.053` `<Ntry>` records.

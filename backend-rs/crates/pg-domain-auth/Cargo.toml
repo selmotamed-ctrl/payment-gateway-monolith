@@ -14,6 +14,9 @@ uuid.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 ipnet.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+rand.workspace = true
 # jsonwebtoken 12 ships no crypto provider by default; HS256 needs the RustCrypto backend on this
 # build image (no cmake/NASM, same reason as DEV-001 in pg-crypto).
 jsonwebtoken = { workspace = true, features = ["rust_crypto"] }

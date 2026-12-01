@@ -1421,8 +1421,8 @@ impl EgressPort for MockEgress {
                 gateway.pre_initiate(&mut attempt, &form).await
             }
             FlowPhase::Initiate | FlowPhase::Cancel => gateway.initiate(&mut attempt, &form).await,
-            FlowPhase::Submit => gateway.confirm(&mut attempt, &form).await,
-            FlowPhase::Verify => gateway.inquire(&mut attempt).await,
+            FlowPhase::Submit | FlowPhase::Capture => gateway.confirm(&mut attempt, &form).await,
+            FlowPhase::Verify | FlowPhase::SettlementFetch => gateway.inquire(&mut attempt).await,
             FlowPhase::Refund => {
                 let amount = form
                     .get("amount")

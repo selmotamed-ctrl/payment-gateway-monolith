@@ -519,12 +519,17 @@ fn status_handler<'a>(
             Ok(attempt) => attempt,
             Err(error) => return http::error_response(request, error),
         };
-        let stream = sse::open(
+        let last_event_id = request
+            .headers()
+            .get("last-event-id")
+            .and_then(|v| v.to_str().ok());
+        let stream = sse::open_with_replay(
             state.pools.main.clone(),
             attempt.id,
             attempt.reference,
             attempt.status,
             attempt.substatus,
+            last_event_id,
         );
         HttpResponse::Ok()
             .content_type("text/event-stream")

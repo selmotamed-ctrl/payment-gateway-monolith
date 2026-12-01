@@ -6,19 +6,21 @@ confidence: high
 last_verified: 2026-11-13
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/prisma/migrations/20261113120000_v38_sandbox_execution_plane
-  - core-back/lib/storageEngine/telemetry.ts
-  - core-back/lib/realtimeBus.ts
-  - core-back/lib/storageEngine/**
-  - core-back/engine/workers/productionRuntime.ts
-  - core-back/api/internal/backups.ts
-  - core-back/prisma/migrations/**
+  - backend-rs/db/migrations/20261113120000_v38_sandbox_execution_plane
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/db/migrations/**
 tests:
-  - core-back/test/sandboxPlane.test.ts
-  - core-back/test/storage-engine/telemetry-and-realtime.test.ts
-  - core-back/test/storage-engine/**
-  - core-back/test/storage-engine/performance/**
-  - core-back/test/backup-admin/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
 gaps:
   - Only the admin merchant list and global search expose `x-pg-served-by`; other list/export routes still read the primary directly.
   - Read models are written by `attempt.transitioned` only and are not read by dashboards.

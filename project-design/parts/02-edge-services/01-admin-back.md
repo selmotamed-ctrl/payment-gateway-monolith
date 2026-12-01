@@ -3,38 +3,18 @@ id: edge.admin
 title: Admin Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-11-23
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - admin-back/api/sandboxProxy.ts
-  - admin-back/index.ts
-  - admin-back/api/**
-  - admin-back/lib/env/index.ts
-  - admin-back/lib/coreInternalClient.ts
-  - admin-back/lib/net/index.ts
-  - admin-back/lib/error/index.ts
-  - admin-back/lib/requestLogger/index.ts
-  - admin-back/api/protected/wallets.ts
-  - admin-back/api/protected/applications.ts
-  - admin-back/api/protected/transactions.ts
-  - admin-back/api/protected/system.ts
-  - admin-back/api/protected/mutationSchemas.ts
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/crates/pg-edge/src/**
+  - backend-rs/crates/pg-upstream/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#163-admin-back-lan-only-api-apiv1admin---forwards-to-core-back-internaladmin
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#5-host-aware-ufw-firewall--network-isolation-provisioning
 tests:
-  - admin-back/test/sandbox-routing.test.ts
-  - admin-back/test/session-cookie-and-logout.test.ts
-  - admin-back/test/admin-surface.test.ts
-  - admin-back/test/core-contract.test.ts
-  - admin-back/test/core-internal-client.test.ts
-  - admin-back/test/mtls-client.test.ts
-  - admin-back/test/backups.test.ts
-  - admin-back/test/academy-progress.test.ts
-  - admin-back/test/env-isolation.test.ts
-  - admin-back/test/security-regressions.test.ts
-  - admin-back/test/admin-ui-completion.test.ts
+  - backend-rs/bins/admin-edge/src/**
 gaps:
   - Edge authority gating checks the JWT shape/claims but cannot verify the HS256 signature because the key lives in core; it remains advisory and core is the enforcement point.
   - "Cookie session mode is opt-in (`SESSION_COOKIE_MODE`, default off); with it off the token still lives in browser storage (GAP-019 residual)."
@@ -373,3 +353,12 @@ router adds `GET /settings/communication/status`,
 `POST /settings/communication/test-sms`; the core settings:read/settings:write
 authorities remain authoritative. Login/MFA responses pass through
 `deliveryChannels` and `destinationMasked`.
+
+## Track E Evolution forwards (2026-12-01)
+
+`admin-edge/src/routes.rs` mounts 15 Evolution proxy routes (bringing `admin-edge` to 427 total routes, tracked via `POST_INVENTORY_ADDITIONS`):
+
+- Config v1: `GET /config/v1/definitions`, `GET|PUT /config/v1/values`, `GET /config/v1/history`, `POST /config/v1/rollback` (`G_SETTINGS`).
+- Runtime workers & ops metrics: `GET|PUT /workers/v1{,/:name}` (relays status codes including `409 WORKER_APPROVAL_REQUIRED`), `GET /operations/metrics`.
+- Feature flags & policies/calendar: `GET|PUT /feature-flags{,/:key}`, `GET /policies/v1`, `POST /policies/v1/calendar`, `PUT /policies/v1/retry/:name`.
+- Sandbox reference sync: `GET|POST /sandbox/sync`.

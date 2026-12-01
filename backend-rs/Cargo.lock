@@ -1027,6 +1027,8 @@ dependencies = [
  "pg-domain-comms",
  "pg-domain-gov",
  "pg-domain-ledger",
+ "pg-domain-recon",
+ "pg-edge",
  "pg-egress",
  "pg-flow-engine",
  "pg-gov-exec",
@@ -3693,8 +3695,11 @@ dependencies = [
 name = "pg-config"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "schemars",
  "secrecy",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
  "zeroize",
@@ -3780,10 +3785,13 @@ dependencies = [
 name = "pg-domain-auth"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
+ "ed25519-dalek",
  "ipnet",
  "jsonwebtoken",
  "pg-crypto",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -3817,9 +3825,11 @@ dependencies = [
 name = "pg-domain-gov"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "pg-types",
  "rust_decimal",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -4180,6 +4190,7 @@ dependencies = [
  "mimalloc",
  "minisign",
  "nix 0.32.0",
+ "pg-config",
  "pg-deploy-config",
  "pg-deploy-plan",
  "rcgen",

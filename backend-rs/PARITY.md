@@ -38,7 +38,7 @@ with golden vectors or replay parity (chapter 8).
 | `engine/governance/**` | `pg-gov-exec` | live (commerce, finance, AML rule/case/screening, reporting, filing, storage-hold and gateway subject families execute; `PLATFORM_SETTING` is intentionally non-executable like TS) |
 | auth / flow / ledger / gov / comms / recon / academy domain rules | `pg-domain-*` | live |
 | report engine / compliance / office / search | `pg-report-engine`, `pg-compliance`, `pg-office`, `pg-search` | live libraries; report read-only executor + compiler + transforms live; all 21 global-search providers implemented |
-| deploy config / plan | `pg-deploy-config`, `pg-deploy-plan` | live libraries (provisioner plans + D5 execution; 97 untyped `[extra]` keys remain) |
+| deploy config / plan | `pg-deploy-config`, `pg-deploy-plan` | live libraries (provisioner plans + D5 execution; all `deploy.env.example` keys typed) |
 
 ## Core route coverage
 

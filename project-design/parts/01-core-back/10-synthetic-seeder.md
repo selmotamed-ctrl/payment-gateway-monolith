@@ -6,19 +6,18 @@ confidence: high
 last_verified: 2026-11-27
 verified_against: 246d2418+working-tree
 code:
-  - core-back/prisma/syntheticSeeder/**
-  - core-back/prisma/seedFakeRails.ts
-  - core-back/lib/systemAutomationUser.ts
-  - fake-rails-back/api/portal/seederSync.ts
-  - deploy/deploy.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/lib/configSchema.ts
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
+  - backend-rs/bins/core-rs/src/seed/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/crates/pg-deploy-config/src/**
 tests:
-  - core-back/test/synthetic-seeder.test.ts
-  - core-back/test/synthetic-seeder-realism.test.ts
-  - core-back/test/helpers/seederFixture.ts
-  - core-back/test/exhaustive/10-seeder-and-deploy/synthetic-seeder-safety-and-audit.test.ts
-  - fake-rails-back/test/api.test.ts
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/fake-rails-rs/tests/**
 gaps:
   - 2026-11-04 (live run): the STANDARD profile was run end to end against a clean PostgreSQL 18 database and a scratch Fake Rails (1,397,209 rows in 46 tables, 119,108 attempts, 535,368 journal lines, drift 0.0000, 113,188 transactions synced to Fake Rails, 239 s). It found and fixed two bugs the DB-free suite could not (see section 7). Earlier note (superseded): the DB-backed run was not executed in the rework; FK order, check constraints and the partitioned journal are proven only by the DB-free invariant suite and the `WRITE_ORDER` test.
   - Baseline gateway versions are created at deploy time, so attempts pinned to them predate the version row (`created_at`); the baseline rows are not backdated.

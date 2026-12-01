@@ -13,6 +13,7 @@
 pub mod admin_academy;
 pub mod admin_aml;
 pub mod admin_commerce;
+pub mod admin_evolution;
 pub mod admin_extras;
 pub mod admin_gateways;
 pub mod admin_ledger;
@@ -26,6 +27,7 @@ pub mod checkout;
 pub mod common;
 pub mod health;
 pub mod merchant;
+pub mod merchant_evolution;
 pub mod object_store;
 pub mod report_host;
 pub mod sandbox;
@@ -158,8 +160,10 @@ pub fn mounted_routes() -> Vec<MountedRoute> {
         },
     ];
     routes.extend(merchant::routes());
+    routes.extend(merchant_evolution::routes());
     routes.extend(checkout::routes());
     routes.extend(admin_commerce::routes());
+    routes.extend(admin_evolution::routes());
     routes.extend(admin_ledger::routes());
     routes.extend(admin_operations::routes());
     routes.extend(admin_system::routes());

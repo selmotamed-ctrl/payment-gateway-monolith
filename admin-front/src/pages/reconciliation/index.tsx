@@ -303,13 +303,24 @@ const ReconciliationPage = dc(() => {
         preview.value = null;
         if (!file.value) return;
         const source = sources.value.find((entry) => entry.id === selectedSourceId.value);
-        if (source?.format?.toUpperCase().includes("CSV") || file.value.name.toLowerCase().endsWith(".csv")) {
-            try {
-                const text = await file.value.text();
+        const lowerName = file.value.name.toLowerCase();
+        const fmt = source?.format?.toUpperCase() ?? "";
+        try {
+            const text = await file.value.text();
+            if (fmt.includes("MT940") || lowerName.endsWith(".mt940") || lowerName.endsWith(".sta") || text.trimStart().startsWith(":20:") || text.trimStart().startsWith("{1:")) {
+                const lines = text.split(/\r?\n/).filter((l) => l.startsWith(":61:")).slice(0, 8);
+                preview.value = { columns: ["MT940 :61: Line"], rows: lines.map((l) => [l]) };
+            } else if (fmt.includes("CAMT053") || lowerName.endsWith(".xml") || text.includes("<BkToCstmrStmt") || text.includes("<Ntry>")) {
+                const matches = Array.from(text.matchAll(/<Ntry>[\s\S]*?<\/Ntry>/g)).slice(0, 8);
+                preview.value = {
+                    columns: ["camt.053 <Ntry> Entry"],
+                    rows: matches.map((m) => [m[0].replace(/\s+/g, " ").slice(0, 120)]),
+                };
+            } else if (fmt.includes("CSV") || lowerName.endsWith(".csv")) {
                 preview.value = parseCsvPreview(text, source?.delimiter || ",");
-            } catch {
-                preview.value = null;
             }
+        } catch {
+            preview.value = null;
         }
     };
 

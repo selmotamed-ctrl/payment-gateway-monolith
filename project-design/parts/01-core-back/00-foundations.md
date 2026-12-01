@@ -6,18 +6,16 @@ confidence: high
 last_verified: 2026-11-23
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/index.ts
-  - core-back/api/index.ts
-  - core-back/api/internal/index.ts
-  - core-back/lib/error/index.ts
-  - core-back/lib/rawBody/index.ts
-  - core-back/lib/requestLogger/index.ts
-  - core-back/lib/db/connectionConfig.ts
-  - core-back/prisma/client/index.ts
-  - core-back/prisma/schemaVersion.ts
-  - core-back/lib/storageEngine/index.ts
-  - core-back/api/middleware/mtlsGuard.ts
-  - core-back/api/middleware/authDoubleCheck.ts
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/bins/core-rs/src/migrate/**
+  - backend-rs/crates/pg-types/src/generated/meta.rs
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/crates/pg-domain-auth/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
@@ -25,13 +23,8 @@ design_sources:
   - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#28-delivery-run-4--postgresql-18-storage-engine-backups-and-horizontal-scaling
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#21-core-port-interfaces-core-backlibstorageengineportsts
 tests:
-  - core-back/test/phase1-mtls-and-schema.test.ts
-  - core-back/test/internal-routes.test.ts
-  - core-back/test/runtime/raw-body.test.ts
-  - core-back/test/runtime/production-adapters.test.ts
-  - core-back/test/db-connection-config.test.ts
-  - core-back/test/runtime/rotating-refresh-token.test.ts
-  - core-back/test/exhaustive/05-api-matrix/mtls-channel-isolation.test.ts
+  - backend-rs/bins/core-rs/tests/migrate_pg.rs
+  - backend-rs/bins/core-rs/tests/**
 gaps:
   - ensureSchemaVersion is not called at API boot.
   - The public /api router has no routes.

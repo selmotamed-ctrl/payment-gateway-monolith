@@ -7,19 +7,16 @@ last_verified: 2026-11-03
 verified_against: 5a24f6f+working-tree
 code:
   - scripts/run-benchmarks.sh
-  - core-back/test/storage-engine/performance/write-path-benchmark.test.ts
-  - core-back/test/storage-engine/performance/storage-performance.test.ts
-  - core-back/test/storage-engine/read-store.test.ts
-  - core-back/test/storage-engine/uow.test.ts
-  - deploy/backup-daemon/test/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#7-testing-and-benchmarks
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#10-suite-09-postgresql-18-storage-engine-replicas-auditlog-databases-backups-restore-drills-900-tests
 tests:
-  - core-back/test/storage-engine/performance/write-path-benchmark.test.ts
-  - core-back/test/storage-engine/performance/storage-performance.test.ts
-  - core-back/test/storage-engine/read-store.test.ts
-  - deploy/backup-daemon/test/restoreDrillRunner.test.ts
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
 gaps:
   - No sustained TPS or throughput benchmark exists.
   - No live replica failover or LSN-lag benchmark exists.

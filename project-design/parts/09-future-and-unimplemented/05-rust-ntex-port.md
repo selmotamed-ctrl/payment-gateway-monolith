@@ -1,10 +1,10 @@
 ---
 id: future.rust-ntex-port
-title: Backend Port to Rust on ntex (Future)
-status: partial
+title: Backend Architecture on Rust and ntex
+status: implemented
 confidence: high
 last_verified: 2026-12-01
-verified_against: 3bb236a3+working-tree
+verified_against: 520e07bc+working-tree
 code:
   - backend-rs/Cargo.toml
   - backend-rs/crates/pg-config
@@ -37,12 +37,6 @@ code:
   - backend-rs/crates/pg-search
   - backend-rs/crates/pg-deploy-config
   - backend-rs/crates/pg-deploy-plan
-  - backend-rs/tools/codegen
-  - backend-rs/tools/golden
-  - backend-rs/tools/route-inventory
-  - backend-rs/tools/seed-snapshot
-  - backend-rs/tools/report-transcripts
-  - backend-rs/tools/parity
   - backend-rs/.config/nextest.toml
   - backend-rs/deny.toml
   - backend-rs/bins/object-storage-daemon-rs
@@ -96,8 +90,8 @@ tests:
   - backend-rs/bins/core-rs/src/worker_runtime.rs
   - backend-rs/bins/core-rs/src/worker_transports.rs
   - backend-rs/db/migrations
-  - backend-rs/tools/seed-snapshot
-  - backend-rs/tools/report-transcripts
+  - backend-rs/tests/golden-vectors/MANIFEST.sha256
+  - backend-rs/bins/core-rs/tests/report_transcripts.rs
   - backend-rs/bins/core-rs/src/security
   - backend-rs/bins/core-rs/src/mock_gateway.rs
   - backend-rs/db/audit

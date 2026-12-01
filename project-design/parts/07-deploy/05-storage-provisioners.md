@@ -6,31 +6,19 @@ confidence: high
 last_verified: 2026-11-23
 verified_against: d695518+working-tree
 code:
-  - deploy/test/testMatrix.test.ts
-  - deploy/lib/converge.ts
-  - deploy/provisioners/postgres18Provisioner.ts
-  - deploy/provisioners/redisProvisioner.ts
-  - deploy/provisioners/clamavProvisioner.ts
-  - deploy/provisioners/auditAndLogDbProvisioner.ts
-  - deploy/provisioners/backupEngineProvisioner.ts
-  - deploy/lib/configSchema.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/lib/healthVerifier.ts
-  - deploy/lib/quoting.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#4-segment-3--postgresql-18-ddl-partialcoveringgin-indexes--dedicated-auditlog-schemas
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#63-individual-storage-solution-provisioners-in-deployprovisioners
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
 tests:
-  - deploy/test/converge.test.ts
-  - deploy/stress/**
-  - deploy/test/gap-hardening.test.ts
-  - deploy/test/testMatrix.test.ts
-  - deploy/test/provisioners.test.ts
-  - deploy/test/exhaustive-deploy-matrix.test.ts
-  - deploy/test/healthVerifierScale.test.ts
-  - deploy/test/configScale.test.ts
-  - deploy/test/security-regressions.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/src/stress/**
 gaps:
   - "`DATABASE_URL` with `PGBOUNCER_ENABLED=false` connects to PostgreSQL directly without TLS and is rejected by the hostssl-only `pg_hba.conf`; Prisma's schema engine does not accept `sslmode=no-verify`, so the PgBouncer path is the only supported one until that is solved."
   - "Audit/log databases that share the primary's cluster (same host and port, e.g. everything on 5432) have one WAL stream: the core target owns `archive_command`, so the daemon's `audit_db` WAL-G target (which needs `PG_AUDIT_DATA_DIR`) has no separate WAL prefix in that topology. Backups of co-located audit data are covered by the core cluster backup only."

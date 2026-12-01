@@ -14,6 +14,12 @@ use serde_json::{Map, Value};
 
 /// `SPEC_VERSION`.
 pub const SPEC_VERSION: &str = "1.0";
+/// Evolution Spec v1.1 (`E-F09`).
+pub const SPEC_VERSION_1_1: &str = "1.1";
+/// Supported Integration Spec versions (`E-F09`).
+pub const SPEC_VERSIONS: [&str; 2] = [SPEC_VERSION, SPEC_VERSION_1_1];
+/// Supported confirmation channel acknowledgement modes (`E-F07` / `E-F09`).
+pub const SPEC_ACK_MODES: [&str; 2] = ["SYNC", "ASYNC"];
 
 // ---------------------------------------------------------------------------
 // The closed lists (the single source of truth for the transcript)
@@ -220,6 +226,10 @@ pub struct IntegrationSpec {
     pub error_maps: Vec<ErrorMapSpec>,
     pub status_rules: Vec<FlowStatusRuleSpec>,
     pub test_vectors: Vec<TestVectorSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted_success_statuses: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_action_mapping: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -654,6 +664,8 @@ pub struct ConfirmationChannelSpec {
     pub ack_status: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ack_body_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ack_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -1288,7 +1300,7 @@ impl Decode {
 
     fn literal_version(&mut self, value: Option<&Value>, path: &Path) -> String {
         match value {
-            Some(Value::String(text)) if text == SPEC_VERSION => SPEC_VERSION.to_owned(),
+            Some(Value::String(text)) if SPEC_VERSIONS.contains(&text.as_str()) => text.clone(),
             _ => {
                 self.push(path, "Invalid input: expected \"1.0\"");
                 SPEC_VERSION.to_owned()
@@ -1533,6 +1545,12 @@ impl Decode {
                     self.test_vector(Some(item), &path.key("test_vectors").index(index))
                 })
                 .collect(),
+            trusted_success_statuses: map.get("trusted_success_statuses").map(|value| {
+                self.string_array(Some(value), &path.key("trusted_success_statuses"), 32, 64)
+            }),
+            client_action_mapping: map.get("client_action_mapping").map(|value| {
+                self.string_map(Some(value), &path.key("client_action_mapping"), 32, 64)
+            }),
         };
         self.no_unknown(
             &map,
@@ -1552,6 +1570,8 @@ impl Decode {
                 "error_maps",
                 "status_rules",
                 "test_vectors",
+                "trusted_success_statuses",
+                "client_action_mapping",
             ],
             &path,
         );
@@ -2772,6 +2792,7 @@ impl Decode {
                     StrRule::plain(2000),
                 )
             }),
+            ack_mode: self.optional_enum(&map, "ack_mode", path, &SPEC_ACK_MODES),
         };
         self.no_unknown(
             &map,
@@ -2791,6 +2812,7 @@ impl Decode {
                 "must_inquire",
                 "ack_status",
                 "ack_body_template",
+                "ack_mode",
             ],
             path,
         );
@@ -2984,3 +3006,71 @@ impl std::fmt::Display for SchemaIssue {
 }
 
 impl std::error::Error for SchemaIssue {}
+
+#[cfg(test)]
+mod v1_1_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn decodes_spec_v1_1_optional_fields_and_preserves_v1_0_wire_shape() {
+        let doc = json!({
+            "spec_version": "1.1",
+            "gateway": {
+                "code": "gw_v11",
+                "name": "GW",
+                "operator": "Op",
+                "country": "LY",
+                "kind": "DIRECT",
+                "risk_class": "NORMAL"
+            },
+            "environments": [{
+                "env": "SANDBOX",
+                "base_urls": { "api": "https://sbx.example.ly" },
+                "allowed_hosts": ["sbx.example.ly"]
+            }],
+            "auth": [{ "env": "SANDBOX", "method": "NONE", "apply": "HEADER" }],
+            "rail": {
+                "code": "gw_v11_rail",
+                "name_ar": "بوابة",
+                "name_en": "GW Rail",
+                "collection_mode": "REDIRECT",
+                "currency": "LYD",
+                "capabilities": {
+                    "refund": false,
+                    "partial_refund": false,
+                    "void": false,
+                    "capture": true,
+                    "recurring": false
+                }
+            },
+            "flows": [{
+                "phase": "INITIATE",
+                "steps": [{
+                    "id": "init",
+                    "order_index": 1,
+                    "type": "RENDER",
+                    "render": { "action": "SHOW_PUSH_OR_TRANSFER" }
+                }]
+            }],
+            "trusted_success_statuses": ["SETTLED_BY_ACQUIRER"],
+            "client_action_mapping": { "QR_CUSTOM": "SHOW_QR_OR_CODE" },
+            "confirmation_channels": [{
+                "type": "WEBHOOK",
+                "path_token": "tok_12345678",
+                "verify_method": "HMAC_BODY",
+                "ack_mode": "ASYNC"
+            }]
+        });
+        let spec = decode_integration_spec(&doc).expect("valid v1.1 spec");
+        assert_eq!(spec.spec_version, "1.1");
+        assert_eq!(
+            spec.trusted_success_statuses.as_deref(),
+            Some(&["SETTLED_BY_ACQUIRER".to_owned()][..])
+        );
+        assert_eq!(
+            spec.confirmation_channels[0].ack_mode.as_deref(),
+            Some("ASYNC")
+        );
+    }
+}

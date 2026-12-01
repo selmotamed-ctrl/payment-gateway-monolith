@@ -3,8 +3,8 @@ id: merchant-ui.guide
 title: Merchant Guide and Developer API
 status: partial
 confidence: high
-last_verified: 2026-11-04
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
   - merchant-front/src/content/guide/merchantOperationsGuide.ts
   - merchant-front/src/content/guide/merchantDeveloperApiGuide.ts
@@ -296,3 +296,4 @@ The content test is a Bun test; the Playwright suites require the live stack.
 ## 10. Change history
 
 - 2026-11-03 — Initial canonical merchant guide/developer API part. Confirms 10 operations chapters, 5 developer chapters, first-5 checklist, decimal.js fee calculator, four-language code generator, and five webhook checks.
+- 2026-12-01 — Added Track E Evolution merchant developer surfaces (`merchant-front`): `DeveloperEvents` (`/developers/events` keyset event replay, published event schema table, and OpenAPI 3.1 viewer/download), token `v1`/`v2` selector + Evolution scopes (`event:read`, `webhook:manage`, `report:read`) + `publicId`/version display in `/developers/tokens`, webhook delivery attempts inspection modal in `/developers/webhooks`, and signed report bundle asset links in `/reports`.

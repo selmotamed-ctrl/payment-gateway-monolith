@@ -385,6 +385,10 @@ pub fn core_token_create_schema() -> Schema {
         ),
         ("applicationId", Field::optional(core_id())),
         ("expiresAt", Field::optional(Schema::string().max(64))),
+        (
+            "tokenVersion",
+            Field::optional(Schema::integer().int_min(1).int_max(2)),
+        ),
     ])
 }
 

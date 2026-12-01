@@ -874,6 +874,110 @@ impl Worker for LedgerShardScalerWorker {
     }
 }
 
+/// Aggregated daily GL balance delta (`E-DB-13` read-model projection `rm_ledger_daily_balances`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyBalanceDelta {
+    pub balance_date: chrono::NaiveDate,
+    pub gl_account_id: Uuid,
+    pub currency: String,
+    pub debit_total: Decimal,
+    pub credit_total: Decimal,
+    pub net_balance: Decimal,
+    pub line_count: i64,
+}
+
+/// Aggregate raw journal line postings `(balance_date, gl_account_id, currency, is_debit, amount)`
+/// into deterministic daily GL balance projection buckets (`E-DB-13`).
+#[must_use]
+pub fn aggregate_daily_balance_deltas(
+    lines: &[(chrono::NaiveDate, Uuid, String, bool, Decimal)],
+) -> Vec<DailyBalanceDelta> {
+    let mut grouped: BTreeMap<(chrono::NaiveDate, Uuid, String), (Decimal, Decimal, i64)> =
+        BTreeMap::new();
+    for (date, account_id, currency, is_debit, amount) in lines {
+        let entry = grouped
+            .entry((*date, *account_id, currency.clone()))
+            .or_insert((Decimal::ZERO, Decimal::ZERO, 0));
+        if *is_debit {
+            entry.0 += *amount;
+        } else {
+            entry.1 += *amount;
+        }
+        entry.2 += 1;
+    }
+    grouped
+        .into_iter()
+        .map(
+            |((balance_date, gl_account_id, currency), (debit_total, credit_total, line_count))| {
+                DailyBalanceDelta {
+                    balance_date,
+                    gl_account_id,
+                    currency,
+                    debit_total,
+                    credit_total,
+                    net_balance: debit_total - credit_total,
+                    line_count,
+                }
+            },
+        )
+        .collect()
+}
+
+/// Apply one journal entry's lines into `rm_ledger_daily_balances` (`E-DB-13`, transactional
+/// read-model updater triggered from `ledger.entry_posted`).
+pub async fn apply_entry_to_daily_balances(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+) -> Result<usize, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT je.created_at::date AS balance_date,
+                jl.gl_account_id,
+                jl.currency,
+                jl.direction::text AS direction,
+                jl.amount
+           FROM journal_lines jl
+           JOIN journal_entries je ON je.id = jl.entry_id
+          WHERE jl.entry_id = $1::uuid",
+    )
+    .bind(entry_id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut raw = Vec::with_capacity(rows.len());
+    for row in rows {
+        let date: chrono::NaiveDate = row.get("balance_date");
+        let gl_account_id: Uuid = row.get("gl_account_id");
+        let currency: String = row.get("currency");
+        let direction: String = row.get("direction");
+        let amount: Decimal = row.get("amount");
+        raw.push((date, gl_account_id, currency, direction == "DEBIT", amount));
+    }
+    let deltas = aggregate_daily_balance_deltas(&raw);
+    for d in &deltas {
+        sqlx::query(
+            "INSERT INTO rm_ledger_daily_balances
+                (balance_date, gl_account_id, currency, debit_total, credit_total, net_balance, line_count)
+             VALUES ($1, $2::uuid, $3, $4, $5, $6, $7)
+             ON CONFLICT (balance_date, gl_account_id, currency) DO UPDATE
+               SET debit_total  = rm_ledger_daily_balances.debit_total  + EXCLUDED.debit_total,
+                   credit_total = rm_ledger_daily_balances.credit_total + EXCLUDED.credit_total,
+                   net_balance  = rm_ledger_daily_balances.net_balance  + EXCLUDED.net_balance,
+                   line_count   = rm_ledger_daily_balances.line_count   + EXCLUDED.line_count,
+                   updated_at   = now()",
+        )
+        .bind(d.balance_date)
+        .bind(d.gl_account_id)
+        .bind(&d.currency)
+        .bind(d.debit_total)
+        .bind(d.credit_total)
+        .bind(d.net_balance)
+        .bind(d.line_count)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(deltas.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1060,5 +1164,20 @@ mod tests {
     fn the_audit_after_document_drops_a_non_object_extra() {
         let after = audit_after(8, &json!("nonsense"));
         assert_eq!(after, json!({ "shardCount": 8 }));
+    }
+
+    #[test]
+    fn aggregates_daily_balance_deltas_precisely() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).expect("date");
+        let acct = Uuid::nil();
+        let deltas = aggregate_daily_balance_deltas(&[
+            (day, acct, "LYD".to_owned(), true, Decimal::new(10000, 2)),
+            (day, acct, "LYD".to_owned(), false, Decimal::new(3000, 2)),
+        ]);
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].debit_total, Decimal::new(10000, 2));
+        assert_eq!(deltas[0].credit_total, Decimal::new(3000, 2));
+        assert_eq!(deltas[0].net_balance, Decimal::new(7000, 2));
+        assert_eq!(deltas[0].line_count, 2);
     }
 }

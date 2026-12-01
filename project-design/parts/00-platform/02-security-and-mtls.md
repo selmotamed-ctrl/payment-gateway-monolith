@@ -3,31 +3,22 @@ id: platform.security
 title: Security and mTLS
 status: partial
 confidence: high
-last_verified: 2026-11-23
-verified_against: 55fcedd+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - core-back/index.ts
-  - core-back/api/middleware/mtlsGuard.ts
-  - core-back/api/middleware/authDoubleCheck.ts
-  - core-back/api/middleware/makerCheckerGuard.ts
-  - core-back/lib/auth/index.ts
-  - core-back/lib/auth/revocation.ts
-  - core-back/lib/auth/sharedState.ts
-  - admin-back/lib/security/sessionCookie.ts
-  - merchant-back/lib/security/sessionCookie.ts
-  - deploy/docs/pci-scope.md
-  - core-back/lib/auth/uiAuthorities.ts
-  - core-back/lib/auth/confidentialAccess.ts
-  - core-back/engine/crypto/Vault.ts
-  - core-back/engine/crypto/CryptoEngine.ts
-  - core-back/engine/apiConsumer/ApiConsumer.ts
-  - core-back/engine/apiConsumer/compileUrl.ts
-  - core-back/engine/apiConsumer/fakeRailsAllowlist.ts
-  - core-back/engine/flow/StepExecutor.ts
-  - core-back/engine/runtime/callbackVerifier.ts
-  - admin-back/api/middleware/lanGuard.ts
-  - admin-back/api/middleware/authorityGuard.ts
-  - core-back/scripts/generate-mtls-certs.ts
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/crates/pg-domain-auth/src/**
+  - backend-rs/crates/pg-edge/src/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/crates/pg-crypto/src/**
+  - backend-rs/crates/pg-egress/src/**
+  - backend-rs/crates/pg-flow-engine/src/**
+  - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/bins/pgctl/src/pki/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#12-fourteen-engineering-safeguards-inter-service-double-validation--stride-threat-model
@@ -36,25 +27,13 @@ design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#41-core-back-mtls-server--channel-bound-cn-guard
 tests:
-  - core-back/test/sandboxPlane.test.ts
-  - core-back/test/security-regressions/gap-019-020-027-session.test.ts
-  - admin-back/test/session-cookie-and-logout.test.ts
-  - merchant-back/test/session-cookie-and-logout.test.ts
-  - core-back/test/phase1-mtls-and-schema.test.ts
-  - core-back/test/exhaustive/05-api-matrix/mtls-channel-isolation.test.ts
-  - core-back/test/exhaustive/08-security-edge/stride-24-and-15-safeguards.test.ts
-  - core-back/test/exhaustive/03-transforms-crypto/crypto-profiles-and-vault.test.ts
-  - core-back/test/fake-rails-allowlist.test.ts
-  - admin-back/test/env-isolation.test.ts
-  - merchant-back/test/env-isolation.test.ts
-  - checkout-back/test/env-isolation.test.ts
-  - admin-back/test/security-regressions.test.ts
-  - merchant-back/test/security-regressions.test.ts
-  - checkout-back/test/security-regressions.test.ts
-  - core-back/test/security-regressions/c2-mfa.test.ts
-  - core-back/test/security-regressions/h1h2-authz.test.ts
-  - core-back/test/security-regressions/m10-ssrf.test.ts
-  - deploy/backup-daemon/test/mtlsAuthorization.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-guard/tests/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/core-rs/tests/migrate_pg.rs
+  - backend-rs/bins/checkout-edge/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
 gaps:
   - Session JWTs are stateless for normal requests, with a durable `session_revocations` table and optional Redis check; there is still no per-call MFA claim enforcement.
   - API-token scopes are stored but not enforced per merchant endpoint.
@@ -498,3 +477,12 @@ Done on top of `7cc40cf` (the remediation described above), after re-reading the
 - **Closure revocation.** `executeMerchantLifecycle` revokes every unrevoked `access_token` row for the merchant inside the close transaction.
 - **AML authority vocabulary.** Confidential AML access accepts `COMPLIANCE`/`MLRO` or `aml:read`/`aml:write`; the AML operator-case visibility check now uses the same helper instead of a separate `aml.read_confidential` test. The admin route table accepts the raw and projected names.
 - **Default roles.** `SECURITY_ADMIN` now seeds `credential:read`, `settings:read` and `settings:write`; `FINANCE` seeds `reconciliation:read/write` and `velocity:read/write`. Credential-set reads also accept the write authorities for existing users.
+
+## Evolution Security v2 (2026-12-01)
+
+- **Ed25519 sessions & refresh rotation (`E-SEC-01`, `E-SEC-02`):** `pg_domain_auth::session_v2` adds Ed25519 (`EdDSA`) session key pairs, JWKS (`JsonWebKeySet`), dual-accept HS256+EdDSA verifier, lifecycle policy checks, and `RefreshFamilyState` rotation with reuse detection and device fingerprint hashing, backed by `session_signing_keys` and `refresh_token_families` tables.
+- **Envelope KMS & Vault v2 (`E-SEC-03`):** `pg_crypto::{key_provider, vault_v2}` provides the `KeyProvider` trait (`LocalEnvelopeKeyProvider`) and `VaultV2` `v2:<keyId>:<keyVersion>:<iv>:<ct||tag>` envelope encryption with row/column AAD binding and dual-read v1/v2 decryption.
+- **API Token v2 (`E-SEC-04`):** `pg_domain_auth::api_token` adds `ApiTokenV2` (`pg_<plane>_<publicId>_<secret>`), HMAC secret verification, and `API_TOKEN_V2_SCOPE_CATALOGUE` validation.
+- **PII blind indexes & E.164 normalization (`E-SEC-05`):** `pg_crypto::pii` provides HMAC blind indexes and Libya (`+218`) E.164 normalization matching migration `*_bidx` / `*_enc` columns.
+- **Rate limiter, inbound fail-closed & strict headers (`E-SEC-07`..`E-SEC-10`, `E-OPS-01`):** `pg_redis::sliding_window` provides Redis Lua sliding-window rate limiting (`GlobalRateLimiter`); `pg_crypto::inbound_auth` provides fail-closed inbound webhook verification and `ReplayNonceWindow`; `pg_crypto::audit_anchor` produces WORM `AuditChainAnchorRecord` payloads; `pg_http::security` exposes strict `Permissions-Policy` / HSTS headers; `pg_http::trace` and `pg_upstream::headers` propagate W3C `traceparent` headers.
+- **PostgreSQL 18 tenant RLS (`E-DB-02`):** `pg_db::rls` (`apply_merchant_tenant_context` / `find_tables_missing_tenant_rls`) and `UowOptions::with_tenant` enforce `pgw_tenant_isolation` across 15 tenant tables under non-superuser roles.

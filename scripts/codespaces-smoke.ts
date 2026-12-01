@@ -4,7 +4,7 @@
  * or full). It drives the real HTTP endpoints - nothing is mocked - and exits non-zero on any failure:
  *
  *   1. health of the merchant, checkout and Fake Rails backends and both portals
- *   2. core-back refuses a client WITHOUT a certificate (mTLS is enforced)
+ *   2. core-rs refuses a client WITHOUT a certificate (mTLS is enforced)
  *   3. the dev merchant logs in, seeds the Sandbox Studio demo data and creates a Sandbox payment link
  *   4. the payer opens the checkout page and pays with the Edfali OTP rail using a Fake Rails persona wallet
  *   5. the confirm step ends SUCCEEDED and the merchant sees the SUCCEEDED payment
@@ -85,15 +85,15 @@ const assert = (condition: unknown, message: string): void => {
 console.log("Payment gateway smoke test");
 
 console.log("\nServices");
-await check("merchant-back /health", async () => {
+await check("merchant-edge /health", async () => {
   const r = await fetchWithTimeout(`${MERCHANT.replace("/api/v1", "")}/health`);
   assert(r.status === 200, `status ${r.status}`);
 });
-await check("checkout-back /health", async () => {
+await check("checkout-edge /health", async () => {
   const r = await fetchWithTimeout(`${CHECKOUT.replace("/api/v1", "")}/health`);
   assert(r.status === 200, `status ${r.status}`);
 });
-await check("fake-rails-back /health", async () => {
+await check("fake-rails-rs /health", async () => {
   const r = await fetchWithTimeout(`${FAKE}/health`);
   assert(r.status === 200, `status ${r.status}`);
 });
@@ -112,7 +112,7 @@ await check("merchant portal proxies /api to the merchant edge", async () => {
 });
 
 console.log("\nSecurity");
-await check("core-back refuses a client without a certificate (mTLS enforced)", async () => {
+await check("core-rs refuses a client without a certificate (mTLS enforced)", async () => {
   let accepted = false;
   try {
     const r = await fetchWithTimeout(`${CORE_URL}/health`, { tls: { rejectUnauthorized: false } } as RequestInit);
@@ -120,7 +120,7 @@ await check("core-back refuses a client without a certificate (mTLS enforced)", 
   } catch {
     accepted = false; // handshake rejected - what we want
   }
-  assert(!accepted, "core-back answered a request that carried no client certificate");
+  assert(!accepted, "core-rs answered a request that carried no client certificate");
 });
 await check("merchant API refuses a request without credentials", async () => {
   const r = await call("GET", `${MERCHANT}/merchant/sandbox/payments`);

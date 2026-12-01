@@ -6,49 +6,41 @@ confidence: high
 last_verified: 2026-11-25
 verified_against: working-tree
 code:
-  - core-back/lib/executionPlane.ts
-  - core-back/lib/commerceStatus.ts
-  - core-back/lib/objectStorageSdk/index.ts
-  - core-back/engine/PlaneFenceGuard.ts
-  - core-back/api/internal/sandboxControl.ts
-  - core-back/api/internal/checkout.ts
-  - core-back/api/internal/merchant.ts
-  - core-back/api/middleware/authDoubleCheck.ts
-  - core-back/prisma/schema.prisma
-  - core-back/prisma/migrations/20261113120000_v38_sandbox_execution_plane
-  - core-back/prisma/migrations/20261114090000_v39_sandbox_studio
-  - core-back/scripts/prepare-databases.sh
-  - merchant-back/api/sandboxProxy.ts
-  - merchant-back/lib/corePools.ts
-  - admin-back/api/sandboxProxy.ts
-  - checkout-back/api/public/pay.ts
-  - checkout-back/api/public/inbound.ts
-  - checkout-back/lib/corePools.ts
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/crates/pg-domain-gov/src/**
+  - backend-rs/crates/pg-objstore/src/**
+  - backend-rs/bins/core-rs/src/routes/sandbox.rs
+  - backend-rs/bins/core-rs/src/routes/checkout/**
+  - backend-rs/bins/core-rs/src/routes/merchant/**
+  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/crates/pg-domain-auth/src/**
+  - backend-rs/db/schema-snapshot.sql
+  - backend-rs/db/migrations/20261113120000_v38_sandbox_execution_plane
+  - backend-rs/db/migrations/20261114090000_v39_sandbox_studio
+  - scripts/prepare-databases.sh
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/crates/pg-upstream/src/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/checkout-edge/src/**
   - checkout-front/src/features/sandbox/SandboxCheckoutInspector.tsx
   - merchant-front/src/pages/sandbox/**
   - admin-front/src/pages/sandbox/**
-  - fake-rails-back/engine/accounts/AccountLedgerService.ts
-  - fake-rails-back/api/portal/accounts.ts
-  - fake-rails-back/api/control/index.ts
-  - deploy/lib/configSchema.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/deploy.ts
-  - deploy/provisioners/postgres18Provisioner.ts
-  - deploy/lib/pkiManager.ts
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/src/pki/**
 design_sources:
   - design/13-sandbox/parallel_sandbox_and_fake_rails_emulation_engine_plan.md
 tests:
-  - core-back/test/sandboxPlane.test.ts
-  - core-back/test/fake-rails-control-client.test.ts
-  - core-back/test/objectStorageOrphanSweepGuard.test.ts
-  - core-back/test/phase1-mtls-and-schema.test.ts
-  - core-back/test/security-regressions/commerce-status-enforcement.test.ts
-  - core-back/test/engine/attempt-guard-pipeline.test.ts
-  - fake-rails-back/test/accountsAndInspector.test.ts
-  - fake-rails-back/test/api.test.ts
-  - merchant-back/test/sandbox-routing.test.ts
-  - admin-back/test/sandbox-routing.test.ts
-  - checkout-back/test/sandbox-routing.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/core-rs/tests/migrate_pg.rs
+  - backend-rs/crates/pg-guard/tests/**
+  - backend-rs/bins/fake-rails-rs/tests/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/checkout-edge/tests/**
   - tests/unit/guide-content.test.ts
 gaps:
   - Live-to-sandbox sync of operator-customised gateways, fee profiles and blueprints is not implemented; the deploy seeds the reference catalog and Fake Rails endpoints, not Live customizations.

@@ -8,8 +8,8 @@ import { afterAll, describe, expect, test } from "vitest";
 const REPO_ROOT = resolve(process.cwd(), "..");
 const SCRIPT = join(REPO_ROOT, "admin-front/scripts/extract-academy-content.ts");
 const GENERATED_DIR = join(REPO_ROOT, "admin-front/src/content/academy/generated");
-const EXAM_BANK = join(REPO_ROOT, "core-back/content/academy/exam-bank.json");
-const CATALOG = join(REPO_ROOT, "core-back/content/academy/catalog.json");
+const EXAM_BANK = join(REPO_ROOT, "backend-rs/content/academy/exam-bank.json");
+const CATALOG = join(REPO_ROOT, "backend-rs/content/academy/catalog.json");
 const SOURCE = join(REPO_ROOT, "design/07-guides-and-academy/academy_system_design_and_content.md");
 const GUIDE_ARTICLES = join(REPO_ROOT, "admin-front/src/content/guide/generated/articles.en.json");
 

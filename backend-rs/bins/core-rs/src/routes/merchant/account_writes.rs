@@ -80,10 +80,11 @@ use ntex::web::types::Payload;
 use ntex::web::HttpRequest;
 use ntex::web::HttpResponse;
 use pg_crypto::vault::{EnvironmentKeyResolver, Vault};
-use pg_domain_auth::api_token::{generate_api_token, hash_access_token};
+use pg_domain_auth::api_token::{generate_api_token, generate_api_token_v2, hash_access_token};
 use pg_domain_auth::authorities::{
-    assert_grantable_authorities, assert_grantable_role, assert_known_authorities,
-    assert_known_token_scopes, normalize_token_scopes,
+    assert_grantable_authorities, assert_grantable_role, assert_grantable_v2_token_scopes,
+    assert_known_authorities, assert_known_token_scopes, assert_known_v2_token_scopes,
+    normalize_token_scopes,
 };
 use pg_domain_auth::Principal;
 use pg_egress::{
@@ -1112,6 +1113,7 @@ struct TokenCreateBody {
     allowed_cidrs: Option<Vec<String>>,
     application_id: Option<String>,
     expires_at: Option<DateTime<Utc>>,
+    token_version: i16,
 }
 
 fn parse_token_create_body(body: Option<&Value>) -> Result<TokenCreateBody, ApiError> {
@@ -1127,6 +1129,7 @@ fn parse_token_create_body(body: Option<&Value>) -> Result<TokenCreateBody, ApiE
             "allowedCidrs",
             "applicationId",
             "expiresAt",
+            "tokenVersion",
         ],
         &mut issues,
     );
@@ -1170,6 +1173,17 @@ fn parse_token_create_body(body: Option<&Value>) -> Result<TokenCreateBody, ApiE
             }
         }
     });
+    let token_version = match map.get("tokenVersion") {
+        None | Some(Value::Null) => 1_i16,
+        Some(value) => match value.as_i64() {
+            Some(1) => 1_i16,
+            Some(2) => 2_i16,
+            _ => {
+                issues.at(&["tokenVersion"], "custom", "tokenVersion must be 1 or 2");
+                1_i16
+            }
+        },
+    };
     if !issues.items.is_empty() {
         return Err(issues.into_error());
     }
@@ -1182,6 +1196,7 @@ fn parse_token_create_body(body: Option<&Value>) -> Result<TokenCreateBody, ApiE
         allowed_cidrs,
         application_id,
         expires_at,
+        token_version,
     })
 }
 
@@ -1217,12 +1232,33 @@ pub fn create_token<'a>(
         };
 
         let token_scopes = normalize_token_scopes(body.scopes.iter());
+        let has_v2_only_scope = token_scopes.iter().any(|s| {
+            matches!(
+                s.as_str(),
+                "event:read" | "payment:write" | "webhook:manage" | "report:read"
+            )
+        });
+        let effective_version = if body.token_version == 2 || has_v2_only_scope {
+            2_i16
+        } else {
+            1_i16
+        };
         let merchant_principal = principal.as_merchant_principal();
-        if let Err(error) = assert_known_token_scopes(&token_scopes) {
-            return error_response(request, crate::auth::api_error(error));
-        }
-        if let Err(error) = assert_grantable_authorities(&merchant_principal, &token_scopes) {
-            return error_response(request, crate::auth::api_error(error));
+        if effective_version == 2 {
+            if let Err(error) = assert_known_v2_token_scopes(&token_scopes) {
+                return error_response(request, crate::auth::api_error(error));
+            }
+            if let Err(error) = assert_grantable_v2_token_scopes(&merchant_principal, &token_scopes)
+            {
+                return error_response(request, crate::auth::api_error(error));
+            }
+        } else {
+            if let Err(error) = assert_known_token_scopes(&token_scopes) {
+                return error_response(request, crate::auth::api_error(error));
+            }
+            if let Err(error) = assert_grantable_authorities(&merchant_principal, &token_scopes) {
+                return error_response(request, crate::auth::api_error(error));
+            }
         }
 
         let now = Utc::now();
@@ -1282,7 +1318,22 @@ pub fn create_token<'a>(
         };
 
         let plane = state.config.execution_plane;
-        let token = generate_api_token(plane);
+        let (token, public_id, secret_hmac) = if effective_version == 2 {
+            let pepper = state
+                .config
+                .master_key
+                .as_deref()
+                .unwrap_or_default()
+                .as_bytes();
+            let (v2, hmac) = generate_api_token_v2(plane, pepper);
+            (
+                v2.as_str().to_owned(),
+                Some(v2.public_id().to_owned()),
+                Some(hmac),
+            )
+        } else {
+            (generate_api_token(plane), None, None)
+        };
         let last_four: String = token
             .chars()
             .rev()
@@ -1301,9 +1352,9 @@ pub fn create_token<'a>(
         if let Err(error) = sqlx::query(
             "INSERT INTO access_tokens (id, created_at, updated_at, merchant_id, application_id,
                                        name, token_hash, last_four, scopes, expires_at,
-                                       ip_whitelist_enabled, env)
+                                       ip_whitelist_enabled, env, token_version, public_id, secret_hmac)
              VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10,
-                     $11::\"GatewayEnvironmentType\")",
+                     $11::\"GatewayEnvironmentType\", $12, $13, $14)",
         )
         .bind(token_id)
         .bind(now_naive)
@@ -1322,6 +1373,9 @@ pub fn create_token<'a>(
                 .is_some_and(|cidrs| !cidrs.is_empty()),
         )
         .bind(plane.as_str())
+        .bind(effective_version)
+        .bind(public_id.as_deref())
+        .bind(secret_hmac.as_deref())
         .execute(&mut *tx)
         .await
         {
@@ -1366,6 +1420,8 @@ pub fn create_token<'a>(
             "id": token_id.to_string(),
             "token": token,
             "lastFour": last_four,
+            "tokenVersion": effective_version,
+            "publicId": public_id,
             "warning": "This token is shown once and cannot be retrieved again",
         }))
     })

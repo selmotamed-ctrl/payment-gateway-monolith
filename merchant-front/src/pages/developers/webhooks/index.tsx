@@ -72,6 +72,10 @@ const WebhooksPage = dc(() => {
     const formError = ref("");
     const actionLoading = ref(false);
     const shownSecret = ref<{ endpointUrl: string; secret: string } | null>(null);
+    const attemptsOpen = ref(false);
+    const attemptsLoading = ref(false);
+    const attemptsDeliveryId = ref("");
+    const attempts = ref<Array<{ id: string; attemptNo: number; startedAt: string; durationMs: number; statusCode: number | null; errorClass: string | null }>>([]);
 
     const appName = (id: string) => applications.value.find((app) => app.id === id)?.name ?? id;
 
@@ -205,6 +209,22 @@ const WebhooksPage = dc(() => {
         }
     };
 
+    const inspectAttempts = async (row: WebhookDelivery) => {
+        attemptsDeliveryId.value = row.id;
+        attemptsOpen.value = true;
+        attemptsLoading.value = true;
+        attempts.value = [];
+        try {
+            const resp = await api.get(urlsMap.webhookDeliveryAttempts(row.id));
+            const payload = resp.data?.data ?? resp.data ?? {};
+            attempts.value = payload.attempts ?? [];
+        } catch (e) {
+            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+        } finally {
+            attemptsLoading.value = false;
+        }
+    };
+
     const endpointHeaders: TableHeader<WebhookEndpoint>[] = [
         { key: "url", label: "Endpoint URL", Value: ({ row }: { row: WebhookEndpoint }) => <MonoRef value={row.url} truncate={48} /> },
         { key: "applicationId", label: "Application", value: (row) => appName(row.applicationId) },
@@ -262,12 +282,16 @@ const WebhooksPage = dc(() => {
         {
             key: "actions",
             label: "Actions Column",
-            Value: ({ row }: { row: WebhookDelivery }) =>
-                canManage.value && row.status !== "PENDING" ? (
-                    <TableRowActions primaryAction={{ label: t("Redeliver"), icon: "mdi-reload", onClick: () => void redeliver(row) }} items={[]} />
-                ) : (
-                    <span style={{ color: "var(--pg-ink-faint)" }}>—</span>
-                ),
+            Value: ({ row }: { row: WebhookDelivery }) => (
+                <TableRowActions
+                    primaryAction={{ label: t("Attempts"), icon: "mdi-history", onClick: () => void inspectAttempts(row) }}
+                    items={
+                        canManage.value && row.status !== "PENDING"
+                            ? [{ key: "redeliver", label: t("Redeliver"), icon: "mdi-reload", onClick: () => void redeliver(row) }]
+                            : []
+                    }
+                />
+            ),
         },
     ];
 
@@ -361,6 +385,31 @@ const WebhooksPage = dc(() => {
                         <PgTextField modelValue={form.value.description} onUpdate:modelValue={(v: string) => (form.value.description = v)} hideDetails />
                     </FormField>
                 </SectionFields>
+            </FormModal>
+
+            <FormModal
+                modelValue={attemptsOpen.value}
+                onUpdate:modelValue={(v: any) => (attemptsOpen.value = v)}
+                title={`${t("Delivery Attempts")} · ${attemptsDeliveryId.value.slice(0, 8)}`}
+                size="lg"
+                submitLabel={t("Close")}
+                onSubmit={() => (attemptsOpen.value = false)}
+            >
+                <DataTable
+                    title={t("Delivery Attempts")}
+                    data={attempts.value}
+                    headers={[
+                        { key: "attemptNo", label: "Attempt", value: (r) => String(r.attemptNo) },
+                        { key: "startedAt", label: "Started", value: (r) => r.startedAt },
+                        { key: "durationMs", label: "Duration (ms)", value: (r) => `${r.durationMs} ms` },
+                        { key: "statusCode", label: "HTTP Status", value: (r) => (r.statusCode != null ? String(r.statusCode) : "—") },
+                        { key: "errorClass", label: "Error", value: (r) => r.errorClass ?? "—" },
+                    ]}
+                    loading={attemptsLoading.value}
+                    showNumber={false}
+                    xlsx={false}
+                    noElevation={true}
+                />
             </FormModal>
         </ScreenContainer>
     );

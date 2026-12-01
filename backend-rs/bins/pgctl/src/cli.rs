@@ -152,6 +152,12 @@ pub enum Command {
         #[command(subcommand)]
         command: StressCommand,
     },
+    /// Sandbox environment operations (`E-F19`).
+    Sandbox {
+        /// `pgctl sandbox <command>`.
+        #[command(subcommand)]
+        command: SandboxCommand,
+    },
 }
 
 /// `pgctl config …`.
@@ -728,7 +734,7 @@ pub struct PkiVerifyArgs {
 /// `pgctl pki dev`.
 #[derive(Debug, Args)]
 pub struct PkiDevArgs {
-    /// Output directory (default: `<repo>/core-back/certs`).
+    /// Output directory (default: `<repo>/.local/certs`).
     #[arg(long, value_name = "PATH")]
     pub dir: Option<PathBuf>,
     /// Leaf lifetime in days (default 825, matching `generate-mtls-certs`).
@@ -783,6 +789,8 @@ pub enum LocalCommand {
         #[arg(long, value_name = "MS", default_value_t = 1500)]
         timeout_ms: u64,
     },
+    /// Stop all locally supervised Rust services recorded under `.local/pgctl/run.json`.
+    Down,
 }
 
 /// `pgctl secrets …` (D4-T04).
@@ -915,6 +923,20 @@ pub enum StressCommand {
     },
     /// List the scenarios.
     List,
+}
+
+/// `pgctl sandbox …`.
+#[derive(Debug, Subcommand)]
+pub enum SandboxCommand {
+    /// Plan or execute reference-data sync from LIVE to SANDBOX (strictly excluding PII/ledger).
+    Sync {
+        /// Optional comma-separated list of tables to include (defaults to full safe catalog).
+        #[arg(long, value_delimiter = ',')]
+        tables: Vec<String>,
+        /// Execute the sync instead of dry-run planning.
+        #[arg(long)]
+        execute: bool,
+    },
 }
 
 #[cfg(test)]
@@ -1090,6 +1112,15 @@ mod tests {
             &["pgctl", "lab", "run"],
             &["pgctl", "stress", "run", "--scenario", "noop-redeploy"],
             &["pgctl", "stress", "list"],
+            &["pgctl", "sandbox", "sync"],
+            &[
+                "pgctl",
+                "sandbox",
+                "sync",
+                "--tables",
+                "currencies,feature_flags",
+                "--execute",
+            ],
         ];
         for args in cases {
             Cli::try_parse_from(*args).unwrap_or_else(|error| panic!("{args:?}: {error}"));

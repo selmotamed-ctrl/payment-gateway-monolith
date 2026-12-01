@@ -1764,7 +1764,7 @@ The integration points are the 22 action areas named in the guide design: approv
 
 ## Backups Settings and Operations
 
-> Status: `partial` · Last verified: 2026-11-26
+> Status: `partial` · Last verified: 2026-12-01
 
 ## 1. Purpose and scope
 
@@ -2157,3 +2157,9 @@ Backup trigger, restore drill and policy changes now require the shared checklis
 ## Second-pass restore-drill rendering (2026-11-25)
 
 The Backups page now reads the daemon's camelCase check objects (`doubleEntry`, `balanceParity`, `auditChain`, `objectStorage`) and their `ok` boolean before falling back to counters. A failed check with a successful query counter can no longer render as **Passed**. The object-storage parity check is shown as a fourth badge when the daemon includes it; the core DTO exposes `checks.objectStorage` as optional.
+
+## Track E Evolution Admin UI (2026-12-01)
+
+- **Platform Settings (`admin-front/src/pages/settings/platform/`):** Added `EvolutionConfigTab` (`Dynamic Configuration` — schema-driven `ConfigRegistry` list, scoped `PLATFORM -> JURISDICTION -> GATEWAY -> RAIL -> MERCHANT -> APPLICATION` resolution preview, JSON/structured override editor, history timeline, and version rollback) and `EvolutionFlagsPoliciesTab` (`Flags & Policies` — feature flag table/editor with deterministic merchant rollout simulator, retry policy editor, SLA/jurisdiction reference view, and regional business calendar holiday/override modal).
+- **Jobs & Outbox (`admin-front/src/pages/system/jobs-outbox/`):** Added `RuntimeWorkersOpsTab` (`Workers & Ops Health` — live KPI strip across active workers/outbox/jobs/inbound queues, worker control editor honoring money-critical maker-checker approval proposals, and `Sandbox` reference-table dry-run/execute sync panel).
+- **Reconciliation (`admin-front/src/pages/reconciliation/index.tsx`):** Added `MT940` and `CAMT053` formats to `STATEMENT_FORMATS` alongside a client-side parser preview for `:61:` SWIFT MT940 lines and ISO 20022 `camt.053` `<Ntry>` records.

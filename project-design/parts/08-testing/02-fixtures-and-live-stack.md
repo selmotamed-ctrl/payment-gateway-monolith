@@ -15,9 +15,9 @@ code:
   - scripts/deploy-localhost.sh
   - scripts/codespaces-start.sh
   - scripts/codespaces-smoke.ts
-  - core-back/test/setup.ts
-  - core-back/test/exhaustive/_harness.ts
-  - core-back/test/storage-engine/helpers/db.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
 design_sources:
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#10-2-environment
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#12-suite-11-full-cross-service-end-to-end-journeys-synthetic-seeder-deploy-engine-verification-1200-tests
@@ -26,8 +26,9 @@ tests:
   - tests/e2e-live/live.spec.ts
   - tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts
   - scripts/codespaces-smoke.ts
-  - core-back/test/exhaustive/_harness.ts
-  - core-back/test/storage-engine/helpers/db.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
 gaps:
   - tests/e2e-live/live.spec.ts contains hard-coded deployed IPs and default passwords.
   - The live stack has no automated provisioning for the external host used by e2e-live.

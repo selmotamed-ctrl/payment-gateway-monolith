@@ -28,6 +28,16 @@ pub enum AuditCommand {
         #[arg(long)]
         strict_chrome: bool,
     },
+    /// One-off scrub of legacy plaintext MFA/invitation secrets in `notifications.payload_json` (S-SEC-11).
+    #[command(name = "scrub-legacy-notifications")]
+    ScrubLegacyNotifications {
+        /// Rows per batch (1..=5000).
+        #[arg(long, default_value_t = 500)]
+        batch_size: i64,
+        /// Maximum batches per invocation (1..=10000).
+        #[arg(long, default_value_t = 200)]
+        max_batches: usize,
+    },
 }
 
 /// Run one audit. Exit code 1 when the audit finds a blocking condition.
@@ -43,6 +53,10 @@ pub async fn run(pool: &PgPool, command: AuditCommand) -> Result<bool, String> {
             limit,
             strict_chrome,
         } => spec_hashes(pool, code.as_deref(), limit, strict_chrome).await,
+        AuditCommand::ScrubLegacyNotifications {
+            batch_size,
+            max_batches,
+        } => scrub_legacy_notifications(pool, batch_size, max_batches).await,
     }
 }
 
@@ -226,5 +240,70 @@ async fn currency_mismatch(pool: &PgPool) -> Result<bool, String> {
     // The TypeScript audit is a report, not a gate: a historical mismatch is corrected through an
     // approved adjustment, so the command exits 0 and the operator reviews the rows. Only
     // `legacy-evidence` returns false (exit 1) because dropping evidence is irreversible.
+    Ok(true)
+}
+
+async fn scrub_legacy_notifications(
+    pool: &PgPool,
+    batch_size: i64,
+    max_batches: usize,
+) -> Result<bool, String> {
+    let batch_size = batch_size.clamp(1, 5_000);
+    let max_batches = max_batches.clamp(1, 10_000);
+    let mut scrubbed: usize = 0;
+    let mut suppressed: usize = 0;
+
+    for _ in 0..max_batches {
+        let statuses: Vec<String> = sqlx::query_scalar(
+            "WITH target AS (
+               SELECT id FROM notifications
+               WHERE payload_json ? 'code' OR payload_json ? 'token'
+               ORDER BY created_at ASC
+               LIMIT $1
+               FOR UPDATE SKIP LOCKED
+             )
+             UPDATE notifications n
+             SET payload_json = n.payload_json - 'code' - 'token',
+                 status = CASE WHEN n.status = 'QUEUED' THEN 'SUPPRESSED'::\"NotificationStatus\" ELSE n.status END,
+                 updated_at = NOW() AT TIME ZONE 'UTC'
+             FROM target t
+             WHERE n.id = t.id
+             RETURNING n.status::text",
+        )
+        .bind(batch_size)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+
+        let changed = statuses.len();
+        if changed == 0 {
+            break;
+        }
+        scrubbed += changed;
+        suppressed += statuses
+            .iter()
+            .filter(|status| status.as_str() == "SUPPRESSED")
+            .count();
+        if i64::try_from(changed).unwrap_or(i64::MAX) < batch_size {
+            break;
+        }
+    }
+
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM notifications WHERE payload_json ? 'code' OR payload_json ? 'token'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    println!(
+        "Legacy notification secret scrub: {scrubbed} row(s) cleaned, {suppressed} queued notification(s) suppressed, {remaining} remaining."
+    );
+    if remaining > 0 {
+        eprintln!(
+            "Plaintext code/token keys remain (the batch limit was reached). Re-run the command or raise --max-batches."
+        );
+        return Ok(false);
+    }
     Ok(true)
 }

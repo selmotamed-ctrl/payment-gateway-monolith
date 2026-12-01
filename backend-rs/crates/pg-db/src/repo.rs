@@ -118,6 +118,54 @@ pub async fn find_access_token(
     }))
 }
 
+/// O(1) lookup for an `ApiTokenV2` by `public_id` returning the row and `secret_hmac` (`E-SEC-04`).
+pub async fn find_access_token_v2_by_public_id(
+    pool: &PgPool,
+    public_id: &str,
+) -> Result<Option<(AccessTokenRow, Option<String>)>, DbError> {
+    let row = sqlx::query(
+        "SELECT t.id,
+                t.env::text AS env,
+                t.merchant_id,
+                t.application_id,
+                t.scopes,
+                t.ip_whitelist_enabled,
+                t.revoked_at,
+                t.expires_at,
+                t.secret_hmac,
+                m.status::text AS merchant_status,
+                COALESCE(
+                    (SELECT array_agg(i.cidr ORDER BY i.cidr) FROM access_token_ips i WHERE i.token_id = t.id),
+                    ARRAY[]::text[]
+                ) AS cidrs
+           FROM access_tokens t
+           LEFT JOIN merchants m ON m.id = t.merchant_id
+          WHERE t.public_id = $1 AND t.token_version = 2
+          LIMIT 1",
+    )
+    .bind(public_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| {
+        let secret_hmac: Option<String> = row.get("secret_hmac");
+        (
+            AccessTokenRow {
+                id: row.get("id"),
+                env: row.get("env"),
+                merchant_id: row.get("merchant_id"),
+                application_id: row.get("application_id"),
+                scopes: row.get("scopes"),
+                ip_whitelist_enabled: row.get("ip_whitelist_enabled"),
+                revoked_at: row.get("revoked_at"),
+                expires_at: row.get("expires_at"),
+                merchant_status: row.get("merchant_status"),
+                cidrs: row.get("cidrs"),
+            },
+            secret_hmac,
+        )
+    }))
+}
+
 /// `accessToken.update({ where: { id }, data: { lastUsedAt: new Date() } })`.
 pub async fn touch_access_token(
     pool: &PgPool,

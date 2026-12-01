@@ -6,21 +6,16 @@ confidence: high
 last_verified: 2026-11-05
 verified_against: 5a24f6f+working-tree
 code:
-  - deploy/lib/firewallConfigurator.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/lib/osDetector.ts
-  - deploy/lib/sshRunner.ts
-  - deploy/deploy.ts
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/**
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#5-host-aware-ufw-firewall--network-isolation-provisioning
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#23-reverse-proxy-nginx--caddy-topology
 tests:
-  - deploy/test/hostPlanner.test.ts
-  - deploy/test/hostPlannerScale.test.ts
-  - deploy/test/exhaustive-deploy-matrix.test.ts
-  - deploy/test/fakeRails.test.ts
-  - deploy/test/security-regressions.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
 gaps:
   - Firewall application is not verified after the fact; the deploy only reads `ufw status verbose` for the log.
   - If `ufw` cannot be installed, the deploy warns and continues without a firewall.

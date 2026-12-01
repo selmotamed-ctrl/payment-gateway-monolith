@@ -913,6 +913,10 @@ pub fn token_create_schema() -> Schema {
             Field::optional(Schema::array(Schema::string().min(3).max(64)).array_max(64)),
         ),
         ("expiresAt", Field::optional(Schema::string().max(64))),
+        (
+            "tokenVersion",
+            Field::optional(Schema::integer().int_min(1).int_max(2)),
+        ),
     ])
 }
 

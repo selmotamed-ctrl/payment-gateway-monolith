@@ -20,7 +20,6 @@
   "Collapse",
   "Comma separated CIDR ranges.",
   "Comma separated domains.",
-  "Comma separated, e.g. links.create,payments.read.",
   "Comma separated, empty means all rails.",
   "Country Code Must Be A String",
   "Country code must be 2 uppercase english letters",

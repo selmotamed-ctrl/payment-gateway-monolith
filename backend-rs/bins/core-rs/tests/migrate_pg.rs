@@ -5,7 +5,7 @@
 //! server is unreachable (or the role cannot `CREATE DATABASE`) the test prints a skip line and
 //! returns, like the other live suites.
 //!
-//! The scratch database is a real empty database, so the full 53-migration history runs, including
+//! The scratch database is a real empty database, so the full 55-migration history runs, including
 //! the v38 `ALTER DATABASE` guard. Applying the history creates the cluster roles the append-only
 //! migration provisions if they do not already exist; that is the migration's own behaviour.
 
@@ -130,17 +130,17 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
     // A fresh database: history not initialized, all migrations pending.
     let before = migrator.status(&pool).await.expect("status before deploy");
     assert!(!before.persistence_initialized);
-    assert_eq!(before.pending.len(), 53);
+    assert_eq!(before.pending.len(), 55);
     assert_eq!(before.schema_version, None);
     assert!(!before.up_to_date);
 
     let report = migrator.deploy(&pool).await.expect("deploy fresh");
-    assert_eq!(report.applied.len(), 53);
-    assert_eq!(report.pending_before, 53);
+    assert_eq!(report.applied.len(), 55);
+    assert_eq!(report.pending_before, 55);
     assert_eq!(report.already_applied, 0);
     assert!(!report.no_op);
-    assert_eq!(report.schema_version, Some(47));
-    assert_eq!(report.required_schema_version, 47);
+    assert_eq!(report.schema_version, Some(48));
+    assert_eq!(report.required_schema_version, 48);
     assert!(report.schema_compatible);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
@@ -148,7 +148,7 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
         .fetch_one(&pool)
         .await
         .expect("row count");
-    assert_eq!(count, 53);
+    assert_eq!(count, 55);
     let stored: String =
         sqlx::query_scalar("SELECT checksum FROM _prisma_migrations WHERE migration_name = $1")
             .bind(&first_name)
@@ -167,7 +167,7 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
             .fetch_one(&pool)
             .await
             .expect("step count");
-    assert_eq!(steps, 53);
+    assert_eq!(steps, 55);
     let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM _prisma_migrations")
         .fetch_all(&pool)
         .await
@@ -203,15 +203,15 @@ async fn fresh_database_migrates_records_prisma_rows_and_is_idempotent() {
     let again = migrator.deploy(&pool).await.expect("second deploy");
     assert!(again.no_op);
     assert_eq!(again.applied.len(), 0);
-    assert_eq!(again.already_applied, 53);
+    assert_eq!(again.already_applied, 55);
     let after = migrator.status(&pool).await.expect("status after deploy");
     assert!(after.persistence_initialized);
     assert!(after.up_to_date);
-    assert_eq!(after.applied.len(), 53);
+    assert_eq!(after.applied.len(), 55);
     assert!(after.pending.is_empty());
     assert!(after.failed.is_empty());
     assert!(after.modified.is_empty());
-    assert_eq!(after.schema_version, Some(47));
+    assert_eq!(after.schema_version, Some(48));
     assert!(after.schema_compatible);
 
     if let Some(admin) = connect_or_skip(&database_url()).await {
@@ -259,15 +259,15 @@ async fn prisma_created_rows_are_accepted_and_not_reapplied() {
     let migrator = Migrator::new(history);
     let report = migrator.deploy(&pool).await.expect("deploy after Prisma");
     assert_eq!(report.already_applied, 1);
-    assert_eq!(report.pending_before, 52);
-    assert_eq!(report.applied.len(), 52);
+    assert_eq!(report.pending_before, 54);
+    assert_eq!(report.applied.len(), 54);
     assert_ne!(report.applied.first().expect("applied").name, first.name);
 
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM _prisma_migrations")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(count, 53, "the copied row is not duplicated");
+    assert_eq!(count, 55, "the copied row is not duplicated");
     let status = migrator.status(&pool).await.expect("status");
     assert!(status.up_to_date);
     assert!(status.modified.is_empty());
@@ -377,15 +377,15 @@ async fn rehearse_keeps_and_drops_a_scratch_database() {
         Ok(report) => {
             assert_eq!(report.target, "database");
             assert_eq!(report.scratch, name);
-            assert_eq!(report.deploy.applied.len(), 53);
-            assert_eq!(report.deploy.schema_version, Some(47));
+            assert_eq!(report.deploy.applied.len(), 55);
+            assert_eq!(report.deploy.schema_version, Some(48));
             let scratch_url = with_database(&base, &report.scratch);
             let pool = connect_or_skip(&scratch_url).await.expect("scratch pool");
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM _prisma_migrations")
                 .fetch_one(&pool)
                 .await
                 .expect("count");
-            assert_eq!(count, 53);
+            assert_eq!(count, 55);
             let _ = pool.close().await;
             drop_database(&admin, &name).await;
         }

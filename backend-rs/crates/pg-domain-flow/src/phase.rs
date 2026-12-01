@@ -11,9 +11,11 @@
 //! | :--- | :--- |
 //! | `PRE_INITIATE`, `INITIATE`, `SUBMIT`, `VERIFY`, `REFUND`, `VOID` | `executePhase` |
 //! | `CREDENTIAL_CHECK` | the credential-check entry point (`platform.ts:622`, route-health probes) |
-//! | `CANCEL`, `CAPTURE`, `SETTLEMENT_FETCH` | **no executor** (parity; E-F07) |
+//! | `CANCEL`, `CAPTURE`, `SETTLEMENT_FETCH` | Evolution `E-F07` phase executors |
 
 #![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,17 +27,18 @@ pub enum FlowPhase {
     Initiate,
     Submit,
     Verify,
-    /// Declared in the phase type; the engine has no CANCEL executor (parity).
     Cancel,
     Refund,
     Void,
+    Capture,
+    SettlementFetch,
     /// Read-only credential probe (`flowProvider.getCredentialCheckSteps`).
     CredentialCheck,
 }
 
 impl FlowPhase {
-    /// Every phase of the flow vocabulary.
-    pub const ALL: [Self; 8] = [
+    /// Every phase of the flow vocabulary (matches `SPEC_FLOW_PHASES`).
+    pub const ALL: [Self; 10] = [
         Self::PreInitiate,
         Self::Initiate,
         Self::Submit,
@@ -43,6 +46,8 @@ impl FlowPhase {
         Self::Cancel,
         Self::Refund,
         Self::Void,
+        Self::Capture,
+        Self::SettlementFetch,
         Self::CredentialCheck,
     ];
 
@@ -57,6 +62,8 @@ impl FlowPhase {
             Self::Cancel => "CANCEL",
             Self::Refund => "REFUND",
             Self::Void => "VOID",
+            Self::Capture => "CAPTURE",
+            Self::SettlementFetch => "SETTLEMENT_FETCH",
             Self::CredentialCheck => "CREDENTIAL_CHECK",
         }
     }
@@ -67,17 +74,20 @@ impl FlowPhase {
         Self::ALL.into_iter().find(|phase| phase.as_str() == raw)
     }
 
-    /// True when the phase must not move money: `VERIFY` is read-only, and
-    /// `CREDENTIAL_CHECK` is a probe. `MOVES_MONEY` steps are allowed in the others.
+    /// True when the phase must not move money: `VERIFY`, `CREDENTIAL_CHECK`, and
+    /// `SETTLEMENT_FETCH` are read-only. `MOVES_MONEY` steps are allowed in the others.
     #[must_use]
     pub fn is_read_only(self) -> bool {
-        matches!(self, Self::Verify | Self::CredentialCheck)
+        matches!(
+            self,
+            Self::Verify | Self::CredentialCheck | Self::SettlementFetch
+        )
     }
 
-    /// True when the engine has an executor for the phase (chapter 2 §15).
+    /// True when the engine supports executing the phase (`E-F07`: all 10 phases).
     #[must_use]
     pub fn has_executor(self) -> bool {
-        !matches!(self, Self::Cancel)
+        true
     }
 }
 
@@ -192,11 +202,67 @@ pub const TRUSTED_SUCCESS_STATUSES: [&str; 6] = [
     "APPROVED",
 ];
 
+/// Webhook acknowledgement mode (`E-F07` / Spec v1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AckMode {
+    #[default]
+    Sync,
+    Async,
+}
+
+impl AckMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "SYNC",
+            Self::Async => "ASYNC",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "SYNC" => Some(Self::Sync),
+            "ASYNC" => Some(Self::Async),
+            _ => None,
+        }
+    }
+}
+
 /// `successStatus(value)`: case-insensitive membership of [`TRUSTED_SUCCESS_STATUSES`].
 #[must_use]
 pub fn is_success_status(value: &str) -> bool {
     let upper = value.to_ascii_uppercase();
     TRUSTED_SUCCESS_STATUSES.contains(&upper.as_str())
+}
+
+/// Spec v1.1 per-gateway trusted success status check (`E-F09`).
+/// When `custom_statuses` is `Some(non_empty)`, checks against it (plus [`TRUSTED_SUCCESS_STATUSES`]).
+#[must_use]
+pub fn is_trusted_success_status(value: &str, custom_statuses: Option<&[String]>) -> bool {
+    if is_success_status(value) {
+        return true;
+    }
+    let Some(custom) = custom_statuses else {
+        return false;
+    };
+    let upper = value.trim().to_ascii_uppercase();
+    custom
+        .iter()
+        .any(|s| !s.trim().is_empty() && s.trim().to_ascii_uppercase() == upper)
+}
+
+/// Resolve a step's client action through an optional Spec v1.1 custom mapping (`E-F09`).
+#[must_use]
+pub fn resolve_client_action(
+    raw_action: &str,
+    custom_mapping: &BTreeMap<String, ClientAction>,
+) -> Option<ClientAction> {
+    if let Some(mapped) = custom_mapping.get(raw_action.trim()) {
+        return Some(*mapped);
+    }
+    ClientAction::parse(raw_action.trim())
 }
 
 #[cfg(test)]
@@ -206,7 +272,7 @@ mod tests {
 
     #[test]
     fn phases_round_trip() {
-        assert_eq!(FlowPhase::ALL.len(), 8);
+        assert_eq!(FlowPhase::ALL.len(), 10);
         for phase in FlowPhase::ALL {
             assert_eq!(FlowPhase::parse(phase.as_str()), Some(phase));
             let json = serde_json::to_string(&phase).expect("json");
@@ -214,21 +280,32 @@ mod tests {
         }
         assert_eq!(FlowPhase::parse("PRE-INITIATE"), None);
         assert_eq!(FlowPhase::PreInitiate.as_str(), "PRE_INITIATE");
+        assert_eq!(FlowPhase::Capture.as_str(), "CAPTURE");
+        assert_eq!(FlowPhase::SettlementFetch.as_str(), "SETTLEMENT_FETCH");
     }
 
     #[test]
     fn phase_capabilities_match_the_chapter() {
         assert!(FlowPhase::Verify.is_read_only());
         assert!(FlowPhase::CredentialCheck.is_read_only());
+        assert!(FlowPhase::SettlementFetch.is_read_only());
         assert!(!FlowPhase::Submit.is_read_only());
         assert!(!FlowPhase::Refund.is_read_only());
-        // CANCEL is the one phase in the type with no executor.
-        assert!(!FlowPhase::Cancel.has_executor());
+        assert!(!FlowPhase::Capture.is_read_only());
         for phase in FlowPhase::ALL {
-            if phase != FlowPhase::Cancel {
-                assert!(phase.has_executor(), "{phase:?}");
-            }
+            assert!(phase.has_executor(), "{phase:?}");
         }
+        assert!(is_trusted_success_status(
+            "SETTLED_BY_ACQUIRER",
+            Some(&["settled_by_acquirer".to_owned()])
+        ));
+        let mut mapping = BTreeMap::new();
+        mapping.insert("CUSTOM_QR".to_owned(), ClientAction::ShowQrOrCode);
+        assert_eq!(
+            resolve_client_action("CUSTOM_QR", &mapping),
+            Some(ClientAction::ShowQrOrCode)
+        );
+        assert_eq!(AckMode::parse("ASYNC"), Some(AckMode::Async));
     }
 
     #[test]

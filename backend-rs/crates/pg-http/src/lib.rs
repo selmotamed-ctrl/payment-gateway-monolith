@@ -18,6 +18,7 @@ pub mod redact;
 pub mod request_id;
 pub mod responder;
 pub mod security;
+pub mod trace;
 pub mod validation;
 
 pub use error::{ApiError, ErrorEnvelope};
@@ -30,5 +31,9 @@ pub use rate_limit::{FixedWindowLimiter, RateDecision};
 pub use rate_policy::{RateKey, RatePolicy};
 pub use redact::{is_pan_value, redact_pan_text, redact_pan_value, REDACTED_PAN};
 pub use request_id::{request_id_from_header, valid_request_id, RequestId};
-pub use security::{apply_security_headers, security_headers, SecurityHeaders};
+pub use security::{
+    apply_security_headers, apply_strict_security_headers, security_headers,
+    strict_security_headers, SecurityHeaders, STRICT_PERMISSIONS_POLICY,
+};
+pub use trace::{TraceContext, TRACEPARENT_HEADER, TRACESTATE_HEADER, TRACE_ID_HEADER};
 pub use validation::{Issue, ValidationError};

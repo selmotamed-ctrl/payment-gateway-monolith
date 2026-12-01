@@ -27,6 +27,7 @@ pub mod lint;
 pub mod rehearse;
 pub mod schema;
 pub mod schema_check;
+pub mod schema_codegen;
 pub mod sql;
 pub mod status;
 
@@ -38,7 +39,7 @@ use sqlx::PgPool;
 
 use pg_db::{ApplicationName, PoolKind, PoolSpec, PoolTuning};
 
-pub use deploy::{DeployReport, MigrationRow, Migrator};
+pub use deploy::{DeployReport, MigrationRow, Migrator, ResetReport, ResolveReport};
 pub use history::{MigrationHistory, MigrationMode, MIGRATIONS_DIR_ENV};
 pub use lint::{LintBaseline, LintFinding, LintReport};
 pub use rehearse::{RehearseOptions, RehearseReport, RehearseTarget};
@@ -214,6 +215,10 @@ pub enum MigrateCommand {
     Lint(LintArgs),
     /// Scaffold a new Prisma-shaped migration directory.
     New(NewArgs),
+    /// Mark a failed migration row as rolled back or record one as applied (`prisma migrate resolve`).
+    Resolve(ResolveArgs),
+    /// Drop and recreate the current schema, then re-apply the full migration history (non-LIVE only).
+    Reset(ResetArgs),
     /// Audit-database migrations (`db/audit/migrations`).
     Audit(auditlog::ProvisioningArgs),
     /// Log-database migrations (`db/log/migrations`).
@@ -309,6 +314,45 @@ pub struct NewArgs {
     pub dir: Option<PathBuf>,
 }
 
+/// `migrate resolve`.
+#[derive(Debug, Args)]
+pub struct ResolveArgs {
+    /// Record this migration as already applied cleanly.
+    #[arg(
+        long,
+        conflicts_with = "rolled_back",
+        required_unless_present = "rolled_back"
+    )]
+    pub applied: Option<String>,
+    /// Mark a failed row for this migration as rolled back.
+    #[arg(
+        long = "rolled-back",
+        conflicts_with = "applied",
+        required_unless_present = "applied"
+    )]
+    pub rolled_back: Option<String>,
+    /// Migration history directory (used by `--applied` to read checksums).
+    #[arg(long)]
+    pub dir: Option<PathBuf>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `migrate reset`.
+#[derive(Debug, Args)]
+pub struct ResetArgs {
+    /// Acknowledge dropping and recreating the target schema (refused on LIVE plane).
+    #[arg(long)]
+    pub force: bool,
+    /// Migration history directory (default: `db/migrations` or `PG_MIGRATIONS_DIR`).
+    #[arg(long)]
+    pub dir: Option<PathBuf>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// `core-rs schema …`.
 #[derive(Debug, Subcommand)]
 pub enum SchemaCommand {
@@ -317,8 +361,13 @@ pub enum SchemaCommand {
     /// Fingerprint the reviewed SQL-only objects (GAP-076).
     #[command(name = "check-sql-objects")]
     CheckSqlObjects(CheckSqlObjectsArgs),
-    /// Introspect the live catalog, or compare it with the committed Prisma metadata (P10-T01).
+    /// Introspect the live catalog, or compare it with the committed metadata / emit pg-types.
     Codegen(CodegenArgs),
+    /// Dump or verify a canonical PostgreSQL DDL snapshot (`db/schema-snapshot.sql`).
+    Snapshot(SnapshotArgs),
+    /// List naive `timestamp without time zone` columns in `public` ordered by relation size (E-DB-01).
+    #[command(name = "list-naive-timestamps")]
+    ListNaiveTimestamps(VersionArgs),
 }
 
 /// `schema version`.
@@ -341,6 +390,9 @@ pub struct CheckSqlObjectsArgs {
     /// Fail when an object has no reviewed fingerprint.
     #[arg(long = "require-fingerprints")]
     pub require_fingerprints: bool,
+    /// Require fingerprints and fail on any unallowlisted TRIGGER, FUNCTION or VIEW.
+    #[arg(long)]
+    pub strict: bool,
     /// Print JSON.
     #[arg(long)]
     pub json: bool,
@@ -352,15 +404,41 @@ pub struct CodegenArgs {
     /// Output directory (default: `db/schema`), or an explicit `.rs` file path.
     #[arg(long)]
     pub out: Option<PathBuf>,
-    /// Compare the live database with the committed Prisma metadata instead of writing a snapshot.
+    /// Compare the live database with committed metadata (or `--write-pg-types` outputs) instead of writing.
     #[arg(long)]
     pub check: bool,
-    /// Ignore an extra live table that Prisma does not model (repeatable).
+    /// Emit or verify `crates/pg-types/src/generated/{enums,models,meta}.rs` and `db/report-schema-catalog.json` directly from PostgreSQL introspection.
+    #[arg(long = "write-pg-types")]
+    pub write_pg_types: bool,
+    /// Target directory for `pg-types/src/generated` (used with `--write-pg-types`).
+    #[arg(long = "pg-types-dir")]
+    pub pg_types_dir: Option<PathBuf>,
+    /// Target path for `report-schema-catalog.json` (used with `--write-pg-types`).
+    #[arg(long = "catalog-out")]
+    pub catalog_out: Option<PathBuf>,
+    /// Override schema version written into generated files (defaults to live `schema_versions.version`).
+    #[arg(long = "schema-version")]
+    pub schema_version: Option<u32>,
+    /// Ignore an extra live table that Prisma/pg-types does not model (repeatable).
     #[arg(long = "allow-table")]
     pub allow_table: Vec<String>,
-    /// Ignore an extra live enum type that Prisma does not model (repeatable).
+    /// Ignore an extra live enum type that Prisma/pg-types does not model (repeatable).
     #[arg(long = "allow-enum")]
     pub allow_enum: Vec<String>,
+    /// Print JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `schema snapshot`.
+#[derive(Debug, Args)]
+pub struct SnapshotArgs {
+    /// Output snapshot path (default: `db/schema-snapshot.sql`).
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Fail when the live database DDL differs from the committed snapshot.
+    #[arg(long)]
+    pub check: bool,
     /// Print JSON.
     #[arg(long)]
     pub json: bool,
@@ -446,7 +524,9 @@ fn is_owner_session_url(url: &str) -> bool {
             .any(|(key, value)| key.as_ref() == "options" && value.contains("app.execution_plane"))
 }
 
-fn pool_for(url: &str) -> PoolSpec {
+/// Build a single-connection-friendly `PoolSpec` for CLI / migrator operations.
+#[must_use]
+pub fn pool_for(url: &str) -> PoolSpec {
     PoolSpec {
         kind: PoolKind::Main,
         url: url.to_owned(),
@@ -489,6 +569,16 @@ pub async fn run(pool: &PgPool, command: MigrateCommand) -> Result<(), MigrateEr
         MigrateCommand::Rehearse(_) => Err(MigrateError::Usage(
             "migrate rehearse needs a connection URL; call migrate::run_url".to_owned(),
         )),
+        MigrateCommand::Resolve(args) => run_resolve(pool, &args, None).await,
+        MigrateCommand::Reset(args) => {
+            if !args.force {
+                return Err(MigrateError::Precondition(
+                    "REFUSING_RESET_WITHOUT_FORCE: pass --force to drop and recreate the schema"
+                        .to_owned(),
+                ));
+            }
+            run_reset(pool, &args, None, &[]).await
+        }
     }
 }
 
@@ -564,6 +654,28 @@ async fn run_url_inner(database_url: &str, command: MigrateCommand) -> Result<()
             validate_postgres_url(database_url)?;
             let pool = connect(database_url).await?;
             let result = run_status(&pool, &args, database_label(database_url)).await;
+            let _ = pool.close().await;
+            result
+        }
+        MigrateCommand::Resolve(args) => {
+            validate_postgres_url(database_url)?;
+            let pool = connect(database_url).await?;
+            let result = run_resolve(&pool, &args, database_label(database_url)).await;
+            let _ = pool.close().await;
+            result
+        }
+        MigrateCommand::Reset(args) => {
+            validate_postgres_url(database_url)?;
+            if !args.force {
+                return Err(MigrateError::Precondition(
+                    "REFUSING_RESET_WITHOUT_FORCE: pass --force to drop and recreate the schema"
+                        .to_owned(),
+                ));
+            }
+            let pool = connect(database_url).await?;
+            let session_options = deploy::parse_url_options(database_url);
+            let result =
+                run_reset(&pool, &args, database_label(database_url), &session_options).await;
             let _ = pool.close().await;
             result
         }
@@ -643,6 +755,58 @@ async fn run_status(
     database: Option<String>,
 ) -> Result<(), MigrateError> {
     status::run(pool, args.dir.as_deref(), database, args.json, args.check).await
+}
+
+async fn run_resolve(
+    pool: &PgPool,
+    args: &ResolveArgs,
+    database: Option<String>,
+) -> Result<(), MigrateError> {
+    let migrator = match args.dir.as_deref() {
+        Some(dir) => Migrator::from_dir(dir)?,
+        None => Migrator::load_default()?,
+    };
+    let mut report = match (args.applied.as_deref(), args.rolled_back.as_deref()) {
+        (Some(name), None) => migrator.resolve_applied(pool, name).await?,
+        (None, Some(name)) => migrator.resolve_rolled_back(pool, name).await?,
+        _ => {
+            return Err(MigrateError::Usage(
+                "specify either --applied <name> or --rolled-back <name>".to_owned(),
+            ));
+        }
+    };
+    report.database = database;
+    if args.json {
+        print_json(&report)?;
+    } else {
+        println!(
+            "Resolved {} as {} (row {}, checksum {}).",
+            report.migration, report.action, report.row_id, report.checksum
+        );
+    }
+    Ok(())
+}
+
+async fn run_reset(
+    pool: &PgPool,
+    args: &ResetArgs,
+    database: Option<String>,
+    session_options: &[(String, String)],
+) -> Result<(), MigrateError> {
+    let migrator = match args.dir.as_deref() {
+        Some(dir) => Migrator::from_dir(dir)?,
+        None => Migrator::load_default()?,
+    };
+    let mut report = migrator.reset_with_options(pool, session_options).await?;
+    report.database = database.clone();
+    report.deploy.database = database;
+    if args.json {
+        print_json(&report)?;
+    } else {
+        println!("Dropped and recreated schema {:?}.", report.dropped_schema);
+        print_deploy(&report.deploy);
+    }
+    Ok(())
 }
 
 fn run_lint(args: &LintArgs) -> Result<(), MigrateError> {
@@ -802,11 +966,19 @@ pub async fn run_schema(pool: &PgPool, command: SchemaCommand) -> Result<(), Mig
                 args.allowlist.as_deref(),
                 args.write,
                 args.require_fingerprints,
+                args.strict,
                 args.json,
             )
             .await
         }
         SchemaCommand::Codegen(args) => schema_check::codegen(pool, &args).await,
+        SchemaCommand::ListNaiveTimestamps(args) => {
+            schema_check::list_naive_timestamps(pool, args.json).await
+        }
+        SchemaCommand::Snapshot(_) => Err(MigrateError::Usage(
+            "`schema snapshot` requires a connection URL via `run_schema_url` or DATABASE_URL"
+                .to_owned(),
+        )),
     }
 }
 
@@ -823,10 +995,15 @@ pub async fn run_schema_url(
 ) -> Result<(), MigrateError> {
     validate_postgres_url(database_url)?;
     let result = async {
-        let pool = connect(database_url).await?;
-        let result = run_schema(&pool, command).await;
-        let _ = pool.close().await;
-        result
+        match command {
+            SchemaCommand::Snapshot(args) => schema_check::snapshot(database_url, &args).await,
+            other => {
+                let pool = connect(database_url).await?;
+                let result = run_schema(&pool, other).await;
+                let _ = pool.close().await;
+                result
+            }
+        }
     }
     .await;
     result.map_err(|error| error.redact(database_url))

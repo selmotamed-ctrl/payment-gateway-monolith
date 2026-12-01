@@ -263,6 +263,58 @@ async fn process_inbound(
 
     let event_id = Uuid::now_v7();
     let pending_dedupe_key = pending_dedupe_key(&channel.id, &Uuid::new_v4().to_string());
+
+    // Async ingestion fast-path (`E-F09`): when `x-pg-ack-mode: async` is set or feature flag
+    // `async_inbound_v2` is enabled, queue raw bytes in `inbound_events_v2` and return 202 Accepted.
+    let async_header = headers
+        .get("x-pg-ack-mode")
+        .is_some_and(|v| v.eq_ignore_ascii_case("async"));
+    let async_flag_enabled: bool = if async_header {
+        true
+    } else {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT enabled FROM feature_flags WHERE key = 'async_inbound_v2' LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    };
+    if async_flag_enabled {
+        let headers_value = Value::Object(
+            headers
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect(),
+        );
+        sqlx::query(
+            "INSERT INTO inbound_events_v2 (
+                gateway_code, dedupe_key, headers_json, raw_body, signature_verified, status
+             ) VALUES ($1, $2, $3::jsonb, $4, false, 'QUEUED')
+             ON CONFLICT (gateway_code, dedupe_key, created_at) DO NOTHING",
+        )
+        .bind(gateway_code)
+        .bind(dedupe_key.as_str())
+        .bind(headers_value)
+        .bind(raw_body)
+        .execute(pool)
+        .await
+        .map_err(database_error)?;
+        return Ok(HttpResponse::builder(StatusCode::ACCEPTED)
+            .content_type("application/json; charset=utf-8")
+            .body(
+                json!({
+                    "accepted": true,
+                    "mode": "ASYNC",
+                    "dedupeKey": dedupe_key,
+                    "gateway": gateway_code,
+                    "environment": environment,
+                })
+                .to_string(),
+            ));
+    }
+
     insert_event(
         pool,
         &NewInboundEvent {

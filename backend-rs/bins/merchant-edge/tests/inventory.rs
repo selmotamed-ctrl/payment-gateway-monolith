@@ -44,23 +44,53 @@ fn every_inventory_route_is_registered() {
     assert!(missing.is_empty(), "unregistered routes: {missing:#?}");
 }
 
+/// Track E Evolution merchant/external additions post-TS-retirement.
+const EVOLUTION_ROUTE_ADDITIONS: &[(&str, &str)] = &[
+    ("GET", "/api/v1/merchant/events"),
+    ("GET", "/api/v1/merchant/webhooks/deliveries/:id/attempts"),
+    (
+        "GET",
+        "/api/v1/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+    ),
+    ("GET", "/api/v1/merchant/reports/assets/download"),
+    ("GET", "/api/v1/external/events"),
+    ("GET", "/api/v1/external/events/schema"),
+    ("GET", "/api/v1/external/openapi.json"),
+];
+
 #[test]
 fn the_table_only_adds_the_documented_sandbox_wildcard() {
     let inventory: HashSet<(String, String)> = inventory().into_iter().collect();
+    let expected_additions: HashSet<(String, String)> = EVOLUTION_ROUTE_ADDITIONS
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
     let mut extra = Vec::new();
     for route in ROUTES.iter() {
         if route.method == "*" {
             continue;
         }
-        if !inventory.contains(&(route.method.to_owned(), route.pattern.to_owned())) {
+        let key = (route.method.to_owned(), route.pattern.to_owned());
+        if !inventory.contains(&key) && !expected_additions.contains(&key) {
             extra.push(format!("{} {}", route.method, route.pattern));
         }
     }
     assert_eq!(
         extra,
         Vec::<String>::new(),
-        "the table serves routes absent from the TS inventory"
+        "the table serves undocumented routes absent from the TS inventory and Evolution additions"
     );
+    let registered: HashSet<(String, String)> = ROUTES
+        .iter()
+        .filter(|route| route.method != "*")
+        .map(|route| (route.method.to_owned(), route.pattern.to_owned()))
+        .collect();
+    for (method, path) in EVOLUTION_ROUTE_ADDITIONS {
+        assert!(
+            registered.contains(&((*method).to_owned(), (*path).to_owned())),
+            "missing Evolution addition {method} {path}"
+        );
+    }
     let wildcard: Vec<&str> = ROUTES
         .iter()
         .filter(|route| route.method == "*")
@@ -72,6 +102,7 @@ fn the_table_only_adds_the_documented_sandbox_wildcard() {
 #[test]
 fn the_inventory_has_the_documented_merchant_route_count() {
     // 105 API routes + `/health`. The `/sandbox` catch-all is not enumerable by the AST tool.
+    // + 7 Evolution routes added post-TS-retirement.
     assert_eq!(inventory().len(), 106);
-    assert_eq!(ROUTES.len(), 107);
+    assert_eq!(ROUTES.len(), 107 + EVOLUTION_ROUTE_ADDITIONS.len());
 }

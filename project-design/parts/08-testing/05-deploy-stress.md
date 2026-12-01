@@ -6,16 +6,13 @@ confidence: high
 last_verified: 2026-11-05
 verified_against: 1d91a3a+working-tree
 code:
-  - deploy/stress/**
-  - deploy/lib/converge.ts
-  - deploy/lib/frontendBuild.ts
-  - deploy/lib/sshRunner.ts
-  - deploy/deploy.ts
-  - deploy/package.json
+  - backend-rs/bins/pgctl/src/stress/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
 tests:
-  - deploy/test/stress-harness.test.ts
-  - deploy/test/converge.test.ts
-  - deploy/test/frontendBuild.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
 gaps:
   - The destructive `fresh-database-stress-seed` scenario has not completed end to end: its first attempt exposed the PgBouncer cached-login defect (fixed), and the next run was killed by the host's low-memory protection mid-seed, so the seeded-data backup step has never been exercised by it.
   - It exercises one machine. Real ssh is covered through the `127.0.0.2` loopback hop, but separate-machine firewalls, latency and independent failures remain the job of the multi-machine matrix (`testing.multi-machine-matrix`).

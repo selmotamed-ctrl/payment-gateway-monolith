@@ -74,7 +74,7 @@ export const jobStateTone = (state: string | null | undefined): Tone => {
     }
 };
 
-export const OUTBOX_TABS = ["outbox", "audit", "jobs", "notifications"] as const;
+export const OUTBOX_TABS = ["outbox", "audit", "jobs", "notifications", "workers"] as const;
 export type OutboxTab = (typeof OUTBOX_TABS)[number];
 
 export const normalizeTab = (value: unknown): OutboxTab => (OUTBOX_TABS as readonly string[]).includes(String(value)) ? (String(value) as OutboxTab) : "outbox";

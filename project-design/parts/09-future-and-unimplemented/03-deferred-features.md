@@ -6,25 +6,26 @@ confidence: medium
 last_verified: 2026-11-04
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/lib/listQuery.ts
-  - core-back/lib/storageEngine/ledgerPosterFactory.ts
-  - core-back/lib/storageEngine/outboxWorkers.ts
-  - core-back/engine/apiConsumer/fakeRailsAllowlist.ts
-  - core-back/api/internal/merchant.ts
-  - deploy/lib/pkiManager.ts
-  - deploy/backup-daemon/src/**
-  - fake-rails-back/engine/webhooks/WebhookDispatcher.ts
-  - core-back/prisma/syntheticSeeder/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/crates/pg-egress/src/**
+  - backend-rs/bins/core-rs/src/routes/merchant/**
+  - backend-rs/bins/pgctl/src/pki/**
+  - backend-rs/bins/backup-daemon-rs/src/**
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
 design_sources:
   - design/00-process/blueprint-management.md#5-documentation-corrections-backlog
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md
 tests:
-  - core-back/test/list-query.test.ts
-  - core-back/test/fake-rails-allowlist.test.ts
-  - deploy/backup-daemon/test/**
-  - core-back/test/storage-engine/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
 gaps:
   - This register is not a commitment or a schedule; it records current implementation gaps.
   - Some items are code gaps, some are documentation gaps, and some are intentional deferrals.

@@ -6,32 +6,17 @@ confidence: high
 last_verified: 2026-11-12
 verified_against: 19d6a54+working-tree
 code:
-  - deploy/deploy.ts
-  - deploy/deploy.sh
-  - deploy/lib/frontendBuild.ts
-  - deploy/lib/converge.ts
-  - deploy/lib/sshRunner.ts
-  - deploy/lib/healthVerifier.ts
-  - deploy/templates/**
-  - deploy/DEPLOYMENT_GUIDE.md
-  - deploy/lib/quoting.ts
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#2-complete-deploy-directory-structure
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#61-upgraded-deploydeployenvexample-horizontal-node-arrays--individual-storage-solutions
 tests:
-  - deploy/test/frontendBuild.test.ts
-  - deploy/test/converge.test.ts
-  - deploy/test/redactSecrets.test.ts
-  - deploy/stress/**
-  - deploy/test/ci-workflows.test.ts
-  - deploy/test/pipeline.test.ts
-  - deploy/test/freshStorage.test.ts
-  - deploy/test/rollingDeploy.test.ts
-  - deploy/test/templates.test.ts
-  - deploy/test/healthVerifierScale.test.ts
-  - deploy/test/provisioners.test.ts
-  - deploy/test/security-regressions.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/src/stress/**
 gaps:
   - The deployment guide says pruning happens in step 13 and in step 11; the code prunes inside deployService and step 13 only logs the retained count.
   - deploy/templates/pm2.core.config.cjs.tpl and pm2.edge.config.cjs.tpl are dead; PM2 config is generated inline.

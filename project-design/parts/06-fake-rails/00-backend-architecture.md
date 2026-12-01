@@ -6,22 +6,13 @@ confidence: high
 last_verified: 2026-11-13
 verified_against: 5a24f6f+working-tree
 code:
-  - fake-rails-back/engine/accounts/AccountLedgerService.ts
-  - fake-rails-back/index.ts
-  - fake-rails-back/api/**
-  - fake-rails-back/engine/**
-  - fake-rails-back/lib/**
+  - backend-rs/bins/fake-rails-rs/src/**
 design_sources:
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#1-service-topology-isolation-boundary-workspace-layout
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#2-deployment-engine-integration-production-guardrails
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#3-single-user-authentication-architecture
 tests:
-  - fake-rails-back/test/accountsAndInspector.test.ts
-  - fake-rails-back/test/security.test.ts
-  - fake-rails-back/test/api.test.ts
-  - fake-rails-back/test/crypto.test.ts
-  - fake-rails-back/test/exhaustive/05-api-matrix/fake-rails-portal-and-chaos-api.test.ts
-  - fake-rails-back/test/security.test.ts
+  - backend-rs/bins/fake-rails-rs/tests/**
 gaps:
   - Inbound rail requests are not authenticated or signature-verified.
   - Default outbound webhook URL includes an extra /webhook path segment.

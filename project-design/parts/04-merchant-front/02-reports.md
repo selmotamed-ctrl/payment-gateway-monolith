@@ -18,17 +18,16 @@ code:
   - merchant-front/src/constants/reportCatalogue.ts
   - merchant-front/src/constants/i18nCatalogue.ts
   - merchant-front/src/utils/authorities.ts
-  - merchant-back/api/protected/reportEngine.ts
-  - core-back/api/internal/merchantReportEngine.ts
-  - core-back/engine/reportStudio/merchantHostConfig.ts
-  - core-back/engine/reportStudio/merchantReportEngine.ts
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/core-rs/src/routes/merchant/**
+  - backend-rs/crates/pg-report-engine/src/**
 design_sources:
   - design/12-reporting/dynamic_ai_transcript_report_engine_sdk_plan.md
   - design/12-reporting/report_engine_remediation_plan.md
 tests:
-  - merchant-back/test/core-forwarding.test.ts
-  - core-back/test/reportEngineSdk/MerchantScopeValidator.test.ts
-  - core-back/test/reportEngineSdk/MerchantReportLine.test.ts
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/crates/pg-report-engine/tests/**
+  - backend-rs/bins/core-rs/tests/report_transcripts.rs
   - tests/unit/report-engine-sdk-mirror.test.ts
 gaps:
   - The merchant line has no delivery scheduling or emailing; exports are Excel and browser print.

@@ -6,24 +6,23 @@ confidence: high
 last_verified: 2026-11-24
 verified_against: 19d6a54+working-tree
 code:
-  - core-back/index.ts
-  - core-back/lib/env/index.ts
-  - core-back/lib/db/connectionConfig.ts
-  - core-back/prisma/client/index.ts
-  - core-back/lib/storageEngine/index.ts
-  - core-back/engine/workers/productionRuntime.ts
-  - core-back/lib/communication/settings.ts
-  - core-back/lib/communication/bootstrap.ts
-  - core-back/engine/notifications/CommunicationTransport.ts
-  - core-back/lib/invalidationBus/index.ts
-  - core-back/lib/requestLogger/index.ts
-  - core-back/lib/rawBody/index.ts
-  - admin-back/lib/env/index.ts
-  - merchant-back/lib/env/index.ts
-  - checkout-back/lib/env/index.ts
-  - fake-rails-back/lib/env/index.ts
-  - deploy/lib/configSchema.ts
-  - deploy/deploy.ts
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/bins/core-rs/src/migrate/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/crates/pg-domain-comms/src/**
+  - backend-rs/crates/pg-edge/src/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/checkout-edge/src/**
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#91-the-nine-governing-state-machine-rules
@@ -32,20 +31,12 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#11-high-level-system--storage-topology-diagram
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
 tests:
-  - core-back/test/sandboxPlane.test.ts
-  - core-back/test/db-connection-config.test.ts
-  - core-back/test/runtime/raw-body.test.ts
-  - core-back/test/runtime/production-adapters.test.ts
-  - core-back/test/runtime/rotating-refresh-token.test.ts
-  - core-back/test/worker-runtime-health.test.ts
-  - core-back/test/storage-engine/engine-factory.test.ts
-  - core-back/test/storage-engine/cache-velocity.test.ts
-  - admin-back/test/env-isolation.test.ts
-  - merchant-back/test/env-isolation.test.ts
-  - checkout-back/test/env-isolation.test.ts
-  - admin-back/test/security-regressions.test.ts
-  - merchant-back/test/security-regressions.test.ts
-  - checkout-back/test/security-regressions.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/checkout-edge/tests/**
 gaps:
   - core-back startup does not call ensureSchemaVersion; only seeders enforce schema version 45.
   - LOG_LEVEL is declared but not used by the console or access logger.

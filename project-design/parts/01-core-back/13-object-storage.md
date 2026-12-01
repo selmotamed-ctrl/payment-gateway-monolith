@@ -6,24 +6,25 @@ confidence: high
 last_verified: 2026-11-25
 verified_against: working-tree
 code:
-  - core-back/lib/objectStorageSdk/**
-  - core-back/api/internal/objectStorage.ts
-  - core-back/engine/workers/ObjectStorageWorkers.ts
-  - core-back/engine/workers/objectStorageMonitorChecks.ts
-  - core-back/engine/reportStudio/assetStorage.ts
-  - core-back/engine/compliance/reporting/ReportGenerationService.ts
-  - deploy/object-storage-daemon/**
-  - deploy/provisioners/objectStorageProvisioner.ts
-  - deploy/backup-daemon/src/objectStorageBackup.ts
-  - admin-back/api/protected/objectStorage.ts
+  - backend-rs/crates/pg-objstore/src/**
+  - backend-rs/bins/core-rs/src/routes/object_store.rs
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/crates/pg-report-engine/src/**
+  - backend-rs/crates/pg-compliance/src/**
+  - backend-rs/bins/object-storage-daemon-rs/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/backup-daemon-rs/src/**
+  - backend-rs/bins/admin-edge/src/**
   - admin-front/src/pages/system/object-storage/index.tsx
 tests:
-  - core-back/test/objectStorageEngine.test.ts
-  - core-back/test/objectStorageOrphanSweepGuard.test.ts
-  - core-back/test/runtime/raw-body.test.ts
-  - deploy/test/objectStorageDeploy.test.ts
-  - deploy/object-storage-daemon/test/server.test.ts
-  - admin-back/test/object-storage-forwarding.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/object-storage-daemon-rs/src/**
+  - backend-rs/bins/admin-edge/src/**
 design_sources:
   - design/02-storage-and-performance/enterprise_object_and_asset_storage_engine_plan_v6.md
 gaps:

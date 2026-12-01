@@ -54,7 +54,10 @@ pub mod transform;
 pub mod verifier;
 pub mod version;
 
-pub use assets::{AssetError, AssetStore, NoAssets, StoredAsset};
+pub use assets::{
+    sign_report_asset_url, verify_report_asset_signature, AssetError, AssetStore, NoAssets,
+    ScheduledReportDeliveryPayload, StoredAsset,
+};
 pub use authority::{
     collect_referenced_columns, infer_authorities, infer_authorities_with_override,
     is_reportable_model, AuthorityInference, AuthorityMode, Catalog, CatalogColumn, CatalogKeyPair,

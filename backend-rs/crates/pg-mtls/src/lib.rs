@@ -71,7 +71,7 @@ pub enum MtlsError {
     CrlExpired { path: PathBuf, next_update: i64 },
     #[error("peer certificate {subject} (serial {serial}) is revoked")]
     Revoked { subject: String, serial: String },
-    #[error("Run 'bun run generate-mtls-certs' to create the internal certificates")]
+    #[error("Run 'pgctl pki dev' to create the internal certificates")]
     MissingCertificates,
 }
 

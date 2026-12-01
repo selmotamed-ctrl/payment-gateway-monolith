@@ -39,11 +39,11 @@ import net from "node:net";
 import path from "node:path";
 import { URL } from "node:url";
 
-import { BACKEND_RS_ROOT, REPO_ROOT } from "../parity/binaries";
-import { isSafeDatabaseName } from "../parity/command";
-import { httpRequest, parseJsonBody, redactUrl } from "../parity/http-client";
-import { redactedTail, redactText, redactValue } from "../parity/redact";
-import { adminDatabaseUrl, readExecutionPlane, scratchDatabaseUrl } from "../parity/scratch-db";
+import { BACKEND_RS_ROOT, REPO_ROOT } from "./lib/binaries";
+import { isSafeDatabaseName } from "./lib/command";
+import { httpRequest, parseJsonBody, redactUrl } from "./lib/http-client";
+import { redactedTail, redactText, redactValue } from "./lib/redact";
+import { adminDatabaseUrl, readExecutionPlane, scratchDatabaseUrl } from "./lib/scratch-db";
 
 import {
   LIVE_COLLECTION,

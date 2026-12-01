@@ -97,7 +97,10 @@ pub fn build(options: &BuildOptions) -> Result<BuildOutput, ReleaseError> {
         }
     }
 
-    // 2. Rendered configuration (optional).
+    // 2. Database migrations and SQL allowlist assets (`share/db/`).
+    copy_shipped_db_assets(staging.path(), &options.bin_dir)?;
+
+    // 3. Rendered configuration (optional).
     if let Some(config) = &options.config {
         render_configuration(config, staging.path(), options.workers_target)?;
     }
@@ -226,6 +229,93 @@ fn render_configuration(
             let path = units.join(handoff.path.as_str());
             util::write_atomic(&path, handoff.content.as_bytes(), 0o644)
                 .map_err(|error| ReleaseError::io(path.display(), error))?;
+        }
+    }
+    Ok(())
+}
+
+fn find_db_source_dir(bin_dir: &Path) -> Option<PathBuf> {
+    for ancestor in bin_dir.ancestors() {
+        let direct = ancestor.join("db");
+        if direct.join("migrations").is_dir() {
+            return Some(direct);
+        }
+        let nested = ancestor.join("backend-rs/db");
+        if nested.join("migrations").is_dir() {
+            return Some(nested);
+        }
+    }
+    let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../db");
+    if fallback.join("migrations").is_dir() {
+        Some(fallback)
+    } else {
+        None
+    }
+}
+
+fn copy_shipped_db_assets(staging: &Path, bin_dir: &Path) -> Result<(), ReleaseError> {
+    let Some(db_root) = find_db_source_dir(bin_dir) else {
+        return Ok(());
+    };
+    let dest_root = staging.join("share/db");
+    for rel_dir in ["migrations", "audit/migrations", "log/migrations"] {
+        let src_dir = db_root.join(rel_dir);
+        if !src_dir.is_dir() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(&src_dir)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_map(Result::ok)
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let rel = entry
+                .path()
+                .strip_prefix(&db_root)
+                .map_err(|_| ReleaseError::Manifest("db asset outside db root".to_owned()))?;
+            let target = dest_root.join(rel);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| ReleaseError::io(parent.display(), error))?;
+            }
+            std::fs::copy(entry.path(), &target)
+                .map_err(|error| ReleaseError::io(entry.path().display(), error))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644))
+                    .map_err(|error| ReleaseError::io(target.display(), error))?;
+            }
+        }
+    }
+    for rel_file in [
+        "migrations.sha256",
+        "lint-baseline.json",
+        "sql-only-objects.allowlist.json",
+        "schema-snapshot.sql",
+        "audit/migrations.sha256",
+        "audit/lint-baseline.json",
+        "log/migrations.sha256",
+        "log/lint-baseline.json",
+    ] {
+        let src_file = db_root.join(rel_file);
+        if !src_file.is_file() {
+            continue;
+        }
+        let target = dest_root.join(rel_file);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ReleaseError::io(parent.display(), error))?;
+        }
+        std::fs::copy(&src_file, &target)
+            .map_err(|error| ReleaseError::io(src_file.display(), error))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644))
+                .map_err(|error| ReleaseError::io(target.display(), error))?;
         }
     }
     Ok(())

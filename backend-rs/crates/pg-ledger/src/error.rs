@@ -84,6 +84,10 @@ pub enum LedgerError {
     #[error("unsupported account predicate field '{field}'")]
     UnsupportedAccountPredicate { field: String },
 
+    /// Idempotent replay had a different canonical posting template payload (`E-DB-08`, HTTP 409).
+    #[error("journal entry idempotency key reused with a different payload")]
+    IdempotencyPayloadMismatch,
+
     /// Any PostgreSQL failure, including the database guards (`22003` amount, `23503` FK,
     /// `55000` append-only).
     #[error("database error: {0}")]
@@ -117,6 +121,7 @@ impl LedgerError {
             Self::UnknownAccountType(_) => "UNKNOWN_GL_ACCOUNT_TYPE",
             Self::UnknownDirection(_) => "UNKNOWN_JOURNAL_DIRECTION",
             Self::UnsupportedAccountPredicate { .. } => "UNSUPPORTED_ACCOUNT_PREDICATE",
+            Self::IdempotencyPayloadMismatch => "LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH",
             Self::Db(_) => "DATABASE_ERROR",
         }
     }

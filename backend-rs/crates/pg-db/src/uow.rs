@@ -198,12 +198,15 @@ impl Isolation {
     }
 }
 
-/// Timeout and wait budgets for one transaction.
+/// Timeout, isolation, wait budgets, and optional tenant RLS scope for one transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UowOptions {
     pub timeout_ms: u64,
     pub max_wait_ms: u64,
     pub isolation: Isolation,
+    /// When set, switches transaction role to `pgw_merchant_rt` and sets `app.tenant_id`
+    /// locally via `SET LOCAL` so PostgreSQL Row Level Security isolates every query (`E-DB-04`).
+    pub tenant_merchant_id: Option<Uuid>,
 }
 
 impl Default for UowOptions {
@@ -212,6 +215,7 @@ impl Default for UowOptions {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             max_wait_ms: DEFAULT_MAX_WAIT_MS,
             isolation: Isolation::ReadCommitted,
+            tenant_merchant_id: None,
         }
     }
 }
@@ -232,6 +236,12 @@ impl UowOptions {
     #[must_use]
     pub fn with_isolation(mut self, isolation: Isolation) -> Self {
         self.isolation = isolation;
+        self
+    }
+
+    #[must_use]
+    pub fn with_tenant(mut self, merchant_id: Uuid) -> Self {
+        self.tenant_merchant_id = Some(merchant_id);
         self
     }
 
@@ -276,6 +286,10 @@ where
         .bind(format!("{}ms", options.statement_timeout_ms()))
         .execute(&mut *tx)
         .await?;
+
+    if let Some(merchant_id) = options.tenant_merchant_id {
+        crate::rls::apply_merchant_tenant_context(&mut tx, merchant_id).await?;
+    }
 
     let mut buffers = Buffers::new();
     let data = body(&mut tx, &mut buffers).await?;

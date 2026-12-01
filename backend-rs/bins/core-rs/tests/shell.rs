@@ -517,10 +517,26 @@ async fn session_double_check_happy_path_and_failures() {
 }
 
 async fn active_merchant_id(state: &AppState) -> Uuid {
-    sqlx::query_scalar("SELECT id FROM merchants WHERE status = 'ACTIVE' LIMIT 1")
-        .fetch_one(&state.pools.main)
-        .await
-        .expect("an ACTIVE merchant exists in the seeded database")
+    if let Some(id) =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM merchants WHERE status = 'ACTIVE' LIMIT 1")
+            .fetch_optional(&state.pools.main)
+            .await
+            .expect("query ACTIVE merchant")
+    {
+        return id;
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO merchants (
+             id, created_at, updated_at, legal_name, trade_name,
+             status, onboarding_channel, country
+         ) VALUES ($1, now(), now(), 'shell-test-legal', 'shell-test-trade', 'ACTIVE', 'test', 'LY')",
+    )
+    .bind(id)
+    .execute(&state.pools.main)
+    .await
+    .expect("seed minimal ACTIVE merchant for shell test");
+    id
 }
 
 struct TokenFixture {

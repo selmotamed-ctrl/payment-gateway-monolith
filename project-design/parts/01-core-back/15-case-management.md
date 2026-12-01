@@ -6,17 +6,16 @@ confidence: high
 last_verified: 2026-11-16
 verified_against: 53afea5+working-tree
 code:
-  - core-back/lib/operatorCases/**
-  - core-back/engine/workers/PlatformMonitorWorker.ts
-  - core-back/engine/workers/automationCases.ts
-  - core-back/engine/workers/StatementScheduleWorker.ts
-  - core-back/engine/routeHealth/GatewayHealthWorker.ts
-  - core-back/engine/governance/GovernanceExecution.ts
-  - core-back/api/internal/admin.ts
-  - core-back/prisma/schema.prisma
-  - core-back/prisma/migrations/20261116130000_case_management_taxonomy
-  - core-back/scripts/backfillOperatorCases.ts
-  - core-back/scripts/seedOperatorCaseShowcase.ts
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/crates/pg-flow-engine/src/**
+  - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/crates/pg-gov-exec/src/**
+  - backend-rs/crates/pg-domain-gov/src/**
+  - backend-rs/db/schema-snapshot.sql
+  - backend-rs/db/migrations/20261116130000_case_management_taxonomy
+  - backend-rs/bins/core-rs/src/cli/**
   - admin-front/src/pages/operator-cases/**
   - admin-front/src/tables/tableRegistry.ts
 design_sources:
@@ -24,12 +23,9 @@ design_sources:
   - design/11-automation/background_automation_and_workers_plan.md
   - design/11-automation/declarative_regulatory_reporting_engine_final_design.md
 tests:
-  - core-back/test/operator-case-catalog.test.ts
-  - core-back/test/operator-cases.test.ts
-  - core-back/test/automation/platform-monitor.test.ts
-  - core-back/test/automation/statement-schedule.test.ts
-  - core-back/test/automation/regulatory-reports.test.ts
-  - core-back/test/governance-execution.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-report-engine/tests/**
+  - backend-rs/bins/core-rs/tests/report_transcripts.rs
   - tests/e2e/admin/operator-cases.spec.ts
 gaps:
   - Not every specialist source has a dedicated live context presenter yet; the generic Case context uses the stored title/summary/details and source link.

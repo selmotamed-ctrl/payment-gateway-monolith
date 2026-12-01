@@ -6,28 +6,20 @@ confidence: high
 last_verified: 2026-11-23
 verified_against: 19d6a54+working-tree
 code:
-  - deploy/test-matrix/topologies.ts
-  - deploy/deploy.ts
-  - deploy/deploy.sh
-  - deploy/lib/configSchema.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/deploy.env.example
-  - deploy/DEPLOYMENT_GUIDE.md
-  - deploy/lib/quoting.ts
+  - backend-rs/bins/pgctl/src/lab/**
+  - backend-rs/tools/lab/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-config/tests/fixtures/deploy.env.example
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#3-multi-host-configuration-architecture-deployenv--zod-4-validator
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#6-segment-5--horizontal-node-scaling--multi-host-storage-orchestration-in-deploydeployenv--deploydeployts
 tests:
-  - deploy/test/gap-hardening.test.ts
-  - deploy/test/testMatrix.test.ts
-  - deploy/test/configScale.test.ts
-  - deploy/test/hostPlanner.test.ts
-  - deploy/test/hostPlannerScale.test.ts
-  - deploy/test/exhaustive-deploy-matrix.test.ts
-  - deploy/test/fakeRails.test.ts
-  - deploy/test/pipeline.test.ts
-  - deploy/test/security-regressions.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
 gaps:
   - Two-machine configs require HOST_B reachable; live T1-T8 validation is pending.
   - DEPLOY_MODE=auto does not detect a missing remote directory; it behaves like update unless --fresh is passed.

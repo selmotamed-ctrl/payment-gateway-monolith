@@ -379,6 +379,64 @@ fn protected_routes(routes: &mut Vec<Route>) {
     report_engine(routes);
     operations(routes);
     finance(routes);
+    evolution(routes);
+}
+
+fn evolution_passthrough_schema() -> Schema {
+    crate::schema::object().passthrough().build()
+}
+
+fn evolution(routes: &mut Vec<Route>) {
+    let g_ops = rw(
+        &["settings:read", "system:read", "ops:read", "security:read"],
+        &["settings:write", "system:write"],
+        &[],
+    );
+    let g_sandbox = rw(
+        &["settings:read", "system:read", "sandbox:read"],
+        &["settings:write", "system:write", "sandbox:write"],
+        &[],
+    );
+    routes.push(get("/config/v1/definitions", G_SETTINGS));
+    routes.push(get("/config/v1/values", G_SETTINGS).query(evolution_passthrough_schema()));
+    routes.push(put("/config/v1/values", G_SETTINGS).body(evolution_passthrough_schema()));
+    routes.push(get("/config/v1/history", G_SETTINGS).query(evolution_passthrough_schema()));
+    routes.push(post("/config/v1/rollback", G_SETTINGS).body(evolution_passthrough_schema()));
+    routes.push(get("/workers/v1", g_ops));
+    routes.push(
+        put("/workers/v1/:name", g_ops)
+            .params(
+                crate::schema::object()
+                    .req("name", crate::schema::trimmed(1, 120))
+                    .build(),
+            )
+            .body(evolution_passthrough_schema())
+            .relay(),
+    );
+    routes.push(get("/operations/metrics", g_ops));
+    routes.push(get("/feature-flags", G_SETTINGS).query(evolution_passthrough_schema()));
+    routes.push(
+        put("/feature-flags/:key", G_SETTINGS)
+            .params(
+                crate::schema::object()
+                    .req("key", crate::schema::trimmed(1, 120))
+                    .build(),
+            )
+            .body(evolution_passthrough_schema()),
+    );
+    routes.push(get("/policies/v1", G_SETTINGS));
+    routes.push(post("/policies/v1/calendar", G_SETTINGS).body(evolution_passthrough_schema()));
+    routes.push(
+        put("/policies/v1/retry/:name", G_SETTINGS)
+            .params(
+                crate::schema::object()
+                    .req("name", crate::schema::trimmed(1, 120))
+                    .build(),
+            )
+            .body(evolution_passthrough_schema()),
+    );
+    routes.push(get("/sandbox/sync", g_sandbox));
+    routes.push(post("/sandbox/sync", g_sandbox).body(evolution_passthrough_schema()));
 }
 
 fn search_and_academy(routes: &mut Vec<Route>) {
@@ -2259,8 +2317,9 @@ mod tests {
         let routes = table();
         // 420 inventory rows (`/health`, 10 auth and 409 protected; two auth rows are the limiter
         // registrations for `/login` and `/mfa`). Five protected routes are multipart
-        // (`uploads()`), so the JSON table is 8 auth + 404 forwarding/raw/local routes.
-        assert_eq!(routes.len(), 412, "route count");
+        // (`uploads()`), so the JSON table is 8 auth + 404 forwarding/raw/local + 15 Evolution
+        // routes = 427.
+        assert_eq!(routes.len(), 427, "route count");
         assert_eq!(
             routes
                 .iter()
@@ -2372,7 +2431,24 @@ mod tests {
         // The committed inventory predates `POST /audit/client-export` (added to admin-back with
         // S-SEC-13). The route is ported; name post-inventory additions here so every other
         // difference still fails the gate. Regenerating the inventory makes this list inert.
-        const POST_INVENTORY_ADDITIONS: &[(&str, &str)] = &[("POST", "/audit/client-export")];
+        const POST_INVENTORY_ADDITIONS: &[(&str, &str)] = &[
+            ("POST", "/audit/client-export"),
+            ("GET", "/config/v1/definitions"),
+            ("GET", "/config/v1/values"),
+            ("PUT", "/config/v1/values"),
+            ("GET", "/config/v1/history"),
+            ("POST", "/config/v1/rollback"),
+            ("GET", "/workers/v1"),
+            ("PUT", "/workers/v1/:name"),
+            ("GET", "/operations/metrics"),
+            ("GET", "/feature-flags"),
+            ("PUT", "/feature-flags/:key"),
+            ("GET", "/policies/v1"),
+            ("POST", "/policies/v1/calendar"),
+            ("PUT", "/policies/v1/retry/:name"),
+            ("GET", "/sandbox/sync"),
+            ("POST", "/sandbox/sync"),
+        ];
         let raw = include_str!("../../../tests/golden-vectors/route-inventory/edge-routes.json");
         let inventory: Vec<serde_json::Value> =
             serde_json::from_str(raw).expect("route inventory JSON");

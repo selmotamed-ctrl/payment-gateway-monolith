@@ -6,18 +6,17 @@ confidence: high
 last_verified: 2026-11-05
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/index.ts
-  - core-back/lib/requestLogger/index.ts
-  - core-back/lib/storageEngine/auditAndLogAdapters.ts
-  - core-back/lib/storageEngine/outboxWorkers.ts
-  - core-back/lib/storageEngine/ports.ts
-  - core-back/lib/storageEngine/index.ts
-  - core-back/engine/workers/productionRuntime.ts
-  - core-back/api/internal/backups.ts
-  - core-back/lib/storageEngine/backupControlClient.ts
-  - core-back/engine/flow/DynamicRailEngine.ts
-  - deploy/backup-daemon/src/server.ts
-  - deploy/backup-daemon/src/backupEngine.ts
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/crates/pg-flow-engine/src/**
+  - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/bins/backup-daemon-rs/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#11-service-level-objectives-slos-incident-runbooks--dr-replay
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#11-service-level-objectives-slos-incident-runbooks--dr-replay
@@ -25,16 +24,12 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#5-segment-4--backup-management-orchestrator--admin-control-plane-pg-backup-daemon--core-back--admin-front
   - design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md#15-api-surface-and-observability
 tests:
-  - core-back/test/worker-runtime-health.test.ts
-  - core-back/test/internal-routes.test.ts
-  - core-back/test/backup-admin/backup-admin-routes.test.ts
-  - core-back/test/backup-admin/backup-control-client.test.ts
-  - core-back/test/storage-engine/log-sink.test.ts
-  - core-back/test/storage-engine/audit-chain.test.ts
-  - core-back/test/storage-engine/outbox-workers.test.ts
-  - checkout-back/test/error-and-logger.test.ts
-  - deploy/backup-daemon/test/server.test.ts
-  - checkout-back/test/security-regressions.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/checkout-edge/tests/**
 gaps:
   - No Prometheus/OpenTelemetry metrics or traces.
   - Storage health exists in code but is not exposed over HTTP.

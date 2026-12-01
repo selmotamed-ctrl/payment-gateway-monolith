@@ -25,7 +25,7 @@ design_sources:
   - design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md
   - design/90-archive/superseded-ui/portal_ui_abstraction_and_modern_fintech_redesign.md
 tests:
-  - core-back/test/sandboxPlane.test.ts
+  - backend-rs/bins/core-rs/tests/**
   - tests/e2e/checkout/pay.spec.ts
   - tests/e2e/checkout/a11y.spec.ts
   - tests/unit/checkout-redirect.test.ts

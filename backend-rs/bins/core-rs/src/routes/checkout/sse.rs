@@ -21,11 +21,16 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
+use std::sync::OnceLock;
 use std::task::{Context, Poll};
 
+use chrono::Utc;
 use ntex::util::{Bytes, Stream};
+use parking_lot::Mutex;
+use pg_edge::SseRingBuffer;
 use pg_redis::{RealtimeAttemptEvent, RealtimeBus, RealtimeSubscription};
 use serde_json::json;
 use sqlx::{PgPool, Row};
@@ -99,6 +104,15 @@ impl StatusSource for PgPool {
     }
 }
 
+fn push_live_event_if_missing(
+    attempt_id: Uuid,
+    reference: &str,
+    status: &str,
+    substatus: Option<&str>,
+) {
+    let _ = record_sse_frame(attempt_id, reference, status, substatus);
+}
+
 /// True when a status closes the stream.
 #[must_use]
 pub(super) fn is_terminal(status: &str) -> bool {
@@ -123,6 +137,81 @@ pub(super) fn status_frame(
         "event: status\ndata: {data}\n\n",
         data = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_owned())
     ))
+}
+
+/// Per-attempt 15-minute `Last-Event-ID` ring buffers (`E-F10`).
+static SSE_RINGS: OnceLock<Mutex<HashMap<Uuid, SseRingBuffer>>> = OnceLock::new();
+
+fn sse_rings() -> &'static Mutex<HashMap<Uuid, SseRingBuffer>> {
+    SSE_RINGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_sse_frame(
+    attempt_id: Uuid,
+    reference: &str,
+    status: &str,
+    substatus: Option<&str>,
+) -> Bytes {
+    let data = json!({
+        "attemptId": attempt_id.to_string(),
+        "reference": reference,
+        "status": status,
+        "substatus": substatus,
+    });
+    let json_text = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_owned());
+    let buffered =
+        sse_rings()
+            .lock()
+            .entry(attempt_id)
+            .or_default()
+            .push("status", json_text, Utc::now());
+    Bytes::from(buffered.encode_sse_frame())
+}
+
+/// Start the SSE stream with optional `Last-Event-ID` 15-minute ring-buffer replay (`E-F10`).
+pub(super) fn open_with_replay(
+    pool: PgPool,
+    attempt_id: Uuid,
+    reference: String,
+    initial_status: String,
+    initial_substatus: Option<String>,
+    last_event_id: Option<&str>,
+) -> StatusStream {
+    let replayed = sse_rings()
+        .lock()
+        .entry(attempt_id)
+        .or_default()
+        .replay_since(last_event_id, Utc::now());
+
+    if last_event_id.is_some() && !replayed.is_empty() {
+        let (sender, receiver) = mpsc::channel(STREAM_BUFFER);
+        for item in &replayed {
+            let _ = sender.try_send(Bytes::from(item.encode_sse_frame()));
+        }
+        if is_terminal(&initial_status) {
+            return StatusStream { receiver };
+        }
+        let subscription = crate::state::realtime_bus().subscribe_attempt();
+        tokio::spawn(drive(
+            pool,
+            subscription,
+            attempt_id,
+            reference,
+            initial_status,
+            initial_substatus,
+            POLL_INTERVAL,
+            sender,
+        ));
+        return StatusStream { receiver };
+    }
+
+    open(
+        pool,
+        attempt_id,
+        reference,
+        initial_status,
+        initial_substatus,
+    )
 }
 
 /// Start the stream task and return the response body.
@@ -247,6 +336,12 @@ async fn drive<S: StatusSource>(
                     continue;
                 }
                 last_status = event.transition.status.clone();
+                push_live_event_if_missing(
+                    attempt_id,
+                    &reference,
+                    &event.transition.status,
+                    event.transition.substatus.as_deref(),
+                );
                 if sender
                     .send(status_frame(
                         attempt_id,
@@ -272,6 +367,12 @@ async fn drive<S: StatusSource>(
                     continue;
                 }
                 last_status = snapshot.status.clone();
+                push_live_event_if_missing(
+                    attempt_id,
+                    &reference,
+                    &snapshot.status,
+                    snapshot.substatus.as_deref(),
+                );
                 if sender
                     .send(status_frame(
                         attempt_id,

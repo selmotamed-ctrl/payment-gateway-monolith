@@ -14,21 +14,25 @@
 #![forbid(unsafe_code)]
 
 pub mod amount;
+pub mod camt053;
 pub mod context;
 pub mod csv;
 pub mod date;
+pub mod mt940;
 pub mod statement;
 
 pub use amount::{
     amount_minor, format_amount, is_money_literal, parse_amount, validate_currency_code,
     ReconError, MONEY_DECIMALS, MONEY_SCALE,
 };
+pub use camt053::parse_camt053;
 pub use context::{AttemptContext, CurrencyContext, StatementSourceContext};
 pub use csv::parse_csv_rows;
 pub use date::{
     midnight_in_timezone, parse_statement_date, parse_statement_date_opt, parse_statement_datetime,
     statement_timezone, DEFAULT_STATEMENT_TIMEZONE,
 };
+pub use mt940::{parse_mt940, Mt940Statement};
 pub use statement::{
     detect_row_type, parse_source_currency, ReconciliationResult, StatementLine, StatementRowType,
 };

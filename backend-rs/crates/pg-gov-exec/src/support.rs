@@ -418,13 +418,30 @@ pub async fn append_case_event(
     Ok(())
 }
 
-/// `resolveMerchantWalletGlAccountId`: wallet → owner-scoped GL account → the attempt's link wallet.
+/// `resolveMerchantWalletGlAccountId`: attempt target wallet → merchant wallet → owner-scoped GL account (`E-F13`).
 pub async fn resolve_merchant_wallet_gl_account(
     connection: &mut PgConnection,
     merchant_id: Uuid,
     attempt_id: Option<Uuid>,
     currency: Option<&str>,
 ) -> Result<Uuid, GovExecError> {
+    if let Some(attempt_id) = attempt_id {
+        let linked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT COALESCE(a.wallet_gl_account_id, w.gl_account_id)
+               FROM payment_attempts a
+               LEFT JOIN payment_links l ON l.id = a.link_id
+               LEFT JOIN wallets w ON w.id = l.wallet_id
+              WHERE a.id = $1::uuid AND ($2::text IS NULL OR a.currency::text = $2)",
+        )
+        .bind(attempt_id)
+        .bind(currency)
+        .fetch_optional(&mut *connection)
+        .await?
+        .flatten();
+        if let Some(account) = linked {
+            return Ok(account);
+        }
+    }
     let by_wallet: Option<Uuid> = sqlx::query_scalar(
         "SELECT gl_account_id FROM wallets
           WHERE merchant_id = $1::uuid AND ($2::text IS NULL OR currency::text = $2)
@@ -451,21 +468,6 @@ pub async fn resolve_merchant_wallet_gl_account(
     .await?;
     if let Some(account) = by_account {
         return Ok(account);
-    }
-    if let Some(attempt_id) = attempt_id {
-        let linked: Option<Uuid> = sqlx::query_scalar(
-            "SELECT w.gl_account_id
-               FROM payment_attempts a
-               JOIN payment_links l ON l.id = a.link_id
-               JOIN wallets w ON w.id = l.wallet_id
-              WHERE a.id = $1::uuid",
-        )
-        .bind(attempt_id)
-        .fetch_optional(&mut *connection)
-        .await?;
-        if let Some(account) = linked {
-            return Ok(account);
-        }
     }
     Err(GovExecError::conflict(
         "MERCHANT_WALLET_NOT_FOUND",

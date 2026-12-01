@@ -1599,6 +1599,91 @@ fn build_routes() -> Vec<RouteDef> {
         ),
     ));
 
+    // --------------------------------------------------------- evolution (E-F08/F11/F14/F16)
+    let passthrough = || crate::validate::Schema::passthrough(Vec::new());
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/merchant/events",
+        Protected,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/merchant/events",
+                "/internal/merchant/events",
+            )
+            .query(passthrough()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/merchant/webhooks/deliveries/:id/attempts",
+        Protected,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/merchant/webhooks/deliveries/:id/attempts",
+                "/internal/merchant/webhooks/deliveries/:id/attempts",
+            )
+            .params(s::wallet_params_schema()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+        Protected,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+                "/internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+            )
+            .params(passthrough())
+            .query(passthrough()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/merchant/reports/assets/download",
+        Public,
+        Action::AttachmentContent {
+            path: PathTemplate::parse("/internal/merchant/reports/assets/download"),
+            params: passthrough(),
+        },
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/external/events",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/external/events",
+                "/internal/merchant/external/events",
+            )
+            .query(passthrough()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/external/events/schema",
+        Public,
+        forward(ForwardSpec::new(
+            CoreMethod::Get,
+            "/api/v1/external/events/schema",
+            "/internal/merchant/external/events/schema",
+        )),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/external/openapi.json",
+        Public,
+        forward(ForwardSpec::new(
+            CoreMethod::Get,
+            "/api/v1/external/openapi.json",
+            "/internal/merchant/external/openapi.json",
+        )),
+    ));
+
     routes
 }
 
@@ -1648,25 +1733,25 @@ mod tests {
 
     #[test]
     fn every_inventory_route_is_registered() {
-        // The 105 API routes of the route inventory plus `/health`; the sandbox wildcard is the
+        // The 105 API routes of the route inventory plus `/health` + 7 Evolution routes; the sandbox wildcard is the
         // only path the inventory cannot enumerate.
-        assert_eq!(ROUTES.len(), 107);
+        assert_eq!(ROUTES.len(), 114);
         let api = ROUTES
             .iter()
             .filter(|route| route.pattern.starts_with("/api/v1"))
             .count();
-        assert_eq!(api, 106);
+        assert_eq!(api, 113);
     }
 
     #[test]
     fn route_group_counts_match_the_documentation() {
         let count = |group: RouteGroup| ROUTES.iter().filter(|route| route.group == group).count();
-        assert_eq!(count(RouteGroup::Public), 1);
+        assert_eq!(count(RouteGroup::Public), 4);
         assert_eq!(count(RouteGroup::Auth), 16);
         assert_eq!(count(RouteGroup::Onboarding), 9);
-        assert_eq!(count(RouteGroup::External), 4);
-        // 76 forwarded protected routes + the `/sandbox/{*rest}` wildcard.
-        assert_eq!(count(RouteGroup::Protected), 77);
+        assert_eq!(count(RouteGroup::External), 5);
+        // 79 forwarded/raw protected routes + the `/sandbox/{*rest}` wildcard.
+        assert_eq!(count(RouteGroup::Protected), 80);
         assert_eq!(ROUTES.iter().filter(|route| route.method == "*").count(), 1);
     }
 

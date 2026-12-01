@@ -6,17 +6,17 @@ confidence: high
 last_verified: 2026-11-23
 verified_against: 747d9bc+working-tree
 code:
-  - core-back/api/internal/backups.ts
-  - core-back/lib/storageEngine/backupControlClient.ts
-  - deploy/backup-daemon/src/**
-  - deploy/provisioners/backupEngineProvisioner.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/deploy.ts
-  - admin-back/api/protected/backups.ts
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/bins/backup-daemon-rs/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/admin-edge/src/**
   - admin-front/src/pages/system/backups/index.tsx
 tests:
-  - core-back/test/backup-admin/**
-  - deploy/backup-daemon/test/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
   - tests/e2e/admin/backups.spec.ts
 gaps:
   - Secondary mirroring for the WAL-G/Barman engines covers WAL-G targets only; pg-native mirrors every artifact, WAL file and the catalog to every configured tier.

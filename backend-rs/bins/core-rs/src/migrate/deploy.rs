@@ -86,6 +86,34 @@ pub struct AppliedMigration {
     pub duration_ms: u64,
 }
 
+/// Result of one `migrate resolve` run.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveReport {
+    /// Redacted endpoint; filled in by the CLI.
+    pub database: Option<String>,
+    /// Resolution mode (`applied` or `rolled-back`).
+    pub action: &'static str,
+    /// Target migration name.
+    pub migration: String,
+    /// Row id updated or inserted in `_prisma_migrations`.
+    pub row_id: String,
+    /// Checksum recorded on the row.
+    pub checksum: String,
+}
+
+/// Result of one `migrate reset` run.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetReport {
+    /// Redacted endpoint; filled in by the CLI.
+    pub database: Option<String>,
+    /// Recreated schema name.
+    pub dropped_schema: String,
+    /// Migrations re-applied after recreating the schema.
+    pub deploy: DeployReport,
+}
+
 /// Result of one deploy run.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +195,245 @@ impl Migrator {
         // Closing (rather than returning) the connection releases the session advisory lock.
         let _ = conn.close().await;
         result
+    }
+
+    /// Record a migration as already applied in `_prisma_migrations` (`migrate resolve --applied`).
+    pub async fn resolve_applied(
+        &self,
+        pool: &PgPool,
+        migration_name: &str,
+    ) -> Result<ResolveReport, MigrateError> {
+        let migration = self
+            .history
+            .migrations
+            .iter()
+            .find(|item| item.name == migration_name)
+            .ok_or_else(|| {
+                MigrateError::Precondition(format!(
+                    "MIGRATION_NOT_FOUND: {migration_name:?} does not exist in {}",
+                    self.history.dir.display()
+                ))
+            })?;
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|error| db_error("acquire a migration connection", error))?;
+        let result = async {
+            self.acquire_lock(&mut conn).await?;
+            let inner = async {
+                self.ensure_persistence(&mut conn).await?;
+                let rows = load_rows(&mut conn).await?;
+                if rows.iter().any(|row| {
+                    row.migration_name == migration.name
+                        && row.rolled_back_at.is_none()
+                        && row.finished_at.is_some()
+                }) {
+                    return Err(MigrateError::Precondition(format!(
+                        "MIGRATION_ALREADY_APPLIED: {:?} already has a finished row in _prisma_migrations",
+                        migration.name
+                    )));
+                }
+                if let Some(failed) = rows.iter().rev().find(|row| {
+                    row.migration_name == migration.name
+                        && row.rolled_back_at.is_none()
+                        && row.finished_at.is_none()
+                }) {
+                    let finished_at = Utc::now();
+                    sqlx::query(
+                        r#"UPDATE "_prisma_migrations"
+                              SET "finished_at" = $1,
+                                  "applied_steps_count" = 1,
+                                  "checksum" = $2,
+                                  "logs" = COALESCE("logs" || E'\n', '') || 'Marked applied via core-rs migrate resolve'
+                            WHERE "id" = $3"#,
+                    )
+                    .bind(finished_at)
+                    .bind(&migration.checksum)
+                    .bind(&failed.id)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|error| db_error("mark migration applied", error))?;
+                    return Ok(ResolveReport {
+                        database: None,
+                        action: "applied",
+                        migration: migration.name.clone(),
+                        row_id: failed.id.clone(),
+                        checksum: migration.checksum.clone(),
+                    });
+                }
+                let id = Uuid::new_v4().to_string();
+                let now = Utc::now();
+                sqlx::query(
+                    r#"INSERT INTO "_prisma_migrations"
+                           ("id", "checksum", "finished_at", "migration_name", "logs", "started_at", "applied_steps_count")
+                       VALUES ($1, $2, $3, $4, $5, $6, 1)"#,
+                )
+                .bind(&id)
+                .bind(&migration.checksum)
+                .bind(now)
+                .bind(&migration.name)
+                .bind("Marked applied via core-rs migrate resolve")
+                .bind(now)
+                .execute(&mut *conn)
+                .await
+                .map_err(|error| db_error("insert resolved migration row", error))?;
+                Ok(ResolveReport {
+                    database: None,
+                    action: "applied",
+                    migration: migration.name.clone(),
+                    row_id: id,
+                    checksum: migration.checksum.clone(),
+                })
+            }
+            .await;
+            let _ = self.release_lock(&mut conn).await;
+            inner
+        }
+        .await;
+        let _ = conn.close().await;
+        result
+    }
+
+    /// Mark a failed un-finished migration row as rolled back (`migrate resolve --rolled-back`).
+    pub async fn resolve_rolled_back(
+        &self,
+        pool: &PgPool,
+        migration_name: &str,
+    ) -> Result<ResolveReport, MigrateError> {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|error| db_error("acquire a migration connection", error))?;
+        let result = async {
+            self.acquire_lock(&mut conn).await?;
+            let inner = async {
+                if !migrations_table_exists(&mut conn).await? {
+                    return Err(MigrateError::Precondition(
+                        "MIGRATIONS_TABLE_MISSING: _prisma_migrations does not exist yet"
+                            .to_owned(),
+                    ));
+                }
+                let rows = load_rows(&mut conn).await?;
+                let failed = rows
+                    .iter()
+                    .rev()
+                    .find(|row| {
+                        row.migration_name == migration_name
+                            && row.finished_at.is_none()
+                            && row.rolled_back_at.is_none()
+                    })
+                    .ok_or_else(|| {
+                        MigrateError::Precondition(format!(
+                            "MIGRATION_NOT_FAILED: no failed un-rolled-back row for {migration_name:?} in _prisma_migrations"
+                        ))
+                    })?;
+                let rolled_back_at = Utc::now();
+                sqlx::query(
+                    r#"UPDATE "_prisma_migrations"
+                          SET "rolled_back_at" = $1,
+                              "logs" = COALESCE("logs" || E'\n', '') || 'Marked rolled back via core-rs migrate resolve'
+                        WHERE "id" = $2"#,
+                )
+                .bind(rolled_back_at)
+                .bind(&failed.id)
+                .execute(&mut *conn)
+                .await
+                .map_err(|error| db_error("mark migration rolled back", error))?;
+                Ok(ResolveReport {
+                    database: None,
+                    action: "rolled-back",
+                    migration: failed.migration_name.clone(),
+                    row_id: failed.id.clone(),
+                    checksum: failed.checksum.clone(),
+                })
+            }
+            .await;
+            let _ = self.release_lock(&mut conn).await;
+            inner
+        }
+        .await;
+        let _ = conn.close().await;
+        result
+    }
+
+    /// Drop and recreate the current schema, then re-apply the full migration history.
+    pub async fn reset_with_options(
+        &self,
+        pool: &PgPool,
+        session_options: &[(String, String)],
+    ) -> Result<ResetReport, MigrateError> {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|error| db_error("acquire a migration connection", error))?;
+        let dropped_schema = async {
+            self.acquire_lock(&mut conn).await?;
+            let inner = async {
+                let has_plane: Option<String> =
+                    sqlx::query_scalar("SELECT to_regclass('system_execution_plane')::text")
+                        .fetch_one(&mut *conn)
+                        .await
+                        .map_err(|error| db_error("inspect system_execution_plane", error))?;
+                if has_plane.is_some() {
+                    let plane: Option<String> = sqlx::query_scalar(
+                        "SELECT plane::text FROM system_execution_plane LIMIT 1",
+                    )
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|error| db_error("read system_execution_plane", error))?;
+                    if plane.as_deref() == Some("LIVE") {
+                        return Err(MigrateError::Precondition(
+                            "REFUSING_RESET_ON_LIVE_PLANE: system_execution_plane is LIVE"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                let schema: Option<String> = sqlx::query_scalar("SELECT current_schema()")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(|error| db_error("read the current schema", error))?;
+                let schema = schema.ok_or_else(|| {
+                    MigrateError::Precondition(
+                        "DATABASE_SCHEMA_MISSING: current_schema() is null; set a valid search_path"
+                            .to_owned(),
+                    )
+                })?;
+                if !is_safe_pg_identifier(&schema) {
+                    return Err(MigrateError::Precondition(format!(
+                        "UNSAFE_SCHEMA_NAME: refusing to drop schema {schema:?}"
+                    )));
+                }
+                let drop_sql = format!(r#"DROP SCHEMA IF EXISTS "{schema}" CASCADE"#);
+                let create_sql = format!(r#"CREATE SCHEMA "{schema}""#);
+                sqlx::raw_sql(AssertSqlSafe(drop_sql))
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|error| db_error(&format!("drop schema {schema}"), error))?;
+                sqlx::raw_sql(AssertSqlSafe(create_sql))
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|error| db_error(&format!("create schema {schema}"), error))?;
+                if schema == "public" {
+                    let _ =
+                        sqlx::raw_sql("COMMENT ON SCHEMA \"public\" IS 'standard public schema'")
+                            .execute(&mut *conn)
+                            .await;
+                }
+                Ok(schema)
+            }
+            .await;
+            let _ = self.release_lock(&mut conn).await;
+            inner
+        }
+        .await;
+        let _ = conn.close().await;
+        let dropped_schema = dropped_schema?;
+        let deploy = self.deploy_with_options(pool, session_options).await?;
+        Ok(ResetReport {
+            database: None,
+            dropped_schema,
+            deploy,
+        })
     }
 
     /// Apply pending migrations on an existing session.
@@ -625,6 +892,17 @@ pub(crate) async fn apply_session_options(
             })?;
     }
     Ok(())
+}
+
+fn is_safe_pg_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn is_valid_guc_name(name: &str) -> bool {

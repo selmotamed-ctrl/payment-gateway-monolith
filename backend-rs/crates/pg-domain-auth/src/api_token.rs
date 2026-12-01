@@ -263,6 +263,134 @@ pub fn ip_allowed(address: Option<&str>, cidrs: &[String]) -> bool {
     cidrs.iter().any(|cidr| ip_within_cidr(address, cidr))
 }
 
+/// Public identifier length for v2 API tokens (`E-SEC-04`).
+pub const API_TOKEN_V2_PUBLIC_ID_LEN: usize = 16;
+
+/// Parsed v2 API token (`pg_<plane>_<publicId>_<secret>`, E-SEC-04).
+///
+/// Lookup uses `public_id` directly (indexed O(1) lookup, avoiding hash scans) and verifies
+/// `HMAC-SHA256(pepper, secret)` in constant time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiTokenV2 {
+    raw: String,
+    plane: ExecutionPlane,
+    public_id: String,
+    secret: String,
+}
+
+impl ApiTokenV2 {
+    /// Parse `pg_live_<publicId>_<secret>` or `pg_test_<publicId>_<secret>`.
+    pub fn parse(raw: &str) -> Result<Self, AuthError> {
+        let plane = if raw.starts_with(LIVE_TOKEN_PREFIX) {
+            ExecutionPlane::Live
+        } else if raw.starts_with(SANDBOX_TOKEN_PREFIX) {
+            ExecutionPlane::Sandbox
+        } else {
+            return Err(AuthError::access_token_invalid(
+                "The supplied access token is not recognised",
+            ));
+        };
+        let rest = &raw[plane.token_prefix().len()..];
+        let Some((public_id, secret)) = rest.split_once('_') else {
+            return Err(AuthError::access_token_invalid(
+                "The supplied access token is not recognised",
+            ));
+        };
+        if public_id.len() < 8
+            || public_id.len() > 32
+            || !public_id.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Err(AuthError::access_token_invalid(
+                "The supplied access token is not recognised",
+            ));
+        }
+        let Some(secret_bytes) = b64url::decode(secret) else {
+            return Err(AuthError::access_token_invalid(
+                "The supplied access token is not recognised",
+            ));
+        };
+        if secret_bytes.len() < 24 {
+            return Err(AuthError::access_token_invalid(
+                "The supplied access token is not recognised",
+            ));
+        }
+        Ok(Self {
+            raw: raw.to_owned(),
+            plane,
+            public_id: public_id.to_owned(),
+            secret: secret.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn plane(&self) -> ExecutionPlane {
+        self.plane
+    }
+
+    #[must_use]
+    pub fn public_id(&self) -> &str {
+        &self.public_id
+    }
+
+    #[must_use]
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.raw
+    }
+
+    /// Compute `HMAC-SHA256(pepper, secret)` hex digest (`E-SEC-04`).
+    #[must_use]
+    pub fn secret_hmac_hex(&self, pepper: &[u8]) -> String {
+        hmac_api_token_secret(pepper, &self.secret)
+    }
+
+    /// Constant-time check against a stored secret HMAC digest (`E-SEC-04`).
+    #[must_use]
+    pub fn verify_secret(&self, pepper: &[u8], expected_hmac_hex: &str) -> bool {
+        let actual = self.secret_hmac_hex(pepper);
+        pg_crypto::timing_safe_string_equal(actual.as_bytes(), expected_hmac_hex.as_bytes())
+    }
+}
+
+/// Generate a fresh v2 API token (`pg_<plane>_<publicId>_<secret>`) and its `public_id` + secret
+/// HMAC (`E-SEC-04`).
+#[must_use]
+pub fn generate_api_token_v2(plane: ExecutionPlane, pepper: &[u8]) -> (ApiTokenV2, String) {
+    const ALNUM: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let mut id_bytes = [0_u8; API_TOKEN_V2_PUBLIC_ID_LEN];
+    let rand_a = random_bytes();
+    for (slot, b) in id_bytes.iter_mut().zip(rand_a.iter()) {
+        *slot = ALNUM[(*b as usize) % ALNUM.len()];
+    }
+    let public_id = String::from_utf8(id_bytes.to_vec()).unwrap_or_default();
+    let secret = b64url::encode(&random_bytes());
+    let raw = format!("{}{public_id}_{secret}", plane.token_prefix());
+    let hmac = hmac_api_token_secret(pepper, &secret);
+    let parsed = ApiTokenV2 {
+        raw,
+        plane,
+        public_id,
+        secret,
+    };
+    (parsed, hmac)
+}
+
+/// Compute `HMAC-SHA256(pepper, secret)` hex for v2 API tokens (`E-SEC-04`).
+#[must_use]
+pub fn hmac_api_token_secret(pepper: &[u8], secret: &str) -> String {
+    let mac = pg_crypto::hmac_sha256(pepper, secret.as_bytes());
+    let mut out = String::with_capacity(mac.len() * 2);
+    for b in mac {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,5 +556,27 @@ mod tests {
         assert_ne!(first, second);
         assert!(ApiToken::parse(&first).is_ok());
         assert_eq!(first.len(), "pg_live_".len() + API_TOKEN_PAYLOAD_LEN);
+    }
+
+    #[test]
+    fn v2_tokens_parse_public_id_and_verify_hmac_pepper() {
+        let pepper = b"api-token-v2-hmac-pepper-32bytes";
+        let (tok, hmac) = generate_api_token_v2(ExecutionPlane::Live, pepper);
+        assert!(tok.as_str().starts_with("pg_live_"));
+        assert_eq!(tok.public_id().len(), API_TOKEN_V2_PUBLIC_ID_LEN);
+
+        let parsed = ApiTokenV2::parse(tok.as_str()).expect("v2 parses cleanly");
+        assert_eq!(parsed.public_id(), tok.public_id());
+        assert_eq!(parsed.plane(), ExecutionPlane::Live);
+        assert!(parsed.verify_secret(pepper, &hmac));
+        assert!(!parsed.verify_secret(b"wrong-pepper-32bytes-padding-123", &hmac));
+
+        let scopes = crate::authorities::assert_known_v2_token_scopes([
+            "payment:write",
+            "event:read",
+            "links:read",
+        ])
+        .expect("v2 scopes valid");
+        assert_eq!(scopes, vec!["payment:write", "event:read", "link:read"]);
     }
 }

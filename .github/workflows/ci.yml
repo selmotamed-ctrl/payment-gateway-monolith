@@ -1,12 +1,6 @@
 name: CI
 
-# GAP-014: the AGENTS.md verification gate, run on every push and PR.
-#
-# `core-back` runs in its own job against real PostgreSQL 18 and Redis service containers on the
-# ports the test harness defaults to (55432 / 56379). Its database suites skip themselves when a
-# service is unreachable, and a skipped suite still reports green, so that job FAILS when bun
-# reports any skipped test: a ledger or governance regression must never pass because the
-# database was silently missing.
+# Verification gates for the Rust/ntex platform + Vue 3.6 Vapor frontends.
 on:
   push:
     # `master` is the repository's default branch; `main` and `ayoub` are kept for compatibility.
@@ -35,28 +29,6 @@ jobs:
       - name: Whitespace check of the change under test
         run: |
           if git rev-parse --verify -q HEAD^1 >/dev/null; then git diff --check HEAD^1 HEAD; fi
-
-  rust-tools:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - name: Route inventory is current (P0-T04)
-        run: bun backend-rs/tools/route-inventory/index.ts --check
-      - name: Golden vectors are current (P0-T06)
-        run: bun backend-rs/tools/golden/check.ts
-      - name: Generated Prisma types are current (P0-T05)
-        run: bun backend-rs/tools/codegen/gen.ts --check
-      - name: Install core-back (seed snapshot generator imports the TS seed sources)
-        working-directory: core-back
-        run: bun install --frozen-lockfile
-      - name: Seed snapshots are current (P9-T05)
-        run: bun backend-rs/tools/seed-snapshot/gen.ts --check
-      - name: Report authoring transcripts are current (P8-T01)
-        run: bun backend-rs/tools/report-transcripts/gen.ts --check
-      - name: Route parity ledger and PARITY.md are current (P0-T10)
-        run: bun backend-rs/tools/parity/parity-md.ts --check --strict
 
   rust:
     runs-on: ubuntu-latest
@@ -115,16 +87,26 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Dependency policy
         run: cargo deny check
+      - name: Verify golden vectors & frozen manifests
+        run: sha256sum -c tests/golden-vectors/MANIFEST.sha256
+      - name: Lint migrations and verify mounted routes
+        run: |
+          cargo run -p core-rs -- migrate lint
+          cargo run -p core-rs -- routes check
+          cargo run -p pgctl -- config validate --file pgctl.dev.toml.example
       - name: Create the audit and log databases
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE payment_gateway_audit_test'
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE payment_gateway_log_test'
-      - name: Apply migrations to the test databases
+      - name: Apply migrations and verify PostgreSQL 18 schema gates
         run: |
           cargo run -p core-rs -- migrate deploy
           cargo run -p core-rs -- migrate audit deploy
           cargo run -p core-rs -- migrate log deploy
-      - name: Test (all targets, live PostgreSQL + Redis)
+          cargo run -p core-rs -- schema check-sql-objects --strict
+          cargo run -p core-rs -- schema snapshot --check
+          cargo run -p core-rs -- schema codegen --check
+      - name: Test (all targets, live PostgreSQL 18 + Redis)
         run: cargo nextest run --workspace --no-fail-fast
       - name: Doc tests
         run: cargo test --workspace --doc
@@ -147,114 +129,6 @@ jobs:
       - name: Test @pg/ui
         run: bun run ui:test
 
-  core-back:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_USER: postgres
-          POSTGRES_DB: payment_gateway_monolith_test
-        ports:
-          - 55432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-      redis:
-        image: redis:7
-        ports:
-          - 56379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    env:
-      DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
-      POSTGRES_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
-      STORAGE_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
-      EXHAUSTIVE_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
-      STORAGE_TEST_REDIS_URL: redis://127.0.0.1:56379
-      REDIS_URL: redis://127.0.0.1:56379
-    defaults:
-      run:
-        working-directory: core-back
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - name: Install (frozen lockfile)
-        run: bun install --frozen-lockfile
-      - name: Install sibling workspaces imported by core-back tests
-        working-directory: .
-        run: |
-          for workspace in admin-back deploy deploy/backup-daemon; do
-            (cd "$workspace" && bun install --frozen-lockfile)
-          done
-      - name: Generate the Prisma client
-        run: bun run migrate-generate
-      - name: Generate the internal mTLS test certificates
-        run: bun run generate-mtls-certs
-      - name: Verify PostgreSQL 18
-        run: |
-          version_num="$(psql "$DATABASE_URL" -tAc 'SHOW server_version_num')"
-          echo "server_version_num=$version_num"
-          test "$version_num" -ge 180000
-      - name: Apply migrations to the test database
-        run: bun run migrate-deploy
-      - name: Guard SQL-only schema objects
-        run: bun run schema:sql-only-check
-      - name: Typecheck
-        run: bun run typecheck
-      - name: Test
-        shell: bash
-        run: |
-          set -o pipefail
-          bun test 2>&1 | tee "$RUNNER_TEMP/core-back-test.log"
-      - name: Fail when any suite was skipped
-        shell: bash
-        run: |
-          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip' "$RUNNER_TEMP/core-back-test.log"; then
-            echo "::error::bun reported skipped tests: a database or Redis suite did not run."
-            grep -E '^[[:space:]]*[0-9]+ (pass|skip|fail)' "$RUNNER_TEMP/core-back-test.log"
-            exit 1
-          fi
-
-  backend:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        workspace:
-          - deploy
-          - deploy/backup-daemon
-          - deploy/object-storage-daemon
-          - admin-back
-          - merchant-back
-          - checkout-back
-          - fake-rails-back
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - name: Install (frozen lockfile)
-        working-directory: ${{ matrix.workspace }}
-        run: bun install --frozen-lockfile
-      - name: Install sibling workspaces imported across workspace boundaries
-        if: startsWith(matrix.workspace, 'deploy')
-        run: |
-          for workspace in core-back deploy deploy/backup-daemon admin-back; do
-            if [ "$workspace" != "${{ matrix.workspace }}" ]; then (cd "$workspace" && bun install --frozen-lockfile); fi
-          done
-      - name: Typecheck
-        working-directory: ${{ matrix.workspace }}
-        run: bun run typecheck
-      - name: Test
-        working-directory: ${{ matrix.workspace }}
-        run: bun test
-
   unit-tests:
     runs-on: ubuntu-latest
     strategy:
@@ -272,6 +146,18 @@ jobs:
       - name: Unit and content tests
         working-directory: ${{ matrix.workspace }}
         run: bun run test:unit
+
+  uat-studio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install (frozen lockfile)
+        working-directory: uat-studio
+        run: bun install --frozen-lockfile
+      - name: Test & build UAT Studio
+        working-directory: uat-studio
+        run: bun test && bun run build
 
   tests-workspace:
     runs-on: ubuntu-latest
@@ -310,13 +196,11 @@ jobs:
         working-directory: ${{ matrix.workspace }}
         run: bun run build
 
-  # One-command Codespaces launcher: validate the dev container files and really boot the `core`
-  # profile (PostgreSQL 18, mTLS certificates, migrations, seeds, core-back over mTLS) so the
-  # Codespaces path cannot silently rot. The portal profiles are not booted here; run
-  # `./scripts/codespaces-start.sh smoke` manually in a Codespace (TRACKER GAP-079).
+  # One-command Codespaces launcher: validate the dev container files and boot the Rust `core`
+  # profile (PostgreSQL 18, mTLS certificates, migrations, seeds, core-rs over mTLS).
   codespaces:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:18
@@ -338,6 +222,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rs
       - name: Shell syntax
         run: |
           bash -n scripts/codespaces-start.sh
@@ -350,10 +241,10 @@ jobs:
         run: docker compose -f .devcontainer/docker-compose.yml config -q
       - name: Boot the core profile
         run: ./scripts/codespaces-start.sh start core
-      - name: core-back rejects a client without a certificate (mTLS enforced)
+      - name: core-rs rejects a client without a certificate (mTLS enforced)
         run: |
           if curl -ksf --max-time 5 https://127.0.0.1:4000/health >/dev/null; then
-            echo "::error::core-back answered a request that carried no client certificate"; exit 1
+            echo "::error::core-rs answered a request that carried no client certificate"; exit 1
           fi
           echo "rejected as expected"
       - name: Second start is idempotent (no reseed, no reset)
@@ -363,4 +254,4 @@ jobs:
         run: ./scripts/codespaces-start.sh stop
       - name: Service logs on failure
         if: failure()
-        run: tail -n 120 .local/codespaces/logs/*.log || true
+        run: tail -n 120 .local/codespaces/logs/*.log .local/pgctl/logs/*.log || true

@@ -29,6 +29,7 @@ pub mod meta;
 pub mod pool;
 pub mod replica;
 pub mod repo;
+pub mod rls;
 pub mod schema_gate;
 pub mod sqlstate;
 pub mod uow;
@@ -60,9 +61,14 @@ pub use pool::{
     DEFAULT_MAX_CONNECTIONS, DEFAULT_STATEMENT_CACHE,
 };
 pub use repo::{
-    find_access_token, find_session_revocation, find_user, prune_expired_revocations,
-    read_background_job_queue, touch_access_token, upsert_session_revocation, AccessTokenRow,
-    QueueCounts, UserRow,
+    find_access_token, find_access_token_v2_by_public_id, find_session_revocation, find_user,
+    prune_expired_revocations, read_background_job_queue, touch_access_token,
+    upsert_session_revocation, AccessTokenRow, QueueCounts, UserRow,
+};
+pub use rls::{
+    apply_merchant_tenant_context, find_tables_missing_tenant_rls, CORE_RUNTIME_ROLE,
+    MERCHANT_RUNTIME_ROLE, REPORT_READONLY_ROLE, TENANT_POLICY_NAME, TENANT_RLS_TABLES,
+    TENANT_SETTING_KEY, WORKER_RUNTIME_ROLE,
 };
 pub use schema_gate::{
     assert_schema_compatible, check_schema_version, read_schema_version, SchemaGateError,

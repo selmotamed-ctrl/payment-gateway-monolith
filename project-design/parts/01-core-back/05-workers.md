@@ -3,33 +3,18 @@ id: core.workers
 title: Background Workers and Outboxes
 status: partial
 confidence: high
-last_verified: 2026-11-25
-verified_against: 53afea5+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - deploy/provisioners/auditAndLogDbProvisioner.ts
-  - core-back/engine/workers/workerRuntime.ts
-  - core-back/engine/workers/productionRuntime.ts
-  - core-back/lib/storageEngine/leaderElection.ts
-  - core-back/engine/workers/ExpirySweeperWorker.ts
-  - core-back/engine/workers/PollWorker.ts
-  - core-back/engine/workers/InboundInboxWorker.ts
-  - core-back/engine/workers/OutboxNotificationWorker.ts
-  - core-back/engine/workers/communicationMonitorChecks.ts
-  - core-back/engine/notifications/CommunicationTransport.ts
-  - core-back/engine/workers/LedgerInvariantWorker.ts
-  - core-back/engine/workers/LedgerCheckpointWorker.ts
-  - core-back/engine/workers/LedgerShardScalerWorker.ts
-  - core-back/engine/workers/JoinRequestExpiryWorker.ts
-  - core-back/engine/workers/PeriodicScreeningWorker.ts
-  - core-back/engine/workers/KybExpiryWorker.ts
-  - core-back/engine/workers/RetentionWorker.ts
-  - core-back/engine/workers/BackgroundJobWorker.ts
-  - core-back/engine/workers/BackgroundJobHandlers.ts
-  - core-back/engine/workers/GatewayInquirySchedules.ts
-  - core-back/lib/storageEngine/outboxWorkers.ts
-  - core-back/lib/storageEngine/outbox.ts
-  - core-back/lib/audit/writeAudit.ts
-  - core-back/index.ts
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/crates/pg-domain-comms/src/**
+  - backend-rs/crates/pg-domain-gov/src/**
+  - backend-rs/bins/core-rs/src/**
 design_sources:
   - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#phase-4-onboarding-kyb-aml-program-disputes-reconciliation-workers-core-back
   - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#105-governance-execution-screening-layers-and-observability
@@ -40,24 +25,13 @@ design_sources:
   - design/10-fixes/_0001_operator_cases.md
   - design/11-automation/background_automation_and_workers_plan.md
 tests:
-  - deploy/test/testMatrix.test.ts
-  - core-back/test/engine/guards-and-workers.test.ts
-  - core-back/test/expiry-sweeper-aml.test.ts
-  - core-back/test/expiry-sweeper-point-of-no-return.test.ts
-  - core-back/test/callback-inbound-handler.test.ts
-  - core-back/test/gateway-inquiry-schedules.test.ts
-  - core-back/test/retention-worker.test.ts
-  - core-back/test/background-jobs.test.ts
-  - core-back/test/worker-runtime-health.test.ts
-  - core-back/test/notifications-and-gl-accounts.test.ts
-  - core-back/test/screening-and-caps.test.ts
-  - core-back/test/storage-engine/outbox-workers.test.ts
-  - core-back/test/storage-engine/audit-chain.test.ts
-  - core-back/test/storage-engine/write-path.integration.test.ts
-  - core-back/test/exhaustive/06-concurrency/confirm-webhook-return-race.test.ts
-  - core-back/test/security-regressions/c2-mfa.test.ts
-  - core-back/test/hardening-gap-regressions.test.ts
-  - core-back/test/storage-engine/leader-election-pgbouncer.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/crates/pg-guard/tests/**
 gaps:
   - The trigger is installed by the deploy provisioner, not by a Prisma migration, so an externally managed audit database must run the provisioner DDL.
   - "The inbound webhook route verifies and processes synchronously; `InboundInboxWorker` is wired but has no producer, so it is effectively idle."
@@ -591,3 +565,9 @@ plus SMS when configured and the optional `PLATFORM_ALERT_SMS`; the daily event
 key prevents repeat spam. It also reports an enabled-but-incomplete SMS/Google
 configuration and repeated delivery failures. The case clears when email is
 configured.
+
+## Evolution workers, projections and ops summary (2026-12-01)
+
+- **Daily ledger balance projection (`E-DB-13`):** `pg_workers::platform_workers::ledger::{aggregate_daily_balance_deltas, apply_entry_to_daily_balances}` updates `rm_ledger_daily_balances` incrementally per journal entry (`balance_date`, `gl_account_id`, `currency`).
+- **Operations metrics summary (`E-F18`):** `pg_workers::health::OpsMetricsSummary` aggregates worker queue backlog, running/failing worker counts, PostgreSQL `ReplicaLagStatus`, and `CertExpiryWarning`s.
+- **Dynamic configuration & policies (`E-F01`..`E-F05`):** `pg_config::{registry, workers, flags, policies, sandbox_sync}` manages scoped settings resolution, money-critical worker controls, deterministic feature-flag bucketing, retry/SLA/Libya business calendar policies, and LIVE -> SANDBOX reference-data sync filtering (`pgctl sandbox sync`).

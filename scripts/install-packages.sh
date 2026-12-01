@@ -4,7 +4,7 @@
 #
 #   ./scripts/install-packages.sh
 #   ./scripts/install-packages.sh --frozen-lockfile
-#   ./scripts/install-packages.sh --project core-back --project admin-front
+#   ./scripts/install-packages.sh --project uat-studio --project admin-front
 #   ./scripts/install-packages.sh -- --verbose
 #
 # Options:
@@ -21,18 +21,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 PROJECTS=(
-  core-back
-  deploy
-  deploy/backup-daemon
-  deploy/object-storage-daemon
-  admin-back
-  merchant-back
-  checkout-back
-  fake-rails-back
   admin-front
   merchant-front
   checkout-front
   fake-rails-front
+  companion-app
+  uat-studio
   tests
 )
 

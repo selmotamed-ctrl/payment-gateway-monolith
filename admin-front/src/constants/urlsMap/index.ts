@@ -391,6 +391,20 @@ export const urlsMap = {
     reportEngineAmlBypassPending: "v1/admin/report-engine/aml-bypass/pending",
     reportEngineAmlBypassApprove: (id: string) => `v1/admin/report-engine/aml-bypass/${encodeURIComponent(id)}/approve`,
     reportEngineAmlBypassReject: (id: string) => `v1/admin/report-engine/aml-bypass/${encodeURIComponent(id)}/reject`,
+
+    configDefinitions: "v1/admin/config/v1/definitions",
+    configValues: "v1/admin/config/v1/values",
+    configHistory: "v1/admin/config/v1/history",
+    configRollback: "v1/admin/config/v1/rollback",
+    workersV1: "v1/admin/workers/v1",
+    workerV1Detail: (name: string) => `v1/admin/workers/v1/${encodeURIComponent(name)}`,
+    operationsMetrics: "v1/admin/operations/metrics",
+    featureFlags: "v1/admin/feature-flags",
+    featureFlagDetail: (key: string) => `v1/admin/feature-flags/${encodeURIComponent(key)}`,
+    policiesV1: "v1/admin/policies/v1",
+    policiesCalendar: "v1/admin/policies/v1/calendar",
+    policiesRetry: (name: string) => `v1/admin/policies/v1/retry/${encodeURIComponent(name)}`,
+    sandboxSync: "v1/admin/sandbox/sync",
 } as const;
 
 export type UrlsMap = typeof urlsMap;

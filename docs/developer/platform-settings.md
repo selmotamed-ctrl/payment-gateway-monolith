@@ -22,7 +22,7 @@ Choose another mechanism otherwise:
 
 | Need | Use |
 | :--- | :--- |
-| Host names, ports, file paths, credentials, feature switches owned by deploy | `deploy/deploy.env*` and the deploy engine |
+| Host names, ports, file paths, credentials, feature switches owned by deploy | `pgctl.toml` (`backend-rs/crates/pg-deploy-config/`) and `pgctl` |
 | Per-merchant, per-wallet, per-route or per-attempt data | The domain table and its API |
 | Static copy or UI text | The i18n catalogue |
 | A calculated value | Code or a read model, not a setting |
@@ -42,26 +42,26 @@ Choose another mechanism otherwise:
 
 ## 3. Add the default to the seed
 
-File: `core-back/prisma/platformSettingsSeed.ts`
+File: `backend-rs/bins/core-rs/src/seed/data/platform-settings.json`
 
-```ts
+```json
 {
-  key: "my_feature.policy",
-  valueJson: {
-    enabled: true,
-    threshold: 10,
-    description: "What this setting controls.",
-  },
-},
+  "key": "my_feature.policy",
+  "valueJson": {
+    "enabled": true,
+    "threshold": 10,
+    "description": "What this setting controls."
+  }
+}
 ```
 
-`core-back/prisma/seed.ts` applies the array idempotently. Add a row only if the
+`core-rs seed base` applies the array idempotently. Add a row only if the
 setting should exist in every environment. A runtime setting that operators
 configure later can stay unseeded and appear in the UI as **Using default**.
 
 ## 4. Add the reader in core
 
-Read the latest effective value with the same contract the other readers use:
+Read the latest effective value via `core-rs` / `pg-config`:
 
 ```ts
 const row = await db.platformSetting.findFirst({

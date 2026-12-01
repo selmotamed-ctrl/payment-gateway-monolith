@@ -552,3 +552,98 @@ async fn sqlstate_mapping_against_the_server() {
     assert!(error.is_unique_violation());
     assert!(!error.is_transient());
 }
+
+#[tokio::test]
+async fn rls_isolates_tenants_and_fails_closed_when_unset() {
+    let Some(pool) = pool_or_skip().await else {
+        return;
+    };
+
+    // Catalog gate: every table in TENANT_RLS_TABLES has RLS enabled and policy attached.
+    let missing = pg_db::find_tables_missing_tenant_rls(&pool)
+        .await
+        .expect("check rls catalog");
+    assert!(
+        missing.is_empty(),
+        "expected every tenant table to have RLS enabled, missing: {missing:?}"
+    );
+
+    let prefix = format!("pgdb-rls-{}", Uuid::new_v4().simple());
+    let ids = insert_test_merchants(&pool, &prefix, 2).await;
+    let m1 = ids[0];
+    let m2 = ids[1];
+    let w1 = Uuid::new_v4();
+    let w2 = Uuid::new_v4();
+    let g1 = Uuid::new_v4();
+    let g2 = Uuid::new_v4();
+    for ((wid, gid), mid) in [((w1, g1), m1), ((w2, g2), m2)] {
+        sqlx::query(
+            "INSERT INTO gl_accounts (id, updated_at, account_type, owner_id, currency, shard_count)
+             VALUES ($1, now(), 'MERCHANT_WALLET', $2, 'LYD', 1)",
+        )
+        .bind(gid)
+        .bind(mid.to_string())
+        .execute(&pool)
+        .await
+        .expect("insert gl account");
+        sqlx::query(
+            "INSERT INTO wallets (id, updated_at, merchant_id, gl_account_id, currency, status)
+             VALUES ($1, now(), $2, $3, 'LYD', 'ACTIVE')",
+        )
+        .bind(wid)
+        .bind(mid)
+        .bind(gid)
+        .execute(&pool)
+        .await
+        .expect("insert wallet");
+    }
+
+    // Merchant 1 scoped UoW sees ONLY wallet w1 via PostgreSQL RLS (SET LOCAL ROLE pgw_merchant_rt).
+    let seen_by_m1 = pg_db::uow::run(
+        &pool,
+        pg_db::UowOptions::default().with_tenant(m1),
+        |conn, _| {
+            pg_db::boxed(async move {
+                let rows: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM wallets ORDER BY id")
+                    .fetch_all(&mut *conn)
+                    .await?;
+                Ok(rows)
+            })
+        },
+    )
+    .await
+    .expect("m1 tenant uow")
+    .data;
+    assert!(seen_by_m1.contains(&w1));
+    assert!(
+        !seen_by_m1.contains(&w2),
+        "RLS must hide merchant 2 wallets"
+    );
+
+    // Unset app.tenant_id under pgw_merchant_rt must fail closed (zero rows).
+    let mut tx = pool.begin().await.expect("tx");
+    sqlx::query("SET LOCAL ROLE pgw_merchant_rt")
+        .execute(&mut *tx)
+        .await
+        .expect("role switch");
+    sqlx::query("SELECT set_config('app.tenant_id', '', true)")
+        .execute(&mut *tx)
+        .await
+        .expect("clear tenant_id");
+    let visible_when_unset: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wallets")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("count wallets");
+    assert_eq!(visible_when_unset, 0, "RLS must fail closed when unset");
+    tx.rollback().await.expect("rollback");
+
+    let _ = sqlx::query("DELETE FROM wallets WHERE id = ANY($1::uuid[])")
+        .bind([w1, w2].as_slice())
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM gl_accounts WHERE id = ANY($1::uuid[])")
+        .bind([g1, g2].as_slice())
+        .execute(&pool)
+        .await;
+    delete_test_merchants(&pool, ids).await;
+}

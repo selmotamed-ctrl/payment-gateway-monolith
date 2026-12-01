@@ -428,6 +428,9 @@ pub async fn execute_approval_subject(
         | "FILING_ADAPTER" => crate::compliance::execute(connection, input, &normalized).await,
         "STORAGE_LEGAL_HOLD" => crate::storage::execute(connection, input, &normalized).await,
         "GATEWAY_VERSION" => crate::gateway::execute(connection, input, &normalized).await,
+        "WORKER_CONTROL" | "FEATURE_FLAG" | "CONFIG_DEFINITION_OVERRIDE" | "CASHOUT_REQUEST" => {
+            crate::evolution::execute(connection, input, &normalized).await
+        }
         other => Err(GovExecError::new(
             409,
             "NO_EXECUTABLE_SUBJECT",

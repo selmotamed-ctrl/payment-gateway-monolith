@@ -19,6 +19,7 @@ pub mod approval;
 pub mod error;
 pub mod states;
 pub mod subject;
+pub mod subject_v2;
 
 pub use approval::{
     decide, decide_with, ensure_base_version, ensure_checker_role, ensure_maker_checker,
@@ -33,6 +34,10 @@ pub use states::{
     DisputeStatus,
 };
 pub use subject::{normalize_approval_subject_type, ApprovalDomain, ApprovalSubjectType, Role};
+pub use subject_v2::{
+    diff_json_fields, evaluate_multi_approvals, ApprovalPolicyV2, ApprovalVote, DetailChangeRecord,
+    EvolutionSubjectKind, MultiSigEvaluation,
+};
 
 #[cfg(test)]
 mod tests {

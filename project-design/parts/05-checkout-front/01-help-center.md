@@ -10,15 +10,15 @@ code:
   - checkout-front/src/components/help/PerRailInstructionsBanner.tsx
   - checkout-front/src/components/renderers/types.ts
   - checkout-front/src/pages/pay/[linkKey]/index.tsx
-  - core-back/api/internal/checkout.ts
-  - core-back/prisma/seedGuides.ts
+  - backend-rs/bins/core-rs/src/routes/checkout/**
+  - backend-rs/bins/core-rs/src/seed/**
   - admin-front/src/pages/settings/checkout-help/index.tsx
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md
   - design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md
   - design/07-guides-and-academy/guide_system_design_and_content.md
 tests:
-  - core-back/test/guides-support.test.ts
+  - backend-rs/bins/core-rs/tests/**
   - tests/e2e/checkout/pay.spec.ts
   - tests/e2e/checkout/a11y.spec.ts
   - tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts

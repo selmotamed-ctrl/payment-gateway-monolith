@@ -27,7 +27,7 @@ export interface ClientExportAuditInput {
 
 export const auditClientExport = async (input: ClientExportAuditInput): Promise<void> => {
   try {
-    await api.post(urlsMap.clientExportAudit, input);
+    await api.post(urlsMap.auditClientExport, input);
   } catch {
     // Client-side row hygiene only: the copy/export already succeeded.
   }

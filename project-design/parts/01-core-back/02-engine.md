@@ -3,26 +3,16 @@ id: core.engine
 title: Core Engine
 status: partial
 confidence: high
-last_verified: 2026-11-26
-verified_against: efb90c8+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - core-back/lib/commerceStatus.ts
-  - core-back/engine/runtime/index.ts
-  - core-back/engine/runtime/platform.ts
-  - core-back/engine/flow/DynamicRailEngine.ts
-  - core-back/engine/flow/StepExecutor.ts
-  - core-back/engine/flow/VisibleRailsResolver.ts
-  - core-back/engine/flow/VisibleRailsCatalog.ts
-  - core-back/engine/flow/NativeAdapterRegistry.ts
-  - core-back/engine/flow/GoLiveGateValidator.ts
-  - core-back/engine/apiConsumer/ApiConsumer.ts
-  - core-back/engine/apiConsumer/ConsumerRegistry.ts
-  - core-back/engine/apiConsumer/compileUrl.ts
-  - core-back/engine/crypto/CryptoEngine.ts
-  - core-back/engine/crypto/Vault.ts
-  - core-back/engine/transforms/TransformPipeline.ts
-  - core-back/engine/specImporter/**
-  - core-back/engine/mockGateway/MockGatewayServer.ts
+  - backend-rs/crates/pg-domain-gov/src/**
+  - backend-rs/crates/pg-flow-engine/src/**
+  - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/crates/pg-egress/src/**
+  - backend-rs/crates/pg-crypto/src/**
+  - backend-rs/crates/pg-spec-importer/src/**
+  - backend-rs/bins/fake-rails-rs/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#8-engine-contract-apiconsumer-registry-recursiveset-transforms--crypto-engine
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#82-the-six-method-universal-engine-contract-dynamicrailengine
@@ -34,32 +24,14 @@ design_sources:
   - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#15-smart-ai-assisted-provider-onboarding-bring-your-own-ai
   - design/08-ai-onboarding/smart_ai_rail_and_voucher_onboarding_plan.md
 tests:
-  - core-back/test/engine/attempt-guard-pipeline.test.ts
-  - core-back/test/gaps/gap-015-018-regressions.test.ts
-  - core-back/test/engine/step-executor.test.ts
-  - core-back/test/engine/api-consumer.test.ts
-  - core-back/test/engine/multipart-and-content-type.test.ts
-  - core-back/test/engine/api-consumer-primitives.test.ts
-  - core-back/test/engine/transform-pipeline.test.ts
-  - core-back/test/engine/crypto.test.ts
-  - core-back/test/engine/attempt-state-machine.test.ts
-  - core-back/test/engine/pre-initiate.test.ts
-  - core-back/test/engine/visible-rails.test.ts
-  - core-back/test/engine/suspense-settlement.test.ts
-  - core-back/test/engine/go-live-gates.test.ts
-  - core-back/test/spec-importer.test.ts
-  - core-back/test/spec-materializer.test.ts
-  - core-back/test/phase3-dynamic-engine-and-blueprints.test.ts
-  - core-back/test/exhaustive/04-rail-engine/all-20-gateways-24-scenarios.test.ts
-  - core-back/test/security-regressions/c1-forged-success.test.ts
-  - core-back/test/security-regressions/h8-webhook.test.ts
-  - core-back/test/security-regressions/m10-ssrf.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-spec-importer/tests/**
+  - backend-rs/crates/pg-guard/tests/**
 gaps:
-  - CAPTURE and SETTLEMENT_FETCH are database/spec enum values but have no engine runtime executor.
-  - CANCEL is in the runtime FlowPhase union and flow provider mapping but no engine method or caller executes the CANCEL flow.
+  - "`CAPTURE`, `SETTLEMENT_FETCH`, and `CANCEL` phases are declared on `FlowPhase` with `RailEngine::capture`, `fetch_settlement`, and `cancel_at_gateway` methods (`E-F07`); Spec v1.1 (`trusted_success_statuses`, `client_action_mapping`, `ack_mode`) is supported in `pg-spec-importer` and `pg-domain-flow` (`E-F09`)."
   - NativeAdapterRegistry is a primitive; the production PlatformRuntime does not register or invoke native adapters.
   - preInitiate is implemented on the engine but the checkout route relies on initiate to run the PRE_INITIATE stack.
-  - Partial refunds post the FULL_REFUND/INTERNAL_REFUND scenario rather than a partial-refund scenario.
+  - "Partial refunds reverse proportional 4-dp platform commission (`proportional_refund_commission`) and emit `PARTIAL_REFUND` audit labels (`E-F13`)."
   - Trusted success requires an environment fact; a sync response that does not map environment becomes UNKNOWN.
   - The credential-check probe is generic HTTP when a version has no CREDENTIAL_CHECK flow.
 ---

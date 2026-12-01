@@ -96,12 +96,12 @@ fn ensure_raw_sql_enabled() -> Result<(), LedgerError> {
 }
 
 const ENTRY_INSERT: &str =
-    "INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description) \
-     VALUES ($1, now(), $2::\"JournalRefType\", $3, $4) \
+    "INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description, payload_hash) \
+     VALUES ($1, now(), $2::\"JournalRefType\", $3, $4, $5) \
      ON CONFLICT (ref_type, ref_id) DO NOTHING \
-     RETURNING id, created_at, description";
+     RETURNING id, created_at, description, payload_hash";
 
-const ENTRY_SELECT: &str = "SELECT id, created_at, description FROM journal_entries \
+const ENTRY_SELECT: &str = "SELECT id, created_at, description, payload_hash FROM journal_entries \
      WHERE ref_type = $1::\"JournalRefType\" AND ref_id = $2 LIMIT 1";
 
 const SHARD_UPSERT: &str = "INSERT INTO gl_account_shards AS s \
@@ -130,6 +130,32 @@ struct EntryRow {
     id: Uuid,
     created_at: NaiveDateTime,
     description: String,
+    payload_hash: Option<String>,
+}
+
+/// Deterministic SHA-256 hex digest of the canonical posting template (`E-DB-08`).
+#[must_use]
+pub fn canonical_template_hash(template: &JournalTemplate) -> String {
+    use sha2::{Digest, Sha256};
+
+    let canonical_lines: Vec<serde_json::Value> = template
+        .lines
+        .iter()
+        .map(|line| {
+            serde_json::json!({
+                "account": format!("{:?}", line.account),
+                "direction": format!("{:?}", line.direction),
+                "amount": line.amount.to_string(),
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "ref_type": template.ref_type,
+        "ref_id": template.ref_id,
+        "currency": template.currency,
+        "lines": canonical_lines,
+    });
+    hex::encode(Sha256::digest(payload.to_string().as_bytes()))
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -171,11 +197,13 @@ pub async fn post_entry(
 
     // Step 2: insert the entry, or read the one a replay already created.
     let entry_id = Uuid::now_v7();
+    let payload_hash = canonical_template_hash(template);
     let inserted = sqlx::query_as::<_, EntryRow>(ENTRY_INSERT)
         .bind(entry_id)
         .bind(&template.ref_type)
         .bind(&template.ref_id)
         .bind(&template.description)
+        .bind(&payload_hash)
         .fetch_optional(&mut *conn)
         .await?;
     let entry = match inserted {
@@ -193,6 +221,11 @@ pub async fn post_entry(
                 .fetch_optional(&mut *conn)
                 .await?
                 .ok_or(LedgerError::EntryConflict)?;
+            if let Some(existing_hash) = existing.payload_hash.as_deref() {
+                if existing_hash != payload_hash {
+                    return Err(LedgerError::IdempotencyPayloadMismatch);
+                }
+            }
             return Ok(PostResult {
                 entry: JournalEntry {
                     id: existing.id,

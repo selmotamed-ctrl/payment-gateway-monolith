@@ -6,10 +6,7 @@ confidence: high
 last_verified: 2026-11-09
 verified_against: 5a24f6f+working-tree
 code:
-  - fake-rails-back/engine/chaos/**
-  - fake-rails-back/engine/webhooks/**
-  - fake-rails-back/engine/statements/**
-  - fake-rails-back/api/portal/**
+  - backend-rs/bins/fake-rails-rs/src/**
   - fake-rails-front/src/**
   - fake-rails-front/src/utils/theme/index.ts
   - fake-rails-front/src/state/theme.ts
@@ -19,11 +16,8 @@ design_sources:
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#6-single-user-tester-portal-dashboard-architecture-fake-rails-front
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#5-3-embedded-sqlite-schema
 tests:
-  - fake-rails-back/test/chaos.test.ts
-  - fake-rails-back/test/api.test.ts
-  - fake-rails-back/test/exhaustive/05-api-matrix/fake-rails-portal-and-chaos-api.test.ts
+  - backend-rs/bins/fake-rails-rs/tests/**
   - tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts
-  - fake-rails-back/test/security.test.ts
   - tests/unit/frontend-security-checkout.test.ts
 gaps:
   - autoApproveAsyncAfterSec is persisted but never scheduled.

@@ -3,34 +3,22 @@ id: edge.merchant
 title: Merchant Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-11-13
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - merchant-back/api/sandboxProxy.ts
-  - core-back/lib/realtimeBus.ts
-  - merchant-back/index.ts
-  - merchant-back/api/**
-  - merchant-back/lib/env/index.ts
-  - merchant-back/lib/coreInternalClient.ts
-  - merchant-back/lib/net/index.ts
-  - merchant-back/lib/error/index.ts
-  - merchant-back/lib/requestLogger/index.ts
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/crates/pg-edge/src/**
+  - backend-rs/crates/pg-upstream/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#162-merchant-back-public-api-apiv1merchant--apiv1external---forwards-to-core-back-internalmerchant
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#5-host-aware-ufw-firewall--network-isolation-provisioning
 tests:
-  - merchant-back/test/sandbox-routing.test.ts
-  - merchant-back/test/session-cookie-and-logout.test.ts
-  - core-back/test/storage-engine/telemetry-and-realtime.test.ts
-  - merchant-back/test/core-forwarding.test.ts
-  - merchant-back/test/core-contract.test.ts
-  - merchant-back/test/core-internal-client.test.ts
-  - merchant-back/test/mtls-client.test.ts
-  - merchant-back/test/merchant-kyb-and-external.test.ts
-  - merchant-back/test/env-isolation.test.ts
-  - merchant-back/test/security-regressions.test.ts
-  - merchant-back/test/core-forwarding.test.ts
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
 gaps:
   - The edge checks the session/JWT shape and principal type; core-back verifies the signature, expiry, user status, authorities and session revoke list. Per-call MFA state is still not asserted.
   - The external merchant API validates the `pg_live_` token format and applies per-token/IP limits; the token hash, revocation, expiry and IP allowlist are enforced by core-back.
@@ -361,3 +349,8 @@ The public auth router adds `/auth/google/start`, `GET /auth/google/callback`
 `/auth/mfa/resend`. The register body is email + password + full name; the
 legacy `/auth/google` path is an alias for the start endpoint. `/auth/me`
 continues to be public and now carries the maintenance/communication block.
+
+## Track E Evolution forwards and v2 tokens (2026-12-01)
+
+- `merchant-edge/src/routes.rs` adds 7 Evolution routes (114 total routes, tracked via `EVOLUTION_ROUTE_ADDITIONS` in `tests/inventory.rs`): `GET /api/v1/merchant/events`, `GET /api/v1/merchant/webhooks/deliveries/:id/attempts`, `GET /api/v1/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url`, `GET /api/v1/merchant/reports/assets/download`, `GET /api/v1/external/events`, `GET /api/v1/external/events/schema`, and `GET /api/v1/external/openapi.json`.
+- Token schemas accept optional `tokenVersion` (`1..=2`), and `valid_external_token` accepts both legacy v1 (`pg_<plane>_<43-base64url>`) and Evolution v2 (`pg_<plane>_<publicId>_<secret>`) bearer credentials before core HMAC verification.

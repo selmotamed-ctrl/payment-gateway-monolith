@@ -997,7 +997,7 @@ impl FakeTransport {
             payments: VecDeque::new(),
         };
         transport.rules.push(FakeRule {
-            needle: "deploy/deploy.ts".to_owned(),
+            needle: "provision plan".to_owned(),
             status: 0,
             stdout: "Deployment complete.\nservices: pg-core-back=unchanged, postgresql=unchanged, pgbouncer=unchanged, redis=unchanged\n"
                 .to_owned(),
@@ -1011,9 +1011,9 @@ impl FakeTransport {
             stderr: String::new(),
         });
         transport.rules.push(FakeRule {
-            needle: "pm2 jlist".to_owned(),
+            needle: "systemctl list-units".to_owned(),
             status: 0,
-            stdout: r#"[{"name":"pg-core-back","pm2_env":{"status":"online"}},{"name":"pg-admin-back","pm2_env":{"status":"online"}}]"#
+            stdout: "pg-core-back.service loaded active running\npg-admin-back.service loaded active running\n"
                 .to_owned(),
             stderr: String::new(),
         });

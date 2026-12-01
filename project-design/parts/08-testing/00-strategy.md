@@ -6,20 +6,23 @@ confidence: high
 last_verified: 2026-11-05
 verified_against: 5a24f6f+working-tree
 code:
-  - deploy/test-matrix/**
-  - core-back/test/setup.ts
-  - core-back/test/exhaustive/_harness.ts
-  - core-back/test/exhaustive/_dbFactory.ts
-  - core-back/test/storage-engine/helpers/db.ts
+  - backend-rs/bins/pgctl/src/lab/**
+  - backend-rs/tools/lab/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
   - tests/e2e/fixtures.ts
 design_sources:
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#executive-summary-testing-philosophy
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#1-master-test-volume-coverage-matrix-38500-assertions
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#13-opencode-phased-execution-tracker-master-runner-script
 tests:
-  - deploy/test/testMatrix.test.ts
-  - core-back/test/exhaustive/**
-  - core-back/test/storage-engine/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
   - tests/e2e/**
   - tests/e2e-live/**
   - tests/unit/frontend-security-admin.test.ts

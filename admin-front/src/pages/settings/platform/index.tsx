@@ -25,6 +25,8 @@ import {SurfaceCard} from "@pg/ui";
 import {SegmentedTabs} from "@pg/ui";
 import { NotificationTemplatesTab } from "./components/NotificationTemplatesTab";
 import { CommunicationTab } from "./components/CommunicationTab";
+import { EvolutionConfigTab } from "./components/EvolutionConfigTab";
+import { EvolutionFlagsPoliciesTab } from "./components/EvolutionFlagsPoliciesTab";
 import { SettingsSectionNav } from "./components/SettingsSectionNav";
 import { SettingsHealthStrip } from "./components/SettingsHealthStrip";
 import { SettingRow } from "./components/SettingRow";
@@ -121,7 +123,7 @@ const PlatformSettingsPage = dc(() => {
     const search = ref(typeof route.query.q === "string" ? route.query.q : "");
     const section = ref<SettingsViewId>(isSectionId(route.query.section) ? (route.query.section as SettingsViewId) : "all");
     const statusFilter = ref<SettingStatusFilter>(isStatusFilter(route.query.status) ? (route.query.status as SettingStatusFilter) : "all");
-    const tab = ref<"settings" | "templates" | "communication">("settings");
+    const tab = ref<"settings" | "templates" | "communication" | "config-v1" | "flags-policies">("settings");
     const detailOpen = ref(false);
     const selectedEntry = ref<SettingEntry | null>(null);
     const newOpen = ref(false);
@@ -512,9 +514,22 @@ const PlatformSettingsPage = dc(() => {
 
                 <SegmentedTabs
                     modelValue={tab.value}
-                    onUpdate:modelValue={(value: string) => (tab.value = value === "templates" ? "templates" : value === "communication" ? "communication" : "settings")}
+                    onUpdate:modelValue={(value: string) =>
+                        (tab.value =
+                            value === "templates"
+                                ? "templates"
+                                : value === "communication"
+                                  ? "communication"
+                                  : value === "config-v1"
+                                    ? "config-v1"
+                                    : value === "flags-policies"
+                                      ? "flags-policies"
+                                      : "settings")
+                    }
                     tabs={[
                         { value: "settings", label: t("Platform settings") },
+                        { value: "config-v1", label: t("Dynamic Configuration") },
+                        { value: "flags-policies", label: t("Flags & Policies") },
                         { value: "communication", label: t("Communication") },
                         { value: "templates", label: t("Notification templates") },
                     ]}
@@ -523,6 +538,10 @@ const PlatformSettingsPage = dc(() => {
 
                 {tab.value === "templates" ? (
                     <NotificationTemplatesTab />
+                ) : tab.value === "config-v1" ? (
+                    <EvolutionConfigTab />
+                ) : tab.value === "flags-policies" ? (
+                    <EvolutionFlagsPoliciesTab />
                 ) : tab.value === "communication" ? (
                     <CommunicationTab onEdit={openKey} />
                 ) : error.value ? (

@@ -89,6 +89,40 @@ impl Principal {
         application_id: Option<String>,
         scopes: Vec<String>,
     ) -> Self {
+        Self::from_validated_token_parts(
+            token.plane(),
+            token_id,
+            merchant_id,
+            application_id,
+            scopes,
+        )
+    }
+
+    /// Build the principal of a validated v2 API token (`E-SEC-04`).
+    #[must_use]
+    pub fn from_api_token_v2(
+        token: &crate::api_token::ApiTokenV2,
+        token_id: impl Into<String>,
+        merchant_id: Option<String>,
+        application_id: Option<String>,
+        scopes: Vec<String>,
+    ) -> Self {
+        Self::from_validated_token_parts(
+            token.plane(),
+            token_id,
+            merchant_id,
+            application_id,
+            scopes,
+        )
+    }
+
+    fn from_validated_token_parts(
+        plane: crate::api_token::ExecutionPlane,
+        token_id: impl Into<String>,
+        merchant_id: Option<String>,
+        application_id: Option<String>,
+        scopes: Vec<String>,
+    ) -> Self {
         Self {
             kind: PrincipalKind::ApiToken,
             user_id: None,
@@ -98,7 +132,7 @@ impl Principal {
             authorities: scopes.clone(),
             scopes,
             token_id: Some(token_id.into()),
-            token_plane: Some(token.plane()),
+            token_plane: Some(plane),
             session_jti: None,
             session_exp: None,
             session_channel: None,

@@ -23,23 +23,22 @@ Gortex must never block or degrade a task. Native tools are always allowed.
 
 | Workspace | Role |
 | :--- | :--- |
-| `core-back/` | PostgreSQL 18 storage engine, domain engine, ledger, governance, workers, backup control, synthetic seeder. |
-| `admin-back/`, `merchant-back/`, `checkout-back/` | mTLS-only edge BFFs with least-in-flight `CORE_BACK_URLS` pools. |
+| `backend-rs/` | Rust/ntex workspace: `core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`, `pgctl`, `wal-fetch` (`backend-rs/IMPLEMENTATION_TRACKER.md`). |
 | `admin-front/`, `merchant-front/`, `checkout-front/` | Vue 3 + Vuetify 3 + TSX portals. |
-| `fake-rails-back/`, `fake-rails-front/` | Optional Fake Payment Rails emulator and tester portal. |
+| `fake-rails-front/` | Optional Fake Payment Rails tester portal. |
 | `companion-app/` | Offline Android Guide + Academy companion; canonical-content snapshot and signed APK build. |
-| `deploy/` | Multi-host deploy engine, storage provisioners, PKI, firewall, backup daemon. |
-| `backend-rs/` | Rust/ntex port workspace (`backend-rs/README.md`; Track P/D progress in `backend-rs/IMPLEMENTATION_TRACKER.md`). |
+| `packages/ui/` | Shared `@pg/ui` design system and Vapor primitives. |
+| `uat-studio/` | Interactive UAT walk-through studio and data lab. |
 | `tests/` | Playwright/Vitest suites, including live-stack journeys. |
 | `project-design/` | Canonical design, status, tracker and generated appendices. |
 
 ## Non-negotiable invariants
 
-- PostgreSQL 18 is the only runtime database (`@prisma/adapter-pg` + `pg`). Do not reintroduce MySQL/MariaDB.
-- Money uses `Decimal`/`decimal.js`; never floating point.
+- PostgreSQL 18 is the only runtime database (`sqlx` + `core-rs migrate`). Do not reintroduce MySQL/MariaDB.
+- Money uses `Decimal`/`rust_decimal`/`NUMERIC(18,4)`; never floating point.
 - Sensitive actions use maker-checker; maker ≠ checker is enforced server-side.
-- Authorities are enforced by `core-back`; edge/UI checks are advisory.
-- Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another host's client key.
+- Authorities are enforced by `core-rs`; edge/UI checks are advisory.
+- Edge services (`admin-edge`, `merchant-edge`, `checkout-edge`) never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another host's client key.
 - Ledger, outbox and audit writes for critical paths are atomic.
 - Secrets, ciphertext, AML-confidential data and master keys must never be logged.
 - Keep English/Arabic catalogues in sync for user-facing text.
@@ -64,21 +63,17 @@ Run the smallest relevant checks first, then the full gate:
 
 ```bash
 bun scripts/project-design/build.ts --check
-cd core-back && bun run typecheck && bun test
-cd deploy && bun run typecheck && bun test
-cd deploy/backup-daemon && bun run typecheck && bun test
-cd deploy/object-storage-daemon && bun run typecheck && bun test
-cd admin-back && bun run typecheck && bun test
-cd merchant-back && bun run typecheck && bun test
-cd checkout-back && bun run typecheck && bun test
+bun scripts/project-design/check.ts
+cd backend-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cd backend-rs && cargo run -p core-rs -- migrate lint && cargo run -p core-rs -- routes check
+cd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256
+bun run ui:audit && bun run ui:icons:check && bun run ui:typecheck && bun run ui:test
 cd admin-front && bun run build
 cd merchant-front && bun run build
 cd checkout-front && bun run build
+cd fake-rails-front && bun run build
 cd companion-app && bun run content:check && bun run typecheck && bun test && bun run build
-cd backend-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-bun backend-rs/tools/codegen/gen.ts --check
-bun backend-rs/tools/route-inventory/index.ts --check
-bun backend-rs/tools/golden/check.ts
+cd uat-studio && bun test && bun run build
 ```
 
 Database-backed suites require PostgreSQL 18 and Redis; report skipped suites explicitly. Run `scripts/run-benchmarks.sh` for storage benchmarks.

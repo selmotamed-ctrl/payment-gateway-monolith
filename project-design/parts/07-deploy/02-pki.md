@@ -6,26 +6,24 @@ confidence: high
 last_verified: 2026-11-23
 verified_against: 6765e90+working-tree
 code:
-  - deploy/lib/pkiManager.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/deploy.ts
-  - deploy/lib/certRenewal.ts
-  - core-back/index.ts
-  - core-back/api/middleware/mtlsGuard.ts
-  - deploy/backup-daemon/src/server.ts
-  - core-back/lib/storageEngine/backupControlClient.ts
+  - backend-rs/bins/pgctl/src/pki/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/crates/pg-domain-auth/src/**
+  - backend-rs/bins/backup-daemon-rs/src/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#4-automated-mtls-13-pki-generation-san-binding--least-privilege-distribution
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#4-segment-3--postgresql-18-ddl-partialcoveringgin-indexes--dedicated-auditlog-schemas
 tests:
-  - deploy/test/pkiScale.test.ts
-  - deploy/test/pkiRenewal.test.ts
-  - deploy/test/certRenewal.test.ts
-  - deploy/test/exhaustive-deploy-matrix.test.ts
-  - deploy/test/provisioners.test.ts
-  - deploy/test/templates.test.ts
-  - deploy/backup-daemon/test/server.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
 gaps:
   - Storage client certificates are generated and distributed but PostgreSQL, Redis, PgBouncer and the audit/log databases do not consume them for client-certificate authentication.
   - PostgreSQL SSL material is not configured by the provisioner; `hostssl` rules rely on whatever TLS configuration the distribution supplies.

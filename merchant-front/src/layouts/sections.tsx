@@ -182,6 +182,12 @@ export const useSections = () => {
                     if: () => hasOneOfAuthorities(["applications.read"]),
                 },
                 {
+                    label: t("Events & OpenAPI"),
+                    name: "DeveloperEvents",
+                    icon: "mdi-code-braces",
+                    if: () => hasOneOfAuthorities(["applications.read", "tokens.read"]),
+                },
+                {
                     label: t("Reports"),
                     name: "MerchantReports",
                     icon: "mdi-file-chart-outline",

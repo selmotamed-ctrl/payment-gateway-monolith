@@ -6,18 +6,17 @@ confidence: high
 last_verified: 2026-11-16
 verified_against: working-tree
 code:
-  - core-back/engine/routeHealth/**
-  - core-back/engine/flow/VisibleRailsResolver.ts
-  - core-back/engine/runtime/attemptRepository.ts
-  - core-back/engine/workers/productionRuntime.ts
-  - core-back/api/internal/checkout.ts
-  - core-back/api/internal/admin.ts
-  - admin-back/api/protected/rails.ts
+  - backend-rs/crates/pg-flow-engine/src/**
+  - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/bins/core-rs/src/routes/checkout/**
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/admin-edge/src/**
   - admin-front/src/pages/routes/**
   - admin-front/src/pages/dashboard/index.tsx
 tests:
-  - core-back/test/route-health.test.ts
-  - core-back/test/exhaustive/04-rail-engine/visible-rails-formula-matrix.test.ts
+  - backend-rs/bins/core-rs/tests/**
 design_sources:
   - design/11-automation/background_automation_and_workers_plan.md
 gaps:

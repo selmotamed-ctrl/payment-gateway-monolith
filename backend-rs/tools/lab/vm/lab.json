@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../../deploy/test-matrix/machines.schema.json",
+  "$schema": "./machines.schema.json",
   "version": 1,
   "lab": {
     "name": "pg-lab-vm",

@@ -1227,6 +1227,56 @@ impl RailEngine {
         })
     }
 
+    /// Execute the `CANCEL` flow phase (when defined on the gateway version) before cancelling
+    /// the local attempt atomically (`E-F07`).
+    pub async fn cancel_at_gateway(&self, attempt_id: &str) -> Result<CancelResult, EngineError> {
+        let current = self.get_attempt(attempt_id).await?;
+        let cancel_steps = self.flow.get_steps(FlowPhase::Cancel, &current).await?;
+        if !cancel_steps.is_empty() {
+            let execution = self
+                .run_phase(FlowPhase::Cancel, &current, &Map::new())
+                .await?;
+            if execution.status == PaymentStatus::Failed {
+                return Err(EngineError::with_code(
+                    502,
+                    execution
+                        .canonical_error
+                        .unwrap_or_else(|| "GATEWAY_CANCEL_FAILED".to_owned()),
+                    "Gateway cancel phase rejected the cancellation",
+                ));
+            }
+        }
+        self.cancel(attempt_id).await
+    }
+
+    /// Execute the `CAPTURE` phase for two-phase authorize-then-capture flows (`E-F07`).
+    pub async fn capture(&self, attempt_id: &str) -> Result<RailResult, EngineError> {
+        let current = self.get_attempt(attempt_id).await?;
+        let execution = self
+            .run_phase(FlowPhase::Capture, &current, &Map::new())
+            .await?;
+        if execution.status == PaymentStatus::Succeeded {
+            let slot = self.finalize_success(&current).await?;
+            let refreshed = self.get_attempt(&current.id).await?;
+            return Ok(self.success_result(refreshed, execution.outputs.public, slot));
+        }
+        Ok(self.to_result(&current, &execution))
+    }
+
+    /// Execute the read-only `SETTLEMENT_FETCH` phase to retrieve gateway settlement statements
+    /// or batch reports (`E-F07`).
+    pub async fn fetch_settlement(
+        &self,
+        attempt_id: &str,
+        extra_input: &Map<String, Value>,
+    ) -> Result<Map<String, Value>, EngineError> {
+        let current = self.get_attempt(attempt_id).await?;
+        let execution = self
+            .run_phase(FlowPhase::SettlementFetch, &current, extra_input)
+            .await?;
+        Ok(execution.outputs.public)
+    }
+
     // -----------------------------------------------------------------------------------------
     // finalize
     // -----------------------------------------------------------------------------------------

@@ -6,17 +6,19 @@ confidence: high
 last_verified: 2026-11-04
 verified_against: f7ecd82+working-tree
 code:
-  - deploy/test-matrix/**
-  - deploy/test/testMatrix.test.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/lib/sshRunner.ts
-  - deploy/provisioners/postgres18Provisioner.ts
-  - deploy/package.json
+  - backend-rs/bins/pgctl/src/lab/**
+  - backend-rs/tools/lab/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/**
 design_sources:
   - design/90-archive/superseded-testing/two_machine_multi_topology_deployment_and_stress_test_plan.md#3-the-8-production-deployment-topology-matrices-t1-through-t8
   - design/90-archive/superseded-testing/two_machine_multi_topology_deployment_and_stress_test_plan.md#4-the-11-gate-per-topology-verification-stress-chaos-suite
 tests:
-  - deploy/test/testMatrix.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
 gaps:
   - No live run of the redesigned harness has been executed; the only live evidence is the archived 2026-11-03 T1 run (deploy OK, gate 1 passed, gate 2 failed with admin 403), which predates the redesign.
   - Gate 2/9/10 admin calls use a locally signed session JWT; the 2026-11-03 T1 run got HTTP 403 from admin-back, so the admin-auth path for the lab must be confirmed (session store and admin LAN guard) before those gates can pass.

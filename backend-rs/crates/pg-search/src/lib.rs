@@ -22,10 +22,13 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+pub mod fts;
 pub mod query;
 pub mod rank;
 pub mod scope;
 pub mod types;
+
+pub use fts::{build_simple_prefix_tsquery, normalize_arabic_fts};
 
 pub use query::{
     build_phone_variants, parse_query, parse_query_with_limit, validate_request, ParsedSearchQuery,

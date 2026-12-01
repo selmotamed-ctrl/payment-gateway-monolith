@@ -70,7 +70,7 @@ Historical `design/**` files are source lineage only; this document and the part
 - [Smart AI Spec Importer and Voucher Half (Future)](#futuresmart-ai-voucher) — `missing`
 - [Deferred and Partial Features](#futuredeferred) — `deferred`
 - [Ledger Archive and Shard Repair Anchors (Future)](#futureledger-archive) — `missing`
-- [Backend Port to Rust on ntex (Future)](#futurerust-ntex-port) — `partial`
+- [Backend Architecture on Rust and ntex](#futurerust-ntex-port) — `implemented`
 - [Offline Android Companion](#companionoffline) — `partial`
 
 ---
@@ -642,7 +642,7 @@ The topology gains a second, isolated core process, `pg-core-sandbox`, on port 4
 
 <a id="platformsecurity"></a>
 
-> **Part ID:** `platform.security` · **Status:** `partial` · **Last verified:** 2026-11-23 · **Verified against:** `55fcedd+working-tree`
+> **Part ID:** `platform.security` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Security and mTLS
 
@@ -1075,6 +1075,15 @@ Done on top of `7cc40cf` (the remediation described above), after re-reading the
 - **Closure revocation.** `executeMerchantLifecycle` revokes every unrevoked `access_token` row for the merchant inside the close transaction.
 - **AML authority vocabulary.** Confidential AML access accepts `COMPLIANCE`/`MLRO` or `aml:read`/`aml:write`; the AML operator-case visibility check now uses the same helper instead of a separate `aml.read_confidential` test. The admin route table accepts the raw and projected names.
 - **Default roles.** `SECURITY_ADMIN` now seeds `credential:read`, `settings:read` and `settings:write`; `FINANCE` seeds `reconciliation:read/write` and `velocity:read/write`. Credential-set reads also accept the write authorities for existing users.
+
+## Evolution Security v2 (2026-12-01)
+
+- **Ed25519 sessions & refresh rotation (`E-SEC-01`, `E-SEC-02`):** `pg_domain_auth::session_v2` adds Ed25519 (`EdDSA`) session key pairs, JWKS (`JsonWebKeySet`), dual-accept HS256+EdDSA verifier, lifecycle policy checks, and `RefreshFamilyState` rotation with reuse detection and device fingerprint hashing, backed by `session_signing_keys` and `refresh_token_families` tables.
+- **Envelope KMS & Vault v2 (`E-SEC-03`):** `pg_crypto::{key_provider, vault_v2}` provides the `KeyProvider` trait (`LocalEnvelopeKeyProvider`) and `VaultV2` `v2:<keyId>:<keyVersion>:<iv>:<ct||tag>` envelope encryption with row/column AAD binding and dual-read v1/v2 decryption.
+- **API Token v2 (`E-SEC-04`):** `pg_domain_auth::api_token` adds `ApiTokenV2` (`pg_<plane>_<publicId>_<secret>`), HMAC secret verification, and `API_TOKEN_V2_SCOPE_CATALOGUE` validation.
+- **PII blind indexes & E.164 normalization (`E-SEC-05`):** `pg_crypto::pii` provides HMAC blind indexes and Libya (`+218`) E.164 normalization matching migration `*_bidx` / `*_enc` columns.
+- **Rate limiter, inbound fail-closed & strict headers (`E-SEC-07`..`E-SEC-10`, `E-OPS-01`):** `pg_redis::sliding_window` provides Redis Lua sliding-window rate limiting (`GlobalRateLimiter`); `pg_crypto::inbound_auth` provides fail-closed inbound webhook verification and `ReplayNonceWindow`; `pg_crypto::audit_anchor` produces WORM `AuditChainAnchorRecord` payloads; `pg_http::security` exposes strict `Permissions-Policy` / HSTS headers; `pg_http::trace` and `pg_upstream::headers` propagate W3C `traceparent` headers.
+- **PostgreSQL 18 tenant RLS (`E-DB-02`):** `pg_db::rls` (`apply_merchant_tenant_context` / `find_tables_missing_tenant_rls`) and `UowOptions::with_tenant` enforce `pgw_tenant_isolation` across 15 tenant tables under non-superuser roles.
 
 ---
 
@@ -2530,7 +2539,7 @@ Schema version is now 11 (see the data part). Login and MFA throttles live in `l
 
 <a id="coreapi"></a>
 
-> **Part ID:** `core.api` · **Status:** `partial` · **Last verified:** 2026-11-23 · **Verified against:** `53afea5+working-tree`
+> **Part ID:** `core.api` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Core API Surface
 
@@ -3265,11 +3274,20 @@ Login response codes: `EMAIL_NOT_VERIFIED` (403), `EMAIL_VERIFICATION_INVALID`
 exports redact them and restore keeps the previous ciphertext when a secret is
 not supplied.
 
+## Track E Evolution end-to-end HTTP surface (2026-12-01)
+
+Added 23 Evolution routes across [admin_evolution.rs](file:///home/salem/payment-gateway-monolith/backend-rs/bins/core-rs/src/routes/admin_evolution.rs) and [merchant_evolution.rs](file:///home/salem/payment-gateway-monolith/backend-rs/bins/core-rs/src/routes/merchant_evolution.rs) (bringing `core-rs` to 634 mounted routes in `routes-policy.json`):
+
+- **Admin (`admin_evolution.rs`):** `GET /internal/admin/config/v1/definitions`, `GET|PUT /internal/admin/config/v1/values`, `GET /internal/admin/config/v1/history`, `POST /internal/admin/config/v1/rollback`; `GET /internal/admin/workers/v1`, `PUT /internal/admin/workers/v1/:name` (returns `409 WORKER_APPROVAL_REQUIRED` when disabling/pausing/dry-running a money-critical worker without `proposeApproval: true`, or creates a `WORKER_CONTROL` approval executed via `pg-gov-exec`); `GET /internal/admin/operations/metrics`; `GET /internal/admin/feature-flags`, `PUT /internal/admin/feature-flags/:key`; `GET /internal/admin/policies/v1`, `POST /internal/admin/policies/v1/calendar`, `PUT /internal/admin/policies/v1/retry/:name`; `GET|POST /internal/admin/sandbox/sync` (safe reference-table allowlist & dry-run planning).
+- **Auth & Merchant (`merchant_evolution.rs` & `merchant/account*.rs`):** `GET /internal/auth/jwks.json` (Ed25519 JWKS), `GET /internal/merchant/events`, `GET /internal/merchant/webhooks/deliveries/:id/attempts`, `GET /internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url`, `GET /internal/merchant/reports/assets/download` (HMAC token verified), `GET /internal/merchant/external/events`, `GET /internal/merchant/external/events/schema`, `GET /internal/merchant/external/openapi.json` (OpenAPI 3.1). `POST /internal/merchant/tokens` accepts `tokenVersion` (`1` or `2` -> `pg_<plane>_<publicId>_<secret>`) and Evolution scopes (`event:read`, `webhook:manage`, `report:read`), and `AuthService::resolve_api_token` verifies v2 tokens by O(1) `public_id` lookup + constant-time HMAC comparison.
+- **Checkout & Search & Recon wiring:** `GET /internal/checkout/pay/:linkKey/stream` replays missed events via `pg_edge::SseRingBuffer` when `Last-Event-ID` is supplied; `POST /internal/checkout/inbound/webhook/:gateway` supports `202 Accepted` async queueing into `inbound_events_v2` via `x-pg-ack-mode: async` or `feature_flags.async_inbound_v2`; `search/providers.rs` adds `pgw_normalize_arabic(...)` branches on Arabic queries; MT940 and ISO 20022 `camt.053` parsing is auto-detected in `admin_writes/finance.rs` and `pg-workers` background ingestion.
+- **DB-gated verification:** [evolution_e2e.rs](file:///home/salem/payment-gateway-monolith/backend-rs/bins/core-rs/tests/evolution_e2e.rs) exercises config resolution/rollback, worker approval gating, feature flag evaluation, retry policy updates, sandbox sync exclusions, JWKS, and v2 API token creation + external event feed against PG18.
+
 ---
 
 <a id="coreengine"></a>
 
-> **Part ID:** `core.engine` · **Status:** `partial` · **Last verified:** 2026-11-26 · **Verified against:** `efb90c8+working-tree`
+> **Part ID:** `core.engine` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Core Engine
 
@@ -3934,7 +3952,7 @@ OD-10 and `resolveEnvironment(merchantStatus)` are removed. Checkout and merchan
 
 <a id="coreledger"></a>
 
-> **Part ID:** `core.ledger` · **Status:** `partial` · **Last verified:** 2026-11-25 · **Verified against:** `working-tree`
+> **Part ID:** `core.ledger` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Double-Entry Ledger
 
@@ -4818,7 +4836,7 @@ The Reporting Studio now covers the full authoring and filing lane in addition t
 
 <a id="coreworkers"></a>
 
-> **Part ID:** `core.workers` · **Status:** `partial` · **Last verified:** 2026-11-25 · **Verified against:** `53afea5+working-tree`
+> **Part ID:** `core.workers` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Background Workers and Outboxes
 
@@ -5339,6 +5357,12 @@ key prevents repeat spam. It also reports an enabled-but-incomplete SMS/Google
 configuration and repeated delivery failures. The case clears when email is
 configured.
 
+## Evolution workers, projections and ops summary (2026-12-01)
+
+- **Daily ledger balance projection (`E-DB-13`):** `pg_workers::platform_workers::ledger::{aggregate_daily_balance_deltas, apply_entry_to_daily_balances}` updates `rm_ledger_daily_balances` incrementally per journal entry (`balance_date`, `gl_account_id`, `currency`).
+- **Operations metrics summary (`E-F18`):** `pg_workers::health::OpsMetricsSummary` aggregates worker queue backlog, running/failing worker counts, PostgreSQL `ReplicaLagStatus`, and `CertExpiryWarning`s.
+- **Dynamic configuration & policies (`E-F01`..`E-F05`):** `pg_config::{registry, workers, flags, policies, sandbox_sync}` manages scoped settings resolution, money-critical worker controls, deterministic feature-flag bucketing, retry/SLA/Libya business calendar policies, and LIVE -> SANDBOX reference-data sync filtering (`pgctl sandbox sync`).
+
 ---
 
 <a id="corestorage"></a>
@@ -5835,7 +5859,7 @@ fallback) and the `object_storage` Platform Monitor check cover operations.
 
 <a id="coredata"></a>
 
-> **Part ID:** `core.data` · **Status:** `partial` · **Last verified:** 2026-11-24 · **Verified against:** `d695518+working-tree`
+> **Part ID:** `core.data` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Data Schema and Migrations
 
@@ -6423,11 +6447,23 @@ users that only had a password (skipping the synthetic `@pending...` and
 verification gate does not lock existing accounts out. Required schema version:
 **46**.
 
+## v48 Evolution Database v2 (2026-12-01)
+
+Migrations `20261201090000_evolution_database_v2` and
+`20261201090100_evolution_v2_concurrent_indexes` (schema version **48**, 55 migrations total,
+155 tables, 131 enums, 2,026 columns, 525 fingerprinted SQL-only objects) implement Database v2 (`E-DB-01`..`E-DB-13`):
+
+- Non-superuser runtime roles (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) and PostgreSQL 18 row-level security (`pgw_tenant_isolation`) across 15 tenant tables backed by `pg_db::rls::apply_merchant_tenant_context` and `UowOptions::with_tenant`.
+- `currencies` master table, `journal_entries.payload_hash`, and `CONSTRAINT TRIGGER journal_entry_balanced DEFERRABLE INITIALLY DEFERRED`.
+- `payment_attempt_details` split table, `payment_attempts.*_tz`, `journal_lines_v2` + `journal_lines_all` view, partitioned `*_v2` queue tables (`outbox_events_v2`, `inbound_webhook_events_v2`, `audit_logs_v2`, `background_jobs_v2`), `payment_attempts_archive` (`pgw_archive_attempts`), `ledger_archive_manifests`, and `rm_ledger_daily_balances` read model.
+- PII blind-index/encrypted columns (`*_bidx`, `*_enc`), `access_tokens` v2 columns, `refresh_token_families`, `session_signing_keys`, `idempotency_records`, `pgw_normalize_arabic`, `pgw_touch_updated_at`, and Evolution dynamic-config/policy tables (`config_definitions`, `worker_controls`, `feature_flags`, `retry_policies`, `sla_policies`, `case_types`, `aml_policies`, `jurisdictions`, `business_calendar`, `regulator_profiles`, `approval_policies`, `merchant_events`, `webhook_delivery_attempts`).
+- `core-rs schema list-naive-timestamps` inventory CLI (`E-DB-01`).
+
 ---
 
 <a id="coresearch"></a>
 
-> **Part ID:** `core.search` · **Status:** `partial` · **Last verified:** 2026-11-06 · **Verified against:** `5a24f6f+working-tree`
+> **Part ID:** `core.search` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Global Search
 
@@ -9095,7 +9131,7 @@ Applies to all three copies of the client:
 
 <a id="edgeadmin"></a>
 
-> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-11-23 · **Verified against:** `5a24f6f+working-tree`
+> **Part ID:** `edge.admin` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Admin Edge BFF
 
@@ -9429,11 +9465,20 @@ router adds `GET /settings/communication/status`,
 authorities remain authoritative. Login/MFA responses pass through
 `deliveryChannels` and `destinationMasked`.
 
+## Track E Evolution forwards (2026-12-01)
+
+`admin-edge/src/routes.rs` mounts 15 Evolution proxy routes (bringing `admin-edge` to 427 total routes, tracked via `POST_INVENTORY_ADDITIONS`):
+
+- Config v1: `GET /config/v1/definitions`, `GET|PUT /config/v1/values`, `GET /config/v1/history`, `POST /config/v1/rollback` (`G_SETTINGS`).
+- Runtime workers & ops metrics: `GET|PUT /workers/v1{,/:name}` (relays status codes including `409 WORKER_APPROVAL_REQUIRED`), `GET /operations/metrics`.
+- Feature flags & policies/calendar: `GET|PUT /feature-flags{,/:key}`, `GET /policies/v1`, `POST /policies/v1/calendar`, `PUT /policies/v1/retry/:name`.
+- Sandbox reference sync: `GET|POST /sandbox/sync`.
+
 ---
 
 <a id="edgemerchant"></a>
 
-> **Part ID:** `edge.merchant` · **Status:** `partial` · **Last verified:** 2026-11-13 · **Verified against:** `5a24f6f+working-tree`
+> **Part ID:** `edge.merchant` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Merchant Edge BFF
 
@@ -9756,6 +9801,11 @@ The public auth router adds `/auth/google/start`, `GET /auth/google/callback`
 `/auth/mfa/resend`. The register body is email + password + full name; the
 legacy `/auth/google` path is an alias for the start endpoint. `/auth/me`
 continues to be public and now carries the maintenance/communication block.
+
+## Track E Evolution forwards and v2 tokens (2026-12-01)
+
+- `merchant-edge/src/routes.rs` adds 7 Evolution routes (114 total routes, tracked via `EVOLUTION_ROUTE_ADDITIONS` in `tests/inventory.rs`): `GET /api/v1/merchant/events`, `GET /api/v1/merchant/webhooks/deliveries/:id/attempts`, `GET /api/v1/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url`, `GET /api/v1/merchant/reports/assets/download`, `GET /api/v1/external/events`, `GET /api/v1/external/events/schema`, and `GET /api/v1/external/openapi.json`.
+- Token schemas accept optional `tokenVersion` (`1..=2`), and `valid_external_token` accepts both legacy v1 (`pg_<plane>_<43-base64url>`) and Evolution v2 (`pg_<plane>_<publicId>_<secret>`) bearer credentials before core HMAC verification.
 
 ---
 
@@ -11793,7 +11843,7 @@ The integration points are the 22 action areas named in the guide design: approv
 
 <a id="admin-uioperations"></a>
 
-> **Part ID:** `admin-ui.operations` · **Status:** `partial` · **Last verified:** 2026-11-26 · **Verified against:** `working-tree 2026-11-26`
+> **Part ID:** `admin-ui.operations` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Backups Settings and Operations
 
@@ -12188,6 +12238,12 @@ Backup trigger, restore drill and policy changes now require the shared checklis
 ## Second-pass restore-drill rendering (2026-11-25)
 
 The Backups page now reads the daemon's camelCase check objects (`doubleEntry`, `balanceParity`, `auditChain`, `objectStorage`) and their `ok` boolean before falling back to counters. A failed check with a successful query counter can no longer render as **Passed**. The object-storage parity check is shown as a fourth badge when the daemon includes it; the core DTO exposes `checks.objectStorage` as optional.
+
+## Track E Evolution Admin UI (2026-12-01)
+
+- **Platform Settings (`admin-front/src/pages/settings/platform/`):** Added `EvolutionConfigTab` (`Dynamic Configuration` — schema-driven `ConfigRegistry` list, scoped `PLATFORM -> JURISDICTION -> GATEWAY -> RAIL -> MERCHANT -> APPLICATION` resolution preview, JSON/structured override editor, history timeline, and version rollback) and `EvolutionFlagsPoliciesTab` (`Flags & Policies` — feature flag table/editor with deterministic merchant rollout simulator, retry policy editor, SLA/jurisdiction reference view, and regional business calendar holiday/override modal).
+- **Jobs & Outbox (`admin-front/src/pages/system/jobs-outbox/`):** Added `RuntimeWorkersOpsTab` (`Workers & Ops Health` — live KPI strip across active workers/outbox/jobs/inbound queues, worker control editor honoring money-critical maker-checker approval proposals, and `Sandbox` reference-table dry-run/execute sync panel).
+- **Reconciliation (`admin-front/src/pages/reconciliation/index.tsx`):** Added `MT940` and `CAMT053` formats to `STATEMENT_FORMATS` alongside a client-side parser preview for `:61:` SWIFT MT940 lines and ISO 20022 `camt.053` `<Ntry>` records.
 
 ---
 
@@ -12806,7 +12862,7 @@ Feature-only `InputFields`/`FiltersContainer`/`DataTable`/`EChart`/`Printables` 
 
 <a id="merchant-uiguide"></a>
 
-> **Part ID:** `merchant-ui.guide` · **Status:** `partial` · **Last verified:** 2026-11-04 · **Verified against:** `5a24f6f+working-tree`
+> **Part ID:** `merchant-ui.guide` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `ts-retirement+evolution`
 
 # Merchant Guide and Developer API
 
@@ -13075,6 +13131,7 @@ The content test is a Bun test; the Playwright suites require the live stack.
 ## 10. Change history
 
 - 2026-11-03 — Initial canonical merchant guide/developer API part. Confirms 10 operations chapters, 5 developer chapters, first-5 checklist, decimal.js fee calculator, four-language code generator, and five webhook checks.
+- 2026-12-01 — Added Track E Evolution merchant developer surfaces (`merchant-front`): `DeveloperEvents` (`/developers/events` keyset event replay, published event schema table, and OpenAPI 3.1 viewer/download), token `v1`/`v2` selector + Evolution scopes (`event:read`, `webhook:manage`, `report:read`) + `publicId`/version display in `/developers/tokens`, webhook delivery attempts inspection modal in `/developers/webhooks`, and signed report bundle asset links in `/reports`.
 
 ---
 
@@ -20537,7 +20594,7 @@ Real-PostgreSQL tests with a small archive: repair from archive plus live equals
 
 <a id="futurerust-ntex-port"></a>
 
-> **Part ID:** `future.rust-ntex-port` · **Status:** `partial` · **Last verified:** 2026-12-01 · **Verified against:** `3bb236a3+working-tree`
+> **Part ID:** `future.rust-ntex-port` · **Status:** `implemented` · **Last verified:** 2026-12-01 · **Verified against:** `520e07bc+working-tree`
 
 # Backend Port to Rust on ntex (Future)
 

@@ -14,7 +14,7 @@ use pg_deploy_config::{
 };
 use pg_deploy_plan::plan;
 
-use crate::cli::{Cli, Command, ConfigCommand, ReleaseCommand};
+use crate::cli::{Cli, Command, ConfigCommand, ReleaseCommand, SandboxCommand};
 use crate::redact;
 
 /// Success.
@@ -145,6 +145,44 @@ pub fn execute(cli: &Cli) -> Report {
         Command::Lab { command } => crate::commands_lab::run(cli, command),
         Command::Cutover { command } => crate::commands_cutover::run_blocking(cli, command),
         Command::Stress { command } => crate::commands_stress::run(cli, command),
+        Command::Sandbox { command } => run_sandbox(cli, command),
+    }
+}
+
+fn run_sandbox(cli: &Cli, command: &SandboxCommand) -> Report {
+    match command {
+        SandboxCommand::Sync { tables, execute } => {
+            let table_refs: Vec<&str> = tables.iter().map(String::as_str).collect();
+            let plan = pg_config::plan_sandbox_sync(&table_refs, !*execute);
+            let rejected = !plan.rejected_tables.is_empty();
+            if cli.json {
+                let text = serde_json::to_string_pretty(&plan).unwrap_or_else(|_| "{}".to_owned());
+                if rejected {
+                    Report {
+                        exit: EXIT_FAILURE,
+                        stdout: vec![text],
+                        stderr: vec![format!(
+                            "Forbidden PII/ledger tables refused: {}",
+                            plan.rejected_tables.join(", ")
+                        )],
+                    }
+                } else {
+                    Report::ok(vec![text])
+                }
+            } else if rejected {
+                Report::failure(format!(
+                    "Forbidden PII/ledger tables refused: {}",
+                    plan.rejected_tables.join(", ")
+                ))
+            } else {
+                Report::ok(vec![format!(
+                    "sandbox sync ({}): {} table(s): {}",
+                    if plan.dry_run { "dry-run" } else { "execute" },
+                    plan.allowed_tables.len(),
+                    plan.allowed_tables.join(", ")
+                )])
+            }
+        }
     }
 }
 

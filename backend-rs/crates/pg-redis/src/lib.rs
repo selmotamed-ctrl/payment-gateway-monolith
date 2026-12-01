@@ -29,6 +29,7 @@ pub mod keys;
 pub mod realtime;
 pub mod revocation;
 pub mod sha256;
+pub mod sliding_window;
 pub mod timestamp;
 pub mod velocity;
 
@@ -69,6 +70,9 @@ pub use realtime::{
 pub use revocation::{
     decide, should_prune, ttl_ms_for, RevocationDecision, RevocationEntry, MIN_REVOCATION_TTL_MS,
     PRUNE_ONE_IN,
+};
+pub use sliding_window::{
+    GlobalRateLimiter, MemorySlidingWindow, SlidingWindowDecision, SLIDING_WINDOW_LUA,
 };
 pub use timestamp::{iso_from_millis, iso_now};
 pub use velocity::{

@@ -277,11 +277,17 @@ async fn cases_command(command: cli::cases::CasesCommand) -> std::io::Result<()>
     result.map_err(io_err)
 }
 
-async fn audit_command(command: cli::audit::AuditCommand) -> std::io::Result<()> {
-    let config = load_config()?;
-    let pool = pg_db::connect_pool(&config.database.primary)
+async fn connect_cli_primary_pool() -> std::io::Result<sqlx::PgPool> {
+    let env = Env::load_default().map_err(io_err)?;
+    let url = core_rs::migrate::resolve_database_url(&env, None).map_err(io_err)?;
+    let spec = core_rs::migrate::pool_for(&url);
+    pg_db::connect_pool(&spec)
         .await
-        .map_err(io_err)?;
+        .map_err(|error| io_err(error.to_string().replace(&url, "<redacted>")))
+}
+
+async fn audit_command(command: cli::audit::AuditCommand) -> std::io::Result<()> {
+    let pool = connect_cli_primary_pool().await?;
     let result = cli::audit::run(&pool, command).await;
     pool.close().await;
     match result {

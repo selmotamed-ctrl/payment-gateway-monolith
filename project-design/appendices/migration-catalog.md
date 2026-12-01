@@ -1,6 +1,6 @@
 # Migration Catalog
 
-<!-- GENERATED FILE. Edit core-back/prisma/migrations/** instead. Do not hand-edit this file. -->
+<!-- GENERATED FILE. Edit backend-rs/db/migrations/** instead. Do not hand-edit this file. -->
 
 | Migration | Lines | First comment |
 | :--- | ---: | :--- |
@@ -57,3 +57,5 @@
 | `20261129160000_retention_role_and_purge` | 189 | S-DB-02: close the audit-log delete bypass with a definer-only retention purge. |
 | `20261130120000_incident_array_not_null` | 14 | Prisma models `String[]` as a non-null list. The original incident migration created these |
 | `20261130140000_db_integrity_hardening` | 202 | ============================================================================ |
+| `20261201090000_evolution_database_v2` | 856 | ============================================================================ |
+| `20261201090100_evolution_v2_concurrent_indexes` | 35 | pgw:no-transaction |

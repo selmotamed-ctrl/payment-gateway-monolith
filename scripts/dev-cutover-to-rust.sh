@@ -79,25 +79,17 @@ preflight() {
   for binary in core-rs admin-edge merchant-edge checkout-edge fake-rails-rs object-storage-daemon-rs; do
     [[ -x "$BIN_DIR/$binary" ]] || die "missing $BIN_DIR/$binary - run: cd backend-rs && cargo build --release --workspace"
   done
-  [[ -f "$ROOT/core-back/certs/internal-ca.crt" ]] || die "missing core-back/certs - start the TS stack once (it generates the dev mTLS PKI)"
-  [[ -f "$ROOT/core-back/certs/internal-ca.key" ]] || die "missing core-back/certs/internal-ca.key - the dev CA cannot issue the object-storage certificates"
-  local cert
-  local missing_certs=0
-  for cert in object-storage-client.crt object-storage-client.key object-storage-daemon.crt object-storage-daemon.key; do
-    [[ -f "$ROOT/core-back/certs/$cert" ]] || missing_certs=1
-  done
-  if (( missing_certs )); then
-    info "missing object-storage certificates; switch will issue them from the existing dev CA"
-    command -v openssl >/dev/null || die "openssl is required to issue the object-storage certificates"
+  local certs_dir="$ROOT/.local/certs"
+  if [[ ! -f "$certs_dir/internal-ca.crt" && -f "$ROOT/core-back/certs/internal-ca.crt" ]]; then
+    certs_dir="$ROOT/core-back/certs"
+  fi
+  if [[ ! -f "$certs_dir/internal-ca.crt" ]]; then
+    info "generating dev mTLS PKI via pgctl pki dev"
+    "$PGCTL" pki dev --dir "$certs_dir"
   fi
   prepare_config
   prepare_secrets
   "$PGCTL" config validate --file "$CONFIG" >/dev/null || die "pgctl config validate failed for $CONFIG"
-  node -e '
-    const statuses = require(process.argv[1]).statuses;
-    const bad = Object.entries(statuses).filter(([, status]) => status !== "ported");
-    if (bad.length) { console.error("parity ledger is not green: " + bad.slice(0, 5).map(([r]) => r).join(", ")); process.exit(1); }
-  ' "$ROOT/backend-rs/tools/parity/status.json" || die "parity ledger is not 100% ported"
   local url
   url="$(sed -n 's/^DATABASE_URL=//p' "$SECRETS" | head -1)"
   [[ -n "$url" ]] || die "no DATABASE_URL in $SECRETS"
@@ -115,29 +107,12 @@ preflight() {
   info "preflight OK"
 }
 
-issue_cert() {
-  local name="$1" cn="$2" eku="$3" san="$4"
-  local dir="$ROOT/core-back/certs"
-  local key="$dir/$name.key" crt="$dir/$name.crt" csr="$dir/$name.csr" ext="$dir/$name.ext"
-  [[ -f "$crt" && -f "$key" ]] && return 0
-  info "issuing $name from the existing dev CA"
-  openssl req -new -newkey rsa:2048 -nodes -keyout "$key" -out "$csr" -subj "/CN=$cn" >/dev/null 2>&1
-  printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=%s\nsubjectAltName=%s\n' "$eku" "$san" > "$ext"
-  local serial=(-CAserial "$dir/internal-ca.srl")
-  [[ -f "$dir/internal-ca.srl" ]] || serial=(-CAcreateserial)
-  openssl x509 -req -in "$csr" -CA "$dir/internal-ca.crt" -CAkey "$dir/internal-ca.key" \
-    "${serial[@]}" -out "$crt" -days 825 -sha256 -extfile "$ext" >/dev/null 2>&1 \
-    || die "could not sign $name with the dev CA"
-  rm -f "$csr" "$ext"
-  chmod 600 "$key" "$crt"
-}
-
 ensure_certs() {
-  [[ -f "$ROOT/core-back/certs/internal-ca.crt" && -f "$ROOT/core-back/certs/internal-ca.key" ]] \
-    || die "missing core-back/certs dev CA - start the TS stack once"
-  issue_cert object-storage-client object-storage-client clientAuth "DNS:object-storage-client"
-  issue_cert object-storage-daemon object-storage-daemon.internal "serverAuth,clientAuth" \
-    "DNS:object-storage-daemon.internal,DNS:localhost,IP:127.0.0.1"
+  local dir="$ROOT/.local/certs"
+  if [[ ! -f "$dir/internal-ca.crt" && -f "$ROOT/core-back/certs/internal-ca.crt" ]]; then
+    dir="$ROOT/core-back/certs"
+  fi
+  [[ -f "$dir/internal-ca.crt" ]] || "$PGCTL" pki dev --dir "$dir"
 }
 
 stop_ts_backends() {

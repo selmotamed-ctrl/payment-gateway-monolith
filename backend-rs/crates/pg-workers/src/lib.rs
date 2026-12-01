@@ -66,7 +66,9 @@ pub use cron::{
 pub use expiry::{
     AttemptRow, ExpirySweeperConfig, ExpirySweeperWorker, InquiryOutcome, InquiryPort,
 };
-pub use health::{WorkerSnapshot, WorkerState};
+pub use health::{
+    CertExpiryWarning, OpsMetricsSummary, ReplicaLagStatus, WorkerSnapshot, WorkerState,
+};
 pub use inbox::{
     InboundDecision, InboundError, InboundEventHandler, InboundEventRow, InboundInboxWorker,
     InboundOutcome, InboxConfig,

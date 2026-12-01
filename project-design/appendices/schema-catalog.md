@@ -1,137 +1,165 @@
 # Schema Catalog
 
-<!-- GENERATED FILE. Edit core-back/prisma/schema.prisma instead. Do not hand-edit this file. -->
+<!-- GENERATED FILE. Edit backend-rs/db/report-schema-catalog.json, backend-rs/db/schema-snapshot.sql instead. Do not hand-edit this file. -->
 
-- Models: **123**
+- Models: **151**
 - Enums: **131**
-- Schema version: **47**
-- Migrations: **53**
+- Schema version: **48**
+- Migrations: **55**
 
 ## Models
 
-- `Merchant`
-- `User`
-- `MfaChallenge`
-- `Application`
-- `MerchantWebhookEndpoint`
-- `MerchantWebhookDelivery`
-- `Wallet`
-- `AccessToken`
-- `AccessTokenIp`
-- `PaymentLink`
-- `PosTerminal`
-- `PosScreen`
-- `GlAccount`
-- `JournalEntry`
-- `JournalLine`
-- `CommissionProfile`
-- `VelocityRule`
-- `AmlCase`
-- `Adjustment`
-- `CashoutRequest`
-- `ApprovalRequest`
-- `Gateway`
-- `GatewayVersion`
-- `GatewayVersionEvidence`
-- `GatewayEnvironment`
-- `GatewayAuth`
-- `GatewaySetting`
-- `CredentialSet`
-- `Asset`
-- `Rail`
-- `RailField`
-- `RailRoute`
-- `CryptoProfile`
-- `Flow`
-- `FlowStep`
-- `StepParameter`
-- `StepOutput`
-- `StatusRule`
-- `ErrorMap`
-- `ConfirmationChannel`
-- `PollPolicy`
-- `WidgetDefinition`
-- `RedirectDefinition`
-- `StatementSource`
-- `ManualInstruction`
-- `AttemptGroup`
-- `PaymentAttempt`
-- `AttemptStepLog`
-- `InboundEvent`
-- `OperatorCase`
-- `OperatorCaseEvent`
-- `OperatorCaseLink`
-- `GatewayInquirySchedule`
-- `ReconciliationRun`
-- `BackgroundJob`
-- `ReconciliationItem`
-- `GatewayHealthSample`
-- `RouteHealthEvent`
-- `RouteHealthProbe`
-- `DetailChangeLog`
-- `AuditLog`
-- `AuditChainAnchor`
-- `UserIdentity`
-- `JoinRequest`
-- `KybDocument`
-- `KybRevalidationRequest`
-- `BeneficialOwner`
-- `AmlScreening`
-- `AmlScreeningMatch`
-- `AmlRule`
-- `ReportingRule`
-- `RegulatoryReport`
-- `RegulatoryReportSchema`
-- `RegulatorySchemaDefaultBinding`
-- `RegulatoryRuleSchemaBinding`
-- `RegulatoryReportOutput`
-- `Incident`
-- `IncidentTimelineEntry`
-- `IncidentResponder`
-- `IncidentActionItem`
-- `IncidentLink`
-- `IncidentCommunication`
-- `ExternalFilingAdapter`
-- `ExternalSubmission`
-- `Dispute`
-- `NotificationTemplate`
-- `Notification`
-- `SessionRevocation`
-- `DeadlineStage`
-- `WorkerCursor`
-- `PlatformSetting`
-- `PlatformSettingSecret`
-- `CommunicationChannelStatus`
-- `OAuthState`
-- `OAuthLoginTicket`
-- `GlAccountShard`
-- `GlShardRepair`
-- `GlShardCheckpoint`
-- `OutboxEvent`
-- `AuditOutbox`
-- `BackupCatalogRun`
-- `BackupRestoreDrill`
-- `RmMerchantDailyStat`
-- `RmRouteDailyVolume`
-- `ReportAssetBundle`
-- `ReportChromeSpecRecord`
-- `ReportDefinitionSpecRecord`
-- `ReportExecutionAuditRecord`
-- `MerchantReportSpecRecord`
-- `MerchantReportChromeSpecRecord`
-- `MerchantReportAssetBundle`
-- `MerchantReportExecutionAudit`
-- `MerchantReportRateEvent`
-- `MerchantReportStudioStatus`
-- `StorageObject`
-- `StorageObjectLock`
-- `StorageObjectAccessLog`
-- `ReportAssetBundleEntry`
-- `DisputeAttachment`
-- `AmlCaseEvidence`
-- `SystemExecutionPlane`
-- `SandboxSyncAudit`
-- `AcademyCertificate`
+- `Merchant` (`merchants`)
+- `User` (`users`)
+- `MfaChallenge` (`mfa_challenges`)
+- `Application` (`applications`)
+- `MerchantWebhookEndpoint` (`merchant_webhook_endpoints`)
+- `MerchantWebhookDelivery` (`merchant_webhook_deliveries`)
+- `Wallet` (`wallets`)
+- `AccessToken` (`access_tokens`)
+- `AccessTokenIp` (`access_token_ips`)
+- `PaymentLink` (`payment_links`)
+- `PosTerminal` (`pos_terminals`)
+- `PosScreen` (`pos_screens`)
+- `GlAccount` (`gl_accounts`)
+- `JournalEntry` (`journal_entries`)
+- `JournalLine` (`journal_lines`)
+- `CommissionProfile` (`commission_profiles`)
+- `VelocityRule` (`velocity_rules`)
+- `AmlCase` (`aml_cases`)
+- `Adjustment` (`adjustments`)
+- `CashoutRequest` (`cashout_requests`)
+- `ApprovalRequest` (`approval_requests`)
+- `Gateway` (`gateways`)
+- `GatewayVersion` (`gateway_versions`)
+- `GatewayVersionEvidence` (`gateway_version_evidence`)
+- `GatewayEnvironment` (`gateway_environments`)
+- `GatewayAuth` (`gateway_auth`)
+- `GatewaySetting` (`gateway_settings`)
+- `CredentialSet` (`credential_sets`)
+- `Asset` (`assets`)
+- `Rail` (`rails`)
+- `RailField` (`rail_fields`)
+- `RailRoute` (`rail_routes`)
+- `CryptoProfile` (`crypto_profiles`)
+- `Flow` (`flows`)
+- `FlowStep` (`flow_steps`)
+- `StepParameter` (`step_parameters`)
+- `StepOutput` (`step_outputs`)
+- `StatusRule` (`status_rules`)
+- `ErrorMap` (`error_maps`)
+- `ConfirmationChannel` (`confirmation_channels`)
+- `PollPolicy` (`poll_policies`)
+- `WidgetDefinition` (`widget_definitions`)
+- `RedirectDefinition` (`redirect_definitions`)
+- `StatementSource` (`statement_sources`)
+- `ManualInstruction` (`manual_instructions`)
+- `AttemptGroup` (`attempt_groups`)
+- `PaymentAttempt` (`payment_attempts`)
+- `AttemptStepLog` (`attempt_step_logs`)
+- `InboundEvent` (`inbound_events`)
+- `OperatorCase` (`operator_cases`)
+- `OperatorCaseEvent` (`operator_case_events`)
+- `OperatorCaseLink` (`operator_case_links`)
+- `GatewayInquirySchedule` (`gateway_inquiry_schedules`)
+- `ReconciliationRun` (`reconciliation_runs`)
+- `BackgroundJob` (`background_jobs`)
+- `ReconciliationItem` (`reconciliation_items`)
+- `GatewayHealthSample` (`gateway_health_samples`)
+- `RouteHealthEvent` (`route_health_events`)
+- `RouteHealthProbe` (`route_health_probes`)
+- `DetailChangeLog` (`detail_change_logs`)
+- `AuditLog` (`audit_log`)
+- `AuditChainAnchor` (`audit_chain_anchors`)
+- `UserIdentity` (`user_identities`)
+- `JoinRequest` (`join_requests`)
+- `KybDocument` (`kyb_documents`)
+- `KybRevalidationRequest` (`kyb_revalidation_requests`)
+- `BeneficialOwner` (`beneficial_owners`)
+- `AmlScreening` (`aml_screenings`)
+- `AmlScreeningMatch` (`aml_screening_matches`)
+- `AmlRule` (`aml_rules`)
+- `ReportingRule` (`reporting_rules`)
+- `RegulatoryReport` (`regulatory_reports`)
+- `RegulatoryReportSchema` (`regulatory_report_schemas`)
+- `RegulatorySchemaDefaultBinding` (`regulatory_schema_default_bindings`)
+- `RegulatoryRuleSchemaBinding` (`regulatory_rule_schema_bindings`)
+- `RegulatoryReportOutput` (`regulatory_report_outputs`)
+- `Incident` (`incidents`)
+- `IncidentTimelineEntry` (`incident_timeline_entries`)
+- `IncidentResponder` (`incident_responders`)
+- `IncidentActionItem` (`incident_action_items`)
+- `IncidentLink` (`incident_links`)
+- `IncidentCommunication` (`incident_communications`)
+- `ExternalFilingAdapter` (`external_filing_adapters`)
+- `ExternalSubmission` (`external_submissions`)
+- `Dispute` (`disputes`)
+- `NotificationTemplate` (`notification_templates`)
+- `Notification` (`notifications`)
+- `SessionRevocation` (`session_revocations`)
+- `DeadlineStage` (`deadline_stages`)
+- `WorkerCursor` (`worker_cursors`)
+- `PlatformSetting` (`platform_settings`)
+- `PlatformSettingSecret` (`platform_setting_secrets`)
+- `CommunicationChannelStatus` (`communication_channel_status`)
+- `OAuthState` (`oauth_states`)
+- `OAuthLoginTicket` (`oauth_login_tickets`)
+- `GlAccountShard` (`gl_account_shards`)
+- `GlShardRepair` (`gl_shard_repairs`)
+- `GlShardCheckpoint` (`gl_shard_checkpoints`)
+- `OutboxEvent` (`outbox_events`)
+- `AuditOutbox` (`audit_outbox`)
+- `BackupCatalogRun` (`backup_catalog_runs`)
+- `BackupRestoreDrill` (`backup_restore_drills`)
+- `RmMerchantDailyStat` (`rm_merchant_daily_stats`)
+- `RmRouteDailyVolume` (`rm_route_daily_volumes`)
+- `ReportAssetBundle` (`report_asset_bundles`)
+- `ReportChromeSpecRecord` (`report_chrome_specs`)
+- `ReportDefinitionSpecRecord` (`report_definition_specs`)
+- `ReportExecutionAuditRecord` (`report_execution_audit`)
+- `MerchantReportSpecRecord` (`merchant_report_specs`)
+- `MerchantReportChromeSpecRecord` (`merchant_report_chrome_specs`)
+- `MerchantReportAssetBundle` (`merchant_report_asset_bundles`)
+- `MerchantReportExecutionAudit` (`merchant_report_execution_audit`)
+- `MerchantReportRateEvent` (`merchant_report_rate_events`)
+- `MerchantReportStudioStatus` (`merchant_report_studio_status`)
+- `StorageObject` (`storage_objects`)
+- `StorageObjectLock` (`storage_object_locks`)
+- `StorageObjectAccessLog` (`storage_object_access_logs`)
+- `ReportAssetBundleEntry` (`report_asset_bundle_entries`)
+- `DisputeAttachment` (`dispute_attachments`)
+- `AmlCaseEvidence` (`aml_case_evidence`)
+- `SystemExecutionPlane` (`system_execution_plane`)
+- `SandboxSyncAudit` (`sandbox_sync_audits`)
+- `AcademyCertificate` (`academy_certificates`)
+- `AmlPolicy` (`aml_policies`)
+- `ApprovalPolicy` (`approval_policies`)
+- `AuditOutboxV2` (`audit_outbox_v2`)
+- `BackgroundJobsV2` (`background_jobs_v2`)
+- `BusinessCalendar` (`business_calendar`)
+- `CaseType` (`case_types`)
+- `ConfigDefinition` (`config_definitions`)
+- `Currency` (`currencies`)
+- `FeatureFlag` (`feature_flags`)
+- `IdempotencyRecord` (`idempotency_records`)
+- `InboundEventsV2` (`inbound_events_v2`)
+- `JournalLinesV2` (`journal_lines_v2`)
+- `Jurisdiction` (`jurisdictions`)
+- `LedgerArchiveManifest` (`ledger_archive_manifests`)
+- `MerchantEvent` (`merchant_events`)
+- `MerchantWebhookDeliveriesV2` (`merchant_webhook_deliveries_v2`)
+- `NotificationsV2` (`notifications_v2`)
+- `OutboxEventsV2` (`outbox_events_v2`)
+- `PaymentAttemptDetail` (`payment_attempt_details`)
+- `PaymentAttemptsArchive` (`payment_attempts_archive`)
+- `RefreshTokenFamily` (`refresh_token_families`)
+- `RegulatorProfile` (`regulator_profiles`)
+- `RetryPolicy` (`retry_policies`)
+- `RmLedgerDailyBalance` (`rm_ledger_daily_balances`)
+- `SessionSigningKey` (`session_signing_keys`)
+- `SlaPolicy` (`sla_policies`)
+- `WebhookDeliveryAttempt` (`webhook_delivery_attempts`)
+- `WorkerControl` (`worker_controls`)
 
 ## Enums
 
@@ -322,3 +350,5 @@
 - `20261129160000_retention_role_and_purge`
 - `20261130120000_incident_array_not_null`
 - `20261130140000_db_integrity_hardening`
+- `20261201090000_evolution_database_v2`
+- `20261201090100_evolution_v2_concurrent_indexes`

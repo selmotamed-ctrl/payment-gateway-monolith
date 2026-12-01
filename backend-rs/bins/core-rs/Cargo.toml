@@ -68,6 +68,8 @@ bigdecimal.workspace = true
 sha2.workspace = true
 futures-util.workspace = true
 async-trait.workspace = true
+pg-edge.workspace = true
 pg-domain-comms.workspace = true
 pg-domain-gov.workspace = true
+pg-domain-recon.workspace = true
 mimalloc = { workspace = true, optional = true }

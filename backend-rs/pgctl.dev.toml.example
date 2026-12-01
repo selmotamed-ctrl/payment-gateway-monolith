@@ -1,8 +1,8 @@
 # Local development cutover: Rust backends on the TypeScript launcher's ports.
 #
-# No secrets live here. Copy to .local/rust-cutover/pgctl.toml (the cutover script does this) and
+# No secrets live here. Copy to .local/pgctl/pgctl.toml (the launcher does this) and
 # run with PGCTL_SECRETS_FILE=.local/codespaces/secrets.env so the secret:<name> references
-# resolve. Certificates are reused from core-back/certs when present.
+# resolve. Certificates are generated into .local/certs via `pgctl pki dev`.
 version = 1
 
 [deployment]

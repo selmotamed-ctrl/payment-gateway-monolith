@@ -22,6 +22,48 @@ pub fn security_headers() -> [(&'static str, &'static str); 6] {
     ]
 }
 
+/// Restrictive `Permissions-Policy` header shared by edges and Nginx templates (E-SEC-10).
+pub const STRICT_PERMISSIONS_POLICY: &str =
+    "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()";
+
+/// Extended security headers including HSTS and `Permissions-Policy` for HTTPS edges (E-SEC-10).
+#[must_use]
+pub fn strict_security_headers(preload_hsts: bool) -> [(&'static str, &'static str); 8] {
+    let hsts = if preload_hsts {
+        "max-age=63072000; includeSubDomains; preload"
+    } else {
+        "max-age=63072000; includeSubDomains"
+    };
+    [
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("x-frame-options", "DENY"),
+        (
+            "content-security-policy",
+            "default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        ),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("cache-control", "no-store"),
+        ("strict-transport-security", hsts),
+        ("permissions-policy", STRICT_PERMISSIONS_POLICY),
+    ]
+}
+
+/// Apply strict E-SEC-10 headers to a header map when not already present.
+pub fn apply_strict_security_headers(headers: &mut http::HeaderMap, preload_hsts: bool) {
+    use http::header::HeaderName;
+    for (name, value) in strict_security_headers(preload_hsts) {
+        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+            continue;
+        };
+        if !headers.contains_key(&name) {
+            if let Ok(value) = http::HeaderValue::from_str(value) {
+                headers.insert(name, value);
+            }
+        }
+    }
+}
+
 /// Apply to a header map, only when the handler has not already set a value.
 pub fn apply_security_headers(headers: &mut http::HeaderMap) {
     use http::header::HeaderName;

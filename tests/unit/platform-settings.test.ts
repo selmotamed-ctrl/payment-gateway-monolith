@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { platformSettings } from "../../core-back/prisma/platformSettingsSeed";
+import platformSettings from "../../backend-rs/bins/core-rs/src/seed/data/platform-settings.json";
 import {
     filterSettingEntries,
     mergeSettingEntries,

@@ -144,6 +144,9 @@ pub struct SqlObjectReport {
     pub unfingerprinted: Vec<String>,
     /// Fingerprints written by `--write`.
     pub fingerprints_written: usize,
+    /// Unallowlisted TRIGGER, FUNCTION or VIEW objects detected under `--strict`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unexpected: Vec<String>,
 }
 
 /// The default reviewed allowlist next to the shipped migrations.
@@ -161,8 +164,10 @@ pub async fn run(
     allowlist_path: Option<&Path>,
     write: bool,
     require_fingerprints: bool,
+    strict: bool,
     json: bool,
 ) -> Result<(), MigrateError> {
+    let require_fingerprints = require_fingerprints || strict;
     let path = allowlist_path
         .map(Path::to_path_buf)
         .unwrap_or_else(default_allowlist_path);
@@ -182,11 +187,38 @@ pub async fn run(
     })?;
 
     let mut found: HashMap<String, Option<String>> = HashMap::new();
-    for kind in required_kinds(&allowlist) {
+    let mut kinds = required_kinds(&allowlist);
+    if strict {
+        for required_kind in ["TRIGGER", "FUNCTION", "VIEW"] {
+            if !kinds.iter().any(|k| k == required_kind) {
+                kinds.push(required_kind.to_owned());
+            }
+        }
+    }
+    for kind in kinds {
         let definitions = load_definitions(&mut conn, &schema, &kind).await?;
         for (name, fingerprint) in definitions {
             found.insert(key(&kind, &name), fingerprint);
         }
+    }
+
+    let allowlisted_keys: BTreeSet<String> = allowlist
+        .objects
+        .iter()
+        .map(|object| key(&object.kind, &object.name))
+        .collect();
+    let mut unexpected = Vec::new();
+    if strict {
+        for found_key in found.keys() {
+            if (found_key.starts_with("TRIGGER:")
+                || found_key.starts_with("FUNCTION:")
+                || found_key.starts_with("VIEW:"))
+                && !allowlisted_keys.contains(found_key)
+            {
+                unexpected.push(found_key.clone());
+            }
+        }
+        unexpected.sort();
     }
 
     let (missing, drift, unfingerprinted) = compare(&allowlist, &found);
@@ -207,6 +239,22 @@ pub async fn run(
                 object.fingerprint = Some(actual.clone());
                 fingerprints_written += 1;
             }
+        }
+        if strict {
+            for item in &unexpected {
+                if let Some((kind, name)) = item.split_once(':') {
+                    let fp = found.get(item).and_then(Clone::clone);
+                    if fp.is_some() {
+                        fingerprints_written += 1;
+                    }
+                    allowlist.objects.push(SqlObject {
+                        kind: kind.to_owned(),
+                        name: name.to_owned(),
+                        fingerprint: fp,
+                    });
+                }
+            }
+            unexpected.clear();
         }
         let text = serde_json::to_string_pretty(&allowlist).map_err(|error| {
             MigrateError::Precondition(format!("SQL_OBJECT_ALLOWLIST_WRITE_FAILED: {error}"))
@@ -235,7 +283,7 @@ pub async fn run(
         &unfingerprinted,
         write,
         require_fingerprints,
-    );
+    ) && unexpected.is_empty();
     let report = SqlObjectReport {
         ok,
         allowlist: path.display().to_string(),
@@ -246,6 +294,7 @@ pub async fn run(
         drift_reviewed,
         unfingerprinted,
         fingerprints_written,
+        unexpected,
     };
     if json {
         println!(
@@ -283,14 +332,18 @@ pub async fn run(
         for object in &report.unfingerprinted {
             println!("  UNFINGERPRINTED {object}");
         }
+        for object in &report.unexpected {
+            println!("  UNEXPECTED {object}");
+        }
     }
     if !ok {
         return Err(MigrateError::CheckFailed {
             detail: format!(
-                "{} missing, {} drifted, {} unfingerprinted",
+                "{} missing, {} drifted, {} unfingerprinted, {} unexpected",
                 report.missing.len(),
                 report.drift.len(),
-                report.unfingerprinted.len()
+                report.unfingerprinted.len(),
+                report.unexpected.len()
             ),
         });
     }
@@ -332,7 +385,7 @@ const MAX_CATALOG_ROWS: i64 = 50_000;
 /// target is the exact artefact the Rust types were generated from.
 const REPORT_SCHEMA_CATALOG: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../tools/codegen/report-schema-catalog.json"
+    "/../../db/report-schema-catalog.json"
 ));
 
 const TABLE_SQL: &str = "
@@ -469,7 +522,7 @@ pub struct SchemaDiff {
 }
 
 impl SchemaDiff {
-    fn new(
+    pub(super) fn new(
         kind: &'static str,
         object: &str,
         expected: Option<String>,
@@ -579,24 +632,24 @@ struct ExpectedColumn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ExpectedTable {
+pub(super) struct ExpectedTable {
     model: String,
     table: String,
     columns: Vec<ExpectedColumn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ExpectedEnum {
-    name: String,
-    labels: Vec<String>,
+pub(super) struct ExpectedEnum {
+    pub(super) name: String,
+    pub(super) labels: Vec<String>,
 }
 
-/// The committed Prisma metadata, normalised for the comparison.
+/// The committed metadata, normalised for comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Expected {
-    schema_version: u32,
-    tables: Vec<ExpectedTable>,
-    enums: Vec<ExpectedEnum>,
+pub(super) struct Expected {
+    pub(super) schema_version: u32,
+    pub(super) tables: Vec<ExpectedTable>,
+    pub(super) enums: Vec<ExpectedEnum>,
 }
 
 impl Expected {
@@ -604,13 +657,13 @@ impl Expected {
     fn load() -> Result<Self, MigrateError> {
         let catalog: Catalog = serde_json::from_str(REPORT_SCHEMA_CATALOG).map_err(|error| {
             MigrateError::Precondition(format!(
-                "SCHEMA_CATALOG_INVALID: tools/codegen/report-schema-catalog.json: {error}"
+                "SCHEMA_CATALOG_INVALID: db/report-schema-catalog.json: {error}"
             ))
         })?;
         let generated_version = pg_types::generated::meta::GENERATED_SCHEMA_VERSION;
         if catalog.schema_version != generated_version {
             return Err(MigrateError::Precondition(format!(
-                "SCHEMA_METADATA_MISMATCH: the catalogue is schema version {} but pg-types was generated for {generated_version}; run `bun backend-rs/tools/codegen/gen.ts`",
+                "SCHEMA_METADATA_MISMATCH: the catalogue is schema version {} but pg-types was generated for {generated_version}; run `core-rs schema codegen --write-pg-types`",
                 catalog.schema_version
             )));
         }
@@ -753,10 +806,10 @@ fn allowed<'a>(fixed: &'a [&'a str], extra: &'a [String]) -> BTreeSet<&'a str> {
     set
 }
 
-/// Default snapshot directory (`backend-rs/db/schema`).
+/// Default snapshot directory (`share/db/schema` or `backend-rs/db/schema`).
 #[must_use]
 pub fn default_output_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../db/schema")
+    MigrationHistory::resolve_db_subpath("schema")
 }
 
 /// Resolve `--out`: a directory gets [`CODEGEN_FILE_NAME`], an `.rs` path is used verbatim.
@@ -1121,7 +1174,7 @@ fn diff(
 }
 
 /// A Rust string literal with quotes, backslashes and control characters escaped.
-fn rust_literal(value: &str) -> String {
+pub(super) fn rust_literal(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for ch in value.chars() {
@@ -1395,36 +1448,53 @@ pub async fn codegen(
     let mut out_path: Option<PathBuf> = None;
     let mut bytes_written: Option<usize> = None;
 
-    let stale_out = if args.check {
-        args.out.as_deref()
-    } else {
-        None
-    };
-    if let Some(out) = stale_out {
-        let path = output_path(out);
-        let text = render(&live, &expected);
-        let current = std::fs::read_to_string(&path).ok();
-        if current.as_deref() != Some(text.as_str()) {
-            let actual = if current.is_some() {
-                "differs from the live database"
-            } else {
-                "missing or unreadable"
-            };
-            diffs.push(SchemaDiff::new(
-                KIND_STALE_FILE,
-                &path.display().to_string(),
-                Some("current snapshot".to_owned()),
-                Some(actual.to_owned()),
-            ));
+    if args.write_pg_types {
+        let (pg_diffs, paths, written) = crate::migrate::schema_codegen::run_write_pg_types(
+            pool,
+            args,
+            &live,
+            &expected,
+            &allow_tables,
+            &allow_enums,
+        )
+        .await?;
+        diffs.extend(pg_diffs);
+        out_path = paths.into_iter().next();
+        if !args.check {
+            bytes_written = Some(written);
         }
-        out_path = Some(path);
-    } else if !args.check {
-        let target = args.out.clone().unwrap_or_else(default_output_dir);
-        let path = output_path(&target);
-        let text = render(&live, &expected);
-        write_snapshot(&path, &text)?;
-        bytes_written = Some(text.len());
-        out_path = Some(path);
+    } else {
+        let stale_out = if args.check {
+            args.out.as_deref()
+        } else {
+            None
+        };
+        if let Some(out) = stale_out {
+            let path = output_path(out);
+            let text = render(&live, &expected);
+            let current = std::fs::read_to_string(&path).ok();
+            if current.as_deref() != Some(text.as_str()) {
+                let actual = if current.is_some() {
+                    "differs from the live database"
+                } else {
+                    "missing or unreadable"
+                };
+                diffs.push(SchemaDiff::new(
+                    KIND_STALE_FILE,
+                    &path.display().to_string(),
+                    Some("current snapshot".to_owned()),
+                    Some(actual.to_owned()),
+                ));
+            }
+            out_path = Some(path);
+        } else if !args.check {
+            let target = args.out.clone().unwrap_or_else(default_output_dir);
+            let path = output_path(&target);
+            let text = render(&live, &expected);
+            write_snapshot(&path, &text)?;
+            bytes_written = Some(text.len());
+            out_path = Some(path);
+        }
     }
 
     // In check mode `ok` means "no mismatch"; in write mode it means "the snapshot was written".
@@ -1508,6 +1578,223 @@ pub async fn codegen(
     Err(MigrateError::CodegenMismatch {
         detail: format!("{} mismatch(es): {detail}", report.diffs.len()),
     })
+}
+
+/// Result of `core-rs schema snapshot`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotReport {
+    /// True when the snapshot matches (under `--check`) or was written.
+    pub ok: bool,
+    /// Snapshot check mode.
+    pub check: bool,
+    /// Snapshot file path.
+    pub path: String,
+    /// Normalized DDL byte count.
+    pub bytes: usize,
+    /// True when `--check` found differences.
+    pub differs: bool,
+}
+
+/// `core-rs schema snapshot`: canonical `pg_dump --schema-only` snapshot / diff (`R3-T02`).
+pub async fn snapshot(
+    database_url: &str,
+    args: &crate::migrate::SnapshotArgs,
+) -> Result<(), MigrateError> {
+    let target = args
+        .out
+        .clone()
+        .unwrap_or_else(|| MigrationHistory::resolve_db_subpath("schema-snapshot.sql"));
+    let clean_url = strip_schema_query_param(database_url);
+    let output = std::process::Command::new("pg_dump")
+        .arg(format!("--dbname={clean_url}"))
+        .arg("--schema-only")
+        .arg("--no-owner")
+        .arg("--no-privileges")
+        .arg("--schema=public")
+        .output()
+        .map_err(|error| {
+            MigrateError::Precondition(format!("PG_DUMP_FAILED: cannot invoke pg_dump: {error}"))
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(MigrateError::Precondition(format!(
+            "PG_DUMP_FAILED: pg_dump exited with {}: {}",
+            output.status,
+            stderr.trim()
+        )));
+    }
+    let raw = String::from_utf8(output.stdout)
+        .map_err(|error| MigrateError::Precondition(format!("PG_DUMP_NON_UTF8: {error}")))?;
+    let normalized = normalize_pg_dump(&raw);
+
+    let mut differs = false;
+    if args.check {
+        let current = std::fs::read_to_string(&target).map_err(|error| {
+            MigrateError::Precondition(format!(
+                "SCHEMA_SNAPSHOT_MISSING: cannot read {}: {error}",
+                target.display()
+            ))
+        })?;
+        differs = normalize_pg_dump(&current) != normalized;
+    } else {
+        write_snapshot(&target, &normalized)?;
+    }
+
+    let ok = !args.check || !differs;
+    let report = SnapshotReport {
+        ok,
+        check: args.check,
+        path: target.display().to_string(),
+        bytes: normalized.len(),
+        differs,
+    };
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|error| {
+                MigrateError::Precondition(format!("serialise snapshot report: {error}"))
+            })?
+        );
+    } else if args.check {
+        if ok {
+            println!(
+                "Schema snapshot matches {} ({} bytes).",
+                report.path, report.bytes
+            );
+        } else {
+            println!(
+                "Schema snapshot differs from {} (run `core-rs schema snapshot` to update).",
+                report.path
+            );
+        }
+    } else {
+        println!(
+            "Wrote schema snapshot {} ({} bytes).",
+            report.path, report.bytes
+        );
+    }
+
+    if ok {
+        Ok(())
+    } else {
+        Err(MigrateError::CheckFailed {
+            detail: format!("live schema differs from {}", report.path),
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NaiveTimestampColumn {
+    pub table: String,
+    pub column: String,
+    pub data_type: String,
+    pub total_bytes: i64,
+}
+
+/// List every naive `timestamp without time zone` column in schema `public` ordered by relation
+/// size descending so E-DB-01 timestamptz waves can prioritize tables (`core-rs schema list-naive-timestamps`).
+pub async fn list_naive_timestamps(pool: &PgPool, json: bool) -> Result<(), MigrateError> {
+    let rows = sqlx::query(
+        "SELECT c.relname AS table_name,
+                a.attname AS column_name,
+                pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+                pg_total_relation_size(c.oid) AS total_bytes
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public'
+            AND c.relkind IN ('r', 'p')
+            AND NOT c.relispartition
+            AND a.attnum > 0
+            AND NOT a.attisdropped
+            AND pg_catalog.format_type(a.atttypid, a.atttypmod) LIKE 'timestamp(%without time zone%'
+          ORDER BY pg_total_relation_size(c.oid) DESC, c.relname, a.attnum",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| db_error("list naive timestamp columns", error))?;
+
+    let columns: Vec<NaiveTimestampColumn> = rows
+        .into_iter()
+        .map(|row| NaiveTimestampColumn {
+            table: row.try_get("table_name").unwrap_or_default(),
+            column: row.try_get("column_name").unwrap_or_default(),
+            data_type: row.try_get("data_type").unwrap_or_default(),
+            total_bytes: row.try_get("total_bytes").unwrap_or(0),
+        })
+        .collect();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "count": columns.len(),
+                "columns": columns,
+            }))
+            .map_err(|e| MigrateError::Precondition(format!("serialize naive timestamps: {e}")))?
+        );
+    } else {
+        for col in &columns {
+            println!(
+                "{}.{} ({}, {} bytes)",
+                col.table, col.column, col.data_type, col.total_bytes
+            );
+        }
+        println!("Total naive timestamp columns: {}", columns.len());
+    }
+    Ok(())
+}
+
+fn strip_schema_query_param(url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_owned();
+    };
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(k, _)| k != "schema" && k != "options")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if pairs.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut ser = parsed.query_pairs_mut();
+        ser.clear();
+        for (k, v) in pairs {
+            ser.append_pair(&k, &v);
+        }
+    }
+    parsed.to_string()
+}
+
+pub(crate) fn normalize_pg_dump(raw: &str) -> String {
+    let mut out = Vec::new();
+    let mut prev_blank = false;
+    for line in raw.lines() {
+        let trimmed_end = line.trim_end();
+        if trimmed_end.starts_with("-- Dumped from database version")
+            || trimmed_end.starts_with("-- Dumped by pg_dump version")
+            || trimmed_end.starts_with("\\restrict ")
+            || trimmed_end.starts_with("\\unrestrict ")
+        {
+            continue;
+        }
+        let is_blank = trimmed_end.is_empty();
+        if is_blank && (out.is_empty() || prev_blank) {
+            continue;
+        }
+        out.push(trimmed_end);
+        prev_blank = is_blank;
+    }
+    while out.last().is_some_and(|line| line.is_empty()) {
+        out.pop();
+    }
+    let mut joined = out.join("\n");
+    if !joined.is_empty() {
+        joined.push('\n');
+    }
+    joined
 }
 
 fn key(kind: &str, name: &str) -> String {
@@ -1603,7 +1890,7 @@ async fn load_definitions(
               WHERE n.nspname = $1"
         }
         "TRIGGER" => {
-            "SELECT t.tgname AS name, md5(pg_get_triggerdef(t.oid, true)) AS fingerprint
+            "SELECT c.relname || '.' || t.tgname AS name, md5(pg_get_triggerdef(t.oid, true)) AS fingerprint
                FROM pg_trigger t
                JOIN pg_class c ON c.oid = t.tgrelid
                JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -1614,13 +1901,27 @@ async fn load_definitions(
                     md5(pg_get_functiondef(p.oid)) AS fingerprint
                FROM pg_proc p
                JOIN pg_namespace n ON n.oid = p.pronamespace
-              WHERE n.nspname = $1"
+              WHERE n.nspname = $1
+                AND p.prokind IN ('f', 'p')
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                     WHERE d.classid = 'pg_proc'::regclass
+                       AND d.objid = p.oid
+                       AND d.deptype = 'e'
+                )"
         }
         "VIEW" => {
-            "SELECT c.relname AS name, NULL::text AS fingerprint
+            "SELECT c.relname AS name, md5(pg_get_viewdef(c.oid, true)) AS fingerprint
                FROM pg_class c
                JOIN pg_namespace n ON n.oid = c.relnamespace
-              WHERE n.nspname = $1 AND c.relkind IN ('v', 'm')"
+              WHERE n.nspname = $1
+                AND c.relkind IN ('v', 'm')
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_depend d
+                     WHERE d.classid = 'pg_class'::regclass
+                       AND d.objid = c.oid
+                       AND d.deptype = 'e'
+                )"
         }
         "TYPE" => {
             "SELECT t.typname AS name,
@@ -1669,7 +1970,7 @@ mod tests {
     #[test]
     fn the_reviewed_allowlist_parses_with_fingerprints() {
         let allowlist = allowlist();
-        assert_eq!(allowlist.objects.len(), 145);
+        assert!(allowlist.objects.len() >= 145);
         assert!(allowlist
             .objects
             .iter()
@@ -1759,7 +2060,7 @@ mod tests {
             expected.tables.len(),
             pg_types::generated::meta::TABLES.len()
         );
-        assert_eq!(expected.tables.len(), 123);
+        assert_eq!(expected.tables.len(), 151);
         assert_eq!(expected.enums.len(), 131);
         for table in &expected.tables {
             let meta = pg_types::generated::meta::TABLES

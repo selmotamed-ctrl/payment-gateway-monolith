@@ -17,7 +17,9 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::runtime::BoxFuture;
 use crate::sql::Row;
@@ -405,6 +407,102 @@ pub fn empty_row() -> Row {
     Map::new()
 }
 
+/// HMAC-SHA256 using RFC 2104 over `sha2::Sha256` (`E-F14` signed report asset URLs).
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let digest = Sha256::digest(key);
+        k_block[..32].copy_from_slice(&digest);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+    let mut i_pad = [0x36u8; 64];
+    let mut o_pad = [0x5cu8; 64];
+    for idx in 0..64 {
+        i_pad[idx] ^= k_block[idx];
+        o_pad[idx] ^= k_block[idx];
+    }
+    let mut inner = Sha256::new();
+    inner.update(i_pad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(o_pad);
+    outer.update(inner_digest);
+    let out = outer.finalize();
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&out);
+    bytes
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Mint a short-lived HMAC-signed asset URL for report exports/scheduled deliveries (`E-F14`).
+#[must_use]
+pub fn sign_report_asset_url(
+    base_url: &str,
+    bundle_id: &str,
+    asset_key: &str,
+    expires_at_unix: i64,
+    signing_key: &[u8],
+) -> String {
+    let canonical = format!("{bundle_id}:{asset_key}:{expires_at_unix}");
+    let sig = hex_lower(&hmac_sha256(signing_key, canonical.as_bytes()));
+    let trimmed = base_url.trim_end_matches('/');
+    format!("{trimmed}/bundles/{bundle_id}/assets/{asset_key}?expires={expires_at_unix}&sig={sig}")
+}
+
+/// Verify an HMAC-signed asset URL with expiry and constant-time digest check (`E-F14`).
+#[must_use]
+pub fn verify_report_asset_signature(
+    bundle_id: &str,
+    asset_key: &str,
+    expires_at_unix: i64,
+    signature_hex: &str,
+    now_unix: i64,
+    signing_key: &[u8],
+) -> bool {
+    if expires_at_unix < now_unix {
+        return false;
+    }
+    let canonical = format!("{bundle_id}:{asset_key}:{expires_at_unix}");
+    let expected = hex_lower(&hmac_sha256(signing_key, canonical.as_bytes()));
+    ct_eq_str(&expected, &signature_hex.to_ascii_lowercase())
+}
+
+/// Metadata payload for scheduled merchant report deliveries backed by signed URLs (`E-F14`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledReportDeliveryPayload {
+    pub schedule_id: String,
+    pub report_id: String,
+    pub merchant_id: Option<String>,
+    pub bundle_id: String,
+    pub mime_type: String,
+    pub sha256: String,
+    pub signed_url: String,
+    pub expires_at_unix: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,6 +696,43 @@ mod tests {
         ))
         .expect("urls");
         assert!(urls["baseline"].starts_with("data:application/json;base64,"));
+    }
+
+    #[test]
+    fn signed_report_asset_urls_verify_and_expire() {
+        let url = sign_report_asset_url(
+            "https://reports.example.ly",
+            "bnd_01",
+            "statement.xlsx",
+            1_800_000_000,
+            b"super-secret-signing-key",
+        );
+        assert!(url.contains("/bundles/bnd_01/assets/statement.xlsx?expires=1800000000&sig="));
+        let sig = url.split("&sig=").nth(1).expect("sig param");
+        assert!(verify_report_asset_signature(
+            "bnd_01",
+            "statement.xlsx",
+            1_800_000_000,
+            sig,
+            1_799_999_999,
+            b"super-secret-signing-key",
+        ));
+        assert!(!verify_report_asset_signature(
+            "bnd_01",
+            "other.xlsx",
+            1_800_000_000,
+            sig,
+            1_799_999_999,
+            b"super-secret-signing-key",
+        ));
+        assert!(!verify_report_asset_signature(
+            "bnd_01",
+            "statement.xlsx",
+            1_800_000_000,
+            sig,
+            1_800_000_001,
+            b"super-secret-signing-key",
+        ));
     }
 
     /// A tiny executor for the crate's own futures (no runtime dependency, no unsafe).

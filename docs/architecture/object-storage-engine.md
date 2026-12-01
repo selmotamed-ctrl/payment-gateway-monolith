@@ -14,8 +14,8 @@ encrypted artifact repository.
 The engine has two levels:
 
 1. **Network-shared across nodes.** A dedicated host runs
-   `deploy/object-storage-daemon` (`pg-object-storage-daemon`) on port 4095.
-   Every `core-back` node and the backup daemon talk to it over mTLS. When more
+   `object-storage-daemon-rs` (`pg-object-storage-daemon`) on port 4095.
+   Every `core-rs` node and the backup daemon talk to it over mTLS. When more
    than one core node exists, or the backup daemon is on another host,
    `OBJECT_STORAGE_NODE` is mandatory and the deploy refuses to run without it
    (`MULTI_NODE_SHARED_STORAGE_REQUIRED`).

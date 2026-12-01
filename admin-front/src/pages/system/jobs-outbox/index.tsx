@@ -18,6 +18,7 @@ import ReasonModal from "@/pages/merchants/components/ReasonModal";
 import {FormChecklist} from "@pg/ui";
 import { areChecklistsVisible } from "@/constants/env";
 import MonitorTable from "./components/MonitorTable";
+import { RuntimeWorkersOpsTab } from "./components/RuntimeWorkersOpsTab";
 import {
     ageSecondsSince,
     attemptsLabel,
@@ -396,6 +397,8 @@ const JobsOutboxPage = dc(() => {
 
     const tabView = () => {
         switch (tab.value) {
+            case "workers":
+                return <RuntimeWorkersOpsTab />;
             case "audit":
                 return (
                     <MonitorTable
@@ -474,6 +477,7 @@ const JobsOutboxPage = dc(() => {
                         { value: "audit", label: t("Audit outbox") },
                         { value: "jobs", label: t("Background jobs") },
                         { value: "notifications", label: t("Notifications") },
+                        { value: "workers", label: t("Workers & Ops Health") },
                     ]}
                 />
                 {tab.value === "outbox" || tab.value === "audit" ? (

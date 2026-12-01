@@ -139,7 +139,13 @@ pub fn confirmation_template(
     let mut lines: Vec<LedgerLineTemplate> = Vec::new();
     let (ref_type, description) = match scenario {
         LedgerScenario::InternalConfirmation => {
-            push(&mut lines, Direction::Debit, amount, AccountType::Treasury);
+            let charged = match posting.fee_bearer {
+                crate::ports::FeeBearer::PayerSurcharge | crate::ports::FeeBearer::Split => {
+                    amount + surcharge
+                }
+                crate::ports::FeeBearer::MerchantAbsorbs => amount,
+            };
+            push(&mut lines, Direction::Debit, charged, AccountType::Treasury);
             push_optional(
                 &mut lines,
                 Direction::Credit,
@@ -892,6 +898,8 @@ mod tests {
     fn every_confirmation_template_balances() {
         for (ownership, bearer, accrual) in [
             (OwnershipMode::Internal, FeeBearer::MerchantAbsorbs, false),
+            (OwnershipMode::Internal, FeeBearer::PayerSurcharge, false),
+            (OwnershipMode::Internal, FeeBearer::Split, false),
             (
                 OwnershipMode::MerchantDirect,
                 FeeBearer::MerchantAbsorbs,
@@ -915,9 +923,9 @@ mod tests {
             (OwnershipMode::PlatformClearing, FeeBearer::Split, false),
         ] {
             let mut posting = confirmation(ownership, bearer, accrual);
-            if bearer == FeeBearer::Split {
-                // In a split fee bearer the surcharge funds the platform commission, so the
-                // merchant still receives the full amount (checkout.ts fee breakdown).
+            if bearer == FeeBearer::PayerSurcharge || bearer == FeeBearer::Split {
+                // In PayerSurcharge/Split the surcharge funds part or all of platform commission,
+                // so the merchant still receives the full amount (checkout.ts fee breakdown).
                 posting.merchant_amount = posting.amount;
             }
             match confirmation_template(&posting).expect("template") {

@@ -347,6 +347,10 @@ pub fn build_ledger_template(
                 lines.debit(amount, AccountType::AmlHold);
                 lines.credit_optional(merchant_amount, AccountType::MerchantWallet);
                 lines.credit_optional(commission, AccountType::PlatformIncome);
+                if let Some(fee) = input.gateway_fee_amount.filter(|f| *f > Decimal::ZERO) {
+                    lines.debit_optional(fee, AccountType::GatewayFeeExpense);
+                    lines.credit_optional(fee, AccountType::GatewayFeeAccrual);
+                }
                 lines.finish("AML_RELEASE", "AML hold checker release", currency)
             } else {
                 let mut lines = Lines::new();
@@ -404,8 +408,13 @@ pub fn build_ledger_template(
             )
         }
         LedgerScenario::InternalConfirmation => {
+            let surcharge = match input.surcharge_amount {
+                Some(value) => require_non_negative(value, "Payer surcharge amount")?,
+                None => Decimal::ZERO,
+            };
+            let charged = amount + surcharge;
             let mut lines = Lines::new();
-            lines.debit(amount, AccountType::Treasury);
+            lines.debit(charged, AccountType::Treasury);
             lines.credit_optional(merchant_amount, AccountType::MerchantWallet);
             lines.credit_optional(commission, AccountType::PlatformIncome);
             lines.finish(

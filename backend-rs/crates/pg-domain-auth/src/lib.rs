@@ -45,18 +45,21 @@ pub mod error;
 pub mod mfa;
 pub mod principal;
 pub mod session;
+pub mod session_v2;
 pub mod throttle;
 
 pub use api_token::{
-    generate_api_token, hash_access_token, ip_allowed, ip_within_cidr, is_api_token,
-    plane_mismatch_error, token_matches_plane, ApiToken, ExecutionPlane, API_TOKEN_BYTES,
-    API_TOKEN_PAYLOAD_LEN, LIVE_TOKEN_PREFIX, SANDBOX_TOKEN_PREFIX,
+    generate_api_token, generate_api_token_v2, hash_access_token, hmac_api_token_secret,
+    ip_allowed, ip_within_cidr, is_api_token, plane_mismatch_error, token_matches_plane, ApiToken,
+    ApiTokenV2, ExecutionPlane, API_TOKEN_BYTES, API_TOKEN_PAYLOAD_LEN, API_TOKEN_V2_PUBLIC_ID_LEN,
+    LIVE_TOKEN_PREFIX, SANDBOX_TOKEN_PREFIX,
 };
 pub use authorities::{
     assert_authority, assert_grantable_authorities, assert_grantable_role,
-    assert_known_authorities, assert_known_token_scopes, build_ui_authorities_map,
-    effective_merchant_authorities, expand_legacy, has_authority, normalize_token_scopes,
-    parse_authorities, ui_projection, MerchantPrincipal, PrincipalKind, API_TOKEN_SCOPE_CATALOGUE,
+    assert_grantable_v2_token_scopes, assert_known_authorities, assert_known_token_scopes,
+    assert_known_v2_token_scopes, build_ui_authorities_map, effective_merchant_authorities,
+    expand_legacy, has_authority, normalize_token_scopes, parse_authorities, ui_projection,
+    MerchantPrincipal, PrincipalKind, API_TOKEN_SCOPE_CATALOGUE, API_TOKEN_V2_SCOPE_CATALOGUE,
     MERCHANT_AUTHORITY_CATALOGUE, MERCHANT_UI_PROJECTION, PRIVILEGED_MERCHANT_AUTHORITIES,
     TOKEN_SCOPE_ALIASES,
 };
@@ -85,6 +88,12 @@ pub use session::{
     mfa_key, session_key, sign_session, sign_session_at, verify_session,
     verify_session_for_channel, verify_session_with_cutoff, SessionClaims, VerifiedSession,
     SESSION_SIGNING_FAILED, SESSION_TOKEN_TYPE,
+};
+pub use session_v2::{
+    check_session_liveness, device_fingerprint_hash, sign_session_eddsa, verify_session_eddsa,
+    Ed25519SessionKeyPair, JsonWebKeySet, OkpJwk, RefreshFamilyState, RefreshRotationOutcome,
+    SessionLifecyclePolicy, SessionRotationStore, SessionVerifier, SessionVerifyMode,
+    DEFAULT_MERCHANT_IDLE_TIMEOUT_SECONDS, DEFAULT_STAFF_IDLE_TIMEOUT_SECONDS,
 };
 pub use throttle::{
     assert_not_throttled, decision, distinct_keys, login_check_keys, login_failure_keys,

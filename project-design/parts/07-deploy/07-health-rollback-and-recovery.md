@@ -6,24 +6,21 @@ confidence: high
 last_verified: 2026-11-12
 verified_against: 19d6a54+working-tree
 code:
-  - deploy/lib/healthVerifier.ts
-  - deploy/deploy.ts
-  - deploy/lib/sshRunner.ts
-  - deploy/DEPLOYMENT_GUIDE.md
-  - core-back/index.ts
-  - admin-back/index.ts
-  - merchant-back/index.ts
-  - checkout-back/index.ts
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/checkout-edge/src/**
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#52-core-back--admin-front-backup-management-api-contract
 tests:
-  - deploy/test/healthVerifierScale.test.ts
-  - deploy/test/pipeline.test.ts
-  - deploy/test/rollingDeploy.test.ts
-  - deploy/backup-daemon/test/restoreDrillRunner.test.ts
-  - deploy/test/security-regressions.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/backup-daemon-rs/tests/**
 gaps:
   - A single-node service restart is not zero-downtime; PM2 delete + start creates a gap and the deploy does not drain connections.
   - There is no automatic rollback after a failed batch or failed end-to-end verification.

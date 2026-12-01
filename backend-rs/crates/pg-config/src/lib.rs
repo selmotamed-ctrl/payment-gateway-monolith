@@ -13,11 +13,28 @@
 
 mod credentials;
 mod dotenv;
+pub mod flags;
 mod object_storage;
+pub mod policies;
+pub mod registry;
+pub mod sandbox_sync;
+pub mod workers;
 
 pub use credentials::{CredentialsDirectory, SecretValue};
 pub use dotenv::{parse_dotenv, DotenvError};
+pub use flags::{evaluate_flag, fnv1a32_utf16, FeatureFlag, FlagEvaluation, FlagRules};
 pub use object_storage::{ObjectStorageConfigError, ObjectStorageDaemonConfig};
+pub use policies::{
+    BusinessCalendar, CalendarDayKind, JurisdictionProfile, RetryPolicy, SlaPolicy,
+};
+pub use registry::{
+    ConfigDefinition, ConfigRegistry, ConfigReloadMode, ConfigScope, ConfigSensitivity,
+    ResolvedSetting, ScopedSettingValue,
+};
+pub use sandbox_sync::{
+    plan_sandbox_sync, SandboxSyncPlan, SANDBOX_SYNC_FORBIDDEN_TABLES, SANDBOX_SYNC_SAFE_TABLES,
+};
+pub use workers::{WorkerControl, WorkerHealthSnapshot, MONEY_CRITICAL_WORKERS};
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -1,7 +1,7 @@
 import { dc } from "@/utils/dc";
 import { ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgButton, PgTextField, PgStack} from "@pg/ui";
+import {PgAutocomplete, PgButton, PgTextField, PgStack, MetaPill} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
@@ -24,6 +24,8 @@ type AccessToken = {
     id: string;
     name: string;
     tokenPrefix: string;
+    tokenVersion?: number;
+    publicId?: string | null;
     scopes: string[];
     ipWhitelistEnabled: boolean;
     ipAllowlist: string[];
@@ -33,6 +35,16 @@ type AccessToken = {
     createdAt: string;
 };
 
+const AVAILABLE_SCOPES = [
+    "link:read",
+    "link:write",
+    "payment:read",
+    "payment:write",
+    "event:read",
+    "webhook:manage",
+    "report:read",
+];
+
 const DeveloperTokensPage = dc(() => {
     const { t } = useLocale();
     const rows = ref<AccessToken[]>([]);
@@ -41,7 +53,13 @@ const DeveloperTokensPage = dc(() => {
     const search = ref<string | null>(null);
 
     const createOpen = ref(false);
-    const form = ref({ name: "", scopes: "", ipWhitelistEnabled: false, ipAllowlist: "" });
+    const form = ref({
+        name: "",
+        scopes: ["link:read", "payment:read"] as string[],
+        tokenVersion: 2 as 1 | 2,
+        ipWhitelistEnabled: false,
+        ipAllowlist: "",
+    });
     const createdSecret = ref<string | null>(null);
     const actionLoading = ref(false);
     const formError = ref("");
@@ -85,10 +103,8 @@ const DeveloperTokensPage = dc(() => {
                 .filter((entry) => !!entry);
             const response = await api.post(urlsMap.tokensList, {
                 name: form.value.name,
-                scopes: form.value.scopes
-                    .split(",")
-                    .map((entry) => entry.trim())
-                    .filter((entry) => !!entry),
+                scopes: form.value.scopes,
+                tokenVersion: form.value.tokenVersion,
                 ...(form.value.ipWhitelistEnabled && cidrs.length ? { allowedCidrs: cidrs } : {}),
             });
             const payload = response.data?.data ?? response.data ?? {};
@@ -145,7 +161,14 @@ const DeveloperTokensPage = dc(() => {
         {
             key: "tokenPrefix",
             label: "Token Prefix",
-            Value: ({ row }: { row: AccessToken }) => <MonoRef value={row.tokenPrefix} truncate={14} />,
+            Value: ({ row }: { row: AccessToken }) => (
+                <ThemedView style={{ flexDirection: "row", gap: "6px", alignItems: "center" }}>
+                    <MonoRef value={row.publicId ?? row.tokenPrefix} truncate={16} />
+                    <MetaPill size="x-small" color={(row.tokenVersion ?? 1) === 2 ? "info" : "neutral"}>
+                        {`v${row.tokenVersion ?? 1}`}
+                    </MetaPill>
+                </ThemedView>
+            ),
         },
         { key: "scopes", label: "Scopes", value: (row) => (row.scopes ?? []).join(", ") },
         {
@@ -224,7 +247,7 @@ const DeveloperTokensPage = dc(() => {
                         <PgButton
                             variant="tonal"
                             onClick={() => {
-                                form.value = { name: "", scopes: "", ipWhitelistEnabled: false, ipAllowlist: "" };
+                                form.value = { name: "", scopes: ["link:read", "payment:read"], tokenVersion: 2, ipWhitelistEnabled: false, ipAllowlist: "" };
                                 formError.value = "";
                                 createOpen.value = true;
                             }}
@@ -282,10 +305,24 @@ const DeveloperTokensPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
-                    <FormField label={t("Scopes")} hint={t("Comma separated, e.g. links.create,payments.read.")}>
-                        <PgTextField
+                    <FormField label={t("Token Format")} required>
+                        <PgAutocomplete
+                            modelValue={String(form.value.tokenVersion)}
+                            onUpdate:modelValue={(v: string) => (form.value.tokenVersion = v === "1" ? 1 : 2)}
+                            items={[
+                                { title: t("v2 — Scoped Public ID + HMAC (Recommended)"), value: "2" },
+                                { title: t("v1 — Legacy SHA-256"), value: "1" },
+                            ]}
+                            hideDetails
+                        />
+                    </FormField>
+                    <FormField label={t("Scopes")} required>
+                        <PgAutocomplete
                             modelValue={form.value.scopes}
-                            onUpdate:modelValue={(v: string) => (form.value.scopes = v)}
+                            onUpdate:modelValue={(v: string[]) => (form.value.scopes = v)}
+                            items={AVAILABLE_SCOPES}
+                            multiple
+                            chips
                             hideDetails
                         />
                     </FormField>

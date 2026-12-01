@@ -6,19 +6,18 @@ confidence: high
 last_verified: 2026-11-24
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/index.ts
-  - core-back/api/**
-  - core-back/engine/**
-  - admin-back/index.ts
-  - merchant-back/index.ts
-  - checkout-back/index.ts
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/checkout-edge/src/**
   - admin-front/package.json
   - merchant-front/package.json
   - checkout-front/package.json
-  - fake-rails-back/index.ts
+  - backend-rs/bins/fake-rails-rs/src/**
   - fake-rails-front/package.json
-  - deploy/deploy.env.example
-  - deploy/lib/configSchema.ts
+  - backend-rs/crates/pg-deploy-config/tests/fixtures/deploy.env.example
+  - backend-rs/crates/pg-deploy-config/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#1-executive-summary-and-architectural-vision
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#2-zero-trust-7-service-split-architecture-mtls--reverse-proxy-topology
@@ -30,12 +29,14 @@ design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#1-executive-summary--architectural-philosophy
 tests:
-  - core-back/test/phase1-mtls-and-schema.test.ts
-  - core-back/test/exhaustive/05-api-matrix/mtls-channel-isolation.test.ts
-  - admin-back/test/env-isolation.test.ts
-  - merchant-back/test/env-isolation.test.ts
-  - checkout-back/test/env-isolation.test.ts
-  - deploy/test/hostPlanner.test.ts
+  - backend-rs/bins/core-rs/tests/migrate_pg.rs
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/checkout-edge/tests/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
 gaps:
   - Voucher Provider Management System is not implemented.
   - The admin guide v2 content (14 books/137 articles) is implemented; the merchant and checkout help centers remain separate content domains.

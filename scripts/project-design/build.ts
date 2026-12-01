@@ -250,17 +250,17 @@ const renderIndex = (): string => {
 };
 
 const blueprintGroups: Array<{ path: string; ids: string[] }> = [
-  { path: "core-back/blueprint.md", ids: ["core.foundations", "core.api", "core.engine", "core.ledger", "core.governance", "core.workers", "core.storage", "core.data", "core.search", "core.backup", "core.seeder", "core.tests"] },
-  { path: "admin-back/blueprint.md", ids: ["edge.shared", "edge.admin"] },
-  { path: "merchant-back/blueprint.md", ids: ["edge.shared", "edge.merchant"] },
-  { path: "checkout-back/blueprint.md", ids: ["edge.shared", "edge.checkout"] },
+  { path: "backend-rs/bins/core-rs/blueprint.md", ids: ["core.foundations", "core.api", "core.engine", "core.ledger", "core.governance", "core.workers", "core.storage", "core.data", "core.search", "core.backup", "core.seeder", "core.tests"] },
+  { path: "backend-rs/bins/admin-edge/blueprint.md", ids: ["edge.shared", "edge.admin"] },
+  { path: "backend-rs/bins/merchant-edge/blueprint.md", ids: ["edge.shared", "edge.merchant"] },
+  { path: "backend-rs/bins/checkout-edge/blueprint.md", ids: ["edge.shared", "edge.checkout"] },
   { path: "admin-front/blueprint.md", ids: ["admin-ui.system", "admin-ui.routes", "admin-ui.tables", "admin-ui.guide", "admin-ui.help", "admin-ui.operations"] },
   { path: "merchant-front/blueprint.md", ids: ["merchant-ui.portal", "merchant-ui.guide"] },
   { path: "checkout-front/blueprint.md", ids: ["checkout-ui.flow", "checkout-ui.help"] },
-  { path: "fake-rails-back/blueprint.md", ids: ["fake-rails.backend", "fake-rails.protocol", "fake-rails.chaos", "fake-rails.integration"] },
+  { path: "backend-rs/bins/fake-rails-rs/blueprint.md", ids: ["fake-rails.backend", "fake-rails.protocol", "fake-rails.chaos", "fake-rails.integration"] },
   { path: "fake-rails-front/blueprint.md", ids: ["fake-rails.chaos", "fake-rails.integration"] },
-  { path: "deploy/blueprint.md", ids: ["deploy.topology", "deploy.planner", "deploy.pki", "deploy.firewall", "deploy.pipeline", "deploy.storage", "deploy.backup", "deploy.health", "deploy.codespaces"] },
-  { path: "deploy/backup-daemon/blueprint.md", ids: ["deploy.backup"] },
+  { path: "backend-rs/bins/pgctl/blueprint.md", ids: ["deploy.topology", "deploy.planner", "deploy.pki", "deploy.firewall", "deploy.pipeline", "deploy.storage", "deploy.backup", "deploy.health", "deploy.codespaces"] },
+  { path: "backend-rs/bins/backup-daemon-rs/blueprint.md", ids: ["deploy.backup"] },
 ];
 
 const stripLeadingTitle = (body: string): string =>
@@ -293,30 +293,35 @@ const renderBlueprint = (blueprint: { path: string; ids: string[] }): string => 
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 
 const renderSchemaCatalog = (): string => {
-  const schema = read("core-back/prisma/schema.prisma");
-  const models = [...schema.matchAll(/^model\s+(\w+)\s*\{/gm)].map((match) => match[1]!);
-  const enums = [...schema.matchAll(/^enum\s+(\w+)\s*\{/gm)].map((match) => match[1]!);
-  const migrations = readdirSync(join(ROOT, "core-back/prisma/migrations"), { withFileTypes: true })
+  const catalog = JSON.parse(read("backend-rs/db/report-schema-catalog.json")) as {
+    schemaVersion?: number;
+    models: Array<{ name: string; table: string }>;
+    enums: Array<{ name: string }>;
+  };
+  const metaRs = read("backend-rs/crates/pg-types/src/generated/meta.rs");
+  const versionMatch = /REQUIRED_SCHEMA_VERSION:\s*u32\s*=\s*(\d+)/.exec(metaRs);
+  const schemaVersion = versionMatch?.[1] ?? String(catalog.schemaVersion ?? "unknown");
+  const migrations = readdirSync(join(ROOT, "backend-rs/db/migrations"), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
   const lines = [
     "# Schema Catalog",
     "",
-    generatedHeader("core-back/prisma/schema.prisma").trim(),
+    generatedHeader("backend-rs/db/report-schema-catalog.json, backend-rs/db/schema-snapshot.sql").trim(),
     "",
-    `- Models: **${models.length}**`,
-    `- Enums: **${enums.length}**`,
-    `- Schema version: **${read("core-back/prisma/schemaVersion.ts").match(/=\s*(\d+)/)?.[1] ?? "unknown"}**`,
+    `- Models: **${catalog.models.length}**`,
+    `- Enums: **${catalog.enums.length}**`,
+    `- Schema version: **${schemaVersion}**`,
     `- Migrations: **${migrations.length}**`,
     "",
     "## Models",
     "",
-    ...models.map((model) => `- \`${model}\``),
+    ...catalog.models.map((model) => `- \`${model.name}\` (\`${model.table}\`)`),
     "",
     "## Enums",
     "",
-    ...enums.map((name) => `- \`${name}\``),
+    ...catalog.enums.map((entry) => `- \`${entry.name}\``),
     "",
     "## Migrations",
     "",
@@ -327,20 +332,20 @@ const renderSchemaCatalog = (): string => {
 };
 
 const renderMigrationCatalog = (): string => {
-  const migrations = readdirSync(join(ROOT, "core-back/prisma/migrations"), { withFileTypes: true })
+  const migrations = readdirSync(join(ROOT, "backend-rs/db/migrations"), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
   const lines = [
     "# Migration Catalog",
     "",
-    generatedHeader("core-back/prisma/migrations/**").trim(),
+    generatedHeader("backend-rs/db/migrations/**").trim(),
     "",
     "| Migration | Lines | First comment |",
     "| :--- | ---: | :--- |",
   ];
   for (const migration of migrations) {
-    const path = join(ROOT, "core-back/prisma/migrations", migration, "migration.sql");
+    const path = join(ROOT, "backend-rs/db/migrations", migration, "migration.sql");
     if (!existsSync(path)) continue;
     const sql = readFileSync(path, "utf8");
     const firstComment = sql.split("\n").find((line) => line.trim().startsWith("--"))?.replace(/^--\s*/, "") ?? "";
@@ -350,47 +355,39 @@ const renderMigrationCatalog = (): string => {
   return lines.join("\n");
 };
 
-const routeFiles = [
-  "core-back/api/internal/admin.ts",
-  "core-back/api/internal/merchant.ts",
-  "core-back/api/internal/checkout.ts",
-  "core-back/api/internal/backups.ts",
-  "core-back/api/internal/index.ts",
-  "core-back/api/index.ts",
-  "admin-back/api/protected/index.ts",
-  "admin-back/api/protected/backups.ts",
-  "admin-back/api/protected/search.ts",
-  "merchant-back/api/index.ts",
-  "merchant-back/api/external/index.ts",
-  "checkout-back/api/index.ts",
-  "checkout-back/api/public/pay.ts",
-  "checkout-back/api/public/return.ts",
-  "checkout-back/api/public/inbound.ts",
-  "fake-rails-back/api/index.ts",
-];
-
 const renderRouteMatrix = (): string => {
   const lines = [
     "# API Route Matrix",
     "",
-    generatedHeader("core-back/api/**, admin-back/api/**, merchant-back/api/**, checkout-back/api/**, fake-rails-back/api/**").trim(),
+    generatedHeader("backend-rs/bins/core-rs/routes-policy.json, backend-rs/tests/golden-vectors/route-inventory/edge-routes.json").trim(),
     "",
-    "| File | Line | Method | Path |",
-    "| :--- | ---: | :--- | :--- |",
+    "| Surface | Channel / Service | Method | Path |",
+    "| :--- | :--- | :--- | :--- |",
   ];
-  const routePattern = /\.(get|post|put|patch|delete|all|use)\(\s*["'`]([^"'`]+)["'`]/g;
-  for (const file of routeFiles) {
-    const path = join(ROOT, file);
-    if (!existsSync(path)) continue;
-    const source = readFileSync(path, "utf8");
-    const sourceLines = source.split("\n");
-    for (let index = 0; index < sourceLines.length; index += 1) {
-      const line = sourceLines[index]!;
-      routePattern.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = routePattern.exec(line))) {
-        lines.push(`| \`${file}\` | ${index + 1} | \`${match[1]!.toUpperCase()}\` | \`${match[2]}\` |`);
-      }
+  const coreRoutes = JSON.parse(read("backend-rs/bins/core-rs/routes-policy.json")) as Array<{
+    method: string;
+    path: string;
+    channel: string;
+  }>;
+  for (const route of coreRoutes) {
+    lines.push(`| \`core-rs\` | \`${route.channel}\` | \`${route.method.toUpperCase()}\` | \`${route.path}\` |`);
+  }
+  const edgeInventoryPath = "backend-rs/tests/golden-vectors/route-inventory/edge-routes.json";
+  if (existsSync(join(ROOT, edgeInventoryPath))) {
+    const serviceAlias: Record<string, string> = {
+      "admin-back": "admin-edge",
+      "merchant-back": "merchant-edge",
+      "checkout-back": "checkout-edge",
+      "fake-rails-back": "fake-rails-rs",
+    };
+    const edgeData = JSON.parse(read(edgeInventoryPath)) as Array<{
+      method: string;
+      fullPath: string;
+      service: string;
+    }>;
+    for (const route of edgeData) {
+      const svc = serviceAlias[route.service] ?? route.service;
+      lines.push(`| \`edge\` | \`${svc}\` | \`${route.method.toUpperCase()}\` | \`${route.fullPath}\` |`);
     }
   }
   lines.push("");
@@ -401,44 +398,52 @@ const renderEnvMatrix = (): string => {
   const lines = [
     "# Environment and Configuration Matrix",
     "",
-    generatedHeader("deploy/deploy.env.example, core-back/lib/env/index.ts, edge env schemas, backup-daemon config").trim(),
+    generatedHeader("backend-rs/crates/pg-deploy-config/tests/fixtures/deploy.env.example, backend-rs/bins/*/src/config.rs, backend-rs/crates/pg-deploy-config/src/").trim(),
     "",
     "| Source | Key |",
     "| :--- | :--- |",
   ];
-  const envExample = read("deploy/deploy.env.example");
+  const envExample = read("backend-rs/crates/pg-deploy-config/tests/fixtures/deploy.env.example");
   for (const line of envExample.split("\n")) {
     const match = /^([A-Z][A-Z0-9_]+)=/.exec(line.trim());
-    if (match) lines.push(`| \`deploy/deploy.env.example\` | \`${match[1]}\` |`);
+    if (match) lines.push(`| \`deploy.env.example\` | \`${match[1]}\` |`);
   }
-  const envSchemas = [
-    "core-back/lib/env/index.ts",
-    "admin-back/lib/env/index.ts",
-    "merchant-back/lib/env/index.ts",
-    "checkout-back/lib/env/index.ts",
-    "deploy/backup-daemon/src/config.ts",
-    "fake-rails-back/lib/env/index.ts",
+  const configFiles = [
+    "backend-rs/bins/core-rs/src/config.rs",
+    "backend-rs/bins/backup-daemon-rs/src/config.rs",
+    "backend-rs/bins/object-storage-daemon-rs/src/config.rs",
+    "backend-rs/bins/fake-rails-rs/src/config.rs",
+    "backend-rs/crates/pg-edge/src/env.rs",
   ];
-  for (const file of envSchemas) {
+  for (const file of configFiles) {
     const path = join(ROOT, file);
     if (!existsSync(path)) continue;
     const source = readFileSync(path, "utf8");
-    for (const match of source.matchAll(/^\s{2}([A-Z][A-Z0-9_]+):/gm)) {
-      lines.push(`| \`${file}\` | \`${match[1]}\` |`);
+    const keys = new Set<string>();
+    for (const match of source.matchAll(/["']([A-Z][A-Z0-9_]{2,})["']/g)) {
+      keys.add(match[1]!);
+    }
+    for (const key of [...keys].sort()) {
+      lines.push(`| \`${file}\` | \`${key}\` |`);
     }
   }
   lines.push("");
   return lines.join("\n");
 };
 
-const testRoots = [
-  "core-back/test",
-  "admin-back/test",
-  "merchant-back/test",
-  "checkout-back/test",
-  "fake-rails-back/test",
-  "deploy/test",
-  "deploy/backup-daemon/test",
+const rustTestRoots = [
+  "backend-rs/crates",
+  "backend-rs/bins",
+];
+
+const tsTestRoots = [
+  "packages/ui/test",
+  "admin-front/src",
+  "merchant-front/src",
+  "checkout-front/src",
+  "fake-rails-front/src",
+  "companion-app",
+  "uat-studio/test",
   "tests/e2e",
   "tests/e2e-live",
   "tests/unit",
@@ -448,17 +453,28 @@ const renderTestInventory = (): string => {
   const lines = [
     "# Test Inventory",
     "",
-    generatedHeader("test files").trim(),
+    generatedHeader("Rust test files & TypeScript frontend/E2E test files").trim(),
     "",
     "| File | Lines | Literal test declarations |",
     "| :--- | ---: | ---: |",
   ];
   let totalFiles = 0;
   let totalTests = 0;
-  for (const root of testRoots) {
+  for (const root of rustTestRoots) {
+    for (const file of walk(join(ROOT, root), ".rs")) {
+      const source = readFileSync(file, "utf8");
+      const count = (source.match(/#\[(?:tokio::)?test\b/g) ?? []).length;
+      if (count === 0 && !file.includes("/tests/")) continue;
+      totalFiles += 1;
+      totalTests += count;
+      lines.push(`| \`${relative(ROOT, file).split(sep).join("/")}\` | ${source.split("\n").length} | ${count} |`);
+    }
+  }
+  for (const root of tsTestRoots) {
     for (const file of walk(join(ROOT, root), ".ts")) {
       const source = readFileSync(file, "utf8");
       const count = (source.match(/\b(?:test|it)\s*\(/g) ?? []).length;
+      if (count === 0 && !file.endsWith(".test.ts") && !file.endsWith(".spec.ts")) continue;
       totalFiles += 1;
       totalTests += count;
       lines.push(`| \`${relative(ROOT, file).split(sep).join("/")}\` | ${source.split("\n").length} | ${count} |`);

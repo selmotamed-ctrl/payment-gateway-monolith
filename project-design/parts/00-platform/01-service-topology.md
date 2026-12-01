@@ -6,21 +6,21 @@ confidence: high
 last_verified: 2026-11-13
 verified_against: d695518+working-tree
 code:
-  - core-back/lib/executionPlane.ts
-  - core-back/index.ts
-  - core-back/api/index.ts
-  - admin-back/index.ts
-  - admin-back/lib/env/index.ts
-  - admin-back/lib/coreInternalClient.ts
-  - merchant-back/index.ts
-  - checkout-back/index.ts
-  - checkout-back/api/public/inbound.ts
-  - checkout-back/api/public/pay.ts
-  - core-back/lib/storageEngine/index.ts
-  - fake-rails-back/index.ts
-  - deploy/deploy.env.example
-  - deploy/lib/configSchema.ts
-  - deploy/lib/hostPlanner.ts
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/bins/core-rs/src/**
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/crates/pg-edge/src/**
+  - backend-rs/crates/pg-upstream/src/**
+  - backend-rs/bins/merchant-edge/src/**
+  - backend-rs/bins/checkout-edge/src/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/crates/pg-deploy-config/tests/fixtures/deploy.env.example
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#2-zero-trust-7-service-split-architecture-mtls--reverse-proxy-topology
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#1-executive-summary-and-architectural-vision
@@ -29,14 +29,13 @@ design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#11-high-level-system--storage-topology-diagram
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#62-edge-to-core-mtls-upstream-load-balancer--health-failover-admin-back-merchant-back-checkout-back
 tests:
-  - core-back/test/sandboxPlane.test.ts
-  - core-back/test/exhaustive/05-api-matrix/mtls-channel-isolation.test.ts
-  - admin-back/test/mtls-client.test.ts
-  - merchant-back/test/mtls-client.test.ts
-  - checkout-back/test/mtls-client.test.ts
-  - checkout-back/test/checkout-zero-trust.test.ts
-  - deploy/test/hostPlanner.test.ts
-  - deploy/test/pipeline.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/checkout-edge/tests/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
 gaps:
   - Multi-host deployment and rolling failover are not verified against production-shaped hosts.
   - PostgreSQL/Redis storage mTLS is generated but not consumed by the storage configuration.

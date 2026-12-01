@@ -6,16 +6,15 @@ confidence: high
 last_verified: 2026-11-03
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/engine/specImporter/**
-  - core-back/api/internal/admin.ts
+  - backend-rs/crates/pg-spec-importer/src/**
+  - backend-rs/bins/core-rs/src/routes/**
   - admin-front/src/pages/gateways/ai-import/index.tsx
 design_sources:
   - design/08-ai-onboarding/smart_ai_rail_and_voucher_onboarding_plan.md
   - design/09-voucher-system-external/Voucher-Provider-Management-System-Technical-Design.md
   - design/09-voucher-system-external/voucher-system-raw-design.md
 tests:
-  - core-back/test/spec-importer.test.ts
-  - core-back/test/spec-materializer.test.ts
+  - backend-rs/crates/pg-spec-importer/tests/**
 gaps:
   - The payment-gateway half is implemented; the voucher-provider half is absent.
   - No voucher spec schema, validator, simulator, materializer, transcript or UI exists.

@@ -14,15 +14,15 @@ code:
   - scripts/codespaces-start.sh
   - scripts/codespaces-smoke.ts
   - scripts/deploy-localhost.sh
-  - core-back/prisma/seedFakeRails.ts
-  - core-back/scripts/create-dev-users.ts
+  - backend-rs/bins/core-rs/src/seed/**
+  - backend-rs/bins/core-rs/src/cli/**
   - fake-rails-front/vite.config.ts
   - .github/workflows/ci.yml
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md
 tests:
   - scripts/codespaces-smoke.ts
-  - core-back/test/engine/multipart-and-content-type.test.ts
+  - backend-rs/bins/core-rs/tests/**
   - .github/workflows/ci.yml
 gaps:
   - The dev container itself (image build, compose services, port forwarding) has only been statically validated in CI; it was not exercised inside a real Codespace by the authors of this part (TRACKER GAP-079).

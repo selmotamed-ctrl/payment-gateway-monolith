@@ -1199,6 +1199,8 @@ pub fn detect_statement_row_type(raw: Option<&str>) -> &'static str {
 pub enum StatementFormat {
     Csv,
     Json,
+    Mt940,
+    Camt053,
     Xlsx,
 }
 
@@ -1496,6 +1498,30 @@ fn record_rows(
                 })
                 .collect())
         }
+        StatementFormat::Mt940 => {
+            let text = String::from_utf8_lossy(content);
+            let stmt = pg_domain_recon::parse_mt940(&text).map_err(|error| {
+                ApiError::new(
+                    400,
+                    "STATEMENT_PARSE_FAILED",
+                    "MT940 statement could not be parsed",
+                )
+                .with_details(json!({ "reason": error.to_string() }))
+            })?;
+            Ok(statement_lines_to_maps(&stmt.lines))
+        }
+        StatementFormat::Camt053 => {
+            let text = String::from_utf8_lossy(content);
+            let lines = pg_domain_recon::parse_camt053(&text).map_err(|error| {
+                ApiError::new(
+                    400,
+                    "STATEMENT_PARSE_FAILED",
+                    "ISO 20022 camt.053 XML statement could not be parsed",
+                )
+                .with_details(json!({ "reason": error.to_string() }))
+            })?;
+            Ok(statement_lines_to_maps(&lines))
+        }
         StatementFormat::Json => {
             let text = String::from_utf8_lossy(content);
             let parsed: Value = serde_json::from_str(&text).map_err(|error| {
@@ -1534,6 +1560,43 @@ fn record_rows(
                 .collect())
         }
     }
+}
+
+fn statement_lines_to_maps(lines: &[pg_domain_recon::StatementLine]) -> Vec<Map<String, Value>> {
+    lines
+        .iter()
+        .map(|line| {
+            let mut map = Map::new();
+            if let Some(our_ref) = &line.our_reference {
+                map.insert("ourReference".to_owned(), Value::String(our_ref.clone()));
+            }
+            if let Some(prov_ref) = &line.provider_reference {
+                map.insert(
+                    "providerReference".to_owned(),
+                    Value::String(prov_ref.clone()),
+                );
+            }
+            if let Some(batch_ref) = &line.batch_reference {
+                map.insert(
+                    "batchReference".to_owned(),
+                    Value::String(batch_ref.clone()),
+                );
+            }
+            map.insert("amount".to_owned(), Value::String(line.amount.to_string()));
+            map.insert("fee".to_owned(), Value::String(line.fee.to_string()));
+            if let Some(ccy) = &line.currency {
+                map.insert("currency".to_owned(), Value::String(ccy.clone()));
+            }
+            if let Some(dt) = line.occurred_on {
+                map.insert("occurredAt".to_owned(), Value::String(dt.to_string()));
+            }
+            map.insert(
+                "type".to_owned(),
+                Value::String(line.row_type.as_str().to_owned()),
+            );
+            map
+        })
+        .collect()
 }
 
 /// `logicalValue`: the mapped column when present, else the logical name.

@@ -191,10 +191,26 @@ impl MigrationHistory {
         })
     }
 
-    /// The history shipped in `backend-rs/db/migrations`, or `PG_MIGRATIONS_DIR`.
+    /// Resolve a subdirectory or file under the shipped `db/` tree.
     ///
-    /// The compile-time path is correct for a source checkout and for tests. A packaged release
-    /// must either keep the same relative layout or pass `--dir`/`PG_MIGRATIONS_DIR`.
+    /// Order: `<exe_dir>/../share/db/<rel>` (for packaged releases), then the compile-time
+    /// `backend-rs/db/<rel>` path (for source checkouts and tests).
+    #[must_use]
+    pub fn resolve_db_subpath(rel: &str) -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(bin_dir) = exe.parent() {
+                let packaged = bin_dir.join("../share/db").join(rel);
+                if packaged.exists() {
+                    return packaged;
+                }
+            }
+        }
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../db")
+            .join(rel)
+    }
+
+    /// The history shipped in `backend-rs/db/migrations`, `share/db/migrations`, or `PG_MIGRATIONS_DIR`.
     #[must_use]
     pub fn default_dir() -> PathBuf {
         if let Ok(dir) = std::env::var(MIGRATIONS_DIR_ENV) {
@@ -202,7 +218,7 @@ impl MigrationHistory {
                 return PathBuf::from(dir);
             }
         }
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../db/migrations")
+        Self::resolve_db_subpath("migrations")
     }
 
     /// Load the default history.
@@ -436,8 +452,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            53,
-            "53 migrations imported (52 Prisma-derived + the Rust-only retention purge)"
+            55,
+            "55 migrations imported (52 Prisma-derived + retention + integrity + evolution v2 + concurrent indexes)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -445,7 +461,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261130140000_db_integrity_hardening")
+            Some("20261201090100_evolution_v2_concurrent_indexes")
         );
         let mut names = history.names();
         let sorted = {
@@ -467,28 +483,8 @@ mod tests {
     }
 
     #[test]
-    fn imported_bytes_match_the_typescript_tree() {
+    fn imported_migrations_match_manifest() {
         let history = history();
-        let ts_dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core-back/prisma/migrations");
-        if !ts_dir.is_dir() {
-            // A packaged release does not carry the TypeScript workspace.
-            return;
-        }
-        for migration in &history.migrations {
-            let ts_path = ts_dir.join(&migration.name).join(MIGRATION_SCRIPT_FILENAME);
-            // The retention purge is a Rust-only migration (S-DB-02); it has no TS counterpart.
-            if !ts_path.exists() {
-                continue;
-            }
-            let ts_sql = std::fs::read_to_string(&ts_path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", ts_path.display()));
-            assert_eq!(
-                migration.sql, ts_sql,
-                "{} must be imported verbatim",
-                migration.name
-            );
-        }
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db/migrations.sha256");
         assert_eq!(
             history.verify_manifest(&manifest).expect("manifest"),

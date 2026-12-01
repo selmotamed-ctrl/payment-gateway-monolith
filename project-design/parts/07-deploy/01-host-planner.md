@@ -6,22 +6,19 @@ confidence: high
 last_verified: 2026-11-05
 verified_against: 5a24f6f+working-tree
 code:
-  - deploy/test-matrix/gates.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/lib/configSchema.ts
-  - deploy/deploy.ts
-  - deploy/lib/firewallConfigurator.ts
+  - backend-rs/bins/pgctl/src/lab/**
+  - backend-rs/tools/lab/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/bins/pgctl/src/**
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#2-complete-deploy-directory-structure
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#6-segment-5--horizontal-node-scaling--multi-host-storage-orchestration-in-deploydeployenv--deploydeployts
 tests:
-  - deploy/test/testMatrix.test.ts
-  - deploy/test/hostPlanner.test.ts
-  - deploy/test/hostPlannerScale.test.ts
-  - deploy/test/configScale.test.ts
-  - deploy/test/exhaustive-deploy-matrix.test.ts
-  - deploy/test/rollingDeploy.test.ts
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
 gaps:
   - Remote Nginx upstreams assume every edge backend binds its private IP and the LAN firewall allows the backend port.
   - Storage nodes are listed in the rendered topology even when their management flag is disabled, so the map can imply a managed role that the run will not touch.

@@ -6,33 +6,29 @@ confidence: high
 last_verified: 2026-11-26
 verified_against: efb90c8+working-tree
 code:
-  - core-back/prisma/seedFakeRails.ts
-  - core-back/engine/apiConsumer/fakeRailsAllowlist.ts
-  - core-back/engine/apiConsumer/ApiConsumer.ts
-  - core-back/engine/flow/StepExecutor.ts
-  - core-back/engine/runtime/flowProvider.ts
-  - fake-rails-back/api/rails/common.ts
+  - backend-rs/bins/core-rs/src/seed/**
+  - backend-rs/crates/pg-egress/src/**
+  - backend-rs/crates/pg-flow-engine/src/**
+  - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/bins/fake-rails-rs/src/**
   - scripts/codespaces-smoke.ts
-  - core-back/prisma/syntheticSeeder/SeederSafetyGate.ts
-  - core-back/prisma/syntheticSeeder/sync/fakeRailsBulkSyncClient.ts
-  - deploy/lib/configSchema.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/lib/pkiManager.ts
-  - deploy/lib/firewallConfigurator.ts
-  - deploy/deploy.ts
-  - deploy/templates/nginx.fakerails.conf.tpl
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/pki/**
+  - backend-rs/bins/pgctl/src/**
   - checkout-front/src/components/renderers/EmbeddedWidgetRenderer.tsx
 design_sources:
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#2-deployment-engine-integration-production-guardrails
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#2-3-scoped-ssrf-tls-allowlist-in-core-back-for-fake-rails
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#7-core-back-pre-seeded-fake-gateway-blueprints-seedfakerails-ts
 tests:
-  - core-back/test/fake-rails-allowlist.test.ts
-  - core-back/test/exhaustive/10-seeder-and-deploy/synthetic-seeder-safety-and-audit.test.ts
-  - deploy/test/fakeRails.test.ts
-  - deploy/test/exhaustive-deploy-matrix.test.ts
-  - core-back/test/security-regressions/m10-ssrf.test.ts
-  - core-back/test/engine/multipart-and-content-type.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-guard/tests/**
   - scripts/codespaces-smoke.ts
 gaps:
   - Only 13 of the 20 fake descriptors have seeded core gateways.

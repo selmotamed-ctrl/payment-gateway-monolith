@@ -179,6 +179,33 @@ async fn resolve_adjustment_merchant_id(
     Ok(owner.and_then(|owner| Uuid::parse_str(&owner).ok()))
 }
 
+/// Proportional 4-dp platform commission reversal on a partial or full refund (`E-F13`).
+///
+/// Full refunds (`refund_amount >= refundable_gross`) reverse up to the entire commission;
+/// partial refunds round `total_commission * refund_amount / refundable_gross` with `HALF_UP` to
+/// 4 decimal places (`RoundingStrategy::MidpointAwayFromZero`), capped cleanly at both
+/// `total_commission` and `refund_amount`.
+#[must_use]
+pub(crate) fn proportional_refund_commission(
+    total_commission: Decimal,
+    refund_amount: Decimal,
+    refundable_gross: Decimal,
+) -> Decimal {
+    if total_commission <= Decimal::ZERO
+        || refund_amount <= Decimal::ZERO
+        || refundable_gross <= Decimal::ZERO
+    {
+        return Decimal::ZERO;
+    }
+    if refund_amount >= refundable_gross {
+        return total_commission.min(refund_amount);
+    }
+    ((total_commission * refund_amount) / refundable_gross)
+        .round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)
+        .min(total_commission)
+        .min(refund_amount)
+}
+
 /// `sumGovernanceRefunds`: the refunds of an attempt in the given states.
 pub async fn sum_governance_refunds(
     connection: &mut PgConnection,
@@ -1037,7 +1064,11 @@ pub async fn claim_refund_adjustment(
         == Some("MERCHANT_WALLET")
     {
         let commission = if adjustment.reverse_commission {
-            attempt.platform_commission_amount.min(amount)
+            proportional_refund_commission(
+                attempt.platform_commission_amount,
+                amount,
+                refundable_amount,
+            )
         } else {
             Decimal::ZERO
         };
@@ -1196,8 +1227,12 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
     let merchant_id = resolve_adjustment_merchant_id(connection, &adjustment)
         .await?
         .unwrap_or(claim.merchant_id);
+    let refundable_gross = attempt
+        .settled_amount
+        .unwrap_or(attempt.total_charged_amount);
+    let is_partial_refund = amount < refundable_gross;
     let commission = if adjustment.reverse_commission {
-        attempt.platform_commission_amount.min(amount)
+        proportional_refund_commission(attempt.platform_commission_amount, amount, refundable_gross)
     } else {
         Decimal::ZERO
     };
@@ -1225,6 +1260,8 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
             None,
             "SUSPENSE_REFUND".to_owned(),
         )
+    } else if is_partial_refund && scenario == LedgerScenario::FullRefund {
+        (scenario, stage, "PARTIAL_REFUND".to_owned())
     } else {
         (scenario, stage, label.to_owned())
     };
@@ -2382,6 +2419,10 @@ async fn execute_aml_case(
                         Some(currency.as_str()),
                     )
                     .await?;
+                    let gateway_fee_amount = attempt
+                        .fee_accrual()
+                        .then_some(attempt.gateway_fee_amount)
+                        .flatten();
                     let mut journal = match action {
                         pg_domain_gov::AmlCaseAction::Release => build_ledger_template(
                             LedgerScenario::AmlHoldAndRelease,
@@ -2389,6 +2430,7 @@ async fn execute_aml_case(
                                 amount: amounts.amount,
                                 commission_amount: Some(amounts.commission),
                                 merchant_amount: Some(amounts.merchant_amount),
+                                gateway_fee_amount,
                                 stage: Some(LedgerScenarioStage::Release),
                                 ..TemplateInput::default()
                             },
@@ -4069,5 +4111,42 @@ mod tests {
             dry_run: true,
         };
         assert_eq!(untouched.available_after_netting(), dec("100"));
+    }
+
+    #[test]
+    fn partial_refund_commission_splits_with_4dp_half_up_rounding() {
+        // 30.0000 commission on 100.0000 gross; partial refund of 33.3333 => 9.99999 => 10.0000
+        assert_eq!(
+            proportional_refund_commission(dec("30.0000"), dec("33.3333"), dec("100.0000")),
+            dec("10.0000")
+        );
+        // 1.0005 commission on 3.0000 gross, refund 1.0000 => 0.3335
+        assert_eq!(
+            proportional_refund_commission(dec("1.0005"), dec("1.0000"), dec("3.0000")),
+            dec("0.3335")
+        );
+        // Full refund returns full commission
+        assert_eq!(
+            proportional_refund_commission(dec("3.0000"), dec("100.0000"), dec("100.0000")),
+            dec("3.0000")
+        );
+    }
+
+    #[test]
+    fn aml_release_includes_fee_accrual_legs_when_present() {
+        let template = build_ledger_template(
+            LedgerScenario::AmlHoldAndRelease,
+            &TemplateInput {
+                amount: dec("100.0000"),
+                commission_amount: Some(dec("3.0000")),
+                merchant_amount: Some(dec("97.0000")),
+                gateway_fee_amount: Some(dec("1.2500")),
+                stage: Some(LedgerScenarioStage::Release),
+                ..TemplateInput::default()
+            },
+            "LYD",
+        )
+        .expect("balanced release with fee accrual");
+        assert_eq!(template.lines.len(), 5);
     }
 }

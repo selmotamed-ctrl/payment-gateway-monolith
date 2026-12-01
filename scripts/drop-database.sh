@@ -6,8 +6,8 @@
 #   ./scripts/drop-database.sh --yes           # no prompt
 #   ./scripts/drop-database.sh --yes pg_audit_db pg_logs_db
 #
-# The database name defaults to PG_DB_NAME in deploy/deploy.env, the port to
-# DB_PORT (5432) and the PostgreSQL version to PG_VERSION (18). It connects as
+# The database name defaults to `pgctl.toml` / `$PG_DB_NAME` (default `payment_gateway_prod`),
+# the port to `$PG_PORT` (default `5432`) and PostgreSQL version to 18. It connects as
 # the postgres superuser through sudo/runuser (peer auth) and uses
 # DROP DATABASE ... WITH (FORCE), which terminates any open sessions.
 #
@@ -17,24 +17,28 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEPLOY_ENV_FILE="${DEPLOY_ENV_FILE:-$ROOT/deploy/deploy.env}"
+PGCTL_TOML="${PGCTL_CONFIG:-$ROOT/pgctl.toml}"
 
-env_value() {
+toml_value() {
   local key="$1"
-  [[ -f "$DEPLOY_ENV_FILE" ]] || return 1
+  [[ -f "$PGCTL_TOML" ]] || return 1
   local line value
-  line="$(grep -m1 -E "^[[:space:]]*${key}=" "$DEPLOY_ENV_FILE" || true)"
+  line="$(grep -m1 -E "^[[:space:]]*${key}[[:space:]]*=" "$PGCTL_TOML" || true)"
   [[ -n "$line" ]] || return 1
   value="${line#*=}"
+  value="${value%%#*}"
   value="${value%$'\r'}"
+  value="$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   value="${value#\"}"
   value="${value%\"}"
+  value="${value#\'}"
+  value="${value%\'}"
   printf '%s' "$value"
 }
 
-PORT="${PG_PORT:-$(env_value DB_PORT || true)}"
+PORT="${PG_PORT:-$(toml_value port || true)}"
 PORT="${PORT:-5432}"
-DEFAULT_DB="${PG_DB_NAME:-$(env_value PG_DB_NAME || true)}"
+DEFAULT_DB="${PG_DB_NAME:-$(toml_value database_name || true)}"
 DEFAULT_DB="${DEFAULT_DB:-payment_gateway_prod}"
 
 ASSUME_YES=0

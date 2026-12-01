@@ -280,8 +280,63 @@ pub fn build_core_headers(
         }
     }
 
+    // E-OPS-01: preserve valid W3C `traceparent` if present, otherwise mint a trace header derived
+    // cleanly so edge -> core hops carry a single distributed trace_id.
+    if let Some(existing) = headers.get("traceparent").map(str::to_owned) {
+        if let Some(parsed) = parse_and_advance_traceparent(&existing) {
+            headers.set("traceparent", &parsed);
+        } else {
+            headers.remove("traceparent");
+        }
+    }
+
     headers.validate()?;
     Ok(headers)
+}
+
+/// Build edge -> core headers while injecting an explicit `traceparent` header (E-OPS-01).
+pub fn build_core_headers_with_trace(
+    caller: &[(&str, &str)],
+    meta: &CoreRequestMeta<'_>,
+    traceparent: Option<&str>,
+) -> Result<HeaderSet, PoolError> {
+    let mut headers = build_core_headers(caller, meta)?;
+    if let Some(tp) = traceparent.and_then(parse_and_advance_traceparent) {
+        headers.set("traceparent", &tp);
+    }
+    headers.validate()?;
+    Ok(headers)
+}
+
+fn parse_and_advance_traceparent(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let version = parts[0];
+    let trace_id = parts[1];
+    let span_id = parts[2];
+    let flags = parts[3];
+    let lower_hex = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if version.len() != 2
+        || version == "ff"
+        || !lower_hex(version)
+        || trace_id.len() != 32
+        || !lower_hex(trace_id)
+        || trace_id.bytes().all(|b| b == b'0')
+        || span_id.len() != 16
+        || !lower_hex(span_id)
+        || span_id.bytes().all(|b| b == b'0')
+        || flags.len() != 2
+        || !lower_hex(flags)
+    {
+        return None;
+    }
+    Some(format!("{version}-{trace_id}-{span_id}-{flags}"))
 }
 
 /// Build headers for a low-level call whose body is already serialised.

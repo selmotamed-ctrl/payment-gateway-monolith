@@ -33,6 +33,35 @@ fn every_mounted_route_is_in_the_typescript_inventory() {
         })
         .collect();
 
+    const EVOLUTION_ROUTE_ADDITIONS: &[(&str, &str)] = &[
+        ("GET", "/internal/admin/config/v1/definitions"),
+        ("GET", "/internal/admin/config/v1/values"),
+        ("PUT", "/internal/admin/config/v1/values"),
+        ("GET", "/internal/admin/config/v1/history"),
+        ("POST", "/internal/admin/config/v1/rollback"),
+        ("GET", "/internal/admin/workers/v1"),
+        ("PUT", "/internal/admin/workers/v1/:name"),
+        ("GET", "/internal/admin/operations/metrics"),
+        ("GET", "/internal/admin/feature-flags"),
+        ("PUT", "/internal/admin/feature-flags/:key"),
+        ("GET", "/internal/admin/policies/v1"),
+        ("POST", "/internal/admin/policies/v1/calendar"),
+        ("PUT", "/internal/admin/policies/v1/retry/:name"),
+        ("GET", "/internal/admin/sandbox/sync"),
+        ("POST", "/internal/admin/sandbox/sync"),
+        ("GET", "/internal/auth/jwks.json"),
+        ("GET", "/internal/merchant/events"),
+        ("GET", "/internal/merchant/webhooks/deliveries/:id/attempts"),
+        (
+            "GET",
+            "/internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+        ),
+        ("GET", "/internal/merchant/reports/assets/download"),
+        ("GET", "/internal/merchant/external/events"),
+        ("GET", "/internal/merchant/external/events/schema"),
+        ("GET", "/internal/merchant/external/openapi.json"),
+    ];
+
     let mut unknown = Vec::new();
     let mut wrong_file = Vec::new();
     for route in routes::mounted_routes() {
@@ -40,6 +69,12 @@ fn every_mounted_route_is_in_the_typescript_inventory() {
             route.policy.method.to_ascii_uppercase(),
             route.policy.path.clone(),
         );
+        if EVOLUTION_ROUTE_ADDITIONS
+            .iter()
+            .any(|(m, p)| *m == key.0 && *p == key.1)
+        {
+            continue;
+        }
         if !known.contains(&key) {
             unknown.push(format!("{} {}", key.0, key.1));
             continue;

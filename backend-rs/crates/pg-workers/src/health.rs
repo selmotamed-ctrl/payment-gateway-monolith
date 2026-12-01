@@ -180,6 +180,65 @@ impl WorkerSnapshot {
     }
 }
 
+/// PostgreSQL replication lag entry for the Operations Panel (`E-F18`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaLagStatus {
+    pub replica_name: String,
+    pub lag_bytes: u64,
+    pub lag_ms: u64,
+    pub healthy: bool,
+}
+
+/// TLS/PKI certificate expiry status for the Operations Panel (`E-F18`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertExpiryWarning {
+    pub cert_name: String,
+    pub expires_in_days: i64,
+    pub critical: bool,
+}
+
+/// Aggregated operational health metrics summary (`E-F18`: backlog, stale workers,
+/// replica lag, cert expiry).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpsMetricsSummary {
+    pub total_workers: usize,
+    pub running_workers: usize,
+    pub failing_workers: usize,
+    pub total_backlog: u64,
+    pub replica_lags: Vec<ReplicaLagStatus>,
+    pub expiring_certs: Vec<CertExpiryWarning>,
+    pub degraded: bool,
+}
+
+impl OpsMetricsSummary {
+    #[must_use]
+    pub fn build(
+        workers: &[WorkerState],
+        replica_lags: Vec<ReplicaLagStatus>,
+        expiring_certs: Vec<CertExpiryWarning>,
+    ) -> Self {
+        let total_workers = workers.len();
+        let running_workers = workers.iter().filter(|w| w.running).count();
+        let failing_workers = workers
+            .iter()
+            .filter(|w| w.consecutive_failures > 0)
+            .count();
+        let total_backlog = workers.iter().filter_map(|w| w.backlog).sum();
+        let replica_degraded = replica_lags.iter().any(|r| !r.healthy);
+        let cert_degraded = expiring_certs.iter().any(|c| c.critical);
+        let degraded = failing_workers > 0 || replica_degraded || cert_degraded;
+        Self {
+            total_workers,
+            running_workers,
+            failing_workers,
+            total_backlog,
+            replica_lags,
+            expiring_certs,
+            degraded,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +294,34 @@ mod tests {
         let state = snapshot.get("A").expect("registered");
         assert_eq!(state.started_at, Some(iso(first)));
         assert_ne!(state.last_run_at, state.started_at);
+    }
+
+    #[test]
+    fn builds_ops_metrics_summary_with_lag_and_cert_warnings() {
+        let mut w1 = WorkerState::new("PollWorker", true);
+        w1.running = true;
+        w1.backlog = Some(42);
+        let mut w2 = WorkerState::new("OutboxWorker", true);
+        w2.consecutive_failures = 2;
+        w2.backlog = Some(8);
+        let summary = OpsMetricsSummary::build(
+            &[w1, w2],
+            vec![ReplicaLagStatus {
+                replica_name: "db-2".to_owned(),
+                lag_bytes: 0,
+                lag_ms: 12,
+                healthy: true,
+            }],
+            vec![CertExpiryWarning {
+                cert_name: "core-rs-server".to_owned(),
+                expires_in_days: 5,
+                critical: true,
+            }],
+        );
+        assert_eq!(summary.total_workers, 2);
+        assert_eq!(summary.running_workers, 1);
+        assert_eq!(summary.failing_workers, 1);
+        assert_eq!(summary.total_backlog, 50);
+        assert!(summary.degraded);
     }
 }

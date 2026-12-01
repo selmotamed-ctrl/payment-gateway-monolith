@@ -263,6 +263,7 @@ async fn insert_fixture(state: &AppState) -> Fixture {
 
     let mut entries = Vec::new();
     let amounts = [100_i64, 50, 25];
+    let mut tx = state.pools.main.begin().await.expect("begin tx");
     for (index, amount) in amounts.iter().enumerate() {
         let entry = Uuid::new_v4();
         entries.push(entry);
@@ -276,7 +277,7 @@ async fn insert_fixture(state: &AppState) -> Fixture {
         .bind(created)
         .bind(&ref_id)
         .bind(format!("{marker} fixture {index}"))
-        .execute(&state.pools.main)
+        .execute(&mut *tx)
         .await
         .expect("insert entry");
         let line = Uuid::new_v4();
@@ -291,7 +292,7 @@ async fn insert_fixture(state: &AppState) -> Fixture {
         .bind(treasury)
         .bind(*amount as i32)
         .bind((index + 1) as i64)
-        .execute(&state.pools.main)
+        .execute(&mut *tx)
         .await
         .expect("insert debit line");
         sqlx::query(
@@ -305,10 +306,11 @@ async fn insert_fixture(state: &AppState) -> Fixture {
         .bind(income)
         .bind(*amount as i32)
         .bind((index + 1) as i64)
-        .execute(&state.pools.main)
+        .execute(&mut *tx)
         .await
         .expect("insert credit line");
     }
+    tx.commit().await.expect("commit tx");
     Fixture {
         treasury,
         income,

@@ -3,64 +3,37 @@ id: core.ledger
 title: Double-Entry Ledger
 status: partial
 confidence: high
-last_verified: 2026-11-25
-verified_against: working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - core-back/engine/ledger/LedgerPoster.ts
-  - core-back/engine/ledger/CheckpointService.ts
-  - core-back/engine/ledger/InvariantVerifier.ts
-  - core-back/lib/storageEngine/ledgerShardWriter.ts
-  - core-back/lib/storageEngine/shardRouting.ts
-  - core-back/engine/ledger/ShardScaler.ts
-  - core-back/engine/ledger/shardScaling.ts
-  - core-back/engine/ledger/ShardRepair.ts
-  - core-back/prisma/migrations/20261107150000_shard_repairs/migration.sql
-  - core-back/engine/ledger/ledgerAlerts.ts
-  - core-back/engine/workers/LedgerCheckpointWorker.ts
-  - core-back/engine/workers/LedgerShardScalerWorker.ts
-  - core-back/prisma/migrations/20261107090000_shard_sequenced_checkpoints/migration.sql
-  - core-back/lib/storageEngine/shardBalances.ts
-  - core-back/lib/storageEngine/ledgerPosterFactory.ts
-  - core-back/lib/storageEngine/uowAdapter.ts
-  - core-back/api/internal/adminLedger.ts
-  - core-back/api/internal/ledgerLines.ts
-  - core-back/engine/db/repositories.ts
-  - core-back/prisma/migrations/20261109210000_ledger_query_and_index_optimization/migration.sql
-  - core-back/prisma/seedGlAccounts.ts
-  - core-back/prisma/schema.prisma
-  - core-back/prisma/migrations/20261105090000_append_only_ledger_guards/migration.sql
-  - core-back/lib/cashoutBalance.ts
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/crates/pg-domain-ledger/src/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/db/migrations/20261107150000_shard_repairs/migration.sql
+  - backend-rs/crates/pg-workers/src/**
+  - backend-rs/bins/core-rs/src/worker_ports/**
+  - backend-rs/db/migrations/20261107090000_shard_sequenced_checkpoints/migration.sql
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/db/migrations/20261109210000_ledger_query_and_index_optimization/migration.sql
+  - backend-rs/bins/core-rs/src/seed/**
+  - backend-rs/db/schema-snapshot.sql
+  - backend-rs/db/migrations/20261105090000_append_only_ledger_guards/migration.sql
+  - backend-rs/crates/pg-domain-gov/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#11
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#9
   - design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md#10
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#31
 tests:
-  - core-back/test/engine/ledger.test.ts
-  - core-back/test/phase2-ledger-and-governance.test.ts
-  - core-back/test/exhaustive/02-ledger/all-15-templates-matrix.test.ts
-  - core-back/test/refund-merchant-direct.test.ts
-  - core-back/test/exhaustive/02-ledger/checkpoints-and-invariant.test.ts
-  - core-back/test/exhaustive/02-ledger/commission-hierarchy-and-bearers.test.ts
-  - core-back/test/exhaustive/02-ledger/property-fuzzer-10k.test.ts
-  - core-back/test/storage-engine/ledger-shards.test.ts
-  - core-back/test/ledger-shard-sequence.test.ts
-  - core-back/test/cashout-lock-order.test.ts
-  - core-back/test/ledger-shard-repair.test.ts
-  - core-back/test/ledger-shard-repair-api.test.ts
-  - core-back/test/ledger-shard-auto-repair.test.ts
-  - core-back/test/storage-engine/uow.test.ts
-  - core-back/test/storage-engine/write-path.integration.test.ts
-  - core-back/test/storage-engine/performance/ledger-query-pruning-and-accuracy.test.ts
-  - core-back/test/security-regressions/h7-rounding.test.ts
-  - core-back/test/security-regressions/h4-cashout.test.ts
-  - core-back/test/hardening-gap-regressions.test.ts
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-guard/tests/**
 gaps:
-  - "No database trigger enforces a balanced journal entry; balance is enforced by `LedgerPoster.validateTemplate` and checked periodically by the invariant worker."
+  - "Database balance enforcement and payload-hash idempotency are implemented (`journal_entry_balanced` DEFERRABLE trigger + `journal_entries.payload_hash` checked in `pg_ledger::post_entry` with `LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH`)."
   - "Automatic shard scale-down is deferred; the shard scaler only widens (live by default) and an admin can set any width manually."
-  - "Idempotent replay returns the existing entry with an empty line list and does not compare the replay payload with the original posting."
   - "Historical design and two test titles still say 15/16 templates even though the code defines 17 scenarios and 20 matrix variants."
-  - "Production must connect as the non-owner role `pgw_app`; if it connects as the owner that ran the migrations the REVOKE layer is moot (the triggers still reject UPDATE/DELETE/TRUNCATE). GAP-013 resolved 2026-11-05 with this operational caveat."
+  - "Production must connect as the non-owner role `pgw_app` (or Evolution `pgw_core_rt` / `pgw_worker_rt`); if it connects as the owner that ran the migrations the REVOKE layer is moot (the triggers still reject UPDATE/DELETE/TRUNCATE). GAP-013 resolved 2026-11-05."
 ---
 
 # Double-Entry Ledger

@@ -799,9 +799,19 @@ impl EdgeService {
             client_ip
         };
         let slot = self.acquire_stream_slot(&slot_key)?;
-        let call = self
+        let mut call = self
             .api_call(meta, plane, CoreMethod::Get, path)
             .with_timeout(STATUS_STREAM_TIMEOUT);
+        if let Some(last_event_id) = meta
+            .headers
+            .get("last-event-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            call.extra_headers
+                .push(("last-event-id".to_owned(), last_event_id.to_owned()));
+        }
         let response = match self.core.open_stream(call).await {
             Ok(response) => response,
             Err(error) => {

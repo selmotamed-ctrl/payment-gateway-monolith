@@ -151,6 +151,7 @@ pub fn run(cli: &Cli, command: &LocalCommand) -> Report {
         LocalCommand::Up { profile } => run_up(cli, profile.as_deref()),
         LocalCommand::Smoke { file, timeout_ms } => run_probe(cli, file, *timeout_ms, true),
         LocalCommand::Status { file, timeout_ms } => run_status(cli, file, *timeout_ms),
+        LocalCommand::Down => run_down(cli),
     }
 }
 
@@ -519,9 +520,7 @@ fn current_dir_or_dot() -> PathBuf {
 fn detect_repo_root(start: &Path) -> PathBuf {
     let mut current = Some(start);
     while let Some(directory) = current {
-        if directory.join("backend-rs/Cargo.toml").is_file()
-            && directory.join("core-back/package.json").is_file()
-        {
+        if directory.join("backend-rs/Cargo.toml").is_file() {
             return directory.to_path_buf();
         }
         if directory.join(".git").exists() && directory.join("backend-rs").is_dir() {
@@ -2998,11 +2997,15 @@ fn resolve_cert_dir(config: &PgctlConfig, repo_root: &Path) -> PathBuf {
     if configured.join("internal-ca.crt").is_file() {
         return configured;
     }
-    // The TypeScript launcher and `pgctl pki dev` write the development PKI under the checkout;
-    // use it when the configured (production) directory has no material yet.
-    let local = repo_root.join("core-back/certs");
+    // `pgctl pki dev` writes the development PKI under `<repo>/.local/certs`; use it (or legacy
+    // `core-back/certs` if still present) when the configured directory has no material yet.
+    let local = repo_root.join(".local/certs");
     if local.join("internal-ca.crt").is_file() {
         return local;
+    }
+    let legacy = repo_root.join("core-back/certs");
+    if legacy.join("internal-ca.crt").is_file() {
+        return legacy;
     }
     configured
 }
@@ -3512,6 +3515,63 @@ fn run_status(cli: &Cli, file: &Option<PathBuf>, timeout_ms: u64) -> Report {
             report.stderr.push(redact::redact_line(&error.to_string()));
             report
         }
+    }
+}
+
+fn run_down(cli: &Cli) -> Report {
+    let state_root = default_state_root(&detect_repo_root(&current_dir_or_dot()));
+    let state_dirs = LocalState::new(state_root.clone());
+    let run_file = state_dirs.run_file();
+    let Ok(Some(state)) = RunState::load(&run_file) else {
+        if cli.json {
+            let text =
+                serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "stopped": [] }))
+                    .unwrap_or_else(|_| "{\"ok\":true,\"stopped\":[]}".to_owned());
+            return Report::ok(vec![text]);
+        }
+        return Report::ok(vec![
+            "no local supervisor state found (already stopped)".to_owned()
+        ]);
+    };
+
+    let timeout = env_duration_ms("PGCTL_LOCAL_STOP_TIMEOUT_MS", DEFAULT_STOP_TIMEOUT_MS);
+    let mut stopped = Vec::new();
+    for record in state.services.iter().rev() {
+        if record.pid != 0
+            && process_alive(record.pid)
+            && process_matches(record.pid, Path::new(&record.binary_path))
+        {
+            signal_process(record.pid, nix::sys::signal::Signal::SIGTERM);
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline && process_alive(record.pid) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if process_alive(record.pid) {
+                signal_process(record.pid, nix::sys::signal::Signal::SIGKILL);
+            }
+            stopped.push(record.name.clone());
+        }
+        let _ = std::fs::remove_file(state_dirs.pid_file(&record.name));
+    }
+    if state.supervisor_pid != 0 && process_alive(state.supervisor_pid) {
+        signal_process(state.supervisor_pid, nix::sys::signal::Signal::SIGTERM);
+    }
+    let _ = std::fs::remove_file(&run_file);
+    let _ = std::fs::remove_file(state_dirs.profile_file());
+
+    if cli.json {
+        let text = serde_json::to_string_pretty(&serde_json::json!({
+            "ok": true,
+            "stopped": stopped,
+        }))
+        .unwrap_or_else(|_| "{\"ok\":true}".to_owned());
+        Report::ok(vec![text])
+    } else if stopped.is_empty() {
+        Report::ok(vec![
+            "cleaned stale local state (no live services)".to_owned()
+        ])
+    } else {
+        Report::ok(vec![format!("stopped {}", stopped.join(", "))])
     }
 }
 

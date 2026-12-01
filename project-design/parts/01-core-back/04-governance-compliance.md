@@ -6,40 +6,16 @@ confidence: high
 last_verified: 2026-11-25
 verified_against: 53afea5+working-tree
 code:
-  - core-back/engine/governance/ApprovalService.ts
-  - core-back/engine/governance/GovernanceExecution.ts
-  - core-back/engine/governance/DetailChangeService.ts
-  - core-back/engine/compliance/ReportingRuleEvaluator.ts
-  - core-back/engine/compliance/reporting/XsdCompiler.ts
-  - core-back/engine/compliance/reporting/XsdXmlGenerator.ts
-  - core-back/engine/compliance/reporting/XsdXmlValidator.ts
-  - core-back/engine/compliance/reporting/ReportGenerationService.ts
-  - core-back/engine/compliance/reporting/baselineSchemas.ts
-  - core-back/lib/xlsx/regulatoryWorkbook.ts
-  - core-back/lib/xlsx/template.ts
-  - core-back/lib/docx/regulatoryDocx.ts
-  - core-back/lib/filing/adapters.ts
-  - core-back/engine/compliance/incidents.ts
-  - core-back/engine/compliance/OperatorCaseSink.ts
-  - core-back/engine/compliance/tippingOff.ts
-  - core-back/engine/guards/AmlRuleEngine.ts
-  - core-back/engine/guards/MerchantScreeningService.ts
-  - core-back/engine/guards/ScreeningProvider.ts
-  - core-back/engine/guards/AttemptGuardPipeline.ts
-  - core-back/lib/approvalQueue.ts
-  - core-back/lib/joinRequestOnboarding.ts
-  - core-back/lib/kybReview.ts
-  - core-back/lib/merchantOps.ts
-  - core-back/lib/auth/confidentialAccess.ts
-  - core-back/api/middleware/makerCheckerGuard.ts
-  - core-back/api/internal/admin.ts
-  - core-back/api/internal/merchant.ts
-  - core-back/prisma/schema.prisma
-  - core-back/lib/cashoutBalance.ts
-  - core-back/lib/kybScan.ts
-  - core-back/lib/auth/merchantAuthorities.ts
-  - core-back/lib/commerceStatus.ts
-  - core-back/api/internal/adminCommerce.ts
+  - backend-rs/crates/pg-gov-exec/src/**
+  - backend-rs/crates/pg-domain-gov/src/**
+  - backend-rs/crates/pg-compliance/src/**
+  - backend-rs/crates/pg-office/src/**
+  - backend-rs/crates/pg-guard/src/**
+  - backend-rs/crates/pg-domain-auth/src/**
+  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/core-rs/src/routes/merchant/**
+  - backend-rs/db/schema-snapshot.sql
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#part-ix-platform-interfaces-onboarding-governance-compliance-program
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#15
@@ -53,30 +29,10 @@ design_sources:
   - design/10-fixes/_0001_operator_cases.md
   - design/11-automation/declarative_regulatory_reporting_engine_final_design.md
 tests:
-  - core-back/test/gaps/gap-015-018-regressions.test.ts
-  - core-back/test/aml-window-stats-query.test.ts
-  - core-back/test/filing-adapters.test.ts
-  - core-back/test/engine/governance.test.ts
-  - core-back/test/governance-execution.test.ts
-  - core-back/test/approval-queue.test.ts
-  - core-back/test/onboarding-four-eyes.test.ts
-  - core-back/test/kyb-review.test.ts
-  - core-back/test/screening-and-caps.test.ts
-  - core-back/test/aml-resolution-finalization.test.ts
-  - core-back/test/regulatory-report-lifecycle.test.ts
-  - core-back/test/reporting-rule-evaluator.test.ts
-  - core-back/test/reporting-xsd-xlsx.test.ts
-  - core-back/test/refund-three-phase.test.ts
-  - core-back/test/operator-cases.test.ts
-  - core-back/test/gateway-inquiry-schedules.test.ts
-  - core-back/test/phase4-onboarding-aml-disputes-recon.test.ts
-  - core-back/test/exhaustive/07-workflows/onboarding-and-aml.test.ts
-  - core-back/test/security-regressions/h3-admin-users-and-approvals.test.ts
-  - core-back/test/security-regressions/h4-cashout.test.ts
-  - core-back/test/security-regressions/h1h2-authz.test.ts
-  - core-back/test/security-regressions/m9-m12-upload-kyb.test.ts
-  - core-back/test/admin-commerce.test.ts
-  - core-back/test/security-regressions/commerce-status-enforcement.test.ts
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-report-engine/tests/**
+  - backend-rs/bins/core-rs/tests/report_transcripts.rs
+  - backend-rs/crates/pg-guard/tests/**
 gaps:
   - "`executeApprovalSubject` has no handler for `APPLICATION`, `CASHOUT_REQUEST`, or `PLATFORM_SETTING`; an application-sensitive change cannot be executed through the approvals route."
   - "`PUT /admin/settings` writes platform settings directly without an approval request or maker-checker."

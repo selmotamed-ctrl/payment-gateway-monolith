@@ -1292,3 +1292,84 @@ async fn outbox_is_off_by_default_and_opt_in() {
 
     tx.rollback().await.expect("rollback");
 }
+
+#[tokio::test]
+async fn rejects_idempotent_replay_with_mismatched_payload_and_checks_deferred_balance_trigger() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.expect("transaction");
+
+    let _treasury = insert_account(&mut tx, AccountType::Treasury, None, 4).await;
+    let owner = format!("merchant-{}", Uuid::now_v7());
+    let wallet = insert_account(&mut tx, AccountType::MerchantWallet, Some(&owner), 8).await;
+    let context = PostContext::new()
+        .with_merchant(&owner)
+        .with_currency(CURRENCY);
+
+    let ref_name = ref_id("idemp-mismatch");
+    let tpl1 = JournalTemplate::new("ADJUSTMENT", &ref_name, "first", CURRENCY)
+        .with_line(LedgerLineTemplate::debit(
+            dec("10.0000"),
+            selector(AccountType::Treasury),
+        ))
+        .with_line(LedgerLineTemplate::credit(
+            dec("10.0000"),
+            selector(AccountType::MerchantWallet),
+        ));
+    let res1 = post(&mut tx, &tpl1, &context).await.expect("first post");
+    assert!(res1.created);
+
+    // Same ref with different amount triggers 409 LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH (E-DB-08).
+    let tpl2 = JournalTemplate::new("ADJUSTMENT", &ref_name, "mismatch", CURRENCY)
+        .with_line(LedgerLineTemplate::debit(
+            dec("11.0000"),
+            selector(AccountType::Treasury),
+        ))
+        .with_line(LedgerLineTemplate::credit(
+            dec("11.0000"),
+            selector(AccountType::MerchantWallet),
+        ));
+    let mismatch = post(&mut tx, &tpl2, &context)
+        .await
+        .expect_err("payload mismatch must fail");
+    assert_eq!(mismatch.code(), "LEDGER_IDEMPOTENCY_PAYLOAD_MISMATCH");
+
+    // E-DB-09: multi-shard wallet credits spread across shards while debits pin to shard 0 and
+    // wallet_ledger_balance aggregates exact sum.
+    let bal = pg_ledger::wallet_ledger_balance(&mut tx, wallet)
+        .await
+        .expect("wallet balance");
+    assert_eq!(bal, dec("10.0000"));
+
+    // E-DB-08: raw unbalanced insert triggers DEFERRABLE INITIALLY DEFERRED constraint trigger.
+    let unbalanced_entry = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO journal_entries (id, updated_at, ref_type, ref_id, description)
+         VALUES ($1, now(), 'ADJUSTMENT', $2, 'raw unbalanced test')",
+    )
+    .bind(unbalanced_entry)
+    .bind(format!("raw-unbal-{unbalanced_entry}"))
+    .execute(&mut *tx)
+    .await
+    .expect("entry row");
+    sqlx::query(
+        "INSERT INTO journal_lines (id, updated_at, entry_id, gl_account_id, direction, amount, shard_id, shard_seq)
+         VALUES ($1, now(), $2, $3, 'CREDIT', 5.0000, 0, 999)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(unbalanced_entry)
+    .bind(wallet)
+    .execute(&mut *tx)
+    .await
+    .expect("line inserted before deferred check");
+    let commit_err = tx
+        .commit()
+        .await
+        .expect_err("journal_entry_balanced must reject unbalanced entry at commit");
+    let msg = commit_err.to_string();
+    assert!(
+        msg.contains("JOURNAL_ENTRY_UNBALANCED"),
+        "expected JOURNAL_ENTRY_UNBALANCED, got: {msg}"
+    );
+}

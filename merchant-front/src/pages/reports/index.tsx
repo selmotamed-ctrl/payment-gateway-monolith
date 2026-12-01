@@ -97,6 +97,26 @@ const MerchantReportsPage = dc(() => {
     }
   };
 
+  const copySignedAssetUrl = async () => {
+    if (!selected.value || !bundle.value) return;
+    try {
+      const resp = await api.get(
+        urlsMap.reportAssetSignedUrl(
+          selected.value.id,
+          `${selected.value.code}-${locale.value}.json`,
+        ),
+      );
+      const payload = resp.data?.data ?? resp.data ?? {};
+      const downloadUrl = String(payload.downloadUrl ?? payload.signedPath ?? "");
+      if (downloadUrl) {
+        await navigator.clipboard.writeText(`${window.location.origin}${downloadUrl}`);
+        showSnackBar({ message: t("Signed asset link copied"), type: "success" });
+      }
+    } catch (caught) {
+      showSnackBar({ message: extractApiErrorMessage(caught), type: "error" });
+    }
+  };
+
   const localizedTitle = (report: MerchantReport): string =>
     report.spec.i18n.locales[locale.value]?.["report.title"] ??
     report.spec.i18n.locales[report.defaultLocale]?.["report.title"] ??
@@ -361,6 +381,9 @@ const MerchantReportsPage = dc(() => {
                   </PgButton>
                   <PgButton size="small" variant="tonal" prependIcon="mdi-microsoft-excel" disabled={!hasRows.value} onClick={() => void exportExcel()}>
                     {t("Export Excel")}
+                  </PgButton>
+                  <PgButton size="small" variant="tonal" prependIcon="mdi-link-variant" onClick={() => void copySignedAssetUrl()}>
+                    {t("Signed Link")}
                   </PgButton>
                   <PgButton
                     size="small"

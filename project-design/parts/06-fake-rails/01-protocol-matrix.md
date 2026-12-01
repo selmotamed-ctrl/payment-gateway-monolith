@@ -6,19 +6,14 @@ confidence: high
 last_verified: 2026-11-03
 verified_against: 5a24f6f+working-tree
 code:
-  - fake-rails-back/api/rails/**
-  - fake-rails-back/engine/chaos/DefaultRailScenarios.ts
-  - fake-rails-back/api/sdk/**
-  - core-back/prisma/seedBlueprints.ts
-  - core-back/prisma/seedFakeRails.ts
+  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/bins/core-rs/src/seed/**
 design_sources:
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-comprehensive-multi-rail-protocol-emulation-all-20-gateways-9-modes
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-1-complete-endpoint-protocol-map-in-fake-rails-back
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-2-interactive-browser-flows-redirect-embedded-mode-simulation
 tests:
-  - fake-rails-back/test/chaos.test.ts
-  - fake-rails-back/test/api.test.ts
-  - fake-rails-back/test/exhaustive/05-api-matrix/fake-rails-portal-and-chaos-api.test.ts
+  - backend-rs/bins/fake-rails-rs/tests/**
 gaps:
   - cbl_lypay and evo_pay seeded gateway codes do not match the fake route keys ly_pay and evopay.
   - Only INITIATE, SUBMIT, VERIFY and REFUND are substantially emulated; six declarative phases have no rail implementation.

@@ -835,7 +835,7 @@ pub fn list_tokens<'a>(
         };
         let sql = format!(
             "SELECT t.id, t.name, t.last_four, t.scopes, t.expires_at, t.ip_whitelist_enabled, \
-                    t.revoked_at, t.last_used_at, t.created_at \
+                    t.revoked_at, t.last_used_at, t.created_at, t.token_version, t.public_id \
                FROM access_tokens t {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
@@ -889,6 +889,13 @@ pub fn list_tokens<'a>(
             map.insert("id".to_owned(), Value::String(id.to_string()));
             map.insert("name".to_owned(), Value::String(row.get("name")));
             map.insert("lastFour".to_owned(), Value::String(row.get("last_four")));
+            let token_version: i16 = row.try_get("token_version").unwrap_or(1);
+            let public_id: Option<String> = row.try_get("public_id").unwrap_or(None);
+            map.insert("tokenVersion".to_owned(), Value::from(token_version));
+            map.insert(
+                "publicId".to_owned(),
+                public_id.map_or(Value::Null, Value::String),
+            );
             map.insert("scopes".to_owned(), scopes);
             map.insert(
                 "expiresAt".to_owned(),

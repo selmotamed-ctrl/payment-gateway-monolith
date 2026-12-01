@@ -32,8 +32,8 @@ ensure_ssh_key
 [[ -f "$LAB_VM_DIR/lab.json" ]] || die "missing $LAB_VM_DIR/lab.json"
 [[ -f "$LAB_VM_DIR/lab.toml" ]] || die "missing $LAB_VM_DIR/lab.toml"
 
-SCHEMA_PATH="$REPO_ROOT/deploy/test-matrix/machines.schema.json"
-[[ -f "$SCHEMA_PATH" ]] || die "missing test-matrix schema at $SCHEMA_PATH"
+SCHEMA_PATH="$LAB_VM_DIR/machines.schema.json"
+[[ -f "$SCHEMA_PATH" ]] || die "missing lab schema at $SCHEMA_PATH"
 OUT_DIR="$LAB_STATE_DIR/config"
 mkdir -p "$OUT_DIR"
 chmod 700 "$OUT_DIR"
@@ -51,8 +51,8 @@ python3 "$LAB_VM_DIR/lib/render_configs.py" \
 step "next commands"
 cat <<EOF
   source $OUT_DIR/env.sh
-  (cd $REPO_ROOT/deploy && bun run test-matrix:validate --config="\$LAB_MATRIX_CONFIG")
-  pgctl config validate --file "\$LAB_PGCTL_CONFIG"
-  pgctl plan --file "\$LAB_PGCTL_CONFIG" --json
+  cargo run --manifest-path $REPO_ROOT/backend-rs/Cargo.toml -p pgctl -- --config "\$LAB_MATRIX_CONFIG" lab validate
+  cargo run --manifest-path $REPO_ROOT/backend-rs/Cargo.toml -p pgctl -- config validate --file "\$LAB_PGCTL_CONFIG"
+  cargo run --manifest-path $REPO_ROOT/backend-rs/Cargo.toml -p pgctl -- plan --file "\$LAB_PGCTL_CONFIG" --json
   ssh -F $LAB_SSH_CONFIG pg-lab-core
 EOF

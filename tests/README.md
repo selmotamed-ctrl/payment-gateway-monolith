@@ -1,6 +1,6 @@
 # Tests — Layers, Provisioning and Commands
 
-This directory contains the cross-workspace Playwright and Vitest suites. Most test files live beside the code they exercise in `core-back/test`, `admin-back/test`, `merchant-back/test`, `checkout-back/test`, `fake-rails-back/test`, `deploy/test` and `deploy/backup-daemon/test`.
+This directory contains the cross-workspace Playwright and Vitest suites. Backend tests live in `backend-rs/crates/*/tests` and `backend-rs/bins/*/tests`.
 
 The generated [`project-design/appendices/test-inventory.md`](../project-design/appendices/test-inventory.md) is authoritative for the file list, line counts and literal test declarations. The canonical strategy is [`project-design/parts/08-testing/00-strategy.md`](../project-design/parts/08-testing/00-strategy.md); the suite catalog, fixtures/live stack and benchmark parts are linked at the end.
 
@@ -8,13 +8,11 @@ The generated [`project-design/appendices/test-inventory.md`](../project-design/
 
 | Layer | Location | Runner | What it proves | Live dependencies |
 | :--- | :--- | :--- | :--- | :--- |
-| Pure unit | `core-back/test/engine`, `core-back/test/runtime`, `core-back/test/globalSearch.test.ts`, edge helpers, deploy planners, frontend `src/content/__tests__` | `bun test`, Playwright/Vitest for UI | Real production modules without a database: transforms, crypto, URL compiler, ledger math, parsers, state helpers, planners. | None |
-| Route/integration | `core-back/test/*.test.ts`, `admin-back/test`, `merchant-back/test`, `checkout-back/test`, `fake-rails-back/test` | `bun test` | Express routers, validation, auth/authority helpers, forwarding, contracts and error envelopes. Some tests use fakes; some use PostgreSQL. | PostgreSQL for the DB-backed files |
-| Storage-engine | `core-back/test/storage-engine` | `bun test` | Unit of work, outbox/audit shipping, replica routing, Redis/memory velocity, sharding, log sink, read models and schema-scoped sandboxes. | PostgreSQL 18; Redis for the live velocity path |
-| Exhaustive | `core-back/test/exhaustive`, edge `test/exhaustive`, `deploy/test`, `deploy/backup-daemon/test` | `bun test` via `scripts/run-exhaustive-suite.sh` | Schema catalogs/constraints, ledger matrices/fuzzer, transforms/crypto, rail flows, API/RBAC matrix, concurrency, workflows, security catalogue, seeder safety. | PostgreSQL for schema/concurrency/checkpoint suites; Redis where relevant |
-| Mocked UI | `tests/e2e`, `tests/unit` | Playwright, Vitest | Portal rendering, shell geometry, direction/theme, auth body shapes, route surfaces, search palette and deep links. APIs are intercepted. | Node/Bun, Playwright Chromium; preview servers |
-| Live E2E | `tests/e2e-live`, opt-in journeys in `tests/e2e/exhaustive` | Playwright | Deployed-stack login/shell smoke and optional cross-service health/link probes. | A running local or external stack |
-| Benchmarks | `core-back/test/storage-engine/performance` | `bun test` via `scripts/run-benchmarks.sh` | Storage write-path, UoW, outbox drain, shard reads, audit chain and Redis velocity regression ceilings. | PostgreSQL 18; Redis optional |
+| Rust unit & contract | `backend-rs/crates/**`, `backend-rs/bins/**` | `cargo test --workspace` | Domain engines, ledger math, transforms, crypto/golden vectors, edge forwarding, deploy planners. | None |
+| Storage & DB integration | `backend-rs/crates/pg-db/tests`, `pg-ledger/tests`, `core-rs/tests` | `cargo test` (`REQUIRE_DB_TESTS=1`) | Migrations, seeded baseline, double-entry & shard writes, outbox/audit shipping, Redis velocity. | PostgreSQL 18; Redis |
+| Mocked UI | `tests/e2e`, `tests/unit`, `packages/ui/test` | Playwright, Vitest | Portal rendering, shell geometry, direction/theme, auth body shapes, route surfaces, search palette and deep links. APIs are intercepted. | Node/Bun, Playwright Chromium; preview servers |
+| Live E2E | `tests/e2e-live`, `backend-rs/tools/live/run.ts` | Playwright / Bun | Deployed-stack login/shell smoke and cross-service health/link probes. | A running local or external stack |
+| Benchmarks | `scripts/run-benchmarks.sh` | `cargo test --release` | Storage write-path, UoW, outbox drain, shard reads, audit chain and Redis velocity suites. | PostgreSQL 18; Redis |
 
 The mocked UI layer is not backend integration evidence. `tests/e2e/fixtures.ts` intercepts `**/api/v1/**` and returns fixture or empty JSON, so a green UI run proves rendering and navigation, not permissions, validation, persistence or payment state.
 
@@ -22,11 +20,6 @@ The mocked UI layer is not backend integration evidence. `tests/e2e/fixtures.ts`
 
 | Path | Purpose |
 | :--- | :--- |
-| `core-back/test/setup.ts` | Preloaded by `core-back/bunfig.toml`; sets `NODE_ENV=test`, default test database URL, test KMS key, certificate paths and `LOG_LEVEL`. |
-| `core-back/test/helpers/**` | Fake Prisma, repositories, guards, governance, retention and background-job doubles. |
-| `core-back/test/exhaustive/_harness.ts` | Deterministic xoshiro128** PRNG, schema parser, catalog readers and the double-entry invariant hook. |
-| `core-back/test/exhaustive/_dbFactory.ts` | Fixture builder driven by the real schema and seed catalogs. |
-| `core-back/test/storage-engine/helpers/db.ts` | PostgreSQL/Redis probes, sandbox schemas, audit sandbox and cleanup. |
 | `tests/e2e/fixtures.ts` | Admin/merchant session injection, wildcard API mock, geometry helpers. |
 | `tests/playwright.config.ts` | Admin, merchant and checkout projects; starts three Vite preview servers. |
 | `tests/playwright.exhaustive.config.ts` | Four portal projects plus the live journey project; starts four preview servers. |
@@ -47,14 +40,15 @@ bun run test:live   # playwright test -c playwright.live.config.ts
 ## 3. Prerequisites
 
 - Bun on `PATH`; run commands from the workspace that owns the suite.
-- Node.js `^20.19.0` or `>=22.12.0` for the Vue/Vite frontends and PM2.
+- Node.js `^20.19.0` or `>=22.12.0` for the Vue/Vite frontends.
+- Rust toolchain (`backend-rs/rust-toolchain.toml`) for backend unit & integration suites.
 - PostgreSQL 18 with permission to create databases, schemas and tables.
 - Redis for the live cache/velocity suites and benchmarks. Runtime and most correctness suites work without it.
-- OpenSSL and the generated core certificates for mTLS/router tests:
+- OpenSSL and generated core certificates (`pgctl pki dev`) for mTLS tests:
 
   ```bash
-  cd core-back
-  bun run generate-mtls-certs
+  cd backend-rs
+  cargo run -p pgctl -- pki dev
   ```
 
 - Playwright Chromium for the UI suites:
@@ -76,13 +70,13 @@ Install and start PostgreSQL 18 with your distribution packages or a container i
 
 ### Option A: repository helper
 
-`core-back/scripts/prepare-databases.sh` creates the application role, the application database, the test database, and applies Prisma migrations to both:
+`scripts/prepare-databases.sh` creates the application role, the application, test and sandbox databases, and applies migrations via `core-rs migrate deploy`:
 
 ```bash
 POSTGRES_HOST=127.0.0.1 \
 POSTGRES_PORT=55432 \
 POSTGRES_ADMIN_USER=postgres \
-./core-back/scripts/prepare-databases.sh
+./scripts/prepare-databases.sh
 ```
 
 Defaults: role `gateway`, password `gateway`, database `payment_gateway_monolith`, test database `payment_gateway_monolith_test`. Override with `POSTGRES_APP_USER`, `POSTGRES_APP_PASSWORD`, `POSTGRES_DATABASE` and `POSTGRES_TEST_DATABASE`. Set `POSTGRES_ADMIN_PASSWORD` when the admin role requires a password.

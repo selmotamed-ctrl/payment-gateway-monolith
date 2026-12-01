@@ -45,7 +45,8 @@ pub use guards::{
     velocity_reject_code, AllowedOutcome, GuardDecision, GuardStage,
 };
 pub use phase::{
-    is_success_status, CanonicalStepStatus, ClientAction, FlowPhase, TRUSTED_SUCCESS_STATUSES,
+    is_success_status, is_trusted_success_status, resolve_client_action, AckMode,
+    CanonicalStepStatus, ClientAction, FlowPhase, TRUSTED_SUCCESS_STATUSES,
 };
 pub use slots::{
     guard_slot_available, slot_reservation_id, AttemptGroupState, LinkSlotState, LinkState,

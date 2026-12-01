@@ -6,50 +6,28 @@ confidence: high
 last_verified: 2026-11-25
 verified_against: 1000189+working-tree
 code:
-  - deploy/backup-daemon/src/**
-  - deploy/backup-daemon/backup.env.example
-  - deploy/backup-daemon/README.md
-  - deploy/provisioners/backupEngineProvisioner.ts
-  - deploy/provisioners/postgres18Provisioner.ts
-  - deploy/deploy.ts
-  - deploy/lib/hostPlanner.ts
-  - deploy/lib/pkiManager.ts
-  - deploy/test-matrix/gates.ts
-  - core-back/lib/storageEngine/backupControlClient.ts
-  - core-back/api/internal/backups.ts
-  - admin-back/api/protected/backups.ts
+  - backend-rs/bins/backup-daemon-rs/src/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/pki/**
+  - backend-rs/bins/pgctl/src/lab/**
+  - backend-rs/tools/lab/**
+  - backend-rs/crates/pg-db/src/**
+  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/bins/admin-edge/src/**
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#5-segment-4--backup-management-orchestrator--admin-control-plane-pg-backup-daemon--core-back--admin-front
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#52-core-back--admin-front-backup-management-api-contract
   - design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
 tests:
-  - deploy/backup-daemon/test/backupEngine.test.ts
-  - deploy/backup-daemon/test/catalogMirror.test.ts
-  - deploy/backup-daemon/test/catalogStore.test.ts
-  - deploy/backup-daemon/test/commandRunner.test.ts
-  - deploy/backup-daemon/test/config.test.ts
-  - deploy/backup-daemon/test/cron.test.ts
-  - deploy/backup-daemon/test/cryptoEnvelope.test.ts
-  - deploy/backup-daemon/test/instanceLock.test.ts
-  - deploy/backup-daemon/test/jobQueue.test.ts
-  - deploy/backup-daemon/test/lab/two-host.lab.test.ts
-  - deploy/backup-daemon/test/lab/single-host-deploy.lab.test.ts
-  - deploy/backup-daemon/test/live-pg18-pitr.test.ts
-  - deploy/backup-daemon/test/mtlsAuthorization.test.ts
-  - deploy/backup-daemon/test/mtlsRoles.test.ts
-  - deploy/backup-daemon/test/pgNativeEngine.test.ts
-  - deploy/backup-daemon/test/restoreDrillRunner.test.ts
-  - deploy/backup-daemon/test/scheduler.test.ts
-  - deploy/backup-daemon/test/server.test.ts
-  - deploy/backup-daemon/test/startup.test.ts
-  - deploy/backup-daemon/test/storage.test.ts
-  - deploy/backup-daemon/test/wal.test.ts
-  - deploy/test/backupReliability.test.ts
-  - deploy/test/provisioners.test.ts
-  - core-back/test/backup-admin/backup-admin-routes.test.ts
-  - core-back/test/backup-admin/backup-control-client.test.ts
-  - admin-back/test/backups.test.ts
+  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/bins/admin-edge/src/**
 gaps:
   - The two-host lab passed for the pg-native engine on ONE pair of machines (Wi-Fi LAN, Ubuntu 26.04 backup host). WAL-G and Barman have never run live (they are retained as explicit, unexercised options), a multi-node/replica/PgBouncer topology was not exercised, and the labs are manual (not in CI).
   - The deploy engine's own execution of the pg-native provisioning (provisionPostgres18 + provisionAuditAndLogDb + provisionBackupEngine + deployBackupDaemon over ssh, then idempotency on a second pass) is covered by `test/lab/single-host-deploy.lab.test.ts`, which was written and type-checked but NOT run to completion: the target host became unreachable (the controlling machine changed network). Only string-level tests and the two-host lab (which uses the real generators) cover it until it is run.

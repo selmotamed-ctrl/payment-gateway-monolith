@@ -6,29 +6,19 @@ confidence: high
 last_verified: 2026-11-23
 verified_against: 5a24f6f+working-tree
 code:
-  - core-back/lib/realtimeBus.ts
-  - checkout-back/index.ts
-  - checkout-back/api/**
-  - checkout-back/lib/env/index.ts
-  - checkout-back/lib/coreInternalClient.ts
-  - checkout-back/lib/net/index.ts
-  - checkout-back/lib/zReady/index.ts
-  - checkout-back/lib/error/index.ts
-  - checkout-back/lib/requestLogger/index.ts
+  - backend-rs/crates/pg-config/src/**
+  - backend-rs/crates/pg-http/src/**
+  - backend-rs/bins/checkout-edge/src/**
+  - backend-rs/crates/pg-edge/src/**
+  - backend-rs/crates/pg-upstream/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#161-checkout-back-public-api-apiv1pay--apiv1inbound---forwards-to-core-back-internalcheckout
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#62-edge-to-core-mtls-upstream-load-balancer--health-failover-admin-back-merchant-back-checkout-back
 tests:
-  - checkout-back/test/sandbox-routing.test.ts
-  - core-back/test/storage-engine/telemetry-and-realtime.test.ts
-  - checkout-back/test/checkout-zero-trust.test.ts
-  - checkout-back/test/core-internal-client.test.ts
-  - checkout-back/test/mtls-client.test.ts
-  - checkout-back/test/error-and-logger.test.ts
-  - checkout-back/test/env-isolation.test.ts
-  - checkout-back/test/exhaustive/05-api-matrix/checkout-zero-trust-matrix.test.ts
-  - checkout-back/test/security-regressions.test.ts
+  - backend-rs/bins/checkout-edge/tests/**
+  - backend-rs/crates/pg-db/tests/**
+  - backend-rs/crates/pg-ledger/tests/**
 gaps:
   - An established SSE stream still has no replay/resume; the realtime bridge reduces cross-node latency but does not make a broken stream resumable.
   - Inbound webhooks are verified synchronously inside the request before the gateway ack; the design's fast queue-and-ack path is not implemented.

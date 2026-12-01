@@ -135,7 +135,7 @@ impl ProvisioningDatabase {
         }
     }
 
-    /// The shipped history directory (`backend-rs/db/<kind>/migrations`).
+    /// The shipped history directory (`share/db/<kind>/migrations` or `backend-rs/db/<kind>/migrations`).
     #[must_use]
     pub fn default_dir(self) -> PathBuf {
         if let Ok(dir) = std::env::var(self.migrations_dir_env()) {
@@ -143,8 +143,10 @@ impl ProvisioningDatabase {
                 return PathBuf::from(dir);
             }
         }
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../db/{}/migrations", self.as_str()))
+        crate::migrate::history::MigrationHistory::resolve_db_subpath(&format!(
+            "{}/migrations",
+            self.as_str()
+        ))
     }
 }
 

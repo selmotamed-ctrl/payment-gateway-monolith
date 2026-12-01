@@ -74,7 +74,7 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         verdict: "PASSED",
-        notes: "Verified mTLS 1.3 boot gate on TS core-back",
+        notes: "Verified mTLS 1.3 boot gate on core-rs",
         observedStatus: "200 OK",
         durationMinutes: 12,
       }),

@@ -212,11 +212,30 @@ fn or_like(builder: &mut QueryBuilder<Postgres>, first: &mut bool, column: &str,
     } else {
         builder.push(" OR ");
     }
-    builder
-        .push(column)
-        .push(" ILIKE '%' || ")
-        .push_bind(value.to_owned())
-        .push(" || '%'");
+    let arabic_normalized = pg_search::fts::normalize_arabic_fts(value);
+    if value
+        .chars()
+        .any(|ch| ('\u{0600}'..='\u{06FF}').contains(&ch))
+        && !arabic_normalized.is_empty()
+    {
+        builder
+            .push("(")
+            .push(column)
+            .push(" ILIKE '%' || ")
+            .push_bind(value.to_owned())
+            .push(" || '%' OR pgw_normalize_arabic(COALESCE(")
+            .push(column)
+            .push(", '')) LIKE '%' || ")
+            .push_bind(arabic_normalized)
+            .push(" || '%'")
+            .push(")");
+    } else {
+        builder
+            .push(column)
+            .push(" ILIKE '%' || ")
+            .push_bind(value.to_owned())
+            .push(" || '%'");
+    }
 }
 
 fn or_like_phone(

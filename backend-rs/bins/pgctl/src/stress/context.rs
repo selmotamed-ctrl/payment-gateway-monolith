@@ -551,9 +551,9 @@ impl<'a> StressContext<'a> {
         let script = snapshot_script(&self.target);
         let output = self.sh(&script, true, self.budget(60.0))?;
         let mut snapshot = parse_snapshot(&output);
-        let pm2 = self.try_shell(&pm2_apps_script(), false, self.budget(30.0));
-        snapshot.pg_apps = if pm2.ok {
-            parse_pm2_apps(&pm2.out)
+        let units = self.try_shell(&systemd_apps_script(), false, self.budget(30.0));
+        snapshot.pg_apps = if units.ok {
+            parse_systemd_apps(&units.out)
         } else {
             String::new()
         };
@@ -626,7 +626,7 @@ impl<'a> StressContext<'a> {
 
     // ---- the deploy engine ------------------------------------------------
 
-    /// Run the real `deploy/deploy.ts` against this machine.
+    /// Run `pgctl` against this machine (converting the scenario's env document to `pgctl.toml`).
     pub fn deploy(&mut self, options: DeployOptions) -> DeployRun {
         let started = std::time::Instant::now();
         let base = options
@@ -645,6 +645,7 @@ impl<'a> StressContext<'a> {
         };
         let name = util::sanitize_component(&options.name);
         let remote = format!("{}/deploy.{name}.env", self.options.remote_dir);
+        let remote_toml = format!("{}/pgctl.{name}.toml", self.options.remote_dir);
         if let Err(error) = self.ensure_remote_dir() {
             return DeployRun {
                 name: options.name,
@@ -662,7 +663,7 @@ impl<'a> StressContext<'a> {
         }
         self.remote_env_files.push(remote.clone());
 
-        let bun = self.env_or("BUN_BIN", "bun");
+        let pgctl = self.env_or("PGCTL_BIN", "pgctl");
         let mut script = format!(
             "cd {} && ",
             shell_quote(&self.options.repo_root.display().to_string())
@@ -676,20 +677,19 @@ impl<'a> StressContext<'a> {
                 script.push(' ');
             }
         }
-        script.push_str(&shell_quote(&bun));
-        script.push_str(" deploy/deploy.ts --env=");
+        script.push_str(&shell_quote(&pgctl));
+        script.push_str(" config import --env-file ");
         script.push_str(&shell_quote(&remote));
+        script.push_str(" --out ");
+        script.push_str(&shell_quote(&remote_toml));
+        script.push_str(" && ");
+        script.push_str(&shell_quote(&pgctl));
+        script.push_str(" provision plan --file ");
+        script.push_str(&shell_quote(&remote_toml));
+        script.push_str(" --target all");
         for arg in &options.args {
             script.push(' ');
             script.push_str(&shell_quote(arg));
-        }
-        if options.skip_build
-            && !options
-                .args
-                .iter()
-                .any(|arg| arg.as_str() == "--skip-build")
-        {
-            script.push_str(" --skip-build");
         }
         if !self.options.quiet {
             println!(
@@ -856,47 +856,34 @@ echo "redis_run_id=$(REDISCLI_AUTH={redis_password} redis-cli -p {redis_port} IN
     )
 }
 
-/// PM2 apps and their status. PM2 belongs to the deploy user, so this runs without sudo.
+/// `pg-*.service` systemd units and their active status.
 #[must_use]
-pub fn pm2_apps_script() -> String {
-    r#"if command -v pm2 >/dev/null 2>&1; then pm2 jlist 2>/dev/null; elif [ -x "$HOME/.bun/bin/pm2" ]; then "$HOME/.bun/bin/pm2" jlist 2>/dev/null; fi"#.to_owned()
+pub fn systemd_apps_script() -> String {
+    "systemctl list-units 'pg-*.service' --all --no-legend --plain 2>/dev/null || true".to_owned()
 }
 
-/// Turn `pm2 jlist` into `name:status` pairs sorted by name.
+/// Turn `systemctl list-units` lines into `name:status` pairs sorted by name.
 #[must_use]
-pub fn parse_pm2_apps(output: &str) -> String {
-    let start = match output.find('[') {
-        Some(index) => index,
-        None => return String::new(),
-    };
-    let end = match output.rfind(']') {
-        Some(index) if index >= start => index,
-        _ => return String::new(),
-    };
-    let value: serde_json::Value = match serde_json::from_str(&output[start..=end]) {
-        Ok(value) => value,
-        Err(_) => return String::new(),
-    };
-    let mut apps: Vec<String> = value
-        .as_array()
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let name = entry.get("name")?.as_str()?;
-                    if !name.starts_with("pg-") {
-                        return None;
-                    }
-                    let status = entry
-                        .get("pm2_env")
-                        .and_then(|env| env.get("status"))
-                        .and_then(|status| status.as_str())
-                        .unwrap_or("unknown");
-                    Some(format!("{name}:{status}"))
-                })
-                .collect()
+pub fn parse_systemd_apps(output: &str) -> String {
+    let mut apps: Vec<String> = output
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            let unit = cols.next()?;
+            let _load = cols.next()?;
+            let active = cols.next()?;
+            let name = unit.strip_suffix(".service").unwrap_or(unit);
+            if !name.starts_with("pg-") {
+                return None;
+            }
+            let status = match active {
+                "active" => "online",
+                "failed" => "errored",
+                _ => "stopped",
+            };
+            Some(format!("{name}:{status}"))
         })
-        .unwrap_or_default();
+        .collect();
     apps.sort();
     apps.join(",")
 }
@@ -1005,15 +992,17 @@ REDIS_PASSWORD="S3cretRedisPass!"
     }
 
     #[test]
-    fn pm2_output_is_reduced_to_pg_apps() {
-        let output = r#"banner
-[{"name":"pg-core-back","pm2_env":{"status":"online"}},{"name":"other","pm2_env":{"status":"online"}},{"name":"pg-admin-back","pm2_env":{"status":"stopped"}}]
-"#;
+    fn systemd_output_is_reduced_to_pg_apps() {
+        let output = "\
+pg-core-back.service   loaded active   running Core server
+other.service          loaded active   running Other
+pg-admin-back.service  loaded inactive dead    Admin edge
+";
         assert_eq!(
-            parse_pm2_apps(output),
+            parse_systemd_apps(output),
             "pg-admin-back:stopped,pg-core-back:online"
         );
-        assert_eq!(parse_pm2_apps("no json"), "");
+        assert_eq!(parse_systemd_apps(""), "");
     }
 
     #[test]

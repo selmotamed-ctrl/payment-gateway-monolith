@@ -65,7 +65,13 @@ export const urlsMap = {
     webhookRotateSecret: (id: string) => `v1/merchant/webhooks/endpoints/${id}/rotate-secret`,
     webhookTest: (id: string) => `v1/merchant/webhooks/endpoints/${id}/test`,
     webhookDeliveries: "v1/merchant/webhooks/deliveries",
+    webhookDeliveryAttempts: (id: string) => `v1/merchant/webhooks/deliveries/${encodeURIComponent(id)}/attempts`,
     webhookRedeliver: (id: string) => `v1/merchant/webhooks/deliveries/${id}/redeliver`,
+    merchantEvents: "v1/merchant/events",
+    reportAssetSignedUrl: (bundleId: string, assetKey: string) =>
+        `v1/merchant/reports/bundles/${encodeURIComponent(bundleId)}/assets/${encodeURIComponent(assetKey)}/signed-url`,
+    externalEventsSchema: "v1/external/events/schema",
+    externalOpenApi: "v1/external/openapi.json",
 
     credentialSetsList: "v1/merchant/credential-sets",
     credentialSetDetail: (id: string) => `v1/merchant/credential-sets/${id}`,

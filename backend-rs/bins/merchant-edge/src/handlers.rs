@@ -73,10 +73,19 @@ pub fn valid_external_token(app: &AppState, token: &str) -> bool {
         return false;
     };
     let body = &token[prefix.len()..];
-    body.len() == TOKEN_BODY_LENGTH
+    let v1_valid = body.len() == TOKEN_BODY_LENGTH
         && body
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    let v2_valid = body.split_once('_').is_some_and(|(public_id, secret)| {
+        (8..=32).contains(&public_id.len())
+            && public_id.bytes().all(|b| b.is_ascii_alphanumeric())
+            && (32..=96).contains(&secret.len())
+            && secret
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    });
+    v1_valid || v2_valid
 }
 
 /// `POST /tokens`: the expiry transform and the CIDR/scope refinements, then the canonical call.

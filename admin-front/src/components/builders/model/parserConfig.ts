@@ -9,7 +9,7 @@ import { asObject, deepClone, deepEqual, pickAlias, toText, type JsonObject } fr
  * `PATCH /reconciliation/sources/:id` MERGES the config shallowly (`{...current, ...body.parserConfig}`):
  * a top-level key can be replaced but never removed, so the builder always sends the complete object.
  */
-export const STATEMENT_FORMATS = ["CSV", "XLSX", "JSON"] as const;
+export const STATEMENT_FORMATS = ["CSV", "XLSX", "JSON", "MT940", "CAMT053"] as const;
 export const STATEMENT_ENCODINGS = ["utf8", "utf-8", "utf16le", "ucs2", "latin1", "binary", "ascii", "base64", "base64url", "hex"] as const;
 export const COLUMN_LOGICAL_KEYS = ["ourReference", "providerReference", "batchReference", "amount", "fee", "currency", "occurredAt", "type"] as const;
 export type ColumnLogicalKey = (typeof COLUMN_LOGICAL_KEYS)[number];

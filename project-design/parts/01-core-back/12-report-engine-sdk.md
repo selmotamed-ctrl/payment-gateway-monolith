@@ -6,52 +6,36 @@ confidence: high
 last_verified: 2026-11-23
 verified_against: working-tree
 code:
-  - core-back/lib/reportEngineSdk/**
-  - core-back/engine/reportStudio/**
-  - core-back/api/internal/adminReportEngine.ts
-  - core-back/api/internal/admin.ts
-  - admin-back/api/protected/reportEngine.ts
-  - admin-back/api/protected/index.ts
-  - core-back/lib/auth/uiAuthorities.ts
-  - core-back/prisma/schema.prisma
-  - core-back/prisma/migrations/20261110120000_dynamic_report_engine_sdk/migration.sql
-  - core-back/prisma/migrations/20261110130000_report_engine_merchant_and_aml/migration.sql
-  - core-back/prisma/migrations/20261110190000_merchant_report_engine/migration.sql
-  - core-back/api/internal/merchantReportEngine.ts
-  - core-back/engine/reportStudio/reconcileChromeDefaults.ts
-  - core-back/lib/reportEngineSdk/version.ts
-  - core-back/lib/reportEngineSdk/compatibility/**
-  - core-back/lib/reportEngineSdk/migrations/**
-  - core-back/api/internal/merchant.ts
-  - merchant-back/api/protected/reportEngine.ts
+  - backend-rs/crates/pg-report-engine/src/**
+  - backend-rs/bins/core-rs/src/routes/admin_report_engine/**
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/crates/pg-domain-auth/src/**
+  - backend-rs/db/schema-snapshot.sql
+  - backend-rs/db/migrations/20261110120000_dynamic_report_engine_sdk/migration.sql
+  - backend-rs/db/migrations/20261110130000_report_engine_merchant_and_aml/migration.sql
+  - backend-rs/db/migrations/20261110190000_merchant_report_engine/migration.sql
+  - backend-rs/bins/core-rs/src/routes/merchant/**
+  - backend-rs/bins/merchant-edge/src/**
   - merchant-front/src/pages/reports/index.tsx
   - merchant-front/src/pages/reports/studio/index.tsx
-  - core-back/engine/reportStudio/merchantHostConfig.ts
-  - core-back/engine/reportStudio/merchantReportEngine.ts
   - admin-front/src/pages/reports/merchant-reports/index.tsx
   - merchant-front/src/lib/reportEngineSdk/**
-  - core-back/prisma/seed.ts
+  - backend-rs/bins/core-rs/src/seed/**
 design_sources:
   - design/12-reporting/dynamic_ai_transcript_report_engine_sdk_plan.md
 tests:
-  - core-back/test/reportEngineSdk/**
-  - core-back/test/admin-slice/report-engine-migration.test.ts
-  - core-back/test/admin-slice/merchant-report-chrome.test.ts
-  - core-back/test/admin-slice/admin-report-engine.test.ts
-  - core-back/test/report-preview-policy.test.ts
-  - core-back/test/report-tenant-and-filing-integrity.test.ts
-  - merchant-back/test/core-forwarding.test.ts
-  - admin-back/test/report-engine-edge.test.ts
+  - backend-rs/crates/pg-report-engine/tests/**
+  - backend-rs/bins/core-rs/tests/report_transcripts.rs
+  - backend-rs/bins/merchant-edge/tests/**
+  - backend-rs/bins/admin-edge/src/**
   - tests/unit/report-engine-sdk-mirror.test.ts
   - admin-front/src/lib/reportEngineSdk/__tests__/**
   - merchant-front/src/pages/reports/index.tsx
   - merchant-front/src/pages/reports/studio/index.tsx
-  - core-back/engine/reportStudio/merchantHostConfig.ts
-  - core-back/engine/reportStudio/merchantReportEngine.ts
+  - backend-rs/crates/pg-report-engine/src/**
   - admin-front/src/pages/reports/merchant-reports/index.tsx
-  - core-back/test/exhaustive/01-schema/**
-  - core-back/test/phase1-mtls-and-schema.test.ts
-  - admin-back/test/**
+  - backend-rs/bins/core-rs/tests/migrate_pg.rs
 gaps:
   - `SERVER_PDF` rendering is not implemented; execution requests for it return `501 SERVER_PDF_NOT_CONFIGURED` and the client Paged.js vector path is the supported renderer.
   - The report asset store uses the shared object-storage vault for new bundles; `REPORT_ASSET_STORAGE_DIR` (default `.report-assets`) is a legacy/local test fallback and signed asset delivery is still missing.

@@ -28,7 +28,8 @@ pub use materializer::{
     SecretSealer, StoreError,
 };
 pub use schema::{
-    decode_integration_spec, IntegrationSpec, SchemaIssue, SPEC_TRANSFORM_OPERATIONS, SPEC_VERSION,
+    decode_integration_spec, IntegrationSpec, SchemaIssue, SPEC_ACK_MODES,
+    SPEC_TRANSFORM_OPERATIONS, SPEC_VERSION, SPEC_VERSIONS, SPEC_VERSION_1_1,
 };
 pub use simulator::{
     build_repair_prompt, simulate_spec, CollisionChecker, CollisionResult, SimulateOptions,

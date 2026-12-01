@@ -913,11 +913,11 @@ fn run_verify(cli: &Cli, args: &PkiVerifyArgs) -> Result<Report> {
 fn dev_default_dir() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     for ancestor in cwd.ancestors() {
-        if ancestor.join("core-back").is_dir() && ancestor.join("deploy").is_dir() {
-            return ancestor.join("core-back").join("certs");
+        if ancestor.join("backend-rs").join("Cargo.toml").is_file() {
+            return ancestor.join(".local").join("certs");
         }
     }
-    cwd.join("core-back").join("certs")
+    cwd.join(".local").join("certs")
 }
 
 /// Resolve the longest existing prefix of `dir`, so a symlink cannot hide a production path.

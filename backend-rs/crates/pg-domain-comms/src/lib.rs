@@ -22,6 +22,7 @@
 
 pub mod sms;
 pub mod template;
+pub mod template_store;
 pub mod tipping_off;
 
 pub use sms::{
@@ -34,6 +35,9 @@ pub use template::{
     extract_template_variables, js_string, render, render_template,
     template_matches_channel_and_language, ConfidentialityClass, NotificationChannel,
     NotificationLocale, NotificationTemplate, RenderedTemplate,
+};
+pub use template_store::{
+    resolve_template, validate_template_override, StoredTemplateOverride, TemplateValidationError,
 };
 pub use tipping_off::{
     assert_no_tipping_off, contains_aml_marker, contains_aml_variable, evaluate,

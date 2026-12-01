@@ -3,40 +3,35 @@ id: core.data
 title: Data Schema and Migrations
 status: partial
 confidence: high
-last_verified: 2026-11-24
-verified_against: d695518+working-tree
+last_verified: 2026-12-01
+verified_against: ts-retirement+evolution
 code:
-  - core-back/prisma/migrations/20261126100000_communication_channels/migration.sql
-  - core-back/lib/communication/settings.ts
-  - core-back/prisma/migrations/20261113120000_v38_sandbox_execution_plane
-  - core-back/prisma/migrations/20261114090000_v39_sandbox_studio
-  - core-back/prisma/migrations/20261116120000_route_health_automation
-  - core-back/prisma/schema.prisma
-  - core-back/prisma/schemaVersion.ts
-  - core-back/prisma/migrations/**
-  - core-back/prisma/migrateDev/index.ts
-  - core-back/prisma/client/index.ts
-  - core-back/prisma/seed.ts
-  - core-back/prisma/seedBlueprints.ts
-  - core-back/prisma/seedGlAccounts.ts
-  - core-back/prisma/seedGuides.ts
-  - core-back/prisma/seedFakeRails.ts
-  - core-back/prisma/syntheticSeeder/**
-  - core-back/prisma/migrations/20261104120000_mfa_challenges/migration.sql
-  - core-back/prisma/migrations/20261107090000_shard_sequenced_checkpoints/migration.sql
-  - core-back/prisma/migrations/20261107150000_shard_repairs/migration.sql
-  - core-back/prisma/migrations/20261108090000_partition_truncate_guard/migration.sql
-  - core-back/prisma/migrations/20261109210000_ledger_query_and_index_optimization/migration.sql
-  - core-back/prisma/migrations/20261110120000_dynamic_report_engine_sdk/migration.sql
-  - core-back/prisma/migrations/20261110130000_report_engine_merchant_and_aml/migration.sql
+  - backend-rs/db/migrations/20261126100000_communication_channels/migration.sql
+  - backend-rs/crates/pg-domain-comms/src/**
+  - backend-rs/db/migrations/20261113120000_v38_sandbox_execution_plane
+  - backend-rs/db/migrations/20261114090000_v39_sandbox_studio
+  - backend-rs/db/migrations/20261116120000_route_health_automation
+  - backend-rs/db/schema-snapshot.sql
+  - backend-rs/crates/pg-types/src/generated/meta.rs
+  - backend-rs/db/migrations/**
+  - backend-rs/bins/core-rs/src/migrate/**
+  - backend-rs/bins/core-rs/src/seed/**
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
+  - backend-rs/db/migrations/20261104120000_mfa_challenges/migration.sql
+  - backend-rs/db/migrations/20261107090000_shard_sequenced_checkpoints/migration.sql
+  - backend-rs/db/migrations/20261107150000_shard_repairs/migration.sql
+  - backend-rs/db/migrations/20261108090000_partition_truncate_guard/migration.sql
+  - backend-rs/db/migrations/20261109210000_ledger_query_and_index_optimization/migration.sql
+  - backend-rs/db/migrations/20261110120000_dynamic_report_engine_sdk/migration.sql
+  - backend-rs/db/migrations/20261110130000_report_engine_merchant_and_aml/migration.sql
 tests:
-  - core-back/test/exhaustive/01-schema/**
-  - core-back/test/phase1-mtls-and-schema.test.ts
-  - core-back/test/blueprint-seed.test.ts
-  - core-back/test/synthetic-seeder.test.ts
-  - core-back/test/security-regressions/c2-mfa.test.ts
-  - core-back/test/security-regressions/h4-cashout.test.ts
-  - core-back/test/reportEngineSdk/**
+  - backend-rs/bins/core-rs/tests/migrate_pg.rs
+  - backend-rs/bins/core-rs/tests/seed_base_db.rs
+  - backend-rs/bins/core-rs/src/synthetic_seed/**
+  - backend-rs/crates/pg-guard/tests/**
+  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-report-engine/tests/**
+  - backend-rs/bins/core-rs/tests/report_transcripts.rs
 gaps:
   - Core tables use `TIMESTAMP(3)` while storage-engine tables use `TIMESTAMPTZ(3)`.
   - The migration history is forward-only; there are no down migrations.
@@ -630,3 +625,15 @@ users that only had a password (skipping the synthetic `@pending...` and
 `@invited...` addresses) and marks Google identities verified, so the new
 verification gate does not lock existing accounts out. Required schema version:
 **46**.
+
+## v48 Evolution Database v2 (2026-12-01)
+
+Migrations `20261201090000_evolution_database_v2` and
+`20261201090100_evolution_v2_concurrent_indexes` (schema version **48**, 55 migrations total,
+155 tables, 131 enums, 2,026 columns, 525 fingerprinted SQL-only objects) implement Database v2 (`E-DB-01`..`E-DB-13`):
+
+- Non-superuser runtime roles (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) and PostgreSQL 18 row-level security (`pgw_tenant_isolation`) across 15 tenant tables backed by `pg_db::rls::apply_merchant_tenant_context` and `UowOptions::with_tenant`.
+- `currencies` master table, `journal_entries.payload_hash`, and `CONSTRAINT TRIGGER journal_entry_balanced DEFERRABLE INITIALLY DEFERRED`.
+- `payment_attempt_details` split table, `payment_attempts.*_tz`, `journal_lines_v2` + `journal_lines_all` view, partitioned `*_v2` queue tables (`outbox_events_v2`, `inbound_webhook_events_v2`, `audit_logs_v2`, `background_jobs_v2`), `payment_attempts_archive` (`pgw_archive_attempts`), `ledger_archive_manifests`, and `rm_ledger_daily_balances` read model.
+- PII blind-index/encrypted columns (`*_bidx`, `*_enc`), `access_tokens` v2 columns, `refresh_token_families`, `session_signing_keys`, `idempotency_records`, `pgw_normalize_arabic`, `pgw_touch_updated_at`, and Evolution dynamic-config/policy tables (`config_definitions`, `worker_controls`, `feature_flags`, `retry_policies`, `sla_policies`, `case_types`, `aml_policies`, `jurisdictions`, `business_calendar`, `regulator_profiles`, `approval_policies`, `merchant_events`, `webhook_delivery_attempts`).
+- `core-rs schema list-naive-timestamps` inventory CLI (`E-DB-01`).

@@ -14,8 +14,8 @@
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "shutdownAction": "stopCompose",
 
-  // The default 2-core Codespace is too small to build four Vue portals and run PostgreSQL, Redis,
-  // core-back, three edges and Fake Rails; ask for 4 cores / 8 GB.
+  // The default 2-core Codespace is too small to build four Vue portals and the Rust workspace alongside
+  // PostgreSQL and Redis; ask for 4 cores / 8 GB.
   "hostRequirements": { "cpus": 4, "memory": "8gb", "storage": "32gb" },
 
   "features": {
@@ -27,7 +27,7 @@
 
   "postCreateCommand": "bash .devcontainer/post-create.sh",
 
-  // Only the user-facing ports are forwarded. core-back (4000), admin-back (4101), checkout-back (4103),
+  // Only the user-facing ports are forwarded. core-rs (4000), admin-edge (4101), checkout-edge (4103),
   // PostgreSQL and Redis stay private inside the container: the portals reach their edge through the
   // Vite preview proxy on the same origin.
   "forwardPorts": [5102, 5103, 5104, 4102, 5101],
@@ -52,7 +52,6 @@
         "Vue.volar",
         "dbaeumer.vscode-eslint",
         "oxc.oxc-vscode",
-        "Prisma.prisma",
         "ms-playwright.playwright",
         "ckolkman.vscode-postgres",
         "rust-lang.rust-analyzer",

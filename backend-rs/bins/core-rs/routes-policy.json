@@ -2150,6 +2150,150 @@
   },
   {
     "method": "GET",
+    "path": "/internal/auth/jwks.json",
+    "channel": "internal",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:jwks"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/events",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "merchant:read",
+      "payment:read",
+      "event:read"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:merchant"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/webhooks/deliveries/:id/attempts",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "webhooks:manage",
+      "merchant:read",
+      "merchant:write"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:merchant"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+    "channel": "merchant",
+    "authn": "session",
+    "authorities": [
+      "report_engine:run",
+      "merchant:read",
+      "report:read"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:merchant"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/reports/assets/download",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:merchant"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/external/events",
+    "channel": "merchant",
+    "authn": "session_or_api_token",
+    "authorities": [
+      "event:read",
+      "payment:read",
+      "merchant:read"
+    ],
+    "merchantScope": "required",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:external"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/external/events/schema",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:external"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/merchant/external/openapi.json",
+    "channel": "merchant",
+    "authn": "none",
+    "authorities": [],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:external"
+  },
+  {
+    "method": "GET",
     "path": "/internal/checkout/academy/certificates/:publicId",
     "channel": "checkout",
     "authn": "none",
@@ -2733,6 +2877,304 @@
     },
     "audit": "none",
     "tsOrigin": "core-back/api/internal/adminCommerce.ts:1183"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/config/v1/definitions",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "ops:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/config/v1/values",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "ops:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/config/v1/values",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/config/v1/history",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "ops:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/config/v1/rollback",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/workers/v1",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "ops:read",
+      "security:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/workers/v1/:name",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write",
+      "system:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/operations/metrics",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "ops:read",
+      "security:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/feature-flags",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "ops:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/feature-flags/:key",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/policies/v1",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "ops:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/policies/v1/calendar",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "PUT",
+    "path": "/internal/admin/policies/v1/retry/:name",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "GET",
+    "path": "/internal/admin/sandbox/sync",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:read",
+      "system:read",
+      "sandbox:read"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "none"
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
+  },
+  {
+    "method": "POST",
+    "path": "/internal/admin/sandbox/sync",
+    "channel": "admin",
+    "authn": "session",
+    "authorities": [
+      "settings:write",
+      "system:write",
+      "sandbox:write"
+    ],
+    "merchantScope": "not_applicable",
+    "mfa": "not_required",
+    "makerChecker": null,
+    "rateClass": "default",
+    "body": {
+      "kind": "json",
+      "limit": 1048576
+    },
+    "audit": "none",
+    "tsOrigin": "evolution:admin"
   },
   {
     "method": "GET",

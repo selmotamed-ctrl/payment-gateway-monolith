@@ -1,0 +1,190 @@
+//! Distributed Redis sliding-window rate limiter with atomic Lua script and local fallback
+//! (E-SEC-07).
+//!
+//! Uses a sorted set (`ZREMRANGEBYSCORE` -> `ZCARD` -> conditional `ZADD` + `PEXPIRE`) so every edge
+//! and core node shares exact sliding-window quotas for auth, pay, and external API token routes,
+//! degrading to an in-memory sliding window when Redis is temporarily unreachable.
+
+#![forbid(unsafe_code)]
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex as StdMutex, PoisonError};
+
+use chrono::Utc;
+use redis::aio::ConnectionManager;
+use uuid::Uuid;
+
+/// Atomic Redis sliding-window Lua script (`E-SEC-07`).
+///
+/// KEYS[1]: rate bucket key
+/// ARGV[1]: now_ms
+/// ARGV[2]: window_ms
+/// ARGV[3]: limit (max allowed requests inside `[now_ms - window_ms, now_ms]`)
+/// ARGV[4]: unique member token for this request
+///
+/// Returns `{ allowed (0|1), current_count, retry_after_ms }`.
+pub const SLIDING_WINDOW_LUA: &str = r"
+local key = KEYS[1]
+local now_ms = tonumber(ARGV[1])
+local window_ms = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+local cutoff = now_ms - window_ms
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+local count = tonumber(redis.call('ZCARD', key))
+if count >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local retry_ms = window_ms
+  if #oldest >= 2 then
+    retry_ms = math.max(1, (tonumber(oldest[2]) + window_ms) - now_ms)
+  end
+  return {0, count, retry_ms}
+end
+
+redis.call('ZADD', key, now_ms, member)
+redis.call('PEXPIRE', key, window_ms)
+return {1, count + 1, 0}
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlidingWindowDecision {
+    pub allowed: bool,
+    pub remaining: u64,
+    pub retry_after_ms: u64,
+    pub used_fallback: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct MemorySlidingWindow {
+    buckets: StdMutex<HashMap<String, VecDeque<i64>>>,
+}
+
+impl MemorySlidingWindow {
+    #[must_use]
+    pub fn check_at(
+        &self,
+        key: &str,
+        now_ms: i64,
+        window_ms: i64,
+        limit: u64,
+    ) -> SlidingWindowDecision {
+        let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = guard.entry(key.to_owned()).or_default();
+        let cutoff = now_ms - window_ms;
+        while let Some(&front) = entry.front() {
+            if front <= cutoff {
+                entry.pop_front();
+            } else {
+                break;
+            }
+        }
+        let used = u64::try_from(entry.len()).unwrap_or(u64::MAX);
+        if used >= limit {
+            let oldest = entry.front().copied().unwrap_or(now_ms);
+            let retry = ((oldest + window_ms) - now_ms).max(1) as u64;
+            return SlidingWindowDecision {
+                allowed: false,
+                remaining: 0,
+                retry_after_ms: retry,
+                used_fallback: true,
+            };
+        }
+        entry.push_back(now_ms);
+        SlidingWindowDecision {
+            allowed: true,
+            remaining: limit.saturating_sub(used + 1),
+            retry_after_ms: 0,
+            used_fallback: true,
+        }
+    }
+}
+
+/// Shared Redis sliding-window rate limiter with per-process fallback (`E-SEC-07`).
+#[derive(Clone, Default)]
+pub struct GlobalRateLimiter {
+    redis: Option<ConnectionManager>,
+    fallback: std::sync::Arc<MemorySlidingWindow>,
+}
+
+impl std::fmt::Debug for GlobalRateLimiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlobalRateLimiter")
+            .field("has_redis", &self.redis.is_some())
+            .finish()
+    }
+}
+
+impl GlobalRateLimiter {
+    #[must_use]
+    pub fn new(redis: Option<ConnectionManager>) -> Self {
+        Self {
+            redis,
+            fallback: std::sync::Arc::new(MemorySlidingWindow::default()),
+        }
+    }
+
+    pub async fn check(&self, key: &str, window_ms: i64, limit: u64) -> SlidingWindowDecision {
+        let now_ms = Utc::now().timestamp_millis();
+        if let Some(conn) = &self.redis {
+            if let Ok(decision) =
+                eval_redis_sliding_window(conn.clone(), key, now_ms, window_ms, limit).await
+            {
+                return decision;
+            }
+        }
+        self.fallback.check_at(key, now_ms, window_ms, limit)
+    }
+}
+
+async fn eval_redis_sliding_window(
+    mut conn: ConnectionManager,
+    key: &str,
+    now_ms: i64,
+    window_ms: i64,
+    limit: u64,
+) -> Result<SlidingWindowDecision, redis::RedisError> {
+    let member = Uuid::new_v4().to_string();
+    let result: Vec<i64> = redis::Script::new(SLIDING_WINDOW_LUA)
+        .key(key)
+        .arg(now_ms)
+        .arg(window_ms)
+        .arg(i64::try_from(limit).unwrap_or(i64::MAX))
+        .arg(member)
+        .invoke_async(&mut conn)
+        .await?;
+    let allowed = result.first().copied().unwrap_or(0) == 1;
+    let count = u64::try_from(result.get(1).copied().unwrap_or(0).max(0)).unwrap_or(0);
+    let retry_after_ms = u64::try_from(result.get(2).copied().unwrap_or(0).max(0)).unwrap_or(0);
+    Ok(SlidingWindowDecision {
+        allowed,
+        remaining: if allowed {
+            limit.saturating_sub(count)
+        } else {
+            0
+        },
+        retry_after_ms,
+        used_fallback: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_sliding_window_enforces_exact_quota_and_rolls_forward() {
+        let win = MemorySlidingWindow::default();
+        let key = "ratelimit:auth:ip:1";
+        let d1 = win.check_at(key, 1_000, 10_000, 2);
+        let d2 = win.check_at(key, 5_000, 10_000, 2);
+        let d3 = win.check_at(key, 6_000, 10_000, 2);
+        assert!(d1.allowed && d1.remaining == 1);
+        assert!(d2.allowed && d2.remaining == 0);
+        assert!(!d3.allowed && d3.retry_after_ms == 5_000);
+
+        // Once t=1_000 falls out of [11_001 - 10_000, 11_001], slot opens.
+        let d4 = win.check_at(key, 11_001, 10_000, 2);
+        assert!(d4.allowed);
+    }
+}

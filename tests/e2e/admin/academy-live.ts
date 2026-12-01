@@ -7,7 +7,7 @@ import { ADMIN_KEY } from "../fixtures";
 /**
  * Shared helpers for the Employee Academy LIVE specs (`academy-*.spec.ts`).
  *
- * These specs need the deployed stack (admin-front + admin-back + core-back + seeded users), so they are
+ * These specs need the deployed stack (admin-front + admin-edge + core-rs + seeded users), so they are
  * skipped unless `E2E_LIVE=1` and `PG_PASSWORD` are set. No credential is hard-coded: emails default to the
  * seeded back-office accounts (not secrets), the password comes only from the environment.
  *
@@ -59,7 +59,7 @@ export const content = {
   labs: () => readJson<LabJson[]>(`${generated}/labs.en.json`),
   meta: () => readJson<{ contentVersion: string }>(`${generated}/meta.json`),
   /** The server-side answer key. A test process may read it; the browser never can. */
-  bank: () => readJson<{ questions: BankQuestion[] }>(resolve(here, "../../../core-back/content/academy/exam-bank.json")).questions,
+  bank: () => readJson<{ questions: BankQuestion[] }>(resolve(here, "../../../backend-rs/content/academy/exam-bank.json")).questions,
 };
 
 export const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

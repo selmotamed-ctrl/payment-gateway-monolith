@@ -51,6 +51,17 @@ pub const MERCHANT_AUTHORITY_CATALOGUE: [&str; 17] = [
 /// The scopes an API token can carry (`API_TOKEN_SCOPE_CATALOGUE`).
 pub const API_TOKEN_SCOPE_CATALOGUE: [&str; 3] = ["link:write", "link:read", "payment:read"];
 
+/// Extended API token v2 scope catalogue (`E-SEC-04` / `E-F16`).
+pub const API_TOKEN_V2_SCOPE_CATALOGUE: [&str; 7] = [
+    "link:write",
+    "link:read",
+    "payment:read",
+    "payment:write",
+    "event:read",
+    "webhook:manage",
+    "report:read",
+];
+
 /// Legacy token scopes documented before the catalogue was closed, mapped to the canonical scope.
 pub const TOKEN_SCOPE_ALIASES: [(&str, &str); 6] = [
     ("links:create", "link:write"),
@@ -217,6 +228,27 @@ where
     expand_legacy(scopes)
 }
 
+/// Validate and normalize v2 API token scopes against [`API_TOKEN_V2_SCOPE_CATALOGUE`] (`E-SEC-04`).
+pub fn assert_known_v2_token_scopes<I, S>(scopes: I) -> Result<Vec<String>, AuthError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let normalized = expand_legacy(scopes);
+    let invalid: Vec<String> = normalized
+        .iter()
+        .filter(|scope| !API_TOKEN_V2_SCOPE_CATALOGUE.contains(&scope.as_str()))
+        .cloned()
+        .collect();
+    if !invalid.is_empty() {
+        return Err(
+            AuthError::new(400, "VALIDATION_ERROR", "Unknown API token v2 scope")
+                .with_details(serde_json::json!({ "scopes": invalid })),
+        );
+    }
+    Ok(normalized)
+}
+
 /// `effectiveMerchantAuthorities`: the stored authorities plus every implication of the coarse
 /// grants, with the wildcard dropped.
 #[must_use]
@@ -312,6 +344,34 @@ pub fn assert_grantable_authorities(
     requested: &[String],
 ) -> Result<(), AuthError> {
     let held = effective_merchant_authorities(principal);
+    let excess: Vec<String> = requested
+        .iter()
+        .filter(|authority| !held.contains(*authority))
+        .cloned()
+        .collect();
+    if excess.is_empty() {
+        Ok(())
+    } else {
+        Err(AuthError::authority_escalation_forbidden(&excess))
+    }
+}
+
+/// Like [`assert_grantable_authorities`], mapped for v2 Evolution scopes (`event:read`,
+/// `webhook:manage`, `payment:write`, `report:read`) so merchants with `merchant:read` or
+/// `merchant:write` can mint scoped v2 tokens without self-escalation (`E-SEC-04`).
+pub fn assert_grantable_v2_token_scopes(
+    principal: &MerchantPrincipal,
+    requested: &[String],
+) -> Result<(), AuthError> {
+    let mut held = effective_merchant_authorities(principal);
+    if held.contains("merchant:read") || held.contains("merchant:write") {
+        held.insert("event:read".to_owned());
+        held.insert("report:read".to_owned());
+    }
+    if held.contains("merchant:write") {
+        held.insert("payment:write".to_owned());
+        held.insert("webhook:manage".to_owned());
+    }
     let excess: Vec<String> = requested
         .iter()
         .filter(|authority| !held.contains(*authority))

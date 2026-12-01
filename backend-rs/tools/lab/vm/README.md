@@ -2,8 +2,8 @@
 
 Three disposable QEMU/KVM guests on one Linux host, wired as if they were
 separate private machines. The harness boots them, verifies SSH/L2/egress,
-snapshots them and renders the configuration that the TypeScript test-matrix
-runner and `pgctl` consume.
+snapshots them and renders the configuration that `pgctl lab` and
+`pgctl config` consume.
 
 Everything runtime lives under `tools/lab/.state/` and `tools/lab/.cache/`
 (0600 where relevant, git-ignored). No VM image, disk, key or secret is
@@ -58,21 +58,18 @@ cd /home/salem/payment-gateway/backend-rs/tools/lab/vm
 ./render-configs.sh      # writes .state/config/{lab.socket.json,pgctl.socket.toml}
 source .state/config/env.sh
 
-# TypeScript test-matrix (validate/plan/bootstrap are read-only)
-(cd ../../../../deploy && bun run test-matrix:validate --config="$LAB_MATRIX_CONFIG")
-(cd ../../../../deploy && bun run test-matrix:plan     --config="$LAB_MATRIX_CONFIG")
+# Rust pgctl consumes the rendered lab and pgctl configs
+./matrix.sh validate
+./matrix.sh plan
 ./matrix.sh bootstrap
-
-# Rust pgctl consumes the generated pgctl.toml
 (cd ../../../../backend-rs && cargo run -p pgctl -- config validate --file tools/lab/vm/.state/config/pgctl.socket.toml)
 
 ./down.sh                # graceful stop, disks kept
 ./down.sh --destroy      # delete disks/seeds/keys/secrets/network
 ```
 
-`pgctl lab` is implemented in this checkout (`commands_lab.rs`); a full
-certification run remains. It reads the rendered `lab.socket.json` /
-`lab.bridge.json` through `--config`, or `PGCTL_LAB_FILE`.
+`pgctl lab` (`commands_lab.rs`) reads the rendered `lab.socket.json` /
+`lab.bridge.json` through `--config` or `PGCTL_LAB_FILE`.
 
 ## Commands
 

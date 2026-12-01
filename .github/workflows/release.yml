@@ -35,9 +35,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Pinned tool versions. Bun 1.4.4 is the version used by the test-server deployment and reads
-  # the repository's version-2 bun.lock. nextest/deny match design/14-rust-port/03_target_architecture.md.
-  BUN_VERSION: "1.4.4"
+  # Pinned tool versions. nextest/deny match design/14-rust-port/03_target_architecture.md.
   CARGO_NEXTEST_VERSION: "0.9.152"
   CARGO_DENY_VERSION: "0.22.2"
 
@@ -251,6 +249,17 @@ jobs:
           cargo run -p core-rs -- migrate audit deploy
           cargo run -p core-rs -- migrate log deploy
 
+      - name: Verify schema integrity & frozen golden manifests
+        working-directory: backend-rs
+        run: |
+          sha256sum -c tests/golden-vectors/MANIFEST.sha256
+          cargo run -p core-rs -- migrate lint
+          cargo run -p core-rs -- routes check
+          cargo run -p core-rs -- schema check-sql-objects --strict
+          cargo run -p core-rs -- schema snapshot --check
+          cargo run -p core-rs -- schema codegen --check
+          cargo run -p pgctl -- --config pgctl.dev.toml.example config validate
+
       - name: Test (all targets, live PostgreSQL + Redis)
         working-directory: backend-rs
         run: cargo nextest run --workspace --no-fail-fast
@@ -258,37 +267,6 @@ jobs:
       - name: Doc tests
         working-directory: backend-rs
         run: cargo test --workspace --doc
-
-      - name: Install Bun (pinned)
-        shell: bash
-        run: |
-          set -euo pipefail
-          export BUN_INSTALL="$RUNNER_TEMP/bun"
-          curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
-          printf '%s\n' "${BUN_INSTALL}/bin" >> "$GITHUB_PATH"
-          "${BUN_INSTALL}/bin/bun" --version | grep -Fx "${BUN_VERSION}"
-
-      - name: Install core-back dependencies (seed snapshot generator)
-        working-directory: core-back
-        run: bun install --frozen-lockfile
-
-      - name: Generated Prisma types are current (P0-T05)
-        run: bun backend-rs/tools/codegen/gen.ts --check
-
-      - name: Route inventory is current (P0-T04)
-        run: bun backend-rs/tools/route-inventory/index.ts --check
-
-      - name: Golden vectors are current (P0-T06)
-        run: bun backend-rs/tools/golden/check.ts
-
-      - name: Seed snapshots are current (P9-T05)
-        run: bun backend-rs/tools/seed-snapshot/gen.ts --check
-
-      - name: Report authoring transcripts are current (P8-T01)
-        run: bun backend-rs/tools/report-transcripts/gen.ts --check
-
-      - name: Route parity ledger and PARITY.md are current (P0-T10)
-        run: bun backend-rs/tools/parity/parity-md.ts --check --strict
 
   build:
     name: Build, SBOM and sign

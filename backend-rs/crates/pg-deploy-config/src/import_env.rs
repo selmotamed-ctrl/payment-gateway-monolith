@@ -2382,8 +2382,9 @@ mod tests {
 
     fn example_source() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../deploy/deploy.env.example");
-        std::fs::read_to_string(&path).expect("deploy/deploy.env.example is part of the repository")
+            .join("tests/fixtures/deploy.env.example");
+        std::fs::read_to_string(&path)
+            .expect("tests/fixtures/deploy.env.example is part of the crate")
     }
 
     #[test]
@@ -2565,7 +2566,7 @@ EMPTY=
     #[test]
     fn the_repository_deploy_env_imports_every_key_without_dropping_any() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../deploy/deploy.env.example");
+            .join("tests/fixtures/deploy.env.example");
         let parsed = parse_env_file(&path).expect("deploy.env.example");
         assert!(
             parsed.len() > 250,
