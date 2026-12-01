@@ -28,6 +28,7 @@ import { areChecklistsVisible } from "@/constants/env";
 import {SectionFields} from "@pg/ui";
 import { sandboxFakeRails, type FakeRailsAccountRow, type FakeRailsScenario, type FakeRailsTransactionRow } from "@/api/sandbox";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 
@@ -373,6 +374,13 @@ const AdminFakeRailsPage = dc(() => {
         };
         try {
             await navigator.clipboard.writeText(JSON.stringify(summary, null, 2));
+            void auditClientExport({
+                surface: "SANDBOX_SUMMARY",
+                entityType: "FAKE_RAILS",
+                entityId: tab.value,
+                format: "COPY",
+                recordCount: clearingRows.value.length,
+            });
             showSnackBar({ type: "success", message: t("Fake Rails summary copied") });
         } catch {
             showSnackBar({ type: "error", message: t("Could not copy to the clipboard") });
@@ -389,6 +397,14 @@ const AdminFakeRailsPage = dc(() => {
         try {
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
             await xlsxUIPipeline.downloadXlsxFromCsvLines({ title: `fake-rails-accounts-summary-${new Date().toISOString().slice(0, 10)}.xlsx`, lines: ["metric,value", ...accountMetrics.value.map((item) => `${escape(item.label)},${escape(item.value ?? item.moneyAmount ?? "")}`)] });
+            void auditClientExport({
+                surface: "SANDBOX_SUMMARY",
+                entityType: "FAKE_RAILS",
+                entityId: "accounts",
+                format: "XLSX",
+                recordCount: accountMetrics.value.length,
+                checklist: EXPORT_CHECKS.map((check) => check.key),
+            });
         } catch (e) { showSnackBar({ type: "error", message: extractApiErrorMessage(e) }); }
         finally { exportLoading.value = false; }
     };

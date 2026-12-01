@@ -33,7 +33,9 @@ pub mod timestamp;
 pub mod velocity;
 
 pub use auth_state::{
-    pair_value, retry_after_seconds, MemoryAuthState, RedisAuthState, ThrottlePolicy,
+    auth_state_for, bounded_ttl_ms, pair_value, remaining_from_pttl, retry_after_seconds,
+    AuthClock, AuthStateError, AuthStateStore, FallbackAuthStateStore, MemoryAuthState,
+    MemoryAuthStateStore, RedisAuthCommands, RedisAuthState, RedisAuthStateStore, ThrottlePolicy,
     INCR_WINDOW_LUA, LOGIN_IDENTIFIER_POLICY, LOGIN_IP_POLICY, LOGIN_PAIR_POLICY,
     MEMORY_MAX_ENTRIES, MFA_IP_POLICY, SCOPE_LOGIN_ID, SCOPE_LOGIN_IP, SCOPE_LOGIN_PAIR,
     SCOPE_MFA_IP, THROTTLE_WINDOW_MS,

@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   JOURNEY_MATRIX,
+  RAIL_COVERAGE,
   applyJourneyScenario,
   buildJourneyFormData,
   compareJourneyObservations,
   executeJourney,
   journeyById,
+  railMatrixRows,
   type JourneyObservation,
   type JourneySide,
 } from "./journeys";
@@ -72,6 +74,8 @@ const fakeRails = (overrides: Partial<FakeRailsHandle> = {}): FakeRailsHandle =>
       amountLyd: "125.0000",
       createdAt: "2026-11-29T10:00:00.000Z",
     }),
+    checkoutHelper: async () => null,
+    simulateAction: async () => undefined,
     logs: () => [],
     stop: async () => undefined,
     ...overrides,
@@ -83,15 +87,25 @@ const makeRequest = (input: {
   confirmStatus?: number;
   logStatus?: string;
   refuseOtp?: string;
+  railMode?: string;
+  railCode?: string;
+  clientAction?: string;
+  statusAfterSimulation?: string;
 }) => {
   const calls: string[] = [];
+  let simulated = false;
+  let logReads = 0;
   const request: JourneySide["request"] = async (step) => {
     calls.push(`${step.method} ${step.path}`);
     if (step.path.endsWith("/initiate")) {
       return {
         status: input.initiateStatus ?? 201,
         headers: { "content-type": "application/json" },
-        bodyText: JSON.stringify({ attemptId: UUID_A, reference: "PARITY-REF-1" }),
+        bodyText: JSON.stringify({
+          attemptId: UUID_A,
+          reference: "PARITY-REF-1",
+          ...(input.clientAction ? { clientAction: { type: input.clientAction, payload: {} } } : {}),
+        }),
       };
     }
     if (step.path.endsWith("/confirm")) {
@@ -99,6 +113,13 @@ const makeRequest = (input: {
         status: input.confirmStatus ?? 200,
         headers: { "content-type": "application/json" },
         bodyText: JSON.stringify({ attemptId: UUID_A, status: "SUCCEEDED" }),
+      };
+    }
+    if (step.path.includes("/simulate-dispute")) {
+      return {
+        status: 201,
+        headers: { "content-type": "application/json" },
+        bodyText: JSON.stringify({ ok: true, disputeId: UUID_B, attemptId: UUID_A }),
       };
     }
     if (step.path.includes("/refund")) {
@@ -109,10 +130,14 @@ const makeRequest = (input: {
       };
     }
     if (step.path.includes("/logs/")) {
+      logReads += 1;
       return {
         status: 200,
         headers: { "content-type": "application/json" },
-        bodyText: JSON.stringify({ attemptId: UUID_A, status: input.logStatus ?? "SUCCEEDED" }),
+        bodyText: JSON.stringify({
+          attemptId: UUID_A,
+          status: simulated || logReads > 2 ? "SUCCEEDED" : input.logStatus ?? "SUCCEEDED",
+        }),
       };
     }
     return {
@@ -120,13 +145,23 @@ const makeRequest = (input: {
       headers: { "content-type": "application/json" },
       bodyText: JSON.stringify({
         visibleRails: [
-          { code: "edfali", fields: input.linkFields ?? edfaliFields },
-          { code: "sadad", fields: sadadFields },
+          {
+            code: input.railCode ?? "edfali",
+            collectionMode: input.railMode ?? "OTP_PULL",
+            fields: input.linkFields ?? edfaliFields,
+          },
+          { code: "sadad", collectionMode: "OTP_PULL", fields: sadadFields },
         ],
       }),
     };
   };
-  return { request, calls };
+  return {
+    request,
+    calls,
+    markSimulated: () => {
+      simulated = true;
+    },
+  };
 };
 
 const side = (request: JourneySide["request"]): JourneySide => ({
@@ -157,6 +192,7 @@ const snapshotWithStatus = (status: string) => async () => ({
     pointOfNoReturn: true,
   },
   adjustments: [],
+  disputes: [],
   journals: [],
   outbox: [],
   audit: [],
@@ -171,23 +207,78 @@ describe("journey matrix", () => {
     expect(ids).toContain("edfali-timeout");
     expect(ids).toContain("edfali-decline");
     expect(ids).toContain("edfali-refund");
+    expect(ids).toContain("edfali-chargeback");
     expect(journeyById("edfali-refund").refund).toBe(true);
+    expect(journeyById("edfali-chargeback").dispute).toBe(true);
+  });
+
+  test("covers every seeded Fake Rails shape", () => {
+    const shapes = new Set(JOURNEY_MATRIX.map((journey) => journey.shape));
+    expect([...shapes].sort()).toEqual(["embedded", "otp", "push", "qr", "redirect"]);
+    const railCodes = new Set(RAIL_COVERAGE.map((row) => row.railCode));
+    for (const rail of [
+      "edfali",
+      "sadad",
+      "mobicash",
+      "yussor",
+      "sahara",
+      "moamalat_card",
+      "mpgs",
+      "lypay",
+      "evo_pay",
+      "mypay",
+      "tlync",
+    ]) {
+      expect(railCodes.has(rail)).toBe(true);
+    }
+    expect(RAIL_COVERAGE.find((row) => row.railCode === "onepay")?.runnable).toBe(false);
+    expect(RAIL_COVERAGE.find((row) => row.railCode === "neompay_wallet")?.runnable).toBe(false);
   });
 
   test("builds form data from the rail descriptors, not a hard-coded rail table", () => {
-    const edfali = buildJourneyFormData({ code: "edfali", fields: edfaliFields });
+    const edfali = buildJourneyFormData({ code: "edfali", collectionMode: "OTP_PULL", fields: edfaliFields });
     expect(edfali.customer_mobile).toBe("0912345678");
     expect(edfali.otp).toMatch(/^[0-9]{4}$/);
 
-    const sadad = buildJourneyFormData({ code: "sadad", fields: sadadFields });
+    const sadad = buildJourneyFormData({ code: "sadad", collectionMode: "OTP_PULL", fields: sadadFields });
     expect(sadad.customer_mobile).toBe("0912345678");
     expect(sadad.birth_year).toBe("1990");
   });
 
-  test("rejects a rail field no candidate can satisfy", () => {
+  test("satisfies PAN and numeric descriptors and skips an unsatisfiable optional field", () => {
+    const hybrid = buildJourneyFormData({
+      code: "mobicash",
+      collectionMode: "HYBRID",
+      fields: [
+        {
+          key: "card_number",
+          inputType: "card",
+          regex: "^[0-9]{7}$",
+          minLength: 7,
+          maxLength: 7,
+          required: false,
+        },
+        {
+          key: "wallet_id",
+          inputType: "numeric",
+          regex: "^[0-9]{9}$",
+          minLength: 9,
+          maxLength: 9,
+          required: false,
+        },
+        { key: "impossible", regex: "^ZZZ$", required: false },
+      ],
+    });
+    expect(hybrid.card_number).toMatch(/^[0-9]{7}$/);
+    expect(hybrid.wallet_id).toMatch(/^[0-9]{9}$/);
+    expect(hybrid.impossible).toBeUndefined();
+  });
+
+  test("rejects a required rail field no candidate can satisfy", () => {
     expect(() =>
       buildJourneyFormData({
         code: "edfali",
+        collectionMode: "OTP_PULL",
         fields: [{ key: "impossible", regex: "^ZZZ$", required: true }],
       }),
     ).toThrow("PARITY_RAIL_FIELD_UNSUPPORTED");
@@ -265,6 +356,58 @@ describe("executeJourney", () => {
     expect(calls.some((call) => call.includes("/internal/sandbox/merchant/payments/"))).toBe(true);
   });
 
+  test("approves a QR rail in the emulator, then waits for settlement", async () => {
+    const { request, calls, markSimulated } = makeRequest({
+      railMode: "QR_DISPLAY",
+      railCode: "lypay",
+      clientAction: "SHOW_QR_OR_CODE",
+    });
+    const simulated: string[] = [];
+    const rails = fakeRails({
+      simulateAction: async (_reference, action) => {
+        simulated.push(action);
+        markSimulated();
+      },
+    });
+    const result = await executeJourney({
+      journey: journeyById("lypay-qr"),
+      side: side(request),
+      fakeRails: rails,
+      snapshot: snapshotWithStatus("SUCCEEDED"),
+    });
+    expect(result.error).toBeUndefined();
+    expect(simulated).toEqual(["APPROVE_PUSH_OR_QR"]);
+    expect(result.observation.clientAction).toBe("SHOW_QR_OR_CODE");
+    expect(result.observation.collectionMode).toBe("QR_DISPLAY");
+    expect(result.observation.attemptStatus).toBe("SUCCEEDED");
+    expect(calls.some((call) => call.startsWith("POST /internal/checkout/pay/"))).toBe(true);
+    expect(result.observation.steps.some((step) => step.name === "approve in emulated app")).toBe(true);
+  });
+
+  test("opens a Sandbox dispute and records the DISPUTED outcome", async () => {
+    const { request, calls } = makeRequest({});
+    const result = await executeJourney({
+      journey: journeyById("edfali-chargeback"),
+      side: side(request),
+      fakeRails: fakeRails(),
+      snapshot: snapshotWithStatus("DISPUTED"),
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.observation.disputeId).toBe(UUID_B);
+    expect(result.observation.attemptStatus).toBe("DISPUTED");
+    expect(calls.some((call) => call.includes("/simulate-dispute"))).toBe(true);
+  });
+
+  test("reports a rail whose collection mode differs from the journey", async () => {
+    const { request } = makeRequest({ railMode: "HYBRID", railCode: "lypay" });
+    const result = await executeJourney({
+      journey: journeyById("lypay-qr"),
+      side: side(request),
+      fakeRails: fakeRails(),
+    });
+    expect(result.error).toContain("PARITY_RAIL_MODE_MISMATCH");
+  });
+
   test("reports a missing rail instead of inventing a request", async () => {
     const request: JourneySide["request"] = async () => ({
       status: 200,
@@ -289,8 +432,12 @@ const observation = (input: {
   journey: "edfali-success",
   side: "ts",
   railCode: "edfali",
+  shape: "otp",
+  collectionMode: "OTP_PULL",
+  clientAction: "SHOW_OTP_FORM",
   attemptId: input.id,
   adjustmentId: null,
+  disputeId: null,
   attemptStatus: input.status,
   steps: [
     {
@@ -333,6 +480,7 @@ const observation = (input: {
       pointOfNoReturn: true,
     },
     adjustments: [],
+    disputes: [],
     journals: [],
     outbox: [],
     audit: [],
@@ -361,5 +509,22 @@ describe("compareJourneyObservations", () => {
     const diff = compareJourneyObservations(journeyById("edfali-success"), left, right);
     expect(diff.passed).toBe(false);
     expect(diff.dbDifferences.some((entry) => entry.path === "/attemptStatus")).toBe(true);
+  });
+
+  test("the rail matrix marks documented skips without failing them", () => {
+    const left = observation({ id: UUID_A, reference: "REF-A", amount: "125.0000", status: "SUCCEEDED" });
+    const right = observation({ id: UUID_B, reference: "REF-B", amount: "125.0000", status: "SUCCEEDED" });
+    right.side = "rs";
+    const comparison = compareJourneyObservations(journeyById("edfali-success"), left, right);
+    const rows = railMatrixRows(JOURNEY_MATRIX, [comparison]);
+    const edfali = rows.find((row) => row.journey === "edfali-success");
+    const sadad = rows.find((row) => row.journey === "sadad-success");
+    const onepay = rows.find((row) => row.journey === "onepay-otp");
+    expect(edfali?.passed).toBe(true);
+    expect(sadad?.skipped).toBe(true);
+    expect(sadad?.skipReason).toBe("not selected in this run");
+    expect(onepay?.skipped).toBe(true);
+    expect(onepay?.passed).toBe(true);
+    expect(onepay?.skipReason).toContain("MUTUAL_TLS");
   });
 });

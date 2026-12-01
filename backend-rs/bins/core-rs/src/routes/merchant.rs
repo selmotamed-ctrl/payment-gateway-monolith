@@ -84,8 +84,9 @@
 //! - The authoring transcripts are the released SDK artefacts committed beside this module (the
 //!   request timestamp is substituted); the catalog/autocomplete/migration routes use the same
 //!   allow-list, tier and chrome-dependency rules as the TS host.
-//! - `GET /auth/me` does not decrypt `platform_setting_secrets`, so a password/webhook secret that
-//!   exists only encrypted reads as missing until the P8-T07 communication engine lands.
+//! - `GET /auth/me` reads the shared communication configuration, so an SMTP password, SMS webhook
+//!   secret or Google client secret that exists only encrypted still counts as configured (the
+//!   maintenance banner and the login gate agree).
 //! - The Studio reads implemented here are exactly those that do not execute a spec; execution,
 //!   verification and preview are write/POST paths in P8.
 
@@ -1555,7 +1556,7 @@ mod db_tests {
             &state,
             Some(merchant_id),
             "MERCHANT_STAFF",
-            serde_json::json!(["merchant:read"]),
+            serde_json::json!(["merchant:read", "merchant:write"]),
             serde_json::json!([]),
         )
         .await;
@@ -1563,7 +1564,7 @@ mod db_tests {
             user,
             "MERCHANT_STAFF",
             Some(merchant_id),
-            &["merchant:read"],
+            &["merchant:read", "merchant:write"],
             &[],
         );
 
@@ -1881,7 +1882,7 @@ mod db_tests {
         let token = mint_session(staff, "COMPLIANCE", None, &["merchant:read"], &[]);
         let response = call(&state, "GET", "/internal/merchant/wallets", Some(&token)).await;
         assert_eq!(response.status, 403);
-        assert_eq!(response.body["code"], "STAFF_PRINCIPAL_REQUIRED");
+        assert_eq!(response.body["code"], "MERCHANT_PRINCIPAL_REQUIRED");
 
         // An API token is confined to `/external/*`.
         let raw = generate_api_token(ExecutionPlane::Live);
@@ -2299,6 +2300,15 @@ mod db_tests {
         let id = Uuid::new_v4();
         let mut spec = chrome_spec_json(code);
         spec["chrome"]["chrome_type"] = Value::String(chrome_type.to_owned());
+        // A previous test or the seed may already own the single default slot for this type.
+        sqlx::query(
+            "UPDATE report_chrome_specs SET is_default_global = false \
+              WHERE chrome_type = $1::\"ReportChromeType\" AND is_default_global",
+        )
+        .bind(chrome_type)
+        .execute(&state.pools.main)
+        .await
+        .expect("clear the previous chrome default");
         sqlx::query(
             "INSERT INTO report_chrome_specs \
                 (id, code, version, name, chrome_type, status, is_default_global, \

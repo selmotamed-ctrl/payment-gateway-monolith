@@ -21,6 +21,7 @@ import { areChecklistsVisible } from "@/constants/env";
 import {SectionFields} from "@pg/ui";
 import { adminSandbox, sandboxPost, type AdminSandboxMerchantRow, type AdminSandboxOverview } from "@/api/sandbox";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 
@@ -83,6 +84,13 @@ const AdminSandboxOverviewPage = dc(() => {
         };
         try {
             await navigator.clipboard.writeText(JSON.stringify(summary, null, 2));
+            void auditClientExport({
+                surface: "SANDBOX_SUMMARY",
+                entityType: "SANDBOX",
+                entityId: "overview",
+                format: "COPY",
+                recordCount: merchants.value.length,
+            });
             showSnackBar({ type: "success", message: t("Sandbox summary copied") });
         } catch {
             showSnackBar({ type: "error", message: t("Could not copy to the clipboard") });
@@ -153,6 +161,14 @@ const AdminSandboxOverviewPage = dc(() => {
         try {
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
             await xlsxUIPipeline.downloadXlsxFromCsvLines({ title: `sandbox-admin-summary-${new Date().toISOString().slice(0, 10)}.xlsx`, lines: ["metric,value", ...metrics.value.map((item) => `${escape(item.label)},${escape(item.value ?? item.moneyAmount ?? "")}`)] });
+            void auditClientExport({
+                surface: "SANDBOX_SUMMARY",
+                entityType: "SANDBOX",
+                entityId: "overview",
+                format: "XLSX",
+                recordCount: metrics.value.length,
+                checklist: EXPORT_CHECKS.map((check) => check.key),
+            });
             showSnackBar({ type: "success", message: t("Summary exported") });
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });

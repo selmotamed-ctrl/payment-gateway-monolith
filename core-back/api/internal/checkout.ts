@@ -11,6 +11,7 @@ import { getExecutionPlane, isSandboxPlane } from "../../lib/executionPlane";
 import { FakeRailsControlClient } from "../../engine/rails/FakeRailsControlClient";
 import { VisibleRailsResolver, evaluateRouteDailyCap, type RailRecord, type RailRouteRecord, type CredentialSetRecord, type CommissionProfileRecord } from "../../engine/flow/VisibleRailsResolver";
 import { loadRailCatalog, asStringArray } from "../../engine/flow/VisibleRailsCatalog";
+import { allowedRedirectUrl } from "../../lib/redirectAllowlist";
 import { readRouteHealthPolicy } from "../../engine/routeHealth/policy";
 import { decimal } from "../../engine/ledger/LedgerPoster";
 import { getPlatformRuntime } from "../../engine/runtime";
@@ -1274,7 +1275,9 @@ route.get("/pay/:linkKey", async (request: Request, response: Response) => {
     excludedRails: visible.excluded,
     expiresAt: link.expiresAt ? link.expiresAt.toISOString() : null,
     status: link.state,
-    redirectUrl: link.redirectUrl ?? null,
+    // S-SEC-08: never hand the payer a redirect that is not on the application
+    // allowlist, even if the link was stored before the check existed.
+    redirectUrl: allowedRedirectUrl(link.redirectUrl, link.applicationRedirectAllowlist),
     allowlistedRedirectHosts: Array.isArray(link.applicationRedirectAllowlist)
       ? link.applicationRedirectAllowlist.map(String)
       : [],

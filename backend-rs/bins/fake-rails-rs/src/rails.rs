@@ -1035,14 +1035,9 @@ fn account_decline(context: &RailContext<'_>, code: &str, message: &str) -> Rail
 }
 
 fn record_rail_event(context: &RailContext<'_>, response: &RailResponse) {
-    let headers = Value::Object(
-        context
-            .request
-            .headers
-            .iter()
-            .map(|(key, value)| (key.clone(), json!(value)))
-            .collect(),
-    );
+    // S-SEC-10: never persist bearer tokens, cookies or API keys from the inbound request.
+    let headers = crate::redact::redact_headers(&context.request.headers);
+    let headers_json = serde_json::to_string(&headers).unwrap_or_else(|_| "{}".to_owned());
     let duration_ms = context.started_at.elapsed().as_millis() as i64;
     let event_id = insert_step_event(
         &context.state.db,
@@ -1052,7 +1047,7 @@ fn record_rail_event(context: &RailContext<'_>, response: &RailResponse) {
             phase: context.phase.as_str(),
             method: &context.request.method,
             path: &context.request.path,
-            request_headers_json: &headers.to_string(),
+            request_headers_json: &headers_json,
             request_body_raw: &context
                 .request
                 .raw_body

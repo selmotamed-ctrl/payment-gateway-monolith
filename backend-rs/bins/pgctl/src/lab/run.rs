@@ -790,6 +790,31 @@ mod tests {
                 crate::lab::secrets::REDIS_PASSWORD.to_owned(),
                 "redis-pass-123456".to_owned(),
             ),
+            (
+                crate::lab::secrets::PG_REPLICATION_PASSWORD.to_owned(),
+                "repl-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::AUDIT_DB_PASSWORD.to_owned(),
+                "audit-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::LOG_DB_PASSWORD.to_owned(),
+                "log-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::FAKE_RAILS_ADMIN_PASSWORD.to_owned(),
+                "fake-pass-123456".to_owned(),
+            ),
+            ("pg_app_password".to_owned(), "app-pass-123456".to_owned()),
+            (
+                "pgw_owner_password".to_owned(),
+                "owner-pass-123456".to_owned(),
+            ),
+            (
+                "object_storage_kek_keyring".to_owned(),
+                "kek-version-1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+            ),
         ]))
     }
 
@@ -799,8 +824,8 @@ mod tests {
             .respond("SUDO_OK", "SUDO_OK\n")
             .respond("SELECT 1", "1")
             .respond("SHOW ssl", "on")
-            .respond("FROM schema_versions ORDER BY id", "46")
-            .respond("count(*)::text FROM schema_versions", "52")
+            .respond("FROM schema_versions ORDER BY id", "47")
+            .respond("count(*)::text FROM schema_versions", "53")
             .respond("COALESCE(SUM(CASE WHEN", "0")
             .respond("FULL OUTER JOIN", "0")
             .respond("gl_shard_checkpoints", "0")
@@ -835,7 +860,7 @@ mod tests {
             scenarios: vec![ScenarioKind::Pin],
             reports_dir: dir.clone(),
             configs_dir: dir.join("configs"),
-            expected_schema: Some(46),
+            expected_schema: Some(47),
             ..RunOptions::default()
         };
         let outcome = run_lab(&doc, &plan, &mut runner, &secrets, &options).expect("run");

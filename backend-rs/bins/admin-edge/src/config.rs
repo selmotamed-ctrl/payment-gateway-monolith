@@ -35,6 +35,8 @@ pub struct Config {
     pub max_json_bytes: u64,
     pub max_upload_bytes: u64,
     pub upload_allowed_mime: Vec<String>,
+    /// `METRICS_BIND` (loopback-only `ip:port`); `None` = the `/metrics` listener is disabled.
+    pub metrics_bind: Option<String>,
     pub admin_rate_limit_max: u64,
     pub admin_rate_limit_window_ms: u64,
     pub upload_rate_limit_max: u64,
@@ -212,6 +214,11 @@ impl Config {
                     .collect()
             })
             .unwrap_or_default();
+        // S-OPS-02: an explicitly configured metrics listener must be a loopback `ip:port`; an
+        // invalid or public value is refused at load time, before any socket is opened.
+        let metrics_bind =
+            crate::metrics::validated_bind(env.get_non_empty("METRICS_BIND").as_deref())
+                .map_err(|error| anyhow::anyhow!("Invalid environment configuration: {error}"))?;
         Ok(Self {
             port,
             bind_host,
@@ -240,6 +247,7 @@ impl Config {
             max_json_bytes,
             max_upload_bytes,
             upload_allowed_mime,
+            metrics_bind,
             admin_rate_limit_max: env.u64("ADMIN_RATE_LIMIT_MAX", 600)?.max(1),
             admin_rate_limit_window_ms: env.u64("ADMIN_RATE_LIMIT_WINDOW_MS", 60_000)?.max(1000),
             upload_rate_limit_max: env.u64("UPLOAD_RATE_LIMIT_MAX", 20)?.max(1),
@@ -330,6 +338,26 @@ mod tests {
         assert_eq!(config.backup_job_rate_limit_max, 6);
         assert_eq!(config.core_urls, vec!["https://core.internal:4000"]);
         assert!(config.sandbox_core_urls.is_none());
+        assert!(
+            config.metrics_bind.is_none(),
+            "metrics are disabled by default"
+        );
+    }
+
+    #[test]
+    fn metrics_bind_must_be_loopback() {
+        let config = Config::from_env(&base_env().with_value("METRICS_BIND", " 127.0.0.1:9101 "))
+            .expect("config");
+        assert_eq!(config.metrics_bind.as_deref(), Some("127.0.0.1:9101"));
+        let env = base_env().with_value("METRICS_BIND", "0.0.0.0:9101");
+        assert!(Config::from_env(&env).is_err());
+        let env = base_env().with_value("METRICS_BIND", "localhost:9101");
+        assert!(Config::from_env(&env).is_err());
+        let env = base_env().with_value("METRICS_BIND", " ");
+        assert!(Config::from_env(&env)
+            .expect("blank")
+            .metrics_bind
+            .is_none());
     }
 
     #[test]

@@ -12,7 +12,8 @@ client binaries are all it needs.
 | `read-replay.ts` | read replay against two **running** edges or cores, including mTLS cores |
 | `write-replay.ts` | ordered dual-database write scenario, captured values, then `db-diff` |
 | `dual-db-replay.ts` | **P5-T09** end-to-end TS-core vs Rust-core replay on two real PostgreSQL databases |
-| `journeys.ts` | Fake Rails journey matrix (Edfali/Sadad OTP, wrong OTP, decline, timeout, refund) |
+| `journeys.ts` | Fake Rails journey matrix (OTP, embedded, redirect, QR/push, refund, chargeback) |
+| `webhook-bridge.ts` | loopback mTLS bridge from the Fake Rails webhook to the core inbound route |
 | `core-launcher.ts` | start/poll/stop a real TypeScript or Rust core on loopback over mTLS |
 | `core-pki.ts` | invoke the repository's mTLS generator for the core pair |
 | `fake-rails-launcher.ts` | start `fake-rails-rs` and drive its scenario/transaction control plane |
@@ -36,6 +37,9 @@ client binaries are all it needs.
 Fixtures live in `backend-rs/tests/parity-fixtures/`; see its README for the format and the
 10-case smoke set.
 
+**Runbook:** exact local commands, the journey matrix, exit codes and the diff-classification
+procedure are in [`RUNBOOK.md`](RUNBOOK.md).
+
 ---
 
 ## Quick start
@@ -49,7 +53,9 @@ EDGE_UNDER_TEST=rs bun backend-rs/tools/parity/replay.ts
 
 # Normalisation rules and unit tests.
 bun backend-rs/tools/parity/replay.ts --print-rules
-bun test backend-rs/tools/parity/normalize.test.ts backend-rs/tools/parity/fixtures.test.ts
+bun test backend-rs/tools/parity/normalize.test.ts backend-rs/tools/parity/fixtures.test.ts \
+  backend-rs/tools/parity/journeys.test.ts backend-rs/tools/parity/webhook-bridge.test.ts \
+  backend-rs/tools/parity/db-fixture.test.ts backend-rs/tools/parity/live-contract.test.ts
 
 # Read replay against running services (edge or core, optional mTLS).
 PARITY_TS_BASE_URL=http://127.0.0.1:5101 PARITY_RS_BASE_URL=http://127.0.0.1:7101 \
@@ -79,10 +85,15 @@ bun backend-rs/tools/parity/report.ts --read /tmp/read.json --write /tmp/write.j
 # P0-T11 database fixture (destructive restore requires --yes).
 DATABASE_URL=postgres://.../seeded bun backend-rs/tools/parity/db-fixture.ts dump
 bun backend-rs/tools/parity/db-fixture.ts verify --strict
+bun backend-rs/tools/parity/db-fixture.ts smoke --json       # committed image, no DB
+bun backend-rs/tools/parity/db-fixture.ts smoke-restore --verify   # non-destructive
 DATABASE_URL_A=postgres://.../parity_ts DATABASE_URL_B=postgres://.../parity_rs \
   bun backend-rs/tools/parity/db-fixture.ts prepare --yes
+# One command: create a scratch DB, restore, assert, drop (Bun and shell).
+PARITY_SMOKE_ADMIN_URL=postgres://.../postgres bun backend-rs/tools/parity/db-fixture.ts smoke-ci
 # No Bun in CI:
 DATABASE_URL_A=... DATABASE_URL_B=... backend-rs/tools/parity/db-fixture.sh prepare --yes
+backend-rs/tools/parity/db-fixture.sh smoke-ci
 ```
 
 `replay.ts` options: `--ts-vs-ts`, `--rs-vs-rs`, `--edge-pair=ts-rs`, `--fixtures`,
@@ -111,7 +122,7 @@ certificates, a real `fake-rails-rs` and both real cores.
 | `core-back` dependencies | `cd core-back && bun install --frozen-lockfile`; the replay dynamically imports `core-back/lib/auth` to mint sessions. |
 | Rust release binaries | `cargo build --release -p core-rs -p fake-rails-rs` (the harness never builds; it falls back to `cargo run` only for a warm cache). |
 | `openssl` | Used by the repository's `core-back/scripts/generate-mtls-certs.ts`. |
-| Loopback ports | Two core ports, one Fake Rails port and the two databases' ports are bound on `127.0.0.1`. |
+| Loopback ports | Two core ports, two Fake Rails ports, two webhook-bridge ports and the two databases' ports are bound on `127.0.0.1`. |
 | No Redis, audit DB or object-storage daemon | The harness uses the documented local filesystem vault and in-process fallbacks. |
 
 The two databases are **Sandbox** planes. The harness stamps `app.execution_plane=SANDBOX` on a
@@ -126,16 +137,21 @@ both implementations expose the refund endpoint (`POST
 # Build once.
 cargo build --release -p core-rs -p fake-rails-rs
 
-# Create, migrate, seed, run and drop two scratch databases (default: Edfali success).
+# Create, migrate, seed, run and drop two scratch databases (all runnable journeys).
 bun backend-rs/tools/parity/dual-db-replay.ts \
-  --template 'postgresql://postgres@127.0.0.1:5432/postgres' \
+  --template 'postgresql://pgw_test:pgw_test@127.0.0.1:5432/postgres' \
   --journeys all
+
+# Harness self-check: TS on both sides (a diff is a harness/emulator bug).
+bun backend-rs/tools/parity/dual-db-replay.ts \
+  --template 'postgresql://pgw_test:pgw_test@127.0.0.1:5432/postgres' \
+  --ts-vs-ts --journeys all
 
 # Two prepared databases (the harness never drops them).
 bun backend-rs/tools/parity/dual-db-replay.ts \
-  --a-db 'postgresql://postgres@127.0.0.1:5432/parity_a' \
-  --b-db 'postgresql://postgres@127.0.0.1:5432/parity_b' \
-  --skip-migrate --skip-seed --journeys edfali-success
+  --a-db 'postgresql://pgw_test:pgw_test@127.0.0.1:5432/parity_a' \
+  --b-db 'postgresql://pgw_test:pgw_test@127.0.0.1:5432/parity_b' \
+  --skip-migrate --skip-seed --journeys edfali-success,moamalat-embedded
 
 # Plan only: prints the matrix and journeys, touches nothing.
 bun backend-rs/tools/parity/dual-db-replay.ts --template 'postgresql://.../postgres' --dry-run
@@ -150,10 +166,11 @@ console prints the same verdict. Override with `--report-dir`, `--json=<path>` o
 
 ### What it covers
 
-1. **Migration parity.** A is migrated by `bun run migrate-deploy` (Prisma), B by
-   `core-rs migrate deploy`; the same history must produce the same `schema_versions` and plane.
+1. **Migration parity.** A and B are migrated by the implementation selected with `--a-impl`/
+   `--b-impl` (default Prisma for A, `core-rs migrate deploy` for B); the same history must produce
+   the same `schema_versions` and plane. `--ts-vs-ts` and `--rs-vs-rs` make the self-checks explicit.
 2. **Seed parity.** Base seed, Fake Rails bridge and `create-dev-users` are applied to both, with
-   the same KMS key, seeder token and dev password.
+   each side's own emulator token, the same KMS key and the same dev password.
 3. **Read matrix.** The committed `backend-rs/tests/parity-fixtures/core-reads` catalogue plus
    `/health`, an unauthenticated merchant 401, admin merchants/list/detail/dashboard, merchant
    wallet/payments/link reads and the Sandbox Studio overview. Every path is checked against
@@ -161,15 +178,26 @@ console prints the same verdict. Override with `--report-dir`, `--json=<path>` o
    inventory is a harness error.
 4. **Sandbox seed-demo.** The real `POST /internal/sandbox/merchant/seed-demo` endpoint creates the
    workspace and links on each side; the response (minus generated ids/keys/tokens) is compared.
-5. **Fake Rails journeys.** `journeys.ts` defines Edfali success, Edfali wrong OTP, Sadad success,
-   Edfali terminal decline, Edfali timeout and Edfali success + refund. Each side runs with an
-   explicit Fake Rails scenario (`healthy`, `timeout_on_confirm` or a 100% terminal-decline PUT),
-   so a fate is deterministic. The OTP is read from the Fake Rails control plane, never derived
-   from a fixture or written to a report.
+5. **Fake Rails journeys.** `journeys.ts` covers the seeded rail shapes that the emulator can
+   complete end to end: Edfali/Sadad/MobiCash/Yussor/Sahara OTP (success, wrong OTP, decline,
+   timeout, refund, chargeback), MyPay/T-LYNC redirect, and LYPay/Evo Pay QR. Each side has its
+   own emulator instance and a loopback mTLS webhook bridge; async rails are approved through the
+   emulator's checkout helper and settled by the signed webhook (no payer confirm exists for
+   them). The OTP is read from the control plane, never derived from a fixture or written to a
+   report. Before the journeys, every `WEBHOOK` channel is aligned to correlate on `reference`
+   and dedupe on `transaction_id` on both databases, because the production blueprints use
+   rail-specific selectors the emulator's shared payload does not carry (a Fake Rails integration
+   gap; the count is in `databases.webhookFixture`). Four rails are documented as skipped with the
+   exact emulator/seed limitation:
+   OnePay/NeomPay (`MUTUAL_TLS` credentials are deliberately not invented by the seeder) and
+   Moamalat/MPGS (the generic emulator inquiry does not satisfy the blueprint's VERIFY assert:
+   no `Approved`, and `PAID` instead of `CAPTURED`).
 6. **Business-level database comparison.** For each journey attempt the snapshot compares status,
-   substatus, canonical error, all money columns, OTP retries, adjustments, journal control totals
-   per account type/direction/currency, outbox events per topic/type and audit rows per
-   action/entity/role. Generated UUIDs and clocks are not part of the projection.
+   substatus, canonical error, all money columns, OTP retries, adjustments, disputes, journal
+   control totals per account type/direction/currency, outbox events per topic/type and audit rows
+   per action/entity/role. Generated UUIDs and clocks are not part of the projection.
+7. **Rail matrix.** The report carries a pass/fail row per journey (`tsStatus`, `rsStatus`,
+   `passed`, `skipped`) and a coverage row per rail/shape, in JSON and Markdown.
 
 Volatile HTTP fields go through `normalize.ts` (UUIDs, RFC 3339 timestamps, request ids, release
 stamps, set order, rate-limit counters). Reports are passed through `redact.ts`: tokens,
@@ -200,6 +228,7 @@ console output.
 | `PARITY_DEV_PASSWORD` | Override the generated development-user password. |
 | `PARITY_KEEP_PKI` | Keep the generated certificate directory. |
 | `PARITY_KEEP_FAKE_RAILS_DATA` | Keep the Fake Rails SQLite directory. |
+| `PARITY_WEBHOOK_CLIENT_IP` | Address the webhook bridge reports to the core (default `192.0.2.10`, inside the seeded channel allowlists). |
 
 ---
 
@@ -373,11 +402,16 @@ is not committed. `verify` recomputes the checksum; `--strict` also runs `pg_res
 `restore --yes` restores into `DATABASE_URL_B`; `prepare --yes` restores into `DATABASE_URL_A`
 and `DATABASE_URL_B`; both use
 `pg_restore --clean --if-exists --no-owner --no-privileges --exit-on-error` and refuse without
-`--yes`. `PG_BIN_DIR` locates PostgreSQL 18 binaries when they are not on `PATH`.
+`--yes`. `--verify` on `restore`/`prepare`/`smoke-restore` is the non-destructive check.
+`smoke --json` emits the committed image manifest; `smoke-restore --yes --assert` checks the
+deterministic slice after the restore; `smoke-ci` creates a throwaway `pgw_parity_smoke_*`
+database from `PARITY_SMOKE_ADMIN_URL`, restores, asserts and drops it. `PG_BIN_DIR` locates
+PostgreSQL 18 binaries when they are not on `PATH`.
 
-`db-fixture.sh` implements the same `dump/adopt/verify/status/restore/prepare` commands and
-manifest with `pg_dump`, `pg_restore`, `psql`, `sha256sum` and `stat`, so a CI image without Bun
-can publish and restore the fixture. Both implementations verify each other's manifest.
+`db-fixture.sh` implements the same `dump/adopt/verify/status/smoke-check/smoke-restore/smoke-ci/
+restore/prepare` commands and manifest with `pg_dump`, `pg_restore`, `psql`, `sha256sum` and
+`stat`, so a CI image without Bun can publish, verify and restore the fixture. Both
+implementations verify each other's manifest and the same deterministic slice assertions.
 
 ## Limitations
 
@@ -394,8 +428,8 @@ can publish and restore the fixture. Both implementations verify each other's ma
 - The DB differ compares rows by checksum, not by business-key join. It cannot tell you *which*
   row differs inside a table (only count/checksum), and it does not reconcile generated FKs
   automatically. Use the JSON report and a targeted SQL query for the pair that differs.
-- `db-fixture` needs `pg_dump`/`pg_restore` 18 and a database seeded with the COMPACT profile; no
-  dump is stored in the repository.
+- `db-fixture` needs `pg_dump`/`pg_restore` 18 and a database seeded with the COMPACT profile for the
+  full dump; the committed `db-smoke/compact.sql` needs only `psql` and an empty database.
 - `parity-md.ts` writes next to the tool by default because `backend-rs/PARITY.md` is owned by
   the coordinator; pass `--out backend-rs/PARITY.md` when publishing. The table covers the two
   requested inventories only: the object-storage daemon, fake-rails, backup daemon and worker

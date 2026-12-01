@@ -55,3 +55,5 @@
 | `20261124170000_attempt_wallet_snapshot` | 23 | Schema version 45: snapshot the settlement wallet on each attempt. |
 | `20261126100000_communication_channels` | 124 | Schema v46: email-primary communication, encrypted platform-setting secrets, |
 | `20261129160000_retention_role_and_purge` | 189 | S-DB-02: close the audit-log delete bypass with a definer-only retention purge. |
+| `20261130120000_incident_array_not_null` | 14 | Prisma models `String[]` as a non-null list. The original incident migration created these |
+| `20261130140000_db_integrity_hardening` | 202 | ============================================================================ |

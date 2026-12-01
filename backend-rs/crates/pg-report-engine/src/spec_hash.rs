@@ -3,32 +3,67 @@
 //! Port of `core-back/lib/reportEngineSdk/specHash.ts`.
 //!
 //! The spec is stored in a PostgreSQL `jsonb` column, and `jsonb` does not keep the key order of
-//! the document it was given, so the hash must be a function of the content only: every object's
-//! keys are sorted recursively (JavaScript `Object.keys(...).sort()`, i.e. UTF-16 code-unit
-//! order) and arrays keep their order. `spec_sha256` is then the lower-case hex SHA-256 of that
-//! canonical JSON, reproducible from the stored row.
-//!
-//! Known limitation (documented for parity): numbers are written like `JSON.stringify` for all
-//! values a report spec realistically holds (integers, monetary decimals), but Rust's `f64`
-//! formatting differs from ECMAScript at the extremes (`1e-7` / `1e21`), where this port emits
-//! plain decimal notation. A spec containing such a number would hash differently. No stored spec
-//! in the released fixtures does.
+//! the document it was given (it orders keys by length, then bytes), so the hash must be a
+//! function of the content only:
+//! - Every object's keys are sorted recursively to match JavaScript's
+//!   `JSON.stringify(sortKeys(value))`: ECMA-262 canonical array-index keys (`"0"`..=`"4294967294"`,
+//!   i.e. `0..=2^32 - 2`, no leading zeros) come first in ascending numeric order, followed by all
+//!   other string keys in ascending UTF-16 code-unit order (`Object.keys(...).sort()`).
+//! - Arrays keep their element order.
+//! - Numbers are formatted with ECMAScript `Number::toString` (`pg_types::js_number_to_string`,
+//!   backed by `ryu-js`), matching `JSON.stringify` byte-for-byte including `-0` (`"0"`) and
+//!   extreme exponents (`1e21` → `"1e+21"`, `1e-7` → `"1e-7"`, `1e-6` → `"0.000001"`).
+//! - `spec_sha256` is the lower-case hex [`sha2::Sha256`] digest of that canonical JSON,
+//!   reproducible from the stored row.
 
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
+use std::fmt::Write as _;
 
+use pg_types::js_number::js_number_to_string;
+use pg_types::json_order::is_array_index;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-use crate::sha256;
-
-/// JavaScript's key order: UTF-16 code units, ascending.
+/// JavaScript's UTF-16 string sort order (`Array.prototype.sort` on strings):
+/// UTF-16 code units, ascending.
+///
+/// Port of the `Object.keys(source).sort()` order in
+/// `core-back/lib/reportEngineSdk/specHash.ts:sortKeys`.
 #[must_use]
 pub fn cmp_utf16(left: &str, right: &str) -> Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 
+fn parse_array_index(key: &str) -> Option<u32> {
+    if is_array_index(key) {
+        key.parse::<u32>().ok()
+    } else {
+        None
+    }
+}
+
+/// Canonical object key order matching `JSON.stringify(sortKeys(value))` in JavaScript
+/// (ECMA-262 `OrdinaryOwnPropertyKeys` applied to the object populated by `sortKeys`).
+///
+/// Port of `core-back/lib/reportEngineSdk/specHash.ts:sortKeys` + `JSON.stringify`:
+/// 1. Canonical array-index keys (`"0"`..=`"4294967294"`, i.e. `0..=2^32 - 2`, no leading zeros)
+///    come first in ascending numeric order, regardless of property insertion order.
+/// 2. All other string keys follow in ascending UTF-16 code-unit order.
+#[must_use]
+pub fn cmp_canonical_key(left: &str, right: &str) -> Ordering {
+    match (parse_array_index(left), parse_array_index(right)) {
+        (Some(l), Some(r)) => l.cmp(&r),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => cmp_utf16(left, right),
+    }
+}
+
 /// `JSON.stringify(sortKeys(value))`.
+///
+/// Port of `core-back/lib/reportEngineSdk/specHash.ts:canonicalJson`.
 #[must_use]
 pub fn canonical_json(value: &Value) -> String {
     let mut out = String::new();
@@ -36,13 +71,24 @@ pub fn canonical_json(value: &Value) -> String {
     out
 }
 
-/// SHA-256 (hex) of a report spec's content; reproducible from the stored `spec_json`.
+/// SHA-256 (lower-case hex) of a report spec's content; reproducible from the stored `spec_json`.
+///
+/// Port of `core-back/lib/reportEngineSdk/specHash.ts:specContentSha256`.
 #[must_use]
 pub fn spec_hash(spec: &Value) -> String {
-    sha256::digest_hex(canonical_json(spec).as_bytes())
+    let canonical = canonical_json(spec);
+    let hash = Sha256::digest(canonical.as_bytes());
+    let bytes: &[u8] = &hash;
+    let mut out = String::with_capacity(64);
+    for &byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// Parses a stored `spec_json` string and hashes it. `None` when the text is not JSON.
+///
+/// Port of `core-back/lib/reportEngineSdk/specHash.ts:specContentSha256` over a JSON string.
 #[must_use]
 pub fn spec_hash_from_str(spec_json: &str) -> Option<String> {
     serde_json::from_str::<Value>(spec_json)
@@ -68,16 +114,16 @@ fn write_value(value: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|left, right| cmp_utf16(left.as_str(), right.as_str()));
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_by(|left, right| cmp_canonical_key(left, right));
             out.push('{');
             for (index, key) in keys.iter().enumerate() {
                 if index > 0 {
                     out.push(',');
                 }
-                write_string(key.as_str(), out);
+                write_string(key, out);
                 out.push(':');
-                if let Some(entry) = map.get(key.as_str()) {
+                if let Some(entry) = map.get(*key) {
                     write_value(entry, out);
                 }
             }
@@ -86,7 +132,8 @@ fn write_value(value: &Value, out: &mut String) {
     }
 }
 
-/// `JSON.stringify` string escaping: quote, backslash and control characters; UTF-8 kept as is.
+/// `JSON.stringify` string escaping (ECMA-262 `QuoteJSONString`):
+/// quote, backslash and C0 control characters (`U+0000..=U+001F`); valid UTF-8 is kept as is.
 fn write_string(text: &str, out: &mut String) {
     out.push('"');
     for character in text.chars() {
@@ -98,8 +145,8 @@ fn write_string(text: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            control if (control as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", control as u32));
+            control if u32::from(control) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(control));
             }
             other => out.push(other),
         }
@@ -107,20 +154,18 @@ fn write_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// ECMAScript number text for the values a spec holds.
+/// ECMAScript `JSON.stringify` number formatting (`Number::toString` via `ryu-js`).
+///
+/// JavaScript represents every JSON number as an IEEE-754 double (`f64`), so integers and floats
+/// both convert via `as_f64()` and format with [`js_number_to_string`]:
+/// - `-0.0` emits `"0"` (never `"-0"`).
+/// - `1e20` emits `"100000000000000000000"`, while `1e21` emits `"1e+21"`.
+/// - `1e-6` emits `"0.000001"`, while `1e-7` emits `"1e-7"`.
+/// - Non-finite values (if any ever occurred) emit `"null"`, matching `JSON.stringify`.
 fn write_number(number: &serde_json::Number, out: &mut String) {
-    if let Some(value) = number.as_i64() {
-        out.push_str(&value.to_string());
-        return;
-    }
-    if let Some(value) = number.as_u64() {
-        out.push_str(&value.to_string());
-        return;
-    }
     if let Some(value) = number.as_f64() {
         if value.is_finite() {
-            // `JSON.stringify(1.0)` is `1`; `Display` for f64 also prints `1`.
-            out.push_str(&format!("{value}"));
+            out.push_str(&js_number_to_string(value));
             return;
         }
     }
@@ -155,20 +200,65 @@ mod tests {
     }
 
     #[test]
-    fn numbers_render_like_json_stringify_for_spec_values() {
-        let value = json!({"whole": 1.0, "fraction": 0.5, "integer": 800, "negative": -12.25, "big": 4_000_000_000u64});
+    fn integer_keys_sort_numerically_before_string_keys_like_v8() {
+        let value = json!({
+            "": 1,
+            "!": 2,
+            "-1": 3,
+            "01": 4,
+            "00": 5,
+            "0": 6,
+            "4294967294": 7,
+            "4294967295": 8,
+            "4294967296": 9,
+            "10": 10,
+            "2": 11,
+            "a": 12
+        });
         assert_eq!(
             canonical_json(&value),
-            r#"{"big":4000000000,"fraction":0.5,"integer":800,"negative":-12.25,"whole":1}"#
+            r#"{"0":6,"2":11,"10":10,"4294967294":7,"":1,"!":2,"-1":3,"00":5,"01":4,"4294967295":8,"4294967296":9,"a":12}"#
         );
     }
 
     #[test]
-    fn strings_are_escaped_and_utf8_is_preserved() {
-        let value = json!({"text": "خطأ \"quoted\"\nline\t\\"});
+    fn numbers_render_like_json_stringify_including_neg_zero_and_extreme_exponents() {
+        let value = json!({
+            "whole": 1.0,
+            "fraction": 0.5,
+            "integer": 800,
+            "negative": -12.25,
+            "big": 4_000_000_000u64,
+            "neg_zero": -0.0,
+            "e20": 1e20_f64,
+            "e21": 1e21_f64,
+            "neg_e21": -1e21_f64,
+            "e_neg6": 1e-6_f64,
+            "e_neg7": 1e-7_f64,
+            "neg_e_neg7": -1e-7_f64
+        });
         assert_eq!(
             canonical_json(&value),
-            "{\"text\":\"خطأ \\\"quoted\\\"\\nline\\t\\\\\"}"
+            r#"{"big":4000000000,"e20":100000000000000000000,"e21":1e+21,"e_neg6":0.000001,"e_neg7":1e-7,"fraction":0.5,"integer":800,"neg_e21":-1e+21,"neg_e_neg7":-1e-7,"neg_zero":0,"negative":-12.25,"whole":1}"#
+        );
+    }
+
+    #[test]
+    fn parsed_negative_zero_hashes_identically_to_zero() {
+        let neg_zero = serde_json::from_str::<Value>(r#"{"x": -0}"#).expect("valid json");
+        let pos_zero = serde_json::from_str::<Value>(r#"{"x": 0}"#).expect("valid json");
+        assert_eq!(canonical_json(&neg_zero), r#"{"x":0}"#);
+        assert_eq!(spec_hash(&neg_zero), spec_hash(&pos_zero));
+    }
+
+    #[test]
+    fn strings_are_escaped_and_utf8_is_preserved() {
+        let value = json!({
+            "text": "خطأ \"quoted\"\nline\t\\\u{0000}\u{0008}\u{000b}\u{000c}\r\u{001f}/"
+        });
+        assert_eq!(
+            canonical_json(&value),
+            "{\"text\":\"خطأ \\\"quoted\\\"\\nline\\t\\\\\\u0000\\b\\u000b\\f\\r\\u001f/\"}"
         );
     }
 
@@ -177,7 +267,9 @@ mod tests {
         let spec = json!({"spec_kind": "REPORT_DESCRIPTOR", "spec_version": "1.0", "datasets": [], "sections": []});
         let first = spec_hash(&spec);
         assert_eq!(first.len(), 64);
-        assert!(first.chars().all(|character| character.is_ascii_hexdigit()));
+        assert!(first
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
         assert_eq!(first, spec_hash(&spec));
         assert_ne!(
             first,

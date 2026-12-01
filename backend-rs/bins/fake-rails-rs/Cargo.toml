@@ -11,6 +11,7 @@ default = ["mimalloc"]
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
+pg-http.workspace = true
 ntex.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
@@ -27,5 +28,7 @@ hmac.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
 pg-config.workspace = true
 mimalloc = { workspace = true, optional = true }

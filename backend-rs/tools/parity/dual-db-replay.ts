@@ -54,10 +54,10 @@ import {
   type CoreHandle,
 } from "./core-launcher";
 import {
-  generateFakeRailsSecrets,
   startFakeRails,
   type FakeRailsHandle,
 } from "./fake-rails-launcher";
+import { startWebhookBridge, type WebhookBridge } from "./webhook-bridge";
 import {
   acceptDatabasePair,
   createScratchDatabases,
@@ -68,6 +68,7 @@ import {
   type DatabasePair,
 } from "./scratch-db";
 import {
+  alignFakeRailsWebhookSelectors,
   applyPrismaMigrations,
   applyRustMigrations,
   seedSideBase,
@@ -76,7 +77,6 @@ import {
 import {
   loadSideIdentities,
   describeIdentities,
-  type SideIdentities,
 } from "./db-identity";
 import { mintSessionToken } from "./core-auth";
 import {
@@ -85,13 +85,17 @@ import {
 } from "./db-snapshot";
 import {
   JOURNEY_MATRIX,
+  RAIL_COVERAGE,
   applyJourneyScenario,
   compareJourneyObservations,
   executeJourney,
   journeyById,
   journeyDiffLines,
+  railMatrixRows,
   resetJourneyScenarios,
+  runnableJourneys,
   type JourneyComparison,
+  type RailMatrixRow,
 } from "./journeys";
 import {
   describeCoreRsCommand,
@@ -113,6 +117,8 @@ export interface DualDbReplayOptions {
   template?: string;
   name?: string;
   stamp?: string;
+  implementationA: "ts" | "rs";
+  implementationB: "ts" | "rs";
   keepDatabases: boolean;
   journeys: string[];
   skipMigrate: boolean;
@@ -142,8 +148,13 @@ Options:
   --stamp <text>              Fixed scratch suffix (mostly for reproducible local runs).
   --keep-db                   Do not drop scratch databases.
   --journeys <list|all>       Journey ids, comma separated (default ${DEFAULT_JOURNEYS.join(",")}).
+  --a-impl <ts|rs>            Implementation of side A (default ts).
+  --b-impl <ts|rs>            Implementation of side B (default rs).
+  --ts-vs-ts                  Shorthand for --a-impl ts --b-impl ts (harness self-check).
+  --rs-vs-rs                  Shorthand for --a-impl rs --b-impl rs (Rust regression check).
   --skip-migrate              Do not apply migrations (databases must already be migrated).
-  --skip-seed                 Do not seed (base, Fake Rails bridge and dev users must exist).
+  --skip-seed                 Do not run the base seed/Fake Rails bridge/dev users (the
+                              idempotent Sandbox demo workspace is still prepared for journeys).
   --skip-journeys             Only run the read matrix.
   --report-dir <dir>          Report directory (default backend-rs/tools/parity/report).
   --json[=<path>]             Override the JSON report path.
@@ -182,6 +193,8 @@ const nextValue = (
 
 export const parseDualDbCli = (argv: string[]): DualDbReplayOptions => {
   const options: DualDbReplayOptions = {
+    implementationA: "ts",
+    implementationB: "rs",
     keepDatabases: false,
     journeys: [...DEFAULT_JOURNEYS],
     skipMigrate: false,
@@ -237,8 +250,35 @@ export const parseDualDbCli = (argv: string[]): DualDbReplayOptions => {
           .map((entry) => entry.trim())
           .filter(Boolean);
         if (options.journeys.length === 0) options.journeys = [...DEFAULT_JOURNEYS];
+        index = next.index;
         break;
       }
+      case "--a-impl": {
+        const next = take();
+        if (next.value !== "ts" && next.value !== "rs") {
+          throw new Error("--a-impl must be ts or rs");
+        }
+        options.implementationA = next.value;
+        index = next.index;
+        break;
+      }
+      case "--b-impl": {
+        const next = take();
+        if (next.value !== "ts" && next.value !== "rs") {
+          throw new Error("--b-impl must be ts or rs");
+        }
+        options.implementationB = next.value;
+        index = next.index;
+        break;
+      }
+      case "--ts-vs-ts":
+        options.implementationA = "ts";
+        options.implementationB = "ts";
+        break;
+      case "--rs-vs-rs":
+        options.implementationA = "rs";
+        options.implementationB = "rs";
+        break;
       case "--skip-migrate":
         options.skipMigrate = true;
         break;
@@ -664,6 +704,8 @@ export interface DualDbReport {
     linkKeys: { a: number; b: number };
   };
   journeys: JourneyComparison[];
+  railMatrix: RailMatrixRow[];
+  coverage: typeof RAIL_COVERAGE;
   summary: {
     matrixCases: number;
     matrixPassed: number;
@@ -671,6 +713,7 @@ export interface DualDbReport {
     journeys: number;
     journeysPassed: number;
     journeysFailed: number;
+    journeysSkipped: number;
     differences: number;
   };
   error?: string;
@@ -697,7 +740,7 @@ export const dualDbMarkdown = (report: DualDbReport): string => {
   lines.push("");
   lines.push("## Read matrix");
   lines.push("");
-  lines.push("| Case | Method | Path | TS | Rust | Result |");
+  lines.push("| Case | Method | Path | A | B | Result |");
   lines.push("| :--- | :--- | :--- | ---: | ---: | :--- |");
   for (const entry of safe.matrix) {
     lines.push(
@@ -721,13 +764,25 @@ export const dualDbMarkdown = (report: DualDbReport): string => {
     lines.push("_Skipped._");
   } else {
     lines.push(
-      `Status TS/Rust: ${safe.seedDemo.aStatus}/${safe.seedDemo.bStatus}; links: ` +
+      `Status A/B: ${safe.seedDemo.aStatus}/${safe.seedDemo.bStatus}; links: ` +
         `${safe.seedDemo.linkKeys.a}/${safe.seedDemo.linkKeys.b}; ` +
         `${safe.seedDemo.passed ? "PASS" : "DIFF"}.`,
     );
     for (const line of formatDifferences(safe.seedDemo.differences, 20)) {
       lines.push(`- ${line}`);
     }
+  }
+  lines.push("");
+  lines.push("## Rail matrix");
+  lines.push("");
+  lines.push("| Journey | Rail | Shape | Mode | A status | B status | Result |");
+  lines.push("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |");
+  for (const row of safe.railMatrix) {
+    const result = row.skipped ? "SKIP" : row.passed ? "PASS" : "DIFF";
+    lines.push(
+      `| ${row.journey} | \`${row.railCode}\` | ${row.shape} | ${row.collectionMode ?? "-"} | ` +
+        `${row.tsStatus ?? "-"} | ${row.rsStatus ?? "-"} | ${result}${row.skipReason ? ` (${row.skipReason})` : ""} |`,
+    );
   }
   lines.push("");
   lines.push("## Journeys");
@@ -739,7 +794,7 @@ export const dualDbMarkdown = (report: DualDbReport): string => {
   for (const journey of safe.journeys) {
     lines.push(`### ${journey.journey} — ${journey.passed ? "PASS" : "DIFF"}`);
     lines.push("");
-    lines.push("| Step | TS status | Rust status | Result |");
+    lines.push("| Step | A status | B status | Result |");
     lines.push("| :--- | ---: | ---: | :--- |");
     for (const step of journey.steps) {
       lines.push(
@@ -812,6 +867,8 @@ const writeFailureReport = (
         linkKeys: { a: 0, b: 0 },
       },
       journeys: [],
+      railMatrix: railMatrixRows(JOURNEY_MATRIX, []),
+      coverage: RAIL_COVERAGE,
       summary: {
         matrixCases: 0,
         matrixPassed: 0,
@@ -819,6 +876,7 @@ const writeFailureReport = (
         journeys: 0,
         journeysPassed: 0,
         journeysFailed: 0,
+        journeysSkipped: JOURNEY_MATRIX.filter((journey) => journey.skipReason !== undefined).length,
         differences: 1,
       },
       error: redactText((error as Error)?.message ?? String(error)),
@@ -833,9 +891,16 @@ const writeFailureReport = (
 // Orchestration
 // ---------------------------------------------------------------------------------------------
 
-const resolveSelectedJourneys = (requested: string[]): string[] => {
-  if (requested.includes("all")) return JOURNEY_MATRIX.map((entry) => entry.id);
-  return [...new Set(requested.map((entry) => journeyById(entry).id))];
+export const resolveSelectedJourneys = (requested: string[]): string[] => {
+  if (requested.includes("all")) return runnableJourneys().map((entry) => entry.id);
+  const selected = [...new Set(requested.map((entry) => journeyById(entry).id))];
+  for (const id of selected) {
+    const journey = journeyById(id);
+    if (journey.skipReason) {
+      throw new Error(`PARITY_JOURNEY_SKIPPED: ${id} is documented but not runnable: ${journey.skipReason}`);
+    }
+  }
+  return selected;
 };
 
 const databasePlan = (options: DualDbReplayOptions): DatabasePair => {
@@ -902,24 +967,50 @@ export const runDualDbReplay = async (
       })
     : plan;
 
-  let fakeRails: FakeRailsHandle;
+  // One emulator per side. The webhook base URL is baked into the emulator's environment, and the
+  // core under test receives the webhook through an mTLS bridge; sharing one emulator would let a
+  // delayed retry from side A reach side B.
+  let bridgeA: WebhookBridge | undefined;
+  let bridgeB: WebhookBridge | undefined;
+  let fakeRailsA: FakeRailsHandle | undefined;
+  let fakeRailsB: FakeRailsHandle | undefined;
   try {
-    fakeRails = await startFakeRails({ tmpDir: tmpRoot });
+    bridgeA = startWebhookBridge();
+    bridgeB = startWebhookBridge();
+    fakeRailsA = await startFakeRails({
+      tmpDir: tmpRoot,
+      coreInboundBaseUrl: bridgeA.inboundBaseUrl,
+    });
+    fakeRailsB = await startFakeRails({
+      tmpDir: tmpRoot,
+      coreInboundBaseUrl: bridgeB.inboundBaseUrl,
+    });
   } catch (error) {
     if (pair.created) await dropScratchDatabases(pair).catch(() => undefined);
+    await fakeRailsA?.stop().catch(() => undefined);
+    await fakeRailsB?.stop().catch(() => undefined);
+    await bridgeA?.stop().catch(() => undefined);
+    await bridgeB?.stop().catch(() => undefined);
     disposeCorePki(pki);
     throw error;
   }
-  const fakeRailsSettings = {
-    seederToken: fakeRails.secrets.seederToken,
-    publicBaseUrl: fakeRails.baseUrl,
+  if (!bridgeA || !bridgeB || !fakeRailsA || !fakeRailsB) {
+    throw new Error("PARITY_FAKE_RAILS_MISSING: the replay could not start both emulators");
+  }
+  const hookA = bridgeA;
+  const hookB = bridgeB;
+  const railsA = fakeRailsA;
+  const railsB = fakeRailsB;
+  const fakeRailsSettings = (handle: FakeRailsHandle) => ({
+    seederToken: handle.secrets.seederToken,
+    publicBaseUrl: handle.baseUrl,
     allowedHosts: "127.0.0.1,localhost",
-  };
-  const context = (databaseUrl: string): DatabasePrepContext => ({
+  });
+  const context = (databaseUrl: string, handle: FakeRailsHandle): DatabasePrepContext => ({
     databaseUrl,
     databaseName: databaseNameFromUrl(databaseUrl),
     masterKey,
-    fakeRails: fakeRailsSettings,
+    fakeRails: fakeRailsSettings(handle),
     devPassword,
     executionPlane: "SANDBOX",
     mtls: {
@@ -928,13 +1019,15 @@ export const runDualDbReplay = async (
       serverKey: pki.serverKey,
     },
   });
-  const contextA = context(pair.a);
-  const contextB = context(pair.b);
+  const contextA = context(pair.a, railsA);
+  const contextB = context(pair.b, railsB);
 
   let coreA: CoreHandle | undefined;
   let coreB: CoreHandle | undefined;
   let snapshotA: ReturnType<typeof openSnapshotSql> | undefined;
   let snapshotB: ReturnType<typeof openSnapshotSql> | undefined;
+  let alignedWebhookChannelsA = 0;
+  let alignedWebhookChannelsB = 0;
   let created = pair.created;
   let report: DualDbReport | undefined;
 
@@ -943,9 +1036,26 @@ export const runDualDbReplay = async (
       // The caller owns the schema; still refuse a Live database because the journeys use the
       // Sandbox refund endpoint and the Fake Rails emulator.
     } else {
+      const migrateSide = (
+        implementation: "ts" | "rs",
+        context: DatabasePrepContext,
+      ): Promise<void> =>
+        implementation === "ts"
+          ? applyPrismaMigrations(context, {
+              timeoutMs: options.timeoutMs,
+              ...(options.verbose
+                ? { onLine: (line: string) => console.log(`[${implementation} migrate] ${line}`) }
+                : {}),
+            })
+          : applyRustMigrations(context, {
+              timeoutMs: options.timeoutMs,
+              ...(options.verbose
+                ? { onLine: (line: string) => console.log(`[${implementation} migrate] ${line}`) }
+                : {}),
+            });
       await Promise.all([
-        applyPrismaMigrations(contextA, { timeoutMs: options.timeoutMs, ...(options.verbose ? { onLine: (line) => console.log(`[ts migrate] ${line}`) } : {}) }),
-        applyRustMigrations(contextB, { timeoutMs: options.timeoutMs, ...(options.verbose ? { onLine: (line) => console.log(`[rs migrate] ${line}`) } : {}) }),
+        migrateSide(options.implementationA, contextA),
+        migrateSide(options.implementationB, contextB),
       ]);
     }
     const planeA = await readExecutionPlane(pair.a);
@@ -960,10 +1070,14 @@ export const runDualDbReplay = async (
 
     if (!options.skipSeed) {
       await Promise.all([
-        seedSideBase("ts", contextA, { timeoutMs: options.timeoutMs, ...(options.verbose ? { onLine: (line) => console.log(`[ts seed] ${line}`) } : {}) }),
-        seedSideBase("rs", contextB, { timeoutMs: options.timeoutMs, ...(options.verbose ? { onLine: (line) => console.log(`[rs seed] ${line}`) } : {}) }),
+        seedSideBase(options.implementationA, contextA, { timeoutMs: options.timeoutMs, ...(options.verbose ? { onLine: (line: string) => console.log(`[${options.implementationA} seed] ${line}`) } : {}) }),
+        seedSideBase(options.implementationB, contextB, { timeoutMs: options.timeoutMs, ...(options.verbose ? { onLine: (line: string) => console.log(`[${options.implementationB} seed] ${line}`) } : {}) }),
       ]);
     }
+    [alignedWebhookChannelsA, alignedWebhookChannelsB] = await Promise.all([
+      alignFakeRailsWebhookSelectors(contextA),
+      alignFakeRailsWebhookSelectors(contextB),
+    ]);
 
     const objectRootA = path.join(tmpRoot, "pg-parity-objects-a");
     const objectRootB = path.join(tmpRoot, "pg-parity-objects-b");
@@ -975,11 +1089,11 @@ export const runDualDbReplay = async (
         masterKey,
         pki,
         fakeRails: {
-          publicBaseUrl: fakeRails.baseUrl,
-          controlToken: fakeRails.secrets.controlToken,
-          allowedHosts: fakeRailsSettings.allowedHosts,
+          publicBaseUrl: railsA.baseUrl,
+          controlToken: railsA.secrets.controlToken,
+          allowedHosts: fakeRailsSettings(railsA).allowedHosts,
         },
-        release: "parity-ts",
+        release: `parity-${options.implementationA}`,
       }),
       OBJECT_STORAGE_ROOT_DIR: objectRootA,
     };
@@ -989,19 +1103,27 @@ export const runDualDbReplay = async (
         masterKey,
         pki,
         fakeRails: {
-          publicBaseUrl: fakeRails.baseUrl,
-          controlToken: fakeRails.secrets.controlToken,
-          allowedHosts: fakeRailsSettings.allowedHosts,
+          publicBaseUrl: railsB.baseUrl,
+          controlToken: railsB.secrets.controlToken,
+          allowedHosts: fakeRailsSettings(railsB).allowedHosts,
         },
-        release: "parity-rs",
+        release: `parity-${options.implementationB}`,
       }),
       OBJECT_STORAGE_ROOT_DIR: objectRootB,
     };
 
-    const startedA = await startCore({ implementation: "ts", env: envA, pki });
+    const startedA = await startCore({
+      implementation: options.implementationA,
+      env: envA,
+      pki,
+    });
     coreA = startedA;
     try {
-      coreB = await startCore({ implementation: "rs", env: envB, pki });
+      coreB = await startCore({
+        implementation: options.implementationB,
+        env: envB,
+        pki,
+      });
     } catch (error) {
       await startedA.stop().catch(() => undefined);
       coreA = undefined;
@@ -1010,6 +1132,8 @@ export const runDualDbReplay = async (
     if (!coreA || !coreB) {
       throw new Error("PARITY_CORE_START_FAILED: one core handle is missing after startup");
     }
+    hookA.setTarget({ coreBaseUrl: coreA.baseUrl, pki });
+    hookB.setTarget({ coreBaseUrl: coreB.baseUrl, pki });
 
     const identitiesA = await loadSideIdentities(pair.a);
     const identitiesB = await loadSideIdentities(pair.b);
@@ -1043,7 +1167,10 @@ export const runDualDbReplay = async (
     let seedA: SeedDemoResult = { status: 0, body: null, linkKeys: [] };
     let seedB: SeedDemoResult = { status: 0, body: null, linkKeys: [] };
     let seedDifferences: DiffEntry[] = [];
-    if (!options.skipSeed) {
+    if (!options.skipJourneys) {
+      // seed-demo is idempotent and creates the Sandbox link both journeys need. It is separate
+      // from `--skip-seed` (the base seed/Fake Rails bridge/dev users), so prepared databases can
+      // still run journeys without re-seeding.
       seedA = await seedSandboxDemo(coreA, merchantTokenA);
       seedB = await seedSandboxDemo(coreB, merchantTokenB);
       seedDifferences = diffResponses(
@@ -1096,17 +1223,17 @@ export const runDualDbReplay = async (
     }
 
     const journeys: JourneyComparison[] = [];
-    if (!options.skipJourneys && !options.skipSeed) {
+    if (!options.skipJourneys) {
       snapshotA = openSnapshotSql(pair.a);
       snapshotB = openSnapshotSql(pair.b);
       for (const id of selectedJourneys) {
         const definition = journeyById(id);
-        await applyJourneyScenario(fakeRails, definition);
+        await applyJourneyScenario(railsA, definition);
         const sinceA = new Date().toISOString();
         const sideA = await executeJourney({
           journey: definition,
           side: {
-            label: "ts",
+            label: options.implementationA,
             linkKey: seedA.linkKeys[0] ?? "",
             merchantId: merchantIdA,
             adminToken: adminTokenA,
@@ -1120,7 +1247,7 @@ export const runDualDbReplay = async (
                 ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
               }),
           },
-          fakeRails,
+          fakeRails: railsA,
           snapshot: (attemptId) =>
             readJourneySnapshot(snapshotA!, {
               attemptId,
@@ -1129,12 +1256,12 @@ export const runDualDbReplay = async (
             }),
         });
 
-        await applyJourneyScenario(fakeRails, definition);
+        await applyJourneyScenario(railsB, definition);
         const sinceB = new Date().toISOString();
         const sideB = await executeJourney({
           journey: definition,
           side: {
-            label: "rs",
+            label: options.implementationB,
             linkKey: seedB.linkKeys[0] ?? "",
             merchantId: merchantIdB,
             adminToken: adminTokenB,
@@ -1148,7 +1275,7 @@ export const runDualDbReplay = async (
                 ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
               }),
           },
-          fakeRails,
+          fakeRails: railsB,
           snapshot: (attemptId) =>
             readJourneySnapshot(snapshotB!, {
               attemptId,
@@ -1157,7 +1284,8 @@ export const runDualDbReplay = async (
             }),
         });
         journeys.push(compareJourneyObservations(definition, sideA.observation, sideB.observation));
-        await resetJourneyScenarios(fakeRails);
+        await resetJourneyScenarios(railsA);
+        await resetJourneyScenarios(railsB);
       }
     }
 
@@ -1175,13 +1303,28 @@ export const runDualDbReplay = async (
       environment: {
         plane: "SANDBOX",
         cores: {
-          ts: { command: "bun core-back/index.ts", release: "parity-ts" },
-          rs: { ...describeCoreRsCommand(), release: "parity-rs" },
+          ts: {
+            implementation: options.implementationA,
+            command:
+              options.implementationA === "ts"
+                ? "bun core-back/index.ts"
+                : (describeCoreRsCommand().command as string[]).join(" "),
+            release: `parity-${options.implementationA}`,
+          },
+          rs: {
+            implementation: options.implementationB,
+            command:
+              options.implementationB === "ts"
+                ? "bun core-back/index.ts"
+                : (describeCoreRsCommand().command as string[]).join(" "),
+            release: `parity-${options.implementationB}`,
+          },
         },
         fakeRails: {
           ...describeFakeRailsCommand(),
-          baseUrl: redactUrl(fakeRails.baseUrl),
+          baseUrls: [redactUrl(railsA.baseUrl), redactUrl(railsB.baseUrl)],
           controlPlane: "used",
+          webhookBridge: [redactUrl(hookA.baseUrl), redactUrl(hookB.baseUrl)],
         },
         pki: describeCorePki(pki),
         identities: {
@@ -1192,19 +1335,30 @@ export const runDualDbReplay = async (
       },
       databases: {
         ...describeDatabasePair(pair),
-        schema: "migrations applied by Prisma (A) and core-rs (B)",
-        seed: options.skipSeed ? "skipped" : "base + fake-rails + dev-users",
+        schema: `migrations applied by Prisma (when ts) and core-rs (when rs); ` +
+          `A=${options.implementationA}, B=${options.implementationB}`,
+        seed: options.skipSeed
+          ? "base + fake-rails + dev-users skipped; Sandbox demo workspace prepared for journeys"
+          : "base + fake-rails + dev-users",
+        webhookFixture: {
+          alignedChannels: { a: alignedWebhookChannelsA, b: alignedWebhookChannelsB },
+          note:
+            "WEBHOOK channels correlate on `reference` and dedupe on `transaction_id` because the " +
+            "generic Fake Rails payload does not carry the rail-specific production selectors",
+        },
       },
       matrix: allMatrix,
       seedDemo: {
         aStatus: seedA.status,
         bStatus: seedB.status,
         differences: seedDifferences,
-        passed: options.skipSeed ? true : seedDifferences.length === 0,
-        skipped: options.skipSeed,
+        passed: options.skipJourneys ? true : seedDifferences.length === 0,
+        skipped: options.skipJourneys,
         linkKeys: { a: seedA.linkKeys.length, b: seedB.linkKeys.length },
       },
       journeys,
+      railMatrix: railMatrixRows(JOURNEY_MATRIX, journeys),
+      coverage: RAIL_COVERAGE,
       summary: {
         matrixCases: allMatrix.length,
         matrixPassed: allMatrix.filter((entry) => entry.passed).length,
@@ -1212,6 +1366,7 @@ export const runDualDbReplay = async (
         journeys: journeys.length,
         journeysPassed: journeys.filter((entry) => entry.passed).length,
         journeysFailed: journeys.filter((entry) => !entry.passed).length,
+        journeysSkipped: JOURNEY_MATRIX.filter((journey) => journey.skipReason !== undefined).length,
         differences,
       },
     };
@@ -1220,7 +1375,12 @@ export const runDualDbReplay = async (
     if (snapshotB) await snapshotB.close().catch(() => undefined);
     if (coreA) await coreA.stop().catch(() => undefined);
     if (coreB) await coreB.stop().catch(() => undefined);
-    await fakeRails.stop().catch(() => undefined);
+    hookA?.setTarget(null);
+    hookB?.setTarget(null);
+    await railsA?.stop().catch(() => undefined);
+    await railsB?.stop().catch(() => undefined);
+    await hookA?.stop().catch(() => undefined);
+    await hookB?.stop().catch(() => undefined);
     if (created && !options.keepDatabases) {
       await dropScratchDatabases(pair).catch(() => undefined);
     }
@@ -1245,7 +1405,8 @@ const printReport = (run: DualDbRun, verbose: boolean): void => {
   console.log(`Dual-database replay — ${safe.verdict}`);
   console.log(
     `Matrix: ${safe.summary.matrixPassed}/${safe.summary.matrixCases} cases, ` +
-      `journeys: ${safe.summary.journeysPassed}/${safe.summary.journeys}, ` +
+      `journeys: ${safe.summary.journeysPassed}/${safe.summary.journeys} passed ` +
+      `(${safe.summary.journeysSkipped} documented skip), ` +
       `${safe.summary.differences} difference(s)`,
   );
   for (const entry of safe.matrix) {
@@ -1273,6 +1434,10 @@ const printReport = (run: DualDbRun, verbose: boolean): void => {
       }
     }
   }
+  for (const row of safe.railMatrix) {
+    if (!row.skipped || row.skipReason === "not selected in this run") continue;
+    console.log(`  [SKIP] journey ${row.journey} — ${row.skipReason ?? "documented skip"}`);
+  }
   if (safe.error) console.log(`  error: ${safe.error}`);
   console.log(`JSON report: ${run.jsonPath}`);
   console.log(`Summary:     ${run.markdownPath}`);
@@ -1296,9 +1461,17 @@ const main = async (): Promise<number> => {
       const selected = resolveSelectedJourneys(options.journeys);
       const plan = describeMatrixPlan(selected);
       console.log("Dual-database replay plan (dry run)");
+      console.log(`Implementations: A=${options.implementationA}, B=${options.implementationB}`);
       console.log(`Databases: ${options.aDb && options.bDb ? "caller-supplied" : "scratch from --template"}`);
       if (options.template) console.log(`Template: ${redactUrl(options.template)}`);
       console.log(`Journeys: ${selected.join(", ")}`);
+      console.log("Rail coverage:");
+      for (const row of RAIL_COVERAGE) {
+        console.log(
+          `  ${row.runnable ? "run " : "skip"} ${row.journey.padEnd(22)} ${row.railCode.padEnd(14)} ` +
+            `${row.shape.padEnd(9)} ${row.collectionMode ?? "-"}${row.reason ? ` — ${row.reason}` : ""}`,
+        );
+      }
       console.log("Read matrix:");
       for (const entry of plan.matrixCases as string[]) console.log(`  ${entry}`);
       console.log("No database, seed, process or file was touched.");

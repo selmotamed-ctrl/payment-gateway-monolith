@@ -21,7 +21,8 @@
 //! | [`drill`] | `src/restoreDrillRunner.ts` |
 //! | [`scheduler`] | `src/scheduler.ts` |
 //! | [`server`] | `src/server.ts` |
-//! | [`object_storage`] | `src/objectStorageBackup.ts` (manifest parity only) |
+//! | [`object_storage`] | `src/objectStorageBackup.ts` (blob copy, parity, KEK escrow, drill sample) |
+//! | [`metrics`] | Rust-only `METRICS_BIND` listener (no TS counterpart) |
 //!
 //! Deviations from the TypeScript implementation are listed in `README.md`.
 
@@ -38,6 +39,7 @@ pub mod engine;
 pub mod instance_lock;
 pub mod job_queue;
 pub mod logical_dump;
+pub mod metrics;
 pub mod object_storage;
 pub mod pg_tools;
 pub mod s3_store;

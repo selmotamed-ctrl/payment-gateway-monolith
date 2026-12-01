@@ -163,12 +163,10 @@ async fn load_overview(state: &AppState) -> Result<Value, ApiError> {
         .fetch_one(pool)
         .await
         .map_err(support::sqlx_error)?;
-    let commission_profiles: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM commission_profiles WHERE merchant_id IS NULL AND application_id IS NULL",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(support::sqlx_error)?;
+    let commission_profiles: i64 = sqlx::query_scalar("SELECT count(*) FROM commission_profiles")
+        .fetch_one(pool)
+        .await
+        .map_err(support::sqlx_error)?;
     let audits = support::safe_query(format!(
         "SELECT {AUDIT_COLUMNS} FROM sandbox_sync_audits ORDER BY created_at DESC LIMIT 20"
     ))

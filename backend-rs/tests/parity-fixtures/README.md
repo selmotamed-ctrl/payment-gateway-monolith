@@ -107,7 +107,7 @@ generated files never replace the smoke set silently.
 `backend-rs/tools/parity/db-fixture.ts` and `db-fixture.sh` share one manifest shape
 (`compact.json`) and two dump formats:
 
-- `db-smoke/compact.sql` — committed, deterministic, 658,198 bytes (~0.7 MB), schema 46 plus a
+- `db-smoke/compact.sql` — committed, deterministic, 658,182 bytes (~0.7 MB), schema 46 plus a
   COMPACT-shaped reference slice (1 merchant/user/wallet/application/link and one gateway/rail/
   route). Restore it into an empty database and run the smoke replay. Details and the stable ids:
   `db-smoke/README.md`.
@@ -116,14 +116,23 @@ generated files never replace the smoke set silently.
 ```bash
 # no Bun and no database: checksum + schema/table restore listing
 backend-rs/tools/parity/db-fixture.sh smoke
+backend-rs/tools/parity/db-fixture.sh smoke --json
+backend-rs/tools/parity/db-fixture.sh smoke-restore --verify   # non-destructive
 
-# CI restore into an empty database
-DATABASE_URL_B=postgres://.../parity_rs backend-rs/tools/parity/db-fixture.sh smoke-restore --yes
+# CI restore into an empty database, with post-restore assertions
+DATABASE_URL_B=postgresql://pgw_test:pgw_test@127.0.0.1:5432/parity_rs \
+  backend-rs/tools/parity/db-fixture.sh smoke-restore --yes --assert
+
+# one command: create scratch DB, restore, assert, drop
+PARITY_SMOKE_ADMIN_URL=postgresql://pgw_test:pgw_test@127.0.0.1:5432/postgres \
+  backend-rs/tools/parity/db-fixture.sh smoke-ci
 
 # full COMPACT artefact (needs a COMPACT-seeded database)
-DATABASE_URL=postgres://.../seeded backend-rs/tools/parity/db-fixture.sh dump
+DATABASE_URL=postgresql://pgw_test:pgw_test@127.0.0.1:5432/seeded \
+  backend-rs/tools/parity/db-fixture.sh dump
 backend-rs/tools/parity/db-fixture.sh verify --strict
-DATABASE_URL_B=postgres://.../parity_rs backend-rs/tools/parity/db-fixture.sh restore --yes
+DATABASE_URL_B=postgresql://pgw_test:pgw_test@127.0.0.1:5432/parity_rs \
+  backend-rs/tools/parity/db-fixture.sh restore --yes
 ```
 
 `restore` is destructive for a custom dump (`--clean --if-exists`) and needs an empty database for

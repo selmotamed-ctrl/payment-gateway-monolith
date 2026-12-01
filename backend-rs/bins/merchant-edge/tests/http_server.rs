@@ -204,5 +204,78 @@ async fn cors_preflight_answers_only_for_configured_origins() {
         .send()
         .await
         .expect("preflight");
+    assert_eq!(other.status(), 204);
     assert!(other.headers().get("access-control-allow-origin").is_none());
+    assert_eq!(
+        other
+            .headers()
+            .get("access-control-allow-methods")
+            .and_then(|value| value.to_str().ok()),
+        Some("GET,HEAD,PUT,PATCH,POST,DELETE")
+    );
+}
+
+#[ntex::test]
+async fn options_answers_the_express_allow_list_and_echoes_the_request_id() {
+    let server = start(false).await;
+    let response = client()
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{}/api/v1/merchant/wallets", server.base),
+        )
+        .header("x-request-id", "req-options-1")
+        .send()
+        .await
+        .expect("options");
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response
+            .headers()
+            .get("allow")
+            .and_then(|value| value.to_str().ok()),
+        Some("GET, HEAD, POST")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok()),
+        Some("req-options-1")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|value| value.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(response.text().await.expect("body"), "GET, HEAD, POST");
+    assert_eq!(server.core.call_count(), 0);
+}
+
+#[ntex::test]
+async fn head_keeps_the_get_content_length_and_has_no_body() {
+    let server = start(false).await;
+    let response = client()
+        .head(format!("{}/health", server.base))
+        .send()
+        .await
+        .expect("head");
+    assert_eq!(response.status(), 200);
+    assert!(
+        response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.parse::<usize>().unwrap_or(0) > 0),
+        "a HEAD must keep the GET content-length"
+    );
+    assert_eq!(response.bytes().await.expect("body").len(), 0);
 }

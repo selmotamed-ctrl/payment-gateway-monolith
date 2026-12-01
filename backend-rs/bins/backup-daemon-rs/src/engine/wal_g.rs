@@ -180,9 +180,13 @@ impl BackupEngine for WalGEngine {
             let mut start_lsn: Option<String> = None;
             for requested_target in requested {
                 if requested_target == BackupTarget::Redis {
-                    let mut targets =
-                        trigger_redis_snapshot(&self.config, self.runner.as_ref(), target, kind)
-                            .await?;
+                    let mut targets = trigger_redis_snapshot(
+                        &self.config,
+                        self.runner.as_ref(),
+                        requested_target,
+                        kind,
+                    )
+                    .await?;
                     storage_targets.append(&mut targets);
                     continue;
                 }
@@ -272,7 +276,7 @@ impl BackupEngine for WalGEngine {
                 target,
                 &request.target_dir,
             );
-            run_tool(self.runner.as_ref(), &fetch, "wal-g backup-fetch")
+            run_tool(self.runner.as_ref(), &fetch, "backup-fetch")
                 .await
                 .map_err(|message| EngineError::backup(message, target, BackupKind::Full))?;
 
@@ -1062,5 +1066,207 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let config = test_support::config(directory.path(), "wal-g", &[]);
         assert!(alternate::backup_data_dir(&config, BackupTarget::PostgresCore).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_audit_backup_uses_the_audit_data_directory_and_prefix() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let argv = directory.path().join("wal-g.argv");
+        let env = directory.path().join("wal-g.env");
+        let stub = test_support::stub_program(directory.path(), "wal-g", &argv, &env, "exit 0\n");
+        let stub_value = stub.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "wal-g",
+            &[
+                ("WALG_BIN", stub_value.as_str()),
+                ("PG_AUDIT_DATA_DIR", "/var/lib/postgresql/18/audit"),
+            ],
+        ));
+        let engine = engine(config, spawn_runner());
+        let result = engine
+            .trigger_backup(BackupTarget::AuditDb, BackupKind::Full)
+            .await
+            .expect("audit backup");
+        assert_eq!(result.storage_targets, vec!["primary-s3".to_owned()]);
+        let calls = test_support::recorded_argv(&argv);
+        assert!(calls.contains(&"backup-push".to_owned()), "{calls:?}");
+        assert!(
+            calls.contains(&"/var/lib/postgresql/18/audit".to_owned()),
+            "{calls:?}"
+        );
+        let recorded = test_support::recorded_env(&env);
+        assert_eq!(
+            recorded.get("WALG_S3_PREFIX").map(String::as_str),
+            Some("s3://test-bucket/prod/audit_db")
+        );
+        assert_eq!(
+            recorded.get("PGDATA").map(String::as_str),
+            Some("/var/lib/postgresql/18/audit")
+        );
+    }
+
+    #[tokio::test]
+    async fn recover_for_the_audit_target_prefers_the_audit_env_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let core_env = directory.path().join("walg.env");
+        let audit_env = directory.path().join("walg-audit.env");
+        std::fs::write(&core_env, "AWS_SECRET_ACCESS_KEY=core-secret\n").expect("core env");
+        std::fs::write(&audit_env, "AWS_SECRET_ACCESS_KEY=audit-secret\n").expect("audit env");
+        let argv = directory.path().join("wal-g.argv");
+        let env = directory.path().join("wal-g.env");
+        let stub = test_support::stub_program(directory.path(), "wal-g", &argv, &env, "exit 0\n");
+        let stub_value = stub.to_string_lossy().into_owned();
+        let core_env_value = core_env.to_string_lossy().into_owned();
+        let audit_env_value = audit_env.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "wal-g",
+            &[
+                ("WALG_BIN", stub_value.as_str()),
+                ("WALG_ENV_FILE", core_env_value.as_str()),
+                ("WALG_ENV_FILE_AUDIT", audit_env_value.as_str()),
+            ],
+        ));
+        let engine = engine(config, spawn_runner());
+        let result = engine
+            .recover(RecoverRequest {
+                target: RecoveryTarget::AuditDb,
+                target_time: Utc::now(),
+                latest: true,
+                target_dir: directory.path().join("restore-audit"),
+                port: 55433,
+            })
+            .await
+            .expect("audit recover");
+        let conf = result.recovery_conf.expect("recovery conf");
+        assert!(conf.contains(audit_env_value.as_str()), "{conf}");
+        assert!(!conf.contains(core_env_value.as_str()), "{conf}");
+        assert!(!conf.contains("audit-secret"), "{conf}");
+        assert!(!conf.contains("core-secret"), "{conf}");
+        let recorded = test_support::recorded_env(&env);
+        assert_eq!(
+            recorded.get("WALG_S3_PREFIX").map(String::as_str),
+            Some("s3://test-bucket/prod/audit_db")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_backup_fetch_is_a_backup_error_and_never_a_recovery_conf() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let stub = test_support::stub_program(
+            directory.path(),
+            "wal-g",
+            &directory.path().join("wal-g.argv"),
+            &directory.path().join("wal-g.env"),
+            "echo 'ERROR: no such base backup' >&2\nexit 2\n",
+        );
+        let stub_value = stub.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "wal-g",
+            &[("WALG_BIN", stub_value.as_str())],
+        ));
+        let engine = engine(config, spawn_runner());
+        let error = engine
+            .recover(RecoverRequest {
+                target: RecoveryTarget::PostgresCore,
+                target_time: Utc::now(),
+                latest: false,
+                target_dir: directory.path().join("restore"),
+                port: 55432,
+            })
+            .await
+            .expect_err("fetch failure");
+        assert!(error.to_string().contains("backup-fetch failed"), "{error}");
+        assert!(error.to_string().contains("no such base backup"), "{error}");
+        assert!(!error.to_string().contains(test_support::S3_SECRET));
+    }
+
+    #[tokio::test]
+    async fn reconstruct_runs_imports_the_wal_g_history_as_passed_runs() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let stub = test_support::stub_program(
+            directory.path(),
+            "wal-g",
+            &directory.path().join("wal-g.argv"),
+            &directory.path().join("wal-g.env"),
+            "cat <<'JSON'\n[{\"backup_name\":\"base_0001\",\"time\":\"2026-11-01T02:00:00Z\",\"finish_time\":\"2026-11-01T02:10:00Z\",\"size\":2048,\"start_lsn\":\"0/1000000\",\"end_lsn\":\"0/2000000\"}]\nJSON\n",
+        );
+        let stub_value = stub.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "wal-g",
+            &[("WALG_BIN", stub_value.as_str())],
+        ));
+        let engine = engine(config, spawn_runner());
+        let runs = engine.reconstruct_runs().await.expect("history");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "base_0001");
+        assert_eq!(runs[0].engine, "wal-g");
+        assert_eq!(runs[0].status, "PASSED");
+        assert_eq!(runs[0].kind, "full");
+        assert_eq!(runs[0].duration_ms, Some(600_000));
+        assert_eq!(runs[0].size_bytes, Some(2048));
+        assert_eq!(runs[0].start_lsn.as_deref(), Some("0/1000000"));
+    }
+
+    #[tokio::test]
+    async fn reconstruct_runs_is_empty_and_quiet_when_wal_g_is_unreachable() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let stub = test_support::stub_program(
+            directory.path(),
+            "wal-g",
+            &directory.path().join("wal-g.argv"),
+            &directory.path().join("wal-g.env"),
+            "echo 'bucket unreachable' >&2\nexit 1\n",
+        );
+        let stub_value = stub.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "wal-g",
+            &[("WALG_BIN", stub_value.as_str())],
+        ));
+        let engine = engine(config, spawn_runner());
+        assert!(engine
+            .reconstruct_runs()
+            .await
+            .expect("best effort")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn overview_health_reports_the_wal_g_targets() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let stub = test_support::stub_program(
+            directory.path(),
+            "wal-g",
+            &directory.path().join("wal-g.argv"),
+            &directory.path().join("wal-g.env"),
+            "exit 0\n",
+        );
+        let runner = Arc::new(RecordingRunner::ok());
+        let stub_value = stub.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "wal-g",
+            &[
+                ("WALG_BIN", stub_value.as_str()),
+                ("REDIS_URL", "redis://127.0.0.1:6379"),
+            ],
+        ));
+        let engine_runner: Arc<dyn crate::command_runner::CommandRunner> = runner.clone();
+        let engine = WalGEngine::new(config, engine_runner, repository(), EngineDeps::default())
+            .expect("engine");
+        let health = engine.overview_health().await.expect("health");
+        let ids: Vec<&str> = health
+            .targets
+            .iter()
+            .map(|target| target.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["primary-s3", "postgres-primary", "redis"]);
+        assert!(health.targets.iter().all(|target| target.healthy));
+        assert!(health.healthy);
+        assert_eq!(health.wal.archive_lag_seconds, 0);
     }
 }

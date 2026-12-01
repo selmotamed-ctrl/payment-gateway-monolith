@@ -17,7 +17,6 @@ use pg_db::list_query::{
 };
 use pg_domain_auth::Principal;
 use serde_json::{json, Map, Value};
-use sqlx::postgres::PgRow;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -281,193 +280,17 @@ pub fn routes() -> Vec<MountedRoute> {
 // auth/me
 // ---------------------------------------------------------------------------------------------
 
-fn env_bool(key: &str) -> Option<bool> {
-    let raw = std::env::var(key).ok()?;
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => Some(true),
-        "false" | "0" | "no" | "off" => Some(false),
-        _ => None,
-    }
-}
-
-fn env_text(key: &str) -> String {
-    std::env::var(key).unwrap_or_default().trim().to_owned()
-}
-
-fn json_text(value: &Value, keys: &[&str]) -> String {
-    let Some(map) = value.as_object() else {
-        return String::new();
-    };
-    for key in keys {
-        if let Some(Value::String(text)) = map.get(*key) {
-            let text = text.trim();
-            if !text.is_empty() {
-                return text.to_owned();
-            }
-        }
-    }
-    String::new()
-}
-
-fn json_bool(value: &Value) -> Option<bool> {
-    match value.as_object()?.get("enabled")? {
-        Value::Bool(flag) => Some(*flag),
-        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" | "on" => Some(true),
-            "false" | "0" | "no" | "off" => Some(false),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn email_looks_valid(email: &str) -> bool {
-    let Some((local, domain)) = email.split_once('@') else {
-        return false;
-    };
-    !local.is_empty() && !domain.is_empty() && domain.contains('.')
-}
-
-fn latest_settings(settings: &[PgRow], key: &str) -> Option<Value> {
-    let mut best: Option<(i32, Value)> = None;
-    for row in settings {
-        let row_key: String = row.get("key");
-        if row_key != key {
-            continue;
-        }
-        let version: i32 = row.get("version");
-        let value: Value = row.try_get("value_json").unwrap_or(Value::Null);
-        if best.as_ref().is_none_or(|(current, _)| version > *current) {
-            best = Some((version, value));
-        }
-    }
-    best.map(|(_, value)| value)
-}
-
 /// The public half of `communicationStatus`/`publicCommunicationStatus`
-/// (`lib/communication/settings.ts:460-515`). Platform-setting secrets are not decrypted in P4, so a
-/// password/webhook secret that only exists encrypted reads as missing until P8-T07.
+/// (`lib/communication/settings.ts:460-515`).
+///
+/// The configuration is loaded through the shared communication engine, so the encrypted
+/// `platform_setting_secrets` (SMTP password, SMS webhook secret, Google client secret) count as
+/// configured. The earlier P4 version read only `platform_settings.value_json`, which reported a
+/// deployment whose credentials live in the secret store as "email not configured" and made the
+/// portal show the maintenance screen while login itself worked.
 async fn public_communication_status(state: &AppState) -> Result<Value, ApiError> {
-    let settings = sqlx::query(
-        "SELECT key, version, value_json FROM platform_settings \
-          WHERE scope = 'PLATFORM' AND key IN ('communication.email', 'communication.sms', 'auth.google')",
-    )
-    .fetch_all(&state.pools.main)
-    .await
-    .map_err(database_error)?;
-
-    let email = latest_settings(&settings, "communication.email").unwrap_or(Value::Null);
-    let sms = latest_settings(&settings, "communication.sms").unwrap_or(Value::Null);
-    let google = latest_settings(&settings, "auth.google").unwrap_or(Value::Null);
-
-    let email_disabled = email.get("enabled") == Some(&Value::Bool(false));
-    let host = {
-        let from_settings = json_text(&email, &["smtpHost", "host"]);
-        if from_settings.is_empty() {
-            env_text("SMTP_HOST")
-        } else {
-            from_settings
-        }
-    };
-    let from_email = {
-        let from_settings = json_text(&email, &["fromEmail", "from"]);
-        if from_settings.is_empty() {
-            env_text("SMTP_FROM_EMAIL")
-        } else {
-            from_settings
-        }
-    };
-    let username = {
-        let from_settings = json_text(&email, &["smtpUsername", "user", "username"]);
-        if from_settings.is_empty() {
-            env_text("SMTP_USER")
-        } else {
-            from_settings
-        }
-    };
-    let password_from_env = env_text("SMTP_PASSWORD");
-    let mut email_missing = Vec::new();
-    if host.is_empty() {
-        email_missing.push("smtpHost");
-    }
-    if !email_looks_valid(&from_email) {
-        email_missing.push("fromEmail");
-    }
-    if !username.is_empty() && password_from_env.is_empty() {
-        email_missing.push("smtpPassword");
-    }
-    let email_enabled = !email_disabled
-        && json_bool(&email)
-            .or_else(|| env_bool("COMMUNICATION_EMAIL_ENABLED"))
-            .unwrap_or(false);
-    let email_configured = !email_disabled && email_missing.is_empty() && email_enabled;
-
-    let sms_disabled = sms.get("enabled") == Some(&Value::Bool(false));
-    let webhook_url = {
-        let from_settings = json_text(&sms, &["webhookUrl", "url"]);
-        if from_settings.is_empty() {
-            env_text("SMS_WEBHOOK_URL")
-        } else {
-            from_settings
-        }
-    };
-    let webhook_secret = env_text("SMS_WEBHOOK_SECRET");
-    let mut sms_missing = Vec::new();
-    if webhook_url.is_empty() {
-        sms_missing.push("webhookUrl");
-    }
-    if webhook_secret.is_empty() {
-        sms_missing.push("webhookSecret");
-    }
-    let sms_enabled = !sms_disabled
-        && json_bool(&sms)
-            .or_else(|| env_bool("COMMUNICATION_SMS_ENABLED"))
-            .unwrap_or(false);
-    let sms_configured = !sms_disabled && sms_missing.is_empty() && sms_enabled;
-
-    let google_disabled = google.get("enabled") == Some(&Value::Bool(false));
-    let client_id = {
-        let from_settings = json_text(&google, &["clientId"]);
-        if from_settings.is_empty() {
-            env_text("GOOGLE_CLIENT_ID")
-        } else {
-            from_settings
-        }
-    };
-    let client_secret = env_text("GOOGLE_CLIENT_SECRET");
-    let redirect_uri = {
-        let from_settings = json_text(&google, &["redirectUri"]);
-        if from_settings.is_empty() {
-            env_text("GOOGLE_REDIRECT_URI")
-        } else {
-            from_settings
-        }
-    };
-    let google_configured = !google_disabled
-        && !client_id.is_empty()
-        && !client_secret.is_empty()
-        && !redirect_uri.is_empty()
-        && json_bool(&google)
-            .or_else(|| env_bool("GOOGLE_AUTH_ENABLED"))
-            .unwrap_or(false);
-
-    let maintenance = if email_configured {
-        Value::Null
-    } else {
-        json!({
-            "active": true,
-            "code": "EMAIL_NOT_CONFIGURED",
-            "message": "Merchant registration and sign-in are unavailable until email delivery is configured in Platform Settings.",
-        })
-    };
-    Ok(json!({
-        "emailConfigured": email_configured,
-        "smsConfigured": sms_configured,
-        "googleEnabled": google_configured,
-        "registrationEnabled": email_configured,
-        "passwordResetEnabled": email_configured,
-        "maintenance": maintenance,
-    }))
+    let config = super::auth_writes::load_communication_config(&state.pools.main).await?;
+    Ok(config.public_status())
 }
 
 fn communication_fallback() -> Value {
@@ -1970,6 +1793,18 @@ fn webhook_delivery_limit(raw: Option<&str>) -> Result<i64, ApiError> {
     }
 }
 
+/// The endpoint ids a scoped user may read: `None` for an unrestricted principal, `Some(empty)`
+/// when the restriction matches no endpoint of the merchant.
+fn allowed_endpoint_ids(scope: Option<&[Uuid]>, endpoints: &[EndpointRow]) -> Option<Vec<Uuid>> {
+    scope.map(|scope| {
+        endpoints
+            .iter()
+            .filter(|endpoint| scope.contains(&endpoint.application_id))
+            .map(|endpoint| endpoint.id)
+            .collect()
+    })
+}
+
 /// `GET /internal/merchant/webhooks/deliveries`.
 pub fn webhook_deliveries<'a>(
     state: &'a AppState,
@@ -2040,6 +1875,20 @@ pub fn webhook_deliveries<'a>(
         };
 
         let scope = application_scope(principal);
+        // The allowed endpoints are resolved BEFORE the page query. Filtering the fetched page in
+        // memory (the TS route does that) can return an empty page while matching deliveries of the
+        // caller's applications exist just after the limit. The restriction is a tenant rule, so it
+        // belongs in the SQL predicate.
+        let allowed_endpoints: Option<Vec<Uuid>> = match scope.as_deref() {
+            None => None,
+            Some(scope) => {
+                let endpoints = match list_endpoints(state, merchant_id, None).await {
+                    Ok(value) => value,
+                    Err(error) => return error_response(request, error),
+                };
+                allowed_endpoint_ids(Some(scope), &endpoints)
+            }
+        };
         if let Some(endpoint_id) = endpoint_id {
             let endpoints = match list_endpoints(state, merchant_id, None).await {
                 Ok(value) => value,
@@ -2074,6 +1923,10 @@ pub fn webhook_deliveries<'a>(
             sql.push_str(&format!(" AND d.created_at < ${next}"));
             next += 1;
         }
+        if allowed_endpoints.is_some() {
+            sql.push_str(&format!(" AND d.endpoint_id = ANY(${next}::uuid[])"));
+            next += 1;
+        }
         sql.push_str(&format!(
             " ORDER BY d.created_at DESC, d.id DESC LIMIT ${next}"
         ));
@@ -2087,32 +1940,16 @@ pub fn webhook_deliveries<'a>(
         if let Some(before) = before {
             query = query.bind(before);
         }
+        if let Some(allowed_endpoints) = &allowed_endpoints {
+            query = query.bind(allowed_endpoints.clone());
+        }
         let rows = match query.bind(limit).fetch_all(&state.pools.main).await {
             Ok(rows) => rows,
             Err(error) => return error_response(request, database_error(error)),
         };
-        let allowed_endpoints = if let Some(scope) = scope.as_deref() {
-            match list_endpoints(state, merchant_id, None).await {
-                Ok(endpoints) => Some(
-                    endpoints
-                        .into_iter()
-                        .filter(|endpoint| scope.contains(&endpoint.application_id))
-                        .map(|endpoint| endpoint.id)
-                        .collect::<std::collections::BTreeSet<_>>(),
-                ),
-                Err(error) => return error_response(request, error),
-            }
-        } else {
-            None
-        };
         let mut deliveries = Vec::with_capacity(rows.len());
         for row in &rows {
             let endpoint: Uuid = row.get("endpoint_id");
-            if let Some(allowed) = &allowed_endpoints {
-                if !allowed.contains(&endpoint) {
-                    continue;
-                }
-            }
             deliveries.push(json!({
                 "id": row.get::<Uuid, _>("id"),
                 "endpointId": endpoint,
@@ -2157,11 +1994,38 @@ mod tests {
     }
 
     #[test]
-    fn email_validation_is_the_ts_regex_subset() {
-        assert!(email_looks_valid("ops@example.com"));
-        assert!(!email_looks_valid("example.com"));
-        assert!(!email_looks_valid("@example.com"));
-        assert!(!email_looks_valid("ops@example"));
+    fn webhook_delivery_scope_filters_endpoints_by_application() {
+        let allowed_app = Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("uuid");
+        let other_app = Uuid::parse_str("22222222-2222-4222-8222-222222222222").expect("uuid");
+        let first = Uuid::parse_str("33333333-3333-4333-8333-333333333333").expect("uuid");
+        let second = Uuid::parse_str("44444444-4444-4444-8444-444444444444").expect("uuid");
+        let endpoints = vec![
+            EndpointRow {
+                id: first,
+                application_id: allowed_app,
+                view: Value::Null,
+            },
+            EndpointRow {
+                id: second,
+                application_id: other_app,
+                view: Value::Null,
+            },
+        ];
+        assert_eq!(allowed_endpoint_ids(None, &endpoints), None);
+        assert_eq!(
+            allowed_endpoint_ids(Some(&[allowed_app]), &endpoints),
+            Some(vec![first])
+        );
+        // Only the endpoints of the scoped applications are listed.
+        assert_eq!(
+            allowed_endpoint_ids(Some(&[other_app]), &endpoints),
+            Some(vec![second])
+        );
+        // A scope that names no endpoint of the merchant reads an empty page, not everything.
+        assert_eq!(
+            allowed_endpoint_ids(Some(&[Uuid::new_v4()]), &endpoints),
+            Some(Vec::new())
+        );
     }
 
     #[test]

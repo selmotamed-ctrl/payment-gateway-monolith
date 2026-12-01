@@ -18,7 +18,8 @@
 //! refunds, chargebacks and simulated cash-outs post real journal entries through
 //! [`pg_ledger::post_entry`] in the caller's transaction, keyed exactly like TS
 //! (`PAYMENT_ATTEMPT` for seeded history, `ADJUSTMENT` for wallet top-ups/refunds/cash-outs,
-//! `DISPUTE_OUTCOME` for a lost chargeback).
+//! `COMMISSION_NETTING` for the merchant-direct commission netting and `DISPUTE_OUTCOME` for a lost
+//! chargeback).
 //!
 //! ## Deliberate deviations (the coordinator owns `DEVIATIONS.md`)
 //!
@@ -42,12 +43,10 @@
 //!   itself. The TS calls `engine.refund` first, which needs the flow-engine DB/egress adapters and
 //!   the pinned gateway credentials; those ports are not part of this module, so the Fake Rails
 //!   refund phase is not executed (the ledger and the attempt state are). The ownership mode is
-//!   taken from `payment_attempts.settlement_target`; the gateway-kind `INTERNAL` probe is not made,
-//!   which only changes the journal description (the `FULL_REFUND` and `INTERNAL_REFUND` lines are
-//!   identical).
-//! - **DEV-SANDBOX-16:** a chargeback held by the negative-balance ceiling returns `status: HELD`
-//!   without opening the TS operator case (the case library is a separate wave); the adjustment
-//!   stays approved and nothing is posted.
+//!   taken from `payment_attempts.settlement_target` (`MERCHANT_DIRECT` / `INTERNAL`); the
+//!   gateway-kind `INTERNAL` probe is not made, which only changes the journal description (the
+//!   `MERCHANT_DIRECT` reversal and the `FULL_REFUND`/`INTERNAL_REFUND` lines are identical to TS,
+//!   and the scenario comes from the shared `refundScenarioFor`).
 //! - **DEV-SANDBOX-17:** malformed `:walletId`/`:attemptId`/`:disputeId` path ids answer the
 //!   route's 404 (same rule as DEV-SANDBOX-04); Prisma answers 500 for an invalid UUID bind.
 //! - **DEV-SANDBOX-18:** a non-canonical `cashout_requests.idempotency_key` is not re-validated;
@@ -59,11 +58,21 @@
 //!   own imports are exact; XLSX stays `XLSX_PARSER_UNAVAILABLE` like TS. Settlement sweeps are not
 //!   part of `StatementIngestor` in TS (a later background job posts them), so this route posts
 //!   none either.
-//! - **DEV-SANDBOX-20:** a simulated cash-out does not run the merchant-direct commission-netting
-//!   step (`AUTO-21`) before the payout. The Sandbox demo payments carry zero commission and the
-//!   Fake Rails routes settle through platform clearing, so no receivable exists to net; a
-//!   merchant-owned credential set whose attempts recognised a receivable would pay the gross
-//!   amount where TS nets first.
+//!
+//! ## Commission netting and held chargebacks (parity, no deviation)
+//!
+//! A simulated cash-out routes through the shared `net_commission_before_cashout` helper
+//! (`pg-gov-exec`), which is the same netting the daily `CommissionNettingWorker` and
+//! `executeCashout` use: the merchant-direct commission receivable of the wallet's currency is
+//! netted from `max(0, balance - open cash-outs)` before the payout, keyed
+//! `netting:<merchantId>:cashout:<cashoutId>:<receivableAccount>` so a retry never nets twice.
+//! `COMMISSION_NETTING_AT_CASHOUT` and `COMMISSION_NETTING_DRY_RUN` keep their TypeScript defaults
+//! (`true` and `true`); with the dry run on, only `COMMISSION_NETTING_PROPOSED` is audited.
+//!
+//! A lost chargeback that would take the wallet below its negative-balance ceiling returns `HELD`
+//! and opens the same P1 `HELD` operator case as `executeAdjustment` (4 h SLA, de-duplicated on
+//! `(kind, attempt, open state)`, the adjustment linked to the case), with the
+//! `ADJUSTMENT_HELD_FOR_REVIEW` audit row; the adjustment stays `APPROVED` and nothing is posted.
 //!
 //! Tokens, PANs and gateway secrets are never logged or echoed: the `pg_test_` token is returned
 //! once (the TS `testTokenWarning` contract) and the Fake Rails control token is only sent in a
@@ -79,10 +88,13 @@ use ntex::web::types::Payload;
 use ntex::web::{HttpRequest, HttpResponse};
 use pg_domain_auth::{generate_api_token, hash_access_token, ExecutionPlane, Principal};
 use pg_domain_gov::{transition_cashout, CashoutDecision, CashoutState, CashoutTransition};
-use pg_domain_ledger::AccountType;
+use pg_domain_ledger::{AccountType, LedgerScenario, LedgerScenarioStage};
+use pg_gov_exec::finance::{net_commission_before_cashout, CashoutNettingInput};
+use pg_gov_exec::support::open_operator_case;
+use pg_gov_exec::templates::{build_ledger_template, refund_scenario_for, TemplateInput};
 use pg_ledger::{
-    acquire_wallet_advisory_lock, lock_shards_for, post_entry, wallet_ledger_balance,
-    AccountSelector, JournalTemplate, LedgerLineTemplate, PostContext, PostOptions,
+    acquire_wallet_advisory_lock, post_entry, wallet_ledger_balance, AccountSelector,
+    JournalTemplate, LedgerLineTemplate, PostContext, PostOptions,
 };
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -1236,6 +1248,15 @@ fn ledger_error(error: pg_ledger::LedgerError) -> ApiError {
     }
 }
 
+/// Map a governance failure onto the API envelope.
+fn gov_error(error: pg_gov_exec::GovExecError) -> ApiError {
+    let mut mapped = ApiError::new(error.status, error.code, error.message);
+    if let Some(details) = error.details {
+        mapped = mapped.with_details(details);
+    }
+    mapped
+}
+
 /// Post one template on the caller's transaction (no-op for a template with no line, which the TS
 /// `MERCHANT_DIRECT` zero-commission refund allows).
 async fn post_journal(
@@ -1260,6 +1281,29 @@ fn wallet_context(merchant_id: Uuid, wallet_gl_account_id: Uuid, currency: &str)
         .with_env("SANDBOX")
         .with_currency(currency)
         .with_account(AccountType::MerchantWallet, wallet_gl_account_id)
+}
+
+/// `COMMISSION_NETTING_AT_CASHOUT` (TypeScript default `true`).
+fn netting_at_cashout_enabled() -> bool {
+    env_flag("COMMISSION_NETTING_AT_CASHOUT", true)
+}
+
+/// `COMMISSION_NETTING_DRY_RUN` (TypeScript default `true`: the staged rollout only audits the
+/// proposal; an operator turns it off to collect).
+fn netting_dry_run() -> bool {
+    env_flag("COMMISSION_NETTING_DRY_RUN", true)
+}
+
+/// A boolean environment flag with the TS `booleanFromEnvironment` spellings.
+fn env_flag(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => true,
+            "false" | "0" | "no" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2262,6 +2306,47 @@ struct ResetSummary {
     disputes: i64,
 }
 
+/// The delete/update order of `resetMerchantSandbox` (chapter 2 foreign keys).
+///
+/// Operator cases and their append-only event/link history are deliberately absent: the
+/// `payment_attempts` delete detaches them (`attempt_id` is ON DELETE SET NULL), while an explicit
+/// `DELETE FROM operator_cases` would cascade into the guarded `operator_case_events` table and
+/// abort the whole reset with "append-only table ... DELETE is not allowed"
+/// (migration `20261124120000_append_only_case_and_storage_guards`, GAP-075).
+const RESET_MERCHANT_STATEMENTS: &[&str] = &[
+    "DELETE FROM dispute_attachments WHERE dispute_id IN (
+       SELECT d.id FROM disputes d
+         JOIN payment_attempts pa ON pa.id = d.attempt_id
+        WHERE pa.merchant_id = $1)",
+    "DELETE FROM disputes WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+    "DELETE FROM adjustments WHERE source_attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+    "DELETE FROM gateway_inquiry_schedules WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+    "DELETE FROM reconciliation_items WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+    "DELETE FROM attempt_step_logs WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
+    "DELETE FROM merchant_webhook_deliveries WHERE merchant_id = $1",
+    "DELETE FROM merchant_webhook_endpoints WHERE merchant_id = $1",
+    "DELETE FROM cashout_requests WHERE merchant_id = $1",
+    "DELETE FROM payment_attempts WHERE merchant_id = $1",
+    "DELETE FROM attempt_groups WHERE link_id IN (
+       SELECT id FROM payment_links
+        WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1))",
+    "DELETE FROM pos_screens WHERE pos_id IN (
+       SELECT id FROM pos_terminals
+        WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1))",
+    "DELETE FROM pos_terminals WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
+    "DELETE FROM commission_profiles WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
+    "DELETE FROM approval_requests WHERE subject_type = 'APPLICATION' AND subject_id IN (
+       SELECT id::text FROM applications WHERE merchant_id = $1)",
+    "DELETE FROM commission_profiles WHERE merchant_id = $1",
+    "UPDATE gl_accounts SET credential_set_id = NULL, updated_at = now()
+      WHERE credential_set_id IN (SELECT id FROM credential_sets WHERE owner_merchant_id = $1)",
+    "DELETE FROM credential_sets WHERE owner_merchant_id = $1",
+    "DELETE FROM payment_links WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
+    "DELETE FROM access_tokens WHERE merchant_id = $1",
+    "DELETE FROM applications WHERE merchant_id = $1",
+    "DELETE FROM wallets WHERE merchant_id = $1",
+];
+
 /// `resetMerchantSandbox`: delete the merchant's sandbox workspace, keeping the journal.
 async fn reset_merchant_sandbox(
     connection: &mut PgConnection,
@@ -2299,41 +2384,8 @@ async fn reset_merchant_sandbox(
     )
     .await?;
 
-    for statement in [
-        "DELETE FROM dispute_attachments WHERE dispute_id IN (
-           SELECT d.id FROM disputes d
-             JOIN payment_attempts pa ON pa.id = d.attempt_id
-            WHERE pa.merchant_id = $1)",
-        "DELETE FROM disputes WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
-        "DELETE FROM adjustments WHERE source_attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
-        "DELETE FROM operator_cases WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
-        "DELETE FROM gateway_inquiry_schedules WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
-        "DELETE FROM reconciliation_items WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
-        "DELETE FROM attempt_step_logs WHERE attempt_id IN (SELECT id FROM payment_attempts WHERE merchant_id = $1)",
-        "DELETE FROM merchant_webhook_deliveries WHERE merchant_id = $1",
-        "DELETE FROM merchant_webhook_endpoints WHERE merchant_id = $1",
-        "DELETE FROM cashout_requests WHERE merchant_id = $1",
-        "DELETE FROM payment_attempts WHERE merchant_id = $1",
-        "DELETE FROM attempt_groups WHERE link_id IN (
-           SELECT id FROM payment_links
-            WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1))",
-        "DELETE FROM pos_screens WHERE pos_id IN (
-           SELECT id FROM pos_terminals
-            WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1))",
-        "DELETE FROM pos_terminals WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
-        "DELETE FROM commission_profiles WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
-        "DELETE FROM approval_requests WHERE subject_type = 'APPLICATION' AND subject_id IN (
-           SELECT id::text FROM applications WHERE merchant_id = $1)",
-        "DELETE FROM commission_profiles WHERE merchant_id = $1",
-        "UPDATE gl_accounts SET credential_set_id = NULL, updated_at = now()
-          WHERE credential_set_id IN (SELECT id FROM credential_sets WHERE owner_merchant_id = $1)",
-        "DELETE FROM credential_sets WHERE owner_merchant_id = $1",
-        "DELETE FROM payment_links WHERE application_id IN (SELECT id FROM applications WHERE merchant_id = $1)",
-        "DELETE FROM access_tokens WHERE merchant_id = $1",
-        "DELETE FROM applications WHERE merchant_id = $1",
-        "DELETE FROM wallets WHERE merchant_id = $1",
-    ] {
-        sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+    for statement in RESET_MERCHANT_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe((*statement).to_owned()))
             .bind(merchant_id)
             .execute(&mut *connection)
             .await
@@ -2559,32 +2611,39 @@ async fn execute_cashout_on(
         return Err(conflict_cashout(&state_text));
     }
 
-    let mut journal = JournalTemplate::new(
-        "ADJUSTMENT",
-        cashout_id.to_string(),
-        "Merchant cash-out execution",
-        currency.clone(),
-    );
-    journal = journal
-        .with_line(LedgerLineTemplate::debit(
-            amount,
-            AccountSelector::new(AccountType::MerchantWallet).with_account_id(wallet_gl_account_id),
-        ))
-        .with_line(LedgerLineTemplate::credit(
-            amount,
-            AccountSelector::new(AccountType::Treasury),
-        ));
+    // `buildLedgerTemplate("CASHOUT", { amount })`, the reference being the cash-out id (a stable
+    // idempotency key the ledger itself enforces).
+    let mut journal = build_ledger_template(
+        LedgerScenario::Cashout,
+        &TemplateInput::amount(amount),
+        &currency,
+    )
+    .map_err(gov_error)?;
+    journal.ref_id = cashout_id.to_string();
     let context = wallet_context(merchant_id, wallet_gl_account_id, &currency);
-    acquire_wallet_advisory_lock(&mut *connection, wallet_gl_account_id)
-        .await
-        .map_err(ledger_error)?;
-    lock_shards_for(&mut *connection, &journal, &context, None)
-        .await
-        .map_err(ledger_error)?;
-    let balance = wallet_ledger_balance(&mut *connection, wallet_gl_account_id)
-        .await
-        .map_err(ledger_error)?;
-    if balance < amount {
+    // AUTO-21 / decision D8 (`executeCashout`): before the payout, the merchant-direct commission
+    // receivable of this currency is netted from the part of the balance no open cash-out reserves.
+    // The shared helper takes the wallet debit lock, locks the cash-out and netting shard rows in
+    // one statement, reads the balance and nets. This request is already PROCESSING, so it is one
+    // of the open cash-outs and netting can never take the amount it needs. Dry run (the TypeScript
+    // default) only audits the proposal.
+    let netting = net_commission_before_cashout(
+        &mut *connection,
+        (&journal, &context),
+        &CashoutNettingInput {
+            merchant_id,
+            wallet_id,
+            wallet_gl_account_id,
+            currency: currency.clone(),
+            cashout_id,
+        },
+        netting_at_cashout_enabled(),
+        netting_dry_run(),
+        state.pools.audit.is_some(),
+    )
+    .await
+    .map_err(gov_error)?;
+    if netting.wallet_balance < amount {
         return Err(ApiError::new(
             409,
             "CASHOUT_INSUFFICIENT_BALANCE",
@@ -2592,7 +2651,21 @@ async fn execute_cashout_on(
         )
         .with_details(json!({
             "cashoutId": cashout_id,
-            "balance": money_text(balance),
+            "balance": money_text(netting.wallet_balance),
+            "amount": money_text(amount),
+        })));
+    }
+    // Netting leaves at least the open cash-outs (this one included) in the wallet; refuse if
+    // that ever stops holding.
+    if netting.available_after_netting() < amount {
+        return Err(ApiError::new(
+            409,
+            "CASHOUT_INSUFFICIENT_BALANCE",
+            "The wallet balance does not cover this cash-out after commission netting",
+        )
+        .with_details(json!({
+            "cashoutId": cashout_id,
+            "balance": money_text(netting.available_after_netting()),
             "amount": money_text(amount),
         })));
     }
@@ -3080,81 +3153,65 @@ async fn execute_refund_on(
         });
     }
 
-    let mut template: JournalTemplate;
-    let template_name: &str;
-    if from_suspense {
-        template = JournalTemplate::new(
-            "ADJUSTMENT",
-            adjustment_id.to_string(),
-            "Refund of a settlement held in SUSPENSE",
-            currency.clone(),
-        );
-        template = template
-            .with_line(LedgerLineTemplate::debit(
-                amount,
-                AccountSelector::new(AccountType::Suspense).with_account_id(target_gl_account_id),
-            ))
-            .with_line(LedgerLineTemplate::credit(
-                amount,
-                AccountSelector::new(AccountType::Treasury),
-            ));
-        template_name = "SUSPENSE_REFUND";
-    } else if merchant_direct {
-        template = JournalTemplate::new(
-            "ADJUSTMENT",
-            adjustment_id.to_string(),
-            "Merchant-direct commission reversal on refund",
-            currency.clone(),
-        );
-        if commission > Decimal::ZERO {
-            template = template
-                .with_line(LedgerLineTemplate::debit(
-                    commission,
-                    AccountSelector::new(AccountType::PlatformIncome),
-                ))
-                .with_line(LedgerLineTemplate::credit(
-                    commission,
-                    AccountSelector::new(AccountType::CommissionReceivable),
-                ));
-        }
-        template_name = "MERCHANT_DIRECT_REFUND";
+    // The ledger scenario is the shared `refundScenarioFor` one (`executeAdjustment`): a SUSPENSE
+    // refund, the merchant-direct commission reversal, the INTERNAL refund or the full refund. The
+    // ownership mode is read from `payment_attempts.settlement_target` (the gateway-kind INTERNAL
+    // probe needs the gateway adapter, DEV-SANDBOX-15); a MERCHANT_DIRECT settlement still reverses
+    // its commission on COMMISSION_RECEIVABLE exactly like TS.
+    let ownership_mode = if merchant_direct {
+        Some("MERCHANT_DIRECT")
+    } else if settlement_target == "INTERNAL" {
+        Some("INTERNAL")
     } else {
-        let internal = settlement_target == "INTERNAL";
-        template = JournalTemplate::new(
-            "ADJUSTMENT",
-            adjustment_id.to_string(),
-            if internal {
-                "NeomPay internal refund"
-            } else {
-                "Full refund with commission reversal"
-            },
-            currency.clone(),
-        );
-        if merchant_amount > Decimal::ZERO {
-            template = template.with_line(LedgerLineTemplate::debit(
-                merchant_amount,
-                AccountSelector::new(AccountType::MerchantWallet)
-                    .with_account_id(target_gl_account_id),
-            ));
-        }
-        if commission > Decimal::ZERO {
-            template = template.with_line(LedgerLineTemplate::debit(
-                commission,
-                AccountSelector::new(AccountType::PlatformIncome),
-            ));
-        }
-        template = template.with_line(LedgerLineTemplate::credit(
-            amount,
-            AccountSelector::new(AccountType::Treasury),
-        ));
-        template_name = if internal {
-            "INTERNAL_REFUND"
+        None
+    };
+    let (scenario, stage, template_name): (LedgerScenario, Option<LedgerScenarioStage>, &str) =
+        if from_suspense {
+            (LedgerScenario::SuspenseRefund, None, "SUSPENSE_REFUND")
         } else {
-            "FULL_REFUND"
+            refund_scenario_for(ownership_mode)
         };
-    }
-    let context = wallet_context(merchant_id, target_gl_account_id, &currency);
-    let journal_entry_id = post_journal(&mut *connection, &template, context).await?;
+    let template = match build_ledger_template(
+        scenario,
+        &TemplateInput {
+            amount,
+            commission_amount: Some(commission),
+            merchant_amount: Some(merchant_amount),
+            stage,
+            ..TemplateInput::default()
+        },
+        &currency,
+    ) {
+        Ok(mut template) => {
+            template.ref_id = adjustment_id.to_string();
+            Some(template)
+        }
+        // The one documented empty template: a merchant-direct refund with no commission to
+        // reverse moves nothing on the ledger.
+        Err(error)
+            if error.code == "INVALID_JOURNAL_TEMPLATE"
+                && !from_suspense
+                && merchant_direct
+                && stage == Some(LedgerScenarioStage::Refund)
+                && commission.is_zero() =>
+        {
+            None
+        }
+        Err(error) => return Err(gov_error(error)),
+    };
+    let context = if from_suspense {
+        PostContext::new()
+            .with_merchant(merchant_id.to_string())
+            .with_env("SANDBOX")
+            .with_currency(currency.clone())
+            .with_account(AccountType::Suspense, target_gl_account_id)
+    } else {
+        wallet_context(merchant_id, target_gl_account_id, &currency)
+    };
+    let journal_entry_id = match template.as_ref() {
+        Some(template) => post_journal(&mut *connection, template, context).await?,
+        None => None,
+    };
     sqlx::query(
         "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2, updated_at = now()
           WHERE id = $1",
@@ -3593,6 +3650,7 @@ async fn execute_chargeback_on(
             "The payment attempt does not exist",
         )
     })?;
+    let attempt_id: Uuid = attempt.try_get("id").map_err(database)?;
     let currency: String = attempt.try_get("currency").map_err(database)?;
     let platform_commission: Decimal = attempt
         .try_get("platform_commission_amount")
@@ -3608,6 +3666,21 @@ async fn execute_chargeback_on(
         ));
     }
 
+    // `executeAdjustment`: the intake reserve of the dispute (a `DISPUTE_OUTCOME` entry keyed by
+    // the dispute) already moved the merchant's share, so a lost chargeback with a reserve does not
+    // reduce the wallet again and books against the reserve instead.
+    let reserve_posted: Option<Uuid> = match dispute_id {
+        Some(dispute_id) => sqlx::query_scalar(
+            "SELECT id FROM journal_entries
+              WHERE ref_type = 'DISPUTE_OUTCOME' AND ref_id = $1 LIMIT 1",
+        )
+        .bind(dispute_id.to_string())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(database)?,
+        None => None,
+    };
+
     let merchant_direct = settlement_target == "MERCHANT_DIRECT";
     if !merchant_direct {
         let ceiling: Decimal =
@@ -3618,8 +3691,85 @@ async fn execute_chargeback_on(
                 .map_err(database)?
                 .unwrap_or_default();
         let balance = merchant_wallet_balance(&mut *connection, merchant_id, &currency).await?;
-        if balance - merchant_amount < -ceiling {
-            // DEV-SANDBOX-16: HELD without the operator case.
+        let projected = if reserve_posted.is_some() {
+            balance
+        } else {
+            balance - merchant_amount
+        };
+        if projected < -ceiling {
+            // The TS opens a P1 `HELD` operator case (4 h SLA) and audits
+            // `ADJUSTMENT_HELD_FOR_REVIEW`; the adjustment stays APPROVED and nothing is posted.
+            // `openOperatorCase` de-duplicates on `(kind, attempt, open state)`, so a repeated
+            // resolve of the same adjustment reuses the case instead of flooding the queue.
+            let now = Utc::now();
+            let notes = format!(
+                "Chargeback adjustment {adjustment_id} would take the wallet of {merchant_id} to {}, \
+                 below the ceiling of {}",
+                money_text(projected),
+                money_text(ceiling)
+            );
+            let operator_case_id = open_operator_case(
+                connection,
+                "HELD",
+                "P1",
+                Some(attempt_id),
+                None,
+                &notes,
+                4,
+                now,
+            )
+            .await
+            .map_err(gov_error)?;
+            if let Some(case_id) = operator_case_id {
+                // A case opened by the compatibility helper carries no taxonomy; the case catalog
+                // maps kind HELD + attempt to ATTEMPT_HELD (ENGINE / COMPLIANCE / AML).
+                sqlx::query(
+                    "UPDATE operator_cases
+                        SET case_type = 'ATTEMPT_HELD', source = 'ENGINE', domain = 'COMPLIANCE',
+                            confidentiality = 'AML', subject_type = 'PAYMENT_ATTEMPT',
+                            subject_id = $2, title_key = 'operatorCase.type.ATTEMPT_HELD',
+                            updated_at = $3
+                      WHERE id = $1 AND case_type IS NULL",
+                )
+                .bind(case_id)
+                .bind(attempt_id.to_string())
+                .bind(now.naive_utc())
+                .execute(&mut *connection)
+                .await
+                .map_err(database)?;
+                // Link the adjustment to the case (`(case_id, link_type, target_id)` is unique,
+                // so a retry never duplicates the link).
+                sqlx::query(
+                    "INSERT INTO operator_case_links (id, case_id, created_at, link_type, target_id)
+                     VALUES ($1, $2, $3, 'ADJUSTMENT', $4)
+                     ON CONFLICT (case_id, link_type, target_id) DO NOTHING",
+                )
+                .bind(pg_types::new_v7())
+                .bind(case_id)
+                .bind(now.naive_utc())
+                .bind(adjustment_id.to_string())
+                .execute(&mut *connection)
+                .await
+                .map_err(database)?;
+            }
+            let actor = audit_actor_id(checker_id, "FINANCE", merchant_id, request);
+            write_support::write_audit_on(
+                connection,
+                &actor,
+                state.pools.audit.is_some(),
+                "ADJUSTMENT_HELD_FOR_REVIEW",
+                "ADJUSTMENT",
+                &adjustment_id.to_string(),
+                Value::Null,
+                json!({
+                    "reason": "NEGATIVE_BALANCE_CEILING_EXCEEDED",
+                    "balance": money_text(balance),
+                    "ceiling": money_text(ceiling),
+                    "projected": money_text(projected),
+                    "operatorCaseId": operator_case_id,
+                }),
+            )
+            .await?;
             return Ok(ChargebackExecution {
                 status: "HELD",
                 journal_entry_id: None,
@@ -3627,54 +3777,50 @@ async fn execute_chargeback_on(
         }
     }
 
-    let mut template: JournalTemplate;
-    let template_name: &str;
-    if merchant_direct {
-        template = JournalTemplate::new(
-            "ADJUSTMENT",
-            adjustment_id.to_string(),
-            "Merchant-direct commission reversal on refund",
-            currency.clone(),
-        );
-        if commission > Decimal::ZERO {
-            template = template
-                .with_line(LedgerLineTemplate::debit(
-                    commission,
-                    AccountSelector::new(AccountType::PlatformIncome),
-                ))
-                .with_line(LedgerLineTemplate::credit(
-                    commission,
-                    AccountSelector::new(AccountType::CommissionReceivable),
-                ));
-        }
-        template_name = "MERCHANT_DIRECT_CHARGEBACK";
-    } else {
-        template = JournalTemplate::new(
-            "DISPUTE_OUTCOME",
-            adjustment_id.to_string(),
-            "Chargeback against insufficient merchant wallet",
-            currency.clone(),
-        );
-        if merchant_amount > Decimal::ZERO {
-            template = template.with_line(LedgerLineTemplate::debit(
-                merchant_amount,
-                AccountSelector::new(AccountType::MerchantWallet)
-                    .with_account_id(target_gl_account_id),
-            ));
-        }
-        if commission > Decimal::ZERO {
-            template = template.with_line(LedgerLineTemplate::debit(
-                commission,
-                AccountSelector::new(AccountType::PlatformIncome),
-            ));
-        }
-        template = template.with_line(LedgerLineTemplate::credit(
+    // The ledger scenario is the shared `executeAdjustment` one: the merchant-direct commission
+    // reversal, the reserve release of a lost chargeback, or the insufficient-wallet chargeback.
+    let (scenario, stage, template_name): (LedgerScenario, Option<LedgerScenarioStage>, &str) =
+        if merchant_direct {
+            (
+                LedgerScenario::MerchantDirectConfirmation,
+                Some(LedgerScenarioStage::Refund),
+                "MERCHANT_DIRECT_CHARGEBACK",
+            )
+        } else if reserve_posted.is_some() {
+            (
+                LedgerScenario::ChargebackReserveAndLost,
+                Some(LedgerScenarioStage::Lost),
+                "CHARGEBACK_RESERVE_AND_LOST",
+            )
+        } else {
+            (
+                LedgerScenario::ChargebackInsufficient,
+                None,
+                "CHARGEBACK_INSUFFICIENT",
+            )
+        };
+    let mut template = build_ledger_template(
+        scenario,
+        &TemplateInput {
             amount,
-            AccountSelector::new(AccountType::ChargebackReserve),
-        ));
-        template_name = "CHARGEBACK_INSUFFICIENT";
-    }
-    let context = wallet_context(merchant_id, target_gl_account_id, &currency);
+            commission_amount: Some(commission),
+            merchant_amount: Some(amount - commission),
+            stage,
+            ..TemplateInput::default()
+        },
+        &currency,
+    )
+    .map_err(gov_error)?;
+    template.ref_id = adjustment_id.to_string();
+    let context = if reserve_posted.is_some() && !merchant_direct {
+        // The reserve release debits the chargeback reserve, not the merchant wallet.
+        PostContext::new()
+            .with_merchant(merchant_id.to_string())
+            .with_env("SANDBOX")
+            .with_currency(currency.clone())
+    } else {
+        wallet_context(merchant_id, target_gl_account_id, &currency)
+    };
     let journal_entry_id = post_journal(&mut *connection, &template, context).await?;
     sqlx::query(
         "UPDATE adjustments SET state = 'EXECUTED', journal_entry_id = $2, updated_at = now()
@@ -3817,10 +3963,12 @@ async fn resolve_dispute_inner(
         );
     }
     let mut tx = state.pools.main.begin().await.map_err(database)?;
-    sqlx::query(
+    // The status guard is part of the UPDATE: two concurrent decisions (or a decision racing the
+    // dispute-expiry worker) cannot both continue into the chargeback booking.
+    let updated = sqlx::query(
         "UPDATE disputes SET status = $2::\"DisputeStatus\", outcome_at = now(),
                 evidence_json = $3::jsonb, updated_at = now()
-          WHERE id = $1",
+          WHERE id = $1 AND status NOT IN ('WON','LOST','WITHDRAWN')",
     )
     .bind(dispute_id)
     .bind(&outcome)
@@ -3828,6 +3976,14 @@ async fn resolve_dispute_inner(
     .execute(&mut *tx)
     .await
     .map_err(database)?;
+    if updated.rows_affected() != 1 {
+        let _ = tx.rollback().await;
+        return Err(ApiError::new(
+            409,
+            "DISPUTE_ALREADY_RESOLVED",
+            "The sandbox dispute is already resolved",
+        ));
+    }
     if outcome == "WON" {
         sqlx::query(
             "UPDATE payment_attempts SET status = 'SUCCEEDED'::\"AttemptStatus\", updated_at = now()
@@ -4177,8 +4333,8 @@ async fn restore_fake_account_inner(
     principal_ref: Option<&Principal>,
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
-    let _ = json_body(payload, JSON_LIMIT).await?;
     let principal = context(state, request, principal_ref)?;
+    let _ = json_body(payload, JSON_LIMIT).await?;
     let account_id = path_segment(request, 5);
     let account = require_account(&account_id).await?;
     if !principal.is_staff()
@@ -5920,30 +6076,41 @@ async fn insert_item(
 
 /// `findUnmatchedLocalAttempts`: settled attempts of the gateway inside the window not seen in the
 /// statement.
+///
+/// The import is a merchant-scoped Sandbox action, but the statement source is shared by every
+/// merchant of a gateway. Without the `pa.merchant_id` predicate every merchant's settled attempts
+/// would be reported as `MISSING_LOCALLY` (with their references) to whichever merchant imported a
+/// statement. The TypeScript `StatementIngestor` has no merchant scope (it is also the admin
+/// reconciliation path); the Sandbox proxy exposes it to merchants, so the port adds the tenant
+/// predicate here.
+pub const UNMATCHED_LOCAL_ATTEMPTS_SQL: &str =
+    "SELECT pa.id, pa.reference, pa.provider_reference, pa.settled_amount,
+            pa.total_charged_amount, pa.currency, pa.env::text AS env,
+            pa.credential_set_id, pa.gateway_fee_amount
+       FROM payment_attempts pa
+       JOIN rail_routes rr ON rr.id = pa.route_id
+      WHERE rr.gateway_id = $1
+        AND pa.created_at >= $2 AND pa.created_at <= $3
+        AND pa.merchant_id = $4
+        AND pa.status IN ('SUCCEEDED','DISPUTED','PARTIALLY_REFUNDED')
+      ORDER BY pa.created_at ASC, pa.id ASC";
+
 async fn unmatched_local_attempts(
     connection: &mut PgConnection,
     gateway_id: Uuid,
+    merchant_id: Uuid,
     window_start: NaiveDateTime,
     window_end: NaiveDateTime,
     seen: &HashSet<String>,
 ) -> Result<Vec<AttemptFacts>, ApiError> {
-    let rows = sqlx::query(
-        "SELECT pa.id, pa.reference, pa.provider_reference, pa.settled_amount,
-                pa.total_charged_amount, pa.currency, pa.env::text AS env,
-                pa.credential_set_id, pa.gateway_fee_amount
-           FROM payment_attempts pa
-           JOIN rail_routes rr ON rr.id = pa.route_id
-          WHERE rr.gateway_id = $1
-            AND pa.created_at >= $2 AND pa.created_at <= $3
-            AND pa.status IN ('SUCCEEDED','DISPUTED','PARTIALLY_REFUNDED')
-          ORDER BY pa.created_at ASC, pa.id ASC",
-    )
-    .bind(gateway_id)
-    .bind(window_start)
-    .bind(window_end)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(database)?;
+    let rows = sqlx::query(UNMATCHED_LOCAL_ATTEMPTS_SQL)
+        .bind(gateway_id)
+        .bind(window_start)
+        .bind(window_end)
+        .bind(merchant_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(database)?;
     let mut out = Vec::new();
     for row in rows {
         let attempt = AttemptFacts {
@@ -6018,8 +6185,12 @@ async fn existing_ingest_result(
 }
 
 /// The DB half of `StatementIngestor.ingest` (matching, items, stats, idempotency marker).
+///
+/// `merchant_id` is the merchant that owns the imported statement: the unmatched-attempt scan is
+/// narrowed to it so one merchant never sees another merchant's references.
 async fn ingest_statement(
     state: &AppState,
+    merchant_id: Uuid,
     source_id: Uuid,
     content: &str,
     window_start: Option<NaiveDateTime>,
@@ -6201,9 +6372,15 @@ async fn ingest_statement(
         let _ = attempt.gateway_fee_amount;
     }
 
-    for attempt in
-        unmatched_local_attempts(&mut tx, source.gateway_id, window_start, window_end, &seen)
-            .await?
+    for attempt in unmatched_local_attempts(
+        &mut tx,
+        source.gateway_id,
+        merchant_id,
+        window_start,
+        window_end,
+        &seen,
+    )
+    .await?
     {
         missing_locally += 1;
         let item = NewItem {
@@ -6438,7 +6615,8 @@ async fn import_fake_rails_inner(
         }
     };
     let (window_start, window_end) = statement_window(&rows);
-    let result = ingest_statement(state, source_id, csv, window_start, window_end).await?;
+    let result =
+        ingest_statement(state, merchant_id, source_id, csv, window_start, window_end).await?;
     let entry_ids: Vec<Value> = rows
         .iter()
         .filter_map(|row| row.get("id").and_then(Value::as_str))
@@ -6673,6 +6851,49 @@ mod tests {
                 "DEMO_DATA_UNDERSTOOD".to_owned(),
                 "NO_LIVE_IMPACT_CONFIRMED".to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn reconciliation_missing_local_scan_is_merchant_scoped() {
+        // The statement source is shared by every merchant of a gateway. The scan must never list
+        // another merchant's settled attempts to the importing merchant.
+        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("rr.gateway_id = $1"));
+        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("pa.merchant_id = $4"));
+        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("pa.created_at >= $2"));
+        assert!(UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("pa.created_at <= $3"));
+        // Four binds: gateway, window start, window end, merchant.
+        assert!(!UNMATCHED_LOCAL_ATTEMPTS_SQL.contains("$5"));
+    }
+
+    #[test]
+    fn merchant_reset_keeps_the_guarded_operator_case_history() {
+        assert!(
+            !RESET_MERCHANT_STATEMENTS
+                .iter()
+                .any(|statement| statement.starts_with("DELETE FROM operator_cases")),
+            "deleting an operator case cascades into the append-only operator_case_events table"
+        );
+        assert!(
+            !RESET_MERCHANT_STATEMENTS
+                .iter()
+                .any(|statement| statement.contains("operator_case_events")),
+            "the reset must never touch the append-only case events"
+        );
+        let attempts = RESET_MERCHANT_STATEMENTS
+            .iter()
+            .position(|statement| statement.starts_with("DELETE FROM payment_attempts"))
+            .expect("attempts are reset");
+        let wallets = RESET_MERCHANT_STATEMENTS
+            .iter()
+            .position(|statement| statement.starts_with("DELETE FROM wallets"))
+            .expect("wallets are reset");
+        assert!(attempts < wallets);
+        assert!(
+            RESET_MERCHANT_STATEMENTS
+                .iter()
+                .any(|statement| statement
+                    .contains("UPDATE gl_accounts SET credential_set_id = NULL"))
         );
     }
 }

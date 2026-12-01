@@ -65,6 +65,7 @@ design_sources:
   - design/14-rust-port/07_deploy_engine_v2.md
   - design/14-rust-port/08_verification_benchmarks_and_cutover.md
   - design/14-rust-port/09_task_catalog.md
+  - design/14-rust-port/10_retiring_typescript_backend.md
 tests:
   - backend-rs/crates/**/src/** (in-file unit tests)
   - backend-rs/tests/golden-vectors/fnv-shares.json
@@ -101,15 +102,15 @@ tests:
   - backend-rs/crates/pg-flow-engine/tests/**
   - backend-rs/crates/pg-workers/tests/**
 gaps:
-  - All 611 unique core inventory routes are mounted (the inventory repeats one merchants GET); the generated ledger reports 1,150 ported, 2 deferred, 0 scaffold and 0 live-rs. The only authoring 501 is the derived AML `/sample-context` source (`REPORT_CONTEXT_BUILDER_NOT_PORTED`); the stored-schema source is implemented. `SERVER_PDF` is the TS-parity optional mode.
-  - P5 money-path HTTP routes are mounted and wire `pg-guard`/`pg-flow-engine`/`pg-ledger` through one `FinalizeUnit` transaction seam; full fake-rail journey parity, dual-DB shadow replay and exact confirm/inbound vectors remain verification work.
-  - P6 registers 24 of the 28 TS workers (17 base + 6 compliance + 5 lifecycle, with four adapters still unregistered: credential verifier, route-health credential probe, and the backup/object-storage/communication/certificate monitor checks). The system-principal refund resolution path is not registered; `REFUND_INQUIRY` stays dry-run.
-  - P7 `pg-gov-exec` executes every dispatcher subject family (commerce, finance, AML rule/case/screening, reporting rule/schema/binding, regulatory report, filing adapter, storage legal hold, gateway version); `PLATFORM_SETTING` is intentionally non-executable like TS.
-  - P8 has the report executor/compiler/transforms/verifier, Studio writes, byte-exact authoring/migration transcripts, chrome resolution, asset bundles and execution URLs; `pg-compliance`/`pg-office` XML/XLSX/DOCX authoring, validation, template staging and output generation are wired. Only the derived report context builder remains.
-  - P10 cutover, the parity/shadow replay, the multi-host and two-host object-storage labs and Playwright are not done. `cargo deny` is a CI gate; `cargo sqlx prepare` is not used (sqlx is runtime-checked).
-  - D5 provisioner execution, nftables, secrets store/rotation, per-role TLS/HBA and `local status|smoke` are implemented; D6 cutover, D5-T06 HA, D5-T07 observability and the deploy stress/lab runs remain. 97 config keys are still untyped under `[extra]`.
-  - mTLS enforces client certificates but not CRLs at handshake, and a renewed certificate requires a restart; both are documented in `DEVIATIONS.md`.
-  - S-DB-01/S-SEC-03/S-SEC-04/S-SEC-07/S-OPS-01/04/05 are ported and wired in Rust and patched in TS. S-DB-02 (retention role/purge) is a Rust-only 51st migration; the TS deploy does not apply it yet. S-SEC-02 (fail-closed merchant scope) is implemented by the Rust `require_merchant_scope` contract but route adoption should be re-audited.
+  - All 611 unique core inventory routes are mounted (the inventory repeats one merchants GET); the generated ledger reports 1,154 ported, 0 deferred, 0 scaffold and 0 live-rs. The only report-engine 501 is the optional `SERVER_PDF` request mode; the derived AML report-context source is implemented. The last 2 `todo` rows (`audit/client-export`) were closed 2026-12-01.
+  - P5 money-path HTTP routes are mounted and wire `pg-guard`/`pg-flow-engine`/`pg-ledger` through one `FinalizeUnit` transaction seam. Approved refunds run the claim → gateway → ledger/reconciliation phases, merchant-direct commission netting is shared by admin/Sandbox cash-outs, and the post-finalize reporting evaluator is wired. The fake-rail journey matrix and dual-DB parity replay are prepared but have not run live.
+  - P6 registers all 28 TS workers (17 base + 6 compliance + 5 lifecycle) with the TypeScript leader keys, jitter, adaptive poll delay, all documented env knobs and the credential/route/backup/object-storage/communication/certificate/KYB monitor adapters; the system-principal refund resolution path is registered.
+  - P7 `pg-gov-exec` executes every dispatcher subject family (commerce, finance, AML rule/case/screening, reporting rule/schema/binding, regulatory report, filing adapter, storage legal hold, gateway version, POS terminal); `PLATFORM_SETTING` is intentionally non-executable like TS.
+  - P8 has the report executor/compiler/transforms/verifier (including query-safety and EXPLAIN layers), Studio writes, byte-exact authoring/migration transcripts, chrome resolution, asset bundles and execution URLs; `pg-compliance`/`pg-office` XML/XLSX/DOCX authoring, validation, template staging and output generation are wired. `KPI_GRID.columns` (number) and `DATA_TABLE.columns` (array) both deserialize.
+  - P10 cutover, the parity/shadow replay, the multi-host and two-host object-storage labs and Playwright are not done. `cargo deny` is a CI gate; `sqlx` is runtime-checked.
+  - D5 service targets (postgres, PgBouncer, Redis, ClamAV, MinIO, backup daemon, object storage, Nginx, observability) render and execute through the D5 engine with credential upload, convergence markers and `METRICS_BIND`; D6 cutover/lab/stress tooling is implemented but not executed on a live multi-host topology.
+  - mTLS enforces client certificates and optional CRLs; leaf/CA/CRL material hot-reloads on `MTLS_RELOAD_SECONDS`/SIGHUP. `secrets.age` is a real age v1 store. Every `deploy.env.example` key is typed (empty untyped allow-list).
+  - S-DB-01/S-DB-02/S-DB-06/S-DB-09/S-DB-14/S-SEC-02/03/04/05/07/08/11/12/13/15 and S-OPS-01/02/04/05 are implemented in TS and/or Rust; the shared Redis auth state, loopback metrics, audit-chain head and the SQL-only database integrity migration are in the tree.
 ---
 
 # Backend Port to Rust on ntex (Future)
@@ -121,11 +122,12 @@ gaps:
 is the live work log; `PARITY.md` and `DEVIATIONS.md` record what is byte-compatible and what
 deliberately differs.
 
-Current Rust tree (verified 2026-11-30): **4,486 tests pass, 1 known serial-group concurrency test
-(passes with `--test-threads=1`) and 9 ignored**, `cargo clippy --workspace --all-targets --
--D warnings` and `cargo fmt --all --check` are clean, the nine binaries build, and the
+Current Rust tree (verified 2026-12-01): **5,079 tests pass / 3 skipped / 0 failed**;
+`cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` are clean,
+the nine binaries build, and the
 codegen/route-inventory/golden/seed-snapshot/report-transcript/parity `--check` gates pass. A live
-shadow run (scratch schema, four servers + object daemon) is 19/20 green.
+shadow run (scratch schema, four servers + object daemon) is 19/20 green; the remaining row was a
+stale binary and the source is fixed.
 
 - **P0 complete.** Workspace/CI/scripts; route inventory (611 core + 544 edge routes, 607 error
   groups, 1,232 call sites, 8 env schemas) and its `--check`; Prisma codegen (123 models / 131
@@ -204,7 +206,7 @@ shadow run (scratch schema, four servers + object daemon) is 19/20 green.
   the multi-host lab run remain.
 
 Verification on this tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --
--D warnings`; `cargo nextest run --workspace` (4,164 passed, 2 skipped) with live PostgreSQL 18 and
+-D warnings`; `cargo nextest run --workspace` (5,079 passed, 3 skipped) with live PostgreSQL 18 and
 Redis; `cargo test --workspace --doc`; `cargo build --release --workspace`; codegen, route
 inventory, golden, seed snapshot, report transcript and per-route parity `--check`;
 `cargo deny check`; `bun scripts/project-design/build.ts --check`; `git diff --check`.

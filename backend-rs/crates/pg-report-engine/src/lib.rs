@@ -142,8 +142,8 @@ pub use transform::{
     TransformError,
 };
 pub use verifier::{
-    diagnostic_codes, has_errors, validate_merchant_scope, validate_spec, validate_spec_defaults,
-    verify_merchant_scope, MerchantScopeViolation, VerificationOptions,
+    diagnostic_codes, has_errors, validate_merchant_scope, validate_query_safety, validate_spec,
+    validate_spec_defaults, verify_merchant_scope, MerchantScopeViolation, VerificationOptions,
 };
 pub use version::{
     is_supported_chrome_spec_version, is_supported_engine_version,

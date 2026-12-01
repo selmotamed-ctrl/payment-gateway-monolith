@@ -13,6 +13,9 @@
 //! Deviation (review marker): the TS top-level `fee` uses `profiles[0]` of an unordered
 //! `findMany(where id in …)`. This port uses the commission profile of the first visible rail,
 //! which is deterministic. With one effective profile per rail (the seeded shape) the two agree.
+//!
+//! S-SEC-08: `redirectUrl` is `allowedRedirectUrl(link.redirectUrl, application.redirectDomainAllowlist)`
+//! (`core-back/lib/redirectAllowlist.ts`); an off-list or unallowlisted stored link returns `null`.
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +31,7 @@ use super::visible_rails::{self, evaluate_daily_cap, rounding_mode, VisibleRail,
 use super::{assert_plane_matches, load_link, path_param, PAY_PATH};
 use crate::http;
 use crate::routes::common::{database_error, json_ok, money4};
+use crate::routes::merchant::commerce_writes::allowed_redirect_url;
 use crate::routes::HandlerFuture;
 use crate::state::AppState;
 use pg_http::ApiError;
@@ -223,9 +227,14 @@ pub(super) fn pay_link<'a>(
         );
         body.insert("expiresAt".to_owned(), expires_at);
         body.insert("status".to_owned(), Value::String(link.state.clone()));
+        // S-SEC-08: never hand the payer a redirect that is not on the application allowlist,
+        // even if the link was stored before the creation-time check existed.
         body.insert(
             "redirectUrl".to_owned(),
-            link.redirect_url.clone().map_or(Value::Null, Value::String),
+            summary_redirect_url(
+                link.redirect_url.as_deref(),
+                link.application_redirect_allowlist.as_ref(),
+            ),
         );
         body.insert(
             "allowlistedRedirectHosts".to_owned(),
@@ -237,6 +246,12 @@ pub(super) fn pay_link<'a>(
         }
         json_ok(&Value::Object(body))
     })
+}
+
+/// `redirectUrl: allowedRedirectUrl(link.redirectUrl, link.applicationRedirectAllowlist)`
+/// (`checkout.ts:1280`): a stored link that is off-list (or has no allowlist) shows no redirect.
+fn summary_redirect_url(redirect_url: Option<&str>, allowlist: Option<&Value>) -> Value {
+    allowed_redirect_url(redirect_url, allowlist).map_or(Value::Null, Value::String)
 }
 
 pub(super) async fn load_rail_fields(
@@ -716,6 +731,33 @@ mod tests {
             tiers_json: None,
             rounding_mode: None,
         }
+    }
+
+    #[test]
+    fn summary_redirect_url_only_exposes_allowlisted_hosts() {
+        let allowlist = serde_json::json!(["shop.example.com"]);
+        assert_eq!(
+            summary_redirect_url(Some("https://shop.example.com/return"), Some(&allowlist)),
+            serde_json::json!("https://shop.example.com/return")
+        );
+        // A link stored before the creation-time check (or edited directly in the database) is
+        // hidden from the payer instead of becoming a live open redirect.
+        assert_eq!(
+            summary_redirect_url(Some("https://evil.example/return"), Some(&allowlist)),
+            Value::Null
+        );
+        assert_eq!(
+            summary_redirect_url(Some("https://shop.example.com/return"), None),
+            Value::Null
+        );
+        assert_eq!(
+            summary_redirect_url(
+                Some("https://shop.example.com/return"),
+                Some(&serde_json::json!([]))
+            ),
+            Value::Null
+        );
+        assert_eq!(summary_redirect_url(None, Some(&allowlist)), Value::Null);
     }
 
     #[test]

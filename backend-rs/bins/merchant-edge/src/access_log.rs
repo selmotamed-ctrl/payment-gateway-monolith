@@ -7,7 +7,13 @@
 //!
 //! The TypeScript edges resolve and forward `x-request-id` but never set the response header
 //! (chapter 2 §2 says they should). Track P now follows the chapter: the resolved id is echoed on
-//! every response with `insert` semantics, so a response never carries the header twice.
+//! every response with `insert` semantics, so a response never carries the header twice. This is
+//! the same deliberate difference recorded for `admin-edge` (DEV-052); the merchant TS edge never
+//! echoes it.
+//!
+//! The access-log fields mirror `HttpAccessLogRecord` (`core-back/lib/storageEngine/ports.ts`).
+//! An edge issues no SQL, so `db_queries` and `db_duration_ms` are always zero and exist only so a
+//! collector can index one uniform record shape.
 //!
 //! Never logged: request or response bodies, cookies, credentials, card/PAN/CVV data, vault
 //! material or any other secret. Only the fields on [`AccessRecord`] reach the log, and the URL
@@ -52,7 +58,7 @@ const MAX_ACTOR: usize = 128;
 const REDACTED: &str = "[REDACTED]";
 
 /// `SENSITIVE_KEY_PATTERN`, as a case-insensitive substring predicate.
-const SENSITIVE_KEY_PARTS: [&str; 56] = [
+const SENSITIVE_KEY_PARTS: [&str; 65] = [
     "password",
     "passwd",
     "passphrase",
@@ -85,26 +91,35 @@ const SENSITIVE_KEY_PARTS: [&str; 56] = [
     "mtls",
     "key",
     "email",
+    "e-mail",
+    "e_mail",
     "phone",
     "msisdn",
     "mobile",
     "iban",
     "account_number",
+    "account-number",
     "account-no",
     "accountno",
     "full_name",
     "full-name",
+    "fullname",
     "first_name",
     "first-name",
+    "firstname",
     "last_name",
     "last-name",
+    "lastname",
     "holder_name",
     "holder-name",
+    "holdername",
     "identity",
     "national_id",
     "national-id",
+    "nationalid",
     "id_number",
     "id-number",
+    "idnumber",
     "passport",
     "dob",
     "birth",
@@ -128,8 +143,49 @@ pub struct AccessRecord<'a> {
     pub query: &'a str,
     pub status: u16,
     pub duration_ms: u64,
+    /// SQL statements issued while serving the request. Always `0` at an edge (no SQL).
+    pub db_queries: u32,
+    /// Time spent in those statements. Always `0` at an edge.
+    pub db_duration_ms: u64,
     pub actor_id: Option<&'a str>,
     pub upstream: Option<&'a str>,
+}
+
+/// The exact fields of one access-log line, after redaction.
+///
+/// Kept separate from [`record`] so the shape can be asserted in tests without installing a
+/// tracing subscriber. Absent actor/upstream values use the same `-` placeholder as the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedFields {
+    pub request_id: String,
+    pub channel: &'static str,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub duration_ms: u64,
+    pub db_queries: u32,
+    pub db_duration_ms: u64,
+    pub actor_id: String,
+    pub upstream: String,
+}
+
+impl LoggedFields {
+    /// Build the fields of one record, redacting the URL.
+    #[must_use]
+    pub fn from_record(entry: &AccessRecord<'_>) -> Self {
+        Self {
+            request_id: entry.request_id.to_owned(),
+            channel: CHANNEL,
+            method: entry.method.to_owned(),
+            path: redacted_url(entry.path, entry.query),
+            status: entry.status,
+            duration_ms: entry.duration_ms,
+            db_queries: entry.db_queries,
+            db_duration_ms: entry.db_duration_ms,
+            actor_id: entry.actor_id.unwrap_or("-").to_owned(),
+            upstream: entry.upstream.unwrap_or("-").to_owned(),
+        }
+    }
 }
 
 /// `redactUrl`: mask the capability path segment and sensitive query values, bound the line.
@@ -140,8 +196,11 @@ pub fn redacted_url(path: &str, query: &str) -> String {
         if pair.is_empty() {
             continue;
         }
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if sensitive_key(key) {
+        let (raw_key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        // `URLSearchParams` decodes the key before the sensitive test, so `to%6ben=...` is the
+        // same capability as `token=...`. Decode first and log the decoded name.
+        let key = decode_form_component(raw_key);
+        if sensitive_key(&key) {
             parts.push(format!("{key}={REDACTED}"));
         } else {
             parts.push(format!("{key}={}", encode_value(value)));
@@ -153,6 +212,13 @@ pub fn redacted_url(path: &str, query: &str) -> String {
         output.push_str(&parts.join("&"));
     }
     truncate(output, MAX_LOGGED_URL)
+}
+
+fn decode_form_component(value: &str) -> String {
+    url::form_urlencoded::parse(format!("x={value}").as_bytes())
+        .next()
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_else(|| value.to_owned())
 }
 
 /// `SENSITIVE_PATH_RULES = [/\/external\/links\/([^/?]+)/]`.
@@ -194,34 +260,60 @@ fn truncate(mut value: String, max: usize) -> String {
 }
 
 /// Emit the one access-log line of a request.
+///
+/// 5xx lines log at `error`, 4xx at `warn`, everything else at `info` — the same routing as the
+/// TypeScript logger (`hasError || statusCode >= 500` → `console.error`, `hasWarn || >= 400` →
+/// `console.warn`). The fields are structured, so a log shipper can index them without parsing
+/// the message.
+///
+/// Timing difference: TS logs on `res.finish` (after a stream closes); an edge logs when the
+/// response head is ready. For a buffered response the duration is exact; for POS/attachment SSE
+/// it is time-to-headers, because measuring the stream would require buffering it.
 pub fn record(entry: &AccessRecord<'_>) {
-    let url = redacted_url(entry.path, entry.query);
-    let actor = entry.actor_id.unwrap_or("-");
-    let upstream = entry.upstream.unwrap_or("-");
-    if entry.status >= 400 {
+    let fields = LoggedFields::from_record(entry);
+    if fields.status >= 500 {
+        tracing::error!(
+            target: "merchant_edge::request",
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
+            "request"
+        );
+    } else if fields.status >= 400 {
         tracing::warn!(
             target: "merchant_edge::request",
-            request_id = entry.request_id,
-            channel = CHANNEL,
-            method = entry.method,
-            path = %url,
-            status = entry.status,
-            duration_ms = entry.duration_ms,
-            actor_id = actor,
-            upstream = upstream,
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
             "request"
         );
     } else {
         tracing::info!(
             target: "merchant_edge::request",
-            request_id = entry.request_id,
-            channel = CHANNEL,
-            method = entry.method,
-            path = %url,
-            status = entry.status,
-            duration_ms = entry.duration_ms,
-            actor_id = actor,
-            upstream = upstream,
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
             "request"
         );
     }
@@ -287,6 +379,13 @@ fn sanitize_subject(subject: String) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// Echo the resolved request id on a response, exactly once (`insert` replaces every value).
+pub fn apply_request_id(headers: &mut ntex::http::HeaderMap, request_id: &str) {
+    if let Ok(value) = HeaderValue::from_str(request_id) {
+        headers.insert(HeaderName::from_static(REQUEST_ID_HEADER), value);
+    }
+}
+
 /// Copy the core rate-limit/retry headers onto an edge response (`insert`, never append).
 pub fn relay_rate_limit_headers(upstream: &CoreResponse, response: &mut ntex::web::HttpResponse) {
     for (name, value) in rate_limit_headers(upstream) {
@@ -345,6 +444,86 @@ mod tests {
         );
         assert!(!url.contains("CAPABILITY"));
         assert!(!url.contains("pg_live_secret"));
+    }
+
+    #[test]
+    fn an_encoded_sensitive_query_key_is_still_redacted() {
+        let url = redacted_url(
+            "/api/v1/merchant/auth/login",
+            "to%6ben=pg_live_secret&e%2Dmail=owner%40example.com&page=2",
+        );
+        assert_eq!(
+            url,
+            "/api/v1/merchant/auth/login?token=[REDACTED]&e-mail=[REDACTED]&page=2"
+        );
+        assert!(!url.contains("pg_live_secret"));
+        assert!(!url.contains("owner"));
+    }
+
+    #[test]
+    fn access_fields_are_complete_and_free_of_credentials() {
+        use base64::Engine as _;
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"sub":"11111111-2222-4333-8444-555555555555","exp":9999999999}"#);
+        let token = format!("{header}.{payload}.signature");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).expect("value"),
+        );
+        let actor = actor_of(&headers).unwrap_or_default();
+
+        let fields = LoggedFields::from_record(&AccessRecord {
+            request_id: "req-1",
+            method: "POST",
+            path: "/api/v1/merchant/auth/login",
+            query: "email=owner%40example.com&password=secret",
+            status: 401,
+            duration_ms: 12,
+            db_queries: 0,
+            db_duration_ms: 0,
+            actor_id: Some(actor.as_str()),
+            upstream: None,
+        });
+        assert_eq!(fields.request_id, "req-1");
+        assert_eq!(fields.channel, "merchant");
+        assert_eq!(fields.method, "POST");
+        assert_eq!(
+            fields.path,
+            "/api/v1/merchant/auth/login?email=[REDACTED]&password=[REDACTED]"
+        );
+        assert_eq!(fields.status, 401);
+        assert_eq!(fields.duration_ms, 12);
+        assert_eq!(fields.db_queries, 0);
+        assert_eq!(fields.db_duration_ms, 0);
+        assert_eq!(fields.actor_id, "11111111-2222-4333-8444-555555555555");
+        assert_eq!(fields.upstream, "-");
+        let debug = format!("{fields:?}");
+        assert!(!debug.contains("owner"));
+        assert!(!debug.contains("secret"));
+        assert!(!debug.contains(token.as_str()));
+    }
+
+    #[test]
+    fn request_ids_are_echoed_exactly_once() {
+        let mut response = ntex::web::HttpResponse::new(StatusCode::OK);
+        apply_request_id(response.headers_mut(), "req-1");
+        apply_request_id(response.headers_mut(), "req-2");
+        let values: Vec<&str> = response
+            .headers()
+            .get_all(REQUEST_ID_HEADER)
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        assert_eq!(values, vec!["req-2"]);
+    }
+
+    #[test]
+    fn a_header_injection_value_is_ignored() {
+        let mut response = ntex::web::HttpResponse::new(StatusCode::OK);
+        apply_request_id(response.headers_mut(), "req\r\nx-evil: 1");
+        assert!(response.headers().get(REQUEST_ID_HEADER).is_none());
     }
 
     #[test]

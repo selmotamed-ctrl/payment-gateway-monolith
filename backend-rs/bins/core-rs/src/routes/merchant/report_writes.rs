@@ -39,7 +39,7 @@
 //! - engine/spec/transcript versions stamped from the released contract versions, `spec_sha256`
 //!   from the canonical content hash (`specHash.ts`), audit rows in the same transaction.
 //!
-//! # Deliberate deferrals (precise reasons, never faked)
+//! # Verification behaviour
 //!
 //! - **Asset bundles** are implemented in `report_host::assets`: the merchant line hashes the
 //!   concatenated file bytes (the TS `storeMerchantAssets` hash), the staff line hashes the
@@ -47,18 +47,20 @@
 //!   (`REPORT_STUDIO_ASSETS`), bound through `storage_object_id` + a `REPORT_ASSET_ENTRY` lock,
 //!   and re-read on publish/execute. Pre-v36 local-directory bundles are not readable (the vault
 //!   is required; documented deviation).
-//! - **Layer 5 of `verify`** (read-only dry-run simulation) is reported `SKIPPED` instead of
-//!   `PASSED` on the verify route; `preview` and the catalog execute route run the real executor.
-//!   `aiRepairPrompt` is omitted (it is built from the released transcript builder, which needs
-//!   the full diagnostic vocabulary).
+//! - `verify` runs the same five layers as `verifyAndSimulateReportSpec`: Layer 2 includes the
+//!   released `optimizationRule` checks (`INDEXED_FILTER_REQUIRED`, mandatory bounded filters) and
+//!   the `EXPLAIN` cost/seq-scan diagnostics; Layer 4 runs the shared section/inline-chrome
+//!   sanitizer and the real archive validator; Layer 5 runs the read-only dry run through
+//!   `report_host::verify::dry_run_with` and reports `SKIPPED` (never `PASSED`) when an earlier
+//!   layer failed. `aiRepairPrompt` is emitted for an invalid report exactly like the TS builder.
 //! - Zod **unknown-key stripping**: the stored spec keeps members the TS schema would have stripped
 //!   (the schema has no `.strict()`, so TS silently drops them). Applied defaults (`report.version`,
 //!   `classification`, `page_layout`, dataset `limit`/aliases, section defaults) are written the way
 //!   zod writes them.
 //!
-//! Deviation candidates reported to the coordinator: the structural/schema subset above, the
-//! `SKIPPED` layer 5, no `aiRepairPrompt`, and a malformed UUID path segment answering the route's
-//! 404 instead of the Prisma 500 (the P4 convention).
+//! Deviation candidates reported to the coordinator: the structural/schema subset above and a
+//! malformed UUID path segment answering the route's 404 instead of the Prisma 500 (the P4
+//! convention).
 
 #![forbid(unsafe_code)]
 
@@ -412,7 +414,9 @@ fn require_parsed_spec_json(
     Ok((raw, parsed))
 }
 
-/// `assetsZipBase64` → its decoded byte count. The archive itself is deferred (see the module doc).
+/// `assetsZipBase64` → its decoded byte count (the 2 MiB merchant cap). The archive is decoded and
+/// staged by the save/publish path (`report_host::assets`); this helper only enforces the size
+/// before the body is parsed further.
 fn zip_bytes_of(object: &Map<String, Value>) -> Result<Option<u64>, ApiError> {
     match object.get("assetsZipBase64") {
         None => Ok(None),
@@ -1125,7 +1129,7 @@ pub(crate) fn i18n_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
                 ));
             }
         }
-        for (column_index, column) in section.columns.iter().enumerate() {
+        for (column_index, column) in section.columns.list().iter().enumerate() {
             if let Some(key) = column.header_i18n_key.as_deref() {
                 referenced.push((
                     key.to_owned(),
@@ -1225,53 +1229,6 @@ pub(crate) fn i18n_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
     diagnostics
 }
 
-pub(crate) fn asset_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
-    let mut diagnostics = Vec::new();
-    for (index, asset) in spec.required_assets().iter().enumerate() {
-        let path = format!("required_assets[{index}]({})", asset.asset_key);
-        let file_name = asset.file_name.clone().unwrap_or_default();
-        if file_name.is_empty() {
-            diagnostics.push(ReportDiagnostic::error(
-                1,
-                &path,
-                "SCHEMA_VALIDATION_ERROR",
-                "Required",
-            ));
-            continue;
-        }
-        if file_name.contains("..") || file_name.starts_with('/') || file_name.contains('\\') {
-            diagnostics.push(
-                ReportDiagnostic::error(
-                    4,
-                    &path,
-                    "ASSET_PATH_TRAVERSAL_DETECTED",
-                    format!(
-                        "Asset file name \"{file_name}\" contains forbidden path traversal characters."
-                    ),
-                )
-                .with_hint("Use a flat file name such as 'logo.svg' or 'fee-schedule.json'."),
-            );
-            continue;
-        }
-        diagnostics.push(
-            ReportDiagnostic::error(
-                4,
-                &path,
-                "REQUIRED_ASSET_MISSING_FROM_ZIP",
-                format!(
-                    "Required asset \"{file_name}\" (key \"{}\") was not found in the uploaded .zip bundle. No readable zip entries were attached.",
-                    asset.asset_key
-                ),
-            )
-            .with_hint(format!(
-                "Include \"{file_name}\" in the partnered .zip archive, attach the .zip to the Studio, or remove \"{}\" from required_assets.",
-                asset.asset_key
-            )),
-        );
-    }
-    diagnostics
-}
-
 // ---------------------------------------------------------------------------------------------
 // Verification report
 // ---------------------------------------------------------------------------------------------
@@ -1342,34 +1299,64 @@ pub(crate) fn inference_json(inference: &AuthorityInference) -> Value {
 }
 
 fn build_verification(
+    raw_spec_json: &str,
     spec_version: Option<&str>,
     inference: Option<&AuthorityInference>,
+    verified_assets: &[host_assets::VerifiedAsset],
     diagnostics: &[ReportDiagnostic],
     spec_missing: bool,
+    dry_run_ran: bool,
 ) -> Value {
     let valid = diagnostics
         .iter()
         .all(|diagnostic| diagnostic.severity != Severity::Error);
-    json!({
+    let assets: Vec<Value> = verified_assets
+        .iter()
+        .map(|asset| {
+            json!({
+                "assetKey": asset.asset_key,
+                "fileName": asset.file_name,
+                "mimeType": asset.mime_type,
+                "sha256": asset.sha256,
+                "bytes": asset.bytes,
+            })
+        })
+        .collect();
+    let mut report = json!({
         "valid": valid,
         "specVersion": spec_version,
-        "layers": layer_scorecard(diagnostics, spec_missing, false),
+        "layers": layer_scorecard(diagnostics, spec_missing, dry_run_ran),
         "authorityInference": inference.map_or(Value::Null, inference_json),
-        "verifiedAssets": [],
+        "verifiedAssets": assets,
         "diagnostics": diagnostics_json(diagnostics),
-    })
+    });
+    if !valid {
+        if let Some(object) = report.as_object_mut() {
+            object.insert(
+                "aiRepairPrompt".to_owned(),
+                Value::String(pg_report_engine::build_report_repair_prompt(
+                    raw_spec_json,
+                    diagnostics,
+                )),
+            );
+        }
+    }
+    report
 }
 
 /// `verifyMerchantSpec`: engine diagnostics + merchant tier limits + merchant policy diagnostics.
 ///
 /// `zip_attached` and `files` describe the supplied archive: an assetless spec still gets real
-/// `REQUIRED_ASSET_MISSING_FROM_ZIP` diagnostics when it declares assets.
-fn verify_merchant_spec(
+/// `REQUIRED_ASSET_MISSING_FROM_ZIP` diagnostics when it declares assets. When `dry_run` is true
+/// (the route path) the Layer 5 read-only simulation runs exactly like
+/// `verifyAndSimulateReportSpec`; the cfg-test wrapper `verify_merchant_spec` keeps it `SKIPPED`.
+async fn verify_merchant_spec_with_dry_run(
     raw_spec_json: &str,
     spec_bytes: usize,
     zip_attached: bool,
     assets_enabled: bool,
     files: &BTreeMap<String, Vec<u8>>,
+    dry_run: bool,
 ) -> Value {
     let mut diagnostics: Vec<ReportDiagnostic> = Vec::new();
     let parsed = match serde_json::from_str::<Value>(raw_spec_json) {
@@ -1384,7 +1371,7 @@ fn verify_merchant_spec(
                 )
                 .with_hint("Return valid, parseable JSON without markdown commentary outside the JSON block."),
             );
-            return build_verification(None, None, &diagnostics, true);
+            return build_verification(raw_spec_json, None, None, &[], &diagnostics, true, false);
         }
     };
     let normalized = pg_report_engine::normalize_spec(parsed);
@@ -1397,7 +1384,7 @@ fn verify_merchant_spec(
                 "SCHEMA_VALIDATION_ERROR",
                 format!("The report spec does not match the current schema: {error}"),
             ));
-            return build_verification(None, None, &diagnostics, true);
+            return build_verification(raw_spec_json, None, None, &[], &diagnostics, true, false);
         }
     };
 
@@ -1408,6 +1395,13 @@ fn verify_merchant_spec(
         merchant_catalog(),
         &VerificationOptions::default(),
     ));
+    diagnostics.extend(pg_report_engine::validate_query_safety(
+        &spec,
+        merchant_catalog(),
+    ));
+    // Layer 4: the same section/inline-chrome sanitizer the staff verifier runs.
+    diagnostics.extend(report_host::verify::section_markup_diagnostics(&spec));
+    diagnostics.extend(report_host::verify::inline_chrome_markup_diagnostics(&spec));
     let inference = infer_authorities(&spec, merchant_catalog());
     for conflict in &inference.conflict_details {
         diagnostics.push(
@@ -1447,24 +1441,75 @@ fn verify_merchant_spec(
             .with_hint("Remove required_assets and do not upload an asset bundle; the platform policy currently rejects them."),
         );
     }
-    if files.is_empty() {
-        diagnostics.extend(asset_diagnostics(&spec));
-    } else {
-        let (_, asset_diagnostics) = host_assets::verify_extracted_assets(
-            &spec.required_assets(),
-            files,
-            MERCHANT_TIER_MAX_ZIP_BYTES.min(1024 * 1024),
-            &|html: &str, css: &str, path: &str| validate_safe_html_and_css(html, css, path),
+    let (verified_assets, asset_diagnostics) = host_assets::verify_extracted_assets(
+        &spec.required_assets(),
+        files,
+        MERCHANT_TIER_MAX_ZIP_BYTES.min(1024 * 1024),
+        &|html: &str, css: &str, path: &str| validate_safe_html_and_css(html, css, path),
+    );
+    diagnostics.extend(asset_diagnostics);
+    let mut dry_run_ran = false;
+    if dry_run
+        && !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+    {
+        let limits = report_host::host_snapshot().host.merchant_view().limits;
+        diagnostics.extend(
+            report_host::verify::dry_run_with(
+                &spec,
+                files,
+                merchant_catalog(),
+                limits.max_explain_cost,
+                limits.max_seq_scan_cost,
+            )
+            .await,
         );
-        diagnostics.extend(asset_diagnostics);
+        dry_run_ran = true;
     }
 
     build_verification(
+        raw_spec_json,
         spec.version.as_deref(),
         Some(&inference),
+        &verified_assets,
         &diagnostics,
         false,
+        dry_run_ran,
     )
+}
+
+/// The pure (no database) test entry point: the static layers only (Layer 5 stays `SKIPPED`).
+#[cfg(test)]
+fn verify_merchant_spec(
+    raw_spec_json: &str,
+    spec_bytes: usize,
+    zip_attached: bool,
+    assets_enabled: bool,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Value {
+    block_on(verify_merchant_spec_with_dry_run(
+        raw_spec_json,
+        spec_bytes,
+        zip_attached,
+        assets_enabled,
+        files,
+        false,
+    ))
+}
+
+#[cfg(test)]
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll};
+    let waker = std::task::Waker::noop();
+    let mut context = Context::from_waker(waker);
+    let mut future = Box::pin(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3132,13 +3177,15 @@ async fn studio_verify_inner(
         )
         .with_details(json!({ "diagnostics": diagnostics_json(&extraction.diagnostics) })));
     }
-    let verification = verify_merchant_spec(
+    let verification = verify_merchant_spec_with_dry_run(
         &raw_spec_json,
         raw_spec_json.len(),
         zip_bytes.is_some(),
         policy.assets_enabled,
         &extraction.files,
-    );
+        true,
+    )
+    .await;
     Ok(json_ok(&verification))
 }
 
@@ -3208,13 +3255,15 @@ async fn studio_preview_inner(
         )
         .with_details(json!({ "diagnostics": diagnostics_json(&diagnostics) })));
     }
-    let verification = verify_merchant_spec(
+    let verification = verify_merchant_spec_with_dry_run(
         &raw_spec_json,
         raw_spec_json.len(),
         zip_bytes.is_some(),
         policy.assets_enabled,
         &extraction.files,
-    );
+        true,
+    )
+    .await;
     if verification.get("valid").and_then(Value::as_bool) != Some(true) {
         return Err(ApiError::new(
             400,
@@ -3437,13 +3486,15 @@ async fn studio_save_inner(
         .with_details(json!({ "diagnostics": diagnostics_json(&extraction.diagnostics) })));
     }
     let publish = optional_bool(object, "publish")?.unwrap_or(false);
-    let verification = verify_merchant_spec(
+    let verification = verify_merchant_spec_with_dry_run(
         &raw_spec_json,
         raw_spec_json.len(),
         zip_bytes.is_some(),
         policy.assets_enabled,
         &extraction.files,
-    );
+        true,
+    )
+    .await;
     if verification.get("valid").and_then(Value::as_bool) != Some(true) {
         return Err(ApiError::new(
             400,
@@ -3640,13 +3691,15 @@ async fn studio_publish_inner(
         }
         None => BTreeMap::new(),
     };
-    let verification = verify_merchant_spec(
+    let verification = verify_merchant_spec_with_dry_run(
         &serde_json::to_string(&existing.spec_json).unwrap_or_default(),
         existing.spec_bytes(),
         !files.is_empty(),
         policy.assets_enabled,
         &files,
-    );
+        true,
+    )
+    .await;
     if verification.get("valid").and_then(Value::as_bool) != Some(true) {
         return Err(ApiError::new(
             400,
@@ -3960,13 +4013,15 @@ async fn studio_clone_inner(
     }
     let cloned = Value::Object(cloned);
     let cloned_raw = serde_json::to_string(&cloned).map_err(|_| ApiError::server_error())?;
-    let verification = verify_merchant_spec(
+    let verification = verify_merchant_spec_with_dry_run(
         &cloned_raw,
         cloned_raw.len(),
         false,
         policy.assets_enabled,
         &BTreeMap::new(),
-    );
+        true,
+    )
+    .await;
     if verification.get("valid").and_then(Value::as_bool) != Some(true) {
         return Err(ApiError::new(
             409,
@@ -4713,8 +4768,9 @@ async fn catalog_execute_inner(
             &compatibility,
         ));
     }
-    let spec: ReportSpec = serde_json::from_value(row.spec_json.clone())
-        .map_err(|_| compatibility_api_error("REPORT", &row.id.to_string(), &compatibility))?;
+    let spec: ReportSpec =
+        serde_json::from_value(pg_report_engine::normalize_spec(row.spec_json.clone()))
+            .map_err(|_| compatibility_api_error("REPORT", &row.id.to_string(), &compatibility))?;
     if !policy.assets_enabled && !spec.required_assets().is_empty() {
         return Err(ApiError::new(
             409,
@@ -5307,6 +5363,9 @@ mod tests {
         assert_eq!(report["diagnostics"][0]["code"], "INVALID_JSON_SYNTAX");
         assert_eq!(report["layers"][1]["status"], "SKIPPED");
         assert_eq!(report["layers"][4]["status"], "SKIPPED");
+        assert!(report["aiRepairPrompt"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains("INVALID_JSON_SYNTAX")));
     }
 
     #[test]
@@ -5339,6 +5398,25 @@ mod tests {
             .filter_map(|entry| entry["code"].as_str())
             .collect();
         assert!(codes.contains(&"MERCHANT_REPORT_AUDIENCE_INVALID"));
+    }
+
+    #[test]
+    fn verification_runs_the_layer_four_section_sanitizer() {
+        let mut value = base_spec(1);
+        value["sections"] = json!([{
+            "section_id": "note",
+            "section_type": "HTML_TEMPLATE",
+            "html_template": "<script>alert(1)</script>"
+        }]);
+        let raw = serde_json::to_string(&value).expect("json");
+        let report = verify_merchant_spec(&raw, raw.len(), false, true, &BTreeMap::new());
+        let codes: Vec<&str> = report["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter_map(|entry| entry["code"].as_str())
+            .collect();
+        assert!(codes.contains(&"UNSAFE_HTML_TAG_FORBIDDEN"), "{codes:?}");
     }
 
     #[test]
@@ -5390,7 +5468,8 @@ mod tests {
             "diagnostics: {}",
             report["diagnostics"]
         );
-        assert_eq!(report["verifiedAssets"], json!([]));
+        assert_eq!(report["verifiedAssets"][0]["assetKey"], "brand");
+        assert_eq!(report["verifiedAssets"][0]["mimeType"], "image/png");
     }
 
     #[test]

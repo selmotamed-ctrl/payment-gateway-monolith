@@ -223,10 +223,10 @@ describe("prisma schema", () => {
     // The automation plan adds one migration per item; the ledger query/index optimisation is applied after them
     // (schema version 25) so its partition function carries both the automation security hardening and the
     // append-only autovacuum settings. The newest migration must be well-formed and set the required version.
-    // The newest migration (schema version 43) adds the remaining append-only
-    // guards for case events, shard repairs and storage histories. Version 42
-    // added opaque Academy certificates and the report-run checklist.
-    expect(ordered.at(-1)).toBe("20261130120000_incident_array_not_null");
+    // The newest migration (schema version 47) is the S-DB-06/S-DB-09 integrity hardening
+    // (BRIN indexes + `updated_at` defaults/trigger); it is SQL-only and does not bump the version.
+    // The incident-array migration before it sets the current version.
+    expect(ordered.at(-1)).toBe("20261130140000_db_integrity_hardening");
     expect(ordered).toContain("20261126100000_communication_channels");
     const retention = fs.readFileSync(path.join(migrationsDirectory, "20261129160000_retention_role_and_purge", "migration.sql"), "utf8");
     expect(retention).toContain("pgw_retention_purge");
@@ -288,9 +288,12 @@ describe("prisma schema", () => {
     const guard = fs.readFileSync(path.join(migrationsDirectory, "20261108090000_partition_truncate_guard", "migration.sql"), "utf8");
     expect(guard).toContain("pgw_guard_journal_line_partition");
     expect(guard).not.toContain("schema_versions");
-    const newest = fs.readFileSync(path.join(migrationsDirectory, ordered.at(-1) as string, "migration.sql"), "utf8");
-    // The incident-array migration is the newest and sets the current version. The retention
-    // migration is intentionally Rust-only and does not bump the schema version.
+    const newest = fs.readFileSync(
+      path.join(migrationsDirectory, "20261130120000_incident_array_not_null", "migration.sql"),
+      "utf8",
+    );
+    // The incident-array migration sets the current version; the SQL-only retention purge and
+    // integrity hardening migrations after it deliberately do not bump the schema version.
     expect(newest).toContain("affected_services");
     expect(newest).toContain(`SET "version" = ${REQUIRED_SCHEMA_VERSION}`);
     const retentionMigration = fs.readFileSync(

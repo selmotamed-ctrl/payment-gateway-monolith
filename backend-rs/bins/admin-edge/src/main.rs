@@ -23,6 +23,7 @@ mod error;
 #[cfg(test)]
 mod http_tests;
 mod limits;
+mod metrics;
 mod routes;
 mod sandbox;
 mod schema;
@@ -104,7 +105,7 @@ fn config_validate() -> io::Result<()> {
         }
     }
     println!(
-        "config OK: {SERVICE} port {} ({} core nodes, sandbox {}, {} routes, {} multipart routes, 0 not implemented)",
+        "config OK: {SERVICE} port {} ({} core nodes, sandbox {}, {} routes, {} multipart routes, 0 not implemented, metrics {})",
         config.port,
         config.core_urls.len(),
         if config.sandbox_core_urls.is_some() {
@@ -113,7 +114,8 @@ fn config_validate() -> io::Result<()> {
             "not configured"
         },
         routes.len(),
-        uploads.len()
+        uploads.len(),
+        config.metrics_bind.as_deref().unwrap_or("disabled")
     );
     Ok(())
 }
@@ -141,12 +143,22 @@ async fn serve() -> io::Result<()> {
     if let Some(readiness_port) = listener_options.readiness_port {
         pg_http::net::spawn_readiness_listener(readiness_port, readiness_release)?;
     }
+    // S-OPS-02: the Prometheus listener is a separate loopback socket, disabled unless
+    // `METRICS_BIND` is set. `Config` already refused a public address at load time; `spawn`
+    // re-validates before binding.
+    let metrics_server =
+        metrics::spawn(config.metrics_bind.as_deref(), state.metrics.clone()).map_err(io_err)?;
+    let metrics_addr = metrics_server.as_ref().map_or_else(
+        || "disabled".to_owned(),
+        |server| server.local_addr().to_string(),
+    );
     info!(
         bind = %local_address,
         service = SERVICE,
         routes = state.routes.len(),
         core_nodes = config.core_urls.len(),
         sandbox = config.sandbox_configured(),
+        metrics = %metrics_addr,
         "admin edge listening (LAN only)"
     );
     let app_state = state.clone();
@@ -161,5 +173,10 @@ async fn serve() -> io::Result<()> {
     .graceful_shutdown_timeout(Seconds(10))
     .listen(listener, SharedCfg::new("pg-admin-edge"))?;
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
-    server.run().await
+    let outcome = server.run().await;
+    // Best-effort: stop the metrics thread and release its loopback port with the process.
+    if let Some(metrics) = metrics_server {
+        metrics.shutdown();
+    }
+    outcome
 }

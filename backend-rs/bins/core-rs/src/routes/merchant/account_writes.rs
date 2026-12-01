@@ -38,7 +38,9 @@
 //!   `app_scope_ids` inherited, no self-modification, no privilege escalation, a scoped manager can
 //!   only manage users inside its own scope.
 //! - POS: terminal create/patch in the caller's application scope, a `BLOCKED` terminal is a staff
-//!   decision, a screen gets a one-time `scr_…` code and a hashed bearer token.
+//!   decision, `INACTIVE -> ACTIVE` on the Live plane creates a `POS_TERMINAL` `PENDING_REVIEW`
+//!   approval (S-SEC-12; Sandbox stays self-service), a screen gets a one-time `scr_…` code and a
+//!   hashed bearer token.
 //! - Webhooks: Standard Webhooks `whsec_` secret sealed under `webhook-secret`, event-type
 //!   allowlist, five endpoints per application, rotation overlap, `webhook.test` delivery row,
 //!   redelivery reset. The secret is returned exactly once and never read back.
@@ -98,7 +100,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::super::common::{database_error, json_ok, json_response};
-use super::super::write_support::{write_audit_on, AuditActor};
+use super::super::write_support::{create_approval_on, write_audit_on, AuditActor};
 use super::super::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use super::{
     application_scope, assert_application_in_scope, assert_merchant_authority, path_segment,
@@ -3397,6 +3399,139 @@ pub fn update_pos_terminal<'a>(
                 ),
             );
         }
+        // S-SEC-12: a merchant may deactivate (or rename) its own terminal, but may not
+        // silently reactivate an INACTIVE one; the reactivation goes through a staff checker
+        // (`POS_TERMINAL` approval), exactly like the admin route. Sandbox stays self-service
+        // because it holds no real traffic.
+        if pos_reactivation_requires_approval(
+            &current_status,
+            patch.status.as_deref(),
+            state.config.execution_plane.as_str(),
+        ) {
+            let Some(principal_ref) = principal else {
+                return error_response(
+                    request,
+                    ApiError::new(
+                        401,
+                        "AUTH_REQUIRED",
+                        "A bearer token is required for this endpoint",
+                    ),
+                );
+            };
+            let Some(requester) = principal_user(principal_ref) else {
+                return error_response(
+                    request,
+                    ApiError::new(
+                        403,
+                        "MERCHANT_SESSION_REQUIRED",
+                        "A merchant user session is required to request a reactivation",
+                    ),
+                );
+            };
+            let variants = crate::routes::admin_commerce::common::subject_variants("POS_TERMINAL");
+            let pending = match sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM approval_requests \
+                  WHERE subject_type = ANY($1::text[]) AND subject_id = $2 \
+                    AND state::text IN ('DRAFT', 'PENDING_REVIEW') \
+                  ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(&variants)
+            .bind(terminal_id.to_string())
+            .fetch_optional(&state.pools.main)
+            .await
+            {
+                Ok(value) => value,
+                Err(error) => return error_response(request, database_error(error)),
+            };
+            if let Some(pending) = pending {
+                return error_response(
+                    request,
+                    ApiError::new(
+                        409,
+                        "POS_TERMINAL_APPROVAL_PENDING",
+                        "A POS terminal change is already awaiting a checker",
+                    )
+                    .with_details(json!({ "approvalRequestId": pending.to_string() })),
+                );
+            }
+            let now = Utc::now();
+            let expires = now + chrono::Duration::days(7);
+            let mut tx = match state.pools.main.begin().await {
+                Ok(tx) => tx,
+                Err(error) => return error_response(request, database_error(error)),
+            };
+            if patch.name.is_some() || patch.location.is_some() {
+                if let Err(error) = sqlx::query(
+                    "UPDATE pos_terminals SET name = COALESCE($2, name), \
+                            location = CASE WHEN $3 THEN $4 ELSE location END, \
+                            updated_at = $5 WHERE id = $1",
+                )
+                .bind(terminal_id)
+                .bind(patch.name.as_deref())
+                .bind(patch.location.is_some())
+                .bind(patch.location.as_deref())
+                .bind(now.naive_utc())
+                .execute(&mut *tx)
+                .await
+                {
+                    return error_response(request, database_error(error));
+                }
+            }
+            let approval_id = match create_approval_on(
+                &mut tx,
+                requester,
+                "POS_TERMINAL",
+                &terminal_id.to_string(),
+                json!({
+                    "action": "POS_TERMINAL_REACTIVATE",
+                    "fromStatus": "INACTIVE",
+                    "toStatus": "ACTIVE",
+                    "reason": "MERCHANT_REQUEST",
+                    "requestedBy": requester.to_string(),
+                    "requestedByChannel": "MERCHANT",
+                }),
+                Some("Merchant requested POS terminal reactivation"),
+                "STANDARD",
+                None,
+                Some(expires),
+                "PENDING_REVIEW",
+            )
+            .await
+            {
+                Ok(value) => value,
+                Err(error) => return error_response(request, error),
+            };
+            let actor = merchant_actor(principal_ref, "MERCHANT_ADMIN", requester);
+            if let Err(error) = write_audit_on(
+                &mut tx,
+                &actor,
+                state.pools.audit.is_some(),
+                "POS_TERMINAL_REACTIVATE_REQUESTED",
+                "POS_TERMINAL",
+                &terminal_id.to_string(),
+                json!({ "status": "INACTIVE" }),
+                json!({
+                    "status": "INACTIVE",
+                    "requestedStatus": "ACTIVE",
+                    "approvalRequestId": approval_id,
+                    "merchantId": merchant_id.to_string(),
+                }),
+            )
+            .await
+            {
+                return error_response(request, error);
+            }
+            if let Err(error) = tx.commit().await {
+                return error_response(request, database_error(error));
+            }
+            return json_response(
+                StatusCode::ACCEPTED,
+                &json!({
+                    "status": "PENDING_REVIEW",
+                    "approvalRequestId": approval_id.to_string(),
+                }),
+            );
+        }
         let next_status = patch
             .status
             .clone()
@@ -3423,6 +3558,12 @@ pub fn update_pos_terminal<'a>(
             "status": next_status,
         }))
     })
+}
+
+/// S-SEC-12: `INACTIVE -> ACTIVE` is a maker-checker request on the Live plane. A rename or a
+/// deactivation stays immediate, and Sandbox (no real traffic) keeps self-service reactivation.
+fn pos_reactivation_requires_approval(current: &str, requested: Option<&str>, plane: &str) -> bool {
+    current == "INACTIVE" && requested == Some("ACTIVE") && plane != "SANDBOX"
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -4406,6 +4547,59 @@ mod tests {
         assert!(!is_cidr("10.0.0.0/abc"));
         // TS destructures the first two `/` segments and ignores the rest.
         assert!(is_cidr("10.0.0.0/1/2"));
+    }
+
+    #[test]
+    fn pos_reactivation_goes_through_an_approval_on_the_live_plane_only() {
+        // S-SEC-12: the merchant may deactivate or rename immediately, but INACTIVE -> ACTIVE
+        // is a POS_TERMINAL approval on Live.
+        assert!(pos_reactivation_requires_approval(
+            "INACTIVE",
+            Some("ACTIVE"),
+            "LIVE"
+        ));
+        assert!(!pos_reactivation_requires_approval(
+            "INACTIVE",
+            Some("ACTIVE"),
+            "SANDBOX"
+        ));
+        // Everything else stays an immediate update.
+        assert!(!pos_reactivation_requires_approval(
+            "ACTIVE",
+            Some("ACTIVE"),
+            "LIVE"
+        ));
+        assert!(!pos_reactivation_requires_approval(
+            "ACTIVE",
+            Some("INACTIVE"),
+            "LIVE"
+        ));
+        assert!(!pos_reactivation_requires_approval(
+            "INACTIVE",
+            Some("INACTIVE"),
+            "LIVE"
+        ));
+        assert!(!pos_reactivation_requires_approval(
+            "INACTIVE", None, "LIVE"
+        ));
+        assert!(!pos_reactivation_requires_approval(
+            "INACTIVE",
+            Some("BLOCKED"),
+            "LIVE"
+        ));
+        // A BLOCKED terminal is refused before this predicate (staff-only status).
+        assert!(!pos_reactivation_requires_approval(
+            "BLOCKED",
+            Some("ACTIVE"),
+            "LIVE"
+        ));
+
+        // The pending lookup uses the same three spellings `approvalSubjectTypeVariants` emits,
+        // so a staff-created `PosTerminal` request also blocks a duplicate merchant request.
+        let variants = crate::routes::admin_commerce::common::subject_variants("POS_TERMINAL");
+        assert!(variants.contains(&"POS_TERMINAL".to_owned()));
+        assert!(variants.contains(&"PosTerminal".to_owned()));
+        assert!(variants.contains(&"pos_terminal".to_owned()));
     }
 
     #[test]

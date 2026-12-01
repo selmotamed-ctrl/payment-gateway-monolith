@@ -171,6 +171,7 @@ describeDb("Suite 01 · CHECK constraint metadata", () => {
     const updateTrigger = triggers.find(
       (trigger) =>
         trigger.eventObjectTable === "approval_requests"
+        && trigger.triggerName === "approval_requests_checker_not_maker_update"
         && trigger.actionTiming === "BEFORE"
         && trigger.eventManipulation === "UPDATE",
     );

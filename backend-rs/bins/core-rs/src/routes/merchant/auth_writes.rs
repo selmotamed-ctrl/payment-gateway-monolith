@@ -32,15 +32,16 @@
 //!
 //! # Deliberate gaps
 //!
-//! - The outbound Google calls (authorization-code exchange and the JWKS document fetch) need an
-//!   HTTP client; this binary does not link one. State, PKCE, nonce, ticket, RS256/JWKS verification
-//!   and session exchange are implemented, but a configured callback currently answers the
-//!   TypeScript transport-failure envelope `GOOGLE_LOGIN_FAILED`. See the note on
-//!   [`handle_google_callback`].
-//! - Login/MFA throttle counters live in a process-local bounded store
-//!   ([`MemoryAuthState`]); the TypeScript store is shared through Redis when `REDIS_URL` is set.
-//!   [`crate::state::AppState`] does not expose the Redis manager, so multi-instance throttling is
-//!   not shared. The keys and limits are identical.
+//! - The outbound Google calls use a dedicated `reqwest` client (5 s connect, 10 s total, no
+//!   redirects) and a bounded JWKS cache keyed by the configured certificate URL and the ID-token
+//!   `kid` (`lib/auth/googleOAuth.ts:17-19`). The token and certificate endpoints are the fixed
+//!   Google hosts, like the TypeScript constants; no user-controlled URL reaches the client.
+//!   Provider error bodies are reduced to a neutral transport error and are never logged or
+//!   surfaced.
+//! - Login/MFA/staff-invite throttle counters use the process [`AuthService`](crate::auth) auth
+//!   state (`getAuthStateStore()` in TS): the shared Redis store when `REDIS_URL` is configured,
+//!   the bounded per-process copy otherwise / during a Redis outage. Keys, limits, TTLs and the
+//!   fail-open policy are the TypeScript ones (see [`pg_redis::auth_state`]).
 //! - `bcrypt` cost 12 runs on the handler thread (the TS `bcryptjs` also blocks the event loop in
 //!   chunks); bcryptjs emits `$2b$` hashes and the Rust `bcrypt` crate verifies both `$2a$` and
 //!   `$2b$`.
@@ -48,9 +49,11 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use futures_util::StreamExt;
 use ntex::http::header::CONTENT_TYPE;
 use ntex::web::types::Payload;
 use ntex::web::{HttpRequest, HttpResponse};
@@ -69,8 +72,7 @@ use pg_http::{
     ApiError, Authn, BodyRule, Channel as HttpChannel, Policy, RateClass as HttpRateClass,
 };
 use pg_redis::auth_state::{
-    MemoryAuthState, LOGIN_IDENTIFIER_POLICY, LOGIN_IP_POLICY, LOGIN_PAIR_POLICY,
-    MEMORY_MAX_ENTRIES, MFA_IP_POLICY,
+    AuthStateStore, LOGIN_IDENTIFIER_POLICY, LOGIN_IP_POLICY, LOGIN_PAIR_POLICY, MFA_IP_POLICY,
 };
 use pg_redis::{auth_count_key, auth_lock_key, pair_value};
 use serde_json::{json, Map, Value};
@@ -1053,6 +1055,35 @@ pub(crate) struct CommunicationConfig {
     policy: CommunicationPolicy,
 }
 
+impl CommunicationConfig {
+    /// `publicCommunicationStatus` (`lib/communication/settings.ts:501`): the booleans and the
+    /// maintenance banner an unauthenticated merchant portal needs. Provider details stay internal.
+    #[must_use]
+    pub(crate) fn public_status(&self) -> Value {
+        let google_enabled = self.google.enabled
+            && !self.google.client_id.is_empty()
+            && !self.google.client_secret.is_empty()
+            && !self.google.redirect_uri.is_empty();
+        let maintenance = if self.email_configured {
+            Value::Null
+        } else {
+            json!({
+                "active": true,
+                "code": "EMAIL_NOT_CONFIGURED",
+                "message": "Merchant registration and sign-in are unavailable until email delivery is configured in Platform Settings.",
+            })
+        };
+        json!({
+            "emailConfigured": self.email_configured,
+            "smsConfigured": self.sms_configured,
+            "googleEnabled": google_enabled,
+            "registrationEnabled": self.email_configured,
+            "passwordResetEnabled": self.email_configured,
+            "maintenance": maintenance,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GoogleSettings {
     pub(crate) enabled: bool,
@@ -1516,92 +1547,111 @@ pub(crate) fn resolve_otp_delivery(
 
 /* ---------------------------------------------------------------- throttle */
 
-static AUTH_STATE: OnceLock<Mutex<MemoryAuthState>> = OnceLock::new();
-
-fn auth_state() -> &'static Mutex<MemoryAuthState> {
-    AUTH_STATE.get_or_init(|| Mutex::new(MemoryAuthState::new(MEMORY_MAX_ENTRIES)))
-}
-
-fn with_state<T>(f: impl FnOnce(&mut MemoryAuthState) -> T) -> T {
-    let mut guard = auth_state()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    f(&mut guard)
-}
-
-fn now_ms() -> i64 {
-    Utc::now().timestamp_millis()
-}
-
 /// `recordFailure(scope, value, policy)`.
-fn record_failure(scope: &str, value: &str, policy: pg_redis::ThrottlePolicy) {
+///
+/// The store already applies the TS fallback policy; a store that still fails is fail-open (the
+/// TS `FallbackAuthStateStore` never surfaces an error and `recordFailure` ignores one), so the
+/// login path keeps working when the shared state is unavailable.
+async fn record_failure(
+    store: &dyn AuthStateStore,
+    scope: &str,
+    value: &str,
+    policy: pg_redis::ThrottlePolicy,
+) {
     let count_key = auth_count_key(scope, value);
-    let lock_key = auth_lock_key(scope, value);
-    let now = now_ms();
-    let failures = with_state(|state| state.incr_window(&count_key, policy.window_ms, now));
+    let Ok(failures) = store.incr_window(&count_key, policy.window_ms).await else {
+        return;
+    };
     if policy.should_lock(failures) {
-        with_state(|state| state.set_flag(&lock_key, policy.lock_ms, now));
+        let lock_key = auth_lock_key(scope, value);
+        let _ = store.set_flag(&lock_key, policy.lock_ms).await;
     }
 }
 
-fn clear_failures(scope: &str, value: &str) {
+async fn clear_failures(store: &dyn AuthStateStore, scope: &str, value: &str) {
     let keys = [auth_count_key(scope, value), auth_lock_key(scope, value)];
-    with_state(|state| state.del(&keys));
+    let _ = store.del(&keys).await;
 }
 
 /// `assertNotThrottled(scope, value)` for a custom scope (`staff-invite-ip`).
-pub(crate) fn assert_scope_not_throttled(scope: &str, value: &str) -> Result<(), ApiError> {
+pub(crate) async fn assert_scope_not_throttled(
+    store: &dyn AuthStateStore,
+    scope: &str,
+    value: &str,
+) -> Result<(), ApiError> {
     let key = auth_lock_key(scope, value);
-    let remaining = with_state(|state| state.flag_remaining_ms(&key, now_ms()));
+    // `flagRemainingMs` is 0 on a store error: the TS fallback absorbs the error and the request
+    // proceeds (`assertNotThrottled` only refuses on a positive remaining lifetime).
+    let remaining = store.flag_remaining_ms(&key).await.unwrap_or_default();
     assert_not_throttled(i64::try_from(remaining).unwrap_or(i64::MAX))
         .map_err(crate::auth::api_error)
 }
 
 /// `recordFailure(scope, value, policy)` for a custom scope.
-pub(crate) fn record_scope_failure(scope: &str, value: &str, policy: pg_redis::ThrottlePolicy) {
-    record_failure(scope, value, policy)
+pub(crate) async fn record_scope_failure(
+    store: &dyn AuthStateStore,
+    scope: &str,
+    value: &str,
+    policy: pg_redis::ThrottlePolicy,
+) {
+    record_failure(store, scope, value, policy).await;
 }
 
 /// `assertLoginAllowed`: identifier ceiling, identifier + address lock, address throttle.
-pub(crate) fn assert_login_allowed(identifier: &str, ip: Option<&str>) -> Result<(), ApiError> {
+pub(crate) async fn assert_login_allowed(
+    store: &dyn AuthStateStore,
+    identifier: &str,
+    ip: Option<&str>,
+) -> Result<(), ApiError> {
     let pair = pair_value(identifier, ip);
-    assert_scope_not_throttled("login-id", identifier)?;
-    assert_scope_not_throttled("login-pair", &pair)?;
+    assert_scope_not_throttled(store, "login-id", identifier).await?;
+    assert_scope_not_throttled(store, "login-pair", &pair).await?;
     if let Some(ip) = ip {
-        assert_scope_not_throttled("login-ip", ip)?;
+        assert_scope_not_throttled(store, "login-ip", ip).await?;
     }
     Ok(())
 }
 
 /// `recordLoginFailure`.
-pub(crate) fn record_login_failure(identifier: &str, ip: Option<&str>) {
+pub(crate) async fn record_login_failure(
+    store: &dyn AuthStateStore,
+    identifier: &str,
+    ip: Option<&str>,
+) {
     let pair = pair_value(identifier, ip);
-    record_failure("login-id", identifier, LOGIN_IDENTIFIER_POLICY);
-    record_failure("login-pair", &pair, LOGIN_PAIR_POLICY);
+    record_failure(store, "login-id", identifier, LOGIN_IDENTIFIER_POLICY).await;
+    record_failure(store, "login-pair", &pair, LOGIN_PAIR_POLICY).await;
     if let Some(ip) = ip {
-        record_failure("login-ip", ip, LOGIN_IP_POLICY);
+        record_failure(store, "login-ip", ip, LOGIN_IP_POLICY).await;
     }
 }
 
 /// `recordLoginSuccess`: clears the identifier ceiling and the identifier + address pair only.
-pub(crate) fn record_login_success(identifier: &str, ip: Option<&str>) {
+pub(crate) async fn record_login_success(
+    store: &dyn AuthStateStore,
+    identifier: &str,
+    ip: Option<&str>,
+) {
     let pair = pair_value(identifier, ip);
-    clear_failures("login-id", identifier);
-    clear_failures("login-pair", &pair);
+    clear_failures(store, "login-id", identifier).await;
+    clear_failures(store, "login-pair", &pair).await;
 }
 
 /// `assertMfaAllowed`.
-pub(crate) fn assert_mfa_allowed(ip: Option<&str>) -> Result<(), ApiError> {
+pub(crate) async fn assert_mfa_allowed(
+    store: &dyn AuthStateStore,
+    ip: Option<&str>,
+) -> Result<(), ApiError> {
     match ip {
-        Some(ip) => assert_scope_not_throttled("mfa-ip", ip),
+        Some(ip) => assert_scope_not_throttled(store, "mfa-ip", ip).await,
         None => Ok(()),
     }
 }
 
 /// `recordMfaFailure`.
-pub(crate) fn record_mfa_failure(ip: Option<&str>) {
+pub(crate) async fn record_mfa_failure(store: &dyn AuthStateStore, ip: Option<&str>) {
     if let Some(ip) = ip {
-        record_failure("mfa-ip", ip, MFA_IP_POLICY);
+        record_failure(store, "mfa-ip", ip, MFA_IP_POLICY).await;
     }
 }
 
@@ -3461,7 +3511,7 @@ async fn login(
         normalize_phone(&body.identifier)
     };
     let ip = client_ip(request);
-    assert_login_allowed(&identifier, ip.as_deref())?;
+    assert_login_allowed(state.auth.auth_state(), &identifier, ip.as_deref()).await?;
     let found = find_login_user(&state.pools.main, &identifier, is_email, true).await?;
     let user =
         found.filter(|user| user.merchant_id.is_some() && user.role.starts_with("MERCHANT_"));
@@ -3470,7 +3520,7 @@ async fn login(
         user.as_ref().and_then(|user| user.password_hash.as_deref()),
     );
     let Some(user) = user.filter(|_| valid) else {
-        record_login_failure(&identifier, ip.as_deref());
+        record_login_failure(state.auth.auth_state(), &identifier, ip.as_deref()).await;
         return Err(ApiError::new(
             401,
             "INVALID_CREDENTIALS",
@@ -3491,7 +3541,7 @@ async fn login(
             "Verify your email address before signing in",
         ));
     }
-    record_login_success(&identifier, ip.as_deref());
+    record_login_success(state.auth.auth_state(), &identifier, ip.as_deref()).await;
     if user.mfa_required {
         let now = Utc::now();
         let mut connection = state
@@ -3701,11 +3751,12 @@ fn google_callback_handler<'a>(
 
 /// The state claim and ticket issue of `handleGoogleCallback`.
 ///
-/// The authorization-code exchange and the JWKS fetch are HTTP calls; this binary links no HTTP
-/// client, so [`exchange_google_code`] and [`fetch_google_jwks`] fail with
-/// [`GoogleTransportError::Unavailable`] and the handler answers the TypeScript catch envelope
-/// `GOOGLE_LOGIN_FAILED`. Everything else (state single use, expiry, sealed PKCE verifier, ticket
-/// claim, RS256/JWKS/claims verification, identity provisioning) is implemented and tested.
+/// The authorization-code exchange and the JWKS fetch run through [`GoogleHttpTransport`]. An
+/// exchange the TypeScript `exchangeCode` itself rejects (HTTP error, OAuth error payload, missing
+/// `id_token`) answers `GOOGLE_TOKEN_INVALID`; network, serde and JWKS failures answer
+/// `GOOGLE_LOGIN_FAILED`, matching the catch in `googleOAuth.ts:344-347`. The rest (state single
+/// use, expiry, sealed PKCE verifier, ticket claim, RS256/JWKS/claims verification, identity
+/// provisioning) is unchanged.
 async fn handle_google_callback(
     state: &AppState,
     code: String,
@@ -3770,7 +3821,7 @@ async fn handle_google_callback(
         return Ok(google_error("GOOGLE_STATE_INVALID"));
     };
 
-    let Ok(id_token) = exchange_google_code(
+    let id_token = match exchange_google_code(
         &code,
         &verifier,
         &config.google.client_id,
@@ -3778,10 +3829,12 @@ async fn handle_google_callback(
         &redirect_uri,
     )
     .await
-    else {
-        return Ok(google_error("GOOGLE_LOGIN_FAILED"));
+    {
+        Ok(id_token) => id_token,
+        Err(error) => return Ok(google_error(google_exchange_error_code(error))),
     };
-    let jwks = match fetch_google_jwks().await {
+    let jwt_kid = google_jwt_kid(&id_token);
+    let jwks = match fetch_google_jwks_for_kid(jwt_kid.as_deref()).await {
         Ok(jwks) => jwks,
         Err(_) => return Ok(google_error("GOOGLE_LOGIN_FAILED")),
     };
@@ -3793,13 +3846,8 @@ async fn handle_google_callback(
             }
             Err(GoogleTokenError::Identity) => return Ok(google_error("GOOGLE_TOKEN_INVALID")),
         };
-    if !claims.email_verified {
-        return Ok(google_error("GOOGLE_EMAIL_NOT_VERIFIED"));
-    }
-    if !config.google.hosted_domain.is_empty()
-        && claims.hosted_domain.as_deref() != Some(config.google.hosted_domain.as_str())
-    {
-        return Ok(google_error("GOOGLE_DOMAIN_NOT_ALLOWED"));
+    if let Some(code) = google_identity_error(&claims, &config.google.hosted_domain) {
+        return Ok(google_error(code));
     }
 
     let mut user = None;
@@ -4309,7 +4357,7 @@ async fn mfa_verify(
         ));
     };
     let ip = client_ip(request);
-    assert_mfa_allowed(ip.as_deref())?;
+    assert_mfa_allowed(state.auth.auth_state(), ip.as_deref()).await?;
     let now = Utc::now();
     let mut connection = state
         .pools
@@ -4329,7 +4377,7 @@ async fn mfa_verify(
     let user_id = match verified {
         Ok(user_id) => user_id,
         Err(error) => {
-            record_mfa_failure(ip.as_deref());
+            record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
             return Err(error);
         }
     };
@@ -4374,7 +4422,7 @@ async fn mfa_resend(
     }
     let challenge_id = parse_mfa_resend(body.as_ref())?;
     let ip = client_ip(request);
-    assert_mfa_allowed(ip.as_deref())?;
+    assert_mfa_allowed(state.auth.auth_state(), ip.as_deref()).await?;
     let now = Utc::now();
     let row = sqlx::query(
         "SELECT id, user_id, channel, purpose, consumed_at, expires_at
@@ -4585,17 +4633,354 @@ pub(crate) enum GoogleTokenError {
     Identity,
 }
 
+/// A Google transport failure. The variant carries only what a caller needs for the neutral
+/// TypeScript envelope; provider error fields (`error`, `error_description`), the authorization
+/// code, the PKCE verifier, the client secret and the ID token are never stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GoogleTransportError {
-    /// No HTTP client is linked into this binary.
-    Unavailable,
+    /// DNS, TCP, TLS, timeout or a client build failure (`GOOGLE_LOGIN_FAILED` in TS).
+    Transport,
+    /// Google answered a non-success status or an OAuth error payload (`GOOGLE_TOKEN_INVALID`).
+    Provider,
+    /// The token endpoint answered successfully but without a usable `id_token`
+    /// (`Google token response has no id_token`, `GOOGLE_TOKEN_INVALID`).
+    TokenResponse,
+    /// The body was not JSON or exceeded the size bound (a serde/TypeError in TS,
+    /// `GOOGLE_LOGIN_FAILED`).
+    Malformed,
 }
 
-/// `exchangeCode`: the authorization-code + PKCE POST to Google's token endpoint.
+/// `handleGoogleCallback`'s catch maps by the error message: `exchangeCode`'s own errors start
+/// with "Google" and surface as `GOOGLE_TOKEN_INVALID`; network, serde and JWKS failures do not
+/// and surface as `GOOGLE_LOGIN_FAILED` (`googleOAuth.ts:344-347`).
+pub(crate) fn google_exchange_error_code(error: GoogleTransportError) -> &'static str {
+    match error {
+        GoogleTransportError::Provider | GoogleTransportError::TokenResponse => {
+            "GOOGLE_TOKEN_INVALID"
+        }
+        GoogleTransportError::Transport | GoogleTransportError::Malformed => "GOOGLE_LOGIN_FAILED",
+    }
+}
+
+/// `GOOGLE_TOKEN_URL` (`lib/auth/googleOAuth.ts:18`).
+pub(crate) const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+/// `GOOGLE_JWKS` (`lib/auth/googleOAuth.ts:19`).
+pub(crate) const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
+
+/// The platform HTTP policy for the two Google calls (5 s connect, 10 s total).
+const GOOGLE_CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(5);
+const GOOGLE_REQUEST_TIMEOUT: StdDuration = StdDuration::from_secs(10);
+/// A token response is a small JSON object; refuse an oversized body instead of buffering it.
+const GOOGLE_TOKEN_MAX_BYTES: usize = 64 * 1024;
+/// Google's certificate document is a few tens of kilobytes; keep a hard bound.
+const GOOGLE_JWKS_MAX_BYTES: usize = 512 * 1024;
+/// `createRemoteJWKSet`'s fallback when the response has no usable `Cache-Control`.
+const GOOGLE_JWKS_DEFAULT_TTL: StdDuration = StdDuration::from_secs(60 * 60);
+/// Do not trust an absurd `max-age`; Google rotates every few hours.
+const GOOGLE_JWKS_MAX_TTL: StdDuration = StdDuration::from_secs(24 * 60 * 60);
+/// An unknown `kid` may mean a rotation; refetch at most once per cooldown.
+const GOOGLE_JWKS_FORCE_COOLDOWN: StdDuration = StdDuration::from_secs(30);
+/// Only the configured Google certificate URL is cached in production; the bound covers tests and
+/// any future endpoint change.
+const GOOGLE_JWKS_MAX_ENTRIES: usize = 4;
+
+/// The certificate document cache (`createRemoteJWKSet`'s remote-key cache).
 ///
-/// The transport is deliberately unavailable: `reqwest`, `ntex`'s client feature and `pg-egress`
-/// are not dependencies of `core-rs`. The signature, the form fields and the error mapping are the
-/// TypeScript ones so the call can be wired to a client without touching the handler.
+/// One entry per JWKS URL, sized by the response `Cache-Control: max-age` (default one hour, never
+/// more than a day, `max-age=0`/`no-cache`/`no-store` disables it). Each identifier token still
+/// selects its key by `kid`; an unknown `kid` triggers one bounded refresh.
+#[derive(Debug, Default)]
+struct JwksCache {
+    entries: BTreeMap<String, JwksCacheEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct JwksCacheEntry {
+    document: Value,
+    expires_at: Instant,
+    refreshed_at: Instant,
+}
+
+impl JwksCache {
+    fn update(&mut self, url: &str, document: Value, ttl: StdDuration, now: Instant) {
+        self.entries.retain(|_, entry| entry.expires_at > now);
+        if self.entries.len() >= GOOGLE_JWKS_MAX_ENTRIES && !self.entries.contains_key(url) {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            url.to_owned(),
+            JwksCacheEntry {
+                document,
+                expires_at: now + ttl,
+                refreshed_at: now,
+            },
+        );
+    }
+
+    /// True when a network refresh happened long enough ago that an unknown `kid` may be a real
+    /// rotation. A refresh that just happened is reused, so a hostile token cannot drive fetches.
+    fn may_refresh(&self, url: &str, now: Instant) -> bool {
+        self.entries.get(url).is_none_or(|entry| {
+            now.saturating_duration_since(entry.refreshed_at) >= GOOGLE_JWKS_FORCE_COOLDOWN
+        })
+    }
+}
+
+/// The two Google endpoints and the shared client/cache. Production uses the fixed Google hosts;
+/// tests construct one with loopback endpoints.
+struct GoogleHttpTransport {
+    client: Result<reqwest::Client, GoogleTransportError>,
+    token_url: String,
+    jwks_url: String,
+    cache: tokio::sync::Mutex<JwksCache>,
+    /// Serialises cache misses so a burst of callbacks performs one JWKS fetch.
+    fetch: tokio::sync::Mutex<()>,
+}
+
+impl std::fmt::Debug for GoogleHttpTransport {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GoogleHttpTransport")
+            .field("client", &self.client.is_ok())
+            .field("token_url", &self.token_url)
+            .field("jwks_url", &self.jwks_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoogleHttpTransport {
+    /// The production transport (fixed Google endpoints, platform HTTP policy).
+    fn production() -> Self {
+        Self {
+            client: build_google_client(GOOGLE_REQUEST_TIMEOUT),
+            token_url: GOOGLE_TOKEN_URL.to_owned(),
+            jwks_url: GOOGLE_JWKS_URL.to_owned(),
+            cache: tokio::sync::Mutex::new(JwksCache::default()),
+            fetch: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Test seam: a transport over loopback endpoints and a shorter timeout.
+    #[cfg(test)]
+    fn for_test(token_url: &str, jwks_url: &str, timeout: StdDuration) -> Self {
+        Self {
+            client: build_google_client(timeout),
+            token_url: token_url.to_owned(),
+            jwks_url: jwks_url.to_owned(),
+            cache: tokio::sync::Mutex::new(JwksCache::default()),
+            fetch: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// `exchangeCode` (`googleOAuth.ts:125-153`): the authorization-code + PKCE form POST.
+    async fn exchange_code(
+        &self,
+        code: &str,
+        verifier: &str,
+        client_id: &str,
+        client_secret: &str,
+        redirect_uri: &str,
+    ) -> Result<String, GoogleTransportError> {
+        let client = self.client.as_ref().map_err(|error| *error)?;
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("code", code)
+            .append_pair("client_id", client_id)
+            .append_pair("client_secret", client_secret)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code_verifier", verifier)
+            .finish();
+        let response = client
+            .post(self.token_url.as_str())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("accept", "application/json")
+            .body(form)
+            .send()
+            .await
+            .map_err(|_| GoogleTransportError::Transport)?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            // Never read or store the OAuth error body (`error_description` can echo request data).
+            return Err(GoogleTransportError::Provider);
+        }
+        let body = read_google_body(response, GOOGLE_TOKEN_MAX_BYTES).await?;
+        let payload: Value =
+            serde_json::from_slice(&body).map_err(|_| GoogleTransportError::Malformed)?;
+        // Google normally uses a non-2xx status for OAuth errors; an error object on a 200 is
+        // still not a token response and is reduced to the same neutral variant.
+        if payload.get("error").is_some() {
+            return Err(GoogleTransportError::Provider);
+        }
+        payload
+            .get("id_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .ok_or(GoogleTransportError::TokenResponse)
+    }
+
+    /// The JWKS document, served from the cache while its `Cache-Control` lifetime holds.
+    async fn fetch_jwks(&self, force: bool) -> Result<Value, GoogleTransportError> {
+        let now = Instant::now();
+        if let Some(document) = self.cached_jwks(now, force).await {
+            return Ok(document);
+        }
+        let _coordinator = self.fetch.lock().await;
+        let now = Instant::now();
+        if let Some(document) = self.cached_jwks(now, force).await {
+            return Ok(document);
+        }
+        let client = self.client.as_ref().map_err(|error| *error)?;
+        let response = client
+            .get(self.jwks_url.as_str())
+            .header("accept", "application/json")
+            .send()
+            .await
+            .map_err(|_| GoogleTransportError::Transport)?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(GoogleTransportError::Provider);
+        }
+        let cache_control = response
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = read_google_body(response, GOOGLE_JWKS_MAX_BYTES).await?;
+        let document: Value =
+            serde_json::from_slice(&body).map_err(|_| GoogleTransportError::Malformed)?;
+        if !document
+            .get("keys")
+            .and_then(Value::as_array)
+            .is_some_and(|keys| !keys.is_empty())
+        {
+            return Err(GoogleTransportError::Malformed);
+        }
+        let ttl = google_jwks_ttl(cache_control.as_deref());
+        self.cache.lock().await.update(
+            self.jwks_url.as_str(),
+            document.clone(),
+            ttl,
+            Instant::now(),
+        );
+        Ok(document)
+    }
+
+    async fn cached_jwks(&self, now: Instant, force: bool) -> Option<Value> {
+        let cache = self.cache.lock().await;
+        let entry = cache.entries.get(self.jwks_url.as_str())?;
+        if force {
+            let may_refresh =
+                now.saturating_duration_since(entry.refreshed_at) >= GOOGLE_JWKS_FORCE_COOLDOWN;
+            // A forced lookup fetches only when the cooldown allows it; otherwise the cached
+            // document is served and no request is made.
+            (!may_refresh).then(|| entry.document.clone())
+        } else {
+            (entry.expires_at > now).then(|| entry.document.clone())
+        }
+    }
+
+    /// The certificate document for one identifier token. A `kid` missing from a fresh document
+    /// triggers one cache-bypassing refresh (Google rotates signing keys), bounded by the cooldown
+    /// so an arbitrary token cannot drive the endpoint.
+    async fn jwks_for_kid(&self, kid: Option<&str>) -> Result<Value, GoogleTransportError> {
+        let document = self.fetch_jwks(false).await?;
+        let Some(kid) = kid else {
+            return Ok(document);
+        };
+        if select_jwk_pem(&document, Some(kid)).is_some() {
+            return Ok(document);
+        }
+        if !self
+            .cache
+            .lock()
+            .await
+            .may_refresh(self.jwks_url.as_str(), Instant::now())
+        {
+            return Ok(document);
+        }
+        self.fetch_jwks(true).await
+    }
+}
+
+/// The platform outbound-client policy: rustls, a connect timeout, a total timeout, no redirects
+/// (Google never redirects these endpoints; following one would let a compromised DNS answer move
+/// the bearer credentials to another origin) and pooled idle connections. DNS is resolved by
+/// reqwest's async resolver (`GaiResolver` via `spawn_blocking`), never on the runtime thread.
+fn build_google_client(timeout: StdDuration) -> Result<reqwest::Client, GoogleTransportError> {
+    pg_mtls::install_crypto_provider();
+    reqwest::Client::builder()
+        .connect_timeout(timeout.min(GOOGLE_CONNECT_TIMEOUT))
+        .timeout(timeout)
+        .pool_idle_timeout(StdDuration::from_secs(90))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| GoogleTransportError::Transport)
+}
+
+/// Read a response body with a hard byte bound; a truncated or oversized body is malformed, never
+/// buffered without limit.
+async fn read_google_body(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, GoogleTransportError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(GoogleTransportError::Malformed);
+    }
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| GoogleTransportError::Transport)?;
+        if body.len().saturating_add(chunk.len()) > limit {
+            return Err(GoogleTransportError::Malformed);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// `createRemoteJWKSet`'s cache lifetime: the response `max-age`, capped at a day; no directive or
+/// an unusable one falls back to one hour. `no-store`/`no-cache`/`max-age=0` disables caching.
+fn google_jwks_ttl(cache_control: Option<&str>) -> StdDuration {
+    let Some(header) = cache_control else {
+        return GOOGLE_JWKS_DEFAULT_TTL;
+    };
+    let lower = header.to_ascii_lowercase();
+    let mut ttl = GOOGLE_JWKS_DEFAULT_TTL;
+    for directive in lower.split(',') {
+        let directive = directive.trim();
+        if matches!(directive, "no-store" | "no-cache") {
+            return StdDuration::ZERO;
+        }
+        if let Some(value) = directive.strip_prefix("max-age=") {
+            if let Ok(seconds) = value.trim().parse::<u64>() {
+                ttl = StdDuration::from_secs(seconds).min(GOOGLE_JWKS_MAX_TTL);
+            }
+        }
+    }
+    ttl
+}
+
+/// The process-wide Google transport (one client and one certificate cache, like the module-level
+/// `createRemoteJWKSet` in TypeScript).
+static GOOGLE_TRANSPORT: OnceLock<GoogleHttpTransport> = OnceLock::new();
+
+fn google_transport() -> &'static GoogleHttpTransport {
+    GOOGLE_TRANSPORT.get_or_init(GoogleHttpTransport::production)
+}
+
+/// `googleOAuth.ts:284-291`: the authorization-code + PKCE exchange.
 async fn exchange_google_code(
     code: &str,
     verifier: &str,
@@ -4603,13 +4988,23 @@ async fn exchange_google_code(
     client_secret: &str,
     redirect_uri: &str,
 ) -> Result<String, GoogleTransportError> {
-    let _ = (code, verifier, client_id, client_secret, redirect_uri);
-    Err(GoogleTransportError::Unavailable)
+    google_transport()
+        .exchange_code(code, verifier, client_id, client_secret, redirect_uri)
+        .await
 }
 
-/// The JWKS document fetch (`createRemoteJWKSet`). See [`exchange_google_code`].
-async fn fetch_google_jwks() -> Result<Value, GoogleTransportError> {
-    Err(GoogleTransportError::Unavailable)
+/// The certificate document for the identifier token's `kid` (`jwtVerify` against
+/// `createRemoteJWKSet`).
+async fn fetch_google_jwks_for_kid(kid: Option<&str>) -> Result<Value, GoogleTransportError> {
+    google_transport().jwks_for_kid(kid).await
+}
+
+/// The `kid` of an identifier token header (unverified; only selects the JWKS key).
+fn google_jwt_kid(id_token: &str) -> Option<String> {
+    let header = id_token.split('.').next()?;
+    let bytes = b64url::decode(header)?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("kid").and_then(Value::as_str).map(str::to_owned)
 }
 
 /// `jwtVerify` against the JWKS document plus the Google claim checks.
@@ -4690,6 +5085,21 @@ pub(crate) fn verify_google_id_token(
             .and_then(Value::as_str)
             .map(str::to_owned),
     })
+}
+
+/// `handleGoogleCallback`'s identity gate (`googleOAuth.ts:297-302`): a verified e-mail address and,
+/// when configured, the hosted-domain restriction. The error code is the TypeScript `errorCode`.
+pub(crate) fn google_identity_error(
+    claims: &GoogleClaims,
+    hosted_domain: &str,
+) -> Option<&'static str> {
+    if !claims.email_verified {
+        return Some("GOOGLE_EMAIL_NOT_VERIFIED");
+    }
+    if !hosted_domain.is_empty() && claims.hosted_domain.as_deref() != Some(hosted_domain) {
+        return Some("GOOGLE_DOMAIN_NOT_ALLOWED");
+    }
+    None
 }
 
 /// Pick the JWKS key (by `kid` when the header names one) and convert it to a PEM public key.
@@ -4813,6 +5223,8 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use serde_json::json;
+    use std::sync::Mutex;
+    use std::time::{Duration as StdDuration, Instant};
 
     const PUBLIC_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvake2ArcwrLM8/hQJybE\nsVlZCT1R3W7UuulGlAdUA4IpVW/llDAfnwwZ5L65EdsXdPu6exkAPb9JuRVo5jGX\n96Y1j9SOTrnn0I7v3T5uVCJF0qkNXUAbjZ9Atg6JdjzAGdyX0thGoRXe0HafkWAC\nfrp6mC0b1Oc5co+y7wCJ3YiGq5KA2I1B0oF1E4+Ur4vfrFglwlgMDEPMzwlcwnGO\nwbDJrPVnuGq2bItCXRXXX5pRPN2nKHIdUJ//VixNAIG25GPfo7JjY2N/1hlykjlC\nYHnjGf5Jp3yLIkCWdH29/Anbx/Na7ADA+pNqwFmITotXIv+4vnSrkvbukzrHrB/Z\nrwIDAQAB\n-----END PUBLIC KEY-----\n";
 
@@ -4868,17 +5280,23 @@ mod tests {
         );
     }
 
-    #[test]
-    fn throttle_keys_lock_and_clear() {
+    use pg_redis::auth_state::MemoryAuthStateStore;
+
+    #[tokio::test]
+    async fn throttle_keys_lock_and_clear() {
+        let store = MemoryAuthStateStore::new(100);
         let scope = "test-login-pair";
         let value = "user@example.com|203.0.113.9";
-        clear_failures(scope, value);
         for _ in 0..4 {
-            record_failure(scope, value, LOGIN_PAIR_POLICY);
+            record_failure(&store, scope, value, LOGIN_PAIR_POLICY).await;
         }
-        assert!(assert_scope_not_throttled(scope, value).is_ok());
-        record_failure(scope, value, LOGIN_PAIR_POLICY);
-        let error = assert_scope_not_throttled(scope, value).expect_err("locked");
+        assert!(assert_scope_not_throttled(&store, scope, value)
+            .await
+            .is_ok());
+        record_failure(&store, scope, value, LOGIN_PAIR_POLICY).await;
+        let error = assert_scope_not_throttled(&store, scope, value)
+            .await
+            .expect_err("locked");
         assert_eq!(error.status, 429);
         assert_eq!(error.code, "AUTH_THROTTLED");
         let retry = error
@@ -4888,22 +5306,64 @@ mod tests {
             .and_then(Value::as_i64)
             .unwrap_or_default();
         assert!(retry > 0 && retry <= 900, "retryAfterSeconds={retry}");
-        clear_failures(scope, value);
-        assert!(assert_scope_not_throttled(scope, value).is_ok());
+        clear_failures(&store, scope, value).await;
+        assert!(assert_scope_not_throttled(&store, scope, value)
+            .await
+            .is_ok());
         // The key format is the shared one.
         assert!(auth_lock_key(scope, value).starts_with("pgauth:test-login-pair:"));
     }
 
-    #[test]
-    fn login_is_blocked_by_the_identifier_ceiling() {
+    #[tokio::test]
+    async fn login_is_blocked_by_the_identifier_ceiling() {
+        let store = MemoryAuthStateStore::new(100);
         let identifier = "ceiling@example.com";
-        clear_failures("login-id", identifier);
         for _ in 0..50 {
-            record_failure("login-id", identifier, LOGIN_IDENTIFIER_POLICY);
+            record_failure(&store, "login-id", identifier, LOGIN_IDENTIFIER_POLICY).await;
         }
-        let error = assert_login_allowed(identifier, Some("198.51.100.7")).expect_err("ceiling");
+        let error = assert_login_allowed(&store, identifier, Some("198.51.100.7"))
+            .await
+            .expect_err("ceiling");
         assert_eq!(error.code, "AUTH_THROTTLED");
-        clear_failures("login-id", identifier);
+        clear_failures(&store, "login-id", identifier).await;
+        assert!(
+            assert_login_allowed(&store, identifier, Some("198.51.100.7"))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_lock_is_scoped_to_the_identifier_and_address_pair() {
+        let store = MemoryAuthStateStore::new(100);
+        let identifier = "pair@example.com";
+        for _ in 0..LOGIN_PAIR_POLICY.max_failures {
+            record_failure(
+                &store,
+                "login-pair",
+                &pair_value(identifier, Some("203.0.113.9")),
+                LOGIN_PAIR_POLICY,
+            )
+            .await;
+        }
+        // Another address is a different bucket, so the account is not locked for everyone.
+        assert!(
+            assert_login_allowed(&store, identifier, Some("198.51.100.7"))
+                .await
+                .is_ok()
+        );
+        assert!(
+            assert_login_allowed(&store, identifier, Some("203.0.113.9"))
+                .await
+                .is_err()
+        );
+        // A successful login clears only the identifier and the pair, not the per-address counter.
+        record_login_success(&store, identifier, Some("203.0.113.9")).await;
+        assert!(
+            assert_login_allowed(&store, identifier, Some("203.0.113.9"))
+                .await
+                .is_ok()
+        );
     }
 
     #[test]
@@ -5080,6 +5540,41 @@ mod tests {
     }
 
     #[test]
+    fn public_status_surfaces_secret_backed_configuration() {
+        let config = CommunicationConfig {
+            email_configured: true,
+            sms_configured: false,
+            google: GoogleSettings {
+                enabled: true,
+                client_id: "client".to_owned(),
+                client_secret: "secret".to_owned(),
+                redirect_uri: "https://merchant.example/auth/google/callback".to_owned(),
+                hosted_domain: String::new(),
+            },
+            policy: CommunicationPolicy {
+                sms_mode: "OFF".to_owned(),
+                sms_template_codes: Vec::new(),
+                staff_sms_fallback_when_email_missing: false,
+            },
+        };
+        let status = config.public_status();
+        assert_eq!(status["emailConfigured"], Value::Bool(true));
+        assert_eq!(status["smsConfigured"], Value::Bool(false));
+        assert_eq!(status["googleEnabled"], Value::Bool(true));
+        assert_eq!(status["registrationEnabled"], Value::Bool(true));
+        assert_eq!(status["passwordResetEnabled"], Value::Bool(true));
+        assert!(status["maintenance"].is_null());
+
+        let unconfigured = CommunicationConfig {
+            email_configured: false,
+            ..config
+        };
+        let status = unconfigured.public_status();
+        assert_eq!(status["registrationEnabled"], Value::Bool(false));
+        assert_eq!(status["maintenance"]["active"], Value::Bool(true));
+    }
+
+    #[test]
     fn google_id_token_verification_accepts_the_vector_and_refuses_tampering() {
         let now = at(1_700_000_100);
         let claims = verify_google_id_token(
@@ -5133,6 +5628,616 @@ mod tests {
             )
             .expect_err("signature"),
             GoogleTokenError::Signature
+        );
+    }
+
+    /* ------------------------------------------------------- google transport */
+
+    /// A fixed 1024-bit RSA test key (the key of `tests/golden-vectors/transforms.json`); it signs
+    /// the claim permutations the mock provider serves. Test-only, never used by the service.
+    const TEST_GOOGLE_PRIVATE_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIICdQIBADANBgkqhkiG9w0BAQEFAASCAl8wggJbAgEAAoGBAOg406S3FFHGGKF9\ncGUY9fplpM4lLVRNqzVrf9mfhdKcm9/0aJNoVoMZoF/RLltBoSTfd0omXX+u3hi8\nKZkfbBwJasHdIjEf/iiUmTAAeGCk6+dvHNXVV0y5l2w1TdhdpFBT5t4UMCawx4C5\nPesQ4Ph5agVBAYF74K7fkguTFZbHAgMBAAECgYAZN9qb/5nAS5/vIZ0sDWrg91rP\nXDAxAIJAOd1Xd8Bjn8g5qOQWZfVHJWhKH4BGPrlONMpSjhoHPKk3zG9EBqqJp/GN\n/xxFbnftAO9WQq4cSRIBgH2Qjbr4JDb4rJ8tZbYQqgeC4+wBJ/xPqZ32ej+1ei2u\nyNAEPM78G21WJF8gGQJBAPfDq0KBlzIPKMQWeQ8uGNQmk0WuLjUvpmO6DX+gGs0z\nwR3jvTu/ykcLwGCHdTZk6vaTpY1m2aQtlhPHxZ0QDbMCQQDv8Oa9XWzncjOd2i/o\n5VA53YQg1T2Au+xvSqbFzHVXDPHEFpdQ1cIZ5hCidxPTtylkXWhH2DLo4qcLHiKm\nFhCdAkB0ybr0gnluk063/4/Y4/W4KubIta36TBe2coDiY+m+SGMDX9JXU7RZgOSR\nm8hYd4F58WbcHFsC1KolcMlpm6OZAkBGiDk71zfJPW/g6h+FRct0hyJtCGIg8p0J\nBhfKM1UW9s4nB0EJ2RxKwq+HIpvoc4IuZ6rc27fzb5UNFpm22uudAkA0H6P507QS\nsXl+7YFRweNCEOW3yeJ9GUVbITrO8616U3I3kZIF1JEvyhwX0EH643WfpvAglUDc\ni96tQxSIijjJ\n-----END PRIVATE KEY-----\n";
+
+    const TEST_GOOGLE_JWKS_N: &str = "6DjTpLcUUcYYoX1wZRj1-mWkziUtVE2rNWt_2Z-F0pyb3_Rok2hWgxmgX9EuW0GhJN93SiZdf67eGLwpmR9sHAlqwd0iMR_-KJSZMAB4YKTr528c1dVXTLmXbDVN2F2kUFPm3hQwJrDHgLk96xDg-HlqBUEBgXvgrt-SC5MVlsc";
+
+    const TEST_GOOGLE_JWKS_E: &str = "AQAB";
+
+    #[derive(Clone, Debug)]
+    struct MockRequest {
+        method: String,
+        path: String,
+        headers: BTreeMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    impl MockRequest {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .get(&name.to_ascii_lowercase())
+                .map(String::as_str)
+        }
+
+        fn body_text(&self) -> String {
+            String::from_utf8_lossy(&self.body).into_owned()
+        }
+    }
+
+    struct MockReply {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: String,
+        delay: StdDuration,
+    }
+
+    impl MockReply {
+        fn json(status: u16, body: Value) -> Self {
+            Self {
+                status,
+                headers: vec![("content-type", "application/json".to_owned())],
+                body: body.to_string(),
+                delay: StdDuration::ZERO,
+            }
+        }
+
+        fn header(mut self, name: &'static str, value: &str) -> Self {
+            self.headers.push((name, value.to_owned()));
+            self
+        }
+
+        fn after(mut self, delay: StdDuration) -> Self {
+            self.delay = delay;
+            self
+        }
+    }
+
+    /// A minimal HTTP/1.1 loopback server: one request per connection, `Connection: close`. It
+    /// exercises the real `reqwest` transport without a network or an ntex system.
+    struct MockServer {
+        base_url: String,
+        requests: std::sync::Arc<Mutex<Vec<MockRequest>>>,
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        handle: Option<tokio::task::JoinHandle<()>>,
+    }
+
+    impl MockServer {
+        async fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&MockRequest) -> MockReply + Send + Sync + 'static,
+        {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .expect("bind mock provider");
+            let address = listener.local_addr().expect("mock address");
+            let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let recorded = std::sync::Arc::clone(&requests);
+            let handler = std::sync::Arc::new(handler);
+            let (shutdown, mut receiver) = tokio::sync::oneshot::channel();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let accepted = tokio::select! {
+                        _ = &mut receiver => break,
+                        accepted = listener.accept() => accepted,
+                    };
+                    let Ok((mut socket, _)) = accepted else {
+                        continue;
+                    };
+                    let handler = std::sync::Arc::clone(&handler);
+                    let recorded = std::sync::Arc::clone(&recorded);
+                    tokio::spawn(async move {
+                        let Some(request) = read_mock_request(&mut socket).await else {
+                            return;
+                        };
+                        recorded
+                            .lock()
+                            .expect("recorded requests")
+                            .push(request.clone());
+                        let reply = handler(&request);
+                        if !reply.delay.is_zero() {
+                            tokio::time::sleep(reply.delay).await;
+                        }
+                        let _ = write_mock_reply(&mut socket, &reply).await;
+                    });
+                }
+            });
+            Self {
+                base_url: format!("http://{address}"),
+                requests,
+                shutdown: Some(shutdown),
+                handle: Some(handle),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("{}{path}", self.base_url)
+        }
+
+        fn requests(&self) -> Vec<MockRequest> {
+            self.requests.lock().expect("recorded requests").clone()
+        }
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            if let Some(shutdown) = self.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            if let Some(handle) = self.handle.take() {
+                handle.abort();
+            }
+        }
+    }
+
+    async fn read_mock_request(socket: &mut tokio::net::TcpStream) -> Option<MockRequest> {
+        use tokio::io::AsyncReadExt;
+
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let read = socket.read(&mut chunk).await.ok()?;
+            if read == 0 {
+                return None;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Some(position) = buffer
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n".as_slice())
+            {
+                break position;
+            }
+            if buffer.len() > 64 * 1024 {
+                return None;
+            }
+        };
+        let header_text = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+        let mut lines = header_text.split("\r\n");
+        let request_line = lines.next()?;
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next()?.to_owned();
+        let path = parts.next()?.to_owned();
+        let mut headers = BTreeMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+            }
+        }
+        let content_length = headers
+            .get("content-length")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = buffer.get(header_end + 4..).unwrap_or_default().to_vec();
+        while body.len() < content_length {
+            let read = socket.read(&mut chunk).await.ok()?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
+        }
+        body.truncate(content_length);
+        Some(MockRequest {
+            method,
+            path,
+            headers,
+            body,
+        })
+    }
+
+    async fn write_mock_reply(
+        socket: &mut tokio::net::TcpStream,
+        reply: &MockReply,
+    ) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let reason = match reply.status {
+            200 => "OK",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            404 => "Not Found",
+            500 => "Internal Server Error",
+            _ => "Response",
+        };
+        let mut head = format!(
+            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            reply.status,
+            reason,
+            reply.body.len()
+        );
+        for (name, value) in &reply.headers {
+            head.push_str(name);
+            head.push_str(": ");
+            head.push_str(value);
+            head.push_str("\r\n");
+        }
+        head.push_str("\r\n");
+        socket.write_all(head.as_bytes()).await?;
+        socket.write_all(reply.body.as_bytes()).await?;
+        socket.shutdown().await
+    }
+
+    fn test_google_jwks() -> Value {
+        json!({
+            "keys": [{
+                "kty": "RSA",
+                "alg": "RS256",
+                "use": "sig",
+                "kid": "test-key-1",
+                "n": TEST_GOOGLE_JWKS_N,
+                "e": TEST_GOOGLE_JWKS_E,
+            }]
+        })
+    }
+
+    fn test_google_claims(nonce: &str, expires_at: i64) -> Value {
+        json!({
+            "iss": "https://accounts.google.com",
+            "aud": GOOGLE_CLIENT_ID,
+            "sub": "google-subject-1",
+            "email": "User@Example.com",
+            "email_verified": true,
+            "hd": "example.com",
+            "nonce": nonce,
+            "iat": expires_at - 3600,
+            "exp": expires_at,
+        })
+    }
+
+    fn sign_google_token(payload: &Value, kid: &str) -> String {
+        let header = json!({ "alg": "RS256", "typ": "JWT", "kid": kid });
+        let header_bytes = serde_json::to_vec(&header).expect("header");
+        let payload_bytes = serde_json::to_vec(payload).expect("payload");
+        let header_b64 = b64url::encode(&header_bytes);
+        let payload_b64 = b64url::encode(&payload_bytes);
+        let signing_input = format!("{header_b64}.{payload_b64}");
+        let signature = pg_crypto::rsa_sha256_sign(
+            TEST_GOOGLE_PRIVATE_PEM.as_bytes(),
+            signing_input.as_bytes(),
+            pg_crypto::OutputEncoding::Base64,
+        )
+        .expect("sign test token");
+        let raw = pg_crypto::decode_base64_strict(&signature).expect("decode signature");
+        format!("{signing_input}.{}", b64url::encode(&raw))
+    }
+
+    #[tokio::test]
+    async fn google_transport_exchanges_the_code_and_verifies_the_token() {
+        let nonce = "nonce-round-trip";
+        let now = at(1_700_000_100);
+        let id_token = sign_google_token(
+            &test_google_claims(nonce, now.timestamp() + 3_600),
+            "test-key-1",
+        );
+        let served_token = id_token.clone();
+        let server = MockServer::start(move |request| match request.path.as_str() {
+            "/token" => MockReply::json(
+                200,
+                json!({ "id_token": served_token, "token_type": "Bearer", "expires_in": 3599 }),
+            ),
+            "/certs" => MockReply::json(200, test_google_jwks())
+                .header("cache-control", "public, max-age=3600, must-revalidate"),
+            _ => MockReply::json(404, json!({ "error": "not_found" })),
+        })
+        .await;
+        let transport = GoogleHttpTransport::for_test(
+            &server.url("/token"),
+            &server.url("/certs"),
+            StdDuration::from_secs(2),
+        );
+
+        let exchanged = transport
+            .exchange_code(
+                "auth-code-1",
+                "pkce-verifier-1",
+                GOOGLE_CLIENT_ID,
+                "client-secret-1",
+                "https://merchant.example/auth/google/callback",
+            )
+            .await
+            .expect("token exchange");
+        assert_eq!(exchanged, id_token);
+
+        let jwt_kid = google_jwt_kid(&exchanged);
+        let jwks = transport
+            .jwks_for_kid(jwt_kid.as_deref())
+            .await
+            .expect("jwks");
+        let claims = verify_google_id_token(&exchanged, &jwks, GOOGLE_CLIENT_ID, nonce, now)
+            .expect("verified id token");
+        assert_eq!(claims.sub, "google-subject-1");
+        assert_eq!(claims.email, "user@example.com");
+        assert!(claims.email_verified);
+        assert_eq!(claims.hosted_domain.as_deref(), Some("example.com"));
+        assert_eq!(google_identity_error(&claims, ""), None);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        let token_request = &requests[0];
+        assert_eq!(token_request.method, "POST");
+        assert_eq!(token_request.path, "/token");
+        assert_eq!(
+            token_request.header("content-type"),
+            Some("application/x-www-form-urlencoded")
+        );
+        let form = token_request.body_text();
+        for field in [
+            "code=auth-code-1",
+            "client_id=client-123.apps.googleusercontent.com",
+            "client_secret=client-secret-1",
+            "grant_type=authorization_code",
+            "code_verifier=pkce-verifier-1",
+            "redirect_uri=https%3A%2F%2Fmerchant.example%2Fauth%2Fgoogle%2Fcallback",
+        ] {
+            assert!(form.contains(field), "token form is missing {field}");
+        }
+        assert_eq!(requests[1].method, "GET");
+        assert_eq!(requests[1].path, "/certs");
+        assert_eq!(requests[1].header("accept"), Some("application/json"));
+    }
+
+    #[tokio::test]
+    async fn google_jwks_cache_honours_cache_control_and_rotates_by_kid() {
+        let server = MockServer::start(|request| match request.path.as_str() {
+            "/certs" => MockReply::json(200, test_google_jwks())
+                .header("cache-control", "public, max-age=3600"),
+            _ => MockReply::json(404, json!({ "error": "not_found" })),
+        })
+        .await;
+        let transport = GoogleHttpTransport::for_test(
+            &server.url("/token"),
+            &server.url("/certs"),
+            StdDuration::from_secs(2),
+        );
+
+        let first = transport.fetch_jwks(false).await.expect("first fetch");
+        let second = transport.fetch_jwks(false).await.expect("cached fetch");
+        assert_eq!(first, second);
+        assert_eq!(server.requests().len(), 1, "a fresh document is reused");
+
+        // Pretend the cached document is old enough for the rotation cooldown; an unknown kid then
+        // forces exactly one refresh.
+        {
+            let mut cache = transport.cache.lock().await;
+            let entry = cache
+                .entries
+                .get_mut(&transport.jwks_url)
+                .expect("cached entry");
+            entry.refreshed_at = Instant::now() - StdDuration::from_secs(60);
+        }
+        let _ = transport
+            .jwks_for_kid(Some("rotated-key-2"))
+            .await
+            .expect("rotated fetch");
+        assert_eq!(server.requests().len(), 2, "an unknown kid refreshes once");
+
+        // The refresh that just happened protects against a token that keeps naming an unknown kid.
+        let _ = transport
+            .jwks_for_kid(Some("rotated-key-2"))
+            .await
+            .expect("cooldown");
+        assert_eq!(
+            server.requests().len(),
+            2,
+            "the cooldown prevents a refetch"
+        );
+    }
+
+    #[tokio::test]
+    async fn google_jwks_cache_can_be_disabled_by_cache_control() {
+        let server = MockServer::start(|request| match request.path.as_str() {
+            "/certs" => {
+                MockReply::json(200, test_google_jwks()).header("cache-control", "no-cache")
+            }
+            _ => MockReply::json(404, json!({ "error": "not_found" })),
+        })
+        .await;
+        let transport = GoogleHttpTransport::for_test(
+            &server.url("/token"),
+            &server.url("/certs"),
+            StdDuration::from_secs(2),
+        );
+        transport.fetch_jwks(false).await.expect("first fetch");
+        transport.fetch_jwks(false).await.expect("second fetch");
+        assert_eq!(server.requests().len(), 2, "no-cache is honoured");
+    }
+
+    #[tokio::test]
+    async fn google_provider_error_is_neutral_and_leaks_nothing() {
+        let server = MockServer::start(|_| {
+            MockReply::json(
+                400,
+                json!({
+                    "error": "invalid_grant",
+                    "error_description": "Bad Request: code_verifier does not match for auth-code-secret",
+                }),
+            )
+        })
+        .await;
+        let transport = GoogleHttpTransport::for_test(
+            &server.url("/token"),
+            &server.url("/certs"),
+            StdDuration::from_secs(2),
+        );
+        let error = transport
+            .exchange_code(
+                "auth-code-secret",
+                "pkce-verifier-secret",
+                GOOGLE_CLIENT_ID,
+                "client-secret-value",
+                "https://merchant.example/auth/google/callback",
+            )
+            .await
+            .expect_err("provider error");
+        assert_eq!(error, GoogleTransportError::Provider);
+        assert_eq!(google_exchange_error_code(error), "GOOGLE_TOKEN_INVALID");
+        let rendered = format!("{error:?}");
+        for secret in [
+            "invalid_grant",
+            "code_verifier",
+            "auth-code-secret",
+            "pkce-verifier-secret",
+            "client-secret-value",
+        ] {
+            assert!(!rendered.contains(secret), "error leaked {secret}");
+        }
+
+        // A 200 response that is not a token response follows `exchangeCode`'s
+        // "Google token response has no id_token" path.
+        let malformed =
+            MockServer::start(|_| MockReply::json(200, json!({ "token_type": "Bearer" }))).await;
+        let transport = GoogleHttpTransport::for_test(
+            &malformed.url("/token"),
+            &malformed.url("/certs"),
+            StdDuration::from_secs(2),
+        );
+        let error = transport
+            .exchange_code("code", "verifier", "client", "secret", "https://app/cb")
+            .await
+            .expect_err("missing id_token");
+        assert_eq!(error, GoogleTransportError::TokenResponse);
+        assert_eq!(google_exchange_error_code(error), "GOOGLE_TOKEN_INVALID");
+
+        // An OAuth error object on a 200 is still not a token, and the description is not kept.
+        let error_payload = MockServer::start(|_| {
+            MockReply::json(
+                200,
+                json!({
+                    "error": "invalid_grant",
+                    "error_description": "detail that must not leak",
+                }),
+            )
+        })
+        .await;
+        let transport = GoogleHttpTransport::for_test(
+            &error_payload.url("/token"),
+            &error_payload.url("/certs"),
+            StdDuration::from_secs(2),
+        );
+        let error = transport
+            .exchange_code("code", "verifier", "client", "secret", "https://app/cb")
+            .await
+            .expect_err("oauth error payload");
+        assert_eq!(error, GoogleTransportError::Provider);
+        assert_eq!(google_exchange_error_code(error), "GOOGLE_TOKEN_INVALID");
+        assert!(!format!("{error:?}").contains("must not leak"));
+
+        // Invalid JSON is a serde error in TypeScript, not an exchange error.
+        let invalid_json = MockServer::start(|_| MockReply {
+            status: 200,
+            headers: vec![("content-type", "application/json".to_owned())],
+            body: "not json".to_owned(),
+            delay: StdDuration::ZERO,
+        })
+        .await;
+        let transport = GoogleHttpTransport::for_test(
+            &invalid_json.url("/token"),
+            &invalid_json.url("/certs"),
+            StdDuration::from_secs(2),
+        );
+        let error = transport
+            .exchange_code("code", "verifier", "client", "secret", "https://app/cb")
+            .await
+            .expect_err("invalid json");
+        assert_eq!(error, GoogleTransportError::Malformed);
+        assert_eq!(google_exchange_error_code(error), "GOOGLE_LOGIN_FAILED");
+    }
+
+    #[tokio::test]
+    async fn google_transport_timeout_is_a_transport_error() {
+        let server = MockServer::start(|_| {
+            MockReply::json(200, json!({ "id_token": "late" })).after(StdDuration::from_millis(500))
+        })
+        .await;
+        let transport = GoogleHttpTransport::for_test(
+            &server.url("/token"),
+            &server.url("/certs"),
+            StdDuration::from_millis(100),
+        );
+        assert_eq!(
+            transport
+                .exchange_code("code", "verifier", "client", "secret", "https://app/cb")
+                .await
+                .expect_err("timeout"),
+            GoogleTransportError::Transport
+        );
+        assert_eq!(
+            google_exchange_error_code(GoogleTransportError::Transport),
+            "GOOGLE_LOGIN_FAILED"
+        );
+    }
+
+    #[test]
+    fn google_unverified_email_is_refused_by_the_identity_gate() {
+        let now = at(1_700_000_100);
+        let mut payload = test_google_claims("nonce-unverified", now.timestamp() + 3_600);
+        payload["email_verified"] = Value::Bool(false);
+        let token = sign_google_token(&payload, "test-key-1");
+        let claims = verify_google_id_token(
+            &token,
+            &test_google_jwks(),
+            GOOGLE_CLIENT_ID,
+            "nonce-unverified",
+            now,
+        )
+        .expect("signature is valid");
+        assert!(!claims.email_verified);
+        assert_eq!(
+            google_identity_error(&claims, ""),
+            Some("GOOGLE_EMAIL_NOT_VERIFIED")
+        );
+    }
+
+    #[test]
+    fn google_bad_signature_wrong_nonce_and_wrong_audience_are_distinct() {
+        let now = at(1_700_000_100);
+        let token = sign_google_token(
+            &test_google_claims("nonce-123", now.timestamp() + 3_600),
+            "test-key-1",
+        );
+        assert_eq!(
+            verify_google_id_token(&token, &test_google_jwks(), GOOGLE_CLIENT_ID, "other", now)
+                .expect_err("nonce"),
+            GoogleTokenError::Identity
+        );
+        assert_eq!(
+            verify_google_id_token(
+                &token,
+                &test_google_jwks(),
+                "other-client",
+                "nonce-123",
+                now
+            )
+            .expect_err("audience"),
+            GoogleTokenError::Claims
+        );
+        // The same JWT checked against a different key is a signature failure.
+        assert_eq!(
+            verify_google_id_token(&token, &google_jwks(), GOOGLE_CLIENT_ID, "nonce-123", now)
+                .expect_err("signature"),
+            GoogleTokenError::Signature
+        );
+        // A token without `kid` still selects the only RSA key.
+        assert!(select_jwk_pem(&test_google_jwks(), None).is_some());
+    }
+
+    #[test]
+    fn google_hosted_domain_gate_matches_the_ts_rule() {
+        let claims = GoogleClaims {
+            sub: "subject".to_owned(),
+            email: "user@example.com".to_owned(),
+            email_verified: true,
+            hosted_domain: Some("example.com".to_owned()),
+            name: None,
+        };
+        assert_eq!(google_identity_error(&claims, ""), None);
+        assert_eq!(google_identity_error(&claims, "example.com"), None);
+        assert_eq!(
+            google_identity_error(&claims, "other.example"),
+            Some("GOOGLE_DOMAIN_NOT_ALLOWED")
+        );
+        let personal = GoogleClaims {
+            hosted_domain: None,
+            ..claims
+        };
+        assert_eq!(
+            google_identity_error(&personal, "example.com"),
+            Some("GOOGLE_DOMAIN_NOT_ALLOWED")
         );
     }
 }

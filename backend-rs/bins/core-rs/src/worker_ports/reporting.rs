@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use pg_compliance::baseline::{build_context, render_xml, BaselineKind};
 use pg_compliance::context::{CanonicalReportContext, ReportContextReport};
 use pg_compliance::generator::{
@@ -71,6 +72,40 @@ pub struct SchemaBinding {
     pub id: Uuid,
     pub version: i32,
     pub status: String,
+}
+
+/// The row sources `buildCanonicalReportContext` loads for an attempt-level report
+/// (`ReportingRuleEvaluator.evaluate` → `PrismaReportingRuleSource.generateOutputs`).
+///
+/// A scheduled return is payload-driven and leaves every field empty, exactly like the worker. An
+/// attempt draft fills the attempt/merchant/wallet rows and the six `goaml.*` settings so the
+/// baseline STR/LTR writer sees the same `transactions[]` and institution block as TypeScript.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReportContextSources {
+    /// True for an attempt-level draft (`PAYMENT_ATTEMPT`), even when the attempt row is gone.
+    pub subject_report: bool,
+    /// `goaml.*` settings keyed by setting key.
+    pub settings: Map<String, Value>,
+    /// The `payment_attempts` row joined to merchant/rail/route/gateway (`loadAttempt`).
+    pub attempt: Option<Value>,
+    /// The `merchants` row (`loadMerchant`).
+    pub merchant: Option<Value>,
+    /// The settlement wallet (`loadWallet`).
+    pub wallet: Option<Value>,
+    /// The `aml_cases` row when the report names one (`loadAmlCase`).
+    pub aml_case: Option<Value>,
+}
+
+impl ReportContextSources {
+    /// True when the report is bound to a subject row rather than a payload section.
+    #[must_use]
+    pub fn has_subject_context(&self) -> bool {
+        self.subject_report
+            || self.attempt.is_some()
+            || self.merchant.is_some()
+            || self.wallet.is_some()
+            || self.aml_case.is_some()
+    }
 }
 
 /// Generates and stores the baseline outputs.
@@ -193,16 +228,23 @@ impl BaselineReportOutputGenerator {
         }))
     }
 
-    fn report_meta(input: &ReportGenerationInput<'_>) -> ReportContextReport {
+    fn report_meta(
+        input: &ReportGenerationInput<'_>,
+        due_at: Option<DateTime<Utc>>,
+    ) -> ReportContextReport {
         ReportContextReport {
             id: input.report_id.to_string(),
             report_type: input.report_type.to_owned(),
-            report_code: Some(input.report_code.to_owned()),
+            report_code: if input.report_code.is_empty() {
+                None
+            } else {
+                Some(input.report_code.to_owned())
+            },
             authority: input.authority.to_owned(),
             period_start: Some(input.period_start.to_rfc3339()),
             period_end: Some(input.period_end.to_rfc3339()),
             period_key: Some(input.period_key.to_owned()),
-            due_at: Some(input.due_at.to_rfc3339()),
+            due_at: due_at.map(|value| value.to_rfc3339()),
             required_output_formats: input
                 .required_output_formats
                 .iter()
@@ -211,8 +253,19 @@ impl BaselineReportOutputGenerator {
         }
     }
 
-    fn report_context(input: &ReportGenerationInput<'_>) -> CanonicalReportContext {
-        build_context(input.payload, Self::report_meta(input))
+    fn report_context(
+        input: &ReportGenerationInput<'_>,
+        sources: &ReportContextSources,
+        due_at: Option<DateTime<Utc>>,
+    ) -> Result<CanonicalReportContext, WorkerError> {
+        if sources.has_subject_context() {
+            return serde_json::from_value(Self::report_context_value(input, sources, due_at))
+                .map_err(|error| WorkerError::Failed(format!("report subject context: {error}")));
+        }
+        Ok(build_context(
+            input.payload,
+            Self::report_meta(input, due_at),
+        ))
     }
 
     /// The full `buildCanonicalReportContext` value the generic XML/DOCX renderers read.
@@ -220,16 +273,22 @@ impl BaselineReportOutputGenerator {
     /// A scheduled return is payload-driven: the worker has no attempt/merchant/wallet/AML row
     /// binding and no settings context, so the provisional institution defaults apply, exactly like
     /// the baseline writer. The section spread and the derived `aggregates.*Rows` arrays match the
-    /// TypeScript object.
-    fn report_context_value(input: &ReportGenerationInput<'_>) -> Value {
+    /// TypeScript object. An attempt draft supplies [`ReportContextSources`], so the baseline
+    /// STR/LTR writer receives the same `transactions[]` and `institution` block as
+    /// `buildCanonicalReportContext`.
+    fn report_context_value(
+        input: &ReportGenerationInput<'_>,
+        sources: &ReportContextSources,
+        due_at: Option<DateTime<Utc>>,
+    ) -> Value {
         pg_compliance::context::build_canonical_value(
-            &Self::report_meta(input),
+            &Self::report_meta(input, due_at),
             input.payload,
-            &Map::new(),
-            None,
-            None,
-            None,
-            None,
+            &sources.settings,
+            sources.attempt.as_ref(),
+            sources.merchant.as_ref(),
+            sources.wallet.as_ref(),
+            sources.aml_case.as_ref(),
         )
     }
 
@@ -694,6 +753,31 @@ fn render_docx_output(
 #[async_trait]
 impl ReportOutputGenerator for BaselineReportOutputGenerator {
     async fn generate(&self, input: &ReportGenerationInput<'_>) -> Result<(), WorkerError> {
+        self.generate_inner(input, &ReportContextSources::default(), Some(input.due_at))
+            .await
+    }
+}
+
+impl BaselineReportOutputGenerator {
+    /// Generates the outputs of an attempt-level draft (`ReportingRuleEvaluator` + `generateOutputs`).
+    ///
+    /// The canonical context is loaded from the attempt/merchant/wallet rows like
+    /// `buildCanonicalReportContext`; the report's `due_at` is `NULL` for a rule-triggered draft, so
+    /// the rendered `report.dueAt` is null exactly like TypeScript.
+    pub async fn generate_attempt_report(
+        &self,
+        input: &ReportGenerationInput<'_>,
+        sources: &ReportContextSources,
+    ) -> Result<(), WorkerError> {
+        self.generate_inner(input, sources, None).await
+    }
+
+    async fn generate_inner(
+        &self,
+        input: &ReportGenerationInput<'_>,
+        sources: &ReportContextSources,
+        due_at: Option<DateTime<Utc>>,
+    ) -> Result<(), WorkerError> {
         let formats: Vec<ReportOutputFormat> = if input.required_output_formats.is_empty() {
             vec![ReportOutputFormat::Xml]
         } else {
@@ -704,7 +788,7 @@ impl ReportOutputGenerator for BaselineReportOutputGenerator {
                 .collect()
         };
         let kind = BaselineKind::from_report_code(input.report_code);
-        let context = Self::report_context(input);
+        let context = Self::report_context(input, sources, due_at)?;
         // Built lazily: a baseline-only report never needs the full canonical value.
         let mut context_value: Option<Value> = None;
         for format in formats {
@@ -791,7 +875,9 @@ impl ReportOutputGenerator for BaselineReportOutputGenerator {
                     match render_custom_xml(
                         &artifacts,
                         &schema.status,
-                        context_value.get_or_insert_with(|| Self::report_context_value(input)),
+                        context_value.get_or_insert_with(|| {
+                            Self::report_context_value(input, sources, due_at)
+                        }),
                     ) {
                         Ok((xml, validation)) => {
                             let status = status_for(&schema, validation.valid);
@@ -903,7 +989,9 @@ impl ReportOutputGenerator for BaselineReportOutputGenerator {
                     match render_docx_output(
                         &artifacts,
                         &schema.status,
-                        context_value.get_or_insert_with(|| Self::report_context_value(input)),
+                        context_value.get_or_insert_with(|| {
+                            Self::report_context_value(input, sources, due_at)
+                        }),
                     ) {
                         Ok(rendered) => {
                             let status = status_for(&schema, rendered.issues.is_empty());

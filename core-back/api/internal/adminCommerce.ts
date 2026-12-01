@@ -21,9 +21,10 @@ import { Prisma } from "../../generated/prisma/client";
 import { client } from "../../prisma/client";
 import { ApiError, parseOrThrow } from "../../lib/error";
 import { buildListQuery, csv, listResponse } from "../../lib/listQuery";
-import { principalOf, requireAuthorities } from "../middleware/authDoubleCheck";
+import { principalOf, requireAuthorities, clientIp } from "../middleware/authDoubleCheck";
 import { actorFromRequest } from "../middleware/makerCheckerGuard";
 import { writeAudit } from "../../lib/audit/writeAudit";
+import { auditClientIdentity } from "../../lib/audit/edgeIdentity";
 import { APPROVAL_PENDING_STATES, approvalSubjectTypeVariants } from "../../lib/approvalQueue";
 import { hasMerchantFinancialAccess, hasSensitiveMerchantAccess } from "../../lib/merchantOps";
 import { loadAccountCheckpointSummary, loadLiveAccountBalances } from "../../lib/storageEngine/shardBalances";
@@ -33,6 +34,7 @@ import { Vault } from "../../engine/crypto/Vault";
 import { nationalIdHash } from "../../lib/joinRequestOnboarding";
 import { queueKybNotification } from "../../lib/kybNotifications";
 import { readKybRefreshPolicy } from "../../lib/kybReview";
+import { normalizeRedirectDomain } from "../../lib/redirectAllowlist";
 import { listAccountLines } from "./ledgerLines";
 
 const router = express.Router();
@@ -139,6 +141,22 @@ const hasPendingApproval = async (subjectType: string, subjectId: string): Promi
   return pending?.id ?? null;
 };
 
+/** S-SEC-05: the staff audit identity, including the verified edge CN and forwarded address. */
+const staffAudit = (request: Request): {
+  actorId: string;
+  role: string;
+  clientIp: string | null;
+  userAgent: string | null;
+} => {
+  const actor = actorFromRequest(request);
+  const identity = auditClientIdentity({
+    clientIp: clientIp(request),
+    userAgent: request.headers["user-agent"]?.toString(),
+    edgeCn: request.edgeCn,
+  });
+  return { actorId: actor.userId, role: actor.role, ...identity };
+};
+
 /** One approval request, audited in the same transaction. */
 const proposeChange = async (
   request: Request,
@@ -151,7 +169,7 @@ const proposeChange = async (
     payload: Record<string, unknown>;
   },
 ): Promise<{ id: string; state: string }> => {
-  const actor = actorFromRequest(request);
+  const actor = staffAudit(request);
   return client.$transaction(async (tx) => {
     const approval = await tx.approvalRequest.create({
       data: {
@@ -160,15 +178,14 @@ const proposeChange = async (
         payloadDiffJson: { action: input.action, ...input.payload, reason: input.reason } as Prisma.InputJsonValue,
         makerReason: input.reason,
         mode: "STANDARD",
-        makerUserId: actor.userId,
+        makerUserId: actor.actorId,
         state: "PENDING_REVIEW",
         expiresAt: new Date(Date.now() + APPROVAL_TTL_MS),
       },
     });
     await auditTx(tx, {
       data: {
-        actorId: actor.userId,
-        role: actor.role,
+        ...actor,
         action: `${input.action}_REQUESTED`,
         entityType: input.subjectType,
         entityId: input.subjectId,
@@ -198,11 +215,6 @@ const auditTx = async (
       afterJson: { ...(afterJson as Record<string, unknown>), ...(merchantId ? { merchantId } : {}) },
     } as never,
   });
-};
-
-const staffAudit = (request: Request) => {
-  const actor = actorFromRequest(request);
-  return { actorId: actor.userId, role: actor.role };
 };
 
 /* -------------------------------------------------------------------------- */
@@ -868,21 +880,7 @@ router.get("/applications/:id", async (request: Request, response: Response) => 
 });
 
 /** Accepts a bare hostname or an https origin and normalises it to lowercase. */
-const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$|^localhost$/;
-export const normalizeRedirectDomain = (raw: string): string => {
-  const value = raw.trim().toLowerCase();
-  if (HOSTNAME.test(value)) return value;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new ApiError(400, "REDIRECT_DOMAIN_INVALID", "A redirect domain must be a hostname or an https origin", { value: raw });
-  }
-  if (url.protocol !== "https:" || url.username || url.password || (url.pathname !== "/" && url.pathname !== "") || url.search || url.hash) {
-    throw new ApiError(400, "REDIRECT_DOMAIN_INVALID", "A redirect domain must be a hostname or an https origin", { value: raw });
-  }
-  return url.origin;
-};
+export { normalizeRedirectDomain };
 
 router.patch("/applications/:id", async (request: Request, response: Response) => {
   requireAuthorities(request, ["merchant:write"]);
@@ -1716,7 +1714,7 @@ router.post("/merchants/:id/revalidations", async (request: Request, response: R
       .strict(),
     request.body,
   );
-  const actor = actorFromRequest(request);
+  const actor = staffAudit(request);
   await loadOpenMerchant(id);
   const now = new Date();
   const policy = await readKybRefreshPolicy(client);
@@ -1750,7 +1748,7 @@ router.post("/merchants/:id/revalidations", async (request: Request, response: R
         reasonCode: body.reasonCode ?? "MERCHANT_REVALIDATION",
         message: body.message,
         status: "OPEN",
-        requestedById: actor.userId,
+        requestedById: actor.actorId,
         requestedAt: now,
         dueAt,
       },
@@ -1758,8 +1756,7 @@ router.post("/merchants/:id/revalidations", async (request: Request, response: R
     await tx.merchant.update({ where: { id }, data: { kybStatus: "PENDING" } });
     await auditTx(tx, {
       data: {
-        actorId: actor.userId,
-        role: actor.role,
+        ...actor,
         action: "KYB_REVALIDATION_REQUESTED",
         entityType: "KYB_REVALIDATION_REQUEST",
         entityId: row.id,

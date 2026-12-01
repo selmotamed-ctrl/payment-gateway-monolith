@@ -441,6 +441,39 @@ pub struct CompareField {
     pub extra: Map<String, Value>,
 }
 
+/// `sections[].columns` is polymorphic in the released schema: a `KPI_GRID` uses a number
+/// (2-3 cards per row) while a `DATA_TABLE` uses a column array.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SectionColumns {
+    Count(u32),
+    List(Vec<TableColumn>),
+}
+
+impl Default for SectionColumns {
+    fn default() -> Self {
+        Self::List(Vec::new())
+    }
+}
+
+impl SectionColumns {
+    #[must_use]
+    pub fn list(&self) -> &[TableColumn] {
+        match self {
+            Self::List(columns) => columns,
+            Self::Count(_) => &[],
+        }
+    }
+
+    #[must_use]
+    pub fn count(&self) -> Option<u32> {
+        match self {
+            Self::Count(count) => Some(*count),
+            Self::List(_) => None,
+        }
+    }
+}
+
 /// `sections[]` (every section type flattened into one struct, as the report engine treats it).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SectionSpec {
@@ -456,7 +489,7 @@ pub struct SectionSpec {
     #[serde(default)]
     pub cards: Vec<KpiCard>,
     #[serde(default)]
-    pub columns: Vec<TableColumn>,
+    pub columns: SectionColumns,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_field: Option<String>,
     #[serde(default)]

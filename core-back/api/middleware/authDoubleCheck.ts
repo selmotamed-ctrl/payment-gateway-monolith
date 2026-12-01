@@ -46,6 +46,8 @@ declare global {
   namespace Express {
     interface Request {
       principal?: Principal;
+      /** S-SEC-05: the verified mTLS CN of the edge that forwarded this request. */
+      edgeCn?: string;
     }
   }
 }

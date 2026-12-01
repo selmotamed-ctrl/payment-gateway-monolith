@@ -21,6 +21,7 @@ import { urlsMap } from "@/constants/urlsMap";
 import { areHelpPanelsVisible } from "@/constants/env";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 import { maskEmail } from "@/utils/privacy";
 import {
@@ -372,6 +373,13 @@ const MerchantDetailPage = dc(() => {
         };
         try {
             await navigator.clipboard.writeText(JSON.stringify(summary, null, 2));
+            void auditClientExport({
+                surface: "SUMMARY_COPY",
+                entityType: "MERCHANT",
+                entityId: entry.id,
+                format: "COPY",
+                recordCount: 1,
+            });
             showSnackBar({ type: "success", message: t("Merchant summary copied") });
         } catch {
             showSnackBar({ type: "error", message: t("Could not copy to the clipboard") });

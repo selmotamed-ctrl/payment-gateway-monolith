@@ -301,6 +301,7 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
         return Err(ApiError::new(404, "NOT_FOUND", "Route not found"));
     }
     if let Some(rest) = request.path.strip_prefix("/rails/") {
+        state.observe_rail_request();
         let mut parts = rest.splitn(2, '/');
         let gateway = parts.next().unwrap_or_default().to_owned();
         let rail_path = parts
@@ -354,10 +355,24 @@ pub async fn route(state: &AppState, request: &IncomingRequest) -> Result<AppRes
 }
 
 /// Builds the ntex `HttpResponse` for a routed request.
-pub async fn ntex_dispatch(req: HttpRequest, mut payload: web::types::Payload) -> HttpResponse {
-    let Some(state) = req.app_value::<AppState>() else {
+pub async fn ntex_dispatch(req: HttpRequest, payload: web::types::Payload) -> HttpResponse {
+    let started = std::time::Instant::now();
+    let Some(state) = req.app_value::<AppState>().cloned() else {
         return error_response(&ApiError::server_error());
     };
+    let response = dispatch_request(&state, req, payload).await;
+    state.metrics.observe(
+        response.status().as_u16(),
+        started.elapsed().as_secs_f64() * 1_000.0,
+    );
+    response
+}
+
+async fn dispatch_request(
+    state: &AppState,
+    req: HttpRequest,
+    mut payload: web::types::Payload,
+) -> HttpResponse {
     let peer = req.peer_addr().map(|address| address.ip());
     // The allowlist is a network boundary decided on the real peer, exactly like the TS
     // `peerAllowlist`: no forwarded header, trusted or not, can widen or narrow it.
@@ -421,6 +436,7 @@ pub async fn ntex_dispatch(req: HttpRequest, mut payload: web::types::Payload) -
         // TS destroys the socket before writing a response. ntex's safe API exposes the same
         // operation through the connection handle: `terminate` aborts the transport (the peer
         // observes an RST rather than a clean end of stream) and discards buffered output.
+        state.observe_socket_reset();
         if let Some(io) = req.io() {
             io.terminate();
         }

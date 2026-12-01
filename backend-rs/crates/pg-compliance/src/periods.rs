@@ -3,26 +3,48 @@
 //! Port of `core-back/engine/workers/regulatory/periods.ts` and
 //! `core-back/engine/workers/deadlines/businessTime.ts`.
 //!
-//! Boundaries are local midnights of `Africa/Tripoli` (`UTC+2`, no daylight saving since 2013),
-//! expressed as UTC instants; a period is the half-open range `[start, end)`. `chrono-tz` is not a
-//! dependency of this crate, so the fixed offset is used directly. If Libya ever reinstates DST,
-//! the offset must become a real time-zone lookup (recorded as an open question).
+//! Boundaries are local midnights evaluated through the full IANA time-zone database
+//! (`chrono-tz`), defaulting to `Africa/Tripoli` (DST-aware, including Libya's 2012–2013
+//! historical offset transitions). A period is the half-open UTC range `[start, end)`.
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Offset, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, NaiveTime,
+    Offset, TimeZone, Utc,
+};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
-/// `DEFAULT_BUSINESS_TIME_ZONE`.
+/// `DEFAULT_BUSINESS_TIME_ZONE` (`core-back/engine/workers/deadlines/businessTime.ts:7`).
 pub const DEFAULT_BUSINESS_TIME_ZONE: &str = "Africa/Tripoli";
-/// `Africa/Tripoli` is `UTC+2` with no daylight saving.
+/// Default IANA [`Tz`] (`Africa/Tripoli`).
+pub const DEFAULT_TIME_ZONE: Tz = chrono_tz::Africa::Tripoli;
+/// Current standard UTC offset of `Africa/Tripoli` (`UTC+2`, retained for compatibility).
 pub const LIBYA_UTC_OFFSET_SECONDS: i32 = 2 * 60 * 60;
 /// The most periods a single `closed_periods` call may return.
 pub const MAX_PERIODS: usize = 120;
 
-/// `ReturnPeriod`.
+/// Error returned when an IANA time-zone identifier cannot be parsed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("invalid IANA time zone \"{0}\"")]
+pub struct InvalidTimeZoneError(pub String);
+
+/// Parses any valid IANA time-zone identifier via [`chrono_tz::Tz`].
+pub fn parse_time_zone(time_zone: &str) -> Result<Tz, InvalidTimeZoneError> {
+    let trimmed = time_zone.trim();
+    if trimmed.is_empty() {
+        return Err(InvalidTimeZoneError(time_zone.to_owned()));
+    }
+    trimmed
+        .parse::<Tz>()
+        .map_err(|_| InvalidTimeZoneError(time_zone.to_owned()))
+}
+
+/// `ReturnPeriod` (`core-back/engine/workers/regulatory/periods.ts:7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReturnPeriod {
@@ -53,7 +75,8 @@ impl ReturnPeriod {
     }
 }
 
-/// `ReportPeriod` — the stable key and its UTC bounds.
+/// `ReportPeriod` — the stable key and its UTC bounds
+/// (`core-back/engine/workers/regulatory/periods.ts:9`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportPeriod {
     /// `2026-10`, `2026-Q3`, `2026`, or `2026-11-04` for a business-day batch.
@@ -62,7 +85,8 @@ pub struct ReportPeriod {
     pub end: DateTime<Utc>,
 }
 
-/// The `Africa/Tripoli` offset.
+/// The current standard `Africa/Tripoli` fixed offset (`UTC+2`), retained for backward
+/// compatibility; period calculations use DST-aware [`chrono_tz::Tz`] directly.
 #[must_use]
 pub fn libya_offset() -> FixedOffset {
     FixedOffset::east_opt(LIBYA_UTC_OFFSET_SECONDS).unwrap_or_else(|| Utc.fix())
@@ -72,6 +96,33 @@ fn parse_date(date: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
 }
 
+/// Resolves a local wall-clock instant in `tz` to UTC.
+///
+/// On a fall-back overlap (`Ambiguous`), returns the earliest (first) occurrence. On a
+/// spring-forward gap (`None`, e.g. a zone whose DST transition occurs at midnight), advances by
+/// minutes to the first valid local instant on that wall clock.
+fn resolve_local_datetime(naive: NaiveDateTime, tz: Tz) -> Option<DateTime<Utc>> {
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
+        LocalResult::Ambiguous(earliest, _latest) => Some(earliest.with_timezone(&Utc)),
+        LocalResult::None => {
+            for offset_minutes in 1..=180_i64 {
+                let candidate = naive.checked_add_signed(Duration::minutes(offset_minutes))?;
+                match tz.from_local_datetime(&candidate) {
+                    LocalResult::Single(dt) => return Some(dt.with_timezone(&Utc)),
+                    LocalResult::Ambiguous(earliest, _) => {
+                        return Some(earliest.with_timezone(&Utc));
+                    }
+                    LocalResult::None => continue,
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:addLocalDays`.
+///
 /// `YYYY-MM-DD` plus `days` calendar days (negative allowed).
 #[must_use]
 pub fn add_local_days(date: &str, days: i64) -> Option<String> {
@@ -80,30 +131,49 @@ pub fn add_local_days(date: &str, days: i64) -> Option<String> {
     Some(shifted.format("%Y-%m-%d").to_string())
 }
 
-/// The UTC instant at which local day `date` starts.
+/// Port of `core-back/engine/workers/regulatory/periods.ts:startOfLocalDay` for an explicit
+/// IANA [`Tz`].
+///
+/// The UTC instant at which local day `date` starts in `tz`.
+#[must_use]
+pub fn start_of_local_day_in(date: &str, tz: Tz) -> Option<DateTime<Utc>> {
+    let parsed = parse_date(date)?;
+    let naive = NaiveDateTime::new(parsed, NaiveTime::MIN);
+    resolve_local_datetime(naive, tz)
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:startOfLocalDay` (default
+/// `Africa/Tripoli`).
+///
+/// The UTC instant at which local day `date` starts in `Africa/Tripoli`.
 #[must_use]
 pub fn start_of_local_day(date: &str) -> Option<DateTime<Utc>> {
-    let naive = parse_date(date)?.and_hms_opt(0, 0, 0)?;
-    libya_offset()
-        .from_local_datetime(&naive)
-        .single()
-        .map(|local| local.with_timezone(&Utc))
+    start_of_local_day_in(date, DEFAULT_TIME_ZONE)
 }
 
-/// Today's local date.
+/// Port of `core-back/engine/workers/regulatory/periods.ts:localDate` for an explicit IANA [`Tz`].
+#[must_use]
+pub fn local_date_in(instant: DateTime<Utc>, tz: Tz) -> String {
+    instant.with_timezone(&tz).format("%Y-%m-%d").to_string()
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:localDate` (default `Africa/Tripoli`).
 #[must_use]
 pub fn local_date(instant: DateTime<Utc>) -> String {
-    instant
-        .with_timezone(&libya_offset())
-        .format("%Y-%m-%d")
-        .to_string()
+    local_date_in(instant, DEFAULT_TIME_ZONE)
 }
 
-/// The local `(year, month)` of an instant.
+/// The local `(year, month)` of an instant in an explicit IANA [`Tz`].
+#[must_use]
+pub fn local_year_month_in(instant: DateTime<Utc>, tz: Tz) -> (i32, u32) {
+    let local = instant.with_timezone(&tz);
+    (local.year(), local.month())
+}
+
+/// The local `(year, month)` of an instant in `Africa/Tripoli`.
 #[must_use]
 pub fn local_year_month(instant: DateTime<Utc>) -> (i32, u32) {
-    let local = instant.with_timezone(&libya_offset());
-    (local.year(), local.month())
+    local_year_month_in(instant, DEFAULT_TIME_ZONE)
 }
 
 fn period_bounds(period: ReturnPeriod, year: i32, index: i64) -> Option<(String, String, String)> {
@@ -139,10 +209,18 @@ fn period_bounds(period: ReturnPeriod, year: i32, index: i64) -> Option<(String,
     ))
 }
 
+/// Port of `core-back/engine/workers/regulatory/periods.ts:closedPeriods` for an explicit
+/// IANA [`Tz`].
+///
 /// The `count` most recent CLOSED periods (end at or before `now`), newest first.
 #[must_use]
-pub fn closed_periods(period: ReturnPeriod, now: DateTime<Utc>, count: usize) -> Vec<ReportPeriod> {
-    let (year, month) = local_year_month(now);
+pub fn closed_periods_in(
+    period: ReturnPeriod,
+    now: DateTime<Utc>,
+    count: usize,
+    tz: Tz,
+) -> Vec<ReportPeriod> {
+    let (year, month) = local_year_month_in(now, tz);
     let per_year = period.per_year();
     let current = match period {
         ReturnPeriod::Monthly => i64::from(month) - 1,
@@ -162,8 +240,8 @@ pub fn closed_periods(period: ReturnPeriod, now: DateTime<Utc>, count: usize) ->
             continue;
         };
         let (Some(start), Some(end)) = (
-            start_of_local_day(&start_date),
-            start_of_local_day(&end_date),
+            start_of_local_day_in(&start_date, tz),
+            start_of_local_day_in(&end_date, tz),
         ) else {
             continue;
         };
@@ -175,15 +253,37 @@ pub fn closed_periods(period: ReturnPeriod, now: DateTime<Utc>, count: usize) ->
     result
 }
 
-/// The filing due instant: `dueDays` local days after the period end (at local midnight).
+/// Port of `core-back/engine/workers/regulatory/periods.ts:closedPeriods` (default
+/// `Africa/Tripoli`).
+///
+/// The `count` most recent CLOSED periods (end at or before `now`), newest first.
 #[must_use]
-pub fn due_after_period(end: DateTime<Utc>, due_days: i64) -> Option<DateTime<Utc>> {
-    let end_date = local_date(end);
-    let shifted = add_local_days(&end_date, due_days.max(0))?;
-    start_of_local_day(&shifted)
+pub fn closed_periods(period: ReturnPeriod, now: DateTime<Utc>, count: usize) -> Vec<ReportPeriod> {
+    closed_periods_in(period, now, count, DEFAULT_TIME_ZONE)
 }
 
-/// `BusinessCalendar`: Sunday..Thursday are business days; holidays remove more.
+/// Port of `core-back/engine/workers/regulatory/periods.ts:dueAfterPeriod` for an explicit
+/// IANA [`Tz`].
+///
+/// The filing due instant: `due_days` local days after the period end (at local midnight).
+#[must_use]
+pub fn due_after_period_in(end: DateTime<Utc>, due_days: i64, tz: Tz) -> Option<DateTime<Utc>> {
+    let end_date = local_date_in(end, tz);
+    let shifted = add_local_days(&end_date, due_days.max(0))?;
+    start_of_local_day_in(&shifted, tz)
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:dueAfterPeriod` (default
+/// `Africa/Tripoli`).
+///
+/// The filing due instant: `due_days` local days after the period end (at local midnight).
+#[must_use]
+pub fn due_after_period(end: DateTime<Utc>, due_days: i64) -> Option<DateTime<Utc>> {
+    due_after_period_in(end, due_days, DEFAULT_TIME_ZONE)
+}
+
+/// `BusinessCalendar`: Sunday..Thursday are business days; holidays remove more
+/// (`core-back/engine/workers/deadlines/businessTime.ts:46`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusinessCalendar {
     /// `YYYY-MM-DD` dates that are not business days.
@@ -236,25 +336,27 @@ impl BusinessCalendar {
     }
 }
 
-/// `isBusinessDay` with the default calendar.
+/// `isBusinessDay` with the given calendar.
 #[must_use]
 pub fn is_business_day(date: &str, calendar: &BusinessCalendar) -> bool {
     calendar.is_business_day(date)
 }
 
-/// Business-day batches (the large-transaction report), newest first.
+/// Port of `core-back/engine/workers/regulatory/periods.ts:businessDayBatches` for an explicit
+/// IANA [`Tz`].
 ///
 /// The batch of business day B covers B's local midnight up to the midnight of the NEXT business
 /// day (so a Thursday batch also holds the Friday and Saturday weekend) and is complete once that
 /// instant has passed.
 #[must_use]
-pub fn business_day_batches(
+pub fn business_day_batches_in(
     now: DateTime<Utc>,
     count: usize,
     calendar: &BusinessCalendar,
+    tz: Tz,
 ) -> Vec<ReportPeriod> {
     let mut result = Vec::new();
-    let mut cursor = local_date(now);
+    let mut cursor = local_date_in(now, tz);
     let count = count.min(MAX_PERIODS);
     for _scanned in 0..90 {
         if result.len() >= count {
@@ -279,8 +381,10 @@ pub fn business_day_batches(
             };
             next = advanced;
         }
-        let (Some(start), Some(end)) = (start_of_local_day(&cursor), start_of_local_day(&next))
-        else {
+        let (Some(start), Some(end)) = (
+            start_of_local_day_in(&cursor, tz),
+            start_of_local_day_in(&next, tz),
+        ) else {
             continue;
         };
         if end > now {
@@ -295,10 +399,28 @@ pub fn business_day_batches(
     result
 }
 
+/// Port of `core-back/engine/workers/regulatory/periods.ts:businessDayBatches` (default
+/// `Africa/Tripoli`).
+#[must_use]
+pub fn business_day_batches(
+    now: DateTime<Utc>,
+    count: usize,
+    calendar: &BusinessCalendar,
+) -> Vec<ReportPeriod> {
+    business_day_batches_in(now, count, calendar, DEFAULT_TIME_ZONE)
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:dueAfterBatch` for an explicit
+/// IANA [`Tz`].
+///
 /// Due date of a business-day batch: the end of the first business day after the batch closes.
 #[must_use]
-pub fn due_after_batch(end: DateTime<Utc>, calendar: &BusinessCalendar) -> Option<DateTime<Utc>> {
-    let mut date = local_date(end);
+pub fn due_after_batch_in(
+    end: DateTime<Utc>,
+    calendar: &BusinessCalendar,
+    tz: Tz,
+) -> Option<DateTime<Utc>> {
+    let mut date = local_date_in(end, tz);
     for _guard in 0..30 {
         if calendar.is_business_day(&date) {
             break;
@@ -306,17 +428,28 @@ pub fn due_after_batch(end: DateTime<Utc>, calendar: &BusinessCalendar) -> Optio
         date = add_local_days(&date, 1)?;
     }
     let due_date = add_local_days(&date, 1)?;
-    start_of_local_day(&due_date)
+    start_of_local_day_in(&due_date, tz)
 }
 
+/// Port of `core-back/engine/workers/regulatory/periods.ts:dueAfterBatch` (default
+/// `Africa/Tripoli`).
+#[must_use]
+pub fn due_after_batch(end: DateTime<Utc>, calendar: &BusinessCalendar) -> Option<DateTime<Utc>> {
+    due_after_batch_in(end, calendar, DEFAULT_TIME_ZONE)
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:minusBusinessDays` for an explicit
+/// IANA [`Tz`].
+///
 /// Subtracts `days` BUSINESS days from `instant`, landing on local midnight.
 #[must_use]
-pub fn minus_business_days(
+pub fn minus_business_days_in(
     instant: DateTime<Utc>,
     days: u32,
     calendar: &BusinessCalendar,
+    tz: Tz,
 ) -> Option<DateTime<Utc>> {
-    let mut date = local_date(instant);
+    let mut date = local_date_in(instant, tz);
     let mut remaining = days;
     for _guard in 0..400 {
         if remaining == 0 {
@@ -327,7 +460,18 @@ pub fn minus_business_days(
             remaining -= 1;
         }
     }
-    start_of_local_day(&date)
+    start_of_local_day_in(&date, tz)
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:minusBusinessDays` (default
+/// `Africa/Tripoli`).
+#[must_use]
+pub fn minus_business_days(
+    instant: DateTime<Utc>,
+    days: u32,
+    calendar: &BusinessCalendar,
+) -> Option<DateTime<Utc>> {
+    minus_business_days_in(instant, days, calendar, DEFAULT_TIME_ZONE)
 }
 
 #[cfg(test)]
@@ -341,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn local_midnight_is_utc_plus_two() {
+    fn local_midnight_is_utc_plus_two_in_current_tripoli() {
         assert_eq!(
             start_of_local_day("2026-11-01").map(|instant| instant.to_rfc3339()),
             Some("2026-10-31T22:00:00+00:00".to_owned())
@@ -363,6 +507,40 @@ mod tests {
             Some("2026-02-28")
         );
         assert_eq!(start_of_local_day("not-a-date"), None);
+    }
+
+    #[test]
+    fn tripoli_honours_historical_dst_transitions() {
+        // Between 2012-11-10 and 2013-03-29 Libya observed CET (UTC+1).
+        assert_eq!(
+            start_of_local_day("2013-02-01").map(|instant| instant.to_rfc3339()),
+            Some("2013-01-31T23:00:00+00:00".to_owned())
+        );
+        assert_eq!(
+            local_date(utc("2013-01-31T22:30:00Z")),
+            "2013-01-31".to_owned()
+        );
+        // Summer 2013 observed CEST (UTC+2) after the March 2013 spring-forward.
+        assert_eq!(
+            start_of_local_day("2013-08-01").map(|instant| instant.to_rfc3339()),
+            Some("2013-07-31T22:00:00+00:00".to_owned())
+        );
+        assert_eq!(
+            local_date(utc("2013-07-31T22:30:00Z")),
+            "2013-08-01".to_owned()
+        );
+        // March 2013 spanned the CET -> CEST transition: starts at UTC+1, ends at UTC+2.
+        let march_2013 = closed_periods(ReturnPeriod::Monthly, utc("2013-04-15T12:00:00Z"), 1);
+        assert_eq!(march_2013[0].key, "2013-03");
+        assert_eq!(
+            march_2013[0].start.to_rfc3339(),
+            "2013-02-28T23:00:00+00:00"
+        );
+        assert_eq!(march_2013[0].end.to_rfc3339(), "2013-03-31T22:00:00+00:00");
+        assert_eq!(
+            (march_2013[0].end - march_2013[0].start).num_hours(),
+            31 * 24 - 1
+        );
     }
 
     #[test]
@@ -430,6 +608,87 @@ mod tests {
             due_after_period(end, -5).map(|instant| instant.to_rfc3339()),
             Some("2026-10-31T22:00:00+00:00".to_owned())
         );
+    }
+
+    #[test]
+    fn supports_utc_new_york_dst_and_tokyo_zones() {
+        // UTC
+        let utc_tz = parse_time_zone("UTC").expect("UTC");
+        assert_eq!(
+            start_of_local_day_in("2026-11-01", utc_tz).map(|instant| instant.to_rfc3339()),
+            Some("2026-11-01T00:00:00+00:00".to_owned())
+        );
+        let utc_periods = closed_periods_in(
+            ReturnPeriod::Monthly,
+            utc("2026-11-15T10:00:00Z"),
+            1,
+            utc_tz,
+        );
+        assert_eq!(
+            utc_periods[0].start.to_rfc3339(),
+            "2026-10-01T00:00:00+00:00"
+        );
+        assert_eq!(utc_periods[0].end.to_rfc3339(), "2026-11-01T00:00:00+00:00");
+
+        // America/New_York spring-forward (2026-03-08: 23-hour day, EST -05:00 -> EDT -04:00)
+        let ny = parse_time_zone("America/New_York").expect("America/New_York");
+        let spring_start = start_of_local_day_in("2026-03-08", ny).expect("spring start");
+        let spring_end = start_of_local_day_in("2026-03-09", ny).expect("spring end");
+        assert_eq!(spring_start.to_rfc3339(), "2026-03-08T05:00:00+00:00");
+        assert_eq!(spring_end.to_rfc3339(), "2026-03-09T04:00:00+00:00");
+        assert_eq!((spring_end - spring_start).num_hours(), 23);
+
+        // Monthly period spanning spring-forward
+        let ny_march = closed_periods_in(ReturnPeriod::Monthly, utc("2026-04-15T12:00:00Z"), 1, ny);
+        assert_eq!(ny_march[0].key, "2026-03");
+        assert_eq!(ny_march[0].start.to_rfc3339(), "2026-03-01T05:00:00+00:00");
+        assert_eq!(ny_march[0].end.to_rfc3339(), "2026-04-01T04:00:00+00:00");
+        assert_eq!(
+            (ny_march[0].end - ny_march[0].start).num_hours(),
+            31 * 24 - 1
+        );
+
+        // America/New_York fall-back (2026-11-01: 25-hour day, EDT -04:00 -> EST -05:00)
+        let fall_start = start_of_local_day_in("2026-11-01", ny).expect("fall start");
+        let fall_end = start_of_local_day_in("2026-11-02", ny).expect("fall end");
+        assert_eq!(fall_start.to_rfc3339(), "2026-11-01T04:00:00+00:00");
+        assert_eq!(fall_end.to_rfc3339(), "2026-11-02T05:00:00+00:00");
+        assert_eq!((fall_end - fall_start).num_hours(), 25);
+
+        // Due date crossing spring-forward switches from EST to EDT
+        let feb_end = start_of_local_day_in("2026-03-01", ny).expect("feb end");
+        assert_eq!(
+            due_after_period_in(feb_end, 20, ny).map(|instant| instant.to_rfc3339()),
+            Some("2026-03-21T04:00:00+00:00".to_owned())
+        );
+
+        // Asia/Tokyo (UTC+9, no DST)
+        let tokyo = parse_time_zone("Asia/Tokyo").expect("Asia/Tokyo");
+        assert_eq!(
+            start_of_local_day_in("2026-11-01", tokyo).map(|instant| instant.to_rfc3339()),
+            Some("2026-10-31T15:00:00+00:00".to_owned())
+        );
+        assert_eq!(
+            local_date_in(utc("2026-10-31T14:59:59Z"), tokyo),
+            "2026-10-31"
+        );
+        assert_eq!(
+            local_date_in(utc("2026-10-31T15:00:00Z"), tokyo),
+            "2026-11-01"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_time_zones() {
+        assert_eq!(
+            parse_time_zone("Africa/Tripoli").expect("tripoli"),
+            chrono_tz::Africa::Tripoli
+        );
+        assert!(parse_time_zone("Mars/Olympus").is_err());
+        assert!(parse_time_zone("Not/A_Zone").is_err());
+        assert!(parse_time_zone("").is_err());
+        assert!(parse_time_zone("   ").is_err());
+        assert!(parse_time_zone("UTC+2").is_err());
     }
 
     #[test]

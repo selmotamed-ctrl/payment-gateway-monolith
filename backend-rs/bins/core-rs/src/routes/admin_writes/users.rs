@@ -794,7 +794,7 @@ async fn login(
         body.identifier.trim().to_owned()
     };
     let ip = http::client_ip(request);
-    assert_login_allowed(&identifier, ip.as_deref())?;
+    assert_login_allowed(state.auth.auth_state(), &identifier, ip.as_deref()).await?;
     let found = find_login_user(&state.pools.main, &identifier, is_email, false).await?;
     let staff_user =
         found.filter(|user| user.merchant_id.is_none() && !status_is_merchant(&user.role));
@@ -805,7 +805,7 @@ async fn login(
             .and_then(|user| user.password_hash.as_deref()),
     );
     let Some(user) = staff_user.filter(|_| password_ok) else {
-        record_login_failure(&identifier, ip.as_deref());
+        record_login_failure(state.auth.auth_state(), &identifier, ip.as_deref()).await;
         return Err(ApiError::new(
             401,
             "INVALID_CREDENTIALS",
@@ -819,7 +819,7 @@ async fn login(
             "The account is not active",
         ));
     }
-    record_login_success(&identifier, ip.as_deref());
+    record_login_success(state.auth.auth_state(), &identifier, ip.as_deref()).await;
     if user.mfa_required {
         let now = Utc::now();
         let mut connection = state
@@ -870,7 +870,7 @@ async fn mfa(
         return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
     };
     let ip = http::client_ip(request);
-    assert_mfa_allowed(ip.as_deref())?;
+    assert_mfa_allowed(state.auth.auth_state(), ip.as_deref()).await?;
     let now = Utc::now();
     let mut connection = state
         .pools
@@ -890,7 +890,7 @@ async fn mfa(
     let user_id = match verified {
         Ok(user_id) => user_id,
         Err(error) => {
-            record_mfa_failure(ip.as_deref());
+            record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
             return Err(error);
         }
     };
@@ -928,7 +928,7 @@ async fn mfa_resend(
 ) -> Result<Value, ApiError> {
     let challenge_id = parse_mfa_resend(body.as_ref())?;
     let ip = http::client_ip(request);
-    assert_mfa_allowed(ip.as_deref())?;
+    assert_mfa_allowed(state.auth.auth_state(), ip.as_deref()).await?;
     let invalid = || {
         ApiError::new(
             400,
@@ -945,7 +945,7 @@ async fn mfa_resend(
     .await
     .map_err(crate::routes::common::database_error)?;
     let Some(row) = row else {
-        record_mfa_failure(ip.as_deref());
+        record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
         return Err(invalid());
     };
     let id: Uuid = row
@@ -968,16 +968,16 @@ async fn mfa_resend(
         .map_err(crate::routes::common::database_error)?;
     let now = Utc::now();
     if channel != "ADMIN" || purpose != "LOGIN_MFA" || consumed_at.is_some() {
-        record_mfa_failure(ip.as_deref());
+        record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
         return Err(invalid());
     }
     if expires_at <= now.naive_utc() {
-        record_mfa_failure(ip.as_deref());
+        record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
         return Err(invalid());
     }
     let user = load_user_by_id(&state.pools.main, user_id).await?;
     let Some(user) = user else {
-        record_mfa_failure(ip.as_deref());
+        record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
         return Err(invalid());
     };
     if !user.mfa_required
@@ -985,7 +985,7 @@ async fn mfa_resend(
         || user.merchant_id.is_some()
         || status_is_merchant(&user.role)
     {
-        record_mfa_failure(ip.as_deref());
+        record_mfa_failure(state.auth.auth_state(), ip.as_deref()).await;
         return Err(invalid());
     }
     let mut tx = state
@@ -1155,7 +1155,7 @@ async fn accept_invitation(
 ) -> Result<Value, ApiError> {
     let body = parse_admin_accept_invitation(body.as_ref())?;
     let ip = http::client_ip(request).unwrap_or_else(|| "unknown".to_owned());
-    assert_scope_not_throttled("staff-invite-ip", &ip)?;
+    assert_scope_not_throttled(state.auth.auth_state(), "staff-invite-ip", &ip).await?;
     let token_hash = crate::routes::merchant::auth_writes::hash_invitation_token(&body.token);
     let now = Utc::now();
     let row = sqlx::query(
@@ -1170,7 +1170,13 @@ async fn accept_invitation(
     .await
     .map_err(crate::routes::common::database_error)?;
     let Some(row) = row else {
-        record_scope_failure("staff-invite-ip", &ip, STAFF_INVITE_IP_POLICY);
+        record_scope_failure(
+            state.auth.auth_state(),
+            "staff-invite-ip",
+            &ip,
+            STAFF_INVITE_IP_POLICY,
+        )
+        .await;
         return Err(ApiError::new(
             400,
             "INVITATION_INVALID",
@@ -1187,7 +1193,13 @@ async fn accept_invitation(
         .try_get("role")
         .map_err(crate::routes::common::database_error)?;
     if status_is_merchant(&role) {
-        record_scope_failure("staff-invite-ip", &ip, STAFF_INVITE_IP_POLICY);
+        record_scope_failure(
+            state.auth.auth_state(),
+            "staff-invite-ip",
+            &ip,
+            STAFF_INVITE_IP_POLICY,
+        )
+        .await;
         return Err(ApiError::new(
             400,
             "INVITATION_INVALID",

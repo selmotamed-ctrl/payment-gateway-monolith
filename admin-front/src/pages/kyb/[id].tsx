@@ -16,6 +16,7 @@ import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { areHelpPanelsVisible } from "@/constants/env";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 import {FormModal} from "@pg/ui";
@@ -138,6 +139,14 @@ const KybReviewDetailPage = dc(() => {
             await xlsxUIPipeline.downloadXlsxFromCsvLines({ title: `kyb-document-${entry.id}-${new Date().toISOString().slice(0, 10)}.xlsx`, lines });
             exportOpen.value = false;
             exportChecklist.value = {};
+            void auditClientExport({
+                surface: "KYB_RECORD",
+                entityType: "KYB_DOCUMENT",
+                entityId: entry.id,
+                format: "XLSX",
+                recordCount: 1,
+                checklist: EXPORT_CHECKS.map((check) => check.key),
+            });
             showSnackBar({ type: "success", message: t("KYB review record exported") });
         } catch (cause) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(cause) });

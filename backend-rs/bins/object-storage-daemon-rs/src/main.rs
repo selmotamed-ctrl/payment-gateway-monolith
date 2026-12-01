@@ -15,6 +15,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use ntex::http::StatusCode;
@@ -22,6 +23,7 @@ use ntex::web::{self, App, HttpRequest, HttpResponse, HttpServer};
 use ntex::{time::Seconds, SharedCfg};
 use ntex_tls::PeerCertDer;
 use pg_config::{Env, ObjectStorageDaemonConfig};
+use pg_http::metrics::{HttpMetricsRegistry, LoopbackMetricsServer};
 use pg_objstore::blob_store::{BlobListEntry, BlobStore, BucketTier, FsBlobStore, StorageError};
 use serde_json::json;
 use tracing::{error, info, warn};
@@ -56,6 +58,8 @@ struct DaemonState {
     store: Arc<FsBlobStore>,
     allowed_client_cns: Vec<String>,
     require_mtls: bool,
+    /// S-OPS-02: `Some` only when `METRICS_BIND` is configured; request observation is then live.
+    metrics: Option<Arc<HttpMetricsRegistry>>,
 }
 
 struct RouteRequest {
@@ -141,11 +145,23 @@ fn io_err(error: impl std::fmt::Display) -> std::io::Error {
 async fn serve() -> std::io::Result<()> {
     let env = Env::load_default().map_err(io_err)?;
     let config = ObjectStorageDaemonConfig::from_env(&env).map_err(io_err)?;
+    let listener_options = pg_http::net::listener_options_from_env().map_err(io_err)?;
+    validate_listener_options(config.port, listener_options).map_err(io_err)?;
+    let readiness_release = release_from_env(&env);
+    // S-OPS-02: the metrics listener is a separate loopback socket, disabled unless `METRICS_BIND`
+    // is set. An invalid or public bind is refused before the service listener is opened below.
+    let metrics_bind =
+        pg_http::metrics::parse_metrics_bind(env.get_non_empty("METRICS_BIND").as_deref());
+    let metrics_registry = Arc::new(HttpMetricsRegistry::new("pg_object_storage"));
+    let metrics_server = start_metrics_listener(metrics_bind.as_deref(), &metrics_registry)?;
     let store = Arc::new(FsBlobStore::new(&config.root_dir).await.map_err(io_err)?);
     let state = DaemonState {
         store: store.clone(),
         allowed_client_cns: config.allowed_client_cns.clone(),
         require_mtls: config.require_mtls,
+        metrics: metrics_server
+            .as_ref()
+            .map(|_| Arc::clone(&metrics_registry)),
     };
     let tls = if config.require_mtls {
         let paths = pg_mtls::ServerTlsPaths {
@@ -170,7 +186,6 @@ async fn serve() -> std::io::Result<()> {
         None
     };
 
-    let bind = format!("{}:{}", config.bind_host, config.port);
     let server = HttpServer::new(async move |_| {
         let state = state.clone();
         App::new().service(web::resource("/{tail}*").to(
@@ -181,22 +196,71 @@ async fn serve() -> std::io::Result<()> {
     })
     .workers(worker_count())
     .graceful_shutdown_timeout(Seconds(10));
+    let listener = pg_http::net::service_listener(
+        strip_ipv6_brackets(&config.bind_host),
+        config.port,
+        listener_options.reuse_port,
+    )?;
+    let local_address = listener.local_addr()?;
     let server = match &tls {
-        Some(tls) => server.bind_rustls(
-            bind.clone(),
-            &tls.config,
+        Some(tls) => server.listen_rustls(
+            listener,
             SharedCfg::new("pg-object-storage-daemon"),
+            tls.config.as_ref().clone(),
         )?,
-        None => server.bind(bind.clone(), SharedCfg::new("pg-object-storage-daemon"))?,
+        None => server.listen(listener, SharedCfg::new("pg-object-storage-daemon"))?,
     };
+    if let Some(readiness_port) = listener_options.readiness_port {
+        pg_http::net::spawn_readiness_listener(readiness_port, readiness_release)?;
+    }
     info!(
-        bind = %bind,
+        bind = %local_address,
         root = %config.root_dir,
         mtls = config.require_mtls,
+        reuse_port = listener_options.reuse_port,
         "object-storage-daemon listening"
     );
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
-    server.run().await
+    let result = server.run().await;
+    // Best-effort: stop the metrics thread and release its loopback port with the process.
+    if let Some(metrics) = metrics_server {
+        metrics.shutdown();
+    }
+    result
+}
+
+/// Start the loopback `/metrics` listener; `None` when `METRICS_BIND` is unset or blank.
+///
+/// The bind is validated (loopback-only `ip:port`) before the socket is opened, so `0.0.0.0:9103`
+/// fails the boot instead of exposing the registry.
+fn start_metrics_listener(
+    bind: Option<&str>,
+    registry: &Arc<HttpMetricsRegistry>,
+) -> std::io::Result<Option<LoopbackMetricsServer>> {
+    let Some(bind) = pg_http::metrics::parse_metrics_bind(bind) else {
+        return Ok(None);
+    };
+    let server = LoopbackMetricsServer::spawn(&bind, Arc::clone(registry)).map_err(io_err)?;
+    info!(bind = %server.local_addr(), "metrics listener started");
+    Ok(Some(server))
+}
+
+fn validate_listener_options(
+    service_port: u16,
+    options: pg_http::net::ListenerOptions,
+) -> Result<(), String> {
+    pg_http::net::validate_readiness_port(service_port, options)
+}
+
+fn release_from_env(env: &Env) -> String {
+    env.get_non_empty("APP_RELEASE")
+        .unwrap_or_else(|| "dev".to_owned())
+}
+
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host)
 }
 
 fn worker_count() -> usize {
@@ -205,7 +269,31 @@ fn worker_count() -> usize {
         .unwrap_or(1)
 }
 
+/// Record one finished response; a no-op when the metrics listener is disabled.
+fn record_response(metrics: Option<&HttpMetricsRegistry>, status: u16, elapsed_ms: f64) {
+    if let Some(metrics) = metrics {
+        metrics.observe(status, elapsed_ms);
+    }
+}
+
+/// Single request entry point: observe the finished response (including mTLS refusals and body
+/// errors) and record its status code and elapsed milliseconds in the metrics registry.
 async fn dispatch(state: DaemonState, req: HttpRequest, body: web::types::Payload) -> HttpResponse {
+    let started = Instant::now();
+    let response = dispatch_request(&state, req, body).await;
+    record_response(
+        state.metrics.as_deref(),
+        response.status().as_u16(),
+        started.elapsed().as_secs_f64() * 1_000.0,
+    );
+    response
+}
+
+async fn dispatch_request(
+    state: &DaemonState,
+    req: HttpRequest,
+    body: web::types::Payload,
+) -> HttpResponse {
     if state.require_mtls {
         match peer_identity(&req) {
             Some(identity) if identity.allowed_by_cn_or_san(&state.allowed_client_cns) => {}
@@ -250,7 +338,7 @@ async fn dispatch(state: DaemonState, req: HttpRequest, body: web::types::Payloa
         }
     }
     let response = handle_route(
-        &state,
+        state,
         RouteRequest {
             method: req.method().as_str().to_owned(),
             path: req.path().to_owned(),
@@ -575,8 +663,45 @@ mod tests {
                 store: Arc::new(store),
                 allowed_client_cns: vec!["object-storage-client".to_owned()],
                 require_mtls: false,
+                metrics: None,
             },
         )
+    }
+
+    async fn state_with_metrics() -> (tempfile::TempDir, DaemonState, Arc<HttpMetricsRegistry>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = FsBlobStore::new(dir.path()).await.expect("store");
+        let registry = Arc::new(HttpMetricsRegistry::new("pg_object_storage"));
+        (
+            dir,
+            DaemonState {
+                store: Arc::new(store),
+                allowed_client_cns: vec!["object-storage-client".to_owned()],
+                require_mtls: false,
+                metrics: Some(Arc::clone(&registry)),
+            },
+            registry,
+        )
+    }
+
+    fn scrape(addr: std::net::SocketAddr) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect to loopback metrics");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .expect("read timeout");
+        stream
+            .write_all(b"GET /metrics HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+            .expect("write scrape");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).expect("read scrape");
+        response
+    }
+
+    fn request_for(path: &str) -> HttpRequest {
+        ntex::web::test::TestRequest::default()
+            .uri(path)
+            .to_http_request()
     }
 
     fn request(method: &str, path: &str, body: &[u8]) -> RouteRequest {
@@ -686,5 +811,130 @@ mod tests {
         assert_eq!(rel, "2026/11/a.bin");
         assert!(split_bucket("HOT").is_none());
         assert!(split_bucket("NOPE/a").is_none());
+    }
+
+    #[test]
+    fn listener_options_validation_honors_reuse_port_and_readiness_port() {
+        let plain = pg_http::net::parse_listener_options(None, None).expect("default");
+        assert!(!plain.reuse_port);
+        assert_eq!(plain.readiness_port, None);
+        assert!(validate_listener_options(4095, plain).is_ok());
+
+        let handoff =
+            pg_http::net::parse_listener_options(Some("1"), Some("44095")).expect("handoff");
+        assert!(handoff.reuse_port);
+        assert_eq!(handoff.readiness_port, Some(44_095));
+        assert!(validate_listener_options(4095, handoff).is_ok());
+
+        let colliding = pg_http::net::ListenerOptions {
+            reuse_port: true,
+            readiness_port: Some(4095),
+        };
+        assert!(validate_listener_options(4095, colliding).is_err());
+
+        let zero = pg_http::net::ListenerOptions {
+            reuse_port: false,
+            readiness_port: Some(0),
+        };
+        assert!(validate_listener_options(4095, zero).is_err());
+        assert!(pg_http::net::parse_listener_options(Some("bogus"), None).is_err());
+    }
+
+    #[test]
+    fn release_from_env_and_ipv6_brackets() {
+        assert_eq!(release_from_env(&Env::default()), "dev");
+        assert_eq!(
+            release_from_env(&Env::default().with_value("APP_RELEASE", "2026.11.30-abc")),
+            "2026.11.30-abc"
+        );
+        assert_eq!(strip_ipv6_brackets("[::1]"), "::1");
+        assert_eq!(strip_ipv6_brackets("0.0.0.0"), "0.0.0.0");
+    }
+
+    #[test]
+    fn metrics_are_disabled_when_the_bind_is_unset_or_blank() {
+        for unset in [None, Some(""), Some("   ")] {
+            assert!(pg_http::metrics::parse_metrics_bind(unset).is_none());
+        }
+        let registry = Arc::new(HttpMetricsRegistry::new("pg_object_storage"));
+        assert!(start_metrics_listener(None, &registry)
+            .expect("disabled")
+            .is_none());
+    }
+
+    #[test]
+    fn metrics_refuse_a_public_or_invalid_bind_before_listening() {
+        let registry = Arc::new(HttpMetricsRegistry::new("pg_object_storage"));
+        let started = start_metrics_listener(Some("0.0.0.0:9103"), &registry);
+        let error = started.expect_err("public bind must be refused");
+        assert!(error.to_string().contains("METRICS_BIND_NOT_LOOPBACK"));
+
+        for invalid in ["localhost:9103", "127.0.0.1", "nope"] {
+            let started = start_metrics_listener(Some(invalid), &registry);
+            let error = started.expect_err("invalid bind must be refused");
+            assert!(error.to_string().contains("METRICS_BIND_INVALID"));
+        }
+    }
+
+    #[test]
+    fn the_metrics_listener_serves_prometheus_text_and_stops_cleanly() {
+        use pg_http::metrics::GaugeSample;
+
+        let registry = Arc::new(HttpMetricsRegistry::new("pg_object_storage"));
+        record_response(Some(&registry), 200, 1.5);
+        registry.register_gauge_collector(|| {
+            let sample = GaugeSample::uint("pg_object_storage_test_bytes", "Test gauge.", 3);
+            vec![sample.with_label("bucket", "HOT")]
+        });
+        let started = start_metrics_listener(Some("127.0.0.1:0"), &registry);
+        let server = started.expect("spawn metrics").expect("metrics enabled");
+        assert!(server.local_addr().ip().is_loopback());
+
+        let response = scrape(server.local_addr());
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.contains("text/plain; version=0.0.4; charset=utf-8"));
+        assert!(response.contains("# TYPE pg_object_storage_http_requests_total counter\n"));
+        assert!(response.contains("# TYPE pg_object_storage_http_request_duration_ms"));
+        assert!(response.contains("pg_object_storage_http_requests_total 1\n"));
+        assert!(response.contains("pg_object_storage_http_responses_total{class=\"2xx\"} 1\n"));
+        assert!(response.contains("# TYPE pg_object_storage_uptime_seconds gauge\n"));
+        assert!(response.contains("pg_object_storage_test_bytes{bucket=\"HOT\"} 3\n"));
+        server.shutdown();
+    }
+
+    #[test]
+    fn response_observation_counts_2xx_4xx_5xx_and_is_a_no_op_when_disabled() {
+        let registry = HttpMetricsRegistry::new("pg_object_storage");
+        record_response(Some(&registry), 200, 1.0);
+        record_response(Some(&registry), 404, 2.0);
+        record_response(Some(&registry), 503, 3.0);
+        record_response(None, 500, 4.0);
+
+        let text = registry.render();
+        assert!(text.contains("pg_object_storage_http_requests_total 3\n"));
+        assert!(text.contains("pg_object_storage_http_responses_total{class=\"2xx\"} 1\n"));
+        assert!(text.contains("pg_object_storage_http_responses_total{class=\"4xx\"} 1\n"));
+        assert!(text.contains("pg_object_storage_http_responses_total{class=\"5xx\"} 1\n"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_observes_routed_and_mtls_refused_responses() {
+        let (_dir, state, registry) = state_with_metrics().await;
+        let payload = || web::types::Payload(ntex::http::Payload::None);
+
+        let ok = dispatch(state.clone(), request_for("/v1/health"), payload()).await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let missing = dispatch(state.clone(), request_for("/v1/nope"), payload()).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let mut refused_state = state;
+        refused_state.require_mtls = true;
+        let refused = dispatch(refused_state, request_for("/v1/health"), payload()).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+        let text = registry.render();
+        assert!(text.contains("pg_object_storage_http_requests_total 3\n"));
+        assert!(text.contains("pg_object_storage_http_responses_total{class=\"2xx\"} 1\n"));
+        assert!(text.contains("pg_object_storage_http_responses_total{class=\"4xx\"} 2\n"));
     }
 }

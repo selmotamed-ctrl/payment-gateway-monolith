@@ -18,7 +18,22 @@ use serde::{Deserialize, Serialize};
 /// JSON schema identifier of a rendered plan.
 pub const PROVISION_PLAN_SCHEMA: &str = "pgctl.provision-plan/v1";
 
-/// A storage component `pgctl provision` knows how to plan.
+/// Class of a [`ProvisionTarget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProvisionTargetKind {
+    /// A database/cache/antivirus storage component rendered by [`super::plan_storage`].
+    Storage,
+    /// A service tier with its own plan module and apply path (object storage, MinIO, backup
+    /// daemon, Nginx, observability).
+    Service,
+}
+
+/// One component `pgctl provision` knows how to plan and apply.
+///
+/// The enum is the single spelling of every `--target`: `parse`/`as_str` are the CLI contract and
+/// [`ProvisionPlan::target`] selects the convergence-marker directory, so two targets on one host
+/// can never share markers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProvisionTarget {
@@ -34,11 +49,22 @@ pub enum ProvisionTarget {
     Clamav,
     /// Shared object and asset storage daemon (`deploy/object-storage-daemon`).
     ObjectStorage,
+    /// Managed MinIO S3-compatible backup store (D5-T08).
+    Minio,
+    /// Backup and disaster-recovery daemon (D5-T08).
+    BackupDaemon,
+    /// Nginx vhosts, TLS and certbot renewal units (D5-T08).
+    Nginx,
+    /// Optional Prometheus/Alertmanager/Grafana stack (D5-T07).
+    Observability,
 }
 
 impl ProvisionTarget {
-    /// Every target, in the order the TS deploy provisions them.
-    pub const ALL: [Self; 5] = [
+    /// The storage components, in the order [`super::plan_all_storage`] renders them.
+    ///
+    /// `--target all` uses [`Self::ALL`]; this list keeps the historical "storage only" meaning of
+    /// [`super::plan_all_storage`] so adding a service tier never changes a storage plan bundle.
+    pub const STORAGE: [Self; 5] = [
         Self::Postgres,
         Self::Pgbouncer,
         Self::Redis,
@@ -46,16 +72,41 @@ impl ProvisionTarget {
         Self::Clamav,
     ];
 
-    /// Parse the CLI spelling (`postgres|pgbouncer|redis|audit-log|clamav|object-storage`).
+    /// Every target, in deploy order (storage, then the object vault, then the service tiers).
+    ///
+    /// `--target all` prints one plan per entry and stays plan-only; each target keeps its own
+    /// apply path (secret resolution, credential uploads, health probes), so converging them from
+    /// one command would hide which target failed after a partial run.
+    pub const ALL: [Self; 10] = [
+        Self::Postgres,
+        Self::Pgbouncer,
+        Self::Redis,
+        Self::AuditLog,
+        Self::Clamav,
+        Self::ObjectStorage,
+        Self::Minio,
+        Self::BackupDaemon,
+        Self::Nginx,
+        Self::Observability,
+    ];
+
+    /// Parse the CLI spelling (`postgres|pgbouncer|redis|audit-log|clamav|object-storage|minio|
+    /// backup-daemon|nginx|observability`).
+    ///
+    /// Hyphen and underscore spellings are both accepted for the multi-word targets.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
+        match value.trim().to_ascii_lowercase().as_str() {
             "postgres" => Some(Self::Postgres),
             "pgbouncer" => Some(Self::Pgbouncer),
             "redis" => Some(Self::Redis),
-            "audit-log" => Some(Self::AuditLog),
+            "audit-log" | "audit_log" => Some(Self::AuditLog),
             "clamav" => Some(Self::Clamav),
             "object-storage" | "object_storage" | "objectstorage" => Some(Self::ObjectStorage),
+            "minio" => Some(Self::Minio),
+            "backup-daemon" | "backup_daemon" => Some(Self::BackupDaemon),
+            "nginx" => Some(Self::Nginx),
+            "observability" => Some(Self::Observability),
             _ => None,
         }
     }
@@ -70,7 +121,58 @@ impl ProvisionTarget {
             Self::AuditLog => "audit-log",
             Self::Clamav => "clamav",
             Self::ObjectStorage => "object-storage",
+            Self::Minio => "minio",
+            Self::BackupDaemon => "backup-daemon",
+            Self::Nginx => "nginx",
+            Self::Observability => "observability",
         }
+    }
+
+    /// Storage component or service tier.
+    #[must_use]
+    pub fn kind(self) -> ProvisionTargetKind {
+        if self.is_storage() {
+            ProvisionTargetKind::Storage
+        } else {
+            ProvisionTargetKind::Service
+        }
+    }
+
+    /// True for the components rendered from `[storage.*]` by [`super::plan_storage`].
+    #[must_use]
+    pub fn is_storage(self) -> bool {
+        matches!(
+            self,
+            Self::Postgres | Self::Pgbouncer | Self::Redis | Self::AuditLog | Self::Clamav
+        )
+    }
+
+    /// `[[hosts]].roles` spelling that must carry the workload, when the target needs a role.
+    ///
+    /// `None` means the target is placed by configuration instead of a dedicated role: ClamAV runs
+    /// beside the core, Nginx beside the edge hosts and the observability stack uses
+    /// `[observability].host`.
+    #[must_use]
+    pub fn host_role(self) -> Option<&'static str> {
+        match self {
+            Self::Postgres => Some("pg-primary"),
+            Self::Pgbouncer => Some("pgbouncer"),
+            Self::Redis => Some("redis"),
+            Self::AuditLog => Some("audit-db"),
+            Self::ObjectStorage => Some("object-storage"),
+            Self::Minio | Self::BackupDaemon => Some("backup"),
+            Self::Clamav | Self::Nginx | Self::Observability => None,
+        }
+    }
+
+    /// True when [`super::plan_storage`] can render this target as a generic [`ProvisionPlan`].
+    ///
+    /// The observability stack renders its own multi-service plan
+    /// ([`crate::observability::plan_observability`]) because one monitor host runs five
+    /// components with separate units; `plan_storage` reports that instead of inventing steps.
+    #[must_use]
+    pub fn has_generic_plan(self) -> bool {
+        !matches!(self, Self::Observability)
     }
 }
 
@@ -552,6 +654,9 @@ pub mod codes {
     pub const PKI_LEAF_REQUIRED: &str = "PROVISION_PKI_LEAF_REQUIRED";
     /// A configuration error from `pg_deploy_config::validate`.
     pub const CONFIG_INVALID: &str = "PROVISION_CONFIG_INVALID";
+    /// The target renders its own multi-service plan and cannot be applied through
+    /// [`super::plan_storage`].
+    pub const TARGET_NOT_GENERIC: &str = "PROVISION_TARGET_NOT_GENERIC";
 }
 
 impl Default for ProvisionPlan {
@@ -566,6 +671,89 @@ impl Default for ProvisionPlan {
             findings: Vec::new(),
             hosts: Vec::new(),
             notes: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    #[test]
+    fn every_target_round_trips_through_its_cli_spelling() {
+        for target in ProvisionTarget::ALL {
+            assert_eq!(
+                ProvisionTarget::parse(target.as_str()),
+                Some(target),
+                "{target}"
+            );
+            assert!(!target.as_str().is_empty());
+        }
+        assert_eq!(ProvisionTarget::ALL.len(), 10);
+        assert_eq!(
+            &ProvisionTarget::ALL[..ProvisionTarget::STORAGE.len()],
+            &ProvisionTarget::STORAGE[..]
+        );
+    }
+
+    #[test]
+    fn aliases_and_case_are_accepted_and_unknown_values_are_rejected() {
+        assert_eq!(
+            ProvisionTarget::parse("BACKUP_DAEMON"),
+            Some(ProvisionTarget::BackupDaemon)
+        );
+        assert_eq!(
+            ProvisionTarget::parse(" audit_log "),
+            Some(ProvisionTarget::AuditLog)
+        );
+        assert_eq!(
+            ProvisionTarget::parse("object_storage"),
+            Some(ProvisionTarget::ObjectStorage)
+        );
+        assert_eq!(ProvisionTarget::parse("mysql"), None);
+        assert_eq!(ProvisionTarget::parse(""), None);
+    }
+
+    #[test]
+    fn kinds_and_host_roles_are_stable_contracts() {
+        for target in ProvisionTarget::STORAGE {
+            assert_eq!(target.kind(), ProvisionTargetKind::Storage, "{target}");
+            assert!(target.is_storage());
+            assert!(target.has_generic_plan());
+        }
+        for target in [
+            ProvisionTarget::ObjectStorage,
+            ProvisionTarget::Minio,
+            ProvisionTarget::BackupDaemon,
+            ProvisionTarget::Nginx,
+            ProvisionTarget::Observability,
+        ] {
+            assert_eq!(target.kind(), ProvisionTargetKind::Service, "{target}");
+            assert!(!target.is_storage());
+        }
+        assert_eq!(ProvisionTarget::Postgres.host_role(), Some("pg-primary"));
+        assert_eq!(ProvisionTarget::Pgbouncer.host_role(), Some("pgbouncer"));
+        assert_eq!(ProvisionTarget::Redis.host_role(), Some("redis"));
+        assert_eq!(ProvisionTarget::AuditLog.host_role(), Some("audit-db"));
+        assert_eq!(
+            ProvisionTarget::ObjectStorage.host_role(),
+            Some("object-storage")
+        );
+        assert_eq!(ProvisionTarget::Minio.host_role(), Some("backup"));
+        assert_eq!(ProvisionTarget::BackupDaemon.host_role(), Some("backup"));
+        assert_eq!(ProvisionTarget::Clamav.host_role(), None);
+        assert_eq!(ProvisionTarget::Nginx.host_role(), None);
+        assert_eq!(ProvisionTarget::Observability.host_role(), None);
+        assert!(!ProvisionTarget::Observability.has_generic_plan());
+    }
+
+    #[test]
+    fn target_serde_uses_the_cli_spelling() {
+        for target in ProvisionTarget::ALL {
+            let json = serde_json::to_string(&target).expect("serialize");
+            assert_eq!(json, format!("\"{}\"", target.as_str()));
+            let parsed: ProvisionTarget = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(parsed, target);
         }
     }
 }

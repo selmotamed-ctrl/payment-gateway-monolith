@@ -302,4 +302,29 @@ describe.skipIf(!reachable)("API tokens stay inside the application they were is
     expect([refused.status, refused.body.code]).toEqual([403, "APP_SCOPE_VIOLATION"]);
     expect(await client.paymentLink.count({ where: { applicationId: appB } })).toBe(1);
   });
+
+  test("S-SEC-08: link creation enforces the application redirect allowlist", async () => {
+    await client.application.update({ where: { id: appA }, data: { redirectDomainAllowlist: ["shop.example.com"] } });
+    const base = { title: `redirect ${RUN}`, amount: "5.0000", currency: "LYD" };
+
+    const allowed = await call("/external/links", tokenA, "POST", { ...base, redirectUrl: "https://shop.example.com/thanks" });
+    expect(allowed.status).toBe(201);
+    expect(typeof allowed.body.key).toBe("string");
+
+    for (const redirectUrl of [
+      "https://evil.example/thanks",
+      "https://shop.example.com.evil.example/thanks",
+      "https://user:pass@shop.example.com/thanks",
+    ]) {
+      const denied = await call("/external/links", tokenA, "POST", { ...base, redirectUrl });
+      expect([redirectUrl, denied.status, denied.body.code]).toEqual([redirectUrl, 400, "REDIRECT_DOMAIN_NOT_ALLOWED"]);
+    }
+
+    // No allowlist means no off-site redirect at all (fail closed), but a link without one is fine.
+    await client.application.update({ where: { id: appA }, data: { redirectDomainAllowlist: [] } });
+    const noAllowlist = await call("/external/links", tokenA, "POST", { ...base, redirectUrl: "https://shop.example.com/thanks" });
+    expect([noAllowlist.status, noAllowlist.body.code]).toEqual([400, "REDIRECT_DOMAIN_NOT_ALLOWED"]);
+    const withoutRedirect = await call("/external/links", tokenA, "POST", base);
+    expect(withoutRedirect.status).toBe(201);
+  });
 });

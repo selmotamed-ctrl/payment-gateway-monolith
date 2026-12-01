@@ -1610,7 +1610,8 @@ pub fn catalog<'a>(
             if !policy.assets_enabled && required_assets > 0 {
                 continue;
             }
-            if pg_report_engine::validate_merchant_scope(&spec, merchant_catalog())
+            let scoped = pg_report_engine::validate_merchant_scope(&spec, merchant_catalog());
+            if scoped
                 .iter()
                 .any(|diagnostic| diagnostic.severity == pg_report_engine::Severity::Error)
             {

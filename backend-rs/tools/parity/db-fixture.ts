@@ -14,6 +14,10 @@
  *   bun backend-rs/tools/parity/db-fixture.ts adopt        # manifest for an existing dump
  *   bun backend-rs/tools/parity/db-fixture.ts verify       # checksum + manifest (+ listing)
  *   bun backend-rs/tools/parity/db-fixture.ts status       # what is on disk
+ *   bun backend-rs/tools/parity/db-fixture.ts smoke        # committed image, no database
+ *   bun backend-rs/tools/parity/db-fixture.ts smoke-restore --verify  # non-destructive
+ *   bun backend-rs/tools/parity/db-fixture.ts smoke-restore --yes --assert
+ *   bun backend-rs/tools/parity/db-fixture.ts smoke-ci     # scratch DB restore + assert + drop
  *   bun backend-rs/tools/parity/db-fixture.ts restore --yes        # DATABASE_URL_B <- fixture
  *   bun backend-rs/tools/parity/db-fixture.ts prepare --yes        # A and B <- fixture
  *
@@ -39,6 +43,92 @@ export const DUMP_NAME = "compact.dump";
 export const SMOKE_DUMP_NAME = "compact.sql";
 export const MANIFEST_NAME = "compact.json";
 export const FIXTURE_FORMAT_VERSION = 2;
+
+/** Rows the committed db-smoke image must contain after a restore (deterministic slice). */
+export const SMOKE_EXPECTATIONS = {
+  schemaVersion: "46",
+  executionPlane: "LIVE",
+  linkKey: "LNKPARITY001",
+  merchantEmail: "owner@parity.example",
+  gatewayCode: "parity_edfali",
+  railCode: "edfali",
+  minTables: 150,
+  dataTables: [
+    "applications",
+    "gateways",
+    "gl_account_shards",
+    "gl_accounts",
+    "gl_shard_checkpoints",
+    "merchants",
+    "payment_links",
+    "platform_settings",
+    "rail_routes",
+    "rails",
+    "schema_versions",
+    "system_execution_plane",
+    "users",
+    "wallets",
+  ],
+} as const;
+
+/** One SQL statement per assertion; the shell implementation uses the same statements. */
+export const SMOKE_ASSERTIONS: ReadonlyArray<{ name: string; sql: string; expect: string }> = [
+  {
+    name: "schema version",
+    sql: "select max(version)::text from schema_versions",
+    expect: SMOKE_EXPECTATIONS.schemaVersion,
+  },
+  {
+    name: "execution plane",
+    sql: "select plane::text from system_execution_plane order by id limit 1",
+    expect: SMOKE_EXPECTATIONS.executionPlane,
+  },
+  {
+    name: "payment link",
+    sql: `select key from payment_links where key = '${SMOKE_EXPECTATIONS.linkKey}'`,
+    expect: SMOKE_EXPECTATIONS.linkKey,
+  },
+  {
+    name: "merchant owner",
+    sql: `select email from users where email = '${SMOKE_EXPECTATIONS.merchantEmail}'`,
+    expect: SMOKE_EXPECTATIONS.merchantEmail,
+  },
+  {
+    name: "gateway",
+    sql: `select code from gateways where code = '${SMOKE_EXPECTATIONS.gatewayCode}'`,
+    expect: SMOKE_EXPECTATIONS.gatewayCode,
+  },
+  {
+    name: "rail",
+    sql: `select code from rails where code = '${SMOKE_EXPECTATIONS.railCode}'`,
+    expect: SMOKE_EXPECTATIONS.railCode,
+  },
+  {
+    name: "table count",
+    sql: "select count(*)::text from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
+    expect: `>=${SMOKE_EXPECTATIONS.minTables}`,
+  },
+];
+
+export interface SmokeAssertionResult {
+  name: string;
+  sql: string;
+  expected: string;
+  actual: string | null;
+  ok: boolean;
+}
+
+/** Compare one assertion row; `>=N` is supported for the table-count ceiling. */
+export const smokeAssertionMatches = (expected: string, actual: string | null): boolean => {
+  if (actual === null) return false;
+  const trimmed = actual.trim();
+  if (expected.startsWith(">=")) {
+    const floor = Number(expected.slice(2));
+    const value = Number(trimmed);
+    return Number.isFinite(value) && Number.isFinite(floor) && value >= floor;
+  }
+  return trimmed === expected;
+};
 
 /** `pg_dump-custom` is the bulk COMPACT artefact; `pg_dump-plain` is the committed smoke image. */
 export type FixtureFormat = "pg_dump-custom" | "pg_dump-plain";
@@ -182,6 +272,37 @@ const queryScalar = (url: string, sql: string): string | null => {
   }
 };
 
+/** Run the deterministic slice assertions against a restored database. */
+export const assertSmokeRestored = (url: string): SmokeAssertionResult[] => {
+  const results = SMOKE_ASSERTIONS.map((assertion) => {
+    const actual = queryScalar(url, assertion.sql);
+    return {
+      name: assertion.name,
+      sql: assertion.sql,
+      expected: assertion.expect,
+      actual,
+      ok: smokeAssertionMatches(assertion.expect, actual),
+    };
+  });
+  const failed = results.filter((result) => !result.ok);
+  if (failed.length > 0) {
+    const detail = failed
+      .map(
+        (result) =>
+          `${result.name}: expected ${result.expected}, got ${result.actual ?? "<null>"}`,
+      )
+      .join("; ");
+    throw new Error(`PARITY_SMOKE_ASSERTION_FAILED: ${detail}`);
+  }
+  return results;
+};
+
+const printAssertions = (results: SmokeAssertionResult[]): void => {
+  for (const result of results) {
+    console.log(`   ${result.name}: ${result.actual} (${result.expected})`);
+  }
+};
+
 const readManifest = (dir: string): DbFixtureManifest | null => {
   const file = path.join(dir, MANIFEST_NAME);
   if (!fs.existsSync(file)) return null;
@@ -252,6 +373,67 @@ export interface FixtureRestoreOptions {
   /** Pass `--single-transaction` to pg_restore. */
   singleTransaction?: boolean;
 }
+
+/** Replace the database name of a PostgreSQL URL, keeping credentials and query options. */
+export const databaseUrlFor = (url: string, name: string): string => {
+  if (!/^[a-z][a-z0-9_]*$/.test(name)) {
+    throw new Error(`PARITY_DATABASE_NAME_INVALID: ${name}`);
+  }
+  const parsed = new URL(url);
+  parsed.pathname = `/${name}`;
+  return parsed.toString();
+};
+
+const createScratchDatabase = (adminUrl: string, name: string): void => {
+  if (!/^pgw_parity_smoke_[a-z0-9_]+$/.test(name)) {
+    throw new Error(`PARITY_SMOKE_DB_NAME_INVALID: ${name}`);
+  }
+  run([
+    tool("psql"),
+    "--no-psqlrc",
+    "-v",
+    "ON_ERROR_STOP=1",
+    `--dbname=${adminUrl}`,
+    "-c",
+    `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`,
+    "-c",
+    `CREATE DATABASE "${name}" TEMPLATE template0 ENCODING 'UTF8'`,
+  ]);
+};
+
+const dropScratchDatabase = (adminUrl: string, name: string): void => {
+  if (!/^pgw_parity_smoke_[a-z0-9_]+$/.test(name)) return;
+  try {
+    run([
+      tool("psql"),
+      "--no-psqlrc",
+      "-v",
+      "ON_ERROR_STOP=1",
+      `--dbname=${adminUrl}`,
+      "-c",
+      `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`,
+    ]);
+  } catch {
+    // Best effort; the scratch name is unique and never a user database.
+  }
+};
+
+/**
+ * Create a throwaway database, restore the committed smoke fixture, assert the deterministic
+ * slice and drop it. Returns the assertion results; the database is always removed.
+ */
+export const runSmokeCi = (adminUrl: string): SmokeAssertionResult[] => {
+  const name = `pgw_parity_smoke_${process.pid}_${Date.now().toString(36)}`;
+  const target = databaseUrlFor(adminUrl, name);
+  createScratchDatabase(adminUrl, name);
+  try {
+    verifyFixture(smokeDir());
+    restoreFixture(target, smokeDir(), { verify: false });
+    return assertSmokeRestored(target);
+  } finally {
+    dropScratchDatabase(adminUrl, name);
+  }
+};
 
 /**
  * Verify the fixture and restore it into `targetUrl`. Exported for `write-replay --restore-fixture`.
@@ -465,18 +647,29 @@ Commands:
   dump                 pg_dump DATABASE_URL into tests/parity-fixtures/db/compact.dump + manifest
   dump-plain           pg_dump DATABASE_URL into the small db-smoke/compact.sql + manifest
   adopt                Write the manifest for an existing dump (custom or plain)
-  verify [--strict]    Recompute the checksum, compare the manifest and restore listing
+  verify [--strict] [--json]
+                       Recompute the checksum, compare the manifest and restore listing
   status [--json]      Show the fixture and manifest state
-  smoke                Verify the committed db-smoke fixture (no database, no environment)
+  smoke [--json]       Verify the committed db-smoke fixture (no database, no environment)
   smoke-status         Show the committed db-smoke manifest
-  smoke-restore --yes  psql the db-smoke fixture into DATABASE_URL_B (empty database)
+  smoke-check          Alias for \`smoke\` (non-destructive; no database touched)
+  smoke-restore --verify
+                       Non-destructive: verify the fixture, do not restore
+  smoke-restore --yes [--assert]
+                       psql the db-smoke fixture into DATABASE_URL_B (empty database)
+  smoke-ci             Create a throwaway database from PARITY_SMOKE_ADMIN_URL, restore the
+                       committed fixture, assert its deterministic slice, then drop it
+  restore --verify     Non-destructive: verify the full fixture, do not restore
   restore --yes        Restore the fixture into DATABASE_URL_B (destructive for a custom dump)
+  prepare --verify     Non-destructive: verify the full fixture, do not restore
   prepare --yes        Restore the fixture into DATABASE_URL_A and DATABASE_URL_B (destructive)
 
 Environment:
   DATABASE_URL         Source (TS) database for dump/dump-plain; also used for the schema version.
   DATABASE_URL_A       First target for prepare.
   DATABASE_URL_B       Target for restore/prepare/smoke-restore.
+  PARITY_SMOKE_ADMIN_URL
+                       Maintenance URL for \`smoke-ci\` (default DATABASE_URL_ADMIN).
   SYNTHETIC_SEED_PROFILE  Recorded in the manifest (default COMPACT).
   PARITY_SEED_MARKER   Optional marker recorded in the manifest.
   PARITY_DB_FIXTURE_DIR  Override the fixture directory.
@@ -531,31 +724,73 @@ const main = (): number => {
         if (argv.includes("--strict") && manifest.format === "pg_dump-custom") {
           run([tool("pg_restore"), "--list", path.join(dir, manifest.name)], true);
         }
-        printVerified(manifest);
+        if (argv.includes("--json")) {
+          console.log(JSON.stringify({ ok: true, dir, manifest }, null, 2));
+        } else {
+          printVerified(manifest);
+        }
         return 0;
       }
       case "status":
         status(dir, argv.includes("--json"));
         return 0;
       case "smoke": {
-        printVerified(verifyFixture(smoke));
+        const manifest = verifyFixture(smoke);
+        if (argv.includes("--json")) {
+          console.log(JSON.stringify({ ok: true, dir: smoke, manifest }, null, 2));
+        } else {
+          printVerified(manifest);
+        }
         return 0;
       }
+      case "smoke-check":
+        printVerified(verifyFixture(smoke));
+        return 0;
       case "smoke-status":
         status(smoke, argv.includes("--json"));
         return 0;
+      case "smoke-ci": {
+        const adminUrl =
+          process.env.PARITY_SMOKE_ADMIN_URL ?? process.env.DATABASE_URL_ADMIN;
+        if (!adminUrl) {
+          throw new Error(
+            "PARITY_SMOKE_ADMIN_URL (or DATABASE_URL_ADMIN) is required for `smoke-ci`",
+          );
+        }
+        const results = runSmokeCi(adminUrl);
+        if (argv.includes("--json")) {
+          console.log(JSON.stringify({ ok: true, assertions: results }, null, 2));
+        } else {
+          console.log("Smoke fixture restored and asserted:");
+          printAssertions(results);
+        }
+        return 0;
+      }
       case "smoke-restore": {
+        verifyFixture(smoke);
+        if (argv.includes("--verify")) {
+          console.log("Verified the db-smoke fixture; no database was touched (--verify).");
+          return 0;
+        }
         if (!argv.includes("--yes")) {
           throw new Error("refusing a destructive smoke-restore without --yes (use an empty database)");
         }
         const url = process.env.DATABASE_URL_B;
         if (!url) throw new Error("DATABASE_URL_B is required for `smoke-restore`");
-        verifyFixture(smoke);
         restoreFixture(url, smoke);
+        if (argv.includes("--assert")) {
+          const results = assertSmokeRestored(url);
+          printAssertions(results);
+        }
         console.log("Restored the db-smoke fixture. Next: run the read/write smoke replay.");
         return 0;
       }
       case "restore": {
+        verifyFixture(dir);
+        if (argv.includes("--verify")) {
+          console.log("Verified the fixture; no database was touched (--verify).");
+          return 0;
+        }
         if (!argv.includes("--yes")) {
           throw new Error("refusing a destructive restore without --yes (it drops and recreates objects)");
         }
@@ -566,6 +801,11 @@ const main = (): number => {
         return 0;
       }
       case "prepare": {
+        verifyFixture(dir);
+        if (argv.includes("--verify")) {
+          console.log("Verified the fixture; no database was touched (--verify).");
+          return 0;
+        }
         if (!argv.includes("--yes")) {
           throw new Error("refusing a destructive prepare without --yes (it drops and recreates objects)");
         }
@@ -574,7 +814,6 @@ const main = (): number => {
         if (!a || !b) {
           throw new Error("DATABASE_URL_A and DATABASE_URL_B are required for `prepare`");
         }
-        verifyFixture(dir);
         restoreFixture(a, dir, { verify: false });
         restoreFixture(b, dir, { verify: false });
         console.log("Prepared both parity databases from the fixture.");

@@ -54,33 +54,77 @@ CREATE INDEX IF NOT EXISTS audit_records_trgm_search_idx
     actor_email gin_trgm_ops
   );
 
+-- S-DB-14: the chain tip is one row instead of a per-insert table scan.
+CREATE TABLE IF NOT EXISTS audit_chain_head (
+  id         SMALLINT    PRIMARY KEY,
+  seq_no     BIGINT      NOT NULL,
+  row_hash   TEXT        NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+     WHERE conname = 'audit_chain_head_singleton'
+       AND conrelid = 'audit_chain_head'::regclass
+  ) THEN
+    ALTER TABLE audit_chain_head
+      ADD CONSTRAINT audit_chain_head_singleton CHECK (id = 1);
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v_last_seq BIGINT;
+  v_last_hash TEXT;
+BEGIN
+  PERFORM pg_advisory_xact_lock(994001);
+  SELECT r.seq_no, r.row_hash::text INTO v_last_seq, v_last_hash
+    FROM audit_records r ORDER BY r.seq_no DESC LIMIT 1;
+  INSERT INTO audit_chain_head (id, seq_no, row_hash)
+  VALUES (1, COALESCE(v_last_seq, 0), COALESCE(v_last_hash, repeat('0', 64)))
+  ON CONFLICT (id) DO UPDATE
+    SET seq_no = GREATEST(audit_chain_head.seq_no, EXCLUDED.seq_no),
+        row_hash = CASE WHEN EXCLUDED.seq_no >= audit_chain_head.seq_no
+                        THEN EXCLUDED.row_hash ELSE audit_chain_head.row_hash END,
+        updated_at = CASE WHEN EXCLUDED.seq_no > audit_chain_head.seq_no
+                          THEN now() ELSE audit_chain_head.updated_at END;
+END $$;
+
 -- Multi-node hash-chain serialization. Every core node inserts through this
 -- trigger, so the chain stays linear even when many AuditShipperWorkers append
--- concurrently across HOST_A and HOST_B.
+-- concurrently across HOST_A and HOST_B. The S-DB-14 head row is locked FOR
+-- UPDATE instead of scanning audit_records for the previous row; the lock is
+-- held until commit, so a 500-row shipper batch takes it once.
 CREATE OR REPLACE FUNCTION compute_audit_chain_hash_trg() RETURNS trigger AS $$
 DECLARE
-  v_prev_hash CHAR(64);
-  v_prev_seq BIGINT;
+  v_prev_hash TEXT;
+  v_head_seq BIGINT;
+  v_next_seq BIGINT;
   v_canonical TEXT;
 BEGIN
   PERFORM pg_advisory_xact_lock(994001);
-
+  SELECT h.seq_no, h.row_hash INTO v_head_seq, v_prev_hash
+    FROM audit_chain_head h WHERE h.id = 1 FOR UPDATE;
+  IF NOT FOUND THEN
+    SELECT r.seq_no, r.row_hash::text INTO v_head_seq, v_prev_hash
+      FROM audit_records r ORDER BY r.seq_no DESC LIMIT 1;
+    v_head_seq := COALESCE(v_head_seq, 0);
+    v_prev_hash := COALESCE(v_prev_hash, repeat('0', 64));
+    INSERT INTO audit_chain_head (id, seq_no, row_hash)
+    VALUES (1, v_head_seq, v_prev_hash)
+    ON CONFLICT (id) DO NOTHING;
+    SELECT h.seq_no, h.row_hash INTO v_head_seq, v_prev_hash
+      FROM audit_chain_head h WHERE h.id = 1 FOR UPDATE;
+  END IF;
   -- The identity default is evaluated before this BEFORE trigger runs, so
   -- concurrent inserts can receive seq_no values in the opposite order from
   -- the advisory lock. Reassign under the lock so seq_no and hash order agree.
-  -- Derive it from the previous row rather than calling nextval() again:
-  -- a second nextval() burns two sequence values per insert and leaves gaps,
-  -- and a gap-free seq_no is what makes a deleted audit row detectable.
-  SELECT seq_no, row_hash INTO v_prev_seq, v_prev_hash
-  FROM audit_records
-  ORDER BY seq_no DESC
-  LIMIT 1;
-  NEW.seq_no := COALESCE(v_prev_seq, 0) + 1;
-
-  IF v_prev_hash IS NULL THEN
-    v_prev_hash := repeat('0', 64);
+  v_next_seq := v_head_seq + 1;
+  IF NEW.seq_no IS DISTINCT FROM v_next_seq THEN
+    NEW.seq_no := v_next_seq;
   END IF;
-
   NEW.prev_hash := v_prev_hash;
   v_canonical := concat_ws(
     '|',
@@ -95,6 +139,9 @@ BEGIN
     NEW.after_json::text
   );
   NEW.row_hash := encode(digest(v_canonical, 'sha256'), 'hex');
+  UPDATE audit_chain_head
+     SET seq_no = NEW.seq_no, row_hash = NEW.row_hash, updated_at = now()
+   WHERE id = 1;
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -197,6 +244,7 @@ export const auditRuntimeGrants = (role: string): string => {
   return `-- Least-privilege runtime privileges for the audit writer
 GRANT USAGE ON SCHEMA public TO ${writer};
 GRANT SELECT, INSERT ON audit_records TO ${writer};
+GRANT SELECT, INSERT, UPDATE ON audit_chain_head TO ${writer};
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${writer};
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO ${writer};
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${writer};

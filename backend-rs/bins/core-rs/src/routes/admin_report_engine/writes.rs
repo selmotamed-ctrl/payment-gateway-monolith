@@ -788,9 +788,8 @@ fn assert_asset_zip_size(zip_base64: Option<&str>) -> Result<(), ApiError> {
 
 /// `chromeOverrideSchema`: the runtime chrome selection body.
 ///
-/// The individual fields are read by the deferred executor/adapter wiring; today only the
-/// validation and the tests read them.
-#[allow(dead_code)]
+/// The fields feed [`ChromeSelectionOverride`] in `catalog_execute` (dependency check, specific
+/// header/footer membership and the resolved chrome passed to the executor).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ChromeOverride {
     header_mode: Option<String>,

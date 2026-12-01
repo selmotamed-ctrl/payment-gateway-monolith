@@ -153,7 +153,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 137,
+        "line": 139,
         "message": "The supplied access token has expired"
       }
     ]
@@ -165,12 +165,12 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 117,
+        "line": 119,
         "message": "The supplied access token is not recognised"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 146,
+        "line": 148,
         "message": "The token's merchant no longer exists"
       }
     ]
@@ -182,7 +182,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 133,
+        "line": 135,
         "message": "The request origin is not allowed for this access token"
       }
     ]
@@ -194,17 +194,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1073,
+        "line": 1071,
         "message": "The access token does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3237,
+        "line": 3239,
         "message": "The access token does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3269,
+        "line": 3271,
         "message": "The access token does not exist"
       }
     ]
@@ -216,7 +216,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 127,
+        "line": 129,
         "message": "The supplied access token has been revoked"
       }
     ]
@@ -228,22 +228,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 933,
+        "line": 934,
         "message": "The account is not active"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 987,
+        "line": 988,
         "message": "The account is not active"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1097,
+        "line": 1107,
         "message": "The account is not active"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1306,
+        "line": 1316,
         "message": "The account is not active"
       },
       {
@@ -277,12 +277,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7224,
+        "line": 7295,
         "message": "An adjustment may only be checked by a finance user"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7413,
+        "line": 7484,
         "message": "Only a finance checker can reject a money adjustment"
       }
     ]
@@ -294,7 +294,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18384,
+        "line": 18455,
         "message": "The adjustment does not exist"
       },
       {
@@ -491,22 +491,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8374,
+        "line": 8445,
         "message": "The AML case does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8450,
+        "line": 8521,
         "message": "The AML case does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8471,
+        "line": 8542,
         "message": "The AML case does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8499,
+        "line": 8570,
         "message": "The AML case does not exist"
       },
       {
@@ -523,7 +523,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 279,
+        "line": 280,
         "message": "This resource is restricted to compliance roles"
       }
     ]
@@ -535,7 +535,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3523,
+        "line": 3594,
         "message": "The onboarding screening produced a confirmed watch list match"
       }
     ]
@@ -547,7 +547,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3833,
+        "line": 3904,
         "message": "The merchant has an open confirmed watch list match and cannot be activated"
       }
     ]
@@ -559,7 +559,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8036,
+        "line": 8107,
         "message": "A written rationale is required for every disposition"
       }
     ]
@@ -571,7 +571,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8581,
+        "line": 8652,
         "message": "The AML evidence does not exist"
       }
     ]
@@ -619,7 +619,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8830,
+        "line": 8901,
         "message": "An AML rule with this code already exists"
       }
     ]
@@ -631,7 +631,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8848,
+        "line": 8919,
         "message": "The AML rule does not exist"
       },
       {
@@ -648,7 +648,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7877,
+        "line": 7948,
         "message": "The AML screening does not exist"
       }
     ]
@@ -660,7 +660,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8045,
+        "line": 8116,
         "message": "The suppression expiry must be in the future"
       }
     ]
@@ -672,7 +672,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8042,
+        "line": 8113,
         "message": "A suppression must have an expiry date"
       }
     ]
@@ -684,7 +684,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8039,
+        "line": 8110,
         "message": "Only a false positive can be suppressed"
       }
     ]
@@ -696,7 +696,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 298,
+        "line": 299,
         "message": "Changing AML material requires a compliance write authority"
       }
     ]
@@ -720,7 +720,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4100,
+        "line": 4164,
         "message": "An API access token is required for the external API"
       }
     ]
@@ -732,7 +732,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1391,
+        "line": 1401,
         "message": "API access tokens can only call the external API"
       }
     ]
@@ -744,7 +744,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3921,
+        "line": 3985,
         "message": "The merchant overview is not available to a user restricted to specific applications"
       },
       {
@@ -761,17 +761,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 776,
+        "line": 786,
         "message": "The principal is restricted to specific applications and this one is not among them"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2410,
+        "line": 2420,
         "message": "The principal is restricted to specific applications and this one is not among them"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3630,
+        "line": 3632,
         "message": null
       }
     ]
@@ -800,7 +800,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1036,
+        "line": 1034,
         "message": "An application change is already awaiting a checker"
       }
     ]
@@ -812,22 +812,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 931,
+        "line": 929,
         "message": "A closed application can not be changed"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 942,
+        "line": 940,
         "message": "That status change is not allowed"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 948,
+        "line": 946,
         "message": "The application already has that status"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 966,
+        "line": 964,
         "message": "The application changed concurrently"
       }
     ]
@@ -839,7 +839,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1032,
+        "line": 1030,
         "message": "The request does not change the application"
       }
     ]
@@ -863,22 +863,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 832,
+        "line": 844,
         "message": "The application does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 923,
+        "line": 921,
         "message": "The application does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2265,
+        "line": 2275,
         "message": "The application does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3743,
+        "line": 3745,
         "message": "The application does not exist"
       },
       {
@@ -900,12 +900,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2423,
+        "line": 2433,
         "message": "A merchant application is required before creating links"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3188,
+        "line": 3190,
         "message": "An application is required to issue an access token"
       }
     ]
@@ -939,7 +939,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2305,
+        "line": 2315,
         "message": "An application status is changed by the platform review flow on Live"
       }
     ]
@@ -951,7 +951,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 956,
+        "line": 954,
         "message": "A suspension is immediate and can not be combined with a configuration change"
       }
     ]
@@ -963,7 +963,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 928,
+        "line": 926,
         "message": "A status or a configuration change is required"
       }
     ]
@@ -1016,7 +1016,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7204,
+        "line": 7275,
         "message": "The approval request has expired"
       },
       {
@@ -1079,22 +1079,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7162,
+        "line": 7233,
         "message": "The approval request is not pending review"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7201,
+        "line": 7272,
         "message": "The approval request is not pending review"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7416,
+        "line": 7487,
         "message": "The approval request is not pending review"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7639,
+        "line": 7710,
         "message": "The emergency action is already ratified or closed"
       },
       {
@@ -1189,13 +1189,8 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6827,
+        "line": 6898,
         "message": "The pending merchant change does not exist"
-      },
-      {
-        "file": "core-back/api/internal/admin.ts",
-        "line": 7118,
-        "message": "The approval request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
@@ -1204,12 +1199,17 @@
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7384,
+        "line": 7260,
         "message": "The approval request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7630,
+        "line": 7455,
+        "message": "The approval request does not exist"
+      },
+      {
+        "file": "core-back/api/internal/admin.ts",
+        "line": 7701,
         "message": "The approval request does not exist"
       },
       {
@@ -1250,7 +1250,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6829,
+        "line": 6900,
         "message": "Only the maker can withdraw this change"
       }
     ]
@@ -1262,7 +1262,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16988,
+        "line": 17059,
         "message": "The asset was registered before the shared object storage engine and has no stored bytes"
       }
     ]
@@ -1274,7 +1274,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17023,
+        "line": 17094,
         "message": "The asset is still assigned to a payment rail"
       }
     ]
@@ -1298,22 +1298,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16151,
+        "line": 16222,
         "message": "The logo asset does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16852,
+        "line": 16923,
         "message": "The asset does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16986,
+        "line": 17057,
         "message": "The asset does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17015,
+        "line": 17086,
         "message": "The asset does not exist"
       }
     ]
@@ -1325,7 +1325,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16943,
+        "line": 17014,
         "message": "Brand assets must be a PNG or SVG image"
       }
     ]
@@ -1383,7 +1383,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1708,
+        "line": 1711,
         "message": "The attempt is not awaiting customer input"
       }
     ]
@@ -1395,7 +1395,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1732,
+        "line": 1735,
         "message": "The attempt can no longer be cancelled"
       }
     ]
@@ -1407,7 +1407,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1659,
+        "line": 1662,
         "message": "The attempt is not in a confirmable state"
       }
     ]
@@ -1419,12 +1419,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1462,
+        "line": 1465,
         "message": "The payment attempt was not created"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1471,
+        "line": 1474,
         "message": "The payment attempt was not created"
       }
     ]
@@ -1436,27 +1436,27 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 11568,
+        "line": 11639,
         "message": "The payment attempt changed state before the inquiry could be scheduled"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12073,
+        "line": 12144,
         "message": "The payment attempt is no longer inquirable"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12119,
+        "line": 12190,
         "message": "The payment attempt is no longer inquirable"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12829,
+        "line": 12900,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12844,
+        "line": 12915,
         "message": "The payment attempt changed state before the inquiry could be scheduled"
       }
     ]
@@ -1468,7 +1468,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12725,
+        "line": 12796,
         "message": "The linked attempt is still open; resolve it as succeeded or failed instead of closing the case"
       },
       {
@@ -1485,12 +1485,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20192,
+        "line": 20263,
         "message": "The audit log entry does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20202,
+        "line": 20273,
         "message": "The audit log entry does not exist"
       }
     ]
@@ -1531,7 +1531,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 840,
+        "line": 850,
         "message": "Merchant registration and sign-in are unavailable until email delivery is configured in Platform Settings"
       }
     ]
@@ -1568,12 +1568,12 @@
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 360,
+        "line": 362,
         "message": "A bearer token is required for this endpoint"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 397,
+        "line": 399,
         "message": "A bearer token is required for this endpoint"
       },
       {
@@ -1612,7 +1612,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1913,
+        "line": 1984,
         "message": "You cannot grant authorities you do not hold"
       },
       {
@@ -1639,7 +1639,7 @@
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 473,
+        "line": 475,
         "message": "The principal lacks the required authority"
       },
       {
@@ -1778,7 +1778,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1616,
+        "line": 1614,
         "message": "A deactivated beneficial owner can not be edited"
       }
     ]
@@ -1790,32 +1790,32 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3141,
+        "line": 3212,
         "message": "The beneficial owner does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3202,
+        "line": 3273,
         "message": "The beneficial owner does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1614,
+        "line": 1612,
         "message": "The beneficial owner does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1669,
+        "line": 1667,
         "message": "The beneficial owner does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1676,
+        "line": 1674,
         "message": "The beneficial owner does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1905,
+        "line": 1915,
         "message": "The beneficial owner does not exist"
       }
     ]
@@ -1827,12 +1827,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3127,
+        "line": 3198,
         "message": "At least one beneficial owner field is required"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1606,
+        "line": 1604,
         "message": "At least one beneficial owner field is required"
       }
     ]
@@ -1844,7 +1844,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12700,
+        "line": 12771,
         "message": null
       }
     ]
@@ -1856,7 +1856,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12192,
+        "line": 12263,
         "message": "This case contains AML-confidential information"
       }
     ]
@@ -1868,7 +1868,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12708,
+        "line": 12779,
         "message": "This action requires a linked payment attempt"
       },
       {
@@ -1897,7 +1897,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2983,
+        "line": 2985,
         "message": "The cash-out amount must be greater than zero"
       },
       {
@@ -1914,7 +1914,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3095,
+        "line": 3097,
         "message": "The cash-out could not be created"
       }
     ]
@@ -1926,7 +1926,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2997,
+        "line": 2999,
         "message": "The cash-out currency must match the wallet currency"
       }
     ]
@@ -1938,7 +1938,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3022,
+        "line": 3024,
         "message": "The destination account does not match the payout account verified during onboarding"
       }
     ]
@@ -1967,7 +1967,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18681,
+        "line": 18752,
         "message": "The cash-out request does not exist"
       },
       {
@@ -1984,7 +1984,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3014,
+        "line": 3016,
         "message": "No KYB-verified payout account is on record for this merchant, so a cash-out cannot be requested"
       }
     ]
@@ -2018,7 +2018,7 @@
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 61,
+        "line": 62,
         "message": "The certificate could not be verified"
       }
     ]
@@ -2042,7 +2042,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3642,
+        "line": 3713,
         "message": "The review checklist contains unknown items"
       }
     ]
@@ -2076,7 +2076,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18914,
+        "line": 18985,
         "message": "The commission profile is already expired"
       }
     ]
@@ -2088,12 +2088,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18876,
+        "line": 18947,
         "message": "The commission profile does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18910,
+        "line": 18981,
         "message": "The commission profile does not exist"
       },
       {
@@ -2110,7 +2110,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18925,
+        "line": 18996,
         "message": "A lifecycle change is already awaiting a checker"
       }
     ]
@@ -2122,12 +2122,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20268,
+        "line": 20339,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20290,
+        "line": 20361,
         "message": null
       }
     ]
@@ -2461,37 +2461,37 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13845,
+        "line": 13916,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13950,
+        "line": 14021,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14000,
+        "line": 14071,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14054,
+        "line": 14125,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3412,
+        "line": 3414,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3449,
+        "line": 3451,
         "message": "The credential set does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3482,
+        "line": 3484,
         "message": "The credential set does not exist"
       },
       {
@@ -2513,7 +2513,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13876,
+        "line": 13947,
         "message": "A merchant owned credential set requires the merchant that owns it"
       }
     ]
@@ -2537,12 +2537,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14020,
+        "line": 14091,
         "message": null
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3495,
+        "line": 3497,
         "message": null
       },
       {
@@ -2629,22 +2629,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18008,
+        "line": 18079,
         "message": "The dispute attachment does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18035,
+        "line": 18106,
         "message": "The dispute attachment does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2862,
+        "line": 2864,
         "message": "The dispute attachment does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2894,
+        "line": 2896,
         "message": "The dispute attachment does not exist"
       }
     ]
@@ -2656,7 +2656,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17870,
+        "line": 17941,
         "message": "The dispute evidence window has closed"
       }
     ]
@@ -2668,12 +2668,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2724,
+        "line": 2726,
         "message": "The dispute is not accepting evidence"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2736,
+        "line": 2738,
         "message": "The dispute is not accepting evidence"
       }
     ]
@@ -2697,42 +2697,42 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17824,
+        "line": 17895,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17865,
+        "line": 17936,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17928,
+        "line": 17999,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17941,
+        "line": 18012,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2700,
+        "line": 2702,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2718,
+        "line": 2720,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2751,
+        "line": 2753,
         "message": "The dispute does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2790,
+        "line": 2792,
         "message": "The dispute does not exist"
       },
       {
@@ -2749,7 +2749,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17867,
+        "line": 17938,
         "message": "The dispute is not open for evidence submission"
       }
     ]
@@ -2785,12 +2785,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1107,
+        "line": 1117,
         "message": "Verify your email address before signing in"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1199,
+        "line": 1209,
         "message": "Verify your email address before signing in"
       }
     ]
@@ -2802,7 +2802,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1232,
+        "line": 1242,
         "message": "The verification code is invalid or expired"
       },
       {
@@ -2819,7 +2819,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7645,
+        "line": 7716,
         "message": "An emergency suspension can be extended only once"
       }
     ]
@@ -2831,7 +2831,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7673,
+        "line": 7744,
         "message": "The emergency action changed while it was being extended"
       }
     ]
@@ -2843,7 +2843,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7632,
+        "line": 7703,
         "message": "Only an emergency merchant suspension can be extended"
       }
     ]
@@ -2855,7 +2855,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20303,
+        "line": 20374,
         "message": "The backup contains no settings"
       }
     ]
@@ -2867,7 +2867,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 320,
+        "line": 321,
         "message": null
       }
     ]
@@ -2935,7 +2935,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2127,
+        "line": 2130,
         "message": "The test account does not exist"
       },
       {
@@ -3052,12 +3052,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20822,
+        "line": 20893,
         "message": "A filing adapter change is already pending"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20866,
+        "line": 20937,
         "message": "A filing adapter change is already pending"
       }
     ]
@@ -3069,7 +3069,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20907,
+        "line": 20978,
         "message": "The adapter authority does not match the report"
       }
     ]
@@ -3081,7 +3081,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20681,
+        "line": 20752,
         "message": null
       }
     ]
@@ -3093,7 +3093,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20906,
+        "line": 20977,
         "message": "The filing adapter is disabled"
       }
     ]
@@ -3105,7 +3105,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20713,
+        "line": 20784,
         "message": "The auth header name is reserved"
       }
     ]
@@ -3117,7 +3117,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20711,
+        "line": 20782,
         "message": "The auth header name is not valid"
       }
     ]
@@ -3141,7 +3141,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20811,
+        "line": 20882,
         "message": "A filing adapter with this name already exists"
       }
     ]
@@ -3153,17 +3153,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20821,
+        "line": 20892,
         "message": "The filing adapter does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20865,
+        "line": 20936,
         "message": "The filing adapter does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20905,
+        "line": 20976,
         "message": "The filing adapter does not exist"
       },
       {
@@ -3204,7 +3204,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21002,
+        "line": 21073,
         "message": null
       }
     ]
@@ -3216,7 +3216,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20720,
+        "line": 20791,
         "message": null
       }
     ]
@@ -3228,7 +3228,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20719,
+        "line": 20790,
         "message": "An HTTP filing adapter requires an endpoint"
       }
     ]
@@ -3288,22 +3288,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 11987,
+        "line": 12058,
         "message": "The gateway inquiry schedule does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12014,
+        "line": 12085,
         "message": "The gateway inquiry schedule does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12067,
+        "line": 12138,
         "message": "The gateway inquiry schedule does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12113,
+        "line": 12184,
         "message": "The gateway inquiry schedule does not exist"
       }
     ]
@@ -3315,22 +3315,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13261,
+        "line": 13332,
         "message": "The gateway does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13318,
+        "line": 13389,
         "message": "The gateway does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13355,
+        "line": 13426,
         "message": "The gateway does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13873,
+        "line": 13944,
         "message": "The gateway does not exist"
       },
       {
@@ -3340,7 +3340,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3337,
+        "line": 3339,
         "message": "The gateway does not exist"
       },
       {
@@ -3357,7 +3357,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14094,
+        "line": 14165,
         "message": "Only a DRAFT gateway version can be edited; clone it as a new version"
       }
     ]
@@ -3369,32 +3369,32 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13421,
+        "line": 13492,
         "message": "The gateway version does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13673,
+        "line": 13744,
         "message": "The gateway version does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14081,
+        "line": 14152,
         "message": "The gateway version does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14159,
+        "line": 14230,
         "message": "The gateway version does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 15704,
+        "line": 15775,
         "message": "The gateway version does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 15834,
+        "line": 15905,
         "message": "The rollback version does not belong to the gateway of this version"
       },
       {
@@ -3416,7 +3416,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1325,
+        "line": 1328,
         "message": "The selected gateway has no live configuration version"
       }
     ]
@@ -3428,7 +3428,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 13677,
+        "line": 13748,
         "message": null
       }
     ]
@@ -3525,12 +3525,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1137,
+        "line": 1147,
         "message": "Google sign-in is not configured in Platform Settings"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1153,
+        "line": 1163,
         "message": "Google sign-in is not configured in Platform Settings"
       }
     ]
@@ -3542,7 +3542,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1204,
+        "line": 1214,
         "message": "The Google sign-in ticket is invalid or expired"
       }
     ]
@@ -3566,7 +3566,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2980,
+        "line": 2982,
         "message": "An idempotency key (8 to 128 characters) is required to request a cash-out"
       }
     ]
@@ -3578,7 +3578,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3032,
+        "line": 3034,
         "message": "The idempotency key was already used for a different cash-out"
       }
     ]
@@ -3590,22 +3590,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2922,
+        "line": 2993,
         "message": "The phone number is already linked to an account"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2928,
+        "line": 2999,
         "message": "The email address is already linked to an account"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2932,
+        "line": 3003,
         "message": "The email address is already linked to an account"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 855,
+        "line": 865,
         "message": "The email address is already linked to an account"
       }
     ]
@@ -3617,7 +3617,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 975,
+        "line": 985,
         "message": "Phone-only identity verification is no longer available. Sign in with your password and verification code"
       }
     ]
@@ -3629,7 +3629,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1831,
+        "line": 1834,
         "message": "The inbound channel token is not registered"
       }
     ]
@@ -3646,7 +3646,7 @@
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1838,
+        "line": 1841,
         "message": "The inbound environment is invalid"
       }
     ]
@@ -3658,7 +3658,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1844,
+        "line": 1847,
         "message": "The inbound channel is not bound to this environment"
       }
     ]
@@ -3694,7 +3694,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1835,
+        "line": 1838,
         "message": "The inbound gateway does not match the channel"
       }
     ]
@@ -3730,7 +3730,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21482,
+        "line": 21553,
         "message": "The action item does not exist on this incident"
       }
     ]
@@ -3742,7 +3742,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21331,
+        "line": 21402,
         "message": "A closed incident cannot be changed"
       }
     ]
@@ -3754,7 +3754,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21518,
+        "line": 21589,
         "message": "The link does not exist on this incident"
       }
     ]
@@ -3766,47 +3766,47 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21317,
+        "line": 21388,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21330,
+        "line": 21401,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21374,
+        "line": 21445,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21411,
+        "line": 21482,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21428,
+        "line": 21499,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21467,
+        "line": 21538,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21504,
+        "line": 21575,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21537,
+        "line": 21608,
         "message": "The incident does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21553,
+        "line": 21624,
         "message": "The incident does not exist"
       }
     ]
@@ -3818,7 +3818,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21379,
+        "line": 21450,
         "message": "A required postmortem must be recorded before closing the incident"
       }
     ]
@@ -3830,7 +3830,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21554,
+        "line": 21625,
         "message": "This incident already has a regulatory report"
       }
     ]
@@ -3842,7 +3842,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21446,
+        "line": 21517,
         "message": "The responder does not exist on this incident"
       }
     ]
@@ -3854,7 +3854,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 21376,
+        "line": 21447,
         "message": null
       }
     ]
@@ -3866,7 +3866,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 11553,
+        "line": 11624,
         "message": "An inquiry is already running for this attempt"
       }
     ]
@@ -3878,12 +3878,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12017,
+        "line": 12088,
         "message": "Only a scheduled or retrying inquiry can be cancelled"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12031,
+        "line": 12102,
         "message": "The inquiry changed state before it could be cancelled"
       }
     ]
@@ -3895,7 +3895,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12116,
+        "line": 12187,
         "message": "Only a failed, expired or cancelled inquiry can be retried"
       }
     ]
@@ -3907,7 +3907,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12070,
+        "line": 12141,
         "message": "Only a scheduled or retrying inquiry can run now"
       }
     ]
@@ -3919,7 +3919,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3061,
+        "line": 3063,
         "message": "The available balance does not cover this cash-out"
       }
     ]
@@ -3955,12 +3955,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12367,
+        "line": 12438,
         "message": "The assignee must be an active platform user"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12545,
+        "line": 12616,
         "message": "The assignee must be an active platform user"
       }
     ]
@@ -3972,7 +3972,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1725,
+        "line": 1723,
         "message": "dueAt must be an ISO date or date-time"
       },
       {
@@ -3994,12 +3994,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 930,
+        "line": 931,
         "message": "The supplied credentials are not valid"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1094,
+        "line": 1104,
         "message": "The supplied credentials are not valid"
       },
       {
@@ -4028,7 +4028,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20433,
+        "line": 20504,
         "message": null
       }
     ]
@@ -4040,7 +4040,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18932,
+        "line": 19003,
         "message": "effectiveTo must be a valid date"
       },
       {
@@ -4057,22 +4057,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6885,
+        "line": 6956,
         "message": null
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 91,
+        "line": 93,
         "message": null
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 97,
+        "line": 99,
         "message": null
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1144,
+        "line": 1142,
         "message": "ipWhitelistEnabled must be true or false"
       },
       {
@@ -4082,7 +4082,7 @@
       },
       {
         "file": "core-back/api/internal/adminSliceHelpers.ts",
-        "line": 42,
+        "line": 44,
         "message": null
       },
       {
@@ -4169,7 +4169,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10847,
+        "line": 10918,
         "message": "The submission time is not a valid date"
       }
     ]
@@ -4181,7 +4181,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14753,
+        "line": 14824,
         "message": "The transform pipeline is invalid"
       }
     ]
@@ -4205,17 +4205,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1144,
+        "line": 1145,
         "message": "The invitation is invalid or has expired"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1161,
+        "line": 1162,
         "message": "The invitation is invalid or has expired"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1000,
+        "line": 1010,
         "message": "The invitation is invalid or has expired"
       }
     ]
@@ -4239,7 +4239,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2861,
+        "line": 2932,
         "message": "The merchant already has an open join request"
       }
     ]
@@ -4251,7 +4251,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3787,
+        "line": 3858,
         "message": "The join request is awaiting four-eyes review in the approvals queue"
       }
     ]
@@ -4263,7 +4263,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3806,
+        "line": 3877,
         "message": "The review checklist must be completed before approval"
       }
     ]
@@ -4275,7 +4275,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3637,
+        "line": 3708,
         "message": "The review checklist can no longer be edited"
       }
     ]
@@ -4287,12 +4287,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7209,
+        "line": 7280,
         "message": "The operator who prepared an admin-assisted onboarding cannot check its approval"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7398,
+        "line": 7469,
         "message": "The operator who prepared an admin-assisted onboarding cannot check its approval"
       }
     ]
@@ -4304,7 +4304,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3797,
+        "line": 3868,
         "message": "The operator who prepared an admin-assisted onboarding cannot decide it"
       }
     ]
@@ -4328,7 +4328,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3794,
+        "line": 3865,
         "message": "The join request is not in a decidable state"
       }
     ]
@@ -4340,32 +4340,32 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3048,
+        "line": 3119,
         "message": "The join request profile can no longer be edited"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3087,
+        "line": 3158,
         "message": "The join request can no longer be edited"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3135,
+        "line": 3206,
         "message": "The join request can no longer be edited"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3196,
+        "line": 3267,
         "message": "The join request can no longer be edited"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3247,
+        "line": 3318,
         "message": "Documents can no longer be edited for this join request"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3382,
+        "line": 3453,
         "message": "Documents can no longer be edited for this join request"
       }
     ]
@@ -4377,92 +4377,92 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2523,
+        "line": 2594,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2574,
+        "line": 2645,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2614,
+        "line": 2685,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3045,
+        "line": 3116,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3084,
+        "line": 3155,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3132,
+        "line": 3203,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3193,
+        "line": 3264,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3244,
+        "line": 3315,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3379,
+        "line": 3450,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3477,
+        "line": 3548,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3591,
+        "line": 3662,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3634,
+        "line": 3705,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3673,
+        "line": 3744,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3706,
+        "line": 3777,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3724,
+        "line": 3795,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3784,
+        "line": 3855,
         "message": "The join request does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1923,
+        "line": 1933,
         "message": "No join request exists for this merchant"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1968,
+        "line": 1978,
         "message": "No join request exists for this merchant"
       },
       {
@@ -4484,7 +4484,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3815,
+        "line": 3886,
         "message": "The join request is not ready for approval"
       }
     ]
@@ -4496,12 +4496,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3480,
+        "line": 3551,
         "message": "The join request is not in a submittable state"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1971,
+        "line": 1981,
         "message": "The join request is not in a submittable state"
       }
     ]
@@ -4513,12 +4513,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3594,
+        "line": 3665,
         "message": "The join request is no longer open"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1926,
+        "line": 1936,
         "message": "The join request is no longer open"
       }
     ]
@@ -4530,7 +4530,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3511,
+        "line": 3582,
         "message": "At least one beneficial owner is required"
       }
     ]
@@ -4542,7 +4542,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3492,
+        "line": 3563,
         "message": "Payout bank details are required"
       }
     ]
@@ -4554,7 +4554,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3498,
+        "line": 3569,
         "message": "The payout bank details must include a bank and an account number or IBAN"
       }
     ]
@@ -4566,12 +4566,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3486,
+        "line": 3557,
         "message": "The merchant legal and trade names are required"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3489,
+        "line": 3560,
         "message": "A merchant phone or email is required"
       }
     ]
@@ -4583,7 +4583,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3775,
+        "line": 3846,
         "message": "A rejection needs a reason code and a written note"
       }
     ]
@@ -4595,7 +4595,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3676,
+        "line": 3747,
         "message": "Screening cannot be retried in this state"
       }
     ]
@@ -4607,7 +4607,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1565,
+        "line": 1575,
         "message": "The join request is under review; withdraw it before editing the profile"
       }
     ]
@@ -4631,7 +4631,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3430,
+        "line": 3501,
         "message": "The KYB document content is not available"
       }
     ]
@@ -4643,12 +4643,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3388,
+        "line": 3459,
         "message": "The KYB document does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3424,
+        "line": 3495,
         "message": "The KYB document does not exist"
       }
     ]
@@ -4660,7 +4660,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3427,
+        "line": 3498,
         "message": "The KYB document has not passed malware scanning"
       }
     ]
@@ -4672,12 +4672,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3514,
+        "line": 3585,
         "message": "At least one KYB document is required before submission"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1975,
+        "line": 1985,
         "message": "At least one KYB document is required before submission"
       }
     ]
@@ -4689,7 +4689,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4430,
+        "line": 4501,
         "message": "An expired document cannot be accepted; request a replacement"
       }
     ]
@@ -4701,7 +4701,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4413,
+        "line": 4484,
         "message": "Only an uploaded, clean and unexpired document can be reviewed"
       }
     ]
@@ -4713,22 +4713,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4308,
+        "line": 4379,
         "message": "The KYB document does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4407,
+        "line": 4478,
         "message": "The KYB document does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4526,
+        "line": 4597,
         "message": "The KYB document does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4614,
+        "line": 4685,
         "message": "The KYB document does not exist"
       }
     ]
@@ -4740,7 +4740,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4410,
+        "line": 4481,
         "message": "The KYB document has not passed malware scanning"
       }
     ]
@@ -4752,7 +4752,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4620,
+        "line": 4691,
         "message": "Review or decide the uploaded document before requesting re-verification"
       }
     ]
@@ -4764,7 +4764,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4419,
+        "line": 4490,
         "message": "The related join request is already closed"
       }
     ]
@@ -4776,7 +4776,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4438,
+        "line": 4509,
         "message": "Accepting a document reused by another merchant requires a written justification"
       }
     ]
@@ -4788,12 +4788,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4423,
+        "line": 4494,
         "message": "A valid document rejection reason is required"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4538,
+        "line": 4609,
         "message": "A valid replacement reason is required"
       }
     ]
@@ -4805,7 +4805,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4624,
+        "line": 4695,
         "message": "The document belongs to an open join request; request a replacement instead"
       }
     ]
@@ -4817,12 +4817,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4635,
+        "line": 4706,
         "message": "A revalidation request is already open for this document"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1735,
+        "line": 1733,
         "message": "A revalidation request is already open for this document type"
       }
     ]
@@ -4834,7 +4834,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1728,
+        "line": 1726,
         "message": "The due date must be in the future"
       }
     ]
@@ -4846,7 +4846,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4617,
+        "line": 4688,
         "message": "A closed merchant cannot be asked for documents"
       }
     ]
@@ -4858,7 +4858,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1640,
+        "line": 1650,
         "message": "The open revalidation request does not exist"
       }
     ]
@@ -4870,7 +4870,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 4530,
+        "line": 4601,
         "message": "The document has no open join request; use the active-merchant revalidation action"
       }
     ]
@@ -4894,7 +4894,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2438,
+        "line": 2448,
         "message": "The payment link currency must match its settlement wallet currency"
       }
     ]
@@ -4906,7 +4906,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2426,
+        "line": 2436,
         "message": "A payment link settles to the wallet assigned to its application"
       }
     ]
@@ -4918,12 +4918,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16557,
+        "line": 16628,
         "message": "Every maintenance window needs a valid start and end instant"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16560,
+        "line": 16631,
         "message": "A maintenance window must end after it starts"
       }
     ]
@@ -4971,7 +4971,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6757,
+        "line": 6828,
         "message": "Every merchant wallet must be zero before closing"
       }
     ]
@@ -4995,17 +4995,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7217,
+        "line": 7288,
         "message": "The principal's role cannot check this merchant change"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7406,
+        "line": 7477,
         "message": "The principal's role cannot check this merchant change"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7636,
+        "line": 7707,
         "message": "The principal's role cannot check this merchant change"
       }
     ]
@@ -5029,7 +5029,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1522,
+        "line": 1520,
         "message": "A closed merchant can not be changed"
       }
     ]
@@ -5068,7 +5068,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6454,
+        "line": 6525,
         "message": "At least one descriptive field is required"
       }
     ]
@@ -5080,22 +5080,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6044,
+        "line": 6115,
         "message": "Financial access is required to view cash-outs"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6098,
+        "line": 6169,
         "message": "Financial access is required to view disputes"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6156,
+        "line": 6227,
         "message": "Financial access is required to view adjustments"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6312,
+        "line": 6383,
         "message": "Financial access is required to view merchant statistics"
       }
     ]
@@ -5119,7 +5119,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 149,
+        "line": 151,
         "message": "The merchant is not active"
       }
     ]
@@ -5131,7 +5131,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2987,
+        "line": 2989,
         "message": "Cash-outs are only available to active merchants"
       },
       {
@@ -5165,112 +5165,112 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2843,
+        "line": 2914,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 5531,
+        "line": 5602,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 5651,
+        "line": 5722,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 5796,
+        "line": 5867,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 5909,
+        "line": 5980,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 5973,
+        "line": 6044,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6042,
+        "line": 6113,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6096,
+        "line": 6167,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6154,
+        "line": 6225,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6213,
+        "line": 6284,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6250,
+        "line": 6321,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6310,
+        "line": 6381,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6451,
+        "line": 6522,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6510,
+        "line": 6581,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6568,
+        "line": 6639,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6699,
+        "line": 6770,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6744,
+        "line": 6815,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1520,
+        "line": 1518,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1549,
+        "line": 1547,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 202,
+        "line": 205,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1553,
+        "line": 1563,
         "message": "The merchant does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2447,
+        "line": 2457,
         "message": "The merchant does not exist"
       },
       {
@@ -5307,7 +5307,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2846,
+        "line": 2917,
         "message": "Admin-assisted onboarding is only available for pending or rejected merchants"
       }
     ]
@@ -5348,7 +5348,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6766,
+        "line": 6837,
         "message": "The merchant has open cash-out requests"
       }
     ]
@@ -5360,7 +5360,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6763,
+        "line": 6834,
         "message": "The merchant has open disputes"
       }
     ]
@@ -5413,7 +5413,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 451,
+        "line": 453,
         "message": "This channel is reserved for merchant principals"
       }
     ]
@@ -5425,7 +5425,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1558,
+        "line": 1568,
         "message": "Legal, registration and tax fields of an active merchant must be changed through an approved profile update"
       }
     ]
@@ -5703,12 +5703,12 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 449,
+        "line": 451,
         "message": "A merchant principal must be bound to a merchant"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 487,
+        "line": 489,
         "message": "A merchant principal must be bound to a merchant"
       }
     ]
@@ -5725,13 +5725,25 @@
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 493,
+        "line": 495,
         "message": "The token is not bound to this merchant"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 496,
+        "line": 498,
         "message": "The principal is not bound to this merchant"
+      }
+    ]
+  },
+  {
+    "code": "MERCHANT_SESSION_REQUIRED",
+    "status": 403,
+    "count": 1,
+    "callSites": [
+      {
+        "file": "core-back/api/internal/merchant.ts",
+        "line": 3802,
+        "message": "A merchant user session is required to request a reactivation"
       }
     ]
   },
@@ -5802,22 +5814,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1027,
+        "line": 1028,
         "message": "The verification challenge is no longer valid. Sign in again"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1041,
+        "line": 1042,
         "message": "The verification challenge is no longer valid. Sign in again"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1327,
+        "line": 1337,
         "message": "The verification challenge is no longer valid. Sign in again"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1334,
+        "line": 1344,
         "message": "The verification challenge is no longer valid. Sign in again"
       }
     ]
@@ -5846,7 +5858,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1287,
+        "line": 1297,
         "message": "An MFA challenge identifier is required"
       }
     ]
@@ -5904,7 +5916,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 530,
+        "line": 532,
         "message": "This action requires a session that completed multi-factor authentication"
       }
     ]
@@ -5916,7 +5928,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16565,
+        "line": 16636,
         "message": "The mismatch tolerance must be a non-negative amount with up to 4 decimals"
       }
     ]
@@ -5979,7 +5991,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12526,
+        "line": 12597,
         "message": "At least one of assigneeUserId or state is required"
       }
     ]
@@ -5991,7 +6003,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 883,
+        "line": 884,
         "message": "No configured channel can deliver a verification code. Configure email or SMS in Platform Settings"
       },
       {
@@ -6008,7 +6020,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1317,
+        "line": 1320,
         "message": "No eligible route is configured for the requested rail"
       },
       {
@@ -6049,7 +6061,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 558,
+        "line": 560,
         "message": "Only an interactive session can be logged out"
       }
     ]
@@ -6121,7 +6133,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1995,
+        "line": 2005,
         "message": "The onboarding request cannot be submitted at this time; the compliance team will follow up"
       }
     ]
@@ -6133,12 +6145,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12605,
+        "line": 12676,
         "message": "The operator case is already resolved"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12676,
+        "line": 12747,
         "message": "The operator case is already resolved"
       }
     ]
@@ -6150,12 +6162,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12608,
+        "line": 12679,
         "message": "A resolution for this case is waiting for a checker"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12683,
+        "line": 12754,
         "message": "A resolution for this case is already waiting for a checker"
       }
     ]
@@ -6184,7 +6196,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12533,
+        "line": 12604,
         "message": null
       }
     ]
@@ -6196,22 +6208,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12182,
+        "line": 12253,
         "message": "The operator case does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12530,
+        "line": 12601,
         "message": "The operator case does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12603,
+        "line": 12674,
         "message": "The operator case does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12673,
+        "line": 12744,
         "message": "The operator case does not exist"
       },
       {
@@ -6228,7 +6240,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1717,
+        "line": 1720,
         "message": "The OTP resend cooldown has not elapsed"
       }
     ]
@@ -6305,7 +6317,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16770,
+        "line": 16841,
         "message": "The route has no active override"
       },
       {
@@ -6346,7 +6358,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1538,
+        "line": 1536,
         "message": "The active beneficial owners can not hold more than 100 percent"
       }
     ]
@@ -6399,7 +6411,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12820,
+        "line": 12891,
         "message": "The payment attempt does not exist"
       },
       {
@@ -6409,17 +6421,17 @@
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1547,
+        "line": 1550,
         "message": "The payment attempt does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1773,
+        "line": 1776,
         "message": "The attempt token is not recognised"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4169,
+        "line": 4233,
         "message": "The payment attempt does not exist"
       },
       {
@@ -6456,7 +6468,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2599,
+        "line": 2601,
         "message": "A completed payment link cannot be cancelled"
       }
     ]
@@ -6468,7 +6480,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 937,
+        "line": 938,
         "message": "The payment link has expired"
       },
       {
@@ -6485,12 +6497,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1296,
+        "line": 1294,
         "message": "Only a pending payment link can be cancelled"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1304,
+        "line": 1302,
         "message": "The payment link changed concurrently"
       }
     ]
@@ -6502,7 +6514,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 934,
+        "line": 935,
         "message": "The payment link is no longer available"
       },
       {
@@ -6519,77 +6531,77 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1294,
+        "line": 1292,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1162,
+        "line": 1163,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1290,
+        "line": 1293,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1545,
+        "line": 1548,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2072,
+        "line": 2075,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2109,
+        "line": 2112,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2123,
+        "line": 2126,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2140,
+        "line": 2143,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2160,
+        "line": 2163,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2203,
+        "line": 2206,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2583,
+        "line": 2585,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2595,
+        "line": 2597,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2611,
+        "line": 2613,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4132,
+        "line": 4196,
         "message": "The payment link does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4154,
+        "line": 4218,
         "message": "The payment link does not exist"
       },
       {
@@ -6618,12 +6630,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6519,
+        "line": 6590,
         "message": "The payout account must include a bank and an account number or IBAN"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 6522,
+        "line": 6593,
         "message": "The payout account cannot be removed"
       },
       {
@@ -6640,7 +6652,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1150,
+        "line": 1151,
         "message": "This phone number cannot be used for sign-in codes"
       }
     ]
@@ -6652,7 +6664,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3833,
+        "line": 3897,
         "message": "The POS screen does not exist"
       }
     ]
@@ -6672,11 +6684,16 @@
   {
     "code": "POS_TERMINAL_APPROVAL_PENDING",
     "status": 409,
-    "count": 1,
+    "count": 2,
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1419,
+        "line": 1417,
+        "message": "A POS terminal change is already awaiting a checker"
+      },
+      {
+        "file": "core-back/api/internal/merchant.ts",
+        "line": 3813,
         "message": "A POS terminal change is already awaiting a checker"
       }
     ]
@@ -6688,7 +6705,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3790,
+        "line": 3792,
         "message": "A blocked terminal can only be reactivated by the platform"
       }
     ]
@@ -6700,17 +6717,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1411,
+        "line": 1409,
         "message": "The POS terminal already has that status"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1438,
+        "line": 1436,
         "message": "A blocked terminal can only be reactivated through an approval"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1446,
+        "line": 1444,
         "message": "The POS terminal changed concurrently"
       }
     ]
@@ -6734,17 +6751,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1409,
+        "line": 1407,
         "message": "The POS terminal does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3704,
+        "line": 3706,
         "message": "The POS terminal does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3766,
+        "line": 3768,
         "message": "The POS terminal does not exist"
       },
       {
@@ -6785,7 +6802,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12718,
+        "line": 12789,
         "message": "A provider reference is required to resolve a case as succeeded"
       },
       {
@@ -6802,7 +6819,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1335,
+        "line": 1338,
         "message": "The rail configuration is incomplete"
       }
     ]
@@ -6814,7 +6831,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 718,
+        "line": 719,
         "message": null
       }
     ]
@@ -6826,7 +6843,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 617,
+        "line": 618,
         "message": null
       }
     ]
@@ -6838,7 +6855,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 1313,
+        "line": 1316,
         "message": "The requested rail is not available for this payment link"
       }
     ]
@@ -6850,17 +6867,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16061,
+        "line": 16132,
         "message": "The rail does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16147,
+        "line": 16218,
         "message": "The rail does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16219,
+        "line": 16290,
         "message": "The rail does not exist"
       },
       {
@@ -6889,7 +6906,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1018,
+        "line": 1016,
         "message": "The rail whitelist contains an unknown rail code"
       }
     ]
@@ -6901,7 +6918,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17432,
+        "line": 17503,
         "message": "The original statement is not available in the shared vault"
       }
     ]
@@ -6925,17 +6942,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17408,
+        "line": 17479,
         "message": "The reconciliation run does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17430,
+        "line": 17501,
         "message": "The reconciliation run does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17476,
+        "line": 17547,
         "message": "The reconciliation run does not exist"
       },
       {
@@ -6961,25 +6978,25 @@
     "count": 2,
     "callSites": [
       {
-        "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 879,
+        "file": "core-back/lib/redirectAllowlist.ts",
+        "line": 30,
         "message": "A redirect domain must be a hostname or an https origin"
       },
       {
-        "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 882,
+        "file": "core-back/lib/redirectAllowlist.ts",
+        "line": 33,
         "message": "A redirect domain must be a hostname or an https origin"
       }
     ]
   },
   {
     "code": "REDIRECT_DOMAIN_NOT_ALLOWED",
-    "status": 409,
+    "status": 400,
     "count": 1,
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2472,
+        "line": 2474,
         "message": "The redirect URL host is not on the application redirect allowlist"
       }
     ]
@@ -7116,17 +7133,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 556,
+        "line": 557,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 667,
+        "line": 668,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20903,
+        "line": 20974,
         "message": "Only an approved report can be filed"
       }
     ]
@@ -7138,37 +7155,32 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 553,
+        "line": 554,
         "message": "The regulatory report does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 664,
+        "line": 665,
         "message": "The regulatory report does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 755,
+        "line": 756,
         "message": "The regulatory report does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 776,
+        "line": 777,
         "message": "The regulatory report does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10086,
+        "line": 10157,
         "message": "The regulatory report does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10227,
-        "message": "The regulatory report does not exist"
-      },
-      {
-        "file": "core-back/api/internal/admin.ts",
-        "line": 10261,
+        "line": 10298,
         "message": "The regulatory report does not exist"
       },
       {
@@ -7178,17 +7190,22 @@
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10446,
+        "line": 10403,
         "message": "The regulatory report does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10764,
+        "line": 10517,
         "message": "The regulatory report does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20902,
+        "line": 10835,
+        "message": "The regulatory report does not exist"
+      },
+      {
+        "file": "core-back/api/internal/admin.ts",
+        "line": 20973,
         "message": "The regulatory report does not exist"
       },
       {
@@ -7217,12 +7234,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 758,
+        "line": 759,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 779,
+        "line": 780,
         "message": null
       }
     ]
@@ -7246,7 +7263,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 767,
+        "line": 768,
         "message": "A rejection by the authority must carry a reason"
       }
     ]
@@ -7290,12 +7307,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20965,
+        "line": 21036,
         "message": "This report is already being filed through this adapter"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20984,
+        "line": 21055,
         "message": "This report is already being filed through this adapter"
       }
     ]
@@ -7307,7 +7324,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10454,
+        "line": 10525,
         "message": "This report already has a pending approval"
       }
     ]
@@ -7520,7 +7537,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10448,
+        "line": 10519,
         "message": "Only a draft report can be submitted for approval"
       }
     ]
@@ -7532,12 +7549,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10263,
+        "line": 10334,
         "message": "The report payload can only be edited while it is a draft or pending approval"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10334,
+        "line": 10405,
         "message": "Outputs can only be generated for a draft or pending report"
       }
     ]
@@ -7583,7 +7600,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10406,
+        "line": 10477,
         "message": "The stored report output has no content"
       }
     ]
@@ -7595,7 +7612,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10410,
+        "line": 10481,
         "message": "The stored report output failed its integrity check"
       }
     ]
@@ -7607,7 +7624,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10385,
+        "line": 10456,
         "message": "The requested report output does not exist"
       }
     ]
@@ -7619,32 +7636,32 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 633,
+        "line": 634,
         "message": "One or more required report outputs are not ready for filing"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20911,
+        "line": 20982,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20912,
+        "line": 20983,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20913,
+        "line": 20984,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20914,
+        "line": 20985,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20944,
+        "line": 21015,
         "message": null
       }
     ]
@@ -7656,7 +7673,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 593,
+        "line": 594,
         "message": "A live filing needs a confirmed reporting rule or at least one confirmed output format"
       }
     ]
@@ -7668,7 +7685,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10266,
+        "line": 10337,
         "message": "The report payload changed in another session"
       }
     ]
@@ -7680,7 +7697,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 417,
+        "line": 418,
         "message": "The stored report payload cannot be read"
       }
     ]
@@ -7704,7 +7721,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9959,
+        "line": 10030,
         "message": "The reporting schema is already confirmed"
       }
     ]
@@ -7716,17 +7733,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10033,
+        "line": 10104,
         "message": "The schema format does not match the binding format"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10035,
+        "line": 10106,
         "message": "The schema authority/report type does not match the rule"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10167,
+        "line": 10238,
         "message": "The schema does not match the default binding key"
       },
       {
@@ -7748,7 +7765,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10180,
+        "line": 10251,
         "message": "A default-binding request already exists"
       }
     ]
@@ -7760,17 +7777,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9229,
+        "line": 9300,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9295,
+        "line": 9366,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9794,
+        "line": 9865,
         "message": null
       }
     ]
@@ -7782,22 +7799,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9192,
+        "line": 9263,
         "message": "The XLSX workbook definition is not valid JSON"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9195,
+        "line": 9266,
         "message": "The XLSX workbook definition must be an object"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9802,
+        "line": 9873,
         "message": "The XLSX workbook definition is not valid JSON"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9805,
+        "line": 9876,
         "message": "The XLSX workbook definition must be an object"
       }
     ]
@@ -7809,12 +7826,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10032,
+        "line": 10103,
         "message": "Only a confirmed schema can be bound"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10159,
+        "line": 10230,
         "message": "Only a confirmed schema can become the default"
       },
       {
@@ -7831,27 +7848,27 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9270,
+        "line": 9341,
         "message": "Only a DRAFT schema can be edited; clone it as a new version"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9609,
+        "line": 9680,
         "message": "Only a DRAFT schema can change its template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9658,
+        "line": 9729,
         "message": "Only a DRAFT schema can change its template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9716,
+        "line": 9787,
         "message": "Only a DRAFT schema can change its template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9881,
+        "line": 9952,
         "message": "Only a DRAFT schema can be recompiled; clone it as a new version"
       }
     ]
@@ -7863,87 +7880,87 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9149,
+        "line": 9220,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9268,
+        "line": 9339,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9378,
+        "line": 9449,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9474,
+        "line": 9545,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9512,
+        "line": 9583,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9563,
+        "line": 9634,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9591,
+        "line": 9662,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9607,
+        "line": 9678,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9656,
+        "line": 9727,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9686,
+        "line": 9757,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9714,
+        "line": 9785,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9763,
+        "line": 9834,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9879,
+        "line": 9950,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9911,
+        "line": 9982,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9957,
+        "line": 10028,
         "message": "The reporting schema does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10031,
+        "line": 10102,
         "message": null
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10157,
+        "line": 10228,
         "message": "The reporting schema does not exist"
       },
       {
@@ -7977,7 +7994,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9769,
+        "line": 9840,
         "message": "This schema is not an XLSX workbook"
       }
     ]
@@ -7989,7 +8006,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9884,
+        "line": 9955,
         "message": "Only XML schemas can be compiled as XSD"
       }
     ]
@@ -8001,7 +8018,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9962,
+        "line": 10033,
         "message": "The reporting schema promotion is already pending"
       }
     ]
@@ -8013,7 +8030,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9273,
+        "line": 9344,
         "message": "The schema changed in another session"
       },
       {
@@ -8035,7 +8052,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8975,
+        "line": 9046,
         "message": "Macro-bearing workbooks are not allowed"
       }
     ]
@@ -8047,12 +8064,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9594,
+        "line": 9665,
         "message": "This schema has no workbook template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9688,
+        "line": 9759,
         "message": "This schema has no workbook template"
       }
     ]
@@ -8064,37 +8081,37 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9287,
+        "line": 9358,
         "message": "Only an XLSX schema can hold a workbook template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9291,
+        "line": 9362,
         "message": "Only an XLSX schema can hold a workbook template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9592,
+        "line": 9663,
         "message": "Only an XLSX schema can hold a workbook template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9608,
+        "line": 9679,
         "message": "Only an XLSX schema can hold a workbook template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9657,
+        "line": 9728,
         "message": "Only an XLSX schema can hold a workbook template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9715,
+        "line": 9786,
         "message": "Only an XLSX schema can hold a workbook template"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9780,
+        "line": 9851,
         "message": "Only an XLSX schema can hold a workbook template"
       }
     ]
@@ -8106,7 +8123,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8978,
+        "line": 9049,
         "message": "The workbook template exceeds 20 MB"
       }
     ]
@@ -8118,7 +8135,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8984,
+        "line": 9055,
         "message": "The workbook template failed its validation"
       }
     ]
@@ -8130,7 +8147,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9447,
+        "line": 9518,
         "message": "format and definitionText are required"
       }
     ]
@@ -8142,12 +8159,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9387,
+        "line": 9458,
         "message": "This schema version already exists"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 9824,
+        "line": 9895,
         "message": "This schema code and version already exist"
       }
     ]
@@ -8320,7 +8337,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 386,
+        "line": 387,
         "message": "A reporting action requires an MLRO / compliance authority"
       }
     ]
@@ -8332,7 +8349,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 821,
+        "line": 822,
         "message": "The reporting rule is already CONFIRMED"
       }
     ]
@@ -8344,12 +8361,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 818,
+        "line": 819,
         "message": "The reporting rule does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10027,
+        "line": 10098,
         "message": "The reporting rule does not exist"
       },
       {
@@ -8371,7 +8388,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 573,
+        "line": 574,
         "message": "The reporting rule for this report does not exist"
       }
     ]
@@ -8395,7 +8412,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 831,
+        "line": 832,
         "message": "A promotion of this reporting rule is already pending"
       }
     ]
@@ -8407,7 +8424,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 579,
+        "line": 580,
         "message": "A PROVISIONAL reporting rule can never produce a live regulatory filing"
       }
     ]
@@ -8419,7 +8436,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 10045,
+        "line": 10116,
         "message": "A binding change is already pending"
       }
     ]
@@ -8431,7 +8448,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 12711,
+        "line": 12782,
         "message": "Closing a non-payment case requires a resolution code"
       }
     ]
@@ -8443,12 +8460,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1905,
+        "line": 1976,
         "message": "Only a security administrator can grant this staff role"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3624,
+        "line": 3626,
         "message": "Only a merchant administrator can change an administrator"
       },
       {
@@ -8465,7 +8482,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 15841,
+        "line": 15912,
         "message": "The rollback version must be an older version of the gateway"
       }
     ]
@@ -8477,12 +8494,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7193,
+        "line": 7264,
         "message": "The checker needs gateway:write authority for a route-health override"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 7388,
+        "line": 7459,
         "message": "The checker needs gateway:write authority for a route-health override"
       }
     ]
@@ -8494,37 +8511,37 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16472,
+        "line": 16543,
         "message": "The route does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16551,
+        "line": 16622,
         "message": "The route does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16591,
+        "line": 16662,
         "message": "The route does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16645,
+        "line": 16716,
         "message": "The route does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16711,
+        "line": 16782,
         "message": "The route does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16769,
+        "line": 16840,
         "message": "The route does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16824,
+        "line": 16895,
         "message": "The route does not exist"
       },
       {
@@ -8570,22 +8587,22 @@
     "callSites": [
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2080,
+        "line": 2083,
         "message": null
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2116,
+        "line": 2119,
         "message": null
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2148,
+        "line": 2151,
         "message": null
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 2213,
+        "line": 2216,
         "message": null
       }
     ]
@@ -8614,7 +8631,7 @@
       },
       {
         "file": "core-back/api/internal/checkout.ts",
-        "line": 254,
+        "line": 255,
         "message": "The checkout inspector is only available for a Sandbox (sbx_) payment link"
       }
     ]
@@ -8830,7 +8847,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8054,
+        "line": 8125,
         "message": "The screening match does not exist"
       }
     ]
@@ -8842,17 +8859,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3518,
+        "line": 3589,
         "message": "The AML screening provider is unavailable"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3680,
+        "line": 3751,
         "message": "The AML screening provider is unavailable"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1984,
+        "line": 1994,
         "message": "The AML screening provider is unavailable; the onboarding request cannot be submitted"
       }
     ]
@@ -8888,12 +8905,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2076,
+        "line": 2147,
         "message": "You cannot change your own account"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3621,
+        "line": 3623,
         "message": "You cannot change your own account"
       }
     ]
@@ -8922,12 +8939,12 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 433,
+        "line": 435,
         "message": "The session token was not issued for the admin channel"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 454,
+        "line": 456,
         "message": "The session token was not issued for the merchant channel"
       }
     ]
@@ -8939,7 +8956,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 335,
+        "line": 337,
         "message": "The session principal has no granted authorities"
       }
     ]
@@ -8951,7 +8968,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 311,
+        "line": 313,
         "message": "The session token is invalid or expired"
       }
     ]
@@ -8980,12 +8997,12 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 314,
+        "line": 316,
         "message": "The session has been revoked"
       },
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 331,
+        "line": 333,
         "message": "The session was invalidated by a security action"
       }
     ]
@@ -8997,7 +9014,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 323,
+        "line": 325,
         "message": "The session principal is not active"
       }
     ]
@@ -9009,7 +9026,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 320,
+        "line": 322,
         "message": "The session principal no longer exists"
       }
     ]
@@ -9021,7 +9038,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 20424,
+        "line": 20495,
         "message": null
       }
     ]
@@ -9154,7 +9171,7 @@
     "callSites": [
       {
         "file": "core-back/api/middleware/authDoubleCheck.ts",
-        "line": 430,
+        "line": 432,
         "message": "This channel is reserved for platform staff"
       }
     ]
@@ -9202,7 +9219,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2153,
+        "line": 2163,
         "message": "The statement month must be formatted as YYYY-MM"
       }
     ]
@@ -9231,7 +9248,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17163,
+        "line": 17234,
         "message": "The statement source does not exist"
       },
       {
@@ -9424,12 +9441,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1075,
+        "line": 1073,
         "message": "The access token is already revoked"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1084,
+        "line": 1082,
         "message": "The access token is already revoked"
       }
     ]
@@ -9441,7 +9458,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3172,
+        "line": 3174,
         "message": "The expiry must be in the future and within two years"
       }
     ]
@@ -9540,12 +9557,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1647,
+        "line": 1718,
         "message": "Unknown option kind"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1453,
+        "line": 1463,
         "message": "Unknown option kind"
       }
     ]
@@ -9659,7 +9676,7 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 140,
+        "line": 143,
         "message": "The uploaded document type is not accepted"
       },
       {
@@ -9715,27 +9732,27 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3259,
+        "line": 3330,
         "message": "The upload metadata is not valid JSON"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8508,
+        "line": 8579,
         "message": "The upload metadata is not valid JSON"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16916,
+        "line": 16987,
         "message": "The upload metadata is not valid JSON"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17950,
+        "line": 18021,
         "message": "The upload metadata is not valid JSON"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2799,
+        "line": 2801,
         "message": "The upload metadata is not valid JSON"
       }
     ]
@@ -9772,32 +9789,32 @@
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3237,
+        "line": 3308,
         "message": "A KYB document payload is required"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 8501,
+        "line": 8572,
         "message": "An evidence file is required"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16905,
+        "line": 16976,
         "message": "An asset payload is required"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 17943,
+        "line": 18014,
         "message": "An evidence file is required"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 1620,
+        "line": 1630,
         "message": "A KYB document payload is required"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2792,
+        "line": 2794,
         "message": "An evidence file is required"
       },
       {
@@ -9834,12 +9851,12 @@
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 147,
+        "line": 150,
         "message": "The uploaded document is not a valid PNG, JPEG or PDF file"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 154,
+        "line": 157,
         "message": "The uploaded document content does not match its declared type"
       },
       {
@@ -9881,12 +9898,12 @@
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 3240,
+        "line": 3311,
         "message": "KYB documents must be 10 MiB or smaller"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 16908,
+        "line": 16979,
         "message": "Brand assets must be 5 MiB or smaller"
       },
       {
@@ -9935,7 +9952,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3557,
+        "line": 3559,
         "message": "A user with this email already exists"
       }
     ]
@@ -9959,7 +9976,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2062,
+        "line": 2133,
         "message": "The invitee has not accepted the invitation yet (no password or deliverable e-mail set by the user)"
       },
       {
@@ -9976,17 +9993,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 1840,
+        "line": 1911,
         "message": "The user does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2073,
+        "line": 2144,
         "message": "The user does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 3618,
+        "line": 3620,
         "message": "The user does not exist"
       },
       {
@@ -10013,7 +10030,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 2020,
+        "line": 2091,
         "message": "Only a user that has not been activated can be invited again"
       }
     ]
@@ -10052,7 +10069,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 19012,
+        "line": 19083,
         "message": "The velocity rule is already inactive"
       }
     ]
@@ -10064,12 +10081,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 18977,
+        "line": 19048,
         "message": "The velocity rule does not exist"
       },
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 19009,
+        "line": 19080,
         "message": "The velocity rule does not exist"
       },
       {
@@ -10086,7 +10103,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 19023,
+        "line": 19094,
         "message": "A lifecycle change is already awaiting a checker"
       }
     ]
@@ -10110,7 +10127,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 598,
+        "line": 610,
         "message": "A wallet change is already awaiting a checker"
       }
     ]
@@ -10122,7 +10139,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 999,
+        "line": 997,
         "message": "The new wallet must use the same currency as the current one"
       },
       {
@@ -10139,17 +10156,17 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 562,
+        "line": 574,
         "message": "Only an active wallet can be frozen"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 570,
+        "line": 582,
         "message": "The wallet changed concurrently"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 591,
+        "line": 603,
         "message": "Only a frozen wallet can be reactivated"
       }
     ]
@@ -10161,12 +10178,12 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 1005,
+        "line": 1003,
         "message": "The application can only be assigned to an active wallet"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2994,
+        "line": 2996,
         "message": "Cash-outs are only available from an active wallet"
       },
       {
@@ -10193,67 +10210,67 @@
     "callSites": [
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 381,
+        "line": 393,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 460,
+        "line": 472,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 485,
+        "line": 497,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 558,
+        "line": 570,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/adminCommerce.ts",
-        "line": 996,
+        "line": 994,
         "message": "The wallet does not exist for this merchant"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2089,
+        "line": 2099,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2103,
+        "line": 2113,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2124,
+        "line": 2134,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2157,
+        "line": 2167,
         "message": "The wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2238,
+        "line": 2248,
         "message": "The assigned wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2300,
+        "line": 2310,
         "message": "The assigned wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2435,
+        "line": 2445,
         "message": "The settlement wallet does not exist"
       },
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 2991,
+        "line": 2993,
         "message": "The wallet does not exist"
       },
       {
@@ -10292,7 +10309,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/admin.ts",
-        "line": 14875,
+        "line": 14946,
         "message": null
       }
     ]
@@ -10304,7 +10321,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4306,
+        "line": 4370,
         "message": "The delivery does not exist"
       },
       {
@@ -10362,7 +10379,7 @@
     "callSites": [
       {
         "file": "core-back/api/internal/merchant.ts",
-        "line": 4203,
+        "line": 4267,
         "message": "The webhook endpoint does not exist"
       },
       {

@@ -885,7 +885,10 @@ const writeReports = (report: LiveReport, args: Args): { json: string; markdown:
     lines.push("## Failures");
     lines.push("");
     for (const request of failed) {
-      lines.push(`- \`${request.id}\`: ${request.failures.join("; ") || "unknown failure"}`);
+      lines.push(
+        `- \`${request.id}\`: ${request.failures.join("; ") || "unknown failure"}` +
+          (request.note ? ` — ${request.note}` : ""),
+      );
     }
   }
   const skipped = report.requests.filter((request) => request.skipped);
@@ -1191,7 +1194,7 @@ const evidenceBase = (request: LiveRequest): RequestEvidence => ({
   errorCode: null,
   failures: [],
   covers: request.covers ?? [],
-  note: null,
+  note: request.note ?? null,
 });
 
 const resolveExpectationText = (

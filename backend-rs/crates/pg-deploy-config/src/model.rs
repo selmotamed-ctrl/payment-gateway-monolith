@@ -2465,4 +2465,66 @@ mod tests {
         config.observability.redis_exporter.enabled = true;
         assert!(ports(&config).contains(&REDIS_EXPORTER_PORT));
     }
+
+    /// Field contract of the deploy plans in `pg-deploy-plan` (MinIO, backup daemon, Nginx,
+    /// observability). A removed or renamed field fails to compile there; this test fails if the
+    /// serialized document stops carrying a key those plans read.
+    #[test]
+    fn provision_plan_field_contract_is_modelled() {
+        let mut config = PgctlConfig::default();
+        config.backup.endpoint = Some("https://10.0.0.60:9000".to_owned());
+        config.backup.bucket = Some("s3://pg-backups".to_owned());
+        config.backup.access_key = Some("secret:backup_s3_access_key".to_owned());
+        config.backup.secret_key = Some("secret:backup_s3_secret_key".to_owned());
+        config.backup.encryption_key = Some("secret:backup_encryption_key".to_owned());
+        config.backup.walg_sha256 = Some("00".repeat(32));
+        config.backup.scratch_audit_dir = Some("/var/lib/pg-backup/scratch/audit".to_owned());
+        config.observability.enabled = true;
+        config.observability.grafana.admin_password = Some("secret:grafana".to_owned());
+        config.observability.postgres_exporter.data_source = Some("secret:dsn".to_owned());
+        config.observability.alert_rules_path = Some("/etc/prometheus/rules/pg.yml".to_owned());
+        let text = toml::to_string(&config).expect("serialize");
+        for key in [
+            "s3_mode",
+            "s3_allow_insecure_http",
+            "endpoint",
+            "bucket",
+            "access_key",
+            "secret_key",
+            "local_repo",
+            "catalog_path",
+            "scratch_dir",
+            "scratch_audit_dir",
+            "pgpassfile",
+            "encryption_key",
+            "daemon_bind_host",
+            "daemon_cert_dir",
+            "data_dir",
+            "console_port",
+            "binary_url",
+            "wal_days",
+            "full_count",
+            "walg_sha256",
+            "walg_bin",
+        ] {
+            assert!(text.contains(key), "missing backup field {key}");
+        }
+        for key in [
+            "observability",
+            "prometheus",
+            "alertmanager",
+            "grafana",
+            "admin_password",
+            "postgres_exporter",
+            "data_source",
+            "node_exporter",
+            "redis_exporter",
+            "alert_rules_path",
+            "core_metrics_port",
+            "retention",
+            "scrape_interval_seconds",
+        ] {
+            assert!(text.contains(key), "missing observability field {key}");
+        }
+    }
 }

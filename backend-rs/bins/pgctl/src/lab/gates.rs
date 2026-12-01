@@ -1516,7 +1516,7 @@ mod tests {
         secrets: &'a LabSecrets,
     ) -> GateContext<'a> {
         GateContext::new(doc, &plan.topologies[0], &plan.intensity, secrets)
-            .with_expected_schema(Some(46))
+            .with_expected_schema(Some(47))
     }
 
     fn secrets() -> LabSecrets {
@@ -1531,8 +1531,8 @@ mod tests {
         FakeLabRunner::new()
             .respond("SELECT 1", "1")
             .respond("SHOW ssl", "on")
-            .respond("FROM schema_versions ORDER BY id", "46")
-            .respond("count(*)::text FROM schema_versions", "52")
+            .respond("FROM schema_versions ORDER BY id", "47")
+            .respond("count(*)::text FROM schema_versions", "53")
             .respond("COALESCE(SUM(CASE WHEN", "0.0000")
             .respond("FULL OUTER JOIN", "0")
             .respond("gl_shard_checkpoints", "0")

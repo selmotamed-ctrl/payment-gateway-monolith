@@ -41,6 +41,8 @@ pub struct AppState {
     pub uploads: Vec<UploadSpec>,
     pub exact: HashMap<(&'static str, String), usize>,
     pub patterns: Vec<(usize, Vec<Segment>)>,
+    /// Process-wide HTTP metrics (`METRICS_BIND` listener; independent of the admin listener).
+    pub metrics: Arc<pg_http::metrics::HttpMetricsRegistry>,
     pub started: Instant,
 }
 
@@ -97,6 +99,7 @@ impl AppState {
             uploads,
             exact,
             patterns,
+            metrics: crate::metrics::registry(),
             started: Instant::now(),
         }
     }
@@ -135,6 +138,57 @@ impl AppState {
             }
         }
         None
+    }
+
+    /// The sorted `Allow` list of every layer matching a path, like `router`'s automatic OPTIONS
+    /// responder (`Route.prototype._methods` + `Object.keys(options).sort()`). A `GET` route also
+    /// allows `HEAD`; the five multipart routes allow `POST`.
+    fn matching_methods(&self, path: &str) -> Vec<&'static str> {
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        let mut methods: Vec<&'static str> = Vec::new();
+        for route in &self.routes {
+            if match_segments(&compile_pattern(route.pattern), &segments).is_some() {
+                methods.push(route.method);
+                if route.method == "GET" {
+                    methods.push("HEAD");
+                }
+            }
+        }
+        for spec in &self.uploads {
+            if match_segments(&compile_pattern(spec.pattern), &segments).is_some() {
+                methods.push("POST");
+            }
+        }
+        methods.sort_unstable();
+        methods.dedup();
+        methods
+    }
+
+    /// The guard of the first layer matching a path (route or multipart), used by the automatic
+    /// OPTIONS response: Express runs the mount guard before the inner router answers.
+    fn first_guard_for(&self, path: &str) -> Option<Guard> {
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        for route in &self.routes {
+            if match_segments(&compile_pattern(route.pattern), &segments).is_some() {
+                return Some(route.guard);
+            }
+        }
+        for spec in &self.uploads {
+            if match_segments(&compile_pattern(spec.pattern), &segments).is_some() {
+                return Some(spec.guard);
+            }
+        }
+        None
+    }
+
+    /// Express's automatic `OPTIONS` response for a known path (`router`'s
+    /// `sendOptionsResponse`): `200`, sorted `Allow` list, `text/plain` body, `nosniff`.
+    fn options_response(&self, path: &str) -> Option<HttpResponse> {
+        let methods = self.matching_methods(path);
+        if methods.is_empty() {
+            return None;
+        }
+        Some(allow_response(&methods))
     }
 }
 
@@ -219,9 +273,7 @@ fn encode_uri_component(value: &str) -> String {
 pub async fn handle(req: HttpRequest, body: Payload) -> HttpResponse {
     let Some(state) = req.app_value::<Arc<AppState>>().cloned() else {
         let request_id = pg_http::request_id::request_id_from_header(
-            req.headers()
-                .get("x-request-id")
-                .and_then(|value| value.to_str().ok()),
+            crate::access_log::incoming_request_id(req.headers()),
         );
         let mut response = error_response(&ApiError::new(
             500,
@@ -238,9 +290,7 @@ pub async fn handle(req: HttpRequest, body: Payload) -> HttpResponse {
 pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) -> HttpResponse {
     let started = Instant::now();
     let request_id = pg_http::request_id::request_id_from_header(
-        req.headers()
-            .get("x-request-id")
-            .and_then(|value| value.to_str().ok()),
+        crate::access_log::incoming_request_id(req.headers()),
     );
     // The actor is read once, before the request is consumed; it is only a log field and is
     // never used for authorization (core re-verifies every credential).
@@ -256,6 +306,34 @@ pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) 
     let logged_method = method.clone();
     let logged_path = path.clone();
     let original_path = path.clone();
+    // The client address is resolved once, before the request is consumed. `client_ip` (the
+    // `TRUSTED_PROXY_CIDRS` view) is forwarded to core and keys the limiters; `lan_ip` (the
+    // loopback-plus-`TRUSTED_PROXY_CIDRS` view of `lib/security`/`lanGuard.ts`) decides the LAN
+    // guard. Both are also the `clientIp` the access log records.
+    let peer = req
+        .peer_addr()
+        .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
+    let real_ip = req
+        .headers()
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok());
+    let real_client_ip = req
+        .headers()
+        .get("x-real-client-ip")
+        .and_then(|value| value.to_str().ok());
+    let client_ip = pg_edge::client_ip::resolve_client_ip(
+        peer.ip(),
+        &state.config.trusted_proxies,
+        real_ip,
+        real_client_ip,
+    )
+    .to_string();
+    let lan_ip = pg_edge::client_ip::resolve_client_ip(
+        peer.ip(),
+        &state.config.lan_trusted_proxies,
+        real_ip,
+        real_client_ip,
+    );
 
     let mut response = route_request(
         state.clone(),
@@ -263,6 +341,8 @@ pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) 
         method,
         path,
         origin.clone(),
+        &client_ip,
+        lan_ip,
         req,
         payload,
     )
@@ -293,10 +373,13 @@ pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) 
                         value,
                     );
                 }
-                response.headers_mut().insert(
-                    ntex::http::header::HeaderName::from_static("vary"),
-                    ntex::http::header::HeaderValue::from_static("Origin"),
-                );
+                // The preflight already set its full `Vary` list; a simple request has none.
+                if !response.headers().contains_key(ntex::http::header::VARY) {
+                    response.headers_mut().insert(
+                        ntex::http::header::HeaderName::from_static("vary"),
+                        ntex::http::header::HeaderValue::from_static("Origin"),
+                    );
+                }
             }
         }
     }
@@ -308,65 +391,40 @@ pub async fn dispatch(state: Arc<AppState>, req: HttpRequest, payload: Payload) 
         .get(crate::access_log::UPSTREAM_HEADER)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let status = response.status().as_u16();
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    state.metrics.observe(status, duration_ms as f64);
     crate::access_log::record(&crate::access_log::AccessRecord {
         request_id: request_id.as_str(),
         method: &logged_method,
         path: &logged_path,
         query: &query,
-        status: response.status().as_u16(),
-        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        status,
+        duration_ms,
+        // An edge issues no SQL (`HttpAccessLogRecord` shape parity).
+        db_queries: 0,
+        db_duration_ms: 0,
+        client_ip: &client_ip,
         actor_id: actor.as_deref(),
         upstream: upstream.as_deref(),
     });
     response
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn route_request(
     state: Arc<AppState>,
     request_id: &str,
     method: String,
     path: String,
     origin: Option<String>,
+    client_ip: &str,
+    lan_ip: std::net::IpAddr,
     req: HttpRequest,
     payload: Payload,
 ) -> HttpResponse {
-    if path == "/health" {
-        return health(&state);
-    }
-    if !path.starts_with("/api/v1/admin") {
-        return error_response(&not_found(&method, &path));
-    }
-    let peer = req
-        .peer_addr()
-        .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let real_ip = req
-        .headers()
-        .get("x-real-ip")
-        .and_then(|value| value.to_str().ok());
-    let real_client_ip = req
-        .headers()
-        .get("x-real-client-ip")
-        .and_then(|value| value.to_str().ok());
-    let client_ip = pg_edge::client_ip::resolve_client_ip(
-        peer.ip(),
-        &state.config.trusted_proxies,
-        real_ip,
-        real_client_ip,
-    )
-    .to_string();
-    let lan_ip = pg_edge::client_ip::resolve_client_ip(
-        peer.ip(),
-        &state.config.lan_trusted_proxies,
-        real_ip,
-        real_client_ip,
-    )
-    .to_string();
-    // `rateLimitKey` keys every limiter on `ipKeyGenerator(ip)`: IPv4 exact, IPv6 grouped by
-    // /56, so one IPv6 client cannot rotate host addresses inside its own prefix to multiply
-    // its budget. The raw address is still what the edge forwards as `x-real-client-ip`.
-    let limiter_ip = crate::limits::ip_key(&client_ip);
-
-    // CORS preflight is handled by the cors middleware before any route.
+    // CORS preflight (`cors` middleware) runs before routing and the LAN guard: an allowed
+    // origin is answered for any path, exactly like the TS app-level middleware.
     if method == "OPTIONS" && state.config.cors.is_enabled() {
         if let Some(origin) = origin.as_deref() {
             if state.config.cors.allow_origin(Some(origin)).is_some() {
@@ -374,33 +432,46 @@ async fn route_request(
                     .headers()
                     .get("access-control-request-headers")
                     .and_then(|value| value.to_str().ok())
-                    .unwrap_or(
-                        "authorization,content-type,x-pg-csrf,x-request-id,x-pg-min-lsn,idempotency-key",
-                    )
-                    .to_owned();
+                    .map(str::to_owned);
                 let mut builder = HttpResponse::NoContent();
                 builder.header("access-control-allow-origin", origin);
-                builder.header("vary", "Origin");
+                // `cors`: `Vary: Origin` from the origin callback and
+                // `Vary: Access-Control-Request-Headers` because `allowedHeaders` is not
+                // configured; the request header itself is reflected only when present.
+                builder.header("vary", "Origin, Access-Control-Request-Headers");
                 builder.header(
                     "access-control-allow-methods",
                     "GET,HEAD,PUT,PATCH,POST,DELETE",
                 );
-                builder.header("access-control-allow-headers", requested);
+                if let Some(requested) = requested {
+                    builder.header("access-control-allow-headers", requested);
+                }
                 return builder.body(ntex::http::body::Body::Empty);
             }
         }
     }
 
-    let inside_lan = lan_ip
-        .parse::<std::net::IpAddr>()
-        .map(|address| {
-            state
-                .config
-                .admin_lan
-                .iter()
-                .any(|network| network.contains(&address))
-        })
-        .unwrap_or(false);
+    if path == "/health" || path == "/health/" {
+        return match method.as_str() {
+            "GET" | "HEAD" => health(&state),
+            // The Express app router's automatic OPTIONS response lists the GET route.
+            "OPTIONS" => allow_response(&["GET", "HEAD"]),
+            _ => error_response(&not_found(&method, &path)),
+        };
+    }
+    if !path.starts_with("/api/v1/admin") {
+        return error_response(&not_found(&method, &path));
+    }
+    // `rateLimitKey` keys every limiter on `ipKeyGenerator(ip)`: IPv4 exact, IPv6 grouped by
+    // /56, so one IPv6 client cannot rotate host addresses inside its own prefix to multiply
+    // its budget. The raw address is still what the edge forwards as `x-real-client-ip`.
+    let limiter_ip = crate::limits::ip_key(client_ip);
+
+    let inside_lan = state
+        .config
+        .admin_lan
+        .iter()
+        .any(|network| network.contains(&lan_ip));
     if !inside_lan {
         return error_response(
             &ApiError::new(
@@ -408,7 +479,7 @@ async fn route_request(
                 "ADMIN_LAN_ONLY",
                 "The admin back office is reachable from the private LAN only",
             )
-            .with_details(json!({ "clientIp": lan_ip })),
+            .with_details(json!({ "clientIp": lan_ip.to_string() })),
         );
     }
 
@@ -446,7 +517,7 @@ async fn route_request(
             request_id,
             &method,
             sandbox_path,
-            &client_ip,
+            client_ip,
             authorization.as_deref(),
             req,
             payload,
@@ -460,6 +531,7 @@ async fn route_request(
             .then(|| state.match_route("GET", &relative))
             .flatten()
     });
+    let is_auth = relative.starts_with("/auth/");
     let Some((route, params)) = matched else {
         if let Some((spec, params)) = state.match_upload(&method, &relative) {
             return upload_request(
@@ -467,7 +539,7 @@ async fn route_request(
                 spec,
                 params,
                 request_id,
-                &client_ip,
+                client_ip,
                 &limiter_ip,
                 authorization.as_deref(),
                 req,
@@ -475,9 +547,53 @@ async fn route_request(
             )
             .await;
         }
+        // The TS routers run their limiters (and the protected router's `requireSession`)
+        // before resolving a route, so an unknown path is metered and answers `401` without a
+        // session instead of leaking which paths exist. A sub-router that handles nothing calls
+        // `next()`, so the protected router still runs for an unknown `/auth/*` path.
+        if is_auth {
+            if let Some(response) = limited(
+                state.limiters.auth.check(&limiter_ip),
+                state.limiters.auth.window_seconds(),
+                true,
+                "RATE_LIMITED",
+                "Too many authentication attempts, please retry later",
+            ) {
+                return response;
+            }
+            // The auth router answers a known OPTIONS itself (no session required).
+            if method == "OPTIONS" {
+                if let Some(response) = state.options_response(&relative) {
+                    return response;
+                }
+            }
+        }
+        if let Some(response) = admin_limiter(&state, &limiter_ip) {
+            return response;
+        }
+        if let Err(error) = require_session(authorization.as_deref()) {
+            return error_response(&error);
+        }
+        if let Some(response) = academy_limiter(&state, &relative, authorization.as_deref()) {
+            return response;
+        }
+        if method == "OPTIONS" {
+            // The mount read guard runs before the inner router's automatic OPTIONS response.
+            if let Some(Guard::Authorities { read, .. }) = state.first_guard_for(&relative) {
+                if let Err(error) = require_authorities(
+                    read,
+                    authorization.as_deref(),
+                    &state.config.authority_hints,
+                ) {
+                    return error_response(&error);
+                }
+            }
+            if let Some(response) = state.options_response(&relative) {
+                return response;
+            }
+        }
         return error_response(&not_found(&method, &path));
     };
-    let is_auth = relative.starts_with("/auth/");
     let is_logout = matches!(route.kind, Kind::Local(Local::Logout));
 
     if is_auth && !is_logout {
@@ -570,17 +686,8 @@ async fn route_request(
                 return search_limited(decision);
             }
         }
-        if relative.starts_with("/academy/") {
-            let subject = subject_of(authorization.as_deref()).unwrap_or_else(|| {
-                format!(
-                    "t:{}",
-                    digest_key_part(authorization.as_deref().unwrap_or("anonymous"))
-                )
-            });
-            let decision = state.limiters.academy.check(&format!("u:{subject}"));
-            if !decision.allowed {
-                return academy_limited(decision);
-            }
+        if let Some(response) = academy_limiter(&state, &relative, authorization.as_deref()) {
+            return response;
         }
         if relative.starts_with("/system/backups/")
             && (relative.ends_with("/trigger") || relative.ends_with("/drill"))
@@ -650,7 +757,7 @@ async fn route_request(
             let mut response = logout(
                 &state,
                 request_id,
-                &client_ip,
+                client_ip,
                 authorization.as_deref(),
                 &req,
             )
@@ -671,7 +778,7 @@ async fn route_request(
                 &state,
                 request_id,
                 &message,
-                &client_ip,
+                client_ip,
                 authorization.as_deref(),
                 &req,
             )
@@ -682,7 +789,7 @@ async fn route_request(
                 &state,
                 request_id,
                 &message,
-                &client_ip,
+                client_ip,
                 authorization.as_deref(),
                 &req,
             )
@@ -695,7 +802,7 @@ async fn route_request(
                 route,
                 &params,
                 &query,
-                &client_ip,
+                client_ip,
                 authorization.as_deref(),
                 &req,
                 mode,
@@ -710,7 +817,7 @@ async fn route_request(
                 &params,
                 &query,
                 &message,
-                &client_ip,
+                client_ip,
                 authorization.as_deref(),
                 &req,
                 route.capture_session,
@@ -886,6 +993,26 @@ fn search_limited(decision: Decision) -> HttpResponse {
     response
 }
 
+/// The academy limiter (`api/protected/academy.ts`: 60/min per signed-in user), applied to every
+/// academy path including an unmatched one, after the session check.
+fn academy_limiter(
+    state: &AppState,
+    relative: &str,
+    authorization: Option<&str>,
+) -> Option<HttpResponse> {
+    if !relative.starts_with("/academy/") {
+        return None;
+    }
+    let subject = subject_of(authorization).unwrap_or_else(|| {
+        format!(
+            "t:{}",
+            digest_key_part(authorization.unwrap_or("anonymous"))
+        )
+    });
+    let decision = state.limiters.academy.check(&format!("u:{subject}"));
+    (!decision.allowed).then(|| academy_limited(decision))
+}
+
 fn academy_limited(decision: Decision) -> HttpResponse {
     let retry = decision.retry_after_seconds.max(1);
     let mut response = json_response(
@@ -932,6 +1059,25 @@ fn body_response(status: u16, content_type: &str, body: Bytes) -> HttpResponse {
     HttpResponse::builder(code)
         .content_type(content_type)
         .body(body.to_vec())
+}
+
+/// Express's `sendOptionsResponse`: `200`, a sorted `Allow` list, a `text/plain` body of the same
+/// list and `nosniff`. Used by the automatic OPTIONS response (routes and `/health`).
+fn allow_response(methods: &[&str]) -> HttpResponse {
+    let mut methods = methods.to_vec();
+    methods.sort_unstable();
+    methods.dedup();
+    let allow = methods.join(", ");
+    let mut response = body_response(200, "text/plain", Bytes::from(allow.clone()));
+    let headers = response.headers_mut();
+    if let Ok(value) = ntex::http::header::HeaderValue::from_str(&allow) {
+        headers.insert(ntex::http::header::ALLOW, value);
+    }
+    headers.insert(
+        ntex::http::header::X_CONTENT_TYPE_OPTIONS,
+        ntex::http::header::HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 fn error_response(error: &ApiError) -> HttpResponse {
@@ -1787,12 +1933,11 @@ async fn upload_request(
     }
     let body = match read_body(payload, budget).await {
         Ok(body) => body,
-        Err(_) => {
-            return error_response(&ApiError::new(
-                413,
-                "UPLOAD_TOO_LARGE",
-                "The uploaded file exceeds the size limit",
-            ));
+        Err(error) => {
+            // `multer`/body-parser distinguish an oversized file (`413 UPLOAD_TOO_LARGE`) from a
+            // malformed or aborted multipart stream (`400 UPLOAD_INVALID`). Do not report every
+            // read failure as a size problem.
+            return error_response(&upload_read_error(&error));
         }
     };
     let content_type = req
@@ -1926,7 +2071,7 @@ async fn upload_request(
                     Some(Bytes::from(file.bytes.clone())),
                     &headers,
                     Some("application/octet-stream"),
-                    state.config.request_timeout_ms,
+                    state.config.reconciliation_timeout_ms,
                     Plane::Live,
                 )
                 .await
@@ -1984,7 +2129,7 @@ async fn upload_request(
                     Some(Bytes::from(file.bytes.clone())),
                     &headers,
                     Some("application/octet-stream"),
-                    state.config.request_timeout_ms,
+                    state.config.reconciliation_timeout_ms,
                     Plane::Live,
                 )
                 .await
@@ -2111,6 +2256,24 @@ fn join_kyb_fields() -> Schema {
         .opt("expiresOn", crate::schema::date())
         .strict()
         .build()
+}
+
+/// `api/upload.ts` `uploadSingle`: a size failure is `413 UPLOAD_TOO_LARGE`; any other multipart
+/// failure (truncated body, aborted stream) is `400 UPLOAD_INVALID`.
+fn upload_read_error(error: &ApiError) -> ApiError {
+    if error.status == 413 {
+        ApiError::new(
+            413,
+            "UPLOAD_TOO_LARGE",
+            "The uploaded statement exceeds the size limit",
+        )
+    } else {
+        ApiError::new(
+            400,
+            "UPLOAD_INVALID",
+            "The multipart payload could not be parsed",
+        )
+    }
 }
 
 fn kyb_mimes() -> Vec<String> {
@@ -2363,6 +2526,59 @@ mod tests {
         assert_eq!(
             render_core_path(&route.core, &params).expect("path"),
             "/internal/admin/merchants/a%20b%2Fc"
+        );
+    }
+
+    #[test]
+    fn upload_read_failures_map_like_multer() {
+        // `body-parser`'s 413 is a size failure; every other stream/read failure is a malformed
+        // multipart body, matching `uploadSingle`'s `LIMIT_FILE_SIZE` vs `UPLOAD_INVALID` split.
+        let too_large = upload_read_error(&crate::error::body_parser_error(413));
+        assert_eq!(too_large.status, 413);
+        assert_eq!(too_large.code, "UPLOAD_TOO_LARGE");
+        let malformed = upload_read_error(&crate::error::body_parser_error(400));
+        assert_eq!(malformed.status, 400);
+        assert_eq!(malformed.code, "UPLOAD_INVALID");
+    }
+
+    #[test]
+    fn the_edge_registry_uses_the_admin_prefix() {
+        let config = Arc::new(
+            crate::config::Config::from_env(
+                &pg_config::Env::process()
+                    .with_value("CORE_BACK_URL", "https://core.internal:4000")
+                    .with_value("MTLS_CLIENT_CERT_PATH", "/certs/c.pem")
+                    .with_value("MTLS_CLIENT_KEY_PATH", "/certs/k.pem")
+                    .with_value("MTLS_CA_CERT_PATH", "/certs/ca.pem"),
+            )
+            .expect("config"),
+        );
+        let sender: Arc<dyn crate::client::NodeSender> = Arc::new(NoopSender);
+        let client = Arc::new(CoreClient::new(&config, sender));
+        let state = AppState::new(
+            config,
+            client,
+            crate::routes::table(),
+            crate::routes::uploads(),
+        );
+        assert_eq!(state.metrics.prefix(), crate::metrics::PREFIX);
+        assert_eq!(state.metrics.requests_total(), 0);
+    }
+
+    #[test]
+    fn query_parsing_is_flat_and_repeated_keys_become_arrays() {
+        // Express 5's default `simple` parser (node:querystring): bracket syntax is a literal
+        // key, a repeated key is an array, and `scalarQuery` then drops the array like TS.
+        let parsed = parse_query("a=1&a=2&a%5Bb%5D=c").expect("query");
+        assert_eq!(parsed.get("a"), Some(&json!(["1", "2"])));
+        assert_eq!(parsed.get("a[b]"), Some(&json!("c")));
+        let scalar = scalar_query(&Value::Object(parsed));
+        assert_eq!(
+            scalar,
+            vec![(
+                "a[b]".to_owned(),
+                pg_upstream::QueryValue::Text("c".to_owned())
+            )]
         );
     }
 }

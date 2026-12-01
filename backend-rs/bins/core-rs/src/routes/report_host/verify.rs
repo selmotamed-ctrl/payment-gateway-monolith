@@ -3,7 +3,9 @@
 //! Port of `lib/reportEngineSdk/verifier/ReportDryRunSimulator.ts` with the staff host:
 //!
 //! - Layer 1: schema shape, report identity/category/audience, bilingual `en`+`ar` completeness;
-//! - Layer 2: every dataset compiles against the staff catalogue and the synthesized sample inputs;
+//! - Layer 2: the released `optimizationRule` checks (`INDEXED_FILTER_REQUIRED` and mandatory
+//!   bounded filters), every dataset compiled against the catalogue/sample inputs, and the
+//!   `EXPLAIN` cost / large-table sequential-scan diagnostics;
 //! - Layer 3: authority inference plus conflict warnings;
 //! - Layer 4: HTML/SVG/CSS sanitizer for `HTML_TEMPLATE`/`VECTOR_DRAW` and the ZIP asset bundle
 //!   (presence, magic bytes, comparison JSON/CSV);
@@ -148,7 +150,7 @@ fn sanitize(html: &str, scoped_css: &str, base_path: &str) -> Vec<ReportDiagnost
 }
 
 /// Layer 4 markup diagnostics for every HTML/SVG section.
-fn section_markup_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
+pub fn section_markup_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
     let mut diagnostics = Vec::new();
     for (index, section) in spec.sections.iter().enumerate() {
         let path = format!("sections[{index}]({})", section.section_id);
@@ -183,7 +185,7 @@ fn section_markup_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
 
 /// Layer 4 markup diagnostics for the inline report header/footer and the global scoped CSS
 /// (`SpecReferenceValidator.ts` validates those alongside the section markup).
-fn inline_chrome_markup_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
+pub fn inline_chrome_markup_diagnostics(spec: &ReportSpec) -> Vec<ReportDiagnostic> {
     let mut diagnostics = Vec::new();
     let Some(layout) = spec.page_layout() else {
         return diagnostics;
@@ -284,8 +286,80 @@ pub fn verification_report(
     Value::Object(report)
 }
 
-/// Layer 5: compile and read-only execute every dataset, then run the transforms.
-async fn dry_run(spec: &ReportSpec, files: &BTreeMap<String, Vec<u8>>) -> Vec<ReportDiagnostic> {
+/// Layer 2 cost/seq-scan diagnostics from one `EXPLAIN (FORMAT JSON)` summary.
+pub fn explain_diagnostics(
+    path: &str,
+    summary: &pg_report_engine::runtime::ExplainPlanSummary,
+    max_explain_cost: u64,
+    max_seq_scan_cost: u64,
+) -> Vec<ReportDiagnostic> {
+    let mut diagnostics = Vec::new();
+    if summary.total_cost > max_explain_cost as f64 {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                path,
+                "QUERY_COST_EXCEEDED",
+                format!(
+                    "PostgreSQL EXPLAIN estimated cost ({:.0}) exceeds maximum allowed report query cost ({max_explain_cost}).",
+                    summary.total_cost
+                ),
+            )
+            .with_hint("Add selective indexed WHERE predicates (such as created_at range, merchant_id, or wallet_id) or query pre-aggregated shards (gl_account_shards) instead of scanning raw rows."),
+        );
+    }
+    if summary.has_seq_scan_on_large_table {
+        // A bounded range on a single partition can legitimately choose a cheap sequential scan.
+        // Only reject scans whose estimated cost is above the configured cap.
+        let offending: Vec<String> = if summary.seq_scans.is_empty() {
+            if summary.total_cost >= max_seq_scan_cost as f64 {
+                vec![format!(
+                    "{} (cost {:.0})",
+                    if summary.seq_scan_tables.is_empty() {
+                        "large table".to_owned()
+                    } else {
+                        summary.seq_scan_tables.join(", ")
+                    },
+                    summary.total_cost
+                )]
+            } else {
+                Vec::new()
+            }
+        } else {
+            summary
+                .seq_scans
+                .iter()
+                .filter(|scan| scan.large_table && scan.total_cost >= max_seq_scan_cost as f64)
+                .map(|scan| format!("{} (cost {:.0})", scan.table, scan.total_cost))
+                .collect()
+        };
+        if !offending.is_empty() {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    path,
+                    "SEQUENTIAL_SCAN_DETECTED",
+                    format!(
+                        "EXPLAIN detected a costly sequential scan on large table(s): {} (cap {max_seq_scan_cost}).",
+                        offending.join(", ")
+                    ),
+                )
+                .with_hint("Add selective indexed WHERE predicates (created_at range, merchant_id, status, or an id) or query pre-aggregated shards instead of scanning raw rows."),
+            );
+        }
+    }
+    diagnostics
+}
+
+/// Layer 5: compile, `EXPLAIN` (Layer 2 cost) and read-only execute every dataset, then run the
+/// transforms. `catalog` selects the staff or merchant model set; the limits are the host's.
+pub async fn dry_run_with(
+    spec: &ReportSpec,
+    files: &BTreeMap<String, Vec<u8>>,
+    catalog: &pg_report_engine::Catalog,
+    max_explain_cost: u64,
+    max_seq_scan_cost: u64,
+) -> Vec<ReportDiagnostic> {
     let mut diagnostics = Vec::new();
     let now_ms = pg_report_engine::time::now_epoch_ms();
     let now_iso = pg_report_engine::time::iso_from_epoch_ms(now_ms);
@@ -325,23 +399,53 @@ async fn dry_run(spec: &ReportSpec, files: &BTreeMap<String, Vec<u8>>) -> Vec<Re
             return diagnostics;
         }
     };
-    for dataset in &spec.datasets {
-        let compiled =
-            match compile_dataset_query(dataset, staff_catalog(), &sample_inputs, &options) {
-                Ok(compiled) => compiled,
-                Err(error) => {
-                    diagnostics.push(
-                        ReportDiagnostic::error(
-                            LAYER_QUERY,
-                            format!("datasets({})", dataset.dataset_id),
-                            "REPORT_COMPILE_ERROR",
-                            format!("The dataset could not be compiled: {error}"),
-                        )
-                        .with_hint("Check the model, columns, relations and binding types."),
-                    );
+    for (index, dataset) in spec.datasets.iter().enumerate() {
+        let path = format!("datasets[{index}]({})", dataset.dataset_id);
+        let compiled = match compile_dataset_query(dataset, catalog, &sample_inputs, &options) {
+            Ok(compiled) => compiled,
+            Err(error) => {
+                diagnostics.push(
+                    ReportDiagnostic::error(
+                        LAYER_QUERY,
+                        path,
+                        "QUERY_COMPILATION_FAILED",
+                        format!("The dataset could not be compiled or explained: {error}"),
+                    )
+                    .with_hint("Check every model, alias, column, relation and binding against the transcript."),
+                );
+                continue;
+            }
+        };
+        match line
+            .explain_read_only_query(pg_report_engine::runtime::ExplainQuery::new(
+                compiled.sql.clone(),
+                compiled.binds.clone(),
+                3_000,
+            ))
+            .await
+        {
+            Ok(summary) => {
+                let explain =
+                    explain_diagnostics(&path, &summary, max_explain_cost, max_seq_scan_cost);
+                let failed = explain.iter().any(ReportDiagnostic::is_error);
+                diagnostics.extend(explain);
+                if failed {
                     continue;
                 }
-            };
+            }
+            Err(error) => {
+                diagnostics.push(
+                    ReportDiagnostic::error(
+                        LAYER_QUERY,
+                        path,
+                        "QUERY_COMPILATION_FAILED",
+                        format!("The dataset could not be compiled or explained: {error}"),
+                    )
+                    .with_hint("Check every model, alias, column, relation and binding against the transcript."),
+                );
+                continue;
+            }
+        }
         let query = ReadOnlyQuery {
             sql: compiled.sql,
             binds: compiled.binds,
@@ -398,6 +502,22 @@ async fn dry_run(spec: &ReportSpec, files: &BTreeMap<String, Vec<u8>>) -> Vec<Re
     diagnostics
 }
 
+/// The staff dry run with the default host limits.
+pub async fn dry_run(
+    spec: &ReportSpec,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Vec<ReportDiagnostic> {
+    let limits = super::host_snapshot().host.limits;
+    dry_run_with(
+        spec,
+        files,
+        staff_catalog(),
+        limits.max_explain_cost,
+        limits.max_seq_scan_cost,
+    )
+    .await
+}
+
 /// `verifyDescriptor` with the staff host. `published_chrome_codes` feeds the chrome membership
 /// check of the pure verifier.
 pub async fn verify_descriptor(
@@ -447,6 +567,10 @@ pub async fn verify_descriptor(
         &VerificationOptions {
             published_chrome_codes,
         },
+    ));
+    diagnostics.extend(pg_report_engine::validate_query_safety(
+        &spec,
+        staff_catalog(),
     ));
     diagnostics.extend(section_markup_diagnostics(&spec));
     diagnostics.extend(inline_chrome_markup_diagnostics(&spec));
@@ -641,6 +765,14 @@ mod tests {
                 "from_model": "journal_entries",
                 "from_alias": "t0",
                 "select": [{"alias": "id", "expression": "COLUMN", "column": "id"}],
+                "where": {
+                    "kind": "GROUP",
+                    "logic": "AND",
+                    "conditions": [
+                        {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                         "binding": {"source": "LITERAL", "value": ["2026-01-01", "2026-01-10"]}}
+                    ]
+                },
                 "limit": 10
             }],
             "sections": [{
@@ -729,6 +861,48 @@ mod tests {
             })
             .unwrap_or_default();
         assert!(codes.contains(&"UNSAFE_HTML_TAG_FORBIDDEN"));
+    }
+
+    #[test]
+    fn explain_cost_and_large_table_seq_scans_are_layer_two_errors() {
+        let mut summary = pg_report_engine::runtime::ExplainPlanSummary {
+            total_cost: 200_000.0,
+            plan_rows: 1_000_000.0,
+            has_seq_scan_on_large_table: true,
+            seq_scan_tables: vec!["journal_lines_2026_01".to_owned()],
+            ..Default::default()
+        };
+        summary.seq_scans = vec![pg_report_engine::runtime::SeqScanNode {
+            table: "journal_lines_2026_01".to_owned(),
+            parent_table: Some("journal_lines".to_owned()),
+            total_cost: 190_000.0,
+            plan_rows: 1_000_000.0,
+            large_table: true,
+        }];
+        let diagnostics = explain_diagnostics("datasets[0](daily)", &summary, 150_000, 25_000);
+        let codes: Vec<&str> = diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            vec!["QUERY_COST_EXCEEDED", "SEQUENTIAL_SCAN_DETECTED"]
+        );
+        assert_eq!(diagnostics[0].layer, LAYER_QUERY);
+        assert!(diagnostics[1].message.contains("journal_lines_2026_01"));
+
+        let cheap = pg_report_engine::runtime::ExplainPlanSummary {
+            total_cost: 900.0,
+            has_seq_scan_on_large_table: true,
+            seq_scans: vec![pg_report_engine::runtime::SeqScanNode {
+                table: "journal_lines_2026_01".to_owned(),
+                large_table: true,
+                total_cost: 900.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(explain_diagnostics("datasets[0](daily)", &cheap, 150_000, 25_000).is_empty());
     }
 
     #[test]

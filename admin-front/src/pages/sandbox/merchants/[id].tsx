@@ -22,6 +22,7 @@ import {FormChecklist} from "@pg/ui";
 import { SandboxBanner } from "@/features/sandbox/SandboxBanner";
 import { adminSandbox, type AdminSandboxMerchantDetail } from "@/api/sandbox";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 
 const SEED_CHECKS = [
@@ -149,6 +150,13 @@ const AdminSandboxMerchantDetailPage = dc(() => {
         };
         try {
             await navigator.clipboard.writeText(JSON.stringify(summary, null, 2));
+            void auditClientExport({
+                surface: "SANDBOX_SUMMARY",
+                entityType: "SANDBOX_MERCHANT",
+                entityId: merchantId(),
+                format: "COPY",
+                recordCount: 1,
+            });
             showSnackBar({ type: "success", message: t("Sandbox merchant summary copied") });
         } catch {
             showSnackBar({ type: "error", message: t("Could not copy to the clipboard") });

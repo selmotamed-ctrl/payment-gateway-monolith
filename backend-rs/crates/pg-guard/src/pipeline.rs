@@ -51,7 +51,8 @@
 //!   unique violation itself; the replay is served by the caller (the checkout route re-reads the
 //!   winner after a server-side error, exactly as TS re-runs the guard after `P2002`). The stage-1
 //!   pre-check answers `500 IDEMPOTENT_REPLAY` for the same reason instead of the TS `ALLOW`
-//!   decision that carries the existing attempt.
+//!   decision that carries the existing attempt; the checkout route recognises that code and
+//!   answers the `201` replay body of the winner (`initiate_writes::run_guard_with_replay`).
 //! - When the caller pins no route, the guard resolves one from the rail code (TS `resolveRoute`);
 //!   the fallback is also exposed as [`resolve_route_for_rail`].
 //! - The programmable velocity store is a seam ([`VelocityCounter`]); without a store the guard runs

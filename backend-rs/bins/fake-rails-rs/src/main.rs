@@ -105,19 +105,34 @@ fn io_err(error: impl std::fmt::Display) -> std::io::Error {
 }
 
 async fn serve(config: Config) -> std::io::Result<()> {
-    let bind = format!("{}:{}", config.host, config.port);
+    let listener_options = pg_http::net::listener_options_from_env().map_err(io_err)?;
+    validate_listener_options(config.port, listener_options).map_err(io_err)?;
+    let host = config.host.clone();
+    let port = config.port;
+    let readiness_release = release();
     let node_env = config.node_env.clone();
     let data_path = config.db_path.clone();
+    // S-SEC-10: build the optional TLS material before the listener exists, so a bad certificate is
+    // a startup error instead of a half-configured public port.
+    let tls = fake_rails_rs::tls::server_config(&config).map_err(io_err)?;
     let state = Arc::new(AppState::new(config).map_err(io_err)?);
-    fake_rails_rs::automation::spawn_background(state.clone());
-    info!(
-        bind = %bind,
-        env = %node_env,
-        db = %data_path,
-        "{SERVICE} listening"
-    );
+    // S-OPS-02: `METRICS_BIND` is optional and loopback-only; the thread lives for the process.
+    let metrics_bind = pg_http::metrics::metrics_bind_from_env();
+    let metrics_server = match &metrics_bind {
+        Some(bind) => Some(
+            pg_http::metrics::LoopbackMetricsServer::spawn(bind, state.metrics.clone())
+                .map_err(io_err)?,
+        ),
+        None => None,
+    };
+    let listener = pg_http::net::service_listener(
+        strip_ipv6_brackets(&host),
+        port,
+        listener_options.reuse_port,
+    )?;
+    let local_address = listener.local_addr()?;
     let factory_state = state.clone();
-    HttpServer::new(move |_: &()| {
+    let server = HttpServer::new(move |_: &()| {
         let state = (*factory_state).clone();
         async move {
             App::default()
@@ -126,8 +141,88 @@ async fn serve(config: Config) -> std::io::Result<()> {
         }
     })
     .workers(1)
-    .graceful_shutdown_timeout(Seconds(10))
-    .bind(bind, SharedCfg::new(SERVICE))?
-    .run()
-    .await
+    .graceful_shutdown_timeout(Seconds(10));
+    let tls_enabled = tls.is_some();
+    let server = match tls {
+        Some(config) => server.listen_rustls(listener, SharedCfg::new(SERVICE), config)?,
+        None => server.listen(listener, SharedCfg::new(SERVICE))?,
+    };
+    if let Some(readiness_port) = listener_options.readiness_port {
+        pg_http::net::spawn_readiness_listener(readiness_port, readiness_release)?;
+    }
+    fake_rails_rs::automation::spawn_background(state.clone());
+    info!(
+        bind = %local_address,
+        env = %node_env,
+        db = %data_path,
+        reuse_port = listener_options.reuse_port,
+        tls = tls_enabled,
+        metrics = ?metrics_bind,
+        "{SERVICE} listening"
+    );
+    let _metrics_server = metrics_server;
+    server.run().await
+}
+
+fn validate_listener_options(
+    service_port: u16,
+    options: pg_http::net::ListenerOptions,
+) -> Result<(), String> {
+    pg_http::net::validate_readiness_port(service_port, options)
+}
+
+fn release() -> String {
+    std::env::var("APP_RELEASE")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "dev".to_owned())
+}
+
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listener_options_validation_accepts_plain_and_distinct_readiness_port() {
+        let plain = pg_http::net::parse_listener_options(None, None).expect("default");
+        assert!(!plain.reuse_port);
+        assert_eq!(plain.readiness_port, None);
+        assert!(validate_listener_options(4104, plain).is_ok());
+
+        let handoff =
+            pg_http::net::parse_listener_options(Some("1"), Some("44104")).expect("handoff");
+        assert!(handoff.reuse_port);
+        assert_eq!(handoff.readiness_port, Some(44_104));
+        assert!(validate_listener_options(4104, handoff).is_ok());
+    }
+
+    #[test]
+    fn listener_options_validation_rejects_port_collision_and_zero() {
+        let colliding = pg_http::net::ListenerOptions {
+            reuse_port: true,
+            readiness_port: Some(4104),
+        };
+        assert!(validate_listener_options(4104, colliding).is_err());
+
+        let zero = pg_http::net::ListenerOptions {
+            reuse_port: false,
+            readiness_port: Some(0),
+        };
+        assert!(validate_listener_options(4104, zero).is_err());
+        assert!(pg_http::net::parse_listener_options(Some("nope"), None).is_err());
+    }
+
+    #[test]
+    fn strip_ipv6_brackets_normalizes_bracketed_hosts() {
+        assert_eq!(strip_ipv6_brackets("[::1]"), "::1");
+        assert_eq!(strip_ipv6_brackets("::1"), "::1");
+        assert_eq!(strip_ipv6_brackets("127.0.0.1"), "127.0.0.1");
+    }
 }

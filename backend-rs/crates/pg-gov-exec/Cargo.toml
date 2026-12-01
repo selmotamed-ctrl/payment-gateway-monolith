@@ -21,3 +21,6 @@ pg-domain-ledger.workspace = true
 pg-ledger.workspace = true
 pg-crypto.workspace = true
 pg-types.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

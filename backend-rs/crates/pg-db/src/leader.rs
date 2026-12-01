@@ -15,26 +15,26 @@ pub const LEADER_LOCK_PREFIX: &str = "pgw:worker:";
 
 /// Singleton workers registered by `ProductionWorkerRuntime`.
 pub const EXPECTED_SINGLETON_KEYS: &[&str] = &[
-    "ExpirySweeper",
-    "InboundInbox",
-    "JoinRequestExpiry",
-    "KybExpiry",
-    "LedgerInvariant",
-    "PeriodicScreening",
-    "Retention",
-    "LedgerCheckpoint",
-    "LedgerShardScaler",
-    "JournalPartition",
-    "Deadline",
-    "ExpiryHousekeeping",
-    "PlatformMonitor",
-    "CommissionNetting",
-    "RegulatoryReport",
-    "AuditChainAnchor",
-    "StatementSchedule",
-    "ConsistencyAudit",
-    "ObjectStorageMaintenance",
-    "GatewayHealth",
+    "ExpirySweeperWorker",
+    "InboundInboxWorker",
+    "JoinRequestExpiryWorker",
+    "KybExpiryWorker",
+    "LedgerInvariantWorker",
+    "PeriodicScreeningWorker",
+    "RetentionWorker",
+    "LedgerCheckpointWorker",
+    "LedgerShardScalerWorker",
+    "JournalPartitionWorker",
+    "DeadlineWorker",
+    "ExpiryHousekeepingWorker",
+    "PlatformMonitorWorker",
+    "CommissionNettingWorker",
+    "RegulatoryReportWorker",
+    "AuditChainAnchorWorker",
+    "StatementScheduleWorker",
+    "ConsistencyAuditWorker",
+    "ObjectStorageMaintenanceWorker",
+    "GatewayHealthWorker",
 ];
 
 /// The SQL key expression, copied verbatim.
@@ -139,8 +139,8 @@ mod tests {
         assert!(leader_lock_sql().contains("'pgw:worker:' || $1"));
         assert!(leader_ownership_sql().contains("'pgw:worker:' || $1"));
         assert_eq!(
-            leader_lock_key("ExpirySweeper"),
-            "hashtextextended('pgw:worker:' || 'ExpirySweeper', 0)"
+            leader_lock_key("ExpirySweeperWorker"),
+            "hashtextextended('pgw:worker:' || 'ExpirySweeperWorker', 0)"
         );
         // A quote in a name can never escape the literal.
         assert!(leader_lock_key("a'b").contains("'a''b'"));

@@ -7,7 +7,10 @@ use std::process::{Command, Stdio};
 
 use pg_deploy_config::{ImplKind, PgctlConfig};
 use pg_deploy_plan::systemd::render_handoff_units;
-use pg_deploy_plan::{plan, render_systemd_unit, route_table_json, workers_json, WorkerTarget};
+use pg_deploy_plan::{
+    plan, render_systemd_unit_with_options, route_table_json, workers_json, UnitOptions,
+    WorkerTarget,
+};
 
 use crate::release::handoff::DeployPlan;
 use crate::release::manifest::{sbom_for, validate_manifest, FileEntry, Manifest, MANIFEST_SCHEMA};
@@ -204,7 +207,18 @@ fn render_configuration(
         .iter()
         .filter(|service| service.impl_ == ImplKind::Rs)
     {
-        let unit = render_systemd_unit(service);
+        let credentials = pg_deploy_plan::credentials_for_config(config, &service.name);
+        let user = crate::commands_ops::service_account(config, &service.name);
+        let metrics_bind = pg_deploy_plan::metrics_bind_for(config, &service.name);
+        let unit = render_systemd_unit_with_options(
+            service,
+            &UnitOptions {
+                user,
+                group: user,
+                credentials: Some(credentials.as_slice()),
+                metrics_bind: metrics_bind.as_deref(),
+            },
+        );
         let path = units.join(format!("{}.service", service.systemd_unit));
         util::write_atomic(&path, unit.as_bytes(), 0o644)
             .map_err(|error| ReleaseError::io(path.display(), error))?;

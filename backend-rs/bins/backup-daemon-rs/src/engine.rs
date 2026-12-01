@@ -600,29 +600,86 @@ pub async fn check_target(
 
 type RedisCliConnection = (Vec<String>, Vec<(String, String)>);
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// `decodeURIComponent` for a Redis userinfo password.
+///
+/// A malformed `%` escape (or a decoded byte sequence that is not UTF-8) is left exactly as
+/// configured: the TS daemon drops the Redis target in that case, which would silently skip the
+/// snapshot; sending the configured bytes fails loudly instead.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) =
+                (hex_nibble(bytes[index + 1]), hex_nibble(bytes[index + 2]))
+            {
+                output.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        output.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(output).unwrap_or_else(|_| value.to_owned())
+}
+
+/// `redisCliConnection`: `-h`/`-p` argv plus `REDISCLI_AUTH` in the environment (never argv).
+///
+/// A URL without a `scheme://` prefix or without a host is treated as unconfigured, matching the
+/// TS daemon's `new URL()` failure path. The password is percent-decoded exactly like `url.password`.
 fn redis_cli_connection(config: &Config) -> Option<RedisCliConnection> {
     let url = config.redis_url.as_ref()?;
-    let stripped = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let (scheme, stripped) = url.split_once("://")?;
+    if scheme.is_empty() || stripped.is_empty() {
+        return None;
+    }
     let (authority, _path) = stripped.split_once('/').unwrap_or((stripped, ""));
     let (auth, host_port) = match authority.rsplit_once('@') {
         Some((auth, host_port)) => (Some(auth), host_port),
         None => (None, authority),
     };
-    let (host, port) = host_port.rsplit_once(':').unwrap_or((host_port, "6379"));
-    let mut args = vec![
-        "-h".to_owned(),
-        host.to_owned(),
-        "-p".to_owned(),
-        port.to_owned(),
-    ];
+    // Bracketed IPv6 (`[::1]`, `[::1]:6379`) must not be split on one of its own colons.
+    let (host, port): (String, &str) = match host_port.strip_prefix('[') {
+        Some(rest) => {
+            let (address, tail) = rest.split_once(']').unwrap_or((rest, ""));
+            (
+                format!("[{address}]"),
+                tail.strip_prefix(':')
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("6379"),
+            )
+        }
+        None => match host_port.rsplit_once(':') {
+            Some((host, port)) => (host.to_owned(), port),
+            None => (host_port.to_owned(), "6379"),
+        },
+    };
+    if host.is_empty()
+        || port.is_empty()
+        || !port.bytes().all(|byte| byte.is_ascii_digit())
+        || port.parse::<u16>().is_err()
+    {
+        return None;
+    }
+    let mut args = vec!["-h".to_owned(), host, "-p".to_owned(), port.to_owned()];
     let mut env = Vec::new();
     if let Some(auth) = auth {
-        let password = auth
-            .split_once(':')
-            .map(|(_, password)| password)
-            .unwrap_or(auth);
-        if !password.is_empty() {
-            env.push(("REDISCLI_AUTH".to_owned(), password.to_owned()));
+        // `url.password` is the part after the user separator; `redis://user@host` has no password.
+        if let Some((_user, password)) = auth.split_once(':') {
+            if !password.is_empty() {
+                env.push(("REDISCLI_AUTH".to_owned(), percent_decode(password)));
+            }
         }
     }
     args.shrink_to_fit();
@@ -722,8 +779,7 @@ pub fn require_program(binary: &str, config_key: &str, mode: &str) -> Result<Str
         .ok_or_else(|| {
             EngineError::Configuration(format!(
                 "BACKUP_ENGINE_MODE={mode}: {config_key}='{binary}' was not found on PATH or as an \
-                 executable file; the {mode} engine is not implemented on this host without it \
-                 (install the tool or point {config_key} at it)"
+                 executable file; install the {mode} tool or point {config_key} at it"
             ))
         })
 }
@@ -887,5 +943,206 @@ mod tests {
         assert_eq!(nodes[0].host, "10.0.0.1");
         assert_eq!(nodes[1].port, 5433);
         assert_eq!(nodes[2].host, "plain");
+    }
+
+    fn config_with_redis(url: &str) -> Config {
+        Config::from_env(
+            &Env::default()
+                .with_value("BACKUP_ENGINE_MODE", "pg-native")
+                .with_value(
+                    "BACKUP_ENCRYPTION_KEY_HEX",
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                )
+                .with_value("REDIS_URL", url),
+        )
+        .expect("config")
+    }
+
+    #[test]
+    fn redis_commands_match_the_ts_builders() {
+        let config = config_with_redis("redis://:p%40ss@127.0.0.1:6380/2");
+        let snapshot = build_redis_snapshot_command(&config).expect("snapshot");
+        assert_eq!(snapshot.command, "redis-cli");
+        assert_eq!(
+            snapshot.args,
+            vec!["-h", "127.0.0.1", "-p", "6380", "BGSAVE"]
+        );
+        // `url.password` is percent-decoded and travels in the environment, never argv.
+        assert_eq!(
+            snapshot.env,
+            vec![("REDISCLI_AUTH".to_owned(), "p@ss".to_owned())]
+        );
+        assert!(!snapshot.args.join(" ").contains("p@ss"));
+
+        let rdb =
+            build_redis_rdb_command(&config, std::path::Path::new("/tmp/dump.rdb")).expect("rdb");
+        assert_eq!(
+            rdb.args,
+            vec!["-h", "127.0.0.1", "-p", "6380", "--rdb", "/tmp/dump.rdb"]
+        );
+        let ping = build_redis_ping_command(&config).expect("ping");
+        assert_eq!(ping.args, vec!["-h", "127.0.0.1", "-p", "6380", "PING"]);
+
+        // Default port, no auth.
+        let plain = config_with_redis("redis://cache.internal");
+        let ping = build_redis_ping_command(&plain).expect("ping");
+        assert_eq!(
+            ping.args,
+            vec!["-h", "cache.internal", "-p", "6379", "PING"]
+        );
+        assert!(ping.env.is_empty());
+
+        // Bracketed IPv6 keeps its colons and defaults the port.
+        let ipv6 = config_with_redis("redis://[::1]:6390");
+        let ping = build_redis_ping_command(&ipv6).expect("ipv6 ping");
+        assert_eq!(ping.args, vec!["-h", "[::1]", "-p", "6390", "PING"]);
+        let ipv6_default = config_with_redis("redis://[::1]");
+        let ping = build_redis_ping_command(&ipv6_default).expect("ipv6 ping");
+        assert_eq!(ping.args, vec!["-h", "[::1]", "-p", "6379", "PING"]);
+
+        // A username without a colon is not a password.
+        let username_only = config_with_redis("redis://cache-user@cache.internal:6379");
+        let ping = build_redis_ping_command(&username_only).expect("ping");
+        assert!(ping.env.is_empty());
+
+        // No URL / a URL without a scheme / an empty host / a non-numeric port is "not configured".
+        assert!(build_redis_snapshot_command(&self::config()).is_none());
+        for invalid in [
+            "127.0.0.1:6379",
+            "redis://",
+            "redis://:secret@",
+            "redis://cache.internal:not-a-port",
+            "redis://cache.internal:70000",
+        ] {
+            assert!(
+                build_redis_snapshot_command(&config_with_redis(invalid)).is_none(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_percent_escape_is_sent_as_written() {
+        assert_eq!(percent_decode("plain"), "plain");
+        assert_eq!(percent_decode("p%40ss"), "p@ss");
+        assert_eq!(percent_decode("p%2Fss"), "p/ss");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("bad%zz"), "bad%zz");
+    }
+
+    #[tokio::test]
+    async fn the_factory_selects_each_engine_and_refuses_an_unknown_mode() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        use crate::engine::test_support;
+
+        // pg-native needs no external binary.
+        let native = Arc::new(test_support::config(directory.path(), "pg-native", &[]));
+        let engine = create_backup_engine(
+            Arc::clone(&native),
+            Arc::new(crate::command_runner::SpawnCommandRunner::new(true, None)),
+            EngineDeps::default(),
+        )
+        .expect("pg-native factory");
+        assert!(engine.repository().is_some());
+        assert!(
+            engine.wal_status().is_some(),
+            "pg-native exposes WAL status"
+        );
+
+        // wal-g and barman are selected when their binaries resolve, and the call they make proves
+        // which adapter was built.
+        for (mode, binary_key, expected_args) in [
+            ("wal-g", "WALG_BIN", vec!["backup-list", "--json"]),
+            ("barman", "BARMAN_BIN", vec!["list-backup", "127.0.0.1"]),
+        ] {
+            let stub = test_support::stub_program(
+                directory.path(),
+                &format!("{mode}-stub"),
+                &directory.path().join(format!("{mode}.argv")),
+                &directory.path().join(format!("{mode}.env")),
+                "exit 0\n",
+            );
+            let mut overrides = vec![(binary_key, stub.to_string_lossy().into_owned())];
+            if mode == "barman" {
+                let cloud = test_support::stub_program(
+                    directory.path(),
+                    "barman-cloud-stub",
+                    &directory.path().join("cloud.argv"),
+                    &directory.path().join("cloud.env"),
+                    "exit 0\n",
+                );
+                overrides.push(("BARMAN_CLOUD_BIN", cloud.to_string_lossy().into_owned()));
+                // Barman must not require the WAL-G binary: a Barman-only host may not have it.
+                let missing_wal_g = directory.path().join("missing-wal-g");
+                overrides.push(("WALG_BIN", missing_wal_g.to_string_lossy().into_owned()));
+            }
+            let borrowed: Vec<(&str, &str)> = overrides
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            let config = Arc::new(test_support::config(directory.path(), mode, &borrowed));
+            let runner = Arc::new(test_support::RecordingRunner::ok());
+            let engine_runner: Arc<dyn CommandRunner> = runner.clone();
+            let engine = create_backup_engine(config, engine_runner, EngineDeps::default())
+                .expect("alternate factory");
+            let _ = engine
+                .list_backups(1, Some(BackupTarget::PostgresCore))
+                .await;
+            let calls = runner.calls();
+            let first = calls.first().expect("one list command");
+            let expected: Vec<String> = expected_args
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect();
+            assert_eq!(first.args, expected, "{mode}");
+            assert!(first.command.contains(mode), "{}", first.command);
+        }
+
+        // An unknown mode cannot reach a Config built from the environment, but a caller that
+        // constructs one by hand must get a configuration error rather than a silent Barman engine.
+        let mut config = test_support::config(directory.path(), "pg-native", &[]);
+        config.engine_mode = "auto".to_owned();
+        let error = match create_backup_engine(
+            Arc::new(config),
+            Arc::new(test_support::RecordingRunner::ok()),
+            EngineDeps::default(),
+        ) {
+            Ok(_) => panic!("an unknown mode must be refused"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("BACKUP_ENGINE_MODE=auto"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("pg-native, wal-g and barman"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn require_program_names_the_key_and_mode_and_refuses_non_executables() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let script = crate::engine::test_support::stub_program(
+            directory.path(),
+            "tool",
+            &directory.path().join("argv"),
+            &directory.path().join("env"),
+            "exit 0\n",
+        );
+        let script_value = script.to_string_lossy().into_owned();
+        assert!(require_program(&script_value, "TOOL_BIN", "wal-g").is_ok());
+
+        // A directory is not executable, even with the executable bit set.
+        let directory_value = directory.path().to_string_lossy().into_owned();
+        let error = require_program(&directory_value, "TOOL_BIN", "wal-g").expect_err("directory");
+        assert!(error.to_string().contains("TOOL_BIN"), "{error}");
+        assert!(error.to_string().contains("wal-g"), "{error}");
+        assert!(error.to_string().contains("was not found"), "{error}");
+
+        let missing = directory.path().join("missing");
+        let missing_value = missing.to_string_lossy().into_owned();
+        assert!(require_program(&missing_value, "WALG_BIN", "wal-g").is_err());
+        assert!(require_program("", "WALG_BIN", "wal-g").is_err());
     }
 }

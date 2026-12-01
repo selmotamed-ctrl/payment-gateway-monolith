@@ -25,11 +25,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pg_deploy_config::{load_toml_file, Host, PgctlConfig};
+use pg_deploy_config::{Host, PgctlConfig};
 use pg_deploy_plan::object_storage::{
     classify_probe, plan_object_storage, CredentialPlacement, HealthBody, HealthProbe,
     HealthProbeError, ObjectStoragePlan, CREDENTIALS_STEP_ID, SERVICE_STEP_ID,
 };
+use pg_deploy_plan::storage::load_storage_file;
 use pg_deploy_plan::storage::render::shell_quote;
 use pg_deploy_plan::storage::{
     ProvisionHost, ProvisionMode, ProvisionStep, RestartPolicy, StepApply, StepKind, VerifyExpect,
@@ -37,7 +38,6 @@ use pg_deploy_plan::storage::{
 
 use crate::cli::{Cli, ProvisionExecArgs};
 use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
-use crate::commands_ops::resolve_credentials;
 use crate::provision_exec::{Actuator, ApplyOptions, HostReport, RemoteActuator, StepFailure};
 use crate::redact;
 use crate::ssh::{HostLock, KnownHosts, RemoteRunner, SshTarget};
@@ -405,7 +405,9 @@ fn load_config(cli: &Cli, file: &Option<PathBuf>) -> Result<PgctlConfig, Report>
             "provision object-storage requires --file <pgctl.toml> (or the global --config)",
         )
     })?;
-    load_toml_file(&path).map_err(|error| Report::failure(redact::redact_line(&error.to_string())))
+    load_storage_file(&path)
+        .map(|loaded| loaded.config)
+        .map_err(|error| Report::failure(redact::redact_line(&error.to_string())))
 }
 
 fn find_host<'a>(config: &'a PgctlConfig, name: &str) -> Option<&'a Host> {
@@ -420,29 +422,28 @@ fn resolve_placements(
     let Some(settings) = plan.settings.as_ref() else {
         return Err(Report::failure("the plan has no settings"));
     };
-    let files =
-        resolve_credentials(config, &settings.service, secrets_path).map_err(Report::failure)?;
-    let mut resolved = Vec::with_capacity(plan.credentials.len());
+    let resolved =
+        crate::credential_upload::resolve_service(config, &settings.service, secrets_path)
+            .map_err(Report::failure)?;
+    let mut placements = Vec::with_capacity(plan.credentials.len());
     for placement in &plan.credentials {
-        let file = file_name(&placement.path);
-        let Some(credential) = files.iter().find(|candidate| candidate.name == file) else {
+        let Some(credential) = resolved
+            .iter()
+            .find(|candidate| candidate.path == placement.path)
+        else {
             return Err(Report::failure(format!(
-                "credential {} ({file}) could not be resolved",
-                placement.id
+                "credential {} ({}) could not be resolved",
+                placement.id, placement.path
             )));
         };
-        resolved.push(PlacementBytes {
+        placements.push(PlacementBytes {
             id: placement.id.clone(),
             path: placement.path.clone(),
             mode: placement.mode,
             data: credential.data.clone(),
         });
     }
-    Ok(resolved)
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or_default()
+    Ok(placements)
 }
 
 fn credential_summary_lines(plan: &ObjectStoragePlan) -> Vec<String> {

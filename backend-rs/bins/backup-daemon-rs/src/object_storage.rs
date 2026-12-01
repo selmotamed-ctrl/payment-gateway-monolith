@@ -1,11 +1,14 @@
-//! Object & asset storage backup parity. Port of `deploy/backup-daemon/src/objectStorageBackup.ts`
-//! (manifest half only).
+//! Object & asset storage backup parity. Port of `deploy/backup-daemon/src/objectStorageBackup.ts`.
 //!
-//! The blob copy, the KEK escrow and the pgos1 decryption sample are a documented gap in this
-//! crate: they need the object-storage daemon's SDK. What IS implemented is the strongest cheap
-//! proof: the ACTIVE control-plane rows restored from the database backup must match, exactly, the
-//! `object-storage/active-manifest.json` captured at backup time (missing, extra and changed rows
-//! each fail).
+//! The backup half copies every immutable HOT/COLD `*.v1.enc` blob the repository is missing,
+//! checks that every restored `ACTIVE` control-plane row has its blob on the required tiers
+//! (`object-storage/active-manifest.json`), seals the KEK keyring (per version and the legacy
+//! all-version file) under the backup master key, and the restore drill half decrypts a bounded
+//! random sample of `pgos1` blobs straight from the **backup repository** with the escrowed KEK and
+//! verifies their recorded SHA-256.
+//!
+//! Blobs are read from `OBJECT_STORAGE_ROOT_DIR` when the vault is local, or from the mTLS daemon
+//! (`OBJECT_STORAGE_DAEMON_URL`) with its CA/client certificate; QUARANTINE is never mirrored.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -238,6 +241,11 @@ pub fn parse_kek_keyring(
             .unwrap_or(version.trim())
             .parse::<u32>()
             .map_err(|_| format!("invalid OBJECT_STORAGE_KEK_KEYRING version: {version}"))?;
+        if version == 0 {
+            return Err(format!(
+                "invalid OBJECT_STORAGE_KEK_KEYRING version: {version}"
+            ));
+        }
         let normalized = hex.trim().to_ascii_lowercase();
         let bytes = hex::decode(&normalized)
             .map_err(|_| format!("OBJECT_STORAGE_KEK_KEYRING v{version} is not hex"))?;
@@ -976,6 +984,7 @@ mod tests {
         assert_eq!(active, 1);
         assert!(parse_kek_keyring("", 1).is_err());
         assert!(parse_kek_keyring(&format!("v1:{}", "00".repeat(32)), 1).is_err());
+        assert!(parse_kek_keyring(&format!("v0:{}", "11".repeat(32)), 1).is_err());
     }
 
     #[test]

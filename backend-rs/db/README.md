@@ -8,7 +8,7 @@ directory is the deploy/CI copy that `core-rs migrate` executes.
 
 ```
 db/
-  migrations/                      51 migration directories (50 Prisma + the Rust retention migration), byte-for-byte for the Prisma ones
+  migrations/                      53 migration directories, byte-for-byte for the Prisma ones
     20261103000000_postgres18_init/migration.sql
     ...
     20261126100000_communication_channels/migration.sql
@@ -154,7 +154,7 @@ dollar-quoted PL/pgSQL) and rejects:
 | `MIGRATION_NAME_INVALID` | not `<14 digit UTC timestamp>_<lower_snake_case>` |
 
 A table created in the same migration is exempt, matching chapter 4 §6. `lint-baseline.json` lists
-the 50 migrations imported at P10-T01; findings there are printed as `ALLOWED`, not failures. Do not
+the 50 migrations imported at P10-T01 (the history has grown since); findings there are printed as `ALLOWED`, not failures. Do not
 append a migration to the baseline automatically: a later import must pass the rules, or the commit
 must explain why an already-released migration is accepted as legacy. A new Rust migration must
 always pass without a baseline entry. `lint` also verifies `migrations.sha256` when it is present, so

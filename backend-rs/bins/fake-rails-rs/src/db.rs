@@ -48,7 +48,7 @@ impl std::fmt::Debug for Db {
 
 impl Db {
     pub fn open(path: &str) -> ApiResult<Self> {
-        Self::open_with_zone(path, BusinessZone::Tripoli)
+        Self::open_with_zone(path, BusinessZone::TRIPOLI)
     }
 
     /// Opens (and migrates) the store with the process's configured business calendar.
@@ -543,6 +543,9 @@ pub struct SeedStepEvent {
 
 pub fn insert_step_event(db: &Db, event: &NewStepEvent<'_>) -> ApiResult<String> {
     let id = uuid_v7();
+    // S-SEC-10: the write layer enforces redaction too, so a future caller cannot bypass it.
+    let request_headers_json = crate::redact::redact_headers_json(event.request_headers_json)
+        .unwrap_or_else(|| event.request_headers_json.to_owned());
     db.execute(
         "INSERT OR REPLACE INTO fake_step_events (
             id, transaction_id, gateway_code, phase, method, path, request_headers_json,
@@ -555,7 +558,7 @@ pub fn insert_step_event(db: &Db, event: &NewStepEvent<'_>) -> ApiResult<String>
             text(event.phase),
             text(event.method),
             text(event.path),
-            text(event.request_headers_json),
+            text(request_headers_json),
             text(event.request_body_raw),
             event.response_status.map_or(SqlValue::Null, int),
             event.response_body_raw.map_or(SqlValue::Null, text),
@@ -572,6 +575,9 @@ pub fn insert_step_event_conn(
     connection: &rusqlite::Connection,
     event: &SeedStepEvent,
 ) -> ApiResult<()> {
+    // S-SEC-10: seeded history goes through the same header redaction as live events.
+    let request_headers_json = crate::redact::redact_headers_json(&event.request_headers_json)
+        .unwrap_or_else(|| event.request_headers_json.clone());
     connection.execute(
         "INSERT OR REPLACE INTO fake_step_events (
             id, transaction_id, gateway_code, phase, method, path, request_headers_json,
@@ -584,7 +590,7 @@ pub fn insert_step_event_conn(
             event.phase,
             event.method,
             event.path,
-            event.request_headers_json,
+            request_headers_json,
             event.request_body_raw,
             event.response_status,
             event.response_body_raw,
@@ -597,10 +603,16 @@ pub fn insert_step_event_conn(
 }
 
 pub fn list_step_events(db: &Db, transaction_id: &str) -> ApiResult<Vec<Value>> {
-    db.query_json(
+    let mut rows = db.query_json(
         "SELECT * FROM fake_step_events WHERE transaction_id = ? ORDER BY created_at ASC",
         vec![text(transaction_id)],
-    )
+    )?;
+    // S-SEC-10: pre-existing rows (and seeded history) may still contain raw credentials; the read
+    // path redacts them so no portal view can display a token or cookie.
+    for row in &mut rows {
+        crate::redact::redact_step_event(row);
+    }
+    Ok(rows)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -780,6 +792,51 @@ mod tests {
             .any(|column| column["name"] == Value::String("account_id".to_owned())));
         drop(db);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn step_events_are_redacted_on_write_and_read() {
+        let db = Db::memory().expect("db");
+        insert_step_event(
+            &db,
+            &NewStepEvent {
+                transaction_id: Some("TX-REDACT"),
+                gateway_code: "edfali",
+                phase: "INITIATE",
+                method: "POST",
+                path: "/verify",
+                request_headers_json: r#"{"authorization":"Bearer secret","cookie":"a=b","x-api-key":"k","accept":"*/*"}"#,
+                request_body_raw: "{}",
+                response_status: Some(200),
+                response_body_raw: Some("{}"),
+                injected_fault: None,
+                duration_ms: 1,
+            },
+        )
+        .expect("insert");
+        let rows = db
+            .query_json("SELECT request_headers_json FROM fake_step_events", vec![])
+            .expect("rows");
+        let stored = rows[0]["request_headers_json"]
+            .as_str()
+            .expect("stored headers");
+        assert!(!stored.contains("Bearer secret"), "{stored}");
+        assert!(!stored.contains("\"a=b\""), "{stored}");
+        assert!(stored.contains("[REDACTED]"), "{stored}");
+        // A pre-existing row (written before the redaction change) is hidden on read too.
+        db.execute(
+            "UPDATE fake_step_events SET request_headers_json = ?",
+            vec![text(
+                r#"{"authorization":"Bearer legacy-secret","accept":"*/*"}"#,
+            )],
+        )
+        .expect("legacy row");
+        let events = list_step_events(&db, "TX-REDACT").expect("list");
+        let raw = events[0]["request_headers_json"]
+            .as_str()
+            .expect("read headers");
+        assert!(!raw.contains("legacy-secret"), "{raw}");
+        assert!(raw.contains("[REDACTED]"), "{raw}");
     }
 
     #[test]

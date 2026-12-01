@@ -23,6 +23,7 @@ import { settingsRouter } from "./settings";
 import { optionsRouter } from "./options";
 import { statsRouter } from "./stats";
 import { auditLogsRouter } from "./auditLogs";
+import { auditClientExportRouter } from "./auditClientExport";
 import { usersRouter } from "./users";
 import { searchRouter } from "./search";
 import { systemRouter } from "./system";
@@ -135,6 +136,34 @@ router.use(
 );
 router.use("/options", optionsRouter);
 router.use("/stats", statsRouter);
+// S-SEC-13: metadata-only audit of client-side exports/copies. The surface
+// pages hold merchant/kyb/report/sandbox read authorities, not security:read.
+router.use(
+  "/audit",
+  guard({
+    read: ["security:read"],
+    write: [
+      "security:read",
+      "security:write",
+      "merchant:read",
+      "kyb:read",
+      "compliance:read",
+      "user:read",
+      "report:review",
+      "report:approve",
+      "report_engine:run",
+      "report_engine:author",
+      "system:storage:read",
+      "system:storage:admin",
+      "system:storage:legal-hold",
+      "gateway:write",
+      "case:read",
+      "operator:read",
+      "finance:read",
+    ],
+  }),
+  auditClientExportRouter,
+);
 router.use("/audit-logs", guard({ read: ["security:read"], write: ["security:read"] }), auditLogsRouter);
 router.use("/kyb-documents", kybGuard, kybReviewRouter);
 router.use(

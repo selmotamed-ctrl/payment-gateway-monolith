@@ -2,6 +2,8 @@ import type { Request } from "express";
 import { z } from "zod";
 import { ApiError } from "../../lib/error";
 import { isUuid } from "../../lib/search/uuidSearch";
+import { auditClientIdentity } from "../../lib/audit/edgeIdentity";
+import { clientIp } from "../middleware/authDoubleCheck";
 import { actorFromRequest } from "../middleware/makerCheckerGuard";
 import { decimal } from "../../engine/ledger/LedgerPoster";
 
@@ -153,18 +155,30 @@ export interface AuditActor {
 export const auditActor = (request: Request): AuditActor => {
   const actor = actorFromRequest(request);
   const requestId = request.headers["x-request-id"]?.toString();
-  const userAgent = request.headers["user-agent"]?.toString();
+  const identity = auditClientIdentity({
+    clientIp: clientIp(request),
+    userAgent: request.headers["user-agent"]?.toString(),
+    edgeCn: request.edgeCn,
+  });
   return {
     actorId: actor.userId,
     role: actor.role ?? "UNKNOWN",
     requestId: requestId ? requestId.slice(0, 64) : null,
-    clientIp: request.ip ? request.ip.slice(0, 45) : null,
-    userAgent: userAgent ? userAgent.slice(0, 512) : null,
+    clientIp: identity.clientIp,
+    userAgent: identity.userAgent,
   };
 };
 
 /** The columns every audit row of these routers carries (audit_log has no request/ip columns). */
-export const auditBase = (actor: AuditActor): { actorId: string; role: string } => ({
+export const auditBase = (actor: AuditActor): {
+  actorId: string;
+  role: string;
+  clientIp: string | null;
+  userAgent: string | null;
+} => ({
   actorId: actor.actorId,
   role: actor.role,
+  // S-SEC-05: forwarded by writeAudit to the dedicated audit outbox/database.
+  clientIp: actor.clientIp,
+  userAgent: actor.userAgent,
 });

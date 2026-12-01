@@ -22,6 +22,7 @@ import { LedgerPoster } from "../engine/ledger/LedgerPoster";
 import { CheckpointService } from "../engine/ledger/CheckpointService";
 import { executeApprovalSubject } from "../engine/governance/GovernanceExecution";
 import { PrismaRepositories } from "../engine/db/repositories";
+import { getExecutionPlane } from "../lib/executionPlane";
 import { generateAccessToken, hashAccessToken, signSession } from "../lib/auth";
 import { MemoryAuthStateStore } from "../lib/auth/sharedState";
 import { setAuthStateStore } from "../lib/auth/sharedState";
@@ -109,6 +110,12 @@ const send = async (base: string, path: string, init: RequestInit & { as?: strin
 };
 const admin = (path: string, as: string, method = "GET", payload?: unknown) =>
   send(adminUrl, path, { as, method, ...(payload === undefined ? {} : { body: JSON.stringify(payload) }) });
+const merchantCall = (path: string, method = "GET", payload?: unknown) =>
+  send(edgeUrl, `/internal/merchant${path}`, {
+    method,
+    headers: { authorization: `Bearer ${posSession}` },
+    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+  });
 const REASON = "Reviewed by the operations team";
 
 interface Commerce {
@@ -129,6 +136,7 @@ let checkerId = "";
 let railCode = "";
 let commerce: Commerce;
 let otherMerchantWalletId = "";
+let posSession = "";
 const governanceCtx = () => ({ ledgerPoster: {} as never, repositories: new PrismaRepositories(client as never) }) as never;
 
 const makeCommerce = async (label: string): Promise<Commerce> => {
@@ -296,6 +304,30 @@ beforeAll(async () => {
   commerce = await makeCommerce("a");
   const other = await makeCommerce("other");
   otherMerchantWalletId = other.walletId;
+  const posUser = await client.user.create({
+    data: {
+      email: `commerce-pos-${RUN}@gateway.test`,
+      role: "MERCHANT_ADMIN",
+      status: "ACTIVE",
+      merchantId: commerce.merchantId,
+      authoritiesMap: { "pos:manage": true, "merchant:read": true },
+      appScopeIds: [],
+      isMaker: false,
+      isChecker: false,
+      mfaRequired: false,
+    },
+  });
+  posSession = signSession(
+    {
+      sub: posUser.id,
+      role: "MERCHANT_ADMIN",
+      merchantId: commerce.merchantId,
+      authorities: ["pos:manage", "merchant:read"],
+      appScopeIds: [],
+      mfa: true,
+    },
+    "merchant",
+  );
 });
 
 afterAll(async () => {
@@ -717,6 +749,74 @@ describe.skipIf(!reachable)("payment links and POS terminals", () => {
       "POS_TERMINAL_REACTIVATE_REQUESTED",
       "POS_TERMINAL_STATUS_CHANGED",
     ]);
+  });
+
+  test("S-SEC-12: a merchant cannot reactivate its own INACTIVE POS terminal without a staff checker", async () => {
+    await client.posTerminal.update({ where: { id: commerce.terminalId }, data: { status: "INACTIVE" } });
+
+    const requested = await merchantCall(`/pos/terminals/${commerce.terminalId}`, "PATCH", { status: "ACTIVE" });
+    expect(requested.status).toBe(202);
+    expect(requested.body.status).toBe("PENDING_REVIEW");
+    expect(requested.body.approvalRequestId).toBeTruthy();
+    expect((await client.posTerminal.findUniqueOrThrow({ where: { id: commerce.terminalId } })).status).toBe("INACTIVE");
+
+    const approval = await client.approvalRequest.findUniqueOrThrow({ where: { id: requested.body.approvalRequestId } });
+    expect(approval).toMatchObject({ subjectType: "POS_TERMINAL", subjectId: commerce.terminalId, state: "PENDING_REVIEW", mode: "STANDARD" });
+    expect(approval.payloadDiffJson).toMatchObject({ action: "POS_TERMINAL_REACTIVATE", fromStatus: "INACTIVE", toStatus: "ACTIVE", requestedByChannel: "MERCHANT" });
+    expect(await auditActions(commerce.terminalId)).toContain("POS_TERMINAL_REACTIVATE_REQUESTED");
+
+    // A second request while the first awaits a checker is refused with its id.
+    const pending = await merchantCall(`/pos/terminals/${commerce.terminalId}`, "PATCH", { status: "ACTIVE" });
+    expect(pending.status).toBe(409);
+    expect(pending.body.code).toBe("POS_TERMINAL_APPROVAL_PENDING");
+    expect(pending.body.details?.approvalRequestId ?? pending.body.approvalRequestId).toBe(requested.body.approvalRequestId);
+
+    // Only the staff checker's execution activates it.
+    expect((await executeApproval(requested.body.approvalRequestId, checkerId)).status).toBe("EXECUTED");
+    expect((await client.posTerminal.findUniqueOrThrow({ where: { id: commerce.terminalId } })).status).toBe("ACTIVE");
+
+    // Deactivation (tightening) and a rename stay immediate.
+    const deactivated = await merchantCall(`/pos/terminals/${commerce.terminalId}`, "PATCH", { name: "POS renamed", status: "INACTIVE" });
+    expect(deactivated.status).toBe(200);
+    expect(deactivated.body.status).toBe("INACTIVE");
+    const row = await client.posTerminal.findUniqueOrThrow({ where: { id: commerce.terminalId } });
+    expect(row.status).toBe("INACTIVE");
+    expect(row.name).toBe("POS renamed");
+
+    // A staff BLOCKED terminal is still untouchable by the merchant.
+    await client.posTerminal.update({ where: { id: commerce.terminalId }, data: { status: "BLOCKED" } });
+    const blocked = await merchantCall(`/pos/terminals/${commerce.terminalId}`, "PATCH", { status: "ACTIVE" });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.code).toBe("POS_TERMINAL_BLOCKED");
+    await client.posTerminal.update({ where: { id: commerce.terminalId }, data: { status: "ACTIVE" } });
+  });
+
+  test("S-SEC-08: the checkout summary never returns a redirect outside the application allowlist", async () => {
+    await client.application.update({ where: { id: commerce.applicationId }, data: { redirectDomainAllowlist: ["shop.example.com"] } });
+    const key = `redir-${RUN}`;
+    const link = await client.paymentLink.create({
+      data: {
+        key,
+        applicationId: commerce.applicationId,
+        walletId: commerce.walletId,
+        amount: new Prisma.Decimal("10.0000"),
+        currency: "LYD",
+        feeBearer: "MERCHANT_ABSORBS",
+        useCount: 1,
+        state: "PENDING",
+        env: getExecutionPlane(),
+        expiresAt: new Date(Date.now() + 3_600_000),
+        redirectUrl: "https://evil.example/thanks",
+      },
+    });
+    const denied = await send(edgeUrl, `/internal/checkout/pay/${key}`);
+    expect(denied.status).toBe(200);
+    expect(denied.body.redirectUrl).toBeNull();
+
+    await client.paymentLink.update({ where: { id: link.id }, data: { redirectUrl: "https://shop.example.com/thanks" } });
+    const allowed = await send(edgeUrl, `/internal/checkout/pay/${key}`);
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.redirectUrl).toBe("https://shop.example.com/thanks");
   });
 });
 

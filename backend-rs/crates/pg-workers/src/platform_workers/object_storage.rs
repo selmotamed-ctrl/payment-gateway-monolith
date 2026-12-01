@@ -1302,6 +1302,10 @@ impl Worker for ObjectStorageMaintenanceWorker {
         "ObjectStorageMaintenance"
     }
 
+    fn leader_key(&self) -> &'static str {
+        "ObjectStorageMaintenanceWorker"
+    }
+
     fn interval(&self) -> Duration {
         Duration::from_millis(self.config.interval_ms.max(1))
     }

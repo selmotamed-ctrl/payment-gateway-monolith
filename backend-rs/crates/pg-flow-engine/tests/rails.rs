@@ -1079,6 +1079,112 @@ async fn confirm_without_finalize_stops_before_the_slot_commit() {
     assert!(!matches!(attempt.substatus.as_deref(), Some("FINALIZING")));
 }
 
+/// The VERIFY stack of a rail that has no SUBMIT steps (redirect / webhook / inquiry-confirmed).
+fn inquiry_only_flow() -> StaticFlow {
+    let inquiry = FlowStep::json(
+        "inquiry",
+        HttpMethod::Post,
+        format!("https://{API_HOST}/inquiry"),
+    )
+    .parameters(vec![StepParameter::new(
+        ParameterPlace::Body,
+        "invoice_no",
+        ParameterSource::Attempt,
+        Some("reference"),
+    )])
+    .outputs(vec![
+        StepOutput::state("status", "status", true),
+        StepOutput::new(
+            "transaction_id",
+            Some("transaction_id"),
+            OutputStore::ProviderRef,
+            false,
+        ),
+        StepOutput::new(
+            "settled_amount",
+            Some("amount"),
+            OutputStore::SettledAmount,
+            false,
+        ),
+    ])
+    .status_rules(vec![StatusRule::equals(
+        "status",
+        "SUCCESS",
+        pg_flow_engine::CanonicalStepStatus::Succeeded,
+    )]);
+    StaticFlow::new().phase(FlowPhase::Verify, vec![inquiry])
+}
+
+#[tokio::test]
+async fn a_step_less_submit_confirms_through_the_verified_inquiry() {
+    // `DynamicRailEngine.ts:549-554`: a confirm on a rail with no SUBMIT steps asks the gateway and
+    // settles only on verified facts. It must not answer an error (and must not settle blind).
+    let harness = HarnessBuilder::default_attempt()
+        .static_flow(inquiry_only_flow())
+        .build();
+    let initiated = harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+    assert_eq!(initiated.attempt.status, PaymentStatus::AwaitingCustomer);
+
+    harness
+        .egress
+        .enqueue_json("/inquiry", 200, confirmed("ORD-1", "100.0000"));
+    let result = harness
+        .engine
+        .confirm(
+            "attempt-1",
+            &otp("123456"),
+            ConfirmOptions::default().without_finalize(),
+        )
+        .await
+        .expect("confirm through the inquiry");
+    assert_eq!(result.status, PaymentStatus::Succeeded);
+    assert_eq!(harness.slots.commits(), 1);
+    assert_eq!(harness.ledger.confirmations().len(), 1);
+    let attempt = harness
+        .store
+        .load_attempt("attempt-1")
+        .await
+        .expect("load")
+        .expect("attempt");
+    assert_eq!(attempt.status, PaymentStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_step_less_submit_never_settles_on_untrusted_inquiry_facts() {
+    // The inquiry answered success but with another amount: the attempt must not settle.
+    let harness = HarnessBuilder::default_attempt()
+        .static_flow(inquiry_only_flow())
+        .build();
+    harness
+        .engine
+        .initiate("attempt-1", &customer_form(), InitiateOptions::default())
+        .await
+        .expect("initiate");
+    harness
+        .egress
+        .enqueue_json("/inquiry", 200, confirmed("ORD-1", "99.0000"));
+    let result = harness
+        .engine
+        .confirm(
+            "attempt-1",
+            &otp("123456"),
+            ConfirmOptions::default().without_finalize(),
+        )
+        .await
+        .expect("confirm");
+    assert_eq!(result.status, PaymentStatus::Unknown);
+    assert_eq!(
+        result.canonical_error.as_deref(),
+        Some(codes::TRUSTED_SUCCESS_FACTS_FAILED)
+    );
+    assert_eq!(harness.slots.commits(), 0);
+    assert!(harness.ledger.confirmations().is_empty());
+}
+
 #[tokio::test]
 async fn confirm_replay_with_the_claim_settles_once() {
     let harness = otp_harness();

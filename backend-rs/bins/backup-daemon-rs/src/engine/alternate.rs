@@ -817,7 +817,9 @@ pub fn failure_text(label: &str, result: &crate::command_runner::CommandResult) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::test_support;
     use crate::engine::BackupTarget;
+    use crate::pg_tools::ToolCommand;
 
     fn config() -> Config {
         Config::from_env(
@@ -1089,5 +1091,305 @@ mod tests {
         assert!(!looks_like_lsn("/1500000"));
         assert!(!looks_like_lsn("0/15 00000"));
         assert!(!looks_like_lsn("0/ZZZ"));
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn delta_argv_places_the_flag_before_the_data_directory() {
+        let config = config();
+        let full = build_wal_g_backup_command(
+            &config,
+            "wal-g",
+            BackupTarget::PostgresCore,
+            BackupKind::Full,
+        )
+        .expect("full");
+        assert_eq!(
+            full.args,
+            strings(&["backup-push", "/var/lib/postgresql/18/main"])
+        );
+        let delta = build_wal_g_backup_command(
+            &config,
+            "wal-g",
+            BackupTarget::PostgresCore,
+            BackupKind::Delta,
+        )
+        .expect("delta");
+        assert_eq!(
+            delta.args,
+            strings(&["backup-push", "--delta", "/var/lib/postgresql/18/main"])
+        );
+        assert!(build_wal_g_backup_command(
+            &config,
+            "wal-g",
+            BackupTarget::AuditDb,
+            BackupKind::Delta
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_off_site_mirror_routes_rclone_and_rsync_with_the_opt_in_delete() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let rclone_target = test_support::config(
+            directory.path(),
+            "wal-g",
+            &[("BACKUP_SECONDARY_SSH_TARGET", "rclone:offsite:pg")],
+        );
+        let mirror =
+            build_wal_g_mirror_command(&rclone_target, BackupTarget::PostgresCore).expect("mirror");
+        assert_eq!(mirror.command, "rclone");
+        assert_eq!(
+            mirror.args,
+            strings(&["copy", "s3://test-bucket/prod/postgres_core", "offsite:pg"])
+        );
+        assert!(
+            mirror
+                .env
+                .iter()
+                .any(|(key, value)| key == "AWS_SECRET_ACCESS_KEY"
+                    && value == test_support::S3_SECRET)
+        );
+
+        let mirrored = test_support::config(
+            directory.path(),
+            "wal-g",
+            &[
+                ("BACKUP_SECONDARY_SSH_TARGET", "rclone:offsite:pg"),
+                ("BACKUP_SECONDARY_MIRROR_DELETE", "true"),
+            ],
+        );
+        let mirror =
+            build_wal_g_mirror_command(&mirrored, BackupTarget::PostgresCore).expect("mirror");
+        assert_eq!(mirror.args[0], "sync");
+
+        // A prefix that is not an object URL uses rsync (with `--delete` only on the opt-in).
+        let local = test_support::config(
+            directory.path(),
+            "wal-g",
+            &[
+                ("BACKUP_CORE_S3_PREFIX", "/srv/pg-backups/postgres_core"),
+                ("BACKUP_SECONDARY_SSH_TARGET", "vault@host:/mnt/vault/"),
+            ],
+        );
+        let mirror = build_wal_g_mirror_command(&local, BackupTarget::PostgresCore).expect("rsync");
+        assert_eq!(mirror.command, "rsync");
+        assert_eq!(
+            mirror.args,
+            strings(&[
+                "-a",
+                "/srv/pg-backups/postgres_core/",
+                "vault@host:/mnt/vault/"
+            ])
+        );
+        assert!(mirror.env.is_empty());
+        assert!(!mirror.args.contains(&"--delete".to_owned()));
+
+        let deleting = test_support::config(
+            directory.path(),
+            "wal-g",
+            &[
+                ("BACKUP_CORE_S3_PREFIX", "/srv/pg-backups/postgres_core"),
+                ("BACKUP_SECONDARY_SSH_TARGET", "vault@host:/mnt/vault/"),
+                ("BACKUP_SECONDARY_MIRROR_DELETE", "true"),
+            ],
+        );
+        let mirror =
+            build_wal_g_mirror_command(&deleting, BackupTarget::PostgresCore).expect("rsync");
+        assert!(mirror.args.contains(&"--delete".to_owned()));
+
+        assert!(build_wal_g_mirror_command(&config(), BackupTarget::PostgresCore).is_none());
+    }
+
+    #[test]
+    fn a_secondary_target_check_uses_rclone_for_a_remote_and_ssh_for_a_path() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let remote = test_support::config(
+            directory.path(),
+            "wal-g",
+            &[("BACKUP_SECONDARY_SSH_TARGET", "rclone:offsite:pg")],
+        );
+        let check = build_secondary_target_check_command(&remote).expect("rclone check");
+        assert_eq!(check.command, "rclone");
+        assert_eq!(check.args, strings(&["lsd", "offsite:pg"]));
+
+        let ssh = test_support::config(
+            directory.path(),
+            "wal-g",
+            &[(
+                "BACKUP_SECONDARY_SSH_TARGET",
+                "vault@198.51.100.9:/mnt/vault",
+            )],
+        );
+        let check = build_secondary_target_check_command(&ssh).expect("ssh check");
+        assert_eq!(check.command, "ssh");
+        assert_eq!(
+            check.args,
+            strings(&[
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "vault@198.51.100.9",
+                "true"
+            ])
+        );
+        assert!(build_secondary_target_check_command(&config()).is_none());
+    }
+
+    #[test]
+    fn barman_server_names_and_prefixes_follow_the_target() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let config = test_support::config(
+            directory.path(),
+            "barman",
+            &[("PG_PRIMARY_HOST", "db.internal")],
+        );
+        assert_eq!(
+            barman_server_name(&config, BackupTarget::PostgresCore),
+            "db.internal"
+        );
+        assert_eq!(
+            barman_server_name(&config, BackupTarget::AuditDb),
+            "pg_audit_db"
+        );
+        assert_eq!(
+            wal_g_s3_prefix(&config, BackupTarget::AuditDb),
+            "s3://test-bucket/prod/audit_db"
+        );
+
+        let named = test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("PG_PRIMARY_HOST", "db.internal"),
+                ("BARMAN_SERVER", "primary"),
+                ("BARMAN_AUDIT_SERVER", "audit-primary"),
+            ],
+        );
+        assert_eq!(
+            barman_server_name(&named, BackupTarget::PostgresCore),
+            "primary"
+        );
+        assert_eq!(
+            barman_server_name(&named, BackupTarget::AuditDb),
+            "audit-primary"
+        );
+        assert_eq!(
+            build_barman_check_command(&named, "barman", BackupTarget::AuditDb).args,
+            strings(&["check", "audit-primary"])
+        );
+        assert_eq!(
+            build_barman_list_backups_command(&named, "barman", BackupTarget::PostgresCore).args,
+            strings(&["list-backup", "primary"])
+        );
+        let recover = build_barman_recover_command(
+            &named,
+            "barman",
+            "20260101T030000",
+            Path::new("/scratch"),
+            DateTime::parse_from_rfc3339("2026-11-03T09:55:00.000Z")
+                .expect("date")
+                .with_timezone(&Utc),
+            BackupTarget::AuditDb,
+            false,
+        );
+        assert_eq!(
+            recover.args,
+            strings(&[
+                "recover",
+                "audit-primary",
+                "20260101T030000",
+                "/scratch",
+                "--target-time",
+                "2026-11-03T09:55:00.000Z"
+            ])
+        );
+        let latest = build_barman_recover_command(
+            &named,
+            "barman",
+            "20260101T030000",
+            Path::new("/scratch"),
+            Utc::now(),
+            BackupTarget::PostgresCore,
+            true,
+        );
+        assert!(!latest.args.contains(&"--target-time".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_non_zero_exit_becomes_a_backup_error_with_the_tool_stderr() {
+        let config = config();
+        let command =
+            build_wal_g_list_backups_command(&config, "wal-g", BackupTarget::PostgresCore);
+        let runner = crate::engine::test_support::RecordingRunner::new(|_, _| {
+            crate::command_runner::CommandResult {
+                code: 2,
+                stdout: String::new(),
+                stderr: "ERROR: bucket not found (secret=stub-s3-secret-value)".to_owned(),
+            }
+        });
+        let error = run_checked(
+            &runner,
+            &command,
+            BackupTarget::PostgresCore,
+            BackupKind::Full,
+        )
+        .await
+        .expect_err("non-zero exit");
+        match &error {
+            EngineError::Backup {
+                message,
+                target,
+                kind,
+            } => {
+                assert_eq!(target.as_str(), "postgres_core");
+                assert_eq!(kind.as_str(), "full");
+                assert!(message.contains("wal-g failed"), "{message}");
+                assert!(message.contains("bucket not found"), "{message}");
+                assert!(message.chars().count() <= 520, "{message}");
+            }
+            other => panic!("expected a backup error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_cannot_start_is_a_backup_error_not_a_panic() {
+        let command = ToolCommand {
+            command: "/nonexistent/backup-tool-4242".to_owned(),
+            args: vec!["backup-list".to_owned()],
+            env: Vec::new(),
+            timeout_ms: 1_000,
+        };
+        let runner = crate::command_runner::SpawnCommandRunner::new(false, None);
+        let error = run_checked(
+            &runner,
+            &command,
+            BackupTarget::PostgresCore,
+            BackupKind::Full,
+        )
+        .await
+        .expect_err("spawn failure");
+        assert!(matches!(&error, EngineError::Backup { .. }), "{error:?}");
+        assert!(error.to_string().contains("could not start"), "{error}");
+        assert!(!error.to_string().contains(test_support::S3_SECRET));
+    }
+
+    #[test]
+    fn the_default_prune_count_is_the_configured_retention() {
+        let config = config();
+        let prune = build_wal_g_prune_command(&config, "wal-g", BackupTarget::PostgresCore, None);
+        assert_eq!(
+            prune.args,
+            strings(&["delete", "retain", "FULL", "8", "--confirm"])
+        );
+        let audit = build_wal_g_prune_command(&config, "wal-g", BackupTarget::AuditDb, None);
+        assert!(audit
+            .env
+            .iter()
+            .any(|(key, value)| key == "WALG_S3_PREFIX" && value == "s3://bucket/prod/audit_db"));
     }
 }

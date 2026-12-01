@@ -3,7 +3,10 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+use pg_http::metrics::HttpMetricsRegistry;
 
 use crate::clock::BusinessZone;
 use crate::config::Config;
@@ -27,6 +30,12 @@ pub struct AppState {
     /// Login failures per bucket (`ip:<addr>` and `acct:<username>`): epoch milliseconds.
     pub login_attempts: Arc<Mutex<HashMap<String, Vec<i64>>>>,
     pub started_at: chrono::DateTime<chrono::Utc>,
+    /// S-OPS-02: process HTTP metrics; the loopback listener is spawned by `main`.
+    pub metrics: Arc<HttpMetricsRegistry>,
+    /// Rail protocol requests observed (`pg_fake_rails_rail_requests_total`).
+    pub rail_requests: Arc<AtomicU64>,
+    /// `SOCKET_RESET_MID_STREAM` aborts observed (`pg_fake_rails_socket_resets_total`).
+    pub socket_resets: Arc<AtomicU64>,
 }
 
 impl Clone for AppState {
@@ -41,6 +50,9 @@ impl Clone for AppState {
             used_tickets: self.used_tickets.clone(),
             login_attempts: self.login_attempts.clone(),
             started_at: self.started_at,
+            metrics: self.metrics.clone(),
+            rail_requests: self.rail_requests.clone(),
+            socket_resets: self.socket_resets.clone(),
         }
     }
 }
@@ -61,7 +73,7 @@ impl AppState {
                 500,
                 "CONFIG_ERROR",
                 format!(
-                    "FAKE_RAILS_TIMEZONE must be 'Africa/Tripoli' or 'UTC' (got '{}')",
+                    "FAKE_RAILS_TIMEZONE must be a valid IANA time zone (got '{}')",
                     config.timezone
                 ),
             )
@@ -80,6 +92,15 @@ impl AppState {
         let hub = Hub::new();
         let config = Arc::new(config);
         let webhooks = WebhookService::new(db.clone(), config.clone(), hub.clone());
+        let metrics = Arc::new(HttpMetricsRegistry::new("pg_fake_rails"));
+        let rail_requests = metrics.register_counter(
+            "pg_fake_rails_rail_requests_total",
+            "Gateway rail protocol requests served.",
+        );
+        let socket_resets = metrics.register_counter(
+            "pg_fake_rails_socket_resets_total",
+            "Rail requests terminated with a TCP reset (SOCKET_RESET_MID_STREAM).",
+        );
         Ok(Self {
             config,
             db,
@@ -90,7 +111,20 @@ impl AppState {
             used_tickets: Arc::new(Mutex::new(HashMap::new())),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
             started_at: chrono::Utc::now(),
+            metrics,
+            rail_requests,
+            socket_resets,
         })
+    }
+
+    /// Records one gateway rail request (the listener observes HTTP metrics separately).
+    pub fn observe_rail_request(&self) {
+        self.rail_requests.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records one `SOCKET_RESET_MID_STREAM` transport abort.
+    pub fn observe_socket_reset(&self) {
+        self.socket_resets.fetch_add(1, Ordering::Relaxed);
     }
 
     #[must_use]
@@ -104,13 +138,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_unsupported_timezone_and_trust_proxy_values() {
+    fn rejects_invalid_timezone_and_trust_proxy_values() {
         let mut config = Config::test_config(":memory:");
-        config.timezone = "Europe/London".to_owned();
+        config.timezone = "Europe/Atlantis".to_owned();
         assert_eq!(
             AppState::new(config).expect_err("zone").code,
             "CONFIG_ERROR"
         );
+        let mut config = Config::test_config(":memory:");
+        config.timezone = "Europe/London".to_owned();
+        assert!(AppState::new(config).is_ok());
         let mut config = Config::test_config(":memory:");
         config.trust_proxy = "not-a-proxy".to_owned();
         assert_eq!(
@@ -126,7 +163,24 @@ mod tests {
             ..Config::test_config(":memory:")
         };
         let state = AppState::new(config).expect("state");
-        assert_eq!(state.db.business_zone(), BusinessZone::Utc);
+        assert_eq!(state.db.business_zone(), BusinessZone::UTC);
         assert!(!state.db.business_date().is_empty());
+    }
+
+    #[test]
+    fn metrics_registry_exposes_http_rail_and_reset_counters() {
+        let mut config = Config::test_config(":memory:");
+        config.timezone = "Europe/London".to_owned();
+        let state = AppState::new(config).expect("state");
+        state.observe_rail_request();
+        state.observe_rail_request();
+        state.observe_socket_reset();
+        state.metrics.observe(200, 1.5);
+        state.metrics.observe(499, 0.5);
+        let rendered = state.metrics.render();
+        assert!(rendered.contains("pg_fake_rails_http_requests_total 2"));
+        assert!(rendered.contains("pg_fake_rails_rail_requests_total 2"));
+        assert!(rendered.contains("pg_fake_rails_socket_resets_total 1"));
+        assert!(rendered.contains("class=\"4xx\""));
     }
 }

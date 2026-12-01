@@ -36,6 +36,7 @@
     "backfill-operator-cases": "bun ./scripts/backfillOperatorCases.ts",
     "seed-operator-case-showcase": "bun ./scripts/seedOperatorCaseShowcase.ts",
     "legacy-evidence:check": "bun run scripts/checkLegacyEvidence.ts",
+    "notifications:scrub-legacy": "bun run scripts/scrubLegacyNotificationCodes.ts",
     "schema:sql-only-check": "bun run scripts/checkSqlOnlyObjects.ts",
     "currency:mismatch-report": "bun run scripts/auditCurrencyMismatches.ts",
     "communication:bootstrap": "bun run scripts/bootstrapCommunication.ts",

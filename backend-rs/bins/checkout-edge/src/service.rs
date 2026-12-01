@@ -163,6 +163,7 @@ impl Stream for GuardedStream {
 pub struct EdgeService {
     config: Arc<CheckoutConfig>,
     core: Arc<CoreClient>,
+    metrics: Arc<pg_http::metrics::HttpMetricsRegistry>,
     pay_limiter: FixedWindowLimiter,
     return_limiter: FixedWindowLimiter,
     certificate_limiter: FixedWindowLimiter,
@@ -201,6 +202,9 @@ impl EdgeService {
             ),
             config,
             core,
+            metrics: Arc::new(pg_http::metrics::HttpMetricsRegistry::new(
+                crate::server::METRICS_PREFIX,
+            )),
             streams: Mutex::new(HashMap::new()),
             body_reads: BodyReadCounter::default(),
             started: Instant::now(),
@@ -211,6 +215,12 @@ impl EdgeService {
     #[must_use]
     pub fn config(&self) -> &Arc<CheckoutConfig> {
         &self.config
+    }
+
+    /// Process-wide HTTP metrics (`METRICS_BIND` listener; independent of core).
+    #[must_use]
+    pub fn metrics(&self) -> &Arc<pg_http::metrics::HttpMetricsRegistry> {
+        &self.metrics
     }
 
     #[must_use]
@@ -1088,6 +1098,22 @@ mod tests {
         assert_eq!(
             single_query_value("railCode=A&railCode=B", "railCode"),
             None
+        );
+    }
+
+    #[test]
+    fn bracket_syntax_stays_flat_like_express_5_simple_queries() {
+        assert_eq!(
+            single_query_value("filter%5Bstatus%5D=ACTIVE", "filter[status]").as_deref(),
+            Some("ACTIVE")
+        );
+        assert_eq!(
+            single_query_value("filter%5Bstatus%5D=ACTIVE", "filter"),
+            None
+        );
+        assert_eq!(
+            single_query_value("list[]=a", "list[]").as_deref(),
+            Some("a")
         );
     }
 

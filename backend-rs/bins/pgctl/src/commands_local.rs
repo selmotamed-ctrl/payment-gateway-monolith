@@ -1344,6 +1344,14 @@ fn render_env(
         ServiceKind::Backup => backup_env(ctx, service)?,
     };
     env.extend(specific);
+    // S-OPS-02: the Rust services listen on a loopback metrics socket when the observability
+    // stack is deployed. The systemd renderer adds the same variable to the unit; local runs read
+    // it from config.env.
+    if service.impl_ == pg_deploy_config::ImplKind::Rs {
+        if let Some(bind) = pg_deploy_plan::metrics_bind_for(&ctx.config, &service.name) {
+            env.insert("METRICS_BIND".to_owned(), bind);
+        }
+    }
     Ok(env)
 }
 

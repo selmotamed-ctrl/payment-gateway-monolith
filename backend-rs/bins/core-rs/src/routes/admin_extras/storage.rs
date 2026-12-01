@@ -15,8 +15,7 @@
 
 use pg_domain_auth::Principal;
 use pg_objstore::{
-    decrypt_pgos1, BlobStore, BucketTier, FsBlobStore, KekKeyring, ObjectCryptoMetadata,
-    RemoteMtlsBlobStore, RemoteTlsConfig, StorageNamespace,
+    decrypt_pgos1, BlobStore, BucketTier, KekKeyring, ObjectCryptoMetadata, StorageNamespace,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -343,36 +342,16 @@ async fn write_access_log(
 async fn read_blob_bytes(object: &StorageObjectRow) -> Result<Vec<u8>, String> {
     let bucket = BucketTier::parse(&object.bucket)
         .ok_or_else(|| format!("invalid bucket {}", object.bucket))?;
-    let stream = match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-        Ok(url) if !url.trim().is_empty() => {
-            let tls = RemoteTlsConfig {
-                ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(30_000),
-            };
-            let store =
-                RemoteMtlsBlobStore::new(url.trim(), tls).map_err(|error| error.to_string())?;
-            store
-                .read_bytes(bucket, &object.storage_key)
-                .await
-                .map_err(|error| error.to_string())?
-        }
-        _ => {
-            let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-                .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-            let store = FsBlobStore::new(root)
-                .await
-                .map_err(|error| error.to_string())?;
-            store
-                .read_bytes(bucket, &object.storage_key)
-                .await
-                .map_err(|error| error.to_string())?
-        }
-    };
+    // One selection for every request path (`createBlobStore`): the shared vault over mTLS, the
+    // local filesystem store in development only, and a deterministic refusal on a production or
+    // multi-node core that has no daemon URL.
+    let store = crate::routes::object_store::configured_blob_store()
+        .await
+        .map_err(|error| error.to_string())?;
+    let stream = store
+        .read_bytes(bucket, &object.storage_key)
+        .await
+        .map_err(|error| error.to_string())?;
     let keyring_spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING")
         .map_err(|_| "OBJECT_STORAGE_KEK_KEYRING is not configured".to_owned())?;
     let active = std::env::var("OBJECT_STORAGE_ACTIVE_KEK_VERSION")

@@ -18,6 +18,8 @@ import { createRetentionFake } from "./helpers/retentionFake";
 import { PgAdvisoryLeaderElection, type PgClientLike } from "../lib/storageEngine/leaderElection";
 import { crossFieldIssues, envSchema } from "../lib/env";
 import { pinUtcInConnectionUrl } from "../lib/storageEngine/utcSession";
+import { baseClientUrl } from "../prisma/client/base";
+import { auditClientIdentity } from "../lib/audit/edgeIdentity";
 
 /* -------------------------------------------------------------------------- */
 /* GAP-011 checkpoint                                                          */
@@ -564,7 +566,7 @@ describe("GAP-013 append-only guards", () => {
     expect(sql).toContain("REVOKE UPDATE, TRUNCATE ON audit_log FROM pgw_app");
   });
 
-  test("the retention purge declares itself for audit_log only, inside the batch transaction", async () => {
+  test("the retention purge uses the audit-only definer function with no GUC bypass", async () => {
     const fake = createRetentionFake();
     const old = new Date(Date.now() - 4000 * 24 * 3600 * 1000);
     fake.seed("audit_log", [{ id: "audit-old", created_at: old }]);
@@ -578,10 +580,11 @@ describe("GAP-013 append-only guards", () => {
     } as never);
     await worker.runOnce();
     expect(fake.rows("audit_log")).toEqual([]);
-    expect(fake.setConfigCalls).toHaveLength(1);
-    expect(String(fake.setConfigCalls[0]?.[0])).toContain("pgw.audit_retention");
-    // transaction-local flag (third argument true), never a session setting
-    expect(String(fake.setConfigCalls[0]?.[0])).toContain("'on', true");
+    expect(fake.retentionPurgeCalls).toHaveLength(1);
+    expect(String(fake.retentionPurgeCalls[0]?.[1])).toBe("audit_log");
+    // S-DB-02 removed the transaction GUC bypass: only the definer function deletes audit rows.
+    expect(fake.setConfigCalls).toHaveLength(0);
+    expect(String(fake.retentionPurgeCalls[0]?.[0])).toContain("pgw_retention_purge");
   });
 });
 
@@ -637,6 +640,27 @@ describe("GAP-030 UTC pinning", () => {
   test("is idempotent", () => {
     const once = pinUtcInConnectionUrl("postgresql://u@h/db");
     expect(pinUtcInConnectionUrl(once)).toBe(once);
+  });
+
+  test("S-DB-15: the base Prisma client uses the same UTC-pinned URL", () => {
+    expect(new URL(baseClientUrl("postgresql://u@h/db")).searchParams.get("options")).toBe("-c timezone=UTC");
+    expect(new URL(baseClientUrl("postgresql://u@h/db?options=-c%20search_path%3Dpublic")).searchParams.get("options"))
+      .toBe("-c search_path=public -c timezone=UTC");
+  });
+});
+
+describe("S-SEC-05 edge audit identity", () => {
+  test("the verified edge CN is recorded beside the forwarded client IP", () => {
+    expect(auditClientIdentity({ clientIp: "203.0.113.7", userAgent: "Mozilla/5.0", edgeCn: "admin-back" })).toEqual({
+      clientIp: "203.0.113.7",
+      userAgent: "edge=admin-back; Mozilla/5.0",
+    });
+    expect(auditClientIdentity({ clientIp: "203.0.113.7" })).toEqual({ clientIp: "203.0.113.7", userAgent: null });
+    expect(auditClientIdentity({ clientIp: "", userAgent: "", edgeCn: "merchant-back" })).toEqual({
+      clientIp: null,
+      userAgent: "edge=merchant-back",
+    });
+    expect(auditClientIdentity({ clientIp: "x".repeat(60) }).clientIp).toHaveLength(45);
   });
 });
 

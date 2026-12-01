@@ -28,10 +28,10 @@ use pg_deploy_config::{
 use pg_deploy_plan::storage::{
     plan_storage, ProvisionHost, ProvisionMode, ProvisionTarget, StorageOverrides,
 };
-use pg_deploy_plan::{is_provisioner_managed, plan, render_systemd_unit, PlannedService};
+use pg_deploy_plan::{is_provisioner_managed, plan, PlannedService};
 use serde::Serialize;
 
-use crate::commands_ops::{install_steps_with_credentials, resolve_credentials, Action};
+use crate::commands_ops::{install_steps_for_service, resolve_credentials, Action};
 use crate::lab::model::{ChaosFaultKind, LabDocument, LabError, LabMachine, LabRole};
 use crate::lab::plan::{DerivedTopology, LabPlan};
 use crate::lab::remote::LabRunner;
@@ -768,7 +768,18 @@ fn install_release(
     let mut installed = Vec::new();
     let mut notes = Vec::new();
     for service in ordered_services(&services) {
-        let unit = render_systemd_unit(&service);
+        let user = crate::commands_ops::service_account(&config, &service.name);
+        let unit_credentials = pg_deploy_plan::credentials_for_config(&config, &service.name);
+        let metrics_bind = pg_deploy_plan::metrics_bind_for(&config, &service.name);
+        let unit = pg_deploy_plan::render_systemd_unit_with_options(
+            &service,
+            &pg_deploy_plan::UnitOptions {
+                user,
+                group: user,
+                credentials: Some(unit_credentials.as_slice()),
+                metrics_bind: metrics_bind.as_deref(),
+            },
+        );
         let credentials =
             match resolve_credentials(&config, &service.name, options.secrets_env.as_deref()) {
                 Ok(credentials) => credentials,
@@ -780,7 +791,14 @@ fn install_release(
                     continue;
                 }
             };
-        let steps = install_steps_with_credentials(&service, &unit, &credentials);
+        let s3 = pg_deploy_plan::backup_daemon::s3_credentials_enabled(&config);
+        let state_user = if service.name.starts_with("pg-backup-daemon") {
+            user
+        } else {
+            None
+        };
+        let steps =
+            install_steps_for_service(&service, &unit, &credentials, state_user, s3, Some(&config));
         let mut ok = true;
         for step in &steps {
             let result = match &step.action {
@@ -1055,6 +1073,35 @@ mod tests {
             (
                 crate::lab::secrets::PG_DB_PASSWORD.to_owned(),
                 "bb".repeat(24),
+            ),
+            ("pg_app_password".to_owned(), "app-pass-123456".to_owned()),
+            (
+                "pgw_owner_password".to_owned(),
+                "owner-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::PG_REPLICATION_PASSWORD.to_owned(),
+                "repl-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::REDIS_PASSWORD.to_owned(),
+                "redis-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::AUDIT_DB_PASSWORD.to_owned(),
+                "audit-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::LOG_DB_PASSWORD.to_owned(),
+                "log-pass-123456".to_owned(),
+            ),
+            (
+                crate::lab::secrets::FAKE_RAILS_ADMIN_PASSWORD.to_owned(),
+                "fake-pass-123456".to_owned(),
+            ),
+            (
+                "object_storage_kek_keyring".to_owned(),
+                "kek-version-1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             ),
             (
                 crate::lab::secrets::OBJECT_STORE_ACCESS_KEY.to_owned(),

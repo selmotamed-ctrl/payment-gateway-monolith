@@ -25,6 +25,7 @@ revision 1 claims that a repository audit proved wrong (listed in §9).
 | 7 | `07_deploy_engine_v2.md` | `pgctl`, the Rust replacement of `deploy/`: desired-state config, SSH, PKI, firewall, provisioners, systemd, zero-downtime, rollback, HA, secrets, lab and stress tooling | Track D |
 | 8 | `08_verification_benchmarks_and_cutover.md` | Golden vectors, parity harness, test porting, benchmarks, soak/chaos, cutover and rollback runbooks | Every phase gate |
 | 9 | `09_task_catalog.md` | Every task with ID, dependencies, inputs, steps and Definition of Done | When picking up work |
+| 10 | `10_retiring_typescript_backend.md` | Comprehensive TypeScript backend & deploy retirement plan (Phases R0–R9): readiness audit, full monorepo coupling matrix, Prisma/codegen handover, decoupling, CI/docs cutover, archival tags, deletion & risk register | Before cutting over or retiring TS backends / `deploy/` |
 
 All paths in these documents are relative to the repository root unless stated otherwise.
 

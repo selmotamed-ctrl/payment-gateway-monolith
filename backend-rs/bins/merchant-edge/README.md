@@ -189,10 +189,11 @@ values or out-of-range values fail startup with
 | `SESSION_COOKIE_MODE` | `false` | `true`/`false` |
 | `SESSION_COOKIE_SECURE` | `true` | `true`/`false` |
 | `POS_STREAM_TIMEOUT_MS` | `900000` | 1 000–3 600 000 |
+| `METRICS_BIND` | unset | optional loopback-only Prometheus listener (`127.0.0.1:<port>`); a non-loopback address fails startup |
 | `APP_RELEASE` / `APP_COMMIT` / `GIT_COMMIT` | `dev` / `unknown` | health identity |
 
-Read outside the schema (like TS): none. `DOTENV_PATH`/`.env` are read by `pg-config` before the
-process environment.
+Read outside the schema (like TS): `METRICS_BIND` (observability only); `DOTENV_PATH`/`.env` are
+read by `pg-config` before the process environment.
 
 ## Behaviour contract
 
@@ -256,25 +257,30 @@ exact path/method/query/headers/body the edge would send:
 | :--- | :--- |
 | `tests/core_forwarding.rs` | `test/core-forwarding.test.ts`, `test/webhooks-forwarding.test.ts`, `test/merchant-kyb-and-external.test.ts` (KYB uploads), `test/report-engine-route-order.test.ts` (route table unit tests) |
 | `tests/security_and_sandbox.rs` | `test/security-regressions.test.ts`, `test/sandbox-proxy.test.ts`, `test/sandbox-routing.test.ts`, `test/session-cookie-and-logout.test.ts`, `test/auth-account-limiters.test.ts` (via the app-level limiter tests), `test/merchant-kyb-and-external.test.ts` (external + POS SSE) |
-| `tests/http_server.rs` | ntex shell: security headers, 404, JSON limit, upload preflight ordering, CORS preflight |
+| `tests/http_server.rs` | ntex shell: security headers, 404, JSON limit, upload preflight ordering, CORS preflight, default OPTIONS, HEAD content-length |
 | `tests/client_build.rs` | reqwest/rustls provider trap: the mTLS client must build after `install_crypto_provider` |
 | `tests/mtls_handshake.rs` | live rustls server with the internal CA, client certificate required, TLS 1.3: a good client answers 200 and a foreign identity fails closed |
 | `tests/inventory.rs` | exact coverage of the 106 merchant entries of `edge-routes.json` (105 API + `/health`) and no invented route except the documented `/sandbox/{*rest}` wildcard |
 | inline `#[cfg(test)]` | `api/contract.ts` (mappers), `lib/zReady` (validation/transforms), `lib/authLimiters.ts` (failure-only budgets), `lib/coreInternalClient.ts` (pool selection, header safety, JSON parsing), `api/sandboxProxy.ts` (`proxyPath`), `api/upload.ts` (magic/size/type) |
 
-`cargo test -p merchant-edge` runs 160 tests (106 library, 1 binary, 53 integration).
+`cargo test -p merchant-edge` runs the library, binary and integration suites.
 
 ## Deviations from the TypeScript edge
 
 Track P keeps TS behaviour; the list below is every intentional difference (planned entries belong
 in `backend-rs/DEVIATIONS.md`; this file is the P2-T04 report).
 
-1. **Request id is not echoed on the response.** `resolveRequestId` in all three TS edges only
-   forwards `x-request-id` to core; chapter 2 §2 says "echo on the response". Rust matches the
-   code (no response header) to keep parity tests header-identical. It is validated
-   (`^[A-Za-z0-9._:-]{1,128}$`) or replaced with a UUIDv4 and forwarded to core.
-2. **Logging is structured `tracing`** (`request_id`, method, path, status, duration) instead of
-   the ANSI request logger text. Edges have no access-log database sink; 5xx log at `warn`.
+1. **Request id is echoed on the response.** `resolveRequestId` in all three TS edges only
+   forwards `x-request-id` to core; chapter 2 §2 says "echo on the response". Track P follows the
+   chapter for the Rust edges (the same recorded difference as `admin-edge`, DEV-052): the id is
+   validated (`^[A-Za-z0-9._:-]{1,128}$`) or replaced with a UUIDv4, forwarded to core and echoed
+   once with `insert` semantics.
+2. **Logging is structured `tracing`** (`request_id`, channel, method, redacted URL, status,
+   duration, `dbQueries`/`dbDurationMs` (always 0 at an edge), actor and the core node) instead of
+   the ANSI request logger text. The link key in `/external/links/<key>` is masked and the query
+   name is decoded before the sensitive-key test. For a POS/attachment SSE the duration is
+   time-to-headers (TS logs when the stream closes); measuring the stream would require buffering
+   it.
 3. **mTLS material is validated at boot.** TS creates the `https.Agent` lazily on the first call;
    the Rust client is built in `AppState::production`, so a missing/unreadable PEM is a startup
    error instead of a first-request `500 MTLS_MATERIAL_UNAVAILABLE`.

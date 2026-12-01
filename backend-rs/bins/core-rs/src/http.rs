@@ -21,6 +21,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::{Arc, OnceLock};
+
 use ntex::http::header::{HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE};
 use ntex::http::StatusCode;
 use ntex::web::HttpRequest;
@@ -28,12 +30,31 @@ use ntex::web::HttpResponse;
 use pg_http::limits::{
     json_limit_for, raw_body_limit_for, REPORT_ENGINE_JSON_LIMIT, URLENCODED_LIMIT,
 };
+use pg_http::metrics::HttpMetricsRegistry;
 use pg_http::request_id::REQUEST_ID_HEADER;
 use pg_http::RequestId;
 
 pub use pg_http::ApiError;
 
 use crate::logging::{self, AccessLogRecord, AccessLogSink, RequestLine, Started};
+
+/// The Prometheus registry installed by `serve()` when `METRICS_BIND` is configured (S-OPS-02).
+///
+/// It is a module singleton so [`finish`] can observe every response without changing the
+/// dispatcher signature in `app.rs`. A process that does not serve `/metrics` never installs it and
+/// the request path pays one relaxed load instead of an atomic increment.
+static HTTP_METRICS: OnceLock<Arc<HttpMetricsRegistry>> = OnceLock::new();
+
+/// Install the process metrics registry. The first install wins; later calls are ignored.
+pub fn install_http_metrics(registry: Arc<HttpMetricsRegistry>) {
+    let _ = HTTP_METRICS.set(registry);
+}
+
+/// The installed registry, when this process serves the loopback `/metrics` endpoint.
+#[must_use]
+pub fn http_metrics() -> Option<&'static HttpMetricsRegistry> {
+    HTTP_METRICS.get().map(Arc::as_ref)
+}
 
 /// The request id extension stored on every request.
 pub type RequestIdExtension = RequestId;
@@ -404,11 +425,30 @@ pub fn access_log_route_pattern(method: &str, path: &str) -> Option<String> {
 }
 
 /// Finish a response: echo the request id, print the request line, queue the access-log row.
+///
+/// Every response of the dispatcher passes here, including error envelopes, the Express 404 page,
+/// body-limit refusals and mTLS channel refusals, so this is the one place that records the
+/// Prometheus sample (status code and elapsed milliseconds).
 #[must_use]
 pub fn finish(
     meta: &RequestMeta,
     sink: Option<&AccessLogSink>,
+    response: HttpResponse,
+) -> HttpResponse {
+    finish_with_metrics(meta, sink, response, http_metrics())
+}
+
+/// [`finish`] with an explicit registry (unit tests, embedders).
+///
+/// The dashboard contract (`pg-deploy-plan/src/observability.rs`) expects the `pg_core_http_*`
+/// series, so the registry prefix is `pg_core`; per-route labels are deliberately omitted to keep
+/// cardinality bounded.
+#[must_use]
+pub fn finish_with_metrics(
+    meta: &RequestMeta,
+    sink: Option<&AccessLogSink>,
     mut response: HttpResponse,
+    metrics: Option<&HttpMetricsRegistry>,
 ) -> HttpResponse {
     if let Ok(value) = HeaderValue::from_str(&meta.request_id.0) {
         response
@@ -444,7 +484,9 @@ pub fn finish(
         colour: false,
     });
     logging::emit_request_line(status, &line);
-    crate::security::metrics::record_request(status, duration_ms);
+    if let Some(metrics) = metrics {
+        metrics.observe(status, duration_ms);
+    }
     if let Some(sink) = sink {
         sink.write(AccessLogRecord {
             request_id: meta.request_id.0.clone(),
@@ -698,5 +740,44 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(format!("{:?}", response.headers().get(CONTENT_TYPE))
             .contains("text/html; charset=utf-8"));
+    }
+
+    fn finished(status: u16, metrics: Option<&HttpMetricsRegistry>) -> HttpResponse {
+        let meta = RequestMeta::new(
+            RequestId::from_incoming(Some("metrics-test-1")),
+            Started::now(),
+            "GET",
+            "/health",
+        );
+        let status = StatusCode::from_u16(status).expect("test status is a valid code");
+        let response = HttpResponse::new(status);
+        finish_with_metrics(&meta, None, response, metrics)
+    }
+
+    #[test]
+    fn finishing_a_response_observes_the_status_class_and_duration() {
+        let registry = HttpMetricsRegistry::new("pg_core");
+        for status in [200_u16, 204, 404, 503] {
+            let response = finished(status, Some(&registry));
+            assert_eq!(response.status().as_u16(), status);
+            // The request id is still echoed by the finish step.
+            let echoed = response.headers().get(REQUEST_ID_HEADER);
+            assert!(echoed.and_then(|value| value.to_str().ok()).is_some());
+        }
+
+        let text = registry.render();
+        assert!(text.contains("pg_core_http_requests_total 4\n"));
+        assert!(text.contains("pg_core_http_responses_total{class=\"2xx\"} 2\n"));
+        assert!(text.contains("pg_core_http_responses_total{class=\"4xx\"} 1\n"));
+        assert!(text.contains("pg_core_http_responses_total{class=\"5xx\"} 1\n"));
+        assert!(text.contains("# TYPE pg_core_http_request_duration_ms histogram\n"));
+        assert!(text.contains("pg_core_http_request_duration_ms_count 4\n"));
+    }
+
+    #[test]
+    fn finishing_without_a_registry_is_a_no_op() {
+        // The metrics-disabled path must stay panic-free and must not create a global.
+        let response = finished(500, None);
+        assert_eq!(response.status().as_u16(), 500);
     }
 }

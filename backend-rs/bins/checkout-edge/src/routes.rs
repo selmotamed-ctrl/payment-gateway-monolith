@@ -385,6 +385,38 @@ pub fn inbound_method_not_allowed() -> (StatusCode, &'static str) {
     (StatusCode::METHOD_NOT_ALLOWED, "GET, HEAD, POST")
 }
 
+/// The Express default OPTIONS `Allow` list for one path: every registered method, `HEAD` added
+/// with `GET`, sorted and deduplicated.
+///
+/// The inbound mount is a `router.all` route with its own 405 guard, so it owns OPTIONS and never
+/// contributes to the default answer. An unknown path answers an empty list (404).
+#[must_use]
+pub fn allowed_methods(raw_path: &str) -> Vec<&'static str> {
+    let segments = path_segments(raw_path);
+    if segments.len() == 1 && is_static(&segments[0], "health") {
+        return vec!["GET", "HEAD"];
+    }
+    if under_inbound_prefix(&segments) {
+        return Vec::new();
+    }
+    let mut methods = Vec::new();
+    for (method, name) in [
+        (Method::GET, "GET"),
+        (Method::POST, "POST"),
+        (Method::PATCH, "PATCH"),
+    ] {
+        if match_route(&method, raw_path).is_some() {
+            methods.push(name);
+            if name == "GET" {
+                methods.push("HEAD");
+            }
+        }
+    }
+    methods.sort_unstable();
+    methods.dedup();
+    methods
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,6 +526,34 @@ mod tests {
             match_route(&Method::HEAD, "/health").expect("head").route,
             Route::Health
         );
+    }
+
+    #[test]
+    fn the_default_options_allow_list_is_sorted_and_derived_from_the_table() {
+        assert_eq!(allowed_methods("/health"), vec!["GET", "HEAD"]);
+        assert_eq!(
+            allowed_methods("/api/v1/pay/LNKTESTKEY1"),
+            vec!["GET", "HEAD"]
+        );
+        assert_eq!(
+            allowed_methods("/api/v1/pay/LNKTESTKEY1/sandbox-accounts"),
+            vec!["GET", "HEAD", "POST"]
+        );
+        assert_eq!(
+            allowed_methods("/api/v1/pay/LNKTESTKEY1/sandbox-accounts/acc_1"),
+            vec!["PATCH"]
+        );
+        assert_eq!(
+            allowed_methods("/api/v1/return/attempttoken123"),
+            vec!["GET", "HEAD", "POST"]
+        );
+        assert_eq!(
+            allowed_methods("/api/v1/verify/certificate/opaquePublicId0123456789abcdef"),
+            vec!["GET", "HEAD"]
+        );
+        // `/api/v1/inbound` is a `router.all` route with its own method guard.
+        assert!(allowed_methods("/api/v1/inbound/moamalat/live/abc123token").is_empty());
+        assert!(allowed_methods("/api/v1/nope").is_empty());
     }
 
     #[test]

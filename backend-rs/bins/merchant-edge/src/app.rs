@@ -164,6 +164,8 @@ pub struct AppState {
     pub transport: Arc<dyn CoreTransport>,
     pub limiters: Limiters,
     pub streams: StreamSlots,
+    /// Process-wide HTTP metrics (`METRICS_BIND` listener; independent of core).
+    pub metrics: Arc<pg_http::metrics::HttpMetricsRegistry>,
     pub release: String,
     pub commit: String,
     pub started: Instant,
@@ -195,6 +197,9 @@ impl AppState {
             transport,
             limiters,
             streams,
+            metrics: Arc::new(pg_http::metrics::HttpMetricsRegistry::new(
+                crate::server::METRICS_PREFIX,
+            )),
             release,
             commit,
             started: Instant::now(),
@@ -832,6 +837,27 @@ mod tests {
         let prepared = prepare_with_request_id(&app, &request, Some("req-fixed".to_owned()))
             .expect("prepared");
         assert_eq!(prepared.request_id, "req-fixed");
+    }
+
+    #[tokio::test]
+    async fn the_incoming_request_id_is_forwarded_to_core() {
+        let harness = Harness::new();
+        harness.core.push_json(200, json!({ "wallets": [] }));
+        harness
+            .send(
+                IncomingRequest::synthetic("GET", "/api/v1/merchant/wallets")
+                    .with_header("x-request-id", "req-forward-1")
+                    .with_header("authorization", &session_bearer()),
+            )
+            .await;
+        assert_eq!(
+            harness
+                .core
+                .last_call()
+                .expect("call")
+                .header("x-request-id"),
+            Some("req-forward-1")
+        );
     }
 
     struct Harness {

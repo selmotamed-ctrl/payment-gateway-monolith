@@ -10,20 +10,32 @@
 //!
 //! `INCR_WINDOW_LUA` is copied byte-for-byte from the TS source: `INCR` and `PEXPIRE` are one
 //! atomic step, and a key found without an expiry gets one re-applied.
+//!
+//! [`AuthStateStore`] is the port of the TS `AuthStateStore` interface. [`MemoryAuthStateStore`]
+//! is the bounded per-process implementation, [`RedisAuthStateStore`] is the shared one and
+//! [`FallbackAuthStateStore`] is the TS `FallbackAuthStateStore`: Redis first, a per-process copy
+//! on a Redis error (the TS policy is deliberately availability-over-strictness; the durable MFA
+//! attempt counter and the `session_revocations` row bound the exposure). [`auth_state_for`] is
+//! the composition helper used by the core binary: shared when a Redis connection exists,
+//! process-local otherwise.
 
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
+use async_trait::async_trait;
+use chrono::Utc;
 use redis::aio::ConnectionManager;
 
 /// Maximum entries of the per-process fallback before it drops the oldest half.
 pub const MEMORY_MAX_ENTRIES: usize = 20_000;
 
-/// Redis-backed auth state (`RedisAuthStateStore` in `core-back/lib/auth/sharedState.ts`).
+/// The atomic `SET NX PX` flag primitive used by the return-inquiry cooldown.
 ///
-/// This carries the shared flag primitive used by cross-instance guards. The bounded
-/// [`MemoryAuthState`] remains the fallback for a deployment without `REDIS_URL`.
+/// The full shared store of `core-back/lib/auth/sharedState.ts` is [`RedisAuthStateStore`]; this
+/// type stays separate because `SET ... NX` (exactly one caller wins a window) is not one of the
+/// `AuthStateStore` operations.
 #[derive(Debug, Clone)]
 pub struct RedisAuthState {
     connection: ConnectionManager,
@@ -127,6 +139,387 @@ pub fn retry_after_seconds(remaining_ms: u64) -> u64 {
     remaining_ms.div_ceil(1_000)
 }
 
+/* ------------------------------------------------------------- shared store */
+
+/// A shared auth-state failure.
+///
+/// The message never contains a key: throttle keys are SHA-256 digests of a lower-cased
+/// identifier, and a revocation key is an opaque `jti`. A Redis error carries the command class
+/// only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthStateError {
+    message: String,
+}
+
+impl AuthStateError {
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for AuthStateError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AuthStateError {}
+
+/// `pTTL` mapped to the TS `flagRemainingMs` answer: only a positive lifetime is a live flag.
+#[must_use]
+pub fn remaining_from_pttl(ttl_ms: i64) -> u64 {
+    if ttl_ms > 0 {
+        u64::try_from(ttl_ms).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+/// `Math.max(1, ttl)`: an expiry of zero would create a key without one.
+#[must_use]
+pub fn bounded_ttl_ms(ttl_ms: u64) -> u64 {
+    ttl_ms.max(1)
+}
+
+/// Port of the TS `AuthStateStore` interface (`core-back/lib/auth/sharedState.ts`).
+///
+/// Keys are full Redis keys (`pgauth:<scope>:<digest>:(count|lock)`, `pgauth:revoked:<jti>`); the
+/// TS store prepends its `pgauth:` prefix internally and the `crate::keys` helpers already carry
+/// it, so the bytes on the wire are identical.
+#[async_trait]
+pub trait AuthStateStore: Send + Sync {
+    /// `incrWindow(key, windowMs)`: start a fresh window when none is active, then increment.
+    async fn incr_window(&self, key: &str, window_ms: u64) -> Result<u64, AuthStateError>;
+    /// `setFlag(key, ttlMs)`: mark the key for at most `ttlMs`.
+    async fn set_flag(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError>;
+    /// `flagRemainingMs(key)`: `0` when absent or expired.
+    async fn flag_remaining_ms(&self, key: &str) -> Result<u64, AuthStateError>;
+    /// `del(keys)`: remove every key; an empty slice is a no-op.
+    async fn del(&self, keys: &[String]) -> Result<(), AuthStateError>;
+    /// `clear()`: wipes the process copy; intentionally a no-op for a shared store (TS does the
+    /// same so a test reset cannot flush production Redis).
+    async fn clear(&self) -> Result<(), AuthStateError>;
+}
+
+/// The clock of a [`MemoryAuthStateStore`], injectable for deterministic expiry tests.
+pub type AuthClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The in-process store (`MemoryAuthStateStore` in `core-back/lib/auth/sharedState.ts`).
+pub struct MemoryAuthStateStore {
+    store: StdMutex<MemoryAuthState>,
+    clock: AuthClock,
+}
+
+impl std::fmt::Debug for MemoryAuthStateStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MemoryAuthStateStore")
+            .field("capacity", &self.capacity())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for MemoryAuthStateStore {
+    fn default() -> Self {
+        Self::new(MEMORY_MAX_ENTRIES)
+    }
+}
+
+impl MemoryAuthStateStore {
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        Self::with_clock(capacity, Arc::new(|| Utc::now().timestamp_millis()))
+    }
+
+    #[must_use]
+    pub fn with_clock(capacity: usize, clock: AuthClock) -> Self {
+        Self {
+            store: StdMutex::new(MemoryAuthState::new(capacity)),
+            clock,
+        }
+    }
+
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .capacity()
+    }
+
+    /// Test/observability hook: counters plus flags currently held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MemoryAuthState> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl AuthStateStore for MemoryAuthStateStore {
+    async fn incr_window(&self, key: &str, window_ms: u64) -> Result<u64, AuthStateError> {
+        let now_ms = (self.clock)();
+        Ok(self.lock().incr_window(key, window_ms, now_ms))
+    }
+
+    async fn set_flag(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+        let now_ms = (self.clock)();
+        self.lock().set_flag(key, bounded_ttl_ms(ttl_ms), now_ms);
+        Ok(())
+    }
+
+    async fn flag_remaining_ms(&self, key: &str) -> Result<u64, AuthStateError> {
+        let now_ms = (self.clock)();
+        Ok(self.lock().flag_remaining_ms(key, now_ms))
+    }
+
+    async fn del(&self, keys: &[String]) -> Result<(), AuthStateError> {
+        self.lock().del(keys);
+        Ok(())
+    }
+
+    async fn clear(&self) -> Result<(), AuthStateError> {
+        self.lock().clear();
+        Ok(())
+    }
+}
+
+/// The four Redis commands the shared store needs (`RedisLike` in `sharedState.ts`).
+///
+/// A trait, not a direct `ConnectionManager` call, so the wire contract (full keys, clamped TTLs,
+/// `PTTL` mapping) is exercised without a server and two stores can be proven to share one Redis.
+#[async_trait]
+pub trait RedisAuthCommands: Send + Sync {
+    /// `EVAL INCR_WINDOW_LUA 1 <key> <windowMs>`.
+    async fn incr_window(&self, key: &str, window_ms: u64) -> Result<u64, AuthStateError>;
+    /// `SET <key> 1 PX <ttlMs>`.
+    async fn set_px(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError>;
+    /// `PTTL <key>` (`-2` absent, `-1` without expiry).
+    async fn pttl(&self, key: &str) -> Result<i64, AuthStateError>;
+    /// `DEL <keys...>`.
+    async fn del(&self, keys: &[String]) -> Result<(), AuthStateError>;
+}
+
+#[async_trait]
+impl RedisAuthCommands for ConnectionManager {
+    async fn incr_window(&self, key: &str, window_ms: u64) -> Result<u64, AuthStateError> {
+        let mut connection = self.clone();
+        let window = i64::try_from(bounded_ttl_ms(window_ms)).unwrap_or(i64::MAX);
+        let count: i64 = redis::cmd("EVAL")
+            .arg(INCR_WINDOW_LUA)
+            .arg(1)
+            .arg(key)
+            .arg(window)
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| AuthStateError::new(error.to_string()))?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    async fn set_px(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+        let mut connection = self.clone();
+        let millis = i64::try_from(bounded_ttl_ms(ttl_ms)).unwrap_or(i64::MAX);
+        let _: () = redis::cmd("SET")
+            .arg(key)
+            .arg("1")
+            .arg("PX")
+            .arg(millis)
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| AuthStateError::new(error.to_string()))?;
+        Ok(())
+    }
+
+    async fn pttl(&self, key: &str) -> Result<i64, AuthStateError> {
+        let mut connection = self.clone();
+        redis::cmd("PTTL")
+            .arg(key)
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| AuthStateError::new(error.to_string()))
+    }
+
+    async fn del(&self, keys: &[String]) -> Result<(), AuthStateError> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self.clone();
+        let mut command = redis::cmd("DEL");
+        for key in keys {
+            command.arg(key.as_str());
+        }
+        let _: i64 = command
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| AuthStateError::new(error.to_string()))?;
+        Ok(())
+    }
+}
+
+/// The shared store (`RedisAuthStateStore` in `core-back/lib/auth/sharedState.ts`).
+#[derive(Clone)]
+pub struct RedisAuthStateStore {
+    commands: Arc<dyn RedisAuthCommands>,
+}
+
+impl std::fmt::Debug for RedisAuthStateStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RedisAuthStateStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl RedisAuthStateStore {
+    #[must_use]
+    pub fn new(connection: ConnectionManager) -> Self {
+        Self {
+            commands: Arc::new(connection),
+        }
+    }
+
+    /// Test/embedding seam: run the store over another Redis command surface.
+    #[must_use]
+    pub fn with_commands(commands: Arc<dyn RedisAuthCommands>) -> Self {
+        Self { commands }
+    }
+}
+
+#[async_trait]
+impl AuthStateStore for RedisAuthStateStore {
+    async fn incr_window(&self, key: &str, window_ms: u64) -> Result<u64, AuthStateError> {
+        self.commands.incr_window(key, window_ms).await
+    }
+
+    async fn set_flag(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+        self.commands.set_px(key, bounded_ttl_ms(ttl_ms)).await
+    }
+
+    async fn flag_remaining_ms(&self, key: &str) -> Result<u64, AuthStateError> {
+        Ok(remaining_from_pttl(self.commands.pttl(key).await?))
+    }
+
+    async fn del(&self, keys: &[String]) -> Result<(), AuthStateError> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.commands.del(keys).await
+    }
+
+    async fn clear(&self) -> Result<(), AuthStateError> {
+        // Intentionally a no-op: only the memory store is wiped by tests (TS does the same).
+        Ok(())
+    }
+}
+
+/// Redis first, per-process copy on any failure (`FallbackAuthStateStore`).
+///
+/// This is the TS policy and not a fail-closed one: an authentication outage must not lock every
+/// operator out, and the durable MFA attempt counter plus the 12 h session lifetime bound the
+/// exposure. A flag is mirrored locally before the Redis write, so a lockout or revocation written
+/// during a Redis outage is still honoured on this node; a Redis write that succeeds is still seen
+/// by every other node.
+#[derive(Clone)]
+pub struct FallbackAuthStateStore {
+    primary: Arc<dyn AuthStateStore>,
+    fallback: Arc<dyn AuthStateStore>,
+}
+
+impl std::fmt::Debug for FallbackAuthStateStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FallbackAuthStateStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FallbackAuthStateStore {
+    #[must_use]
+    pub fn new(primary: Arc<dyn AuthStateStore>, fallback: Arc<dyn AuthStateStore>) -> Self {
+        Self { primary, fallback }
+    }
+
+    /// The production pair: the shared Redis store with a bounded process copy behind it.
+    #[must_use]
+    pub fn redis_with_memory(connection: ConnectionManager) -> Self {
+        Self::new(
+            Arc::new(RedisAuthStateStore::new(connection)),
+            Arc::new(MemoryAuthStateStore::default()),
+        )
+    }
+}
+
+#[async_trait]
+impl AuthStateStore for FallbackAuthStateStore {
+    async fn incr_window(&self, key: &str, window_ms: u64) -> Result<u64, AuthStateError> {
+        match self.primary.incr_window(key, window_ms).await {
+            Ok(count) => Ok(count),
+            // The counter is not mirrored: the shared window is the authority, and a local copy
+            // would double-count once Redis recovers.
+            Err(_) => self.fallback.incr_window(key, window_ms).await,
+        }
+    }
+
+    async fn set_flag(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+        // Mirrored first so an outage cannot lose the flag for this node.
+        let _ = self.fallback.set_flag(key, ttl_ms).await;
+        let _ = self.primary.set_flag(key, ttl_ms).await;
+        Ok(())
+    }
+
+    async fn flag_remaining_ms(&self, key: &str) -> Result<u64, AuthStateError> {
+        let local = self
+            .fallback
+            .flag_remaining_ms(key)
+            .await
+            .unwrap_or_default();
+        match self.primary.flag_remaining_ms(key).await {
+            Ok(shared) => Ok(local.max(shared)),
+            Err(_) => Ok(local),
+        }
+    }
+
+    async fn del(&self, keys: &[String]) -> Result<(), AuthStateError> {
+        let _ = self.fallback.del(keys).await;
+        let _ = self.primary.del(keys).await;
+        Ok(())
+    }
+
+    async fn clear(&self) -> Result<(), AuthStateError> {
+        let _ = self.fallback.clear().await;
+        let _ = self.primary.clear().await;
+        Ok(())
+    }
+}
+
+/// The auth-state store of a process.
+///
+/// Port of `getAuthStateStore()`: a configured Redis connection means the shared store (with the
+/// TS memory fallback on a runtime failure); no connection means the bounded process copy. The
+/// caller decides which of the two it has, so a deployment that never configured Redis is the only
+/// one that starts memory-only.
+#[must_use]
+pub fn auth_state_for(redis: Option<ConnectionManager>) -> Arc<dyn AuthStateStore> {
+    match redis {
+        Some(connection) => Arc::new(FallbackAuthStateStore::redis_with_memory(connection)),
+        None => Arc::new(MemoryAuthStateStore::default()),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Counter {
     count: u64,
@@ -149,7 +542,7 @@ enum OrderEntry {
     Flag { key: String, generation: u64 },
 }
 
-/// The in-process fallback (`MemoryAuthStateStore`).
+/// The bounded maps behind [`MemoryAuthStateStore`] (the TS `MemoryAuthStateStore` data).
 ///
 /// Capacity is the hard cap on **counters + flags together** (20,000 in production, not per map).
 /// A write that finds the store at the cap first drops expired entries, then evicts the oldest
@@ -469,5 +862,402 @@ mod tests {
         let mut store = MemoryAuthState::new(10);
         store.set_flag("flag", 0, 0);
         assert!(store.flag_remaining_ms("flag", 0) >= 1);
+    }
+
+    /* ----------------------------------------------------- shared-store tests */
+
+    use std::collections::HashMap as StdHashMap;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use async_trait::async_trait;
+
+    /// A clock the test advances by hand.
+    fn test_clock(start_ms: i64) -> (Arc<AtomicI64>, AuthClock) {
+        let millis = Arc::new(AtomicI64::new(start_ms));
+        let handle = millis.clone();
+        let clock: AuthClock = Arc::new(move || handle.load(Ordering::SeqCst));
+        (millis, clock)
+    }
+
+    /// The shared Redis simulated for two "instances": counters with a window, flags with a TTL.
+    #[derive(Default)]
+    struct FakeRedis {
+        state: StdMutex<FakeRedisState>,
+    }
+
+    #[derive(Default)]
+    struct FakeRedisState {
+        now_ms: i64,
+        counters: StdHashMap<String, (i64, i64)>,
+        flags: StdHashMap<String, i64>,
+    }
+
+    impl FakeRedis {
+        fn lock(&self) -> std::sync::MutexGuard<'_, FakeRedisState> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        fn advance(&self, millis: i64) {
+            self.lock().now_ms += millis;
+        }
+    }
+
+    #[async_trait]
+    impl RedisAuthCommands for FakeRedis {
+        async fn incr_window(&self, key: &str, window_ms: u64) -> Result<u64, AuthStateError> {
+            let window = i64::try_from(bounded_ttl_ms(window_ms)).unwrap_or(i64::MAX);
+            let mut state = self.lock();
+            let now = state.now_ms;
+            if let Some((count, expires_at)) = state.counters.get_mut(key) {
+                if *expires_at > now {
+                    *count = count.saturating_add(1);
+                    return Ok(u64::try_from(*count).unwrap_or(0));
+                }
+            }
+            state.counters.insert(key.to_owned(), (1, now + window));
+            Ok(1)
+        }
+
+        async fn set_px(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+            let ttl = i64::try_from(bounded_ttl_ms(ttl_ms)).unwrap_or(i64::MAX);
+            let mut state = self.lock();
+            let expires_at = state.now_ms + ttl;
+            state.flags.insert(key.to_owned(), expires_at);
+            Ok(())
+        }
+
+        async fn pttl(&self, key: &str) -> Result<i64, AuthStateError> {
+            let state = self.lock();
+            if let Some((_, expires_at)) = state.counters.get(key) {
+                return Ok(expires_at - state.now_ms);
+            }
+            match state.flags.get(key) {
+                None => Ok(-2),
+                Some(expires_at) => Ok(expires_at - state.now_ms),
+            }
+        }
+
+        async fn del(&self, keys: &[String]) -> Result<(), AuthStateError> {
+            let mut state = self.lock();
+            for key in keys {
+                state.counters.remove(key);
+                state.flags.remove(key);
+            }
+            Ok(())
+        }
+    }
+
+    /// Always fails: the Redis outage of the fallback tests.
+    struct FailingRedis;
+
+    #[async_trait]
+    impl RedisAuthCommands for FailingRedis {
+        async fn incr_window(&self, _key: &str, _window_ms: u64) -> Result<u64, AuthStateError> {
+            Err(AuthStateError::new("redis down"))
+        }
+
+        async fn set_px(&self, _key: &str, _ttl_ms: u64) -> Result<(), AuthStateError> {
+            Err(AuthStateError::new("redis down"))
+        }
+
+        async fn pttl(&self, _key: &str) -> Result<i64, AuthStateError> {
+            Err(AuthStateError::new("redis down"))
+        }
+
+        async fn del(&self, _keys: &[String]) -> Result<(), AuthStateError> {
+            Err(AuthStateError::new("redis down"))
+        }
+    }
+
+    /// A primary that answers a fixed remaining lifetime.
+    struct FixedFlag(u64);
+
+    #[async_trait]
+    impl AuthStateStore for FixedFlag {
+        async fn incr_window(&self, _key: &str, _window_ms: u64) -> Result<u64, AuthStateError> {
+            Err(AuthStateError::new("not counted"))
+        }
+
+        async fn set_flag(&self, _key: &str, _ttl_ms: u64) -> Result<(), AuthStateError> {
+            Err(AuthStateError::new("not written"))
+        }
+
+        async fn flag_remaining_ms(&self, _key: &str) -> Result<u64, AuthStateError> {
+            Ok(self.0)
+        }
+
+        async fn del(&self, _keys: &[String]) -> Result<(), AuthStateError> {
+            Err(AuthStateError::new("not written"))
+        }
+
+        async fn clear(&self) -> Result<(), AuthStateError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_store_expires_counters_and_flags() {
+        let (millis, clock) = test_clock(1_000);
+        let store = MemoryAuthStateStore::with_clock(100, clock);
+        assert_eq!(store.incr_window("k", 60_000).await.expect("count"), 1);
+        assert_eq!(store.incr_window("k", 60_000).await.expect("count"), 2);
+        millis.store(61_000, Ordering::SeqCst);
+        // The window expired: the next failure starts a fresh one.
+        assert_eq!(store.incr_window("k", 60_000).await.expect("count"), 1);
+
+        store.set_flag("flag", 30_000).await.expect("flag");
+        assert_eq!(
+            store.flag_remaining_ms("flag").await.expect("remaining"),
+            30_000
+        );
+        millis.store(91_000, Ordering::SeqCst);
+        assert_eq!(store.flag_remaining_ms("flag").await.expect("expired"), 0);
+    }
+
+    #[tokio::test]
+    async fn memory_store_del_and_clear() {
+        let store = MemoryAuthStateStore::new(10);
+        store.incr_window("k", 60_000).await.expect("count");
+        store.set_flag("k", 60_000).await.expect("flag");
+        store.incr_window("other", 60_000).await.expect("count");
+        assert_eq!(store.len(), 3);
+        store.del(&["k".to_owned()]).await.expect("del");
+        assert_eq!(store.len(), 1);
+        store.clear().await.expect("clear");
+        assert!(store.is_empty());
+    }
+
+    #[tokio::test]
+    async fn memory_store_stays_bounded() {
+        let store = MemoryAuthStateStore::new(50);
+        for index in 0..500 {
+            store
+                .incr_window(&format!("key-{index}"), 60_000)
+                .await
+                .expect("count");
+        }
+        assert!(store.len() <= store.capacity(), "len={}", store.len());
+        assert!(!store.is_empty());
+    }
+
+    #[tokio::test]
+    async fn redis_store_writes_full_keys_and_increments_atomically() {
+        let redis = Arc::new(FakeRedis::default());
+        let store = RedisAuthStateStore::with_commands(redis.clone());
+        let key = crate::keys::auth_count_key("login-pair", "alice@example.com|203.0.113.9");
+        assert_eq!(store.incr_window(&key, 900_000).await.expect("count"), 1);
+        assert_eq!(store.incr_window(&key, 900_000).await.expect("count"), 2);
+        assert!(key.starts_with("pgauth:login-pair:"));
+        assert!(key.ends_with(":count"));
+        // The window is a real TTL, not an unbounded counter.
+        let ttl = redis.pttl(&key).await.expect("pttl");
+        assert!(ttl > 0 && ttl <= 900_000, "ttl={ttl}");
+    }
+
+    #[tokio::test]
+    async fn two_instances_share_the_redis_counter_and_flag() {
+        let redis = Arc::new(FakeRedis::default());
+        let first = RedisAuthStateStore::with_commands(redis.clone());
+        let second = RedisAuthStateStore::with_commands(redis.clone());
+        let key = crate::keys::auth_count_key("login-id", "user@example.com");
+        for _ in 0..4 {
+            first.incr_window(&key, 900_000).await.expect("count");
+        }
+        // The fifth failure may arrive on another node and still reaches the limit.
+        assert_eq!(second.incr_window(&key, 900_000).await.expect("count"), 5);
+
+        let lock = crate::keys::auth_lock_key("login-id", "user@example.com");
+        first.set_flag(&lock, 900_000).await.expect("flag");
+        let seen = second.flag_remaining_ms(&lock).await.expect("remaining");
+        assert!(seen > 0, "the second instance must see the lock");
+    }
+
+    #[tokio::test]
+    async fn the_login_pair_limit_is_enforced_across_instances() {
+        // The `recordFailure` sequence, alternating between two core nodes that share one Redis.
+        let redis = Arc::new(FakeRedis::default());
+        let first = RedisAuthStateStore::with_commands(redis.clone());
+        let second = RedisAuthStateStore::with_commands(redis);
+        let pair = pair_value("Alice@Example.com", Some("203.0.113.9"));
+        let count = crate::keys::auth_count_key("login-pair", &pair);
+        let lock = crate::keys::auth_lock_key("login-pair", &pair);
+        let mut locked = false;
+        for attempt in 0..LOGIN_PAIR_POLICY.max_failures {
+            let store = if attempt % 2 == 0 { &first } else { &second };
+            let failures = store
+                .incr_window(&count, LOGIN_PAIR_POLICY.window_ms)
+                .await
+                .expect("count");
+            if LOGIN_PAIR_POLICY.should_lock(failures) {
+                store
+                    .set_flag(&lock, LOGIN_PAIR_POLICY.lock_ms)
+                    .await
+                    .expect("lock");
+                locked = true;
+            }
+        }
+        assert!(locked, "the fifth failure acquired the lock");
+        let remaining = second.flag_remaining_ms(&lock).await.expect("remaining");
+        assert!(remaining > 0, "both instances see the lock");
+    }
+
+    #[tokio::test]
+    async fn redis_windows_and_flags_expire() {
+        let redis = Arc::new(FakeRedis::default());
+        let store = RedisAuthStateStore::with_commands(redis.clone());
+        assert_eq!(store.incr_window("k", 1_000).await.expect("count"), 1);
+        assert_eq!(store.incr_window("k", 1_000).await.expect("count"), 2);
+        redis.advance(1_000);
+        // The TTL (not a fixed map) starts a fresh window at the boundary.
+        assert_eq!(store.incr_window("k", 1_000).await.expect("count"), 1);
+
+        store.set_flag("flag", 5_000).await.expect("flag");
+        assert_eq!(store.flag_remaining_ms("flag").await.expect("ttl"), 5_000);
+        redis.advance(5_000);
+        assert_eq!(store.flag_remaining_ms("flag").await.expect("expired"), 0);
+    }
+
+    #[tokio::test]
+    async fn redis_ttls_are_never_zero_and_absent_flags_are_zero() {
+        let redis = Arc::new(FakeRedis::default());
+        let store = RedisAuthStateStore::with_commands(redis.clone());
+        assert_eq!(store.incr_window("k", 0).await.expect("count"), 1);
+        assert_eq!(redis.pttl("k").await.expect("pttl"), 1);
+        store.set_flag("flag", 0).await.expect("flag");
+        assert_eq!(store.flag_remaining_ms("flag").await.expect("remaining"), 1);
+        assert_eq!(store.flag_remaining_ms("absent").await.expect("absent"), 0);
+    }
+
+    #[test]
+    fn pttl_mapping_matches_flag_remaining_ms() {
+        assert_eq!(remaining_from_pttl(-2), 0);
+        assert_eq!(remaining_from_pttl(-1), 0);
+        assert_eq!(remaining_from_pttl(0), 0);
+        assert_eq!(remaining_from_pttl(1), 1);
+        assert_eq!(remaining_from_pttl(900_000), 900_000);
+        assert_eq!(bounded_ttl_ms(0), 1);
+    }
+
+    #[tokio::test]
+    async fn redis_del_is_a_no_op_for_an_empty_slice() {
+        let store = RedisAuthStateStore::with_commands(Arc::new(FailingRedis));
+        store.del(&[]).await.expect("no command is issued");
+    }
+
+    #[tokio::test]
+    async fn fallback_uses_the_process_copy_when_redis_fails() {
+        let fallback = Arc::new(MemoryAuthStateStore::new(100));
+        let store = FallbackAuthStateStore::new(
+            Arc::new(RedisAuthStateStore::with_commands(Arc::new(FailingRedis))),
+            fallback.clone(),
+        );
+        assert_eq!(
+            store
+                .incr_window("login-id:deadbeef:count", 60_000)
+                .await
+                .expect("count"),
+            1
+        );
+        assert_eq!(
+            store
+                .incr_window("login-id:deadbeef:count", 60_000)
+                .await
+                .expect("count"),
+            2
+        );
+        store
+            .set_flag("login-id:deadbeef:lock", 60_000)
+            .await
+            .expect("flag");
+        assert!(
+            store
+                .flag_remaining_ms("login-id:deadbeef:lock")
+                .await
+                .expect("remaining")
+                > 0
+        );
+        // The mirror is local, so a Redis recovery still sees the lock.
+        assert!(
+            fallback
+                .flag_remaining_ms("login-id:deadbeef:lock")
+                .await
+                .expect("remaining")
+                > 0
+        );
+        store
+            .del(&["login-id:deadbeef:lock".to_owned()])
+            .await
+            .expect("del");
+        assert_eq!(
+            store
+                .flag_remaining_ms("login-id:deadbeef:lock")
+                .await
+                .expect("remaining"),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn fallback_uses_the_longer_of_the_two_flags() {
+        let fallback = Arc::new(MemoryAuthStateStore::new(10));
+        let store = FallbackAuthStateStore::new(Arc::new(FixedFlag(900_000)), fallback);
+        assert_eq!(
+            store
+                .flag_remaining_ms("revoked:jti")
+                .await
+                .expect("remaining"),
+            900_000
+        );
+    }
+
+    #[tokio::test]
+    async fn unconfigured_redis_uses_the_bounded_process_store() {
+        let store = auth_state_for(None);
+        for expected in 1_u64..=5 {
+            assert_eq!(
+                store
+                    .incr_window("pgauth:login-pair:aa:count", 900_000)
+                    .await
+                    .expect("count"),
+                expected
+            );
+        }
+        store
+            .set_flag("pgauth:login-pair:aa:lock", 900_000)
+            .await
+            .expect("flag");
+        let remaining = store
+            .flag_remaining_ms("pgauth:login-pair:aa:lock")
+            .await
+            .expect("remaining");
+        assert!(remaining > 0 && remaining <= 900_000);
+        // Every call without a connection is its own process copy (a test cannot clear another
+        // test's store through it).
+        assert!(!Arc::ptr_eq(&store, &auth_state_for(None)));
+    }
+
+    #[test]
+    fn the_pair_key_is_identifier_and_address_specific() {
+        let first = pair_value("Alice@Example.com", Some("203.0.113.9"));
+        let same = pair_value("ALICE@example.com", Some("203.0.113.9"));
+        let other_ip = pair_value("alice@example.com", Some("198.51.100.7"));
+        let unknown = pair_value("alice@example.com", None);
+        assert_eq!(
+            crate::keys::auth_lock_key("login-pair", &first),
+            crate::keys::auth_lock_key("login-pair", &same)
+        );
+        assert_ne!(
+            crate::keys::auth_lock_key("login-pair", &first),
+            crate::keys::auth_lock_key("login-pair", &other_ip)
+        );
+        assert_ne!(
+            crate::keys::auth_lock_key("login-pair", &first),
+            crate::keys::auth_lock_key("login-pair", &unknown)
+        );
+        assert_ne!(
+            crate::keys::auth_lock_key("login-id", "alice@example.com"),
+            crate::keys::auth_lock_key("login-pair", &first)
+        );
+        assert_eq!(unknown, "alice@example.com|unknown");
     }
 }

@@ -8,9 +8,12 @@
 #![forbid(unsafe_code)]
 
 use std::net::IpAddr;
+use std::rc::Rc;
+use std::task::{Context, Poll};
 
 use futures_util::StreamExt as _;
 use http::HeaderMap;
+use ntex::http::body::{Body, BodySize, MessageBody};
 use ntex::http::StatusCode;
 use ntex::util::Bytes;
 use ntex::web::HttpResponse;
@@ -25,6 +28,8 @@ use crate::upstream::CoreByteStream;
 pub enum ResponseBody {
     Bytes(Vec<u8>),
     Stream(CoreByteStream),
+    /// No body bytes, but the `Content-Length` the equivalent GET would have sent (HEAD).
+    DeclaredEmpty(u64),
 }
 
 impl std::fmt::Debug for ResponseBody {
@@ -35,7 +40,29 @@ impl std::fmt::Debug for ResponseBody {
                 .field("len", &bytes.len())
                 .finish(),
             Self::Stream(_) => formatter.write_str("Stream"),
+            Self::DeclaredEmpty(length) => formatter
+                .debug_struct("DeclaredEmpty")
+                .field("length", length)
+                .finish(),
         }
+    }
+}
+
+/// A bodyless message that still advertises a length (a HEAD response).
+struct DeclaredEmptyBody {
+    length: u64,
+}
+
+impl MessageBody for DeclaredEmptyBody {
+    fn size(&self) -> BodySize {
+        BodySize::Sized(self.length)
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        _context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn std::error::Error>>>> {
+        Poll::Ready(None)
     }
 }
 
@@ -125,6 +152,7 @@ impl EdgeResponse {
         match &self.body {
             ResponseBody::Bytes(bytes) => Some(bytes),
             ResponseBody::Stream(_) => None,
+            ResponseBody::DeclaredEmpty(_) => Some(&[]),
         }
     }
 
@@ -136,11 +164,11 @@ impl EdgeResponse {
             }
         }
         if cors.is_enabled() {
+            // The `cors` package always varies by Origin for a function origin, including when
+            // the origin is absent or disallowed, so a shared cache never reuses an answer.
+            self.set_header("vary", "Origin");
             if let Some(allowed) = cors.allow_origin(origin) {
                 self.set_header("access-control-allow-origin", &allowed);
-                if !self.has_header("vary") {
-                    self.set_header("vary", "Origin");
-                }
             }
         }
     }
@@ -167,6 +195,9 @@ impl EdgeResponse {
         }
         match self.body {
             ResponseBody::Bytes(bytes) => builder.body(Bytes::from(bytes)),
+            ResponseBody::DeclaredEmpty(length) => {
+                builder.body(Body::from_message(DeclaredEmptyBody { length }))
+            }
             ResponseBody::Stream(stream) => {
                 let mapped = stream.map(|chunk| chunk.map(|bytes| Bytes::copy_from_slice(&bytes)));
                 builder.streaming(mapped)
@@ -374,6 +405,26 @@ mod tests {
     }
 
     #[test]
+    fn bracket_syntax_is_flat_like_express_5_simple_queries() {
+        // Express 5 defaults to the `simple` query parser (Node `querystring`), not `qs`: a key
+        // such as `filter[status]` stays one literal key.
+        let object = query_object("filter%5Bstatus%5D=ACTIVE&list[]=a&list[]=b");
+        assert_eq!(
+            object.get("filter[status]"),
+            Some(&Value::String("ACTIVE".to_owned()))
+        );
+        assert_eq!(
+            object.get("list[]"),
+            Some(&Value::Array(vec![
+                Value::String("a".to_owned()),
+                Value::String("b".to_owned())
+            ]))
+        );
+        assert!(object.get("filter").is_none());
+        assert!(object.get("list").is_none());
+    }
+
+    #[test]
     fn security_headers_are_added_once() {
         let mut response = EdgeResponse::json(200, &serde_json::json!({}));
         response.set_header("cache-control", "no-store");
@@ -401,6 +452,8 @@ mod tests {
         let mut other = EdgeResponse::json(200, &serde_json::json!({}));
         other.finalize(&cors, Some("https://evil.example"));
         assert!(other.header("access-control-allow-origin").is_none());
+        // The cors package always varies by Origin for a function origin.
+        assert_eq!(other.header("vary"), Some("Origin"));
     }
 
     #[test]

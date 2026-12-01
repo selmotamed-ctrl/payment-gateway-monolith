@@ -9,6 +9,7 @@
 pub mod error;
 pub mod health;
 pub mod limits;
+pub mod metrics;
 pub mod net;
 pub mod policy;
 pub mod rate_limit;

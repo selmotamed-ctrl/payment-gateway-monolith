@@ -12,6 +12,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::io::Write;
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -19,6 +20,7 @@ use ntex::time::Seconds;
 use ntex::web::{self, App, HttpRequest, HttpServer};
 use ntex::SharedCfg;
 use pg_config::Env;
+use pg_http::metrics::{GaugeSample, HttpMetricsRegistry, LoopbackMetricsServer};
 use tracing::{info, warn};
 
 use core_rs::{app, cli, config::CoreConfig, routes, state::AppState};
@@ -399,6 +401,9 @@ async fn serve() -> std::io::Result<()> {
     .map_err(io_err)?;
     let listener_options = pg_http::net::listener_options_from_env().map_err(io_err)?;
     pg_http::net::validate_readiness_port(config.port, listener_options).map_err(io_err)?;
+    // S-OPS-02: an explicitly configured metrics listener must be a loopback `ip:port`; an invalid
+    // or public value is refused here, before the service (or metrics) listener is opened.
+    let metrics_bind = configured_metrics_bind()?;
     let host = config.host.clone();
     let port = config.port;
     let readiness_release = config.release.clone().unwrap_or_else(|| "dev".to_owned());
@@ -409,6 +414,14 @@ async fn serve() -> std::io::Result<()> {
     let state = AppState::connect(config)
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    // The loopback `/metrics` listener is independent of the service listener: its own socket, its
+    // own thread, and only started when `METRICS_BIND` is set.
+    let metrics_registry = Arc::new(HttpMetricsRegistry::new("pg_core"));
+    register_core_gauges(&metrics_registry, &state);
+    let metrics_server = start_metrics_listener(metrics_bind.as_deref(), &metrics_registry)?;
+    if metrics_server.is_some() {
+        core_rs::http::install_http_metrics(Arc::clone(&metrics_registry));
+    }
     // Best-effort report chrome reconciliation (P8-T02, `core-back/index.ts:379`): never stops the
     // process, revokes only incompatible defaults.
     core_rs::routes::report_host::startup::reconcile_report_chrome_defaults_best_effort(&state)
@@ -493,7 +506,7 @@ async fn serve() -> std::io::Result<()> {
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     info!(workers = workers.names().len(), "worker runtime started");
 
-    tokio::select! {
+    let outcome: std::io::Result<()> = tokio::select! {
         result = &mut server => {
             workers.stop().await;
             state.close().await;
@@ -510,7 +523,131 @@ async fn serve() -> std::io::Result<()> {
             let _ = std::io::stdout().flush();
             Ok(())
         }
+    };
+    // Best-effort: stop the metrics listener thread and release its loopback port. A scrape in
+    // flight is allowed to finish (the loop handles one connection at a time).
+    if let Some(metrics) = metrics_server {
+        metrics.shutdown();
     }
+    outcome
+}
+
+/// Read and validate `METRICS_BIND` through the binary's environment loader (`.env`, process env
+/// and systemd credentials), like every other core setting. `None` means the listener is disabled.
+fn configured_metrics_bind() -> std::io::Result<Option<String>> {
+    let env = Env::load_default().map_err(io_err)?;
+    let raw = env.get_non_empty("METRICS_BIND");
+    validate_metrics_bind(raw.as_deref())
+}
+
+/// Validate and normalise `METRICS_BIND` (empty/blank means disabled).
+fn validate_metrics_bind(bind: Option<&str>) -> std::io::Result<Option<String>> {
+    let Some(bind) = pg_http::metrics::parse_metrics_bind(bind) else {
+        return Ok(None);
+    };
+    pg_http::metrics::validate_loopback_bind(&bind).map_err(io_err)?;
+    Ok(Some(bind))
+}
+
+/// Start the loopback `/metrics` listener for `bind`; `None` when metrics are disabled.
+fn start_metrics_listener(
+    bind: Option<&str>,
+    registry: &Arc<HttpMetricsRegistry>,
+) -> std::io::Result<Option<LoopbackMetricsServer>> {
+    let Some(bind) = validate_metrics_bind(bind)? else {
+        return Ok(None);
+    };
+    let server = LoopbackMetricsServer::spawn(&bind, Arc::clone(registry)).map_err(io_err)?;
+    info!(bind = %server.local_addr(), "metrics listener started");
+    Ok(Some(server))
+}
+
+/// Register the process gauges served by `/metrics` (S-OPS-02).
+///
+/// The collectors are lock-free from the registry's point of view: each scrape reads the worker
+/// registry, the main pool counters and the in-memory leader keys. No SQL and no network call runs
+/// on the metrics thread.
+fn register_core_gauges(registry: &HttpMetricsRegistry, state: &Arc<AppState>) {
+    let workers = Arc::clone(state);
+    registry.register_gauge_collector(move || worker_samples(&workers.workers.all()));
+
+    let pool = Arc::clone(state);
+    registry.register_gauge_collector(move || {
+        pool_samples(pool.pools.main.size(), pool.pools.main.num_idle())
+    });
+
+    let leader = Arc::clone(state);
+    registry.register_gauge_collector(move || {
+        let held = leader
+            .leader
+            .as_ref()
+            .map(|election| election.held())
+            .unwrap_or_default();
+        leader_samples(&held)
+    });
+}
+
+/// Worker gauges: registered count and workers whose last tick recorded an error.
+fn worker_samples(workers: &[core_rs::workers::WorkerView]) -> Vec<GaugeSample> {
+    let unhealthy = workers
+        .iter()
+        .filter(|worker| worker.last_error.is_some())
+        .count();
+    vec![
+        GaugeSample::uint(
+            "pg_core_workers_registered",
+            "Workers registered in this process.",
+            workers.len() as u64,
+        ),
+        GaugeSample::uint(
+            "pg_core_workers_unhealthy",
+            "Registered workers whose last tick recorded an error.",
+            unhealthy as u64,
+        ),
+    ]
+}
+
+/// Main-pool gauges (`sqlx` counters, no query).
+fn pool_samples(size: u32, idle: usize) -> Vec<GaugeSample> {
+    vec![
+        GaugeSample::uint(
+            "pg_core_db_pool_connections",
+            "Connections open in the main database pool.",
+            u64::from(size),
+        ),
+        GaugeSample::uint(
+            "pg_core_db_pool_idle",
+            "Idle connections in the main database pool.",
+            idle as u64,
+        ),
+    ]
+}
+
+/// Leader gauges: whether this process holds any singleton key, plus one labelled series per
+/// expected key (`pg_core_leader_held{key="..."}`), so a dashboard shows a stable set of series.
+fn leader_samples(held: &[String]) -> Vec<GaugeSample> {
+    let mut samples = vec![
+        GaugeSample::uint(
+            "pg_core_leader",
+            "1 when this process holds at least one singleton leader key.",
+            u64::from(!held.is_empty()),
+        ),
+        GaugeSample::uint(
+            "pg_core_leader_keys_held",
+            "Singleton leader keys held by this process.",
+            held.len() as u64,
+        ),
+    ];
+    samples.extend(pg_db::EXPECTED_SINGLETON_KEYS.iter().map(|key| {
+        let value = u64::from(held.iter().any(|held_key| held_key.as_str() == *key));
+        GaugeSample::uint(
+            "pg_core_leader_held",
+            "1 when this process holds the named singleton leader key.",
+            value,
+        )
+        .with_label("key", *key)
+    }));
+    samples
 }
 
 fn worker_count() -> usize {
@@ -576,5 +713,150 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_rs::workers::WorkerView;
+    use pg_http::metrics::MetricValue;
+
+    fn scrape(addr: std::net::SocketAddr) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect to loopback metrics");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        stream
+            .write_all(b"GET /metrics HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+            .expect("write scrape");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).expect("read scrape");
+        response
+    }
+
+    #[test]
+    fn metrics_are_disabled_when_the_bind_is_unset_or_blank() {
+        for unset in [None, Some(""), Some("   ")] {
+            assert_eq!(validate_metrics_bind(unset).expect("disabled"), None);
+        }
+        let registry = Arc::new(HttpMetricsRegistry::new("pg_core"));
+        assert!(start_metrics_listener(None, &registry)
+            .expect("disabled")
+            .is_none());
+    }
+
+    #[test]
+    fn metrics_refuse_a_public_or_invalid_bind_before_listening() {
+        let public = validate_metrics_bind(Some("0.0.0.0:9600")).expect_err("public bind");
+        assert!(public.to_string().contains("METRICS_BIND_NOT_LOOPBACK"));
+
+        let wildcard = validate_metrics_bind(Some("[::]:9600")).expect_err("wildcard v6");
+        assert!(wildcard.to_string().contains("METRICS_BIND_NOT_LOOPBACK"));
+
+        for invalid in ["localhost:9600", "127.0.0.1", "not-a-address"] {
+            let error = validate_metrics_bind(Some(invalid)).expect_err(invalid);
+            assert!(error.to_string().contains("METRICS_BIND_INVALID"));
+        }
+
+        // The listener start path refuses too, and opens no socket.
+        let registry = Arc::new(HttpMetricsRegistry::new("pg_core"));
+        let started = start_metrics_listener(Some("0.0.0.0:19100"), &registry);
+        let error = started.expect_err("public bind must be refused");
+        assert!(error.to_string().contains("METRICS_BIND_NOT_LOOPBACK"));
+        let loopback = validate_metrics_bind(Some("127.0.0.1:9600")).expect("loopback");
+        assert!(loopback.is_some());
+        let loopback_v6 = validate_metrics_bind(Some("[::1]:9600")).expect("loopback v6");
+        assert!(loopback_v6.is_some());
+    }
+
+    #[test]
+    fn the_metrics_listener_serves_prometheus_text_and_stops_cleanly() {
+        let registry = Arc::new(HttpMetricsRegistry::new("pg_core"));
+        registry.observe(200, 3.5);
+        registry.observe(503, 12.0);
+        let started = start_metrics_listener(Some("127.0.0.1:0"), &registry);
+        let server = started.expect("spawn metrics").expect("metrics enabled");
+        assert!(server.local_addr().ip().is_loopback());
+
+        let response = scrape(server.local_addr());
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.contains("text/plain; version=0.0.4; charset=utf-8"));
+        assert!(response.contains("# TYPE pg_core_http_requests_total counter\n"));
+        assert!(response.contains("pg_core_http_requests_total 2\n"));
+        assert!(response.contains("# TYPE pg_core_http_request_duration_ms histogram\n"));
+        assert!(response.contains("pg_core_http_responses_total{class=\"2xx\"} 1\n"));
+        assert!(response.contains("pg_core_http_responses_total{class=\"5xx\"} 1\n"));
+        assert!(response.contains("# TYPE pg_core_uptime_seconds gauge\n"));
+        server.shutdown();
+    }
+
+    #[test]
+    fn worker_gauges_report_registered_and_unhealthy_counts() {
+        let mut failed = WorkerView::new("Poll", true, true);
+        failed.last_error = Some("inquiry runtime is not configured".to_owned());
+        let workers = vec![WorkerView::new("OutboxRelayWorker", true, false), failed];
+        let samples = worker_samples(&workers);
+        let by_name = |name: &str| {
+            samples
+                .iter()
+                .find(|sample| sample.name == name)
+                .map(|sample| sample.value)
+        };
+        assert_eq!(
+            by_name("pg_core_workers_registered"),
+            Some(MetricValue::Uint(2))
+        );
+        assert_eq!(
+            by_name("pg_core_workers_unhealthy"),
+            Some(MetricValue::Uint(1))
+        );
+    }
+
+    #[test]
+    fn pool_gauges_report_the_main_pool_counters() {
+        let samples = pool_samples(12, 7);
+        assert_eq!(samples[0].name, "pg_core_db_pool_connections");
+        assert_eq!(samples[0].value, MetricValue::Uint(12));
+        assert_eq!(samples[1].name, "pg_core_db_pool_idle");
+        assert_eq!(samples[1].value, MetricValue::Uint(7));
+    }
+
+    #[test]
+    fn leader_gauges_emit_one_labelled_series_per_expected_key() {
+        let held = vec![
+            "LedgerCheckpointWorker".to_owned(),
+            "PlatformMonitorWorker".to_owned(),
+        ];
+        let registry = HttpMetricsRegistry::new("pg_core");
+        registry.register_gauge_collector(move || leader_samples(&held));
+        let text = registry.render();
+
+        assert!(text.contains("# TYPE pg_core_leader gauge\n"));
+        assert!(text.contains("\npg_core_leader 1\n"));
+        assert!(text.contains("\npg_core_leader_keys_held 2\n"));
+        assert_eq!(
+            text.matches("# TYPE pg_core_leader_held gauge").count(),
+            1,
+            "one family header: {text}"
+        );
+        assert!(
+            text.contains("pg_core_leader_held{key=\"LedgerCheckpointWorker\"} 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pg_core_leader_held{key=\"PlatformMonitorWorker\"} 1\n"),
+            "{text}"
+        );
+        assert!(text.contains("pg_core_leader_held{key=\"RetentionWorker\"} 0\n"));
+        assert_eq!(
+            text.matches("pg_core_leader_held{key=").count(),
+            pg_db::EXPECTED_SINGLETON_KEYS.len()
+        );
+
+        // No leader election attached (workers disabled): every key reads 0.
+        let idle = leader_samples(&[]);
+        assert_eq!(idle[0].value, MetricValue::Uint(0));
     }
 }

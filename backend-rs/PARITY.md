@@ -10,7 +10,7 @@ with golden vectors or replay parity (chapter 8).
 
 | Component | Rust binary | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| core | `core-rs` | **partial / ported read surface** | 611/611 unique core inventory routes mounted (all GETs, all 223 POST / 28 PATCH / 24 PUT / 12 DELETE); checkout money path, governance approvals, merchant/admin/sandbox writes and report studio writes (verify/preview/save/publish/chrome/execute) wired. The generated per-route ledger `tools/parity/PARITY.md` reports 1,152 `ported`, 0 `deferred` and 0 `live-rs` until a Rust deployment proves the route live; the only report-engine 501 is the TS-parity `SERVER_PDF_NOT_CONFIGURED` request mode. `routes-policy.json` is the mounted contract. |
+| core | `core-rs` | **partial / ported read surface** | 611/611 unique core inventory routes mounted (all GETs, all 223 POST / 28 PATCH / 24 PUT / 12 DELETE); checkout money path, governance approvals, merchant/admin/sandbox writes and report studio writes (verify/preview/save/publish/chrome/execute) wired. The generated per-route ledger `tools/parity/PARITY.md` reports 1,154 `ported`, 0 `deferred`, 0 `todo` and 0 `live-rs` until a Rust deployment proves the route live; the only report-engine 501 is the TS-parity `SERVER_PDF_NOT_CONFIGURED` request mode. `routes-policy.json` is the mounted contract. |
 | admin edge | `admin-edge` | **ported** | 419/419 inventory routes + sandbox catch-all, contract translation, limiters/uploads/LAN guard; 102 tests |
 | merchant edge | `merchant-edge` | **ported** | 106/106 routes, contract translation, sandbox mirror, uploads/limits; 153 tests |
 | checkout edge | `checkout-edge` | **ported** | 19/19 routes, mTLS pool, raw inbound gzip/deflate/zstd/br, SSE, sandbox inspector; 179 tests |
@@ -53,20 +53,19 @@ with golden vectors or replay parity (chapter 8).
 ## Deferred authoring legs (explicit 501s, never faked)
 
 The generated per-route ledger (`tools/parity/PARITY.md`) is the source of truth. The only
-mounted routes that answer `501` today are:
+mounted route mode that answers `501` today is:
 
-- `POST /internal/admin/aml/report-schemas/:id/sample-context` for derived `sourceType` values
-  (`REPORT_CONTEXT_BUILDER_NOT_PORTED`); the `SCHEMA` source (stored `sample_context_json`) is
-  implemented.
 - `SERVER_PDF` is a request mode, not a route: report execution answers the TS-parity
   `501 SERVER_PDF_NOT_CONFIGURED`; the report/Studio routes themselves are ported and execute with
   `CLIENT_PAGED_VECTOR`.
 
 The report engine now includes the host chrome resolver, asset ZIP bundles, the admin/merchant
-transcripts, mock preview, migration prompts, the read-only executor, execution audit and the
-gateway AI transcript/spec verify/import routes. Regulatory XSD/XLSX/DOCX authoring and output
-routes are mounted and marked `ported` in the generated ledger; their remaining parity work is
-tracked there and in `DEVIATIONS.md`, not as an unported 501.
+transcripts, mock preview, migration prompts, the read-only executor, execution audit, the gateway
+AI transcript/spec verify/import routes and the derived `PAYMENT_ATTEMPT`/`AML_CASE`/
+`REGULATORY_REPORT` report-context samples (the obsolete `REPORT_CONTEXT_BUILDER_NOT_PORTED`
+answer was removed). Regulatory XSD/XLSX/DOCX authoring and output routes are mounted and marked
+`ported` in the generated ledger; their remaining parity work is tracked in `DEVIATIONS.md`, not as
+an unported 501.
 
 ## Byte-level vectors
 

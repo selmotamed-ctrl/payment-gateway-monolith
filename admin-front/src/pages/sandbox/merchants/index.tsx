@@ -24,6 +24,7 @@ import { areChecklistsVisible } from "@/constants/env";
 import {SectionFields} from "@pg/ui";
 import { adminSandbox, type AdminSandboxMerchantRow } from "@/api/sandbox";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 import { copyToClipboard } from "@/utils/common";
 import { xlsxUIPipeline } from "@/utils/xlsx";
@@ -206,6 +207,13 @@ const AdminSandboxMerchantsPage = dc(() => {
                                 cashouts: row.cashouts,
                                 availableBalance: row.availableBalance,
                             }, null, 2));
+                            void auditClientExport({
+                                surface: "SANDBOX_SUMMARY",
+                                entityType: "SANDBOX_MERCHANT",
+                                entityId: row.id,
+                                format: "COPY",
+                                recordCount: 1,
+                            });
                             showSnackBar({ type: "success", message: t("Sandbox merchant summary copied") });
                         },
                     },

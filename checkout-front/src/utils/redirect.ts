@@ -9,6 +9,8 @@
  *  - exact hostname match against the allow-list. There is NO bare `*`.
  *    Subdomains are accepted only through an explicit `*.example.com` entry, which matches
  *    subdomains of example.com but not example.com itself.
+ *  - an entry may be a bare hostname (`bank.example`) or an https origin
+ *    (`https://bank.example`); both compare by hostname.
  */
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -29,6 +31,22 @@ const parseAbsolute = (url: string): URL | null => {
 };
 
 export const hostOf = (url: string): string => parseAbsolute(url)?.hostname.toLowerCase() ?? "";
+
+/** An allowlist entry may be a bare hostname, `*.example.com` or an https origin. */
+const allowlistHost = (entry: unknown): string => {
+    const normalized = String(entry ?? "").trim().toLowerCase();
+    if (!normalized || normalized === "*") {
+        return "";
+    }
+    if (normalized.startsWith("*.")) {
+        return normalized;
+    }
+    const parsed = parseAbsolute(normalized);
+    if (parsed && !parsed.username && !parsed.password) {
+        return parsed.hostname.toLowerCase();
+    }
+    return normalized;
+};
 
 export const isAllowedRedirect = (
     url: string,
@@ -52,7 +70,7 @@ export const isAllowedRedirect = (
         }
     }
     return allowlist.some((entry) => {
-        const normalized = String(entry ?? "").trim().toLowerCase();
+        const normalized = allowlistHost(entry);
         if (!normalized || normalized === "*") {
             return false;
         }

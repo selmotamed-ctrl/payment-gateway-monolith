@@ -33,16 +33,19 @@ Environment (validated before the listener starts; the process exits non-zero on
 | `FAKE_RAILS_ADMIN_USER` / `FAKE_RAILS_ADMIN_PASSWORD` | — | required; 4–128 / 12–512 chars |
 | `FAKE_RAILS_JWT_SECRET` | — | required; 32–512 chars, non-placeholder, differs from the seeder token |
 | `FAKE_RAILS_SEEDER_TOKEN` | — | required; 32–512 chars, non-placeholder |
-| `FAKE_RAILS_CONTROL_TOKEN` | unset | when set, `/control/*` needs `x-fake-rails-control-token`; production refuses an unset token |
-| `FAKE_RAILS_TRUST_PROXY` | `loopback` | parsed for config parity; the login limiter keys on the real peer |
+| `FAKE_RAILS_CONTROL_TOKEN` | unset | when set, `/control/*` needs `x-fake-rails-control-token` (or a valid `x-fake-rails-control-signature`); production refuses an unset token |
+| `FAKE_RAILS_TRUST_PROXY` | `loopback` | Express `trust proxy`: the login limiter keys on the resolved client (`X-Forwarded-For` only from a trusted peer, otherwise the peer) |
 | `FAKE_RAILS_PORTAL_ACCOUNT_LOCKOUT` | `5` | per-account failures before 429 |
 | `FAKE_RAILS_ALLOWED_CIDRS` | `127.0.0.1/32,10.0.0.0/8,192.168.0.0/16` | real TCP peer allowlist (IPv4 + IPv6, IPv4-mapped unwrap) |
 | `FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS` | empty | extra `host` or `host:port` webhook targets (SSRF allowlist) |
 | `FAKE_RAILS_WEBHOOK_TIMEOUT_MS` | `10000` | outbound delivery timeout |
 | `FAKE_RAILS_MAX_BODY_BYTES` | `10485760` | request body cap |
-| `FAKE_RAILS_PORTAL_RATE_LIMIT` / `..._WINDOW_MS` | `10` / `900000` | failed logins per source address |
+| `FAKE_RAILS_PORTAL_RATE_LIMIT` / `..._WINDOW_MS` | `10` / `900000` | failed logins per trusted-proxy client |
 | `FAKE_RAILS_TIMEOUT_HANG_MS` | `20000` | `TIMEOUT_HANG_ABOVE_STEP_TTL` fault delay |
-| `FAKE_RAILS_TIMEZONE` | `Africa/Tripoli` | business date (fixed UTC+2; see deviations) |
+| `FAKE_RAILS_TIMEZONE` | `Africa/Tripoli` | any valid IANA zone (`chrono-tz`, DST-aware); invalid zones are refused |
+| `FAKE_RAILS_TLS_CERT_PATH` / `..._KEY_PATH` | unset | S-SEC-10: serve HTTPS with this PEM chain/key; must be set together |
+| `FAKE_RAILS_TLS_CA_PATH` | unset | S-SEC-10: require and verify client certificates against this internal CA (mTLS) |
+| `METRICS_BIND` | unset | S-OPS-02 loopback-only Prometheus `/metrics` listener (`ip:port`) |
 | `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` | `1000` | async-rail auto-approval loop |
 | `APP_RELEASE` / `APP_COMMIT` | empty | echoed by `/health` |
 
@@ -55,6 +58,8 @@ Weak/placeholder secrets are rejected (same word/pattern/entropy rules as the TS
 
 - `GET /health` → `{"status":"ok","service":"fake-rails-back","release":…,"commit":…}`
 - `GET /hosted/health` → `{"ok":true,"service":"fake-rails-hosted"}`
+- `GET /metrics` on `METRICS_BIND` (loopback-only Prometheus 0.0.4; `pg_fake_rails_http_*`, rail and
+  socket-reset counters)
 - `GET /sdk` → `{"scripts":[{"name","sri"}]}` (SRI is `sha384-<base64>` of the generated script)
 - `GET /sdk/moamalat-lightbox.js`, `GET /sdk/mpgs-session.js`
 
@@ -95,7 +100,8 @@ portal action), hybrid (`initiate`/`confirm`) and NeomPay wallet (`payments/requ
 ### Tester portal — `/portal-api/…`
 
 Public: `POST /auth/login`; `GET|POST /hosted/*`. `/internal/*` requires
-`x-fake-rails-seeder-token`. `/transactions/stream` accepts a single-use `?ticket=`.
+`x-fake-rails-seeder-token` or a valid `x-fake-rails-seeder-signature`. `/transactions/stream`
+accepts a single-use `?ticket=`.
 
 - `GET /auth/me`
 - `GET /transactions?railCode=&gatewayCode=&status=&reference=&from=&to=&limit=&offset=`
@@ -129,8 +135,28 @@ Public: `POST /auth/login`; `GET|POST /hosted/*`. `/internal/*` requires
 
 Service-to-service surface used by `pg-core-sandbox`; shares the accounts, transactions, scenarios,
 webhooks and statements routes with the portal, without a tester JWT. It requires
-`x-fake-rails-control-token` when `FAKE_RAILS_CONTROL_TOKEN` is set; in production an unset token is
+`x-fake-rails-control-token` (or a valid `x-fake-rails-control-signature`) when
+`FAKE_RAILS_CONTROL_TOKEN` is set; in production an unset token is
 `503 FAKE_RAILS_CONTROL_DISABLED` (development/test allow it unset, as TS does).
+
+### Request signatures (S-SEC-10)
+
+When the seeder/control secret is configured, a caller may authenticate with
+`x-fake-rails-seeder-signature` / `x-fake-rails-control-signature` instead of the bearer header:
+
+```text
+t=<unix-seconds>,v1=<hex HMAC-SHA256(secret, "{t}.{METHOD}.{path}.{query-json}.{sha256(body)}")>
+```
+
+`query-json` is the query map serialised as a JSON object (sorted keys, `{}` when empty) and the
+body hash is lowercase hex. `{path}` is the API-surface path as the handler sees it (for example
+`/accounts` for `POST /control/accounts`, `/internal/bulk-seed` for the seeder). `t` must be within
+300 s of the server clock. A present signature is authoritative: an invalid or stale one is refused
+even when a valid bearer token is also present.
+
+Request headers stored on step events (and returned by the portal) replace `authorization`,
+`cookie`, `x-api-key` and the Fake Rails token/signature headers with `[REDACTED]`; the tester UI
+still shows which headers were present.
 
 ## Chaos, magic values and webhooks
 
@@ -140,9 +166,9 @@ webhooks and statements routes with the portal, without a tester JWT. It require
 - Magic OTPs `0000`/`000000` (wrong OTP), `999999` (insufficient funds), `500500` (HTTP 500),
   `408408` (20 s hang / 504 by default); magic phone suffixes `9901`, `9902`, `9905`, `9906`,
   `9907`.
-- Faults: 20 s hang then 504, 500/503 outage, 429, malformed 200, socket-reset (499 + close),
-  amount rounding mismatch (+0.0500 settled), conflicting webhook vs inquiry (PAID + FAILED
-  inquiry override).
+- Faults: 20 s hang then 504, 500/503 outage, 429, malformed 200, socket reset (real transport
+  abort/RST, no HTTP response; 499 only in the in-process route tests), amount rounding mismatch
+  (+0.0500 settled), conflicting webhook vs inquiry (PAID + FAILED inquiry override).
 - Webhook signatures: `dpay` (timestamp.raw body), `mypay` (raw body), `ly_pay`
   (sorted key/value, upper hex), `plutu` (sorted values, upper hex), `moamalat` (sorted key/value,
   hex secret, `SecureHash`), `mpgs` (raw body, `X-Notification-Secret`), default
@@ -168,16 +194,18 @@ cargo clippy -p fake-rails-rs --all-targets -- -D warnings
 cargo test -p fake-rails-rs
 ```
 
-- 55 unit tests (PRNG/chaos/magic values, crypto canonicalisation/sign/verify/JWT, CIDR matcher,
+- Unit tests (PRNG/chaos/magic values, crypto canonicalisation/sign/verify/JWT, CIDR matcher,
   money/masking, schema migrations, accounts ledger/capture/refund/clearing, webhook allowlist and
-  duplicate/out-of-order dispatch, statements CSV/XLSX, SDK SRI, SSE frames, auto-approval loop).
-- 31 ntex `init_service` integration tests with a fresh `:memory:` SQLite store (plus one real
-  temp-file restart test): health, auth/lockout/tickets, seeder handshake + JSON/NDJSON bulk seed,
-  Edfali/Sadad OTP flows (incl. `invoice_no`, X-PG-Environment LIVE, wrong OTP, static account OTP,
-  magic faults), 20-rail chaos catalogue/presets, transaction actions, webhooks
-  duplicate/tamper/dispute, SSRF allowlist, statements CSV/JSON/XLSX, hosted token flow, accounts
-  CRUD/restore/reset, clearing, checkout-helper simulation, control token, redirect/embedded/push/
-  wallet protocol shapes, unknown gateway/endpoint errors and SQLite restart persistence.
+  duplicate/out-of-order dispatch, statements CSV/XLSX, SDK SRI, SSE frames, auto-approval loop,
+  IANA business-zone/DST boundaries, TLS material, HMAC request signatures and header redaction).
+- ntex integration tests with a fresh `:memory:` SQLite store (plus one real temp-file restart
+  test): health, auth/lockout/tickets, trusted-proxy limiter identity, seeder handshake +
+  JSON/NDJSON bulk seed, Edfali/Sadad OTP flows (incl. `invoice_no`, X-PG-Environment LIVE, wrong
+  OTP, static account OTP, magic faults), 20-rail chaos catalogue/presets, transaction actions,
+  webhooks duplicate/tamper/dispute, SSRF allowlist, statements CSV/JSON/XLSX, hosted token flow,
+  accounts CRUD/restore/reset, clearing, checkout-helper simulation, control token, a real-TCP
+  socket-reset abort (no HTTP bytes), metrics observation, redirect/embedded/push/wallet protocol
+  shapes, unknown gateway/endpoint errors and SQLite restart persistence.
 
 ## Implemented vs not implemented
 
@@ -198,15 +226,17 @@ Not implemented / deviations from the TS service:
    written to a mode-0600 temporary file, never placed on argv, and removed after signing. The
    verify path derives the public key and uses `openssl dgst -verify`. Nodes without `openssl`
    return `502 RSA_OPENSSL_MISSING`.
-3. **`SOCKET_RESET_MID_STREAM`** cannot destroy the socket from the router, so it returns the same
-   499 status with `Connection: close` and an empty body instead of a TCP RST.
+3. **`SOCKET_RESET_MID_STREAM`** terminates the accepted TCP connection through ntex
+   (`IoRef::terminate`, a transport abort), so the peer observes an RST/EOF and no HTTP response.
+   The in-process route tests still see the internal 499 marker.
 4. **SSE transport** is a real streamed `text/event-stream` (ready frame, events, 15 s pings). The
    integration suite asserts the headers and single-use ticket without consuming the endless body;
    the frame bytes and client bookkeeping are unit-tested.
-5. **`FAKE_RAILS_TIMEZONE`** only the `Africa/Tripoli` fixed UTC+2 business date is applied (no DST
-   since 2013). Arbitrary IANA zones are not loaded.
-6. **Trusted proxy**: `FAKE_RAILS_TRUST_PROXY` is parsed but the login limiter keys on the real peer
-   address instead of `X-Forwarded-For` (stricter; the peer allowlist is never spoofable).
+5. **`FAKE_RAILS_TIMEZONE`** accepts any valid IANA zone and applies its full tz-database history
+   (including DST) through `chrono-tz`; only an invalid zone is refused at startup.
+6. **Trusted proxy**: `FAKE_RAILS_TRUST_PROXY` follows Express `proxy-addr` semantics. The login
+   limiter and audit identity use the left-most untrusted `X-Forwarded-For` hop when the peer is a
+   trusted proxy, otherwise the peer; the network allowlist always uses the real peer.
 7. **Port default** follows TS: 4104.
 8. **Validation details** carry `{path,message}` only; the Zod issue `code` is not faked.
 9. **Legacy v1 account table rebuild**: an old store whose `fake_accounts` still has the v1
@@ -240,3 +270,5 @@ Not implemented / deviations from the TS service:
 | `events.rs` | `api/portal/eventHub.ts` |
 | `automation.rs` | `engine/chaos/AutoApprovalScheduler.ts` + hold sweeper |
 | `http.rs` / `main.rs` | `api/index.ts`, `index.ts`, `lib/security/index.ts` |
+| `tls.rs` | S-SEC-10 listener material (rustls, optional mTLS) |
+| `redact.rs` | S-SEC-10 header redaction for stored step events |

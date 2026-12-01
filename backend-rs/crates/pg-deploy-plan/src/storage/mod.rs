@@ -52,8 +52,8 @@ pub use audit_log::plan_audit_log;
 pub use clamav::plan_clamav;
 pub use model::{
     codes, FileSpec, ProvisionFinding, ProvisionHost, ProvisionMode, ProvisionPlan, ProvisionStep,
-    ProvisionTarget, RestartPolicy, ScriptSpec, SqlSpec, StepApply, StepKind, UnitAction,
-    VerifyExpect, VerifySpec, PROVISION_PLAN_SCHEMA,
+    ProvisionTarget, ProvisionTargetKind, RestartPolicy, ScriptSpec, SqlSpec, StepApply, StepKind,
+    UnitAction, VerifyExpect, VerifySpec, PROVISION_PLAN_SCHEMA,
 };
 pub use patroni::{db_nodes, member_name, plan_patroni_postgres, tls_enabled, PatroniAction};
 pub use pgbouncer::plan_pgbouncer;
@@ -72,11 +72,17 @@ pub const GENERATOR: &str = concat!("pgctl ", env!("CARGO_PKG_VERSION"));
 /// Bare version (for `# managed by pgctl <version>` headers).
 pub const GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Build the plan for one storage component.
+/// Build the plan for one target.
 ///
 /// Findings (blocking and advisory) are part of the plan: an invalid document still produces a
 /// JSON document with the reasons, so `pgctl provision plan` never hides a problem behind an
 /// empty step list.
+///
+/// The service tiers delegate to their own module (`minio`, `backup_daemon`, `nginx`), so their
+/// generic plan names the real [`ProvisionTarget`] and the executor's marker directory is unique
+/// per target. The observability stack has no generic plan (one monitor host runs five components
+/// with separate units) and returns a blocking finding pointing at
+/// [`crate::observability::plan_observability`].
 #[must_use]
 pub fn plan_storage(
     config: &PgctlConfig,
@@ -95,17 +101,44 @@ pub fn plan_storage(
         ProvisionTarget::ObjectStorage => {
             crate::object_storage::plan_object_storage(config, mode).into_provision_plan()
         }
+        ProvisionTarget::Minio => crate::minio::plan_minio(config, mode).to_provision_plan(),
+        ProvisionTarget::BackupDaemon => {
+            crate::backup_daemon::plan_backup_daemon(config, mode).to_provision_plan()
+        }
+        ProvisionTarget::Nginx => crate::nginx::plan_nginx(config, mode).to_provision_plan(),
+        ProvisionTarget::Observability => {
+            let mut plan = ProvisionPlan {
+                schema: PROVISION_PLAN_SCHEMA,
+                generator: GENERATOR,
+                environment: config.deployment.environment.as_str().to_owned(),
+                target,
+                mode,
+                fingerprint: String::new(),
+                findings: vec![ProvisionFinding::error(
+                    codes::TARGET_NOT_GENERIC,
+                    "services.observability",
+                    "the observability stack renders one plan per monitor host; use `pgctl provision plan --target observability` (plan_observability) instead of the generic storage plan",
+                )],
+                hosts: Vec::new(),
+                notes: vec![
+                    "observability: Prometheus, Alertmanager, Grafana, node_exporter and postgres_exporter are rendered by pg_deploy_plan::observability".to_owned(),
+                ],
+            };
+            plan.fingerprint = fingerprint_of(&plan);
+            plan
+        }
     }
 }
 
-/// Build every plan, in provisioning order (PostgreSQL, PgBouncer, Redis, audit/log, ClamAV).
+/// Build the storage plans, in provisioning order (PostgreSQL, PgBouncer, Redis, audit/log,
+/// ClamAV). Service tiers are not part of this bundle; see [`ProvisionTarget::ALL`].
 #[must_use]
 pub fn plan_all_storage(
     config: &PgctlConfig,
     overrides: &StorageOverrides,
     mode: ProvisionMode,
 ) -> Vec<ProvisionPlan> {
-    ProvisionTarget::ALL
+    ProvisionTarget::STORAGE
         .iter()
         .map(|target| plan_storage(config, overrides, *target, mode))
         .collect()

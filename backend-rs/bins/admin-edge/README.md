@@ -10,10 +10,12 @@ error codes, limits and middleware order (see "Deviations" for the few deliberat
 
 ## Coverage
 
-The route inventory (`backend-rs/tests/golden-vectors/route-inventory/edge-routes.json`) lists 419
-admin rows: `/health`, 10 auth rows and 408 protected rows. Two auth rows are the `/auth/login` and
-`/auth/mfa` limiter registrations for the same handlers, so there are **416 distinct
-method + path API routes + `/health`**.
+The route inventory (`backend-rs/tests/golden-vectors/route-inventory/edge-routes.json`) lists 420
+admin rows: `/health`, 10 auth rows and 409 protected rows. Two auth rows are the `/auth/login` and
+`/auth/mfa` limiter registrations for the same handlers, so there are **417 distinct
+method + path API routes + `/health`**. The committed snapshot predates the S-SEC-13
+`/audit/client-export` route; regenerate it with `bun backend-rs/tools/route-inventory/index.ts`
+(the Rust test allow-lists that one addition until then).
 
 | # | Area | Inventory rows | Served | Notes |
 | ---: | :--- | ---: | :--- | :--- |
@@ -58,13 +60,14 @@ method + path API routes + `/health`**.
 | 39 | `users` | 9 | yes | list/export/summary/create/invite/bulk patch/patch/detail |
 | 40 | `wallets` | 6 | yes | list/summary/detail/statement/audit-events/status |
 | 41 | `/api/v1/admin/sandbox/**` | catch-all | yes | `sandboxProxy` (not represented in the inventory because it is an Express `use`) |
+| 42 | `/audit/client-export` | 1 | yes | S-SEC-13 metadata-only audit of client-side copies/exports |
 
 ### Routes answering `501 NOT_IMPLEMENTED_ROUTE`
 
 **None.** Every route in the inventory is implemented. The multipart routes are implemented in
 `src/upload.rs` + `src/dispatch.rs`; the sandbox catch-all in `src/sandbox.rs` + `src/dispatch.rs`.
 
-The table itself (`src/routes.rs`) has 411 rows: 8 auth + 403 JSON/raw/local handlers. The other 5
+The table itself (`src/routes.rs`) has 412 rows: 8 auth + 404 JSON/raw/local handlers. The other 5
 protected routes are multipart. Unknown paths answer `404 NOT_FOUND` with
 `{"code":"NOT_FOUND","message":"No route matches <METHOD> <path>"}`; nothing is guessed or routed
 to a similar path.
@@ -84,19 +87,37 @@ to a similar path.
 | `src/upload.rs` | `api/upload.ts`, `lib/zReady` (`detectUploadMime`, `assertAllowedUpload`), asset sniffing |
 | `src/sandbox.rs` | `api/sandboxProxy.ts` (`targetPath`) |
 | `src/limits.rs` | `express-rate-limit` instances + search/academy buckets |
+| `src/metrics.rs` | Rust-only S-OPS-02 loopback `/metrics` listener (`METRICS_BIND`) |
 
 ## Behaviour
 
-- **Middleware order**: security headers → CORS → request id → `/health` → LAN guard →
-  cookie session → admin/auth limiters → session shape → method authority guard → body/params/query
-  validation → contract translation → core call → response relay.
+- **Middleware order**: security headers → CORS → request id → `/health` (GET/HEAD only) → LAN
+  guard → cookie session → admin/auth limiters → session shape → method authority guard →
+  body/params/query validation → contract translation → core call → response relay. Unknown
+  `/api/v1/admin/*` paths still run the limiters and `requireSession` before the `404` (the TS
+  routers do the same), and an unknown `/auth/*` path falls through to the protected router.
 - **LAN guard**: `ADMIN_LAN_CIDRS` (default loopback + RFC1918). The client IP is resolved through
   `TRUSTED_PROXY_CIDRS` (default loopback) with `x-real-ip` first and `x-real-client-ip` second.
   A non-LAN peer gets `403 ADMIN_LAN_ONLY` with `details.clientIp`.
 - **Request id**: an incoming `x-request-id` matching `^[A-Za-z0-9._:-]{1,128}$` is used,
-  otherwise a UUIDv4 is generated; the value is forwarded to core, whose error envelopes use it
-  as their `reference`. It is **not** echoed on the response: the TS request logger does not set
-  that header, and TS wins in Track P (chapter 2 §2 says echo; recorded below).
+  otherwise a UUIDv4 is generated (a repeated header line is invalid, like Node's joined value).
+  It is resolved **once** per request: the same value is forwarded to core (whose error
+  envelopes use it as their `reference`), recorded in the access log and echoed on every
+  response exactly once (chapter 2 §2; the TS edges resolve/forward but never echo, and their
+  per-call `resolveRequestId` can mint a second UUID).
+- **Access log**: one structured `tracing` line per request with `request_id`, `channel=admin`,
+  `method`, redacted `path`, `status`, `duration_ms`, `db_queries=0`, `db_duration_ms=0`,
+  `client_ip`, `actor_id` (the session `sub`, never the token) and `upstream` (`x-pg-served-by`).
+  5xx lines log at `error`, 4xx at `warn`, everything else at `info` (the TS console routing).
+  Sensitive query values are masked (the key is decoded first, so `to%6ben` is still `token`), a
+  percent-encoded/`+`-encoded value is re-encoded with `encodeURIComponent` and capped at 64
+  characters, and the whole URL is bounded at 512 characters. Bodies, cookies, credentials,
+  PAN/CVV and vault material are never logged.
+- **Metrics**: when `METRICS_BIND` is set (loopback `ip:port` only), a separate `/metrics`
+  listener serves Prometheus text from the process registry (`pg_admin_edge_*`: request counter,
+  duration histogram, status-class counters, uptime). It is disabled by default, uses its own
+  socket/thread, and never shares the admin listener. `admin-back` has no metrics endpoint; this
+  is a Rust-only operational addition (S-OPS-02).
 - **Sessions**: the edge never verifies the signature (core owns the key). It refuses every
   credential that is not shaped like a live core session (HS256 header, `typ:"session"`,
   issuer, admin audience, `exp`, optional `nbf`) with `401 AUTH_INVALID`, and applies the
@@ -149,13 +170,14 @@ to a similar path.
 | `MAX_JSON_BODY_BYTES` | `4194304` | |
 | `MAX_UPLOAD_BYTES` | `20971520` | |
 | `UPLOAD_ALLOWED_MIME` | `text/csv,application/vnd.ms-excel,application/json` | statement uploads |
+| `METRICS_BIND` | unset | loopback-only `ip:port` for `/metrics`; unset/blank = disabled; a public address fails startup |
 | `ADMIN_RATE_LIMIT_MAX` / `ADMIN_RATE_LIMIT_WINDOW_MS` | `600` / `60000` | |
 | `UPLOAD_RATE_LIMIT_MAX` | `20` | per admin window |
 | `BACKUP_JOB_RATE_LIMIT_MAX` | `6` | per 10 minutes |
 | `AUTH_RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_WINDOW_MS` | `10` / `900000` | |
 | `SESSION_COOKIE_MODE` | `false` | `true` moves the session into the HttpOnly cookie |
 | `SESSION_COOKIE_SECURE` | `true` | |
-| `RECONCILIATION_TIMEOUT_MS` | `120000` | statement upload core timeout |
+| `RECONCILIATION_TIMEOUT_MS` | `120000` | core timeout for the statement/evidence uploads (`forwardUpload`) |
 | `APP_RELEASE`, `APP_COMMIT` / `GIT_COMMIT` | `dev`, `unknown` | `/health` |
 | `DOTENV_PATH` | `.env` | `pg-config` behaviour |
 
@@ -168,12 +190,14 @@ cargo clippy -p admin-edge --all-targets -- -D warnings
 cargo fmt -p admin-edge --check
 ```
 
-107 tests currently cover:
+The fake core is an in-process `NodeSender`; no PostgreSQL, Redis or real core is required. The
+tests cover:
 
 - the complete translation table (`contract_tests.rs`: each mapper only emits core keys and always
   emits required ones; unsupported decisions and missing canonical fields; legacy aliases),
-- an exact set comparison against the committed 419-row route inventory (`routes::tests`), so a
-  missing or extra method + path fails the build,
+- a two-way check against the committed route inventory (`routes::tests`): every inventory route
+  must be served, and a served route must be in the inventory or the documented post-snapshot
+  addition (`/audit/client-export`), so any other drift fails the build,
 - the backup cron rules (valid ranges, rejected names/macros, minimum gaps),
 - the zod subset (`strict`/strip/passthrough, defaults, coercion, refinements, money/UUID/email
   patterns, passwords),
@@ -185,62 +209,102 @@ cargo fmt -p admin-edge --check
 - IPv6 `/56` limiter key grouping (two hosts of one prefix share the budget, another prefix does
   not) and the draft-6 `RateLimit-*`/`Retry-After` headers on the admin and auth refusals,
 - cookie mode, CSRF, logout and `Set-Cookie`,
+- one request id: the echoed `x-request-id` equals the value core received; generated when absent
+  and echoed exactly once,
+- the access-log shape (channel, db fields 0, client ip, actor, upstream), query-key decoding
+  (`to%6ben=…` → `token=[REDACTED]`), `encodeURIComponent` value encoding and the URL bound,
+- the metrics registry (prefix, per-response class counters) and the `METRICS_BIND` listener
+  (disabled by default, public/hostname bind refused before binding, loopback scrape serves the
+  shared registry, only `/metrics` exists),
 - sandbox path rewrite, Sandbox-only pool/headers, mirror relay, the header → query → body
   `x-sandbox-merchant-id` precedence (and no selector on `/mirror/*`), fail-closed without a node,
-- multipart uploads (`x-upload-*`, raw bytes, signature mismatch, upload limiter),
-- `relayStatus` (202) vs declared 201,
+- multipart uploads (`x-upload-*`, raw bytes, signature mismatch, upload limiter, a second file
+  rejected as `UPLOAD_UNEXPECTED_FIELD`, join-KYB sends no `x-upload-filename`, size vs malformed
+  read failures map to `UPLOAD_TOO_LARGE`/`UPLOAD_INVALID`),
+- `relayStatus` (202) vs declared 201, including the backup policy and object-storage legal-hold
+  relays,
+- the S-SEC-13 `/audit/client-export` audit route (broad staff write list, core body passthrough,
+  `201`),
 - bulk approval reject and bulk user patch fan-out,
-- HEAD served from GET, security headers, CORS, `x-pg-min-lsn` validation,
+- HEAD served from GET, `/health/` (and only GET/HEAD), security headers, CORS (simple +
+  allowed/disallowed preflight), the automatic OPTIONS `Allow` list (auth without a session,
+  protected behind the mount read guard, `/health` included, unknown → 404), unknown paths
+  metered and `401`-before-`404`, `x-pg-min-lsn` validation,
 - the mTLS client builds with the ring provider (`reqwest` uses `rustls-no-provider`).
-
-The fake core is an in-process `NodeSender`; no PostgreSQL, Redis or real core is required.
 
 ## Deviations from the TS edge (recorded)
 
-1. **`x-request-id` response header**: chapter 2 §2 says echo the id on the response; the TS edges
-   only resolve/forward it and never set it, so this port follows TS and does not echo it.
-2. **Access logging**: the request text log, redaction details and the `http_access_logs` sink of
-   `lib/requestLogger` are not ported. The edge resolves/generates `x-request-id`, forwards it to
-   core and emits tracing spans; it does not echo it (see 1) and the log DB sink belongs to the
-   core logging pipeline.
-3. **Response relay**: `coreForward` responses are relayed byte-for-byte with the core
+1. **`x-request-id` response header**: chapter 2 §2 says echo the id on the response; the TS
+   edges only resolve/forward it and never set it. This port follows the chapter and echoes the
+   resolved id exactly once. It also resolves the id **once** per request; the TS helpers call
+   `resolveRequestId(req)` at every forward site, so a request without the header can send a
+   different UUID per core call.
+2. **Access logging**: the TS edges print an ANSI console line and (core only) write
+   `http_access_logs`; the admin edge emits one structured `tracing` line with the
+   `HttpAccessLogRecord` fields (`request_id`, `channel`, `method`, redacted path, status,
+   duration, `db_queries=0`, `db_duration_ms=0`, `client_ip`, `actor_id`, `upstream`). The
+   dedicated log-database sink is core-owned. The URL redaction follows `redactUrl` (query key
+   decoded before the sensitive test, `encodeURIComponent` values capped at 64 chars) and adds a
+   512-character whole-line bound.
+3. **Metrics**: `METRICS_BIND` adds a loopback-only Prometheus listener (`pg_admin_edge_*`). It is
+   disabled by default and has no TS counterpart.
+4. **Response relay**: `coreForward` responses are relayed byte-for-byte with the core
    `content-type`; TS parses and re-serialises JSON. Error envelopes are still parsed and mapped
    exactly (`CORE_*` fallbacks, reference/details preserved).
-4. **Query parser**: flat keys and repeated keys (array) only; qs bracket expansion is not
-   reproduced. A repeated key becomes an array and is then dropped by `scalarQuery`, like TS.
-5. **Rate-limit plumbing**: fixed windows are process-wide like TS and keyed on
+5. **Query parser**: Express 5 defaults to the `simple` parser, which this port reproduces: flat
+   keys and repeated keys as arrays, no bracket expansion (`a[b]=c` stays one literal key). A
+   repeated key becomes an array and is then dropped by `scalarQuery`, like TS.
+6. **Rate-limit plumbing**: fixed windows are process-wide like TS and keyed on
    `ipKeyGenerator(ip)` — IPv4 exact, IPv6 grouped by `/56` (`pg_edge::rate_limit::ip_key`), so an
    IPv6 client cannot rotate hosts inside its prefix. Refusals carry the `express-rate-limit`
    `standardHeaders: true` draft-6 set (`RateLimit-Policy`/`-Limit`/`-Remaining`/`-Reset` plus
    `Retry-After`); the two per-account failure limiters, configured with `standardHeaders: false`,
    carry none. The `RateLimit-*` headers are only emitted on the 429, not on every response like
    `express-rate-limit` does. Search/academy are hand-written buckets with `Retry-After` only.
-6. **Middleware order**: LAN guard, cookie handling and the limiters run before JSON body parsing;
+7. **Middleware order**: LAN guard, cookie handling and the limiters run before JSON body parsing;
    TS parses JSON first. Limits and error bodies are identical, but an unauthenticated oversized
    body gets `401/403` here and `413` in TS.
-7. **HEAD/OPTIONS**: HEAD is served from the GET route (Express behaviour). Automatic Express
-   OPTIONS responses are only provided for CORS preflight.
-8. **Multipart parser**: a hand-written parser replaces multer (one file, 32 fields, same limits
-   and `UPLOAD_*` errors). Multer's `latin1` filename decoding is not reproduced.
-9. **Core client**: one shared reqwest connection pool (TLS 1.3, 64 idle sockets per host) instead
-   of a per-node `https.Agent`; node health/ejection/retry decisions are the shared `pg-upstream`
-   implementation used by the other Rust edges.
-10. **`CORE_BACK_URL`**: optional when `CORE_BACK_URLS` is set (the TS env schema requires it even
-   then).
-11. **Sandbox `/reset` and seed query**: the resolved `merchantId` is emitted before the original
+8. **HEAD/OPTIONS**: HEAD is served from the GET route and its body is suppressed by the HTTP
+   encoder (Express behaviour); `/health` is GET/HEAD only. An allowed CORS preflight is answered
+   `204` before the LAN/auth pipeline (identical). For a non-preflight OPTIONS request the
+   automatic `router` response is reproduced: `200`, a sorted `Allow` list (`GET` implies
+   `HEAD`), `text/plain` body and `nosniff`; the auth router answers without a session, the
+   protected router after `requireSession` and the mount read guard, and an unknown path answers
+   `401`/`404` as TS does.
+9. **Multipart parser**: a hand-written parser replaces multer (one file, 32 fields, same limits
+   and `UPLOAD_*` errors, including `LIMIT_UNEXPECTED_FILE` for a wrong field or a second file).
+   Multer's `latin1` filename decoding is not reproduced.
+10. **Core client**: one shared reqwest connection pool (TLS 1.3, 64 idle sockets per host) instead
+    of a per-node `https.Agent`; node health/ejection/retry decisions are the shared `pg-upstream`
+    implementation used by the other Rust edges.
+11. **`CORE_BACK_URL`**: optional when `CORE_BACK_URLS` is set (the TS env schema requires it even
+    then).
+12. **Sandbox `/reset` and seed query**: the resolved `merchantId` is emitted before the original
     query; a duplicate `merchantId` in the incoming query would appear twice.
-12. **Cookie capture** re-serialises the login/MFA JSON body, which can change object key order.
-13. **Health** adds `"impl":"rust"` (chapter 2 §20 additive marker).
-14. **`result_large_err`** is allowed crate-wide because `ApiError` carries an optional JSON
+13. **Cookie capture** re-serialises the login/MFA JSON body, which can change object key order.
+14. **Health** adds `"impl":"rust"` (chapter 2 §20 additive marker).
+15. **`result_large_err`** is allowed crate-wide because `ApiError` carries an optional JSON
     `details` envelope (same choice as `bins/core-rs`).
-15. **No SSE routes** exist on the admin edge in TS and none are implemented.
-16. The command surface is `serve` / `config validate`; `config validate` refuses a route whose core
-    path escapes `/internal/admin/` and prints the route and multipart counts.
-17. Route matching is case-sensitive (Express routing is case-insensitive by default). Real
+16. **No SSE routes** exist on the admin edge in TS and none are implemented.
+17. The command surface is `serve` / `config validate`; `config validate` refuses a route whose core
+    path escapes `/internal/admin/` and prints the route, multipart and metrics status.
+18. Route matching is case-sensitive (Express routing is case-insensitive by default). Real
     clients use the documented paths; the router does not lowercase segments.
+19. **`x-pg-min-lsn` scope**: the consistency hint is validated and forwarded on every core call,
+    while TS reads it only in `coreForward`/`coreForwardRaw` (uploads, the sandbox proxy, logout
+    and the bulk fan-outs ignore it). A malformed value therefore fails those extra calls here
+    with `400 INVALID_MIN_LSN`; a well-formed one is ignored by core where it is unsupported.
 
 ## Remaining work
 
-None of the 419 inventory rows is deferred. The operational follow-ups are the deviations above,
-chiefly the access-log sink (needs the core log pipeline) and the qs-compatible query parser if a
-portal starts sending bracket syntax.
+None of the 419 inventory rows is deferred. Operational/parity follow-ups:
+
+- The `METRICS_BIND` listener is implemented here, but the deploy planner's edge env
+  (`deploy/lib/hostPlanner.ts:edgeEnv`) does not forward the key yet; a deploy-enabled scrape
+  endpoint needs that shared-file change.
+- The access-log database sink (`http_access_logs`) belongs to the core log pipeline; the edge
+  emits the same fields on `tracing`.
+- `express-rate-limit` also emits `RateLimit-*` on successful responses; this port emits them on
+  the `429` only (deviation 6).
+- Route matching is case-sensitive; the core client and `x-pg-min-lsn` scope are the other
+  recorded differences.

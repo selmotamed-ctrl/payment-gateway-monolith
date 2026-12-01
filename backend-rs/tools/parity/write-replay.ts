@@ -26,7 +26,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { FIXTURES_ROOT, parityPlaceholders } from "./fixtures";
+import { FIXTURES_ROOT } from "./fixtures";
+import { parityPlaceholders } from "./replay";
 import {
   assertDistinctDatabases,
   httpRequest,

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use ntex::web::{self, App, HttpRequest, HttpResponse, HttpServer};
 use ntex::{time::Seconds, SharedCfg};
 use pg_edge::MULTIPART_OVERHEAD_BYTES;
+use pg_http::metrics::{HttpMetricsRegistry, LoopbackMetricsServer};
 use tracing::{info, warn};
 
 use crate::app::{AppState, IncomingRequest};
@@ -21,20 +22,46 @@ use crate::error::EdgeApiError;
 use crate::http::{resolve_request_id, EdgeResponse, ResponseBody};
 use crate::routes::{body_policy, BodyPolicy};
 
+/// Prometheus prefix of this edge (`pg_merchant_edge_http_requests_total`, …).
+pub const METRICS_PREFIX: &str = "pg_merchant_edge";
+
+/// Spawn the optional loopback `/metrics` listener (`METRICS_BIND`).
+///
+/// The `pg-http` listener refuses a non-loopback address before opening a socket, so a
+/// misconfiguration is a startup failure instead of a publicly reachable scrape endpoint.
+pub fn spawn_metrics_listener(
+    registry: Arc<HttpMetricsRegistry>,
+) -> Result<Option<LoopbackMetricsServer>, String> {
+    let Some(bind) = pg_http::metrics::metrics_bind_from_env() else {
+        return Ok(None);
+    };
+    LoopbackMetricsServer::spawn(&bind, registry)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
 /// Run the edge until SIGTERM/SIGINT.
 pub async fn serve(config: EdgeConfig, release: String, commit: String) -> std::io::Result<()> {
     let bind = format!("{}:{}", config.bind_host, config.port);
     let port = config.port;
     let bind_host = config.bind_host.clone();
     let max_streams = config.max_streams_per_ip;
-    let state = AppState::production(config, release, commit).map_err(std::io::Error::other)?;
+    let mut state = AppState::production(config, release, commit).map_err(std::io::Error::other)?;
+    let metrics = Arc::new(HttpMetricsRegistry::new(METRICS_PREFIX));
+    state.metrics = Arc::clone(&metrics);
     let app_state = Arc::new(state);
+    let metrics_server = spawn_metrics_listener(metrics).map_err(std::io::Error::other)?;
+    let metrics_addr = metrics_server.as_ref().map_or_else(
+        || "disabled".to_owned(),
+        |server| server.local_addr().to_string(),
+    );
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1);
     info!(
         bind = %bind,
         max_streams_per_ip = max_streams,
+        metrics = %metrics_addr,
         "merchant-edge listening"
     );
     HttpServer::new(async move |_| {
@@ -94,7 +121,10 @@ pub async fn handle(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok());
 
-    // CORS preflight (`cors` middleware) before any route work.
+    // CORS preflight (`cors` middleware) before any route work. With an allow-list configured the
+    // TS `cors` handler ends *every* OPTIONS request with `204` (even without an
+    // `Access-Control-Request-Method` or for a disallowed origin); only the allow-origin header
+    // depends on the origin.
     if method == "OPTIONS" && state.config.cors.is_enabled() {
         let origin = headers.get("origin").and_then(|value| value.to_str().ok());
         let requested_method = headers
@@ -107,12 +137,42 @@ pub async fn handle(
             .config
             .cors
             .preflight(origin, requested_method, requested_headers);
-        if !preflight.is_empty() {
-            let mut response = EdgeResponse::empty(204);
-            for (name, value) in preflight {
-                response.set_header(&name, &value);
-            }
-            response.finalize(&state.config.cors, origin);
+        let mut response = EdgeResponse::empty(204);
+        response.set_header("content-length", "0");
+        response.set_header(
+            "access-control-allow-methods",
+            "GET,HEAD,PUT,PATCH,POST,DELETE",
+        );
+        if let Some(requested) = requested_headers {
+            response.set_header("access-control-allow-headers", requested);
+        }
+        if origin.is_some() || preflight.is_empty() {
+            response.set_header("vary", "Origin");
+        }
+        for (name, value) in preflight {
+            response.set_header(&name, &value);
+        }
+        response.finalize(&state.config.cors, origin);
+        return finish(
+            response,
+            &request_id,
+            &logged_method,
+            &logged_path,
+            &logged_query,
+            started,
+            actor.as_deref(),
+            &state.metrics,
+        );
+    }
+
+    // Express's default OPTIONS responder (router): a known path answers `200` with the sorted,
+    // comma+space joined `Allow` list, `text/plain` and `nosniff`. It runs after the router-level
+    // limiters in TS; the edge skips that part of the pipeline but never authenticates OPTIONS.
+    if method == "OPTIONS" {
+        let allowed = crate::routes::allowed_methods(&path);
+        if !allowed.is_empty() {
+            let mut response = options_response(&allowed);
+            response.finalize(&state.config.cors, None);
             return finish(
                 response,
                 &request_id,
@@ -121,6 +181,7 @@ pub async fn handle(
                 &logged_query,
                 started,
                 actor.as_deref(),
+                &state.metrics,
             );
         }
     }
@@ -160,6 +221,7 @@ pub async fn handle(
                 &logged_query,
                 started,
                 actor.as_deref(),
+                &state.metrics,
             );
         }
         request.upload_admitted = true;
@@ -178,6 +240,7 @@ pub async fn handle(
                 &logged_query,
                 started,
                 actor.as_deref(),
+                &state.metrics,
             );
         }
         match read_body(payload, cap).await {
@@ -193,6 +256,7 @@ pub async fn handle(
                     &logged_query,
                     started,
                     actor.as_deref(),
+                    &state.metrics,
                 );
             }
             Err(ReadError::Payload(error)) => {
@@ -207,18 +271,20 @@ pub async fn handle(
                     &logged_query,
                     started,
                     actor.as_deref(),
+                    &state.metrics,
                 );
             }
         }
     }
 
     let head = request.method == "HEAD";
-    let mut response =
+    let response =
         crate::app::serve_with_request_id(&state, request, Some(request_id.clone())).await;
-    if head {
-        // Express sends the GET headers without a body for HEAD.
-        response.body = ResponseBody::Bytes(Vec::new());
-    }
+    let response = if head {
+        suppress_head(response)
+    } else {
+        response
+    };
     finish(
         response,
         &request_id,
@@ -227,39 +293,79 @@ pub async fn handle(
         &logged_query,
         started,
         actor.as_deref(),
+        &state.metrics,
     )
 }
 
-/// Echo the request id, emit the access-log line and render the response.
+/// The Express default OPTIONS response: `Allow` sorted and comma+space joined, `text/plain`,
+/// `nosniff`, status `200`, body equal to the header value.
+fn options_response(methods: &[&str]) -> EdgeResponse {
+    let allow = methods.join(", ");
+    let mut response = EdgeResponse::bytes(200, allow.clone().into_bytes());
+    response.set_header("allow", &allow);
+    response.set_header("content-length", &allow.len().to_string());
+    response.set_header("content-type", "text/plain");
+    response.set_header("x-content-type-options", "nosniff");
+    response
+}
+
+/// Express sends the GET headers without a body for HEAD, keeping `content-length` of the body it
+/// would have sent. A streamed GET has no known length, so the stream is dropped without a length.
+fn suppress_head(mut response: EdgeResponse) -> EdgeResponse {
+    let length = match &response.body {
+        ResponseBody::Bytes(bytes) => Some(bytes.len() as u64),
+        // A stream has no known length; the body is dropped and no length is advertised.
+        ResponseBody::Stream(_) | ResponseBody::DeclaredEmpty(_) => None,
+    };
+    match length {
+        Some(length) => {
+            response.set_header("content-length", &length.to_string());
+            response.body = ResponseBody::DeclaredEmpty(length);
+        }
+        None => {
+            response.body = ResponseBody::Bytes(Vec::new());
+        }
+    }
+    response
+}
+
+/// Echo the request id, observe the request, emit the access-log line and render the response.
 #[allow(clippy::too_many_arguments)]
 fn finish(
-    mut response: EdgeResponse,
+    response: EdgeResponse,
     request_id: &str,
     method: &str,
     path: &str,
     query: &str,
     started: std::time::Instant,
     actor: Option<&str>,
+    metrics: &HttpMetricsRegistry,
 ) -> HttpResponse {
+    let mut http = response.into_http();
     // Exactly one request-id header, even if a handler or relay produced one already.
-    response
-        .headers
-        .retain(|(name, _)| !name.eq_ignore_ascii_case(crate::access_log::REQUEST_ID_HEADER));
-    response.set_header(crate::access_log::REQUEST_ID_HEADER, request_id);
-    let upstream = response
-        .header(crate::access_log::UPSTREAM_HEADER)
+    crate::access_log::apply_request_id(http.headers_mut(), request_id);
+    let status = http.status().as_u16();
+    let upstream = http
+        .headers()
+        .get(crate::access_log::UPSTREAM_HEADER)
+        .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    metrics.observe(status, duration_ms as f64);
     crate::access_log::record(&crate::access_log::AccessRecord {
         request_id,
         method,
         path,
         query,
-        status: response.status,
-        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        status,
+        duration_ms,
+        // An edge issues no SQL (`HttpAccessLogRecord` shape parity).
+        db_queries: 0,
+        db_duration_ms: 0,
         actor_id: actor,
         upstream: upstream.as_deref(),
     });
-    response.into_http()
+    http
 }
 
 fn too_large(request: &IncomingRequest, policy: BodyPolicy) -> EdgeApiError {
@@ -306,6 +412,7 @@ fn convert_headers(headers: &ntex::http::HeaderMap) -> http::HeaderMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ntex::http::body::MessageBody;
 
     #[test]
     fn header_conversion_preserves_repeated_cookie_headers() {
@@ -322,6 +429,7 @@ mod tests {
         let mut response = EdgeResponse::json(200, &serde_json::json!({}));
         response.set_header("x-request-id", "stale");
         response.set_header("x-pg-served-by", "core-1");
+        let registry = pg_http::metrics::HttpMetricsRegistry::new(METRICS_PREFIX);
         let http = finish(
             response,
             "req-1",
@@ -330,6 +438,7 @@ mod tests {
             "",
             std::time::Instant::now(),
             None,
+            &registry,
         );
         assert_eq!(
             http.headers()
@@ -338,5 +447,31 @@ mod tests {
             Some("req-1")
         );
         assert_eq!(http.headers().get_all("x-request-id").count(), 1);
+        assert_eq!(registry.requests_total(), 1);
+    }
+
+    #[test]
+    fn head_keeps_the_get_content_length() {
+        let response = EdgeResponse::json(200, &serde_json::json!({ "ok": true }));
+        let length = response.body_bytes().map(<[u8]>::len).unwrap_or(0);
+        let head = suppress_head(response);
+        let expected = length.to_string();
+        assert_eq!(head.body_bytes().map(<[u8]>::len), Some(0));
+        assert_eq!(head.header("content-length"), Some(expected.as_str()));
+        let http = head.into_http();
+        assert!(matches!(
+            http.body().size(),
+            ntex::http::body::BodySize::Sized(declared) if declared == length as u64
+        ));
+    }
+
+    #[test]
+    fn the_default_options_response_matches_express() {
+        let response = options_response(&["GET", "HEAD", "POST"]);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.header("allow"), Some("GET, HEAD, POST"));
+        assert_eq!(response.header("content-type"), Some("text/plain"));
+        assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(response.body_bytes(), Some(&b"GET, HEAD, POST"[..]));
     }
 }

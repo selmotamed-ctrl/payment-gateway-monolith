@@ -70,9 +70,47 @@ fn every_target_is_deterministic_for_the_same_input() {
         assert_eq!(one, two, "{target} is not deterministic");
         assert_eq!(one.fingerprint, two.fingerprint);
         assert_eq!(one.schema, PROVISION_PLAN_SCHEMA);
+        assert_eq!(one.target, target);
         assert_eq!(one.to_json_pretty(), two.to_json_pretty());
         assert!(!one.fingerprint.is_empty());
     }
+}
+
+#[test]
+fn the_storage_bundle_keeps_its_five_components() {
+    let plans = plans(ProvisionMode::Update);
+    let targets: Vec<ProvisionTarget> = plans.iter().map(|plan| plan.target).collect();
+    assert_eq!(targets, ProvisionTarget::STORAGE.to_vec());
+}
+
+#[test]
+fn service_targets_render_their_real_target_and_observability_stays_non_generic() {
+    for target in [
+        ProvisionTarget::ObjectStorage,
+        ProvisionTarget::Minio,
+        ProvisionTarget::BackupDaemon,
+        ProvisionTarget::Nginx,
+    ] {
+        let plan = plan_storage(&config(), &overrides(), target, ProvisionMode::Update);
+        assert_eq!(plan.target, target, "{target}");
+        assert!(!plan
+            .findings
+            .iter()
+            .any(|finding| finding.code == codes::TARGET_NOT_GENERIC));
+    }
+    let observability = plan_storage(
+        &config(),
+        &overrides(),
+        ProvisionTarget::Observability,
+        ProvisionMode::Update,
+    );
+    assert_eq!(observability.target, ProvisionTarget::Observability);
+    assert!(observability.hosts.is_empty());
+    assert!(!observability.is_applicable());
+    assert!(observability
+        .findings
+        .iter()
+        .any(|finding| finding.code == codes::TARGET_NOT_GENERIC && finding.is_error()));
 }
 
 #[test]

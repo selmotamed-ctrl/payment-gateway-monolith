@@ -5,6 +5,11 @@
 //! an atomic Redis `SET key 1 NX PX <window>` instead of a read followed by a write, so two core
 //! instances cannot both pass the check.
 //!
+//! The Redis key is the full shared auth-state key `pgauth:return-inquiry:<attempt id>`: the TS
+//! `getAuthStateStore().flagRemainingMs/setFlag` calls run through the store, which prefixes every
+//! key with `pgauth:`. Using the bare key here would make the cooldown invisible to the
+//! TypeScript service sharing the same Redis during a mixed-version cutover.
+//!
 //! Policy:
 //! - `REDIS_URL` configured and connected: Redis owns the flag; one inquiry per attempt across
 //!   every core instance.
@@ -30,6 +35,12 @@ use pg_redis::auth_state::RedisAuthState;
 
 /// The TS key prefix (`return-inquiry:${attempt.id}`).
 pub const KEY_PREFIX: &str = "return-inquiry:";
+
+/// The full shared auth-state key: `pgauth:return-inquiry:<attempt id>`.
+#[must_use]
+pub fn shared_key(key: &str) -> String {
+    format!("{}{key}", pg_redis::AUTH_PREFIX)
+}
 
 /// A cooldown store failure. The message is a Redis error; it never contains the attempt key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +130,7 @@ impl ReturnInquiryCooldown for RedisReturnInquiryCooldown {
     async fn try_acquire(&self, key: &str, window: Duration) -> Result<bool, CooldownError> {
         let ttl_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
         self.state
-            .set_flag_nx(key, ttl_ms)
+            .set_flag_nx(&shared_key(key), ttl_ms)
             .await
             .map_err(|error| CooldownError::new(error.to_string()))
     }
@@ -250,6 +261,14 @@ mod tests {
             .try_acquire(&key, window)
             .await
             .expect("process store never fails"));
+    }
+
+    #[test]
+    fn the_redis_key_is_the_shared_auth_state_key() {
+        assert_eq!(
+            shared_key(&format!("{KEY_PREFIX}{}", Uuid::nil())),
+            "pgauth:return-inquiry:00000000-0000-0000-0000-000000000000"
+        );
     }
 
     #[test]

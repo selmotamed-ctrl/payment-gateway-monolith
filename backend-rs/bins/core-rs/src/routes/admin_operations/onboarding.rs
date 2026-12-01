@@ -535,6 +535,13 @@ async fn join_summary_value(state: &AppState) -> Result<Value, ApiError> {
     }))
 }
 
+/// `joinRequestDetail` confidential gate: the compliance roles only, exactly like
+/// `role === "COMPLIANCE" || role === "MLRO"` in the TypeScript handler.
+#[must_use]
+pub fn join_screening_confidential(role: Option<&str>) -> bool {
+    matches!(role, Some("COMPLIANCE" | "MLRO"))
+}
+
 pub(super) async fn join_detail(
     state: &AppState,
     request: &HttpRequest,
@@ -596,6 +603,11 @@ pub(super) async fn join_detail(
         .map_err(super::support::database_error)?,
         None => None,
     };
+    // `joinRequestDetail` (`admin.ts:2690`): watch-list details are shown only to the compliance
+    // roles. Unlike the generic `assertConfidential` gate this is deliberately role-only, so an
+    // `aml:read` authority without the role does not reveal the match attributes.
+    let confidential =
+        join_screening_confidential(principal.and_then(|principal| principal.role.as_deref()));
     let screening_id = uuid_value(&row, "screening_id");
     let screening = match &screening_id {
         Some(screening_id) => {
@@ -627,12 +639,6 @@ pub(super) async fn join_detail(
             .fetch_all(&state.pools.main)
             .await
             .map_err(super::support::database_error)?;
-            let confidential = principal.is_some_and(|principal| {
-                matches!(principal.role.as_deref(), Some("COMPLIANCE" | "MLRO"))
-                    || principal.authorities.iter().any(|authority| {
-                        authority == "*" || authority == "aml:read" || authority == "aml:write"
-                    })
-            });
             screening_row.map(|screening_row| {
                 json!({
                     "id": uuid_json(&screening_row, "id"),
@@ -743,10 +749,6 @@ pub(super) async fn join_detail(
     .map_err(super::support::database_error)?
     .unwrap_or(false);
     let audit = audit_trail(state, "JOIN_REQUEST", &id, 100).await?;
-    let role = principal
-        .and_then(|principal| principal.role.as_deref())
-        .unwrap_or_default();
-    let confidential = matches!(role, "COMPLIANCE" | "MLRO");
     let today = Utc::now().date_naive();
     let documents = jsonb(&row, "documents_json");
     let document_rows = documents.as_array().cloned().unwrap_or_default();
@@ -1549,5 +1551,19 @@ fn result_response(request: &HttpRequest, result: Result<Value, ApiError>) -> Ht
     match result {
         Ok(value) => json_ok(&value),
         Err(error) => crate::http::error_response(request, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_screening_confidential;
+
+    #[test]
+    fn screening_details_are_limited_to_the_compliance_roles() {
+        assert!(join_screening_confidential(Some("COMPLIANCE")));
+        assert!(join_screening_confidential(Some("MLRO")));
+        assert!(!join_screening_confidential(Some("SUPPORT")));
+        assert!(!join_screening_confidential(Some("GATEWAY_ADMIN")));
+        assert!(!join_screening_confidential(None));
     }
 }

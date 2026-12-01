@@ -18,6 +18,7 @@ let server: http.Server;
 let base = "";
 let writerToken = "";
 let readerToken = "";
+let exportToken = "";
 let current = "";
 
 const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> => {
@@ -50,6 +51,7 @@ beforeAll(async () => {
   if (!dbAvailable) return;
   writerToken = await makeUser(["gateway:write", "gateway:read"]);
   readerToken = await makeUser(["gateway:read"]);
+  exportToken = await makeUser(["merchant:read"]);
   const app = express();
   app.use(express.json());
   app.use("/", adminInternalRouter);
@@ -162,5 +164,47 @@ describe.skipIf(!dbAvailable)("route mismatch policy and maintenance windows (PA
     gatewayAdmin();
     expect((await app.request("PATCH", `/routes/${row.id}`, { mismatchPolicy: { toleranceAmount: "abc" } })).status).toBe(400);
     expect((await app.request("PATCH", `/routes/${row.id}`, { mismatchPolicy: { toleranceAmount: "1.25" } })).status).toBe(200);
+  });
+});
+
+describe.skipIf(!dbAvailable)("audited client exports (S-SEC-13)", () => {
+  test("records the surface, entity and checklist; validates the surface and the authority", async () => {
+    current = exportToken;
+    const entityId = uid("export");
+    const created = await app.request("POST", "/audit/client-export", {
+      surface: "USER_ACCESS_RECORD",
+      entityType: "USER",
+      entityId,
+      format: "XLSX",
+      recordCount: 1,
+      checklist: ["USER_SCOPE_VERIFIED", "ACCESS_HISTORY_REVIEWED", "EXPORT_APPROVAL_CONFIRMED"],
+    });
+    expect(created.status).toBe(201);
+    expect(created.json.id).toMatch(/^[0-9a-f-]{36}$/);
+
+    const rows = await auditRows("CLIENT_EXPORT_AUDITED", entityId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.entityType).toBe("CLIENT_EXPORT");
+    expect(rows[0]!.afterJson).toMatchObject({
+      surface: "USER_ACCESS_RECORD",
+      entityType: "USER",
+      entityId,
+      format: "XLSX",
+      recordCount: 1,
+    });
+
+    const unknownSurface = await app.request("POST", "/audit/client-export", { surface: "EVERYTHING" });
+    expect(unknownSurface.status).toBe(400);
+    expect(await auditRows("CLIENT_EXPORT_AUDITED", "EVERYTHING")).toHaveLength(0);
+
+    // A staff session without any staff read authority is refused by core.
+    const nobody = await makeUser([]);
+    current = nobody;
+    const denied = await app.request("POST", "/audit/client-export", {
+      surface: "SUMMARY_COPY",
+      entityType: "MERCHANT",
+      entityId: uid("denied"),
+    });
+    expect(denied.status).toBe(403);
   });
 });

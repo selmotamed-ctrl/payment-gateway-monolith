@@ -282,6 +282,10 @@ impl Worker for LedgerInvariantWorker {
         "LedgerInvariant"
     }
 
+    fn leader_key(&self) -> &'static str {
+        "LedgerInvariantWorker"
+    }
+
     fn interval(&self) -> Duration {
         Duration::from_millis(self.config.interval_ms.max(1))
     }
@@ -843,6 +847,10 @@ fn with_dry_run(new_width: u32, extra: &serde_json::Value) -> serde_json::Value 
 impl Worker for LedgerShardScalerWorker {
     fn name(&self) -> &'static str {
         "LedgerShardScaler"
+    }
+
+    fn leader_key(&self) -> &'static str {
+        "LedgerShardScalerWorker"
     }
 
     fn interval(&self) -> Duration {

@@ -19,6 +19,7 @@ name = "backup-daemon-rs"
 path = "src/main.rs"
 
 [dependencies]
+pg-http.workspace = true
 ntex.workspace = true
 ntex-tls.workspace = true
 tokio.workspace = true

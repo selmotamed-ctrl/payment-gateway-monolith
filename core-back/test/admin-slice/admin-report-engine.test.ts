@@ -120,7 +120,7 @@ describe.skipIf(!dbAvailable)("report-engine route remediation", () => {
     });
     const catalog = await app.request("GET", "/internal/merchant/report-engine/catalog");
     expect(catalog.status).toBe(403);
-    expect(catalog.json.code).toBe("MERCHANT_PRINCIPAL_REQUIRED");
+    expect(catalog.json.code).toBe("MERCHANT_SCOPE_REQUIRED");
 
     const execute = await app.request(
       "POST",
@@ -138,7 +138,7 @@ describe.skipIf(!dbAvailable)("report-engine route remediation", () => {
     });
     const response = await app.request("GET", "/internal/merchant/report-engine/catalog");
     expect(response.status).toBe(403);
-    expect(String(response.json.code)).toContain("MERCHANT_PRINCIPAL_REQUIRED");
+    expect(String(response.json.code)).toContain("MERCHANT_SCOPE_REQUIRED");
   });
 
   test("B11: chrome drafts are hidden from non-authors and assets are not inlined by default", async () => {

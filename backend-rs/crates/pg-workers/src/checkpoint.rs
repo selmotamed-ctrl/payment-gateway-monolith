@@ -965,6 +965,10 @@ impl Worker for LedgerCheckpointWorker {
         "LedgerCheckpoint"
     }
 
+    fn leader_key(&self) -> &'static str {
+        "LedgerCheckpointWorker"
+    }
+
     fn interval(&self) -> Duration {
         Duration::from_millis(self.config.interval_ms.max(1))
     }

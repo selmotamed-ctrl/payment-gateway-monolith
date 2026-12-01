@@ -18,7 +18,9 @@ use crate::chaos::{
     apply_preset, descriptor_json, get_scenario, list_scenarios, merge_scenario,
     reset_all_scenarios, resolve_rail, save_scenario, RAIL_DESCRIPTORS,
 };
-use crate::crypto::{constant_time_eq, sha256_hex, sign_jwt, verify_jwt, JWT_TTL_SECONDS};
+use crate::crypto::{
+    constant_time_eq, hex_lower, hmac_sha256, sha256_hex, sign_jwt, verify_jwt, JWT_TTL_SECONDS,
+};
 use crate::db::{
     find_transaction_any, list_step_events, list_transactions, now_iso, update_transaction,
     uuid_v7, SeedStepEvent, Transaction, TransactionFilters,
@@ -38,6 +40,15 @@ pub const HOSTED_ACTION_TTL_SECONDS: i64 = 15 * 60;
 pub const SSE_TICKET_TTL_SECONDS: i64 = 30;
 pub const TESTER_ROLE: &str = "FAKE_RAILS_TESTER";
 
+/// S-SEC-10 request-signing headers accepted beside the bearer tokens (Standard-Webhooks style).
+pub const CONTROL_SIGNATURE_HEADER: &str = "x-fake-rails-control-signature";
+/// S-SEC-10 request-signing header for the seeder API.
+pub const SEEDER_SIGNATURE_HEADER: &str = "x-fake-rails-seeder-signature";
+const SEEDER_TOKEN_HEADER: &str = "x-fake-rails-seeder-token";
+const CONTROL_TOKEN_HEADER: &str = "x-fake-rails-control-token";
+/// Replay window for a signed request, in seconds (past or future).
+pub const SIGNATURE_TOLERANCE_SECONDS: i64 = 300;
+
 const TERMINAL_STATUSES: [&str; 3] = ["PAID", "REFUNDED", "CANCELLED"];
 
 // ---------------------------------------------------------------------------------------------
@@ -54,19 +65,11 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
         return handle_authenticated(state, request, "payer", false).await;
     }
     if path.starts_with("/internal/") {
-        let token = request
-            .header("x-fake-rails-seeder-token")
-            .unwrap_or_default();
-        if token.is_empty()
-            || !constant_time_eq(
-                &sha256_hex(token.as_bytes()),
-                &sha256_hex(state.config.seeder_token.as_bytes()),
-            )
-        {
+        if !seeder_authorized(state, request) {
             return Err(ApiError::new(
                 401,
                 "INVALID_SEEDER_TOKEN",
-                "A valid X-Fake-Rails-Seeder-Token header is required",
+                "A valid X-Fake-Rails-Seeder-Token header or X-Fake-Rails-Seeder-Signature is required",
             ));
         }
         return handle_authenticated(state, request, "seeder", false).await;
@@ -115,7 +118,8 @@ pub async fn handle_portal(state: &AppState, request: &IncomingRequest) -> ApiRe
     handle_authenticated(state, request, &subject, true).await
 }
 
-/// `/control/*`. The Sandbox core plane presents `x-fake-rails-control-token`.
+/// `/control/*`. The Sandbox core plane presents `x-fake-rails-control-token` (or a signed
+/// `x-fake-rails-control-signature`).
 pub async fn handle_control(state: &AppState, request: &IncomingRequest) -> ApiResult<AppResponse> {
     let expected = state.config.control_token.clone().unwrap_or_default();
     if expected.is_empty() {
@@ -126,26 +130,108 @@ pub async fn handle_control(state: &AppState, request: &IncomingRequest) -> ApiR
                 "The Fake Rails control plane requires FAKE_RAILS_CONTROL_TOKEN in production",
             ));
         }
-    } else {
-        let supplied = request
-            .header("x-fake-rails-control-token")
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        if supplied.is_empty()
-            || !constant_time_eq(
-                &sha256_hex(supplied.as_bytes()),
-                &sha256_hex(expected.as_bytes()),
-            )
-        {
-            return Err(ApiError::new(
-                401,
-                "FAKE_RAILS_CONTROL_UNAUTHORIZED",
-                "A valid control token is required",
-            ));
-        }
+    } else if !secret_request_authorized(
+        &expected,
+        request,
+        CONTROL_TOKEN_HEADER,
+        CONTROL_SIGNATURE_HEADER,
+    ) {
+        return Err(ApiError::new(
+            401,
+            "FAKE_RAILS_CONTROL_UNAUTHORIZED",
+            "A valid control token or signature is required",
+        ));
     }
     handle_authenticated(state, request, "sandbox-control", false).await
+}
+
+/// Whether a shared-secret caller is authenticated for this request.
+///
+/// A present signature header is authoritative: an invalid signature fails closed even when a
+/// valid bearer token is also present, so a caller cannot downgrade from signed requests by
+/// accident. Without a signature the bearer token is compared in constant time (through fixed
+/// length SHA-256 digests, so the comparison does not leak the secret length).
+fn secret_request_authorized(
+    secret: &str,
+    request: &IncomingRequest,
+    token_header: &str,
+    signature_header: &str,
+) -> bool {
+    if let Some(signature) = request.header(signature_header) {
+        return request_signature_valid(secret, request, signature);
+    }
+    let supplied = request.header(token_header).unwrap_or_default();
+    !supplied.is_empty()
+        && constant_time_eq(
+            &sha256_hex(supplied.as_bytes()),
+            &sha256_hex(secret.as_bytes()),
+        )
+}
+
+fn seeder_authorized(state: &AppState, request: &IncomingRequest) -> bool {
+    secret_request_authorized(
+        &state.config.seeder_token,
+        request,
+        SEEDER_TOKEN_HEADER,
+        SEEDER_SIGNATURE_HEADER,
+    )
+}
+
+/// `v1 = HMAC-SHA256(secret, "{t}.{method}.{path}.{query-json}.{sha256(body)}")`, hex encoded.
+/// The header is `t=<unix-seconds>,v1=<hex>`; `t` must be within
+/// [`SIGNATURE_TOLERANCE_SECONDS`] of the local clock.
+#[must_use]
+pub fn request_signature_valid(secret: &str, request: &IncomingRequest, header: &str) -> bool {
+    let Some((timestamp, supplied)) = parse_signature_header(header) else {
+        return false;
+    };
+    let now = chrono::Utc::now().timestamp();
+    let skew = now
+        .checked_sub(timestamp)
+        .map_or(u64::MAX, i64::unsigned_abs);
+    if skew > u64::try_from(SIGNATURE_TOLERANCE_SECONDS).unwrap_or(u64::MAX) {
+        return false;
+    }
+    let Some(expected) = request_signature(secret, request, timestamp) else {
+        return false;
+    };
+    constant_time_eq(&supplied.to_ascii_lowercase(), &expected)
+}
+
+/// Computes the expected signature for one request (exposed for the docs and the tests).
+#[must_use]
+pub fn request_signature(
+    secret: &str,
+    request: &IncomingRequest,
+    timestamp: i64,
+) -> Option<String> {
+    let query = serde_json::to_string(&request.query).ok()?;
+    let canonical = format!(
+        "{timestamp}.{}.{}.{query}.{}",
+        request.method,
+        request.path,
+        sha256_hex(&request.body)
+    );
+    hmac_sha256(secret.as_bytes(), canonical.as_bytes())
+        .ok()
+        .map(|signature| hex_lower(&signature))
+}
+
+/// Parses `t=<seconds>,v1=<hex>`; every other component is ignored for forward compatibility.
+fn parse_signature_header(header: &str) -> Option<(i64, String)> {
+    let mut timestamp = None;
+    let mut signature = None;
+    for part in header.split(',') {
+        let part = part.trim();
+        if let Some(value) = part.strip_prefix("t=") {
+            timestamp = value.trim().parse::<i64>().ok();
+        } else if let Some(value) = part.strip_prefix("v1=") {
+            signature = Some(value.trim().to_owned());
+        }
+    }
+    let timestamp = timestamp?;
+    let signature = signature.filter(|value| !value.is_empty())?;
+    Some((timestamp, signature))
 }
 
 fn environment_label(state: &AppState) -> &'static str {
@@ -1926,11 +2012,19 @@ fn event_from_seed(value: &Value) -> ApiResult<SeedStepEvent> {
         phase: text("phase")?,
         method: text("method")?,
         path: text("path")?,
-        request_headers_json: value
-            .get("request_headers_json")
-            .and_then(Value::as_str)
-            .unwrap_or("{}")
-            .to_owned(),
+        request_headers_json: crate::redact::redact_headers_json(
+            value
+                .get("request_headers_json")
+                .and_then(Value::as_str)
+                .unwrap_or("{}"),
+        )
+        .unwrap_or_else(|| {
+            value
+                .get("request_headers_json")
+                .and_then(Value::as_str)
+                .unwrap_or("{}")
+                .to_owned()
+        }),
         request_body_raw: value
             .get("request_body_raw")
             .and_then(Value::as_str)
@@ -1996,4 +2090,143 @@ fn is_uuid(value: &str) -> bool {
             8 | 13 | 18 | 23 => ch == '-',
             _ => ch.is_ascii_hexdigit(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(method: &str, path: &str, body: &str) -> IncomingRequest {
+        let mut query = BTreeMap::new();
+        query.insert("limit".to_owned(), "10".to_owned());
+        IncomingRequest {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query,
+            headers: BTreeMap::new(),
+            body: body.as_bytes().to_vec(),
+            peer: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            client_ip: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+        }
+    }
+
+    fn with_header(mut request: IncomingRequest, name: &str, value: &str) -> IncomingRequest {
+        request.headers.insert(name.to_owned(), value.to_owned());
+        request
+    }
+
+    fn signature(secret: &str, request: &IncomingRequest) -> String {
+        let timestamp = chrono::Utc::now().timestamp();
+        format!(
+            "t={timestamp},v1={}",
+            request_signature(secret, request, timestamp).expect("signature")
+        )
+    }
+
+    #[test]
+    fn signed_control_and_seeder_requests_are_accepted() {
+        let secret = "control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd";
+        let base = request("POST", "/control/accounts", "{\"railCode\":\"edfali\"}");
+        let signed = with_header(
+            base.clone(),
+            CONTROL_SIGNATURE_HEADER,
+            &signature(secret, &base),
+        );
+        assert!(secret_request_authorized(
+            secret,
+            &signed,
+            CONTROL_TOKEN_HEADER,
+            CONTROL_SIGNATURE_HEADER
+        ));
+        let token = with_header(base.clone(), CONTROL_TOKEN_HEADER, secret);
+        assert!(secret_request_authorized(
+            secret,
+            &token,
+            CONTROL_TOKEN_HEADER,
+            CONTROL_SIGNATURE_HEADER
+        ));
+        let seeder = state_with_control_token();
+        let handshake = request("POST", "/internal/seeder-handshake", "{}");
+        let signed = with_header(
+            handshake.clone(),
+            SEEDER_SIGNATURE_HEADER,
+            &signature(&seeder.config.seeder_token, &handshake),
+        );
+        assert!(seeder_authorized(&seeder, &signed));
+    }
+
+    #[test]
+    fn signatures_reject_tampering_staleness_and_downgrade_attempts() {
+        let secret = "control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd";
+        let base = request("POST", "/control/accounts", "{\"railCode\":\"edfali\"}");
+        let header = signature(secret, &base);
+        let mut tampered = base.clone();
+        tampered.body = b"{\"railCode\":\"sadad\"}".to_vec();
+        assert!(!request_signature_valid(secret, &tampered, &header));
+        let mut other_path = base.clone();
+        other_path.path = "/control/scenarios".to_owned();
+        assert!(!request_signature_valid(secret, &other_path, &header));
+        let mut other_query = base.clone();
+        other_query
+            .query
+            .insert("limit".to_owned(), "11".to_owned());
+        assert!(!request_signature_valid(secret, &other_query, &header));
+        // A different secret cannot sign for this one.
+        let wrong_secret = with_header(
+            base.clone(),
+            CONTROL_SIGNATURE_HEADER,
+            &signature("another-control-secret-Value-123", &base),
+        );
+        assert!(!secret_request_authorized(
+            secret,
+            &wrong_secret,
+            CONTROL_TOKEN_HEADER,
+            CONTROL_SIGNATURE_HEADER
+        ));
+        // A stale timestamp outside the tolerance window is refused.
+        let stale_timestamp = chrono::Utc::now().timestamp() - SIGNATURE_TOLERANCE_SECONDS - 1;
+        let stale = format!(
+            "t={stale_timestamp},v1={}",
+            request_signature(secret, &base, stale_timestamp).expect("signature")
+        );
+        assert!(!request_signature_valid(secret, &base, &stale));
+        // A present but invalid signature fails closed even with a valid bearer token.
+        let downgrade = with_header(
+            with_header(base.clone(), CONTROL_TOKEN_HEADER, secret),
+            CONTROL_SIGNATURE_HEADER,
+            "t=1,v1=deadbeef",
+        );
+        assert!(!secret_request_authorized(
+            secret,
+            &downgrade,
+            CONTROL_TOKEN_HEADER,
+            CONTROL_SIGNATURE_HEADER
+        ));
+        // Malformed headers never panic or pass.
+        for header in ["", "t=x,v1=aa", "v1=aa", "t=123", "t=123,v1="] {
+            assert!(!request_signature_valid(secret, &base, header));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_control_plane_is_refused_in_production_without_a_token() {
+        let mut config = crate::config::Config::test_config(":memory:");
+        config.node_env = "production".to_owned();
+        config.allow_in_production = true;
+        let state = crate::state::AppState::new(config).expect("state");
+        let request = request("GET", "/accounts", "");
+        let error = handle_control(&state, &request)
+            .await
+            .expect_err("production control");
+        assert_eq!(error.code, "FAKE_RAILS_CONTROL_DISABLED");
+        assert_eq!(error.status, 503);
+    }
+
+    fn state_with_control_token() -> AppState {
+        let config = crate::config::Config {
+            control_token: Some("control-secret-Rk7Qm2Xv9Lp4Zn8Bc3Wd".to_owned()),
+            ..crate::config::Config::test_config(":memory:")
+        };
+        AppState::new(config).expect("state")
+    }
 }

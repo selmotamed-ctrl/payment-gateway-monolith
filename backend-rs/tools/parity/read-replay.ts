@@ -24,7 +24,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { FIXTURES_ROOT, expandCasePlaceholders, parityPlaceholders } from "./fixtures";
+import { FIXTURES_ROOT, expandCasePlaceholders } from "./fixtures";
+import { parityPlaceholders } from "./replay";
 import {
   assertReadOnlyMethod,
   httpRequest,

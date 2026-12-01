@@ -144,6 +144,8 @@ const isAcceptedAdminResponse = (
 ): boolean => {
   const path = rawPath.split("?")[0] ?? rawPath;
   if (path === "/internal/admin/disputes") return true;
+  // S-SEC-13: metadata-only audit write of a client-side export/copy.
+  if (method === "POST" && path === "/internal/admin/audit/client-export") return true;
   if (path.startsWith("/internal/admin/aml/filing-adapters") && method !== "GET") return true;
   if (path === "/internal/admin/reconciliation/upload") return true;
   if (path.endsWith("/approve")) return true;

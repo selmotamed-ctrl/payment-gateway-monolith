@@ -35,7 +35,8 @@ pub mod uow;
 pub mod url;
 
 pub use audit::{
-    append_audit_record, append_audit_records, AuditAppended, AuditRecord, AUDIT_TABLE,
+    append_audit_record, append_audit_records, append_audit_records_bulk, AuditAppended,
+    AuditRecord, AUDIT_APPEND_BATCH_SIZE, AUDIT_TABLE,
 };
 pub use error::{error_detail, DbError};
 pub use leader::{

@@ -201,6 +201,7 @@ import { actorFromRequest, assertCheckerAuthority, assertCheckerIsNotMaker, SYST
 import { env } from "../../lib/env";
 import { resolveReportingCurrency } from "../../lib/reportingCurrency";
 import { writeAudit } from "../../lib/audit/writeAudit";
+import { auditActor } from "./adminSliceHelpers";
 
 const router = express.Router();
 
@@ -1542,6 +1543,76 @@ router.post("/stats/export-audit", async (request: Request, response: Response) 
       entityId: "snapshot",
       beforeJson: {},
       afterJson: { period: body.period, checklist: body.checklist ?? [] },
+    },
+  });
+  response.status(201).json({ id: created.id });
+});
+
+/**
+ * S-SEC-13: the client-side export/copy surfaces (GAP-073) call this route so
+ * the action leaves a server audit row. The payload is metadata only: the
+ * frontend has already produced the file/copy in the browser, and nothing is
+ * stored or returned by this endpoint.
+ */
+export const CLIENT_EXPORT_SURFACES = [
+  "USER_ACCESS_RECORD",
+  "KYB_RECORD",
+  "REPORT_EXECUTION_HISTORY",
+  "REPORT_MIGRATION_QUEUE",
+  "SANDBOX_SUMMARY",
+  "SUMMARY_COPY",
+] as const;
+
+export const CLIENT_EXPORT_FORMATS = ["CSV", "XLSX", "PDF", "JSON", "COPY"] as const;
+
+/** Every staff authority that can reach a page with a client-side export/copy. */
+const CLIENT_EXPORT_AUTHORITIES = [
+  ...STAFF_READ_AUTHORITIES,
+  "user:read",
+  "report:review",
+  "report:approve",
+  "report_engine:run",
+  "report_engine:author",
+  "security:write",
+  "gateway:write",
+  "system:storage:read",
+  "system:storage:admin",
+  "system:storage:legal-hold",
+] as const;
+
+router.post("/audit/client-export", async (request: Request, response: Response) => {
+  // The authority floor is the page that produced the export, not security:read.
+  requireAuthorities(request, CLIENT_EXPORT_AUTHORITIES);
+  const body = parseOrThrow(
+    z.object({
+      surface: z.enum(CLIENT_EXPORT_SURFACES),
+      entityType: z.string().trim().min(1).max(64).optional(),
+      entityId: z.string().trim().min(1).max(64).optional(),
+      format: z.enum(CLIENT_EXPORT_FORMATS).optional(),
+      recordCount: z.number().int().min(0).max(10_000_000).optional(),
+      checklist: z.array(z.string().trim().min(1).max(64)).max(10).optional(),
+    }).strict(),
+    request.body ?? {},
+  );
+  const actor = auditActor(request);
+  const created = await writeAudit(client, {
+    data: {
+      actorId: actor.actorId,
+      role: actor.role,
+      clientIp: actor.clientIp,
+      userAgent: actor.userAgent,
+      action: "CLIENT_EXPORT_AUDITED",
+      entityType: "CLIENT_EXPORT",
+      entityId: body.entityId ?? body.surface,
+      beforeJson: {},
+      afterJson: {
+        surface: body.surface,
+        entityType: body.entityType ?? null,
+        entityId: body.entityId ?? null,
+        format: body.format ?? "COPY",
+        recordCount: body.recordCount ?? 0,
+        checklist: body.checklist ?? [],
+      },
     },
   });
   response.status(201).json({ id: created.id });

@@ -119,6 +119,7 @@ client-event and returns `400 AMOUNT_NOT_ACCEPTED` with `details.field`.
 | `CHECKOUT_FRONT_STATUS_PATH` | `/pay/status` | return redirect path |
 | `PAY_RATE_LIMIT_MAX` / `PAY_RATE_LIMIT_WINDOW_MS` | `120` / `60000` | pay routes |
 | `INBOUND_RATE_LIMIT_MAX` / `INBOUND_RATE_LIMIT_WINDOW_MS` | `600` / `60000` | per channel; the per-IP ceiling is ×5 |
+| `METRICS_BIND` | unset | optional loopback-only Prometheus listener (`127.0.0.1:<port>`); a non-loopback address fails startup |
 | `APP_RELEASE` / `APP_COMMIT` / `GIT_COMMIT` | `dev` / `unknown` | health |
 | `DOTENV_PATH` | `.env` when present | never overrides the process environment |
 
@@ -132,8 +133,8 @@ bad configuration.
   `cross-origin-resource-policy: cross-origin` (the checkout TS value), `cache-control: no-store`
   unless the handler set one, and no `x-powered-by`.
 * `x-request-id` is accepted only when it matches `^[A-Za-z0-9._:-]{1,128}$`; otherwise a UUIDv4
-  is generated. It is forwarded to core and used in the log line, but **not echoed on the
-  response** (TS parity; see deviation 16).
+  is generated. It is forwarded to core, used in the log line and echoed on the response (chapter
+  2 §2; deviation 16).
 * The log line redacts capability path segments (`/pay/<key>`, `/logs/<attempt>`,
   `/return/<token>`, `/inbound/<gw>/<env>/<token>`, `/verify/certificate/<id>`) and sensitive
   query values. Bodies, callbacks, authorization headers and payer secrets are never logged.
@@ -144,7 +145,7 @@ bad configuration.
 
 ## Tests
 
-`cargo test -p checkout-edge` runs 179 tests (63 unit + 116 integration) with no live core,
+`cargo test -p checkout-edge` runs the unit and integration suites with no live core,
 PostgreSQL or TLS server. The fake core implements `CoreTransport` and records every node, path,
 query, header and body. Ported suites:
 
@@ -222,15 +223,20 @@ query, header and body. Ported suites:
     The Rust port sets both on every Sandbox call, as the P2-T03 contract requires; core that keys
     on the headers therefore sees a plane marker it would not see from the TS checkout edge.
 
-16. **`x-request-id` is not echoed on the response.** Chapter 2 §2 says to echo it, but neither
-    `checkout-back/index.ts` nor its logger sets the response header; the edge resolves it, forwards
-    it to core and logs it. TS wins in Track P. The Rust edge resolves it once and reuses that value
-    for the forward and the log line; TS calls `resolveRequestId` separately in the handler and the
-    logger, so an invalid incoming id can produce two different generated ids there.
+16. **`x-request-id` is echoed on the response.** Chapter 2 §2 says to echo it; neither
+    `checkout-back/index.ts` nor its logger sets the response header. The Rust edge follows the
+    chapter instead (the same Track P difference recorded for `admin-edge`, DEV-052): it resolves
+    the id once, echoes it with `insert` semantics, and reuses that value for the forward and the
+    log line. TS calls `resolveRequestId` separately in the handler and the logger, so an invalid
+    incoming id can produce two different generated ids there.
 17. **Brotli compressed input is capped at `MAX_INBOUND_BODY_BYTES` + 64 KiB.** The output is
     streamed through a capped `Read` adapter and an oversized result is `413 PAYLOAD_TOO_LARGE`;
     a deliberately padded brotli stream whose inflated output is under the limit is therefore
     refused `413` rather than buffered without bound.
+18. **The access log has the core `HttpAccessLogRecord` shape.** `dbQueries`/`dbDurationMs` are
+    always 0 (an edge has no SQL) and the redacted `originalUrl` is one field (path + query)
+    instead of separate path/query fields. For the status SSE the duration is time-to-headers (TS
+    logs when the stream closes); measuring it would require buffering the stream.
 
 ## Files
 

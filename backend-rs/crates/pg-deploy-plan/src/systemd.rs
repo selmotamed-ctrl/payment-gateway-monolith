@@ -60,7 +60,9 @@ pub struct Credential {
 }
 
 impl Credential {
-    fn new(id: &str, service: &str, file: &str) -> Self {
+    /// One `LoadCredential=` file of a service (`/etc/pg/credentials/<service>/<file>`).
+    #[must_use]
+    pub fn new(id: &str, service: &str, file: &str) -> Self {
         Self {
             id: id.to_owned(),
             path: format!("/etc/pg/credentials/{service}/{file}"),
@@ -439,6 +441,31 @@ ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{current_ready}/h
     ]
 }
 
+/// Overrides applied to a rendered unit.
+///
+/// The defaults reproduce [`render_systemd_unit`]: the runtime's service account, the static
+/// `LoadCredential` list of [`credentials_for`] and no metrics listener. `pgctl` fills the
+/// overrides from the document: the backup daemon switches to `postgres` for the WAL-G engine
+/// (GAP-022) and every Rust service receives `METRICS_BIND` when the observability stack is
+/// deployed ([`crate::metrics`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnitOptions<'a> {
+    /// Service account (`User=` and `Group=`); `None` uses the runtime default.
+    pub user: Option<&'a str>,
+    /// Service group; `None` follows `user` (or the runtime default).
+    pub group: Option<&'a str>,
+    /// Explicit `LoadCredential` list; `None` uses [`credentials_for`].
+    pub credentials: Option<&'a [Credential]>,
+    /// `METRICS_BIND` value (`127.0.0.1:9600`); `None` adds no listener.
+    pub metrics_bind: Option<&'a str>,
+}
+
+/// Service account of a Rust service (`pgcore`, `pgbackup`, ...), when it has one.
+#[must_use]
+pub fn service_user(service_name: &str) -> Option<&'static str> {
+    runtime_for(service_name).map(|runtime| runtime.user)
+}
+
 /// Render the unit file of a planned service.
 ///
 /// Port of the unit generation in `deploy/deploy.ts` (PM2 ecosystem → systemd) and chapter 7 §10.
@@ -448,7 +475,7 @@ ExecStartPost=/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:{current_ready}/h
 /// writing an `ExecStart` for PostgreSQL would replace the packaged unit).
 #[must_use]
 pub fn render_systemd_unit(service: &PlannedService) -> String {
-    render_systemd_unit_with_credentials(service, &credentials_for(&service.name))
+    render_systemd_unit_with_options(service, &UnitOptions::default())
 }
 
 /// Render a unit with an explicit credential list.
@@ -457,8 +484,33 @@ pub fn render_systemd_unit_with_credentials(
     service: &PlannedService,
     credentials: &[Credential],
 ) -> String {
+    render_systemd_unit_with_options(
+        service,
+        &UnitOptions {
+            credentials: Some(credentials),
+            ..UnitOptions::default()
+        },
+    )
+}
+
+/// Render a unit with explicit service-account, credential and metrics overrides.
+#[must_use]
+pub fn render_systemd_unit_with_options(
+    service: &PlannedService,
+    options: &UnitOptions<'_>,
+) -> String {
     match runtime_for(&service.name) {
-        Some(runtime) => render_rust_unit(service, &runtime, credentials),
+        Some(runtime) => {
+            let default_credentials;
+            let credentials = match options.credentials {
+                Some(credentials) => credentials,
+                None => {
+                    default_credentials = credentials_for(&service.name);
+                    &default_credentials
+                }
+            };
+            render_rust_unit(service, &runtime, credentials, options)
+        }
         None => render_provisioner_stub(service),
     }
 }
@@ -467,6 +519,7 @@ fn render_rust_unit(
     service: &PlannedService,
     runtime: &Runtime,
     credentials: &[Credential],
+    options: &UnitOptions<'_>,
 ) -> String {
     let mut credential_lines = String::new();
     for credential in credentials {
@@ -489,6 +542,14 @@ fn render_rust_unit(
     } else {
         String::new()
     };
+    if let Some(bind) = options.metrics_bind {
+        environment_lines.push_str(&format!(
+            "Environment={}\n",
+            crate::metrics::metrics_env_line(bind)
+        ));
+    }
+    let user = options.user.unwrap_or(runtime.user);
+    let group = options.group.unwrap_or(user);
     // The base unit keeps the node-wide current link so a first install (no handoff yet) works.
     // The handoff `current` drop-in overrides ExecStart with the per-service link.
     let exec_start = format!("/opt/pg/current/bin/{}", runtime.binary);
@@ -520,7 +581,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 User={user}
-Group={user}
+Group={group}
 EnvironmentFile=/etc/pg/{name}/config.env
 {current_env}{environment}ExecStart={exec_start} serve
 {credentials}Restart=always
@@ -545,7 +606,8 @@ WantedBy=multi-user.target
         name = service.name,
         impl_ = service.impl_.as_str(),
         port = service.port,
-        user = runtime.user,
+        user = user,
+        group = group,
         exec_start = exec_start,
         writable = runtime.writable,
         current_env = current_env_file,
@@ -872,5 +934,53 @@ mod tests {
                 assert!(unit.contains("ExecStart=/opt/pg/"), "{}", service.name);
             }
         }
+    }
+
+    #[test]
+    fn a_user_override_moves_user_and_group_together() {
+        let service = service("pg-backup-daemon", 4090, "pg-backup-daemon");
+        let unit = render_systemd_unit_with_options(
+            &service,
+            &UnitOptions {
+                user: Some("postgres"),
+                group: Some("postgres"),
+                ..UnitOptions::default()
+            },
+        );
+        assert!(unit.contains("User=postgres"), "{unit}");
+        assert!(unit.contains("Group=postgres"), "{unit}");
+        assert!(!unit.contains("User=pgbackup"), "{unit}");
+        // The default still renders the runtime account.
+        let default = render_systemd_unit(&service);
+        assert!(default.contains("User=pgbackup"), "{default}");
+        assert!(default.contains("Group=pgbackup"), "{default}");
+        assert_eq!(service_user("pg-backup-daemon"), Some("pgbackup"));
+        assert_eq!(service_user("pg-core-back"), Some("pgcore"));
+        assert_eq!(service_user("postgresql"), None);
+    }
+
+    #[test]
+    fn metrics_and_credentials_overrides_reach_the_unit() {
+        let service = service("pg-core-back", 4000, "pg-core-back");
+        let credentials = vec![Credential::new("custom", "pg-core-back", "custom.pem")];
+        let unit = render_systemd_unit_with_options(
+            &service,
+            &UnitOptions {
+                credentials: Some(credentials.as_slice()),
+                metrics_bind: Some("127.0.0.1:9600"),
+                ..UnitOptions::default()
+            },
+        );
+        assert!(
+            unit.contains("Environment=METRICS_BIND=127.0.0.1:9600"),
+            "{unit}"
+        );
+        assert!(unit.contains("LoadCredential=custom:/etc/pg/credentials/pg-core-back/custom.pem"));
+        assert!(
+            !unit.contains("LoadCredential=tls-ca:"),
+            "an explicit list replaces the static one: {unit}"
+        );
+        let without = render_systemd_unit(&service);
+        assert!(!without.contains("METRICS_BIND"), "{without}");
     }
 }

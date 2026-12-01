@@ -45,6 +45,9 @@ export const requireEdgeIdentity = (expectedCn: AllowedEdgeCN | AllowedEdgeCN[])
       );
     }
 
+    // S-SEC-05: remember the authenticated edge so audit rows can record the
+    // CN beside the client address the edge forwarded.
+    request.edgeCn = clientCn;
     next();
   };
 };

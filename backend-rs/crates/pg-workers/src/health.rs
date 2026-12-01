@@ -20,6 +20,8 @@ pub struct WorkerState {
     pub name: String,
     pub running: bool,
     pub leader: bool,
+    /// Singleton workers use the shared advisory lock.
+    pub singleton: bool,
     pub ticks: u64,
     pub failures: u64,
     /// Consecutive failed ticks (reset by a success). Used by the `worker_stale` monitor check.
@@ -36,6 +38,8 @@ pub struct WorkerState {
     pub last_processed: Option<u64>,
     /// Rows processed since the process started.
     pub processed_total: u64,
+    /// Rows the worker reported as still queued (TS `backlog`), when it reports one.
+    pub backlog: Option<u64>,
 }
 
 impl WorkerState {
@@ -45,6 +49,7 @@ impl WorkerState {
             name: name.to_owned(),
             running: false,
             leader: !singleton,
+            singleton,
             ticks: 0,
             failures: 0,
             consecutive_failures: 0,
@@ -57,6 +62,7 @@ impl WorkerState {
             last_duration_ms: None,
             last_processed: None,
             processed_total: 0,
+            backlog: None,
         }
     }
 }
@@ -105,6 +111,8 @@ impl WorkerSnapshot {
                 state.started_at = Some(iso(at));
             }
             state.last_run_at = Some(iso(at));
+            // The TS registry counts every attempted tick (`recordTickStart`), a failed one included.
+            state.ticks = state.ticks.saturating_add(1);
         }
     }
 
@@ -120,7 +128,6 @@ impl WorkerSnapshot {
         processed: Option<u64>,
     ) {
         if let Some(state) = self.states.write().get_mut(name) {
-            state.ticks = state.ticks.saturating_add(1);
             state.consecutive_failures = 0;
             state.last_success_at = Some(iso(at));
             state.last_error = None;
@@ -129,6 +136,13 @@ impl WorkerSnapshot {
                 state.last_processed = Some(processed);
                 state.processed_total = state.processed_total.saturating_add(processed);
             }
+        }
+    }
+
+    /// Set the worker's current backlog (`None` when it does not report one).
+    pub fn set_backlog(&self, name: &str, backlog: Option<u64>) {
+        if let Some(state) = self.states.write().get_mut(name) {
+            state.backlog = backlog;
         }
     }
 
@@ -185,12 +199,30 @@ mod tests {
         let state = snapshot.get("PollWorker").expect("registered");
         assert_eq!(state.failures, 1);
         assert_eq!(state.consecutive_failures, 1);
+        assert_eq!(state.ticks, 1, "a failed tick was not started again");
         assert!(state.last_error_at.is_some());
+        snapshot.record_start("PollWorker", Utc::now());
         snapshot.record_success_with("PollWorker", Utc::now(), Duration::from_millis(2), Some(7));
         let state = snapshot.get("PollWorker").expect("registered");
         assert_eq!(state.consecutive_failures, 0);
         assert_eq!(state.last_processed, Some(7));
         assert_eq!(state.processed_total, 7);
+        assert_eq!(
+            state.ticks, 2,
+            "ticks count attempted ticks, exactly like the TS registry"
+        );
+    }
+
+    #[test]
+    fn a_tick_is_counted_even_when_it_fails() {
+        let snapshot = WorkerSnapshot::new();
+        snapshot.register(WorkerState::new("A", false));
+        snapshot.record_start("A", Utc::now());
+        snapshot.record_failure("A", "boom");
+        let state = snapshot.get("A").expect("registered");
+        assert_eq!(state.ticks, 1);
+        assert_eq!(state.failures, 1);
+        assert!(state.last_success_at.is_none());
     }
 
     #[test]

@@ -1734,6 +1734,10 @@ impl Worker for GatewayHealthWorker {
         "GatewayHealth"
     }
 
+    fn leader_key(&self) -> &'static str {
+        "GatewayHealthWorker"
+    }
+
     fn interval(&self) -> Duration {
         Duration::from_millis(self.config.interval_ms.max(1))
     }

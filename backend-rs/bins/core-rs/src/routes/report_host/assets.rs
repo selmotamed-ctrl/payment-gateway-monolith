@@ -37,7 +37,7 @@ use zip::{CompressionMethod, ZipWriter};
 use pg_objstore::pgos1::{seal_pgos1, KekKeyring};
 use pg_objstore::sdk::{build_storage_key, validate_stage, StorageNamespace};
 use pg_objstore::{
-    BlobStore, BucketTier, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig, StorageError,
+    BlobStore, BucketTier, FsBlobStore, RemoteMtlsBlobStore, StorageError,
 };
 
 use pg_report_engine::assets::{connector_mime, is_svg, StoredAsset};
@@ -619,35 +619,25 @@ pub enum BlobAccess {
 }
 
 impl BlobAccess {
-    /// Opens the configured store (`OBJECT_STORAGE_DAEMON_URL`, else `OBJECT_STORAGE_ROOT_DIR`).
+    /// Opens the store the shared selector chose (`routes::object_store::plan`).
+    ///
+    /// `OBJECT_STORAGE_DAEMON_URL` is the shared vault over mTLS; without it only a single-process
+    /// development/test core may use `OBJECT_STORAGE_ROOT_DIR` (or `/tmp/pg-object-storage-dev`).
+    /// A production or multi-node core without a daemon URL is refused instead of staging a report
+    /// bundle on local disk, which is what `createBlobStore` does in TS.
     pub async fn open() -> Result<Self, String> {
-        match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-            Ok(url) if !url.trim().is_empty() => {
-                let tls = RemoteTlsConfig {
-                    ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                    client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                    client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                    timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                        .ok()
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(30_000),
-                };
-                RemoteMtlsBlobStore::new(url.trim(), tls)
-                    .map(|store| Self::Remote(Box::new(store)))
-                    .map_err(|error| error.to_string())
+        match crate::routes::object_store::open_configured().await {
+            Ok(crate::routes::object_store::ConfiguredStore::Remote(store)) => {
+                Ok(Self::Remote(Box::new(store)))
             }
-            _ => {
-                let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-                    .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-                let store = FsBlobStore::new(root)
-                    .await
-                    .map_err(|error| error.to_string())?;
+            Ok(crate::routes::object_store::ConfiguredStore::Local(store)) => {
                 store
                     .ensure_layout()
                     .await
                     .map_err(|error| error.to_string())?;
                 Ok(Self::Fs(Box::new(store)))
             }
+            Err(error) => Err(error.to_string()),
         }
     }
 

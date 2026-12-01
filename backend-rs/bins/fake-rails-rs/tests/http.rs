@@ -6,10 +6,13 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::time::Duration;
 
 use ntex::http::{Method, Request, Response};
 use ntex::web::{self, test, App, WebAppConfig};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use fake_rails_rs::config::Config;
 use fake_rails_rs::http::ntex_dispatch;
@@ -2020,4 +2023,218 @@ async fn otp_static_account_otp_is_honoured_on_confirm() {
     )
     .await;
     assert_eq!(confirm.json()["status"], "PAID");
+}
+
+#[ntex::test]
+async fn socket_reset_aborts_the_tcp_connection_instead_of_writing_a_499() {
+    let state = state();
+    let mut scenario =
+        fake_rails_rs::chaos::get_scenario(&state.db, "edfali").expect("default scenario");
+    scenario.overall_failure_chance_percent = 100.0;
+    scenario.phase_breakdown = fake_rails_rs::chaos::PhaseBreakdown {
+        initiate_fail_weight: 100.0,
+        submit_fail_weight: 0.0,
+        verify_fail_weight: 0.0,
+        webhook_fail_weight: 0.0,
+        refund_fail_weight: 0.0,
+    };
+    let mut weights = fake_rails_rs::chaos::FailureModeWeights::default();
+    for mode in fake_rails_rs::chaos::ALL_FAILURE_MODES {
+        weights.set(mode, 0.0);
+    }
+    weights.set(
+        fake_rails_rs::chaos::FailureMode::SocketResetMidStream,
+        100.0,
+    );
+    scenario.failure_mode_weights = weights;
+    fake_rails_rs::chaos::save_scenario(&state.db, &scenario).expect("save scenario");
+    let metrics = state.metrics.clone();
+    let server_state = state.clone();
+    let server = test::server(async move |_: &()| {
+        App::default()
+            .with_config(WebAppConfig::new().set_value(server_state.clone()))
+            .service(web::resource("/{tail}*").to(ntex_dispatch))
+    });
+    let addr = server.addr();
+
+    // Control: the same real TCP listener writes a normal HTTP response for `/health`.
+    let mut healthy = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    healthy
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write health");
+    let mut healthy_response = Vec::new();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        healthy.read_to_end(&mut healthy_response),
+    )
+    .await
+    .expect("health timeout")
+    .expect("read health");
+    let healthy_text = String::from_utf8_lossy(&healthy_response);
+    assert!(
+        healthy_text.starts_with("HTTP/1.1 200"),
+        "the harness must read a normal response: {healthy_text}"
+    );
+
+    // SOCKET_RESET_MID_STREAM: the connection is aborted (RST/EOF) and no HTTP bytes are written.
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(
+            b"POST /rails/edfali/verify HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 67\r\nConnection: close\r\n\r\n{\"reference\":\"SOCKET-RESET-1\",\"amount\":\"1.00\",\"phone\":\"0910000001\"}",
+        )
+        .await
+        .expect("write reset request");
+    let mut aborted = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut aborted))
+        .await
+        .expect("abort timeout");
+    if let Err(error) = &read {
+        assert!(
+            matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+            ),
+            "unexpected transport error: {error}"
+        );
+    }
+    assert!(
+        aborted.is_empty(),
+        "the socket reset must not deliver an HTTP response, got: {}",
+        String::from_utf8_lossy(&aborted)
+    );
+    assert!(
+        metrics
+            .render()
+            .contains("pg_fake_rails_socket_resets_total 1"),
+        "the reset counter must record exactly one abort"
+    );
+}
+
+#[ntex::test]
+async fn the_login_limiter_keys_on_the_trusted_proxy_client_not_the_peer() {
+    let state = state_with(Config {
+        portal_rate_limit: 2,
+        portal_account_lockout: 100,
+        ..config()
+    });
+    let app = service(state).await;
+    // Loopback is a trusted proxy: the forwarded client is the limiter identity.
+    let mut first_address_locked = false;
+    for index in 0..4 {
+        let reply = request(
+            &app,
+            Method::POST,
+            "/portal-api/auth/login",
+            Some(json!({"username": format!("user-a-{index}"), "password": "wrong"})),
+            &[("x-forwarded-for", "203.0.113.10")],
+        )
+        .await;
+        first_address_locked = reply.status == 429;
+        if first_address_locked {
+            break;
+        }
+    }
+    assert!(
+        first_address_locked,
+        "the forwarded client bucket must trip"
+    );
+    let other_client = request(
+        &app,
+        Method::POST,
+        "/portal-api/auth/login",
+        Some(json!({"username": "user-b", "password": "wrong"})),
+        &[("x-forwarded-for", "203.0.113.11")],
+    )
+    .await;
+    assert_eq!(
+        other_client.status, 401,
+        "a different trusted-proxy client must have its own bucket"
+    );
+    // A spoofed header from an untrusted peer is ignored: all attempts share the peer bucket.
+    let mut untrusted_locked = false;
+    for index in 0..4 {
+        let builder = test::TestRequest::with_uri("/portal-api/auth/login")
+            .method(Method::POST)
+            .peer_addr("10.0.0.50:4444".parse().expect("peer"))
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", format!("192.0.2.{index}"))
+            .payload(
+                json!({"username": format!("user-c-{index}"), "password": "wrong"}).to_string(),
+            );
+        let reply = send(&app, builder.to_request()).await;
+        untrusted_locked = reply.status == 429;
+        if untrusted_locked {
+            break;
+        }
+    }
+    assert!(
+        untrusted_locked,
+        "an untrusted peer must not reset its limiter bucket with X-Forwarded-For"
+    );
+}
+
+#[ntex::test]
+async fn http_metrics_observe_real_requests() {
+    let state = state();
+    let metrics = state.metrics.clone();
+    let app = service(state).await;
+    assert_eq!(
+        request(&app, Method::GET, "/health", None, &[])
+            .await
+            .status,
+        200
+    );
+    let rendered = metrics.render();
+    assert!(
+        rendered.contains("pg_fake_rails_http_requests_total 1"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("pg_fake_rails_uptime_seconds"),
+        "{rendered}"
+    );
+}
+
+#[ntex::test]
+async fn stored_step_events_redact_authorization_cookie_and_api_key_headers() {
+    let app = service(state()).await;
+    let token = login(&app).await;
+    let verify = request(
+        &app,
+        Method::POST,
+        "/rails/edfali/verify",
+        Some(json!({"reference": "REDACT-1", "amount": "1.00", "phone": "0910000001"})),
+        &[
+            ("authorization", "Bearer super-secret-token"),
+            ("cookie", "tester=session-cookie"),
+            ("x-api-key", "key-123456"),
+            ("x-gateway-id", "edfali-test"),
+        ],
+    )
+    .await;
+    assert_eq!(verify.status, 200, "{}", verify.text());
+    let transaction_id = verify.json()["transaction_id"]
+        .as_str()
+        .expect("transaction id")
+        .to_owned();
+    let events = authed(
+        &app,
+        Method::GET,
+        &format!("/portal-api/transactions/{transaction_id}/events"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(events.status, 200, "{}", events.text());
+    let raw = events.text();
+    for secret in ["super-secret-token", "session-cookie", "key-123456"] {
+        assert!(
+            !raw.contains(secret),
+            "stored step events leaked {secret}: {raw}"
+        );
+    }
+    assert!(raw.contains("[REDACTED]"), "{raw}");
+    // A non-sensitive gateway header keeps its value as request evidence.
+    assert!(raw.contains("edfali-test"), "{raw}");
 }

@@ -19,6 +19,7 @@ import { showSnackBar } from "@/utils/snackBar";
 import { maskEmail } from "@/utils/privacy";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
 import {MetaPill} from "@pg/ui";
@@ -202,6 +203,14 @@ const UserDetailPage = dc(() => {
             await xlsxUIPipeline.downloadXlsxFromCsvLines({ title: `admin-user-${entry.id}-${new Date().toISOString().slice(0, 10)}.xlsx`, lines });
             exportOpen.value = false;
             exportChecklist.value = {};
+            void auditClientExport({
+                surface: "USER_ACCESS_RECORD",
+                entityType: "USER",
+                entityId: entry.id,
+                format: "XLSX",
+                recordCount: 1,
+                checklist: ACCESS_EXPORT_CHECKS.map((check) => check.key),
+            });
             showSnackBar({ type: "success", message: t("Access record exported") });
         } catch (cause) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(cause) });
@@ -229,6 +238,13 @@ const UserDetailPage = dc(() => {
         };
         try {
             await navigator.clipboard.writeText(JSON.stringify(summary, null, 2));
+            void auditClientExport({
+                surface: "SUMMARY_COPY",
+                entityType: "USER",
+                entityId: entry.id,
+                format: "COPY",
+                recordCount: 1,
+            });
             showSnackBar({ type: "success", message: t("Access summary copied") });
         } catch {
             showSnackBar({ type: "error", message: t("Could not copy to the clipboard") });

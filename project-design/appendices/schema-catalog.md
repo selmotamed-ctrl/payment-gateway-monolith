@@ -4,8 +4,8 @@
 
 - Models: **123**
 - Enums: **131**
-- Schema version: **46**
-- Migrations: **51**
+- Schema version: **47**
+- Migrations: **53**
 
 ## Models
 
@@ -320,3 +320,5 @@
 - `20261124170000_attempt_wallet_snapshot`
 - `20261126100000_communication_channels`
 - `20261129160000_retention_role_and_purge`
+- `20261130120000_incident_array_not_null`
+- `20261130140000_db_integrity_hardening`

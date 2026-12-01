@@ -134,6 +134,30 @@ impl RouteDef {
     }
 }
 
+/// The Express default OPTIONS `Allow` list for one path: every registered method, `HEAD` added
+/// with `GET`, sorted and deduplicated. The `/sandbox/*` wildcard is a `router.use` middleware in
+/// TS (it owns every method, including OPTIONS), so it never contributes to the default answer.
+#[must_use]
+pub fn allowed_methods(path: &str) -> Vec<&'static str> {
+    let mut methods = Vec::new();
+    for route in ROUTES.iter() {
+        if route.action_is_sandbox() {
+            continue;
+        }
+        let mut params = BTreeMap::new();
+        if !capture(&route.template, path, &mut params) {
+            continue;
+        }
+        methods.push(route.method);
+        if route.method == "GET" {
+            methods.push("HEAD");
+        }
+    }
+    methods.sort_unstable();
+    methods.dedup();
+    methods
+}
+
 fn forward(spec: ForwardSpec) -> Action {
     Action::Forward(spec)
 }
@@ -1819,6 +1843,26 @@ mod tests {
         assert!(match_route("HEAD", "/health").is_some());
         assert!(match_route("HEAD", "/api/v1/merchant/wallets").is_some());
         assert!(match_route("HEAD", "/api/v1/merchant/wallets/wal_1").is_some());
+    }
+
+    #[test]
+    fn the_default_options_allow_list_is_sorted_and_derived_from_the_table() {
+        assert_eq!(allowed_methods("/health"), vec!["GET", "HEAD"]);
+        assert_eq!(
+            allowed_methods("/api/v1/merchant/wallets"),
+            vec!["GET", "HEAD", "POST"]
+        );
+        assert_eq!(
+            allowed_methods("/api/v1/merchant/auth/logout"),
+            vec!["POST"]
+        );
+        assert_eq!(
+            allowed_methods("/api/v1/merchant/wallets/wal_1"),
+            vec!["GET", "HEAD"]
+        );
+        // The sandbox wildcard is a `router.use` middleware, not an Express route.
+        assert!(allowed_methods("/api/v1/merchant/sandbox/overview").is_empty());
+        assert!(allowed_methods("/api/v1/merchant/nope").is_empty());
     }
 
     #[test]

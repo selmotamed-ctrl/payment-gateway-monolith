@@ -794,15 +794,11 @@ impl RailEngine {
             _ => {}
         }
         if execution.step_count == 0 {
-            if !options.finalize {
-                // A step-less SUBMIT can only settle through the inquiry verification below; the
-                // caller's finalize seam would settle an unverified attempt.
-                return Err(EngineError::with_code(
-                    500,
-                    "FINALIZE_OWNERSHIP_UNSUPPORTED",
-                    "A SUBMIT phase without steps must be verified and finalized by the engine",
-                ));
-            }
+            // A rail without a SUBMIT stack (redirect / webhook / inquiry-confirmed) cannot settle
+            // from the confirm call itself: the outcome is established by a verified inquiry, which
+            // also finalizes the attempt (`DynamicRailEngine.ts:549-554`). `without_finalize` only
+            // moves the *finalize* transaction to the caller, so the inquiry owns the write on both
+            // paths; answering an error here would make a step-less rail unconfirmable.
             return self.run_inquire(&current.id).await;
         }
         let combined = execution

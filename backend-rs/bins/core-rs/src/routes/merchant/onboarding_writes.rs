@@ -75,9 +75,7 @@ use pg_http::limits::RAW_KYB_DOCUMENT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, RateClass, ScopeRule};
 use pg_objstore::pgos1::{self, KekKeyring};
 use pg_objstore::sdk::{build_storage_key, ConfidentialityTier, StorageNamespace};
-use pg_objstore::{
-    is_executable, BlobStore, BucketTier, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig,
-};
+use pg_objstore::{is_executable, BlobStore, BucketTier};
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
@@ -1424,90 +1422,43 @@ fn confidentiality_tier(tier: ConfidentialityTier) -> &'static str {
 
 /// `createBlobStoreFromEnv().put`.
 async fn put_blob(bucket: BucketTier, storage_key: &str, bytes: &[u8]) -> Result<(), ApiError> {
-    let daemon = std::env::var("OBJECT_STORAGE_DAEMON_URL")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let result = if let Some(base_url) = daemon {
-        let tls = RemoteTlsConfig {
-            ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-            client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-            client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-            timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                .ok()
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .filter(|value| *value > 0)
-                .unwrap_or(30_000),
-        };
-        let store = RemoteMtlsBlobStore::new(&base_url, tls).map_err(|_| {
-            ApiError::new(
-                503,
-                "STORAGE_UNAVAILABLE",
-                "The shared object-storage vault is unavailable",
-            )
-        })?;
-        store.put(bucket, storage_key, bytes).await
-    } else {
-        let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
-        match (root, std::env::var("NODE_ENV").as_deref()) {
-            (Some(root), _) => {
-                let store = FsBlobStore::new(root).await.map_err(|error| {
-                    tracing::error!(error = %error, "object-storage root is not usable");
-                    ApiError::server_error()
-                })?;
-                store.put(bucket, storage_key, bytes).await
-            }
-            (None, Ok("production")) => {
-                return Err(ApiError::new(
+    // The shared selector: the mTLS daemon, or a development-only local vault. A production or
+    // multi-node core without a daemon URL refuses (503) instead of writing to this node's disk.
+    let store = crate::routes::object_store::configured_blob_store()
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "object-storage store could not be selected");
+            if error.is_not_configured() {
+                ApiError::new(
                     503,
                     "STORAGE_UNAVAILABLE",
-                    "OBJECT_STORAGE_DAEMON_URL is not configured",
-                ))
+                    crate::routes::object_store::NOT_CONFIGURED,
+                )
+            } else {
+                ApiError::new(
+                    503,
+                    "STORAGE_UNAVAILABLE",
+                    "The shared object-storage vault is unavailable",
+                )
             }
-            (None, _) => {
-                let store = FsBlobStore::new("/tmp/pg-object-storage-dev")
-                    .await
-                    .map_err(|_| ApiError::server_error())?;
-                store.put(bucket, storage_key, bytes).await
-            }
-        }
-    };
-    result.map(|_| ()).map_err(|error| {
-        tracing::error!(error = %error, "object-storage put failed");
-        ApiError::server_error()
-    })
+        })?;
+    store
+        .put(bucket, storage_key, bytes)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            tracing::error!(error = %error, "object-storage put failed");
+            ApiError::server_error()
+        })
 }
 
 async fn move_blob_to_trash(
     bucket: BucketTier,
     storage_key: &str,
 ) -> Result<(), pg_objstore::StorageError> {
-    let daemon = std::env::var("OBJECT_STORAGE_DAEMON_URL")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(base_url) = daemon {
-        let tls = RemoteTlsConfig {
-            ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-            client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-            client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-            timeout_ms: 30_000,
-        };
-        let store = RemoteMtlsBlobStore::new(&base_url, tls)
-            .map_err(|_| pg_objstore::StorageError::NotFound)?;
-        return store.move_to_trash(bucket, storage_key, None).await;
-    }
-    let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/tmp/pg-object-storage-dev".to_owned());
-    let store = FsBlobStore::new(root)
+    let store = crate::routes::object_store::configured_blob_store()
         .await
-        .map_err(|_| pg_objstore::StorageError::NotFound)?;
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
     store.move_to_trash(bucket, storage_key, None).await
 }
 

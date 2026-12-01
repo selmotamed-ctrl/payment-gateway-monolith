@@ -1396,3 +1396,411 @@ async fn unsupported_methods_never_fall_back_to_get() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(harness.core.count(), 0);
 }
+
+/// S-OPS-02: the listener is optional, but the process registry always counts responses (that is
+/// what the `/metrics` endpoint renders when `METRICS_BIND` is set).
+#[ntex::test]
+async fn every_response_is_observed_by_the_process_registry() {
+    let harness = Harness::new(&[]).await;
+    assert_eq!(harness.state.metrics.requests_total(), 0);
+
+    let ok = harness.call("GET", "/health", None, None, None).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let missing = harness
+        .call("GET", "/api/v1/admin/nope", Some(&staff()), None, None)
+        .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    // A LAN refusal is counted too: it is a real HTTP response of this edge.
+    let refused = harness
+        .call_peer(
+            "GET",
+            "/api/v1/admin/wallets",
+            None,
+            None,
+            None,
+            "8.8.8.8:1234",
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    assert_eq!(harness.state.metrics.requests_total(), 3);
+    let rendered = harness.state.metrics.render();
+    assert!(
+        rendered.contains("pg_admin_edge_http_responses_total{class=\"2xx\"} 1\n"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("pg_admin_edge_http_responses_total{class=\"4xx\"} 2\n"),
+        "{rendered}"
+    );
+}
+
+/// One request id: the value echoed on the response is the exact value core received (the TS
+/// edges re-resolve the header per call, so a request without one could forward a second UUID).
+#[ntex::test]
+async fn the_forwarded_request_id_is_the_echoed_request_id() {
+    let harness = Harness::new(&[]).await;
+    let response = harness
+        .call("GET", "/api/v1/admin/wallets", Some(&staff()), None, None)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let echoed = header_of(&response, "x-request-id").expect("echoed id");
+    assert_eq!(echoed, "req-test-1");
+    let core = harness.core.requests();
+    assert_eq!(
+        core[0].headers.get("x-request-id").map(str::to_owned),
+        Some(echoed)
+    );
+}
+
+/// `cors` answers a preflight only when `origin()` allows it; otherwise it calls `next()` and the
+/// protected router's limiter + `requireSession` decide the response (`401` without a session).
+#[ntex::test]
+async fn options_preflight_is_answered_only_for_an_allowed_origin() {
+    let harness = Harness::new(&[("CORS_ALLOWED_ORIGINS", "https://admin.example.com")]).await;
+    let response = harness
+        .call_headers(
+            "OPTIONS",
+            "/api/v1/admin/wallets",
+            &[
+                ("origin", "https://admin.example.com"),
+                ("access-control-request-method", "GET"),
+                ("access-control-request-headers", "authorization,x-pg-csrf"),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        header_of(&response, "access-control-allow-origin").as_deref(),
+        Some("https://admin.example.com")
+    );
+    assert_eq!(
+        header_of(&response, "access-control-allow-methods").as_deref(),
+        Some("GET,HEAD,PUT,PATCH,POST,DELETE")
+    );
+    assert_eq!(
+        header_of(&response, "access-control-allow-headers").as_deref(),
+        Some("authorization,x-pg-csrf")
+    );
+    assert_eq!(
+        header_of(&response, "vary").as_deref(),
+        Some("Origin, Access-Control-Request-Headers")
+    );
+    assert_eq!(
+        header_of(&response, "x-request-id").as_deref(),
+        Some("req-test-1"),
+        "the preflight is a normal response of the pipeline"
+    );
+    assert_eq!(harness.core.count(), 0);
+
+    // `cors` reflects `Access-Control-Request-Headers` only when the browser sent it.
+    let bare = harness
+        .call_headers(
+            "OPTIONS",
+            "/api/v1/admin/wallets",
+            &[
+                ("origin", "https://admin.example.com"),
+                ("access-control-request-method", "GET"),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(bare.status(), StatusCode::NO_CONTENT);
+    assert!(bare.headers().get("access-control-allow-headers").is_none());
+    assert_eq!(
+        header_of(&bare, "vary").as_deref(),
+        Some("Origin, Access-Control-Request-Headers")
+    );
+
+    // `cors` is app-level: an allowed preflight is answered for `/health` too (before routing).
+    let health = harness
+        .call_headers(
+            "OPTIONS",
+            "/health",
+            &[
+                ("origin", "https://admin.example.com"),
+                ("access-control-request-method", "GET"),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(health.status(), StatusCode::NO_CONTENT);
+
+    let disallowed = harness
+        .call_headers(
+            "OPTIONS",
+            "/api/v1/admin/wallets",
+            &[
+                ("origin", "https://evil.example.com"),
+                ("access-control-request-method", "GET"),
+            ],
+            None,
+        )
+        .await;
+    // `cors` calls `next()` for a disallowed origin; the protected router then applies its
+    // limiter and `requireSession` before any route resolution, so an unauthenticated
+    // non-preflight request is `401`, not the 404 of an unknown path.
+    assert_eq!(disallowed.status(), StatusCode::UNAUTHORIZED);
+    let body: Value = serde_json::from_slice(&test::read_body(disallowed).await).expect("json");
+    assert_eq!(body["code"], "AUTH_REQUIRED");
+}
+
+/// Express's `router` answers a known-path `OPTIONS` with `200`, a sorted `Allow` list,
+/// `text/plain` and `nosniff`; the auth router does it without a session, the protected router
+/// after `requireSession` and the mount read guard.
+#[ntex::test]
+async fn known_path_options_returns_the_sorted_allow_list() {
+    let harness = Harness::new(&[]).await;
+    let authorization = format!("Bearer {}", scoped(&["merchant:read"]));
+    let response = harness
+        .call_headers(
+            "OPTIONS",
+            "/api/v1/admin/wallets",
+            &[("authorization", authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header_of(&response, "allow").as_deref(), Some("GET, HEAD"));
+    assert_eq!(
+        header_of(&response, "content-type").as_deref(),
+        Some("text/plain")
+    );
+    assert_eq!(body_text(response).await, "GET, HEAD");
+
+    // The mount read guard runs before the automatic response.
+    let authorization = format!("Bearer {}", scoped(&["user:read"]));
+    let refused = harness
+        .call_headers(
+            "OPTIONS",
+            "/api/v1/admin/wallets",
+            &[("authorization", authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let body: Value = serde_json::from_slice(&test::read_body(refused).await).expect("json");
+    assert_eq!(body["code"], "EDGE_AUTHORITY_DENIED");
+
+    // The auth router has no session requirement and lists only POST.
+    let login = harness
+        .call_headers("OPTIONS", "/api/v1/admin/auth/login", &[], None)
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    assert_eq!(header_of(&login, "allow").as_deref(), Some("POST"));
+
+    // An unknown path has no layers, so the outer 404 handler answers.
+    let authorization = format!("Bearer {}", staff());
+    let unknown = harness
+        .call_headers(
+            "OPTIONS",
+            "/api/v1/admin/nope",
+            &[("authorization", authorization.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.core.count(), 0);
+}
+
+/// The protected router's `adminLimiter` + `requireSession` run before route resolution, so an
+/// unknown path without a session answers `401` (a scan cannot distinguish real paths).
+#[ntex::test]
+async fn unknown_protected_paths_require_a_session_before_the_404() {
+    let harness = Harness::new(&[]).await;
+    let anonymous = harness
+        .call("GET", "/api/v1/admin/nope", None, None, None)
+        .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let body: Value = serde_json::from_slice(&test::read_body(anonymous).await).expect("json");
+    assert_eq!(body["code"], "AUTH_REQUIRED");
+
+    let authenticated = harness
+        .call("GET", "/api/v1/admin/nope", Some(&staff()), None, None)
+        .await;
+    assert_eq!(authenticated.status(), StatusCode::NOT_FOUND);
+
+    // A sub-router that handles nothing calls `next()`, so the protected router still runs for an
+    // unknown `/auth/*` path: `401` without a session, `404` with one.
+    let auth = harness
+        .call("POST", "/api/v1/admin/auth/nope", None, None, None)
+        .await;
+    assert_eq!(auth.status(), StatusCode::UNAUTHORIZED);
+    let auth = harness
+        .call(
+            "POST",
+            "/api/v1/admin/auth/nope",
+            Some(&staff()),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(auth.status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.core.count(), 0);
+}
+
+/// `/health` is `app.get`: GET/HEAD are served, OPTIONS gets the app router's automatic
+/// `Allow: GET, HEAD`, and every other method falls through to the 404 handler.
+#[ntex::test]
+async fn only_get_and_head_serve_health() {
+    let harness = Harness::new(&[]).await;
+    for method in ["POST", "PUT", "DELETE", "PATCH"] {
+        let response = harness.call(method, "/health", None, None, None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
+    }
+    let options = harness.call("OPTIONS", "/health", None, None, None).await;
+    assert_eq!(options.status(), StatusCode::OK);
+    assert_eq!(header_of(&options, "allow").as_deref(), Some("GET, HEAD"));
+    assert_eq!(body_text(options).await, "GET, HEAD");
+    assert_eq!(harness.core.count(), 0);
+}
+
+#[ntex::test]
+async fn health_accepts_a_trailing_slash_like_express() {
+    let harness = Harness::new(&[]).await;
+    let response = harness.call("GET", "/health/", None, None, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&test::read_body(response).await).expect("json");
+    assert_eq!(body["status"], "ok");
+}
+
+/// `joinRequests.ts` builds its own `x-upload-*` set: unlike `forwardUpload`, it sends no
+/// `x-upload-filename` and keeps the stored name inside `x-upload-metadata.fileName`.
+#[ntex::test]
+async fn join_request_kyb_upload_matches_the_ts_header_set() {
+    let harness = Harness::new(&[]).await;
+    let id = "0192f6a0-1111-7111-8111-111111111111";
+    let body = multipart(
+        "edge",
+        &[("documentType", "PASSPORT")],
+        Some(("file", "passport.pdf", b"%PDF-1.7\nbody")),
+    );
+    let response = harness
+        .call(
+            "POST",
+            &format!("/api/v1/admin/join-requests/{id}/kyb-documents"),
+            Some(&staff()),
+            Some("multipart/form-data; boundary=edge"),
+            Some(body),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let core = harness.core.requests();
+    assert_eq!(
+        core[0].path,
+        format!("/internal/admin/join-requests/{id}/kyb-documents")
+    );
+    assert_eq!(core[0].headers.get("x-upload-filename"), None);
+    assert_eq!(
+        core[0].headers.get("x-upload-content-type"),
+        Some("application/pdf")
+    );
+    let metadata = core[0].headers.get("x-upload-metadata").expect("metadata");
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(metadata)
+        .expect("base64");
+    let metadata: Value = serde_json::from_slice(&decoded).expect("json");
+    assert_eq!(metadata["documentType"], "PASSPORT");
+    assert_eq!(metadata["fileName"], "passport.pdf");
+}
+
+/// The asynchronous system routes relay the core status (`relayStatus: true`): a queued backup
+/// policy is `202`, not a hard-coded `200`, and the legal-hold transition keeps its status too.
+#[ntex::test]
+async fn backup_policy_and_object_storage_legal_hold_relay_the_core_status() {
+    let harness = Harness::new(&[]).await;
+    harness
+        .core
+        .enqueue(202, json!({"approvalId":"a-1","state":"PENDING"}));
+    let (status, body) = harness
+        .json(
+            "PUT",
+            "/api/v1/admin/system/backups/policy",
+            Some(&staff()),
+            json!({
+                "fullCron": "0 * * * *",
+                "deltaCron": "*/5 * * * *",
+                "drillCron": "0 3 * * *",
+                "fullRetentionDays": 30,
+                "walRetentionDays": 7,
+                "alertLagSeconds": 3600
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["approvalId"], "a-1");
+
+    harness.core.enqueue(
+        202,
+        json!({"id":"0192f6a0-1111-7111-8111-111111111111","legalHold":true}),
+    );
+    let (status, body) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/object-storage/objects/0192f6a0-1111-7111-8111-111111111111/legal-hold",
+            Some(&staff()),
+            json!({"reason":"litigation hold requested by legal"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body["legalHold"], true);
+
+    let core = harness.core.requests();
+    assert_eq!(core[0].path, "/internal/admin/system/backups/policy");
+    assert_eq!(core[0].method, "PUT");
+    assert_eq!(
+        core[1].path,
+        "/internal/admin/object-storage/objects/0192f6a0-1111-7111-8111-111111111111/legal-hold"
+    );
+    let forwarded: Value = serde_json::from_slice(&core[1].body).expect("json");
+    assert_eq!(forwarded["reason"], "litigation hold requested by legal");
+}
+
+/// S-SEC-13: `POST /api/v1/admin/audit/client-export` exists on the TS edge and is called by the
+/// portal whenever a page copies or exports a record. It was missing from the Rust table and from
+/// the committed inventory; the guard is the broad staff write list (not only `security:read`)
+/// and core answers `201`.
+#[ntex::test]
+async fn client_export_audit_is_mounted_with_the_broad_staff_write_list() {
+    let harness = Harness::new(&[]).await;
+    harness.core.enqueue(201, json!({"id":"audit-1"}));
+    let body = json!({
+        "surface": "SUMMARY_COPY",
+        "entityType": "MERCHANT",
+        "entityId": "merchant-1",
+        "format": "COPY",
+        "recordCount": 3,
+        "checklist": ["SENSITIVE_DATA_REVIEWED"]
+    });
+    let (status, payload) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/audit/client-export",
+            Some(&scoped(&["merchant:read"])),
+            body.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(payload["id"], "audit-1");
+    let core = harness.core.requests();
+    assert_eq!(core[0].method, "POST");
+    assert_eq!(core[0].path, "/internal/admin/audit/client-export");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&core[0].body).expect("json"),
+        body
+    );
+
+    // A credential with no listed staff read/write authority is refused at the edge.
+    let (status, payload) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/audit/client-export",
+            Some(&scoped(&["user:write"])),
+            body,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(payload["code"], "EDGE_AUTHORITY_DENIED");
+    assert_eq!(harness.core.count(), 0);
+}

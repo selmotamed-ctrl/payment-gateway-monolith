@@ -39,6 +39,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use ntex::http::{Method, StatusCode};
@@ -48,9 +49,8 @@ use pg_domain_auth::Principal;
 use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use pg_objstore::{
-    decrypt_pgos1, gc_eligible_after_release, orphan_sweep_allowed, BlobListEntry, BlobStore,
-    BucketTier, FsBlobStore, KekKeyring, ObjectCryptoMetadata, RemoteMtlsBlobStore,
-    RemoteTlsConfig,
+    decrypt_pgos1, gc_eligible_after_release, orphan_sweep_allowed, BlobStore, BucketTier,
+    KekKeyring, ObjectCryptoMetadata,
 };
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
@@ -62,6 +62,7 @@ use crate::routes::admin_writes::settings::{
     audit_actor, body_object, js_len, write_audit_on, Issues,
 };
 use crate::routes::common::{json_body, json_ok, json_response};
+use crate::routes::object_store::BlobStoreUnavailable;
 use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
 
@@ -1531,96 +1532,13 @@ fn object_id_param(request: &HttpRequest) -> Result<Uuid, ApiError> {
 
 /* ------------------------------------------------------------------------------------ object store */
 
-/// The configured blob store (shared vault over mTLS, or the local filesystem store).
-enum Store {
-    Fs(Box<FsBlobStore>),
-    Remote(Box<RemoteMtlsBlobStore>),
-}
-
-impl Store {
-    async fn open() -> Result<Self, String> {
-        match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-            Ok(url) if !url.trim().is_empty() => {
-                let tls = RemoteTlsConfig {
-                    ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                    client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                    client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                    timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                        .ok()
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(30_000),
-                };
-                RemoteMtlsBlobStore::new(url.trim(), tls)
-                    .map(|store| Self::Remote(Box::new(store)))
-                    .map_err(|error| error.to_string())
-            }
-            _ => {
-                let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-                    .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-                FsBlobStore::new(root)
-                    .await
-                    .map(|store| Self::Fs(Box::new(store)))
-                    .map_err(|error| error.to_string())
-            }
-        }
-    }
-
-    async fn move_to_trash(
-        &self,
-        bucket: BucketTier,
-        key: &str,
-        day: Option<&str>,
-    ) -> Result<(), String> {
-        match self {
-            Self::Fs(store) => store
-                .move_to_trash(bucket, key, day)
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Remote(store) => store
-                .move_to_trash(bucket, key, day)
-                .await
-                .map_err(|error| error.to_string()),
-        }
-    }
-
-    async fn list(&self, bucket: BucketTier) -> Result<Vec<BlobListEntry>, String> {
-        match self {
-            Self::Fs(store) => store
-                .list(bucket, "")
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Remote(store) => store
-                .list(bucket, "")
-                .await
-                .map_err(|error| error.to_string()),
-        }
-    }
-
-    async fn purge_trash_older_than(&self, cutoff: &str) -> Result<u64, String> {
-        match self {
-            Self::Fs(store) => store
-                .purge_trash_older_than(cutoff)
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Remote(store) => store
-                .purge_trash_older_than(cutoff)
-                .await
-                .map_err(|error| error.to_string()),
-        }
-    }
-
-    async fn read_bytes(&self, bucket: BucketTier, key: &str) -> Result<Vec<u8>, String> {
-        match self {
-            Self::Fs(store) => store
-                .read_bytes(bucket, key)
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Remote(store) => store
-                .read_bytes(bucket, key)
-                .await
-                .map_err(|error| error.to_string()),
-        }
-    }
+/// The configured vault, selected by the one shared helper (`routes::object_store::plan`).
+///
+/// The maintenance jobs must never write to a core node's disk on a production or multi-node
+/// deployment: without a daemon URL the selection refuses and the job logs the refusal instead of
+/// trashing files a different node owns.
+async fn open_store() -> Result<Arc<dyn BlobStore>, BlobStoreUnavailable> {
+    crate::routes::object_store::configured_blob_store().await
 }
 
 fn storage_error(job: &str, reason: &str) -> ApiError {
@@ -1813,7 +1731,7 @@ async fn run_gc_batch(state: &AppState) -> Result<Value, ApiError> {
             release_gc_claim(state, id, claim).await;
             continue;
         };
-        let store = match Store::open().await {
+        let store = match open_store().await {
             Ok(store) => store,
             Err(error) => {
                 tracing::error!(object = %id, error = %error, "object-storage vault unavailable");
@@ -1871,9 +1789,9 @@ async fn run_blob_sweep(state: &AppState) -> Result<Value, ApiError> {
     );
     let plane = std::env::var("EXECUTION_PLANE").unwrap_or_else(|_| "LIVE".to_owned());
     let sweep_orphans = orphan_sweep_allowed(orphan_enabled, &plane);
-    let store = Store::open()
+    let store = open_store()
         .await
-        .map_err(|error| storage_error("sweep", &error))?;
+        .map_err(|error| storage_error("sweep", &error.to_string()))?;
     let mut trashed: Vec<String> = Vec::new();
     if sweep_orphans {
         for (tier, name) in [
@@ -1881,9 +1799,9 @@ async fn run_blob_sweep(state: &AppState) -> Result<Value, ApiError> {
             (BucketTier::Cold, "COLD"),
             (BucketTier::Quarantine, "QUARANTINE"),
         ] {
-            let files = match store.list(tier).await {
+            let files = match store.list(tier, "").await {
                 Ok(files) => files,
-                Err(error) => return Err(storage_error("sweep", &error)),
+                Err(error) => return Err(storage_error("sweep", &error.to_string())),
             };
             for file in files {
                 if file.mtime_ms > min_age_cutoff {
@@ -1926,7 +1844,7 @@ async fn run_blob_sweep(state: &AppState) -> Result<Value, ApiError> {
     let purged_trash_folders = store
         .purge_trash_older_than(&cutoff)
         .await
-        .map_err(|error| storage_error("sweep", &error))?;
+        .map_err(|error| storage_error("sweep", &error.to_string()))?;
     let mut result = serde_json::Map::new();
     result.insert("trashedOrphans".to_owned(), json!(trashed));
     result.insert("purgedTrashFolders".to_owned(), json!(purged_trash_folders));
@@ -1965,8 +1883,11 @@ async fn decrypt_object(row: &PgRow) -> Result<(), String> {
     let bucket_text: String = row.try_get("bucket").map_err(|e| e.to_string())?;
     let storage_key: String = row.try_get("storage_key").map_err(|e| e.to_string())?;
     let bucket = BucketTier::parse(&bucket_text).ok_or_else(|| "invalid bucket".to_owned())?;
-    let store = Store::open().await?;
-    let stream = store.read_bytes(bucket, &storage_key).await?;
+    let store = open_store().await.map_err(|error| error.to_string())?;
+    let stream = store
+        .read_bytes(bucket, &storage_key)
+        .await
+        .map_err(|error| error.to_string())?;
     let keyring_spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING")
         .map_err(|_| "OBJECT_STORAGE_KEK_KEYRING is not configured".to_owned())?;
     let active = std::env::var("OBJECT_STORAGE_ACTIVE_KEK_VERSION")

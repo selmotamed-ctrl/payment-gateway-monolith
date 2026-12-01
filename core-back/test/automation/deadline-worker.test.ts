@@ -255,7 +255,13 @@ describeDb("dispute deadlines (decision D1)", () => {
     });
     created.disputes.push(row.id);
     if (input.updatedDaysAgo !== undefined) {
-      await client.$executeRawUnsafe(`UPDATE disputes SET updated_at = $2 WHERE id = $1::uuid`, row.id, new Date(NOW.getTime() - input.updatedDaysAgo * 86_400_000));
+      // S-DB-09's BEFORE UPDATE trigger overwrites updated_at with the statement time; the
+      // evidence-window fixture needs the historical value, so disable user triggers for this
+      // test-only update inside one transaction.
+      await client.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe("SET LOCAL session_replication_role = replica");
+        await tx.$executeRawUnsafe(`UPDATE disputes SET updated_at = $2 WHERE id = $1::uuid`, row.id, new Date(NOW.getTime() - input.updatedDaysAgo! * 86_400_000));
+      });
     }
     return { id: row.id, reference: row.externalDisputeRef };
   };

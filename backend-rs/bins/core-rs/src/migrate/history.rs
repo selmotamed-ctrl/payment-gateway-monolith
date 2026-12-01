@@ -436,8 +436,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            52,
-            "52 migrations imported (51 Prisma-derived + the Rust-only retention purge)"
+            53,
+            "53 migrations imported (52 Prisma-derived + the Rust-only retention purge)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -445,7 +445,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261130120000_incident_array_not_null")
+            Some("20261130140000_db_integrity_hardening")
         );
         let mut names = history.names();
         let sorted = {

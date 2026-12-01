@@ -37,7 +37,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -65,7 +65,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -93,7 +93,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -121,7 +121,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -149,7 +149,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -174,7 +174,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -202,7 +202,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -227,7 +227,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
@@ -252,14 +252,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1206 /internal/admin/academy"
+      "core-back/api/internal/admin.ts:1207 /internal/admin/academy"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/access-tokens",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1137,
+    "line": 1135,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -280,14 +280,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/access-tokens/summary",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1183,
+    "line": 1181,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -308,14 +308,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/adjustments",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18134,
+    "line": 18205,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -344,7 +344,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/adjustments",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18408,
+    "line": 18479,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -373,7 +373,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/adjustments/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18372,
+    "line": 18443,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -402,7 +402,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/adjustments/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18198,
+    "line": 18269,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -431,7 +431,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/adjustments/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18333,
+    "line": 18404,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -460,7 +460,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/adjustments/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18338,
+    "line": 18409,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -491,7 +491,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/cases",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8202,
+    "line": 8273,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -518,7 +518,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/cases/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8361,
+    "line": 8432,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -547,7 +547,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/cases/:id/evidence",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8467,
+    "line": 8538,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -575,7 +575,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/cases/:id/evidence",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8495,
+    "line": 8566,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -605,7 +605,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/cases/:id/evidence/:evidenceId/content",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8574,
+    "line": 8645,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -634,7 +634,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/cases/:id/propose",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8431,
+    "line": 8502,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -663,7 +663,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/cases/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8234,
+    "line": 8305,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -690,7 +690,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/cases/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8321,
+    "line": 8392,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -714,7 +714,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/cases/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8326,
+    "line": 8397,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -743,7 +743,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/filing-adapters",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20728,
+    "line": 20799,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -767,7 +767,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/filing-adapters",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20754,
+    "line": 20825,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -796,7 +796,7 @@
     "method": "DELETE",
     "fullPath": "/internal/admin/aml/filing-adapters/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20861,
+    "line": 20932,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -825,7 +825,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/aml/filing-adapters/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20816,
+    "line": 20887,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -854,7 +854,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/matches/:id/disposition",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8014,
+    "line": 8085,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -881,7 +881,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/report-context-catalog",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9495,
+    "line": 9566,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -905,7 +905,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/report-schema-defaults",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10127,
+    "line": 10198,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -932,7 +932,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/aml/report-schema-defaults",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10137,
+    "line": 10208,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -959,7 +959,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/report-schemas",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9136,
+    "line": 9207,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -986,7 +986,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9776,
+    "line": 9847,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1015,7 +1015,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/report-schemas/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9145,
+    "line": 9216,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1042,7 +1042,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/aml/report-schemas/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9263,
+    "line": 9334,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1069,7 +1069,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/clone",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9365,
+    "line": 9436,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1096,7 +1096,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/code-lists/preview",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9558,
+    "line": 9629,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1123,7 +1123,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/compile",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9875,
+    "line": 9946,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1152,7 +1152,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/promote",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9939,
+    "line": 10010,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1179,7 +1179,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/sample-context",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9500,
+    "line": 9571,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1206,7 +1206,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/simulate",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9906,
+    "line": 9977,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1233,7 +1233,7 @@
     "method": "DELETE",
     "fullPath": "/internal/admin/aml/report-schemas/:id/template",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9652,
+    "line": 9723,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1262,7 +1262,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/report-schemas/:id/template",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9682,
+    "line": 9753,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1291,7 +1291,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/aml/report-schemas/:id/template",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9706,
+    "line": 9777,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1320,7 +1320,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/template/analyze",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9586,
+    "line": 9657,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1347,7 +1347,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/template/upload",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9599,
+    "line": 9670,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1376,7 +1376,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/validate",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9469,
+    "line": 9540,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1403,7 +1403,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/:id/workbook/preview",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9758,
+    "line": 9829,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1430,7 +1430,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/report-schemas/validate",
     "file": "core-back/api/internal/admin.ts",
-    "line": 9443,
+    "line": 9514,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1457,7 +1457,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reporting-rules",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8857,
+    "line": 8928,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1481,7 +1481,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reporting-rules",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8863,
+    "line": 8934,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1510,7 +1510,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reporting-rules/:id/promote",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8918,
+    "line": 8989,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1539,7 +1539,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reporting-rules/:id/schema-bindings",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10006,
+    "line": 10077,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1566,7 +1566,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/aml/reporting-rules/:id/schema-bindings",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10017,
+    "line": 10088,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1593,7 +1593,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10569,
+    "line": 10640,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1620,7 +1620,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reports",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10787,
+    "line": 10858,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1647,7 +1647,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10750,
+    "line": 10821,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1674,7 +1674,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reports/:id/acknowledge",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10871,
+    "line": 10942,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1701,7 +1701,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reports/:id/file",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20894,
+    "line": 20965,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1730,7 +1730,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reports/:id/generate-output",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10321,
+    "line": 10392,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1757,7 +1757,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/:id/outputs/:format/download",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10376,
+    "line": 10447,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1786,7 +1786,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/:id/payload",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10220,
+    "line": 10291,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1813,7 +1813,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/aml/reports/:id/payload",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10250,
+    "line": 10321,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1840,7 +1840,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reports/:id/request-approval",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10442,
+    "line": 10513,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1869,7 +1869,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/:id/requirements",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10082,
+    "line": 10153,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1896,7 +1896,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/:id/submissions",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20887,
+    "line": 20958,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1923,7 +1923,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/reports/:id/submit",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10825,
+    "line": 10896,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1952,7 +1952,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10619,
+    "line": 10690,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -1979,7 +1979,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10711,
+    "line": 10782,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2003,7 +2003,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/reports/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 10716,
+    "line": 10787,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2032,7 +2032,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/rules",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8601,
+    "line": 8672,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2059,7 +2059,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/aml/rules",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8755,
+    "line": 8826,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2086,7 +2086,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/rules/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8841,
+    "line": 8912,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2113,7 +2113,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/rules/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8641,
+    "line": 8712,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2140,7 +2140,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/rules/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8716,
+    "line": 8787,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2164,7 +2164,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/rules/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 8721,
+    "line": 8792,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2193,7 +2193,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/screenings",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7733,
+    "line": 7804,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2220,7 +2220,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/screenings/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7864,
+    "line": 7935,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2247,7 +2247,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/screenings/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7756,
+    "line": 7827,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2274,7 +2274,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/screenings/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7826,
+    "line": 7897,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2298,7 +2298,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/aml/screenings/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7831,
+    "line": 7902,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2327,7 +2327,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/applications",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 740,
+    "line": 752,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2348,14 +2348,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/applications/:id",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 827,
+    "line": 839,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2378,14 +2378,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "PATCH",
     "fullPath": "/internal/admin/applications/:id",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 887,
+    "line": 885,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2408,14 +2408,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/applications/:id/tokens/:tokenId/revoke",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1051,
+    "line": 1049,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2440,14 +2440,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/applications/summary",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 777,
+    "line": 789,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2468,14 +2468,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/approvals",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6892,
+    "line": 6963,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2504,7 +2504,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/approvals/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7110,
+    "line": 7181,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2535,7 +2535,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/approvals/:id/approve",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7166,
+    "line": 7237,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2566,7 +2566,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/approvals/:id/extend-emergency",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7620,
+    "line": 7691,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2597,7 +2597,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/approvals/:id/reject",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7368,
+    "line": 7439,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2628,7 +2628,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/approvals/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6951,
+    "line": 7022,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2657,7 +2657,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/approvals/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7070,
+    "line": 7141,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2684,7 +2684,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/approvals/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 7075,
+    "line": 7146,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2715,7 +2715,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/assets",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16841,
+    "line": 16912,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2742,7 +2742,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/assets",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16857,
+    "line": 16928,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2771,7 +2771,7 @@
     "method": "DELETE",
     "fullPath": "/internal/admin/assets/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17011,
+    "line": 17082,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2802,7 +2802,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/assets/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16847,
+    "line": 16918,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2831,7 +2831,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/assets/:id/content",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16982,
+    "line": 17053,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2862,7 +2862,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/assets/upload",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16901,
+    "line": 16972,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2913,14 +2913,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1203 /internal/admin"
+      "core-back/api/internal/admin.ts:1204 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/attempts/:id/inquire",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12797,
+    "line": 12868,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2949,7 +2949,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/audit-logs",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20005,
+    "line": 20076,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -2978,7 +2978,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/audit-logs/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20184,
+    "line": 20255,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3009,7 +3009,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/audit-logs/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20056,
+    "line": 20127,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3038,7 +3038,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/audit-logs/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20147,
+    "line": 20218,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3065,7 +3065,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/audit-logs/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20152,
+    "line": 20223,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3094,9 +3094,40 @@
   },
   {
     "method": "POST",
+    "fullPath": "/internal/admin/audit/client-export",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 1583,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "requireAuthorities",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "requireAuthorities",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
     "fullPath": "/internal/admin/auth/accept-invitation",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1126,
+    "line": 1127,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -3119,7 +3150,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/auth/login",
     "file": "core-back/api/internal/admin.ts",
-    "line": 907,
+    "line": 908,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -3142,7 +3173,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/auth/logout",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1196,
+    "line": 1197,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3169,7 +3200,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/auth/me",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1104,
+    "line": 1105,
     "guards": [
       "mtlsGuard",
       "requireAuthentication"
@@ -3191,7 +3222,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/auth/mfa",
     "file": "core-back/api/internal/admin.ts",
-    "line": 965,
+    "line": 966,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -3214,7 +3245,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/auth/mfa/resend",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1008,
+    "line": 1009,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -3237,7 +3268,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/auth/password/forgot",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1069,
+    "line": 1070,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -3260,7 +3291,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/auth/password/reset",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1075,
+    "line": 1076,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -3283,7 +3314,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/cashouts",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18505,
+    "line": 18576,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3312,7 +3343,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/cashouts/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18670,
+    "line": 18741,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3341,7 +3372,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/cashouts/:id/process",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18698,
+    "line": 18769,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3372,7 +3403,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/cashouts/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18534,
+    "line": 18605,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3401,7 +3432,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/cashouts/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18632,
+    "line": 18703,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3430,7 +3461,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/cashouts/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18637,
+    "line": 18708,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3461,7 +3492,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/commission-profiles",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18758,
+    "line": 18829,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3488,7 +3519,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/commission-profiles",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18808,
+    "line": 18879,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3517,7 +3548,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/commission-profiles/:id/expire",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18895,
+    "line": 18966,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3546,7 +3577,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/commission-profiles/:id/history",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18872,
+    "line": 18943,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3577,7 +3608,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/commission-profiles/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18776,
+    "line": 18847,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3604,7 +3635,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/credential-sets",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13802,
+    "line": 13873,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3633,7 +3664,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/credential-sets",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13861,
+    "line": 13932,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3662,7 +3693,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/credential-sets/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13837,
+    "line": 13908,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3691,7 +3722,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/credential-sets/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13931,
+    "line": 14002,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3720,7 +3751,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/credential-sets/:id/revoke",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14035,
+    "line": 14106,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3749,7 +3780,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/credential-sets/:id/verify",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13991,
+    "line": 14062,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3780,7 +3811,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/disputes",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17583,
+    "line": 17654,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3809,7 +3840,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/disputes",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18050,
+    "line": 18121,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3840,7 +3871,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/disputes/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17802,
+    "line": 17873,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3869,7 +3900,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/disputes/:id/attachments",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17924,
+    "line": 17995,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3899,7 +3930,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/disputes/:id/attachments",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17937,
+    "line": 18008,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3931,7 +3962,7 @@
     "method": "DELETE",
     "fullPath": "/internal/admin/disputes/:id/attachments/:attachmentId",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18028,
+    "line": 18099,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3962,7 +3993,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/disputes/:id/attachments/:attachmentId/content",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18001,
+    "line": 18072,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -3993,7 +4024,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/disputes/:id/evidence",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17848,
+    "line": 17919,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4022,7 +4053,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/disputes/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17643,
+    "line": 17714,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4051,7 +4082,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/disputes/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17763,
+    "line": 17834,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4080,7 +4111,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/disputes/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17768,
+    "line": 17839,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4132,7 +4163,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4162,7 +4193,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4190,7 +4221,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4220,7 +4251,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4248,7 +4279,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4278,7 +4309,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4308,14 +4339,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/finance/invariant-check",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19717,
+    "line": 19788,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4342,7 +4373,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/finance/invariant-check/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19722,
+    "line": 19793,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4394,7 +4425,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4422,7 +4453,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4450,7 +4481,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
@@ -4478,14 +4509,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1202 /internal/admin"
+      "core-back/api/internal/admin.ts:1203 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/finance/liquidity",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19625,
+    "line": 19696,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4514,7 +4545,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/finance/liquidity/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19630,
+    "line": 19701,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4545,7 +4576,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/finance/profitability",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19340,
+    "line": 19411,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4574,7 +4605,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/finance/profitability/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19345,
+    "line": 19416,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4605,7 +4636,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/finance/route-caps",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19383,
+    "line": 19454,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4632,7 +4663,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateway-inquiries",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11868,
+    "line": 11939,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4661,7 +4692,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateway-inquiries/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11979,
+    "line": 12050,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4692,7 +4723,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateway-inquiries/:id/cancel",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11998,
+    "line": 12069,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4723,7 +4754,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateway-inquiries/:id/retry",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12097,
+    "line": 12168,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4754,7 +4785,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateway-inquiries/:id/run-now",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12051,
+    "line": 12122,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4785,7 +4816,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateway-inquiries/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11947,
+    "line": 12018,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4812,7 +4843,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateway-inquiries/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11952,
+    "line": 12023,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4843,7 +4874,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateway-versions/:vid",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14141,
+    "line": 14212,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4872,7 +4903,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/auth",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14478,
+    "line": 14549,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4901,7 +4932,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/channels",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14832,
+    "line": 14903,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4930,7 +4961,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateway-versions/:vid/clone",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13396,
+    "line": 13467,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4961,7 +4992,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/crypto-profiles",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14559,
+    "line": 14630,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -4990,7 +5021,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateway-versions/:vid/dry-run",
     "file": "core-back/api/internal/admin.ts",
-    "line": 15018,
+    "line": 15089,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5019,7 +5050,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/environments",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14439,
+    "line": 14510,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5048,7 +5079,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/error-maps",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14962,
+    "line": 15033,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5077,7 +5108,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/flows",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14823,
+    "line": 14894,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5106,7 +5137,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/rollback-version",
     "file": "core-back/api/internal/admin.ts",
-    "line": 15823,
+    "line": 15894,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5135,7 +5166,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateway-versions/:vid/run-suite",
     "file": "core-back/api/internal/admin.ts",
-    "line": 15079,
+    "line": 15150,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5164,7 +5195,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/settings",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14522,
+    "line": 14593,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5193,7 +5224,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/gateway-versions/:vid/status-rules",
     "file": "core-back/api/internal/admin.ts",
-    "line": 14909,
+    "line": 14980,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5222,7 +5253,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateway-versions/:vid/submit-approval",
     "file": "core-back/api/internal/admin.ts",
-    "line": 15129,
+    "line": 15200,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5253,7 +5284,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateways",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13006,
+    "line": 13077,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5282,7 +5313,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateways",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13266,
+    "line": 13337,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5311,7 +5342,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateways/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13221,
+    "line": 13292,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5340,7 +5371,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/gateways/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13298,
+    "line": 13369,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5390,14 +5421,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1203 /internal/admin"
+      "core-back/api/internal/admin.ts:1204 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/gateways/:id/rollback",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13699,
+    "line": 13770,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5428,7 +5459,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateways/:id/versions",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13336,
+    "line": 13407,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5457,7 +5488,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateways/:id/versions",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13346,
+    "line": 13417,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5488,7 +5519,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateways/ai-transcript",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12889,
+    "line": 12960,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5517,7 +5548,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateways/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13064,
+    "line": 13135,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5546,7 +5577,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateways/spec-import",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12939,
+    "line": 13010,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5577,7 +5608,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/gateways/spec-verify",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12932,
+    "line": 13003,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5606,7 +5637,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateways/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13183,
+    "line": 13254,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5633,7 +5664,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/gateways/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 13188,
+    "line": 13259,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5664,7 +5695,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/health",
     "file": "core-back/api/internal/admin.ts",
-    "line": 245,
+    "line": 246,
     "guards": [
       "mtlsGuard"
     ],
@@ -5705,7 +5736,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1203 /internal/admin"
+      "core-back/api/internal/admin.ts:1204 /internal/admin"
     ]
   },
   {
@@ -5733,14 +5764,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1203 /internal/admin"
+      "core-back/api/internal/admin.ts:1204 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/incidents",
     "file": "core-back/api/internal/admin.ts",
-    "line": 21256,
+    "line": 21327,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -5766,352 +5797,6 @@
   {
     "method": "POST",
     "fullPath": "/internal/admin/incidents",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21280,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.post",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "GET",
-    "fullPath": "/internal/admin/incidents/:id",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21313,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.get",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "PATCH",
-    "fullPath": "/internal/admin/incidents/:id",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21321,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.patch",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "POST",
-    "fullPath": "/internal/admin/incidents/:id/actions",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21460,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.post",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "PATCH",
-    "fullPath": "/internal/admin/incidents/:id/actions/:actionId",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21475,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.patch",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "POST",
-    "fullPath": "/internal/admin/incidents/:id/communications",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21524,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.post",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "POST",
-    "fullPath": "/internal/admin/incidents/:id/links",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21497,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.post",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "DELETE",
-    "fullPath": "/internal/admin/incidents/:id/links/:linkId",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21512,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.delete",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "POST",
-    "fullPath": "/internal/admin/incidents/:id/report",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21546,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.post",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "POST",
-    "fullPath": "/internal/admin/incidents/:id/responders",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21421,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.post",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "PATCH",
-    "fullPath": "/internal/admin/incidents/:id/responders/:responderId",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21439,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.patch",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "POST",
-    "fullPath": "/internal/admin/incidents/:id/timeline",
-    "file": "core-back/api/internal/admin.ts",
-    "line": 21404,
-    "guards": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal",
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "bodyLimit": "json",
-    "tsOrigin": "adminInternalRouter.post",
-    "jsonLimitBytes": 1048576,
-    "guardsWindow": [
-      "makerChecker",
-      "validate(zod)"
-    ],
-    "guardsInherited": [
-      "mtlsGuard",
-      "requireAuthentication",
-      "requireStaffPrincipal"
-    ],
-    "mountChain": [
-      "core-back/index.ts:166 /internal",
-      "core-back/api/index.ts:15 /internal/admin"
-    ]
-  },
-  {
-    "method": "POST",
-    "fullPath": "/internal/admin/incidents/:id/transition",
     "file": "core-back/api/internal/admin.ts",
     "line": 21351,
     "guards": [
@@ -6140,9 +5825,355 @@
   },
   {
     "method": "GET",
+    "fullPath": "/internal/admin/incidents/:id",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21384,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.get",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "fullPath": "/internal/admin/incidents/:id",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21392,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.patch",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "fullPath": "/internal/admin/incidents/:id/actions",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21531,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "fullPath": "/internal/admin/incidents/:id/actions/:actionId",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21546,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.patch",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "fullPath": "/internal/admin/incidents/:id/communications",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21595,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "fullPath": "/internal/admin/incidents/:id/links",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21568,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "fullPath": "/internal/admin/incidents/:id/links/:linkId",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21583,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.delete",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "fullPath": "/internal/admin/incidents/:id/report",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21617,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "fullPath": "/internal/admin/incidents/:id/responders",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21492,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "fullPath": "/internal/admin/incidents/:id/responders/:responderId",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21510,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.patch",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "fullPath": "/internal/admin/incidents/:id/timeline",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21475,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "fullPath": "/internal/admin/incidents/:id/transition",
+    "file": "core-back/api/internal/admin.ts",
+    "line": 21422,
+    "guards": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal",
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "bodyLimit": "json",
+    "tsOrigin": "adminInternalRouter.post",
+    "jsonLimitBytes": 1048576,
+    "guardsWindow": [
+      "makerChecker",
+      "validate(zod)"
+    ],
+    "guardsInherited": [
+      "mtlsGuard",
+      "requireAuthentication",
+      "requireStaffPrincipal"
+    ],
+    "mountChain": [
+      "core-back/index.ts:166 /internal",
+      "core-back/api/index.ts:15 /internal/admin"
+    ]
+  },
+  {
+    "method": "GET",
     "fullPath": "/internal/admin/incidents/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 21218,
+    "line": 21289,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6169,7 +6200,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/incidents/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 21191,
+    "line": 21262,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6198,7 +6229,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/join-requests",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2663,
+    "line": 2734,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6227,7 +6258,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/join-requests/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2824,
+    "line": 2895,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6256,7 +6287,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/assign",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3700,
+    "line": 3771,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6285,7 +6316,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/beneficial-owners",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3077,
+    "line": 3148,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6316,7 +6347,7 @@
     "method": "DELETE",
     "fullPath": "/internal/admin/join-requests/:id/beneficial-owners/:ownerId",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3181,
+    "line": 3252,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6347,7 +6378,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/join-requests/:id/beneficial-owners/:ownerId",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3116,
+    "line": 3187,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6378,7 +6409,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/join-requests/:id/checklist",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3624,
+    "line": 3695,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6409,7 +6440,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/decide",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3760,
+    "line": 3831,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6438,7 +6469,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/kyb-documents",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3231,
+    "line": 3302,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6470,7 +6501,7 @@
     "method": "DELETE",
     "fullPath": "/internal/admin/join-requests/:id/kyb-documents/:docId",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3367,
+    "line": 3438,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6501,7 +6532,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/join-requests/:id/profile",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3038,
+    "line": 3109,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6532,7 +6563,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/request-info",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3715,
+    "line": 3786,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6563,7 +6594,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/screening/retry",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3667,
+    "line": 3738,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6594,7 +6625,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/submit",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3468,
+    "line": 3539,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6625,7 +6656,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/:id/withdraw",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3578,
+    "line": 3649,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6656,7 +6687,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/join-requests/admin-assisted",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2831,
+    "line": 2902,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6687,7 +6718,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/join-requests/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2685,
+    "line": 2756,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6716,7 +6747,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/join-requests/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2794,
+    "line": 2865,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6743,7 +6774,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/join-requests/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2799,
+    "line": 2870,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6772,7 +6803,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/kyb-documents",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3939,
+    "line": 4010,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6801,7 +6832,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/kyb-documents/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 4300,
+    "line": 4371,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6830,7 +6861,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/kyb-documents/:id/content",
     "file": "core-back/api/internal/admin.ts",
-    "line": 3418,
+    "line": 3489,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6861,7 +6892,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/kyb-documents/:id/request-replacement",
     "file": "core-back/api/internal/admin.ts",
-    "line": 4511,
+    "line": 4582,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6892,7 +6923,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/kyb-documents/:id/request-revalidation",
     "file": "core-back/api/internal/admin.ts",
-    "line": 4595,
+    "line": 4666,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6923,7 +6954,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/kyb-documents/:id/review",
     "file": "core-back/api/internal/admin.ts",
-    "line": 4378,
+    "line": 4449,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6954,7 +6985,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/kyb-documents/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 4092,
+    "line": 4163,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -6983,7 +7014,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/kyb-documents/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 4271,
+    "line": 4342,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7010,7 +7041,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/kyb-documents/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 4276,
+    "line": 4347,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7039,7 +7070,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5253,
+    "line": 5324,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7068,7 +7099,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5597,
+    "line": 5668,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7097,7 +7128,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/adjustments",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6150,
+    "line": 6221,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7126,7 +7157,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/applications",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5905,
+    "line": 5976,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7155,7 +7186,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/audit-events",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6246,
+    "line": 6317,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7184,7 +7215,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/beneficial-owners",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1545,
+    "line": 1543,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7207,14 +7238,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/merchants/:id/beneficial-owners",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1558,
+    "line": 1556,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7239,14 +7270,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "DELETE",
     "fullPath": "/internal/admin/merchants/:id/beneficial-owners/:ownerId",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1660,
+    "line": 1658,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7271,14 +7302,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "PATCH",
     "fullPath": "/internal/admin/merchants/:id/beneficial-owners/:ownerId",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1601,
+    "line": 1599,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7303,14 +7334,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/cashouts",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6038,
+    "line": 6109,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7339,7 +7370,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/merchants/:id/close",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6725,
+    "line": 6796,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7370,7 +7401,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/merchants/:id/descriptive",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6434,
+    "line": 6505,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7401,7 +7432,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/detail-changes",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6850,
+    "line": 6921,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7432,7 +7463,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/disputes",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6092,
+    "line": 6163,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7461,7 +7492,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/notifications",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6209,
+    "line": 6280,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7490,7 +7521,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/pending-changes",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6790,
+    "line": 6861,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7519,7 +7550,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/merchants/:id/pending-changes/:approvalId/withdraw",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6816,
+    "line": 6887,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7550,7 +7581,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/merchants/:id/propose-edit",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6491,
+    "line": 6562,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7581,7 +7612,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/merchants/:id/reinstate",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6681,
+    "line": 6752,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7612,7 +7643,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/merchants/:id/revalidations",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1705,
+    "line": 1703,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7637,14 +7668,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/stats",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6303,
+    "line": 6374,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7673,7 +7704,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5522,
+    "line": 5593,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7702,7 +7733,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/merchants/:id/suspend",
     "file": "core-back/api/internal/admin.ts",
-    "line": 6547,
+    "line": 6618,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7733,7 +7764,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/transactions",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5792,
+    "line": 5863,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7762,7 +7793,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/:id/wallets",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5969,
+    "line": 6040,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7791,7 +7822,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5346,
+    "line": 5417,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7820,7 +7851,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5492,
+    "line": 5563,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7847,7 +7878,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/merchants/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 5497,
+    "line": 5568,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -7897,7 +7928,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:21578 /internal/admin/object-storage"
+      "core-back/api/internal/admin.ts:21649 /internal/admin/object-storage"
     ]
   },
   {
@@ -7925,7 +7956,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:21578 /internal/admin/object-storage"
+      "core-back/api/internal/admin.ts:21649 /internal/admin/object-storage"
     ]
   },
   {
@@ -7953,7 +7984,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:21578 /internal/admin/object-storage"
+      "core-back/api/internal/admin.ts:21649 /internal/admin/object-storage"
     ]
   },
   {
@@ -7981,7 +8012,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:21578 /internal/admin/object-storage"
+      "core-back/api/internal/admin.ts:21649 /internal/admin/object-storage"
     ]
   },
   {
@@ -8009,7 +8040,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:21578 /internal/admin/object-storage"
+      "core-back/api/internal/admin.ts:21649 /internal/admin/object-storage"
     ]
   },
   {
@@ -8037,7 +8068,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:21578 /internal/admin/object-storage"
+      "core-back/api/internal/admin.ts:21649 /internal/admin/object-storage"
     ]
   },
   {
@@ -8062,14 +8093,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:21578 /internal/admin/object-storage"
+      "core-back/api/internal/admin.ts:21649 /internal/admin/object-storage"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/operator-cases",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11640,
+    "line": 11711,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8098,7 +8129,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/operator-cases/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12174,
+    "line": 12245,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8127,7 +8158,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/operator-cases/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12513,
+    "line": 12584,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8156,7 +8187,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/operator-cases/:id/acknowledge",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12595,
+    "line": 12666,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8187,7 +8218,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/operator-cases/:id/resolve",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12641,
+    "line": 12712,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8216,7 +8247,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/operator-cases/bulk-assign",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12343,
+    "line": 12414,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8245,7 +8276,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/operator-cases/bulk-inquire",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12220,
+    "line": 12291,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8276,7 +8307,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/operator-cases/bulk-state",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12433,
+    "line": 12504,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8305,7 +8336,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/operator-cases/catalog",
     "file": "core-back/api/internal/admin.ts",
-    "line": 12154,
+    "line": 12225,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8332,7 +8363,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/operator-cases/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11693,
+    "line": 11764,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8361,7 +8392,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/operator-cases/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11829,
+    "line": 11900,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8388,7 +8419,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/operator-cases/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 11834,
+    "line": 11905,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8419,7 +8450,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/options/:kind",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1552,
+    "line": 1623,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8448,7 +8479,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/payment-links",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1242,
+    "line": 1240,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8469,14 +8500,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/payment-links/:id/state",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1271,
+    "line": 1269,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8501,14 +8532,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/pos-terminals",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1359,
+    "line": 1357,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8529,14 +8560,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/pos-terminals/:id/status",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 1386,
+    "line": 1384,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8561,14 +8592,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/rails",
     "file": "core-back/api/internal/admin.ts",
-    "line": 15854,
+    "line": 15925,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8597,7 +8628,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/rails",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16066,
+    "line": 16137,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8626,7 +8657,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/rails/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16056,
+    "line": 16127,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8655,7 +8686,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/rails/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16118,
+    "line": 16189,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8684,7 +8715,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/rails/:id/fields",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16214,
+    "line": 16285,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8713,7 +8744,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/rails/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 15910,
+    "line": 15981,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8742,7 +8773,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/rails/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16017,
+    "line": 16088,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8769,7 +8800,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/rails/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16022,
+    "line": 16093,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8800,7 +8831,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/reconciliation/runs",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17258,
+    "line": 17329,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8829,7 +8860,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/reconciliation/runs/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17370,
+    "line": 17441,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8858,7 +8889,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/reconciliation/runs/:id/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17464,
+    "line": 17535,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8887,7 +8918,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/reconciliation/runs/:id/statement",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17426,
+    "line": 17497,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8918,7 +8949,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/reconciliation/sources",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17077,
+    "line": 17148,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8947,7 +8978,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/reconciliation/sources",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17092,
+    "line": 17163,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -8976,7 +9007,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/reconciliation/sources/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17126,
+    "line": 17197,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -9005,7 +9036,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/reconciliation/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17329,
+    "line": 17400,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -9032,7 +9063,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/reconciliation/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17334,
+    "line": 17405,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -9063,7 +9094,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/reconciliation/upload",
     "file": "core-back/api/internal/admin.ts",
-    "line": 17530,
+    "line": 17601,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -9114,7 +9145,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9144,7 +9175,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9174,7 +9205,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9199,7 +9230,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9224,7 +9255,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9252,7 +9283,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9277,7 +9308,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9307,7 +9338,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9335,7 +9366,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9365,7 +9396,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9395,7 +9426,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9425,7 +9456,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9453,7 +9484,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9483,7 +9514,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9513,7 +9544,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9543,7 +9574,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9571,7 +9602,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9601,7 +9632,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9629,7 +9660,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9659,7 +9690,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9689,7 +9720,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9719,7 +9750,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9749,7 +9780,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9779,7 +9810,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9809,7 +9840,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9839,7 +9870,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9869,7 +9900,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9897,7 +9928,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9927,7 +9958,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9957,7 +9988,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
@@ -9985,14 +10016,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1205 /internal/admin"
+      "core-back/api/internal/admin.ts:1206 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/routes",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16299,
+    "line": 16370,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10021,7 +10052,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/routes",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16477,
+    "line": 16548,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10050,7 +10081,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/routes/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16467,
+    "line": 16538,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10079,7 +10110,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/routes/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16519,
+    "line": 16590,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10108,7 +10139,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/routes/:id/health",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16584,
+    "line": 16655,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10137,7 +10168,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/routes/:id/health/override",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16702,
+    "line": 16773,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10168,7 +10199,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/routes/:id/health/override/clear",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16755,
+    "line": 16826,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10199,7 +10230,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/routes/:id/health/probe",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16638,
+    "line": 16709,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10228,7 +10259,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/routes/:id/state",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16806,
+    "line": 16877,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10257,7 +10288,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/routes/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16338,
+    "line": 16409,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10286,7 +10317,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/routes/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16427,
+    "line": 16498,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10313,7 +10344,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/routes/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 16432,
+    "line": 16503,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10344,7 +10375,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/search",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1226,
+    "line": 1227,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10375,7 +10406,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20221,
+    "line": 20292,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10402,7 +10433,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/settings",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20582,
+    "line": 20653,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10431,7 +10462,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/checkout-support",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19792,
+    "line": 19863,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10458,7 +10489,7 @@
     "method": "PUT",
     "fullPath": "/internal/admin/settings/checkout-support",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19887,
+    "line": 19958,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10487,7 +10518,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/checkout-support/history",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19806,
+    "line": 19877,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10514,7 +10545,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/checkout-support/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19853,
+    "line": 19924,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10541,7 +10572,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/checkout-support/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19858,
+    "line": 19929,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10572,7 +10603,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/communication/status",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20227,
+    "line": 20298,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10599,7 +10630,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/settings/communication/test-email",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20251,
+    "line": 20322,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10630,7 +10661,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/settings/communication/test-sms",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20273,
+    "line": 20344,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10661,7 +10692,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20477,
+    "line": 20548,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10713,7 +10744,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -10743,14 +10774,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/settings/restore-apply",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20377,
+    "line": 20448,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10779,7 +10810,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/settings/restore-preview",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20295,
+    "line": 20366,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10808,7 +10839,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20543,
+    "line": 20614,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10835,7 +10866,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/settings/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 20548,
+    "line": 20619,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10866,7 +10897,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/stats/export-audit",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1521,
+    "line": 1522,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10897,7 +10928,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/stats/overview",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1306,
+    "line": 1307,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10926,7 +10957,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/stats/recent-activity",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1270,
+    "line": 1271,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -10955,7 +10986,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/stats/recent-activity/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1277,
+    "line": 1278,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11007,7 +11038,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -11035,7 +11066,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1200 /internal/admin/system/backups"
+      "core-back/api/internal/admin.ts:1201 /internal/admin/system/backups"
     ]
   },
   {
@@ -11067,7 +11098,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1200 /internal/admin/system/backups"
+      "core-back/api/internal/admin.ts:1201 /internal/admin/system/backups"
     ]
   },
   {
@@ -11095,7 +11126,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1200 /internal/admin/system/backups"
+      "core-back/api/internal/admin.ts:1201 /internal/admin/system/backups"
     ]
   },
   {
@@ -11127,7 +11158,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1200 /internal/admin/system/backups"
+      "core-back/api/internal/admin.ts:1201 /internal/admin/system/backups"
     ]
   },
   {
@@ -11159,7 +11190,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1200 /internal/admin/system/backups"
+      "core-back/api/internal/admin.ts:1201 /internal/admin/system/backups"
     ]
   },
   {
@@ -11187,7 +11218,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -11215,7 +11246,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -11245,7 +11276,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -11273,7 +11304,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -11303,7 +11334,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -11331,7 +11362,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1204 /internal/admin"
+      "core-back/api/internal/admin.ts:1205 /internal/admin"
     ]
   },
   {
@@ -11359,7 +11390,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1203 /internal/admin"
+      "core-back/api/internal/admin.ts:1204 /internal/admin"
     ]
   },
   {
@@ -11387,7 +11418,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1203 /internal/admin"
+      "core-back/api/internal/admin.ts:1204 /internal/admin"
     ]
   },
   {
@@ -11415,14 +11446,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1203 /internal/admin"
+      "core-back/api/internal/admin.ts:1204 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/users",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1653,
+    "line": 1724,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11451,7 +11482,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/users",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2081,
+    "line": 2152,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11480,7 +11511,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/users",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1919,
+    "line": 1990,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11509,7 +11540,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/users/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1815,
+    "line": 1886,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11538,7 +11569,7 @@
     "method": "PATCH",
     "fullPath": "/internal/admin/users/:id",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2148,
+    "line": 2219,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11567,7 +11598,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/users/:id/invite",
     "file": "core-back/api/internal/admin.ts",
-    "line": 2009,
+    "line": 2080,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11598,7 +11629,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/users/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1689,
+    "line": 1760,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11627,7 +11658,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/users/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1775,
+    "line": 1846,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11654,7 +11685,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/users/summary/export",
     "file": "core-back/api/internal/admin.ts",
-    "line": 1780,
+    "line": 1851,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11685,7 +11716,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/velocity-rules",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18955,
+    "line": 19026,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11712,7 +11743,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/velocity-rules",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19075,
+    "line": 19146,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11741,7 +11772,7 @@
     "method": "POST",
     "fullPath": "/internal/admin/velocity-rules/:id/deactivate",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18996,
+    "line": 19067,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11770,7 +11801,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/velocity-rules/:id/history",
     "file": "core-back/api/internal/admin.ts",
-    "line": 18973,
+    "line": 19044,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11801,7 +11832,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/velocity-rules/summary",
     "file": "core-back/api/internal/admin.ts",
-    "line": 19043,
+    "line": 19114,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11828,7 +11859,7 @@
     "method": "GET",
     "fullPath": "/internal/admin/wallets",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 278,
+    "line": 290,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11849,14 +11880,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/wallets/:id",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 367,
+    "line": 379,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11879,14 +11910,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/wallets/:id/audit-events",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 481,
+    "line": 493,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11909,14 +11940,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/wallets/:id/statement",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 455,
+    "line": 467,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11939,14 +11970,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "POST",
     "fullPath": "/internal/admin/wallets/:id/status",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 535,
+    "line": 547,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11971,14 +12002,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/admin/wallets/summary",
     "file": "core-back/api/internal/adminCommerce.ts",
-    "line": 321,
+    "line": 333,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -11999,14 +12030,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:15 /internal/admin",
-      "core-back/api/internal/admin.ts:1201 /internal/admin"
+      "core-back/api/internal/admin.ts:1202 /internal/admin"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/checkout/academy/certificates/:publicId",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 57,
+    "line": 58,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12029,7 +12060,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/health",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 42,
+    "line": 43,
     "guards": [
       "mtlsGuard"
     ],
@@ -12049,7 +12080,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/inbound/:gateway/:env/:pathToken",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1820,
+    "line": 1823,
     "guards": [
       "mtlsGuard",
       "validate(zod)",
@@ -12073,7 +12104,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/pay/:linkKey",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1158,
+    "line": 1159,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12096,7 +12127,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/pay/:linkKey/initiate",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1285,
+    "line": 1288,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12119,7 +12150,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1552,
+    "line": 1555,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12142,7 +12173,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId/cancel",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1726,
+    "line": 1729,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12165,7 +12196,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId/client-event",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1737,
+    "line": 1740,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12188,7 +12219,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId/confirm",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1647,
+    "line": 1650,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12211,7 +12242,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId/resend",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1703,
+    "line": 1706,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12234,7 +12265,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId/sandbox-inspector",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 2156,
+    "line": 2159,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12257,7 +12288,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId/sandbox-simulate",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 2198,
+    "line": 2201,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12280,7 +12311,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/pay/:linkKey/logs/:attemptId/status",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1573,
+    "line": 1576,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12303,7 +12334,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/pay/:linkKey/sandbox-accounts",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 2068,
+    "line": 2071,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12326,7 +12357,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/pay/:linkKey/sandbox-accounts",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 2105,
+    "line": 2108,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12349,7 +12380,7 @@
     "method": "PATCH",
     "fullPath": "/internal/checkout/pay/:linkKey/sandbox-accounts/:accountId",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 2135,
+    "line": 2138,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12372,7 +12403,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/pay/:linkKey/sandbox-accounts/:accountId/movements",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 2120,
+    "line": 2123,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12395,7 +12426,7 @@
     "method": "GET",
     "fullPath": "/internal/checkout/return/:attemptToken",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1793,
+    "line": 1796,
     "guards": [
       "mtlsGuard"
     ],
@@ -12415,7 +12446,7 @@
     "method": "POST",
     "fullPath": "/internal/checkout/return/:attemptToken",
     "file": "core-back/api/internal/checkout.ts",
-    "line": 1794,
+    "line": 1797,
     "guards": [
       "mtlsGuard"
     ],
@@ -12435,7 +12466,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/applications",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2199,
+    "line": 2209,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12462,7 +12493,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/applications",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2217,
+    "line": 2227,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12489,7 +12520,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/applications/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2259,
+    "line": 2269,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12516,7 +12547,7 @@
     "method": "PATCH",
     "fullPath": "/internal/merchant/applications/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2271,
+    "line": 2281,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12543,7 +12574,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/accept-invitation",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 982,
+    "line": 992,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12566,7 +12597,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/email/resend",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1236,
+    "line": 1246,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12589,7 +12620,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/email/verify",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1210,
+    "line": 1220,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12612,7 +12643,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/google",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1144,
+    "line": 1154,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12635,7 +12666,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/auth/google/callback",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1159,
+    "line": 1169,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12658,7 +12689,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/google/exchange",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1187,
+    "line": 1197,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12681,7 +12712,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/google/start",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1123,
+    "line": 1133,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12704,7 +12735,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/login",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1068,
+    "line": 1078,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12727,7 +12758,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/logout",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1384,
+    "line": 1394,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12754,7 +12785,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/auth/me",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1348,
+    "line": 1358,
     "guards": [
       "mtlsGuard"
     ],
@@ -12774,7 +12805,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/mfa/resend",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1311,
+    "line": 1321,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12797,7 +12828,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/mfa/verify",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1284,
+    "line": 1294,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12820,7 +12851,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/password/forgot",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1250,
+    "line": 1260,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12843,7 +12874,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/password/reset",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1261,
+    "line": 1271,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12866,7 +12897,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/register",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 848,
+    "line": 858,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12889,7 +12920,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/auth/verify-identity",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 973,
+    "line": 983,
     "guards": [
       "mtlsGuard",
       "validate(zod)"
@@ -12912,7 +12943,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/cashouts",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2908,
+    "line": 2910,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12939,7 +12970,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/cashouts",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2961,
+    "line": 2963,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12966,7 +12997,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/credential-sets",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3286,
+    "line": 3288,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -12993,7 +13024,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/credential-sets",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3313,
+    "line": 3315,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13020,7 +13051,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/credential-sets/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3440,
+    "line": 3442,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13047,7 +13078,7 @@
     "method": "PUT",
     "fullPath": "/internal/merchant/credential-sets/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3389,
+    "line": 3391,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13074,7 +13105,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/credential-sets/:id/verify",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3474,
+    "line": 3476,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13101,7 +13132,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/disputes",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2665,
+    "line": 2667,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13128,7 +13159,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/disputes/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2691,
+    "line": 2693,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13155,7 +13186,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/disputes/:id/attachments",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2769,
+    "line": 2771,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13183,7 +13214,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/disputes/:id/attachments",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2782,
+    "line": 2784,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13211,7 +13242,7 @@
     "method": "DELETE",
     "fullPath": "/internal/merchant/disputes/:id/attachments/:attachmentId",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2882,
+    "line": 2884,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13238,7 +13269,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/disputes/:id/attachments/:attachmentId/content",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2850,
+    "line": 2852,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13267,7 +13298,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/disputes/:id/evidence",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2705,
+    "line": 2707,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13294,7 +13325,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/external/links",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4096,
+    "line": 4160,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13321,7 +13352,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/external/links/:key",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4122,
+    "line": 4186,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13345,7 +13376,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/external/links/:key/cancel",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4144,
+    "line": 4208,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13369,7 +13400,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/external/payments/:reference",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4160,
+    "line": 4224,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13393,7 +13424,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/health",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 88,
+    "line": 91,
     "guards": [
       "mtlsGuard",
       "makerChecker"
@@ -13416,7 +13447,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/links",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2523,
+    "line": 2525,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13443,7 +13474,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/links",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2554,
+    "line": 2556,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13470,7 +13501,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/links/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2577,
+    "line": 2579,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13497,7 +13528,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/links/:id/attempts",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2605,
+    "line": 2607,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13524,7 +13555,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/links/:id/cancel",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2589,
+    "line": 2591,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13551,7 +13582,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/onboarding/beneficial-owners",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1853,
+    "line": 1863,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13575,7 +13606,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/onboarding/beneficial-owners",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1864,
+    "line": 1874,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13602,7 +13633,7 @@
     "method": "DELETE",
     "fullPath": "/internal/merchant/onboarding/beneficial-owners/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1899,
+    "line": 1909,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13629,7 +13660,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/onboarding/join-request",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1510,
+    "line": 1520,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13653,7 +13684,7 @@
     "method": "PUT",
     "fullPath": "/internal/merchant/onboarding/join-request",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1525,
+    "line": 1535,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13680,7 +13711,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/onboarding/join-request/withdraw",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1911,
+    "line": 1921,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13709,7 +13740,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/onboarding/kyb-documents",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1614,
+    "line": 1624,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13737,7 +13768,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/onboarding/kyb-revalidations",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1588,
+    "line": 1598,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13761,7 +13792,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/onboarding/submit",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1956,
+    "line": 1966,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13788,7 +13819,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/options/:kind",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 1401,
+    "line": 1411,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13815,7 +13846,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/payments",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2625,
+    "line": 2627,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13842,7 +13873,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/pos/screens/:screenCode/stream",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3824,
+    "line": 3888,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13866,7 +13897,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/pos/terminals",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3710,
+    "line": 3712,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13893,7 +13924,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/pos/terminals",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3728,
+    "line": 3730,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13920,7 +13951,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/pos/terminals/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3757,
+    "line": 3759,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13947,7 +13978,7 @@
     "method": "PATCH",
     "fullPath": "/internal/merchant/pos/terminals/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3772,
+    "line": 3774,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -13974,7 +14005,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/pos/terminals/:id/screens",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3799,
+    "line": 3863,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14022,7 +14053,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14047,7 +14078,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14075,7 +14106,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14100,7 +14131,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14128,7 +14159,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14156,7 +14187,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14184,7 +14215,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14212,7 +14243,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14240,7 +14271,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14265,7 +14296,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14290,7 +14321,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14315,7 +14346,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14343,7 +14374,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14368,7 +14399,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14396,7 +14427,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14424,7 +14455,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14452,7 +14483,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14480,7 +14511,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14508,7 +14539,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14536,7 +14567,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14561,7 +14592,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14586,7 +14617,7 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
@@ -14614,14 +14645,14 @@
     "mountChain": [
       "core-back/index.ts:166 /internal",
       "core-back/api/index.ts:16 /internal/merchant",
-      "core-back/api/internal/merchant.ts:1397 /internal/merchant"
+      "core-back/api/internal/merchant.ts:1407 /internal/merchant"
     ]
   },
   {
     "method": "GET",
     "fullPath": "/internal/merchant/stats/overview",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3916,
+    "line": 3980,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14648,7 +14679,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/tokens",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3114,
+    "line": 3116,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14675,7 +14706,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/tokens",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3148,
+    "line": 3150,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14702,7 +14733,7 @@
     "method": "DELETE",
     "fullPath": "/internal/merchant/tokens/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3263,
+    "line": 3265,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14729,7 +14760,7 @@
     "method": "PUT",
     "fullPath": "/internal/merchant/tokens/:id/ips",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3230,
+    "line": 3232,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14756,7 +14787,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/users",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3510,
+    "line": 3512,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14783,7 +14814,7 @@
     "method": "PATCH",
     "fullPath": "/internal/merchant/users",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3664,
+    "line": 3666,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14810,7 +14841,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/users",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3536,
+    "line": 3538,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14837,7 +14868,7 @@
     "method": "PATCH",
     "fullPath": "/internal/merchant/users/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 3674,
+    "line": 3676,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14864,7 +14895,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/wallets",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2029,
+    "line": 2039,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14891,7 +14922,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/wallets",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2053,
+    "line": 2063,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14918,7 +14949,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/wallets/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2083,
+    "line": 2093,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14945,7 +14976,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/wallets/:id/balance",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2094,
+    "line": 2104,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14972,7 +15003,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/wallets/:id/statements",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2118,
+    "line": 2128,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -14999,7 +15030,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/wallets/:id/statements/:month/export",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 2146,
+    "line": 2156,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15026,7 +15057,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/webhooks/deliveries",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4273,
+    "line": 4337,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15053,7 +15084,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/webhooks/deliveries/:id/redeliver",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4296,
+    "line": 4360,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15082,7 +15113,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/webhooks/endpoints",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4225,
+    "line": 4289,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15109,7 +15140,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/webhooks/endpoints",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4234,
+    "line": 4298,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15138,7 +15169,7 @@
     "method": "PATCH",
     "fullPath": "/internal/merchant/webhooks/endpoints/:id",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4250,
+    "line": 4314,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15167,7 +15198,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/webhooks/endpoints/:id/rotate-secret",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4258,
+    "line": 4322,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15196,7 +15227,7 @@
     "method": "POST",
     "fullPath": "/internal/merchant/webhooks/endpoints/:id/test",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4266,
+    "line": 4330,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",
@@ -15225,7 +15256,7 @@
     "method": "GET",
     "fullPath": "/internal/merchant/webhooks/event-types",
     "file": "core-back/api/internal/merchant.ts",
-    "line": 4216,
+    "line": 4280,
     "guards": [
       "mtlsGuard",
       "requireAuthentication",

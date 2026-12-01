@@ -1193,7 +1193,18 @@ pub fn caller_role_for_identity(
 const FORBIDDEN_BODY: &str =
     r#"{"error":{"code":"forbidden","message":"client certificate is not authorized"}}"#;
 
+/// Every HTTP answer is counted once (including the mTLS 403 and the 413 path in the listener).
 async fn dispatch(state: Arc<HandlerState>, request: HttpRequest, body: Vec<u8>) -> HttpResponse {
+    let response = dispatch_request(state, request, body).await;
+    crate::metrics::record_request(response.status().as_u16());
+    response
+}
+
+async fn dispatch_request(
+    state: Arc<HandlerState>,
+    request: HttpRequest,
+    body: Vec<u8>,
+) -> HttpResponse {
     let require_mtls = state.require_mtls;
     let identity = peer_identity(&request);
     let control_allowed = parse_csv(&state.options.config.allowed_client_cns);
@@ -1260,13 +1271,66 @@ async fn read_payload(
     Ok(output)
 }
 
-/// Runs the daemon's HTTP/mTLS server. The peer certificate is classified before routing; the
+/// Validate `PGCTL_READINESS_PORT` against the daemon listener port (shared by the control and
+/// WAL planes) and the local PostgreSQL restore-drill scratch ports.
+pub fn validate_listener_options(
+    config: &Config,
+    options: pg_http::net::ListenerOptions,
+) -> Result<(), String> {
+    pg_http::net::validate_readiness_port(config.daemon_port, options)?;
+    if options.readiness_port == Some(config.scratch_port) {
+        return Err(format!(
+            "PGCTL_READINESS_PORT ({}) must differ from BACKUP_SCRATCH_PORT",
+            config.scratch_port
+        ));
+    }
+    if options.readiness_port == Some(config.scratch_audit_port) {
+        return Err(format!(
+            "PGCTL_READINESS_PORT ({}) must differ from BACKUP_SCRATCH_AUDIT_PORT",
+            config.scratch_audit_port
+        ));
+    }
+    Ok(())
+}
+
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Runs the daemon's HTTP/mTLS server using `PGCTL_LISTEN_REUSE_PORT` and `PGCTL_READINESS_PORT`
+/// from the process environment. The peer certificate is classified before routing; the
 /// unfiltered raw 403 body matches the TS gateway.
 ///
 /// # Errors
 /// Listener, TLS material and configuration failures.
 pub async fn serve(state: Arc<HandlerState>) -> std::io::Result<()> {
+    let listener_options =
+        pg_http::net::listener_options_from_env().map_err(std::io::Error::other)?;
+    let release = std::env::var("APP_RELEASE")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "dev".to_owned());
+    serve_with_options(state, listener_options, release).await
+}
+
+/// Runs the daemon's HTTP/mTLS server with explicit [`pg_http::net::ListenerOptions`].
+///
+/// Both the control and WAL planes share the single `BACKUP_DAEMON_PORT` listener (differentiated
+/// by mTLS client CN). The optional loopback readiness listener (`PGCTL_READINESS_PORT`) is bound
+/// only after the service listener succeeds.
+///
+/// # Errors
+/// Listener, TLS material and configuration failures.
+pub async fn serve_with_options(
+    state: Arc<HandlerState>,
+    listener_options: pg_http::net::ListenerOptions,
+    release: String,
+) -> std::io::Result<()> {
     let config = Arc::clone(&state.options.config);
+    validate_listener_options(&config, listener_options).map_err(std::io::Error::other)?;
     let tls_paths = config.tls_paths().map_err(std::io::Error::other)?;
     let tls = match &tls_paths {
         Some(paths) => Some(pg_mtls::server_config(paths).map_err(std::io::Error::other)?),
@@ -1277,8 +1341,10 @@ pub async fn serve(state: Arc<HandlerState>) -> std::io::Result<()> {
             None
         }
     };
-    let bind = format!("{}:{}", config.bind_host, config.daemon_port);
     let wal_max = usize::try_from(config.wal_push_max_bytes).unwrap_or(usize::MAX);
+    // Kept out of the listener closure so the metrics renderer can read the live catalog/engine.
+    let metrics_catalog = Arc::clone(&state.options.catalog);
+    let metrics_engine = Arc::clone(&state.options.engine);
     let server = HttpServer::new(async move |_| {
         let state = Arc::clone(&state);
         App::new().service(ntex::web::resource("/{tail:.*}").to(
@@ -1315,6 +1381,7 @@ pub async fn serve(state: Arc<HandlerState>) -> std::io::Result<()> {
                         response
                             .headers
                             .push(("cache-control".to_owned(), "no-store".to_owned()));
+                        crate::metrics::record_request(StatusCode::PAYLOAD_TOO_LARGE.as_u16());
                         return response.into_http();
                     }
                 };
@@ -1323,27 +1390,109 @@ pub async fn serve(state: Arc<HandlerState>) -> std::io::Result<()> {
         ))
     })
     .graceful_shutdown_timeout(ntex::time::Seconds(10));
+    let listener = pg_http::net::service_listener(
+        strip_ipv6_brackets(&config.bind_host),
+        config.daemon_port,
+        listener_options.reuse_port,
+    )?;
+    let local_address = listener.local_addr()?;
     let server = match &tls {
-        Some(tls) => server.bind_rustls(
-            bind.clone(),
-            &tls.config,
+        Some(tls) => server.listen_rustls(
+            listener,
             SharedCfg::new("pg-backup-daemon"),
+            tls.config.as_ref().clone(),
         )?,
-        None => server.bind(bind.clone(), SharedCfg::new("pg-backup-daemon"))?,
+        None => server.listen(listener, SharedCfg::new("pg-backup-daemon"))?,
+    };
+    if let Some(readiness_port) = listener_options.readiness_port {
+        pg_http::net::spawn_readiness_listener(readiness_port, release)?;
+    }
+    // Independent socket/thread, disabled by default. It is configured through `Config` so a
+    // `METRICS_BIND` from `.env` or a systemd credential is honoured like every other setting; an
+    // invalid or already-bound address fails at boot exactly as it does for core and the edges.
+    let metrics_server = match config.metrics_bind.as_deref() {
+        Some(bind) => Some(
+            crate::metrics::spawn_listener_with_sources(bind, metrics_catalog, metrics_engine)
+                .map_err(|error| std::io::Error::other(error.to_string()))?,
+        ),
+        None => None,
     };
     tracing::info!(
-        bind = bind.as_str(),
+        bind = %local_address,
         mtls = tls.is_some(),
+        reuse_port = listener_options.reuse_port,
         engine = config.engine_mode.as_str(),
         "backup-daemon-rs listening"
     );
     let server = server.run();
     let stopper = server.clone();
-    tokio::select! {
+    let outcome = tokio::select! {
         outcome = server => outcome,
         _ = tokio::signal::ctrl_c() => {
             stopper.stop(true).await;
             Ok(())
         }
+    };
+    if let Some(metrics_server) = metrics_server {
+        metrics_server.shutdown();
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config() -> Config {
+        let env = pg_config::Env::default()
+            .with_value("BACKUP_ENGINE_MODE", "pg-native")
+            .with_value(
+                "BACKUP_ENCRYPTION_KEY_HEX",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            );
+        Config::from_env(&env).expect("config")
+    }
+
+    #[test]
+    fn listener_options_validation_accepts_plain_and_distinct_readiness_port() {
+        let config = test_config();
+        let plain = pg_http::net::parse_listener_options(None, None).expect("default");
+        assert!(!plain.reuse_port);
+        assert_eq!(plain.readiness_port, None);
+        assert!(validate_listener_options(&config, plain).is_ok());
+
+        let handoff =
+            pg_http::net::parse_listener_options(Some("1"), Some("44090")).expect("handoff");
+        assert!(handoff.reuse_port);
+        assert_eq!(handoff.readiness_port, Some(44_090));
+        assert!(validate_listener_options(&config, handoff).is_ok());
+    }
+
+    #[test]
+    fn listener_options_validation_rejects_daemon_and_scratch_port_collisions() {
+        let config = test_config();
+        for colliding in [
+            config.daemon_port,
+            config.scratch_port,
+            config.scratch_audit_port,
+            0,
+        ] {
+            let options = pg_http::net::ListenerOptions {
+                reuse_port: true,
+                readiness_port: Some(colliding),
+            };
+            assert!(
+                validate_listener_options(&config, options).is_err(),
+                "expected port {colliding} to be rejected"
+            );
+        }
+        assert!(pg_http::net::parse_listener_options(Some("maybe"), None).is_err());
+    }
+
+    #[test]
+    fn strip_ipv6_brackets_normalizes_bracketed_hosts() {
+        assert_eq!(strip_ipv6_brackets("[::1]"), "::1");
+        assert_eq!(strip_ipv6_brackets("::1"), "::1");
+        assert_eq!(strip_ipv6_brackets("127.0.0.1"), "127.0.0.1");
     }
 }

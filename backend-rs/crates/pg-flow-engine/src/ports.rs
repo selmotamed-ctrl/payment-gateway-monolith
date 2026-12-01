@@ -1052,8 +1052,15 @@ pub trait CredentialResolver: Send + Sync {
     fn credentials(&self, attempt: &Attempt) -> Map<String, Value>;
 }
 
-/// `ReportingEvaluator.evaluate`; a failure is swallowed by the engine.
+/// `ReportingEvaluator.evaluate` (`core-back/engine/flow/DynamicRailEngine.ts:evaluateReporting`).
+///
+/// The engine calls this only after a **committed** settlement, outside the finalize transaction, on
+/// the `Committed` outcome (never for `SUSPENSE`/`HELD`, a duplicate finalize or a refund). The
+/// TypeScript awaits the evaluator inside `try { … } catch { return }`: a reporting failure must
+/// never fail the settled payment. An implementation may therefore await inline and swallow its
+/// own errors, or hand the work to a bounded background task (the core adapter does the latter).
 pub trait ReportingEvaluator: Send + Sync {
+    /// Drafts the regulatory reports an effective rule matches for this settlement.
     fn evaluate(
         &self,
         attempt_id: &str,

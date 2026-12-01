@@ -7,7 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pg_deploy_config::{load_toml_file, Host, ImplKind, PgctlConfig};
@@ -16,8 +15,8 @@ use pg_deploy_plan::storage::{
     ProvisionMode, ProvisionTarget, StorageConfigFile, StorageSettings, Topology,
 };
 use pg_deploy_plan::{
-    is_provisioner_managed, plan, render_systemd_unit, route_table_json, workers_json,
-    writable_path, PlannedService, WorkerTarget,
+    is_provisioner_managed, plan, route_table_json, workers_json, writable_path, PlannedService,
+    WorkerTarget,
 };
 
 use crate::cli::{
@@ -132,11 +131,31 @@ pub fn install_steps(service: &PlannedService, unit: &str) -> Vec<Step> {
 /// uploaded (0400, root-owned) before `enable --now` and verified after. The caller resolves the
 /// bytes from the PKI directory and the secrets store; [`install_steps`] is the credential-free
 /// form used by the dry-run tests.
+#[cfg(test)]
 #[must_use]
 pub fn install_steps_with_credentials(
     service: &PlannedService,
     unit: &str,
     credentials: &[CredentialFile],
+) -> Vec<Step> {
+    install_steps_for_service(service, unit, credentials, None, false, None)
+}
+
+/// Steps for installing one Rust service with the document's service account and extras.
+///
+/// `user` is the service account (`pgbackup`, or `postgres` for the WAL-G backup engine); `None`
+/// keeps the runtime default. `s3` extends the backup-daemon launcher with the S3 exports when the
+/// daemon is configured for an object store. `config` lets the backup daemon install write its
+/// non-secret environment file and full state directory tree (the provision plan writes the same
+/// files), so a fresh `pgctl service install` starts a working daemon.
+#[must_use]
+pub fn install_steps_for_service(
+    service: &PlannedService,
+    unit: &str,
+    credentials: &[CredentialFile],
+    user: Option<&str>,
+    s3: bool,
+    config: Option<&PgctlConfig>,
 ) -> Vec<Step> {
     let name = &service.name;
     let unit_path = format!("/etc/systemd/system/{}.service", service.systemd_unit);
@@ -154,12 +173,31 @@ pub fn install_steps_with_credentials(
             format!("install -d -m 0700 /etc/pg/credentials/{name}"),
         ),
     ];
+    if is_backup_daemon(name) {
+        steps.extend(backup_daemon_extra_steps(
+            config,
+            name,
+            user,
+            s3,
+            service.port,
+        ));
+    }
     if let Some(writable) = writable_path(name) {
+        let owner = user
+            .map(|user| format!(" -o {user} -g {user}"))
+            .unwrap_or_default();
         steps.push(Step::script(
             "create-state-dir",
-            format!("create {writable}"),
+            format!(
+                "create {writable}{}",
+                if user.is_some() {
+                    " (service-owned)"
+                } else {
+                    ""
+                }
+            ),
             true,
-            format!("install -d -m 0750 {writable}"),
+            format!("install -d -m 0750{owner} {writable}"),
         ));
     }
     steps.push(Step::upload(
@@ -217,6 +255,81 @@ pub fn install_steps_with_credentials(
     steps
 }
 
+/// True for the backup daemon and any suffixed instance of it.
+fn is_backup_daemon(service_name: &str) -> bool {
+    service_name.starts_with(pg_deploy_plan::backup_daemon::SERVICE_NAME)
+}
+
+/// Launcher and `ExecStart` drop-in the backup daemon needs beside its unit.
+///
+/// `pgctl provision --target backup-daemon` writes both; a fresh `pgctl service install` must write
+/// the same files or the daemon starts without `BACKUP_ENCRYPTION_KEY_HEX`, the TLS paths and the
+/// S3 keys that live in `$CREDENTIALS_DIRECTORY`.
+#[must_use]
+pub fn backup_daemon_extra_steps(
+    config: Option<&PgctlConfig>,
+    _service_name: &str,
+    user: Option<&str>,
+    s3: bool,
+    port: u16,
+) -> Vec<Step> {
+    use pg_deploy_plan::backup_daemon::{
+        render_dirs_script, render_env_file, render_launcher_script_with_s3,
+        render_service_account_script_for, render_unit_dropin, ENV_PATH, LAUNCHER_PATH,
+        SERVICE_USER, UNIT_DROPIN_DIR, UNIT_DROPIN_PATH,
+    };
+    let launcher_dir = LAUNCHER_PATH
+        .rsplit_once('/')
+        .map(|(dir, _)| dir)
+        .unwrap_or("/usr/local/libexec");
+    let user = user.unwrap_or(SERVICE_USER);
+    let mut steps = vec![
+        Step::script(
+            "create-service-account",
+            format!("create the {user} service account (idempotent)"),
+            true,
+            render_service_account_script_for(user, user),
+        ),
+        Step::script(
+            "create-daemon-dirs",
+            "create the daemon state, spool, scratch, env and launcher directories",
+            true,
+            match config {
+                Some(config) => render_dirs_script(config),
+                None => format!(
+                    "set -eu\ninstall -d -m 0755 -o root -g root {} {}",
+                    pg_deploy_plan::storage::render::shell_quote(UNIT_DROPIN_DIR),
+                    pg_deploy_plan::storage::render::shell_quote(launcher_dir)
+                ),
+            },
+        ),
+    ];
+    if let Some(config) = config {
+        steps.push(Step::upload(
+            "upload-env",
+            format!("upload {ENV_PATH} (non-secret daemon environment, 0640)"),
+            ENV_PATH.to_owned(),
+            0o640,
+            render_env_file(config, port).into_bytes(),
+        ));
+    }
+    steps.push(Step::upload(
+        "upload-launcher",
+        format!("upload {LAUNCHER_PATH} (credential-loading launcher)"),
+        LAUNCHER_PATH.to_owned(),
+        0o755,
+        render_launcher_script_with_s3(s3).into_bytes(),
+    ));
+    steps.push(Step::upload(
+        "upload-unit-dropin",
+        format!("upload {UNIT_DROPIN_PATH} (ExecStart override)"),
+        UNIT_DROPIN_PATH.to_owned(),
+        0o644,
+        render_unit_dropin().into_bytes(),
+    ));
+    steps
+}
+
 fn credential_check_script(service: &str, credentials: &[CredentialFile]) -> String {
     let mut script = String::from("set -euo pipefail\n");
     for credential in credentials {
@@ -232,88 +345,44 @@ fn credential_check_script(service: &str, credentials: &[CredentialFile]) -> Str
     script
 }
 
-/// Map a `LoadCredential` file name to its secret-store name.
-#[must_use]
-pub fn credential_secret_name(file: &str) -> Option<&'static str> {
-    match file {
-        "kms_master_key" => Some("KMS_MASTER_KEY"),
-        "backup_encryption_key" => Some("BACKUP_ENCRYPTION_KEY_HEX"),
-        "fake_rails_jwt_secret" => Some("FAKE_RAILS_JWT_SECRET"),
-        "fake_rails_seeder_token" => Some("FAKE_RAILS_SEEDER_TOKEN"),
-        "fake_rails_control_token" => Some("FAKE_RAILS_CONTROL_TOKEN"),
-        "object_storage_kek_keyring" => Some("OBJECT_STORAGE_KEK_KEYRING"),
-        _ => None,
-    }
-}
-
 /// Resolve every `LoadCredential` file of a service from the PKI directory and the secret store.
 ///
 /// Fail closed: a missing certificate, an unmapped credential or an absent secret is an error, so
-/// a unit is never installed with a `LoadCredential=` path that systemd cannot read.
+/// a unit is never installed with a `LoadCredential=` path that systemd cannot read. The list is
+/// document-aware: the backup daemon gains its S3 key pair only when an object store is configured
+/// ([`pg_deploy_plan::credentials_for_config`]).
 pub fn resolve_credentials(
     config: &PgctlConfig,
     service: &str,
     secrets_path: Option<&Path>,
 ) -> Result<Vec<CredentialFile>, String> {
-    let wanted = pg_deploy_plan::credentials_for(service);
-    if wanted.is_empty() {
-        return Ok(Vec::new());
+    let resolved = crate::credential_upload::resolve_service(config, service, secrets_path)?;
+    Ok(resolved
+        .into_iter()
+        .map(|credential| CredentialFile {
+            name: credential
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            mode: credential.mode,
+            data: credential.data,
+        })
+        .collect())
+}
+
+/// Service account a planned service runs as, resolved against the document.
+///
+/// The backup daemon follows the engine (`postgres` for WAL-G, `pgbackup` otherwise); every other
+/// Rust service keeps its static runtime account.
+#[must_use]
+pub fn service_account(config: &PgctlConfig, service: &str) -> Option<&'static str> {
+    if service.starts_with(pg_deploy_plan::backup_daemon::SERVICE_NAME) {
+        Some(pg_deploy_plan::backup_daemon::service_user(config))
+    } else {
+        pg_deploy_plan::service_user(service)
     }
-    let pki_dir = util::expand_tilde(Path::new(&config.tls.pki_dir));
-    let store_path = secrets_path
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("PGCTL_SECRETS_FILE").map(PathBuf::from));
-    let mut store: Option<BTreeMap<String, String>> = None;
-    let mut files = Vec::with_capacity(wanted.len());
-    for credential in wanted {
-        let file = credential
-            .path
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        let data = if file.ends_with(".crt") || file.ends_with(".key") || file == "crl.pem" {
-            let path = pki_dir.join(&file);
-            std::fs::read(&path).map_err(|error| {
-                format!(
-                    "credential {} needs {}: {error} (run `pgctl pki issue` first)",
-                    credential.id,
-                    path.display()
-                )
-            })?
-        } else {
-            let name = credential_secret_name(&file).ok_or_else(|| {
-                format!(
-                    "credential {} ({file}) has no secret mapping",
-                    credential.id
-                )
-            })?;
-            if store.is_none() {
-                let path = store_path.as_deref().ok_or_else(|| {
-                    format!(
-                        "credential {} needs secret {name}; pass --secrets <PATH> (mode 0600)",
-                        credential.id
-                    )
-                })?;
-                let loaded = crate::secrets::load_secret_map_at(path)?;
-                store = Some(loaded);
-            }
-            let values = store.as_ref().ok_or_else(|| "secret store".to_owned())?;
-            let value = values.get(name).ok_or_else(|| {
-                format!(
-                    "credential {} needs secret {name}, which is not in the store",
-                    credential.id
-                )
-            })?;
-            value.as_bytes().to_vec()
-        };
-        files.push(CredentialFile {
-            name: file,
-            mode: 0o400,
-            data,
-        });
-    }
-    Ok(files)
 }
 
 /// Steps for pushing a rendered artefact to every host that consumes it.
@@ -589,28 +658,57 @@ fn run_service_install(cli: &Cli, args: &ServiceInstallArgs) -> Report {
             args.name
         ));
     }
-    let unit = render_systemd_unit(service);
-    // Fail closed before any connection: systemd refuses a unit whose LoadCredential is missing,
-    // so the certificate/secret files are resolved (and refused when absent) here.
-    let credentials = match resolve_credentials(&config, &args.name, args.secrets.as_deref()) {
+    let unit_credentials = match resolve_credentials(&config, &args.name, args.secrets.as_deref()) {
         Ok(credentials) => credentials,
         Err(message) => return Report::failure(message),
     };
-    let steps = install_steps_with_credentials(service, &unit, &credentials);
+    // Fail closed before any connection: systemd refuses a unit whose LoadCredential is missing,
+    // so the certificate/secret files are resolved (and refused when absent) here.
+    let plan_credentials: Vec<pg_deploy_plan::Credential> =
+        pg_deploy_plan::credentials_for_config(&config, &args.name);
+    let user = service_account(&config, &args.name);
+    let metrics_bind = pg_deploy_plan::metrics_bind_for(&config, &args.name);
+    let unit = pg_deploy_plan::render_systemd_unit_with_options(
+        service,
+        &pg_deploy_plan::UnitOptions {
+            user,
+            group: user,
+            credentials: Some(plan_credentials.as_slice()),
+            metrics_bind: metrics_bind.as_deref(),
+        },
+    );
+    let s3 = pg_deploy_plan::backup_daemon::s3_credentials_enabled(&config);
+    // Only the backup daemon owns its state directory today: `pgctl` creates its account in the
+    // install steps. Other services keep the historical root-owned directory (the release path
+    // creates their accounts).
+    let state_user = if is_backup_daemon(&args.name) {
+        user
+    } else {
+        None
+    };
+    let steps = install_steps_for_service(
+        service,
+        &unit,
+        &unit_credentials,
+        state_user,
+        s3,
+        Some(&config),
+    );
     let host = service.host.clone();
     if !args.execute {
         let mut lines = vec![format!(
-            "install {} on {} ({} steps, {} credential file(s), dry run)",
+            "install {} on {} ({} steps, {} credential file(s), user {}, dry run)",
             args.name,
             host,
             steps.len(),
-            credentials.len()
+            unit_credentials.len(),
+            user.unwrap_or("runtime default")
         )];
         for step in &steps {
             lines.push(format!("  {:<20} {}", step.id, step.description));
             lines.push(format!("  {:<20} {}", "", step.render()));
         }
-        for credential in &credentials {
+        for credential in &unit_credentials {
             lines.push(format!(
                 "  {:<20} /etc/pg/credentials/{}/{} ({:04o}, {} bytes)",
                 "credential",
@@ -1097,6 +1195,7 @@ mod tests {
     use crate::cli::Cli;
     use clap::Parser;
     use pg_deploy_config::{Environment, Host, Role};
+    use pg_deploy_plan::render_systemd_unit;
 
     fn cli(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{args:?}: {error}"))
@@ -1359,6 +1458,170 @@ mod tests {
             .stderr
             .iter()
             .any(|line| line.contains("impl = \"rs\"")));
+    }
+
+    #[test]
+    fn backup_daemon_service_install_writes_the_launcher_and_dropin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = PgctlConfig::new(Environment::Development);
+        config
+            .hosts
+            .push(host("backup-1", Role::Backup, "10.0.0.60"));
+        config.services.backup.enabled = true;
+        config.services.backup.implementation = ImplKind::Rs;
+        config.backup.encryption_key = Some("secret:backup_encryption_key".to_owned());
+
+        let pki = dir.path().join("pki");
+        std::fs::create_dir_all(&pki).expect("pki");
+        for file in [
+            "internal-ca.crt",
+            "backup-daemon.crt",
+            "backup-daemon.key",
+            "crl.pem",
+        ] {
+            std::fs::write(pki.join(file), format!("fixture {file}")).expect("pki file");
+        }
+        config.tls.pki_dir = pki.display().to_string();
+        let secrets = dir.path().join("secrets.env");
+        crate::util::write_atomic(
+            &secrets,
+            b"BACKUP_ENCRYPTION_KEY_HEX=fixture-backup-key-Qm7vR2xL9pT4\n",
+            0o600,
+        )
+        .expect("secrets");
+
+        let desired = plan(&config);
+        let service = desired.service("pg-backup-daemon").expect("backup daemon");
+        let user = service_account(&config, "pg-backup-daemon");
+        assert_eq!(user, Some("pgbackup"));
+        let credentials =
+            resolve_credentials(&config, "pg-backup-daemon", Some(&secrets)).expect("credentials");
+        let unit = render_systemd_unit(service);
+        let steps =
+            install_steps_for_service(service, &unit, &credentials, user, false, Some(&config));
+        let ids: Vec<&str> = steps.iter().map(|step| step.id.as_str()).collect();
+        for expected in [
+            "create-service-account",
+            "create-daemon-dirs",
+            "upload-launcher",
+            "upload-unit-dropin",
+            "upload-unit",
+            "upload-credential",
+            "verify-credentials",
+            "daemon-reload",
+            "enable-start",
+        ] {
+            assert!(ids.contains(&expected), "missing {expected}: {ids:?}");
+        }
+        let launcher = steps
+            .iter()
+            .find(|step| step.id == "upload-launcher")
+            .and_then(|step| match &step.action {
+                Action::Upload { remote, data, .. } => Some((remote.clone(), data.clone())),
+                _ => None,
+            })
+            .expect("launcher upload");
+        assert!(launcher.0.ends_with("pg-backup-daemon-start"));
+        let text = String::from_utf8_lossy(&launcher.1);
+        assert!(text.contains("CREDENTIALS_DIRECTORY"));
+        assert!(!text.contains("fixture-backup-key"));
+
+        let state = steps
+            .iter()
+            .find(|step| step.id == "create-state-dir")
+            .and_then(|step| match &step.action {
+                Action::Script { script, .. } => Some(script.clone()),
+                _ => None,
+            })
+            .expect("state dir");
+        assert!(state.contains("-o pgbackup -g pgbackup"), "{state}");
+    }
+
+    #[test]
+    fn wal_g_service_install_uses_the_postgres_account_and_s3_launcher() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = PgctlConfig::new(Environment::Development);
+        config
+            .hosts
+            .push(host("db-1", Role::PgPrimary, "10.0.0.21"));
+        config.hosts[0].roles.push(Role::Backup);
+        config.services.backup.enabled = true;
+        config.services.backup.implementation = ImplKind::Rs;
+        config.backup.engine = pg_deploy_config::BackupEngine::WalG;
+        config.backup.walg_sha256 = Some("00".repeat(32));
+        config.backup.encryption_key = Some("secret:backup_encryption_key".to_owned());
+        config.backup.endpoint = Some("https://10.0.0.21:9000".to_owned());
+        config.backup.bucket = Some("s3://pg-backups/prod".to_owned());
+        config.backup.access_key = Some("secret:backup_s3_access_key".to_owned());
+        config.backup.secret_key = Some("secret:backup_s3_secret_key".to_owned());
+        let pki = dir.path().join("pki");
+        std::fs::create_dir_all(&pki).expect("pki");
+        for file in [
+            "internal-ca.crt",
+            "backup-daemon.crt",
+            "backup-daemon.key",
+            "crl.pem",
+        ] {
+            std::fs::write(pki.join(file), "fixture").expect("pki file");
+        }
+        config.tls.pki_dir = pki.display().to_string();
+        let secrets = dir.path().join("secrets.env");
+        crate::util::write_atomic(
+            &secrets,
+            b"BACKUP_ENCRYPTION_KEY_HEX=key\nBACKUP_S3_ACCESS_KEY=access\nBACKUP_S3_SECRET_KEY=secret-value\n",
+            0o600,
+        )
+        .expect("secrets");
+
+        assert_eq!(
+            service_account(&config, "pg-backup-daemon"),
+            Some("postgres")
+        );
+        let credentials =
+            resolve_credentials(&config, "pg-backup-daemon", Some(&secrets)).expect("credentials");
+        assert!(credentials
+            .iter()
+            .any(|credential| credential.name == "backup_s3_access_key"));
+        assert!(credentials
+            .iter()
+            .any(|credential| credential.name == "backup_s3_secret_key"));
+
+        let desired = plan(&config);
+        let service = desired.service("pg-backup-daemon").expect("backup daemon");
+        let plan_credentials = pg_deploy_plan::credentials_for_config(&config, "pg-backup-daemon");
+        let unit = pg_deploy_plan::render_systemd_unit_with_options(
+            service,
+            &pg_deploy_plan::UnitOptions {
+                user: Some("postgres"),
+                group: Some("postgres"),
+                credentials: Some(plan_credentials.as_slice()),
+                metrics_bind: None,
+            },
+        );
+        assert!(unit.contains("User=postgres"), "{unit}");
+        assert!(
+            unit.contains("LoadCredential=backup-s3-access-key:"),
+            "{unit}"
+        );
+        let steps = install_steps_for_service(
+            service,
+            &unit,
+            &credentials,
+            Some("postgres"),
+            true,
+            Some(&config),
+        );
+        let launcher = steps
+            .iter()
+            .find(|step| step.id == "upload-launcher")
+            .and_then(|step| match &step.action {
+                Action::Upload { data, .. } => Some(String::from_utf8_lossy(data).into_owned()),
+                _ => None,
+            })
+            .expect("launcher");
+        assert!(launcher.contains("BACKUP_PRIMARY_S3_ACCESS_KEY=\"$(cat"));
+        assert!(!launcher.contains("access\n"));
+        assert!(!launcher.contains("secret-value"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
   "version": 1,
-  "description": "Audit-database history (P10-T02). These two migrations are new and reviewed; a finding in either one is a regression, not imported history. Run: core-rs migrate lint --history audit.",
+  "description": "Audit-database history (P10-T02, S-DB-14). These migrations are new and reviewed; a finding in any of them is a regression, not imported history. Run: core-rs migrate lint --history audit.",
   "migrations": []
 }

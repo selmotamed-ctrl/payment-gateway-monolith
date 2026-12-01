@@ -21,7 +21,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use pg_deploy_config::{ImplKind, PgctlConfig, Role};
-use pg_deploy_plan::{credentials_for, is_provisioner_managed, plan};
+use pg_deploy_plan::{credentials_for_config, is_provisioner_managed, plan};
 use serde::{Deserialize, Serialize};
 
 pub use crate::cutover::{BackupProof, ParitySummary, ReleaseIdentity, SchemaRange};
@@ -323,7 +323,7 @@ pub fn collect(config: &PgctlConfig, options: &CollectOptions) -> PreflightFacts
         range: identity.schema_range(options.schema_min, options.schema_max),
     });
     let endpoints = endpoint_facts(config, &desired, options.probe_timeout);
-    let tls = tls_facts(&desired, &options.pki_dir);
+    let tls = tls_facts(config, &desired, &options.pki_dir);
     let parity = options.parity_ledger.as_deref().and_then(|path| {
         load_parity(path)
             .map_err(|error| eprintln!("cutover preflight: {error}"))
@@ -1009,20 +1009,25 @@ fn first_role_address(config: &PgctlConfig, role: Role) -> Option<String> {
         .map(|host| host.peer_address().to_owned())
 }
 
-fn tls_facts(desired: &pg_deploy_plan::Plan, pki_dir: &Path) -> TlsFacts {
+fn tls_facts(config: &PgctlConfig, desired: &pg_deploy_plan::Plan, pki_dir: &Path) -> TlsFacts {
     let mut required = Vec::new();
     let mut seen = BTreeSet::new();
     for service in &desired.services {
         if service.impl_ != ImplKind::Rs || is_provisioner_managed(&service.name) {
             continue;
         }
-        for credential in credentials_for(&service.name) {
+        for credential in credentials_for_config(config, &service.name) {
             let file = credential
                 .path
                 .rsplit('/')
                 .next()
                 .unwrap_or_default()
                 .to_owned();
+            // Only PKI material lives in `tls.pki_dir`; a secret-file credential (KMS key,
+            // backup key, S3 key) is a store value, not a certificate.
+            if !(file.ends_with(".crt") || file.ends_with(".key") || file.ends_with(".pem")) {
+                continue;
+            }
             if file.is_empty() || !seen.insert(file.clone()) {
                 continue;
             }

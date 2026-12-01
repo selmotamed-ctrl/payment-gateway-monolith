@@ -1141,6 +1141,7 @@ mod tests {
             vec![
                 "20261129130000_audit_database_bootstrap",
                 "20261129130100_audit_integrity",
+                "20261130140000_audit_chain_head",
             ]
         );
     }
@@ -1269,7 +1270,16 @@ mod tests {
         assert!(INSERT_HISTORY_SQL.contains("ON CONFLICT (name) DO UPDATE"));
         for database in [ProvisioningDatabase::Audit, ProvisioningDatabase::Log] {
             let history = history(database);
-            assert_eq!(history.migrations.len(), 2, "{} history", database.as_str());
+            let expected = match database {
+                ProvisioningDatabase::Audit => 3,
+                ProvisioningDatabase::Log => 2,
+            };
+            assert_eq!(
+                history.migrations.len(),
+                expected,
+                "{} history",
+                database.as_str()
+            );
             let sql = history
                 .migrations
                 .iter()

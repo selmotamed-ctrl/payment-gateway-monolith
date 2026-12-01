@@ -4,6 +4,7 @@ import {
   buildReadMatrix,
   compareMatrixCase,
   parseDualDbCli,
+  resolveSelectedJourneys,
   seedSandboxDemo,
   type MatrixCase,
 } from "./dual-db-replay";
@@ -25,6 +26,16 @@ describe("dual-db CLI", () => {
     expect(options.journeys).toEqual(["edfali-success"]);
     expect(options.reportDir).toContain("parity/report");
     expect(options.skipMigrate).toBe(false);
+    expect(options.implementationA).toBe("ts");
+    expect(options.implementationB).toBe("rs");
+  });
+
+  test("parses the implementation pair and the ts-vs-ts convenience flag", () => {
+    expect(parseDualDbCli(["--a-impl", "rs", "--b-impl", "rs"]).implementationA).toBe("rs");
+    const selfCheck = parseDualDbCli(["--ts-vs-ts"]);
+    expect(selfCheck.implementationA).toBe("ts");
+    expect(selfCheck.implementationB).toBe("ts");
+    expect(() => parseDualDbCli(["--a-impl", "x"])).toThrow("--a-impl must be ts or rs");
   });
 
   test("parses databases, journeys, report overrides and guards", () => {
@@ -52,6 +63,17 @@ describe("dual-db CLI", () => {
 
   test("rejects an unknown option", () => {
     expect(() => parseDualDbCli(["--nope"])).toThrow("unknown option");
+  });
+
+  test("all selects runnable journeys and refuses a documented skip", () => {
+    const all = resolveSelectedJourneys(["all"]);
+    expect(all).toContain("edfali-success");
+    expect(all).toContain("lypay-qr");
+    expect(all).not.toContain("onepay-otp");
+    expect(all).not.toContain("neompay-push");
+    expect(all).not.toContain("moamalat-embedded");
+    expect(all).not.toContain("mpgs-embedded");
+    expect(() => resolveSelectedJourneys(["onepay-otp"])).toThrow("PARITY_JOURNEY_SKIPPED");
   });
 });
 

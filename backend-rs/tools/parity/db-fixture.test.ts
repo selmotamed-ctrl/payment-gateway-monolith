@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import {
   DB_SMOKE_DIR,
+  SMOKE_ASSERTIONS,
+  SMOKE_EXPECTATIONS,
+  databaseUrlFor,
   parsePlainDumpListing,
+  smokeAssertionMatches,
   verifyFixture,
   type DbFixtureManifest,
 } from "./db-fixture";
@@ -115,5 +119,54 @@ describe("committed db-smoke fixture (P0-T11)", () => {
       JSON.stringify({ ...fixture, dataTables: ["other"] }, null, 2),
     );
     expect(() => verifyFixture(dir)).toThrow("PARITY_FIXTURE_TABLE_LIST_MISMATCH");
+  });
+
+  test("the committed image contains the deterministic slice", () => {
+    const sql = fs.readFileSync(path.join(DB_SMOKE_DIR, "compact.sql"), "utf8");
+    expect(sql).toContain("INSERT INTO public.payment_links");
+    expect(sql).toContain("LNKPARITY001");
+    expect(sql).toContain("INSERT INTO public.schema_versions");
+    expect(sql).toContain("INSERT INTO public.system_execution_plane");
+    expect(sql).toContain("INSERT INTO public.merchants");
+    expect(sql).not.toContain("INSERT INTO public.payment_attempts");
+    expect(sql).not.toContain("INSERT INTO public.journal_entries");
+  });
+
+  test("the committed manifest pins the slice assertions the runner checks", () => {
+    const fixture = verifyFixture(DB_SMOKE_DIR);
+    expect(fixture.schemaVersion).toBe(SMOKE_EXPECTATIONS.schemaVersion);
+    expect(fixture.seededProfile).toBe("COMPACT-SLICE");
+    expect(fixture.dataTables).toEqual([...SMOKE_EXPECTATIONS.dataTables].sort());
+    expect(fixture.tableCount).toBeGreaterThanOrEqual(SMOKE_EXPECTATIONS.minTables);
+    expect(SMOKE_ASSERTIONS.map((assertion) => assertion.name)).toContain("payment link");
+    for (const assertion of SMOKE_ASSERTIONS) {
+      expect(assertion.sql.toLowerCase()).not.toContain("drop ");
+      expect(assertion.sql.toLowerCase()).not.toContain("delete ");
+    }
+  });
+});
+
+describe("smoke assertions", () => {
+  test("compares exact values and the >= floor", () => {
+    expect(smokeAssertionMatches("LNKPARITY001", "LNKPARITY001")).toBe(true);
+    expect(smokeAssertionMatches("LNKPARITY001", "OTHER")).toBe(false);
+    expect(smokeAssertionMatches("LNKPARITY001", null)).toBe(false);
+    expect(smokeAssertionMatches(">=150", "199")).toBe(true);
+    expect(smokeAssertionMatches(">=150", "149")).toBe(false);
+    expect(smokeAssertionMatches(">=150", null)).toBe(false);
+  });
+
+  test("rewrites only the database name of a target URL", () => {
+    expect(
+      databaseUrlFor(
+        "postgresql://pgw_test:pgw_test@127.0.0.1:5432/postgres?sslmode=disable",
+        "pgw_parity_smoke_1",
+      ),
+    ).toBe(
+      "postgresql://pgw_test:pgw_test@127.0.0.1:5432/pgw_parity_smoke_1?sslmode=disable",
+    );
+    expect(() => databaseUrlFor("postgresql://x/y", "Bad-Name")).toThrow(
+      "PARITY_DATABASE_NAME_INVALID",
+    );
   });
 });

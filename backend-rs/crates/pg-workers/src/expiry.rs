@@ -502,24 +502,23 @@ impl ExpirySweeperWorker {
         if result.rows_affected() == 0 {
             return Ok(false);
         }
-        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
-        enqueue_outbox_event(
-            &mut tx,
-            &OutboxEnvelope::attempt_transitioned(crate::outbox::AttemptTransition {
-                attempt_id: attempt.id,
-                merchant_id: Some(attempt.merchant_id),
-                route_id: Some(attempt.route_id),
-                currency: &attempt.currency,
-                status: "EXPIRED",
-                substatus: attempt.substatus.as_deref(),
-                total_charged_amount: &attempt.total_charged_amount.to_string(),
-                net_merchant_amount: &attempt.net_merchant_amount.to_string(),
-                occurred_at: now_tz(),
-            }),
-            now_tz(),
-        )
-        .await?;
-        tx.commit().await.map_err(expiry_error)?;
+        // The expiry itself is committed. The outbox event and the audit row are best effort: an
+        // enqueue failure must never skip the slot release below (that would strand the payer's
+        // slot while the attempt is already EXPIRED).
+        let event = OutboxEnvelope::attempt_transitioned(crate::outbox::AttemptTransition {
+            attempt_id: attempt.id,
+            merchant_id: Some(attempt.merchant_id),
+            route_id: Some(attempt.route_id),
+            currency: &attempt.currency,
+            status: "EXPIRED",
+            substatus: attempt.substatus.as_deref(),
+            total_charged_amount: &attempt.total_charged_amount.to_string(),
+            net_merchant_amount: &attempt.net_merchant_amount.to_string(),
+            occurred_at: now_tz(),
+        });
+        if let Err(error) = self.enqueue_terminal(&event).await {
+            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot enqueue the expiry event");
+        }
         self.release_slot(attempt).await;
         let audit = SystemAudit::new(
             "ATTEMPT_EXPIRED",
@@ -531,10 +530,24 @@ impl ExpirySweeperWorker {
                 "graceExpiresAt": attempt.grace_expires_at.and_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             }),
         );
-        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
-        write_system_audit(&mut tx, &audit).await?;
-        tx.commit().await.map_err(expiry_error)?;
+        if let Err(error) = self.audit_row(&audit).await {
+            error!(attempt_id = %attempt.id, %error, "expiry sweeper: cannot audit the expiry");
+        }
         Ok(true)
+    }
+
+    /// Enqueues one outbox event in its own transaction.
+    async fn enqueue_terminal(&self, event: &OutboxEnvelope) -> Result<(), WorkerError> {
+        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
+        enqueue_outbox_event(&mut tx, event, now_tz()).await?;
+        tx.commit().await.map_err(expiry_error)
+    }
+
+    /// Writes one system audit row in its own transaction.
+    async fn audit_row(&self, audit: &SystemAudit) -> Result<(), WorkerError> {
+        let mut tx = self.pool.begin().await.map_err(expiry_error)?;
+        write_system_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(expiry_error)
     }
 
     async fn audit_terminal(
@@ -600,6 +613,10 @@ impl ExpirySweeperWorker {
 impl Worker for ExpirySweeperWorker {
     fn name(&self) -> &'static str {
         "ExpirySweeper"
+    }
+
+    fn leader_key(&self) -> &'static str {
+        "ExpirySweeperWorker"
     }
 
     fn interval(&self) -> Duration {

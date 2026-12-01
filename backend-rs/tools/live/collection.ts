@@ -88,6 +88,8 @@ export interface LiveRequest {
   capture?: { name: string; path: string };
   expect: LiveExpectation;
   covers?: string[];
+  /** Why the expectation is the TypeScript contract; printed on a failure. */
+  note?: string;
 }
 
 export interface LiveGroup {
@@ -304,6 +306,8 @@ export const LIVE_COLLECTION: LiveCollection = {
             errorCode: "API_TOKEN_SCOPE_VIOLATION",
           },
           covers: ["core GET /internal/merchant/wallets"],
+          note:
+            "TS merchant.ts mounts requireAuthentication -> requireMerchantPrincipal -> the API-token scope guard before any authority check, so a bound token on a portal route is API_TOKEN_SCOPE_VIOLATION. The Rust dispatcher enforces the same code centrally (rejects_api_token_on_merchant_session); an AUTHORITY_REQUIRED answer means the guard ran after the authority rule.",
         },
         {
           id: "guards.admin-login-rejects-bad-password",

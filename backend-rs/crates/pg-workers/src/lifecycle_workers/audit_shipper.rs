@@ -5,8 +5,9 @@
 //!
 //! Every core node writes the same audit row to `audit_log` and `audit_outbox` in one transaction.
 //! This worker moves the outbox rows into the dedicated audit database (`audit_records`), where a
-//! `BEFORE INSERT` trigger computes `prev_hash`/`row_hash` under `pg_advisory_xact_lock(994001)`, so
-//! the chain stays linear even with several shippers.
+//! `BEFORE INSERT` trigger computes `prev_hash`/`row_hash` under `pg_advisory_xact_lock(994001)` and
+//! locks the S-DB-14 `audit_chain_head` row `FOR UPDATE`, so the chain stays linear even with
+//! several shippers.
 //!
 //! ## Exactly-once shipping
 //!
@@ -23,8 +24,13 @@
 //! ## Bounds
 //!
 //! - one claim per tick, at most `batch_size` rows;
-//! - one append transaction per batch and one mark statement; there is no unbounded retry loop
-//!   inside a tick (a failure is retried on the next tick after the lease expiry);
+//! - the append sends one multi-row `INSERT` per `AUDIT_APPEND_BATCH_SIZE` (500) rows, each in its
+//!   own transaction, so the S-DB-14 chain-head row lock is taken once per transaction and the
+//!   parameter count stays below PostgreSQL's limit; at most `batch_size` rows are claimed, so a
+//!   tick never queues an unbounded transaction;
+//! - one mark statement after all append transactions commit; a failure between chunks leaves the
+//!   committed rows durable and unmarked, and the next tick skips them by id (the existing
+//!   idempotency contract), there is no unbounded retry loop inside a tick;
 //! - the rows are appended in `(created_at, id)` order, which is the chain order the audit trigger
 //!   serialises into `seq_no`;
 //! - optional retention deletes only rows that were already shipped (`shipped_at`), never an
@@ -68,6 +74,9 @@ pub struct AuditShipperConfig {
     /// The dedicated audit database (`audit_records`, append-only, hash-chained).
     pub audit_pool: PgPool,
     pub interval_ms: u64,
+    /// Idle back-off ceiling: an empty outbox is polled at most every this many milliseconds
+    /// (TS `maxIdleIntervalMs`, default 5 s).
+    pub max_idle_ms: u64,
     pub batch_size: i64,
     pub lease_ms: i64,
     /// Delete shipped rows older than this; `0` disables pruning.
@@ -84,6 +93,7 @@ impl AuditShipperConfig {
             pool,
             audit_pool,
             interval_ms: DEFAULT_INTERVAL_MS,
+            max_idle_ms: 5_000,
             batch_size: DEFAULT_BATCH_SIZE,
             lease_ms: DEFAULT_LEASE_MS,
             retention_ms: 0,
@@ -160,6 +170,35 @@ pub fn sort_chain_order(rows: &mut [AuditOutboxRow]) {
     });
 }
 
+/// Convert one claimed outbox row into the audit-database record.
+///
+/// Only the payload columns are copied; the database trigger assigns `seq_no`, `prev_hash` and
+/// `row_hash`. The claimed `created_at` is a UTC naive value (`AT TIME ZONE 'UTC'`), so attaching
+/// UTC keeps the same instant the TypeScript shipper sends (`pg` decodes `timestamptz` to a UTC
+/// `Date`).
+fn to_audit_record(row: &AuditOutboxRow) -> pg_db::AuditRecord {
+    pg_db::AuditRecord {
+        id: row.id,
+        created_at: row.created_at.and_utc(),
+        actor_id: row.actor_id,
+        actor_email: row.actor_email.clone(),
+        role: row.role.clone(),
+        action: row.action.clone(),
+        entity_type: row.entity_type.clone(),
+        entity_id: row.entity_id.clone(),
+        merchant_id: row.merchant_id,
+        approval_request_id: row.approval_request_id,
+        request_id: row.request_id.clone(),
+        client_ip: row.client_ip.clone(),
+        user_agent: row.user_agent.clone(),
+        before_json: row.before_json.clone(),
+        after_json: row.after_json.clone(),
+    }
+}
+
+/// Number of rows one append transaction carries (S-DB-14 caps a multi-row insert at 500).
+pub const APPEND_TRANSACTION_BATCH_SIZE: usize = pg_db::AUDIT_APPEND_BATCH_SIZE;
+
 /// `nextPollDelayMs` (shared with the outbox relay).
 #[must_use]
 pub fn next_poll_delay_ms(
@@ -187,6 +226,8 @@ pub fn next_poll_delay_ms(
 pub struct AuditShipperWorker {
     config: AuditShipperConfig,
     last_prune_at: parking_lot::Mutex<Option<std::time::Instant>>,
+    /// Adaptive idle back-off (`nextPollDelayMs`), plus whether the first drain already ran.
+    schedule: parking_lot::Mutex<(i64, bool)>,
 }
 
 impl AuditShipperWorker {
@@ -195,6 +236,7 @@ impl AuditShipperWorker {
         Self {
             config,
             last_prune_at: parking_lot::Mutex::new(None),
+            schedule: parking_lot::Mutex::new((0, false)),
         }
     }
 
@@ -246,61 +288,32 @@ impl AuditShipperWorker {
 
     /// Appends the batch in chain order. A row whose id already exists in `audit_records` is
     /// skipped (a previous attempt appended it but crashed before the mark).
+    ///
+    /// S-DB-14: one multi-row `INSERT` per `APPEND_TRANSACTION_BATCH_SIZE` (500) rows, each in its
+    /// own transaction. The audit trigger locks `audit_chain_head` `FOR UPDATE` once per
+    /// transaction and holds the lock until commit, so a chunk costs one chain-lock acquisition
+    /// instead of one per row. A failure after an earlier chunk committed leaves those rows
+    /// durable and unmarked; the next tick re-appends the batch and the id probe skips them.
     async fn append(&self, rows: &[AuditOutboxRow]) -> Result<(), WorkerError> {
         if rows.is_empty() {
             return Ok(());
         }
-        let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-        let mut tx = self
-            .config
-            .audit_pool
-            .begin()
-            .await
-            .map_err(|error| WorkerError::Failed(format!("audit shipper append: {error}")))?;
-        let existing: Vec<Uuid> =
-            sqlx::query_scalar("SELECT id FROM audit_records WHERE id = ANY($1::uuid[])")
-                .bind(&ids)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|error| WorkerError::Failed(format!("audit shipper append: {error}")))?;
-        for row in rows {
-            if existing.contains(&row.id) {
-                continue;
-            }
+        for chunk in rows.chunks(APPEND_TRANSACTION_BATCH_SIZE) {
+            let records: Vec<pg_db::AuditRecord> = chunk.iter().map(to_audit_record).collect();
+            let mut tx =
+                self.config.audit_pool.begin().await.map_err(|error| {
+                    WorkerError::Failed(format!("audit shipper append: {error}"))
+                })?;
             // The BEFORE INSERT trigger is the single serialisation point of the chain: do not
             // compute prev_hash/row_hash here.
-            sqlx::query(
-                "INSERT INTO audit_records (
-                   id, created_at, actor_id, actor_email, role, action, entity_type, entity_id,
-                   merchant_id, approval_request_id, request_id, client_ip, user_agent,
-                   before_json, after_json
-                 ) VALUES (
-                   $1::uuid, ($2::timestamp AT TIME ZONE 'UTC'), $3::uuid, $4, $5, $6, $7, $8,
-                   $9::uuid, $10::uuid, $11, $12, $13, $14::jsonb, $15::jsonb
-                 )",
-            )
-            .bind(row.id)
-            .bind(row.created_at)
-            .bind(row.actor_id)
-            .bind(row.actor_email.as_deref())
-            .bind(&row.role)
-            .bind(&row.action)
-            .bind(&row.entity_type)
-            .bind(&row.entity_id)
-            .bind(row.merchant_id)
-            .bind(row.approval_request_id)
-            .bind(row.request_id.as_deref())
-            .bind(row.client_ip.as_deref())
-            .bind(row.user_agent.as_deref())
-            .bind(&row.before_json)
-            .bind(&row.after_json)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| WorkerError::Failed(format!("audit shipper append: {error}")))?;
+            pg_db::append_audit_records_bulk(&mut tx, &records)
+                .await
+                .map_err(|error| WorkerError::Failed(format!("audit shipper append: {error}")))?;
+            tx.commit()
+                .await
+                .map_err(|error| WorkerError::Failed(format!("audit shipper append: {error}")))?;
         }
-        tx.commit()
-            .await
-            .map_err(|error| WorkerError::Failed(format!("audit shipper append: {error}")))
+        Ok(())
     }
 
     /// Acknowledges the batch. Only rows that were actually claimed are marked.
@@ -382,12 +395,33 @@ impl Worker for AuditShipperWorker {
         true
     }
 
+    fn next_delay(&self) -> Option<Duration> {
+        let (delay_ms, started) = *self.schedule.lock();
+        if !started {
+            return None;
+        }
+        Some(Duration::from_millis(
+            u64::try_from(delay_ms.max(0)).unwrap_or(0),
+        ))
+    }
+
     async fn tick(&self, ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
         if ctx.shutting_down() {
             return Ok(WorkerOutcome::Deferred);
         }
         let shipped = self.drain_once().await?;
         let pruned = self.prune_if_due().await?;
+        // `nextPollDelayMs`: a full batch drains again at once, a partial one keeps the base
+        // cadence and an empty outbox backs off towards `max_idle_ms`.
+        let previous = self.schedule.lock().0;
+        let delay = next_poll_delay_ms(
+            i64::try_from(shipped).unwrap_or(i64::MAX),
+            self.config.bounded_batch_size(),
+            previous,
+            i64::try_from(self.config.interval_ms.max(1)).unwrap_or(1),
+            i64::try_from(self.config.max_idle_ms.max(1)).unwrap_or(5_000),
+        );
+        *self.schedule.lock() = (delay, true);
         if shipped == 0 && pruned == 0 {
             Ok(WorkerOutcome::Skipped)
         } else {
@@ -454,10 +488,68 @@ mod tests {
         assert_eq!(next_poll_delay_ms(0, 100, 5_000, 500, 5_000), 5_000);
     }
 
+    #[test]
+    fn the_append_transaction_batch_is_capped_at_five_hundred_rows() {
+        assert_eq!(APPEND_TRANSACTION_BATCH_SIZE, 500);
+        let base = chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
+            .expect("date")
+            .and_hms_opt(12, 0, 0)
+            .expect("time");
+        let rows: Vec<AuditOutboxRow> = (0_u128..1_204)
+            .map(|index| row(Uuid::from_u128(index + 1), base))
+            .collect();
+        let lenses: Vec<usize> = rows
+            .chunks(APPEND_TRANSACTION_BATCH_SIZE)
+            .map(<[AuditOutboxRow]>::len)
+            .collect();
+        assert_eq!(lenses, vec![500, 500, 204]);
+        // Chunking preserves the chain order the claim sorted.
+        let flattened: Vec<Uuid> = rows
+            .chunks(APPEND_TRANSACTION_BATCH_SIZE)
+            .flat_map(<[AuditOutboxRow]>::iter)
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(flattened, rows.iter().map(|row| row.id).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn outbox_rows_convert_to_audit_records_without_losing_the_payload() {
+        let base = chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
+            .expect("date")
+            .and_hms_opt(12, 30, 0)
+            .expect("time");
+        let id = Uuid::from_u128(7);
+        let mut outbox = row(id, base);
+        outbox.actor_email = Some("auditor@example.test".to_owned());
+        outbox.merchant_id = Some(Uuid::from_u128(9));
+        outbox.approval_request_id = Some(Uuid::from_u128(10));
+        outbox.request_id = Some("req-7".to_owned());
+        outbox.before_json = serde_json::json!({"status": "CREATED"});
+        outbox.after_json = serde_json::json!({"status": "SUCCEEDED"});
+
+        let record = to_audit_record(&outbox);
+        assert_eq!(record.id, id);
+        assert_eq!(record.created_at.naive_utc(), base);
+        assert_eq!(record.actor_id, outbox.actor_id);
+        assert_eq!(record.actor_email.as_deref(), Some("auditor@example.test"));
+        assert_eq!(record.role, "SYSTEM");
+        assert_eq!(record.action, "TEST_ACTION");
+        assert_eq!(record.entity_id, id.to_string());
+        assert_eq!(record.merchant_id, outbox.merchant_id);
+        assert_eq!(record.approval_request_id, outbox.approval_request_id);
+        assert_eq!(record.request_id.as_deref(), Some("req-7"));
+        assert_eq!(record.before_json, serde_json::json!({"status": "CREATED"}));
+        assert_eq!(
+            record.after_json,
+            serde_json::json!({"status": "SUCCEEDED"})
+        );
+    }
+
     #[tokio::test]
     async fn the_configuration_defaults_match_the_typescript_options() {
         let config = AuditShipperConfig::new(lazy_pool(), lazy_pool());
         assert_eq!(config.interval_ms, 500);
+        assert_eq!(config.max_idle_ms, 5_000);
         assert_eq!(config.batch_size, 100);
         assert_eq!(config.lease_ms, 30_000);
         assert_eq!(config.retention_ms, 0);
@@ -476,6 +568,12 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_shipper_has_no_override_before_its_first_tick() {
+        let worker = AuditShipperWorker::new(AuditShipperConfig::new(lazy_pool(), lazy_pool()));
+        assert_eq!(worker.next_delay(), None);
+    }
+
+    #[tokio::test]
     async fn an_empty_outbox_is_a_skip() {
         let worker = AuditShipperWorker::new(AuditShipperConfig {
             retention_ms: 0,
@@ -486,9 +584,10 @@ mod tests {
         assert!(worker.drain_once().await.is_err());
     }
 
-    /// DB-gated: one row is shipped once and a second drain finds nothing.
+    /// DB-gated (S-DB-14): a batch is appended in chain order, shipped exactly once, and the chain
+    /// (and, when the chain-head migration is applied, the head) still verifies.
     #[tokio::test]
-    async fn a_row_is_shipped_exactly_once_on_a_live_database() {
+    async fn a_batch_is_shipped_exactly_once_on_a_live_database() {
         let (Ok(url), Ok(audit_url)) = (
             std::env::var("DATABASE_URL"),
             std::env::var("AUDIT_DATABASE_URL"),
@@ -507,42 +606,99 @@ mod tests {
         else {
             return;
         };
-        let id = Uuid::now_v7();
-        let entity = format!("audit-shipper-test-{id}");
-        let now = now_utc();
-        sqlx::query(
-            "INSERT INTO audit_outbox (id, actor_id, role, action, entity_type, entity_id,
-                                       before_json, after_json, created_at)
-             VALUES ($1, $2, 'SYSTEM', 'AUDIT_SHIPPER_TEST', 'TEST', $3, '{}'::jsonb, '{}'::jsonb, $4)",
-        )
-        .bind(id)
-        .bind(actor)
-        .bind(&entity)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .expect("insert outbox row");
+        // The claim is oldest-first; make the test rows older than any row another suite left.
+        let base = now_utc() - chrono::Duration::days(365 * 100);
+        let mut ids = Vec::new();
+        for index in 0..3_i64 {
+            let id = Uuid::now_v7();
+            ids.push(id);
+            let entity = format!("audit-shipper-test-{id}");
+            sqlx::query(
+                "INSERT INTO audit_outbox (id, actor_id, role, action, entity_type, entity_id,
+                                           before_json, after_json, created_at)
+                 VALUES ($1, $2, 'SYSTEM', 'AUDIT_SHIPPER_TEST', 'TEST', $3, '{}'::jsonb, '{}'::jsonb, $4)",
+            )
+            .bind(id)
+            .bind(actor)
+            .bind(&entity)
+            .bind(base + chrono::Duration::seconds(index))
+            .execute(&pool)
+            .await
+            .expect("insert outbox row");
+        }
+
         let worker = AuditShipperWorker::new(AuditShipperConfig::new(pool.clone(), audit_pool));
         let first = worker.drain_once().await.expect("first drain");
-        assert!(first >= 1);
-        let second = worker.drain_once().await.expect("second drain");
-        assert_eq!(second, 0, "an empty outbox is not shipped twice");
-        let shipped: Option<NaiveDateTime> = sqlx::query_scalar(
-            "SELECT shipped_at AT TIME ZONE 'UTC' FROM audit_outbox WHERE id = $1",
+        assert!(first >= 3, "the claimed batch carries the three test rows");
+        // Other test files may leave audit_outbox rows in the shared database, so the second
+        // drain can legitimately carry them. The invariant is that these three rows ship once.
+        let _second = worker.drain_once().await.expect("second drain");
+
+        let shipped: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_outbox
+              WHERE id = ANY($1::uuid[]) AND shipped_at IS NOT NULL",
         )
-        .bind(id)
+        .bind(&ids)
         .fetch_one(&pool)
         .await
-        .expect("read shipped_at");
-        assert!(shipped.is_some());
-        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_records WHERE id = $1")
-            .bind(id)
+        .expect("read shipped marks");
+        assert_eq!(shipped, 3);
+
+        // The trigger assigns seq_no; the claim sorted created_at/id, so the stored order is the
+        // created_at order of the three rows (one multi-row INSERT for the whole claimed batch at
+        // the default batch size).
+        let stored: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM audit_records WHERE id = ANY($1::uuid[]) ORDER BY seq_no ASC",
+        )
+        .bind(&ids)
+        .fetch_all(&worker.config.audit_pool)
+        .await
+        .expect("audit rows");
+        assert_eq!(stored, ids, "the batch is appended in created_at order");
+        let stored_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_records WHERE id = ANY($1::uuid[])")
+                .bind(&ids)
+                .fetch_one(&worker.config.audit_pool)
+                .await
+                .expect("audit row count");
+        assert_eq!(stored_count, 3, "the idempotency key keeps one row each");
+
+        // `verify_audit_chain()` is unchanged by S-DB-14 and must still validate the whole chain.
+        let chain_valid: bool = sqlx::query_scalar("SELECT valid FROM verify_audit_chain()")
             .fetch_one(&worker.config.audit_pool)
             .await
-            .expect("audit row");
-        assert_eq!(stored, 1, "the idempotency key keeps one row");
-        let _ = sqlx::query("DELETE FROM audit_outbox WHERE id = $1")
-            .bind(id)
+            .expect("verify chain");
+        assert!(chain_valid, "the head-based trigger preserves the chain");
+
+        let head_present: bool =
+            sqlx::query_scalar("SELECT to_regclass('public.audit_chain_head') IS NOT NULL")
+                .fetch_one(&worker.config.audit_pool)
+                .await
+                .expect("head probe");
+        // Only assert the head when the installed trigger is the S-DB-14 one. A database whose
+        // original deploy engine re-rendered the scanning trigger is still a valid chain (the head
+        // is just stale) and `reseed_audit_chain_head()` is the documented repair.
+        let head_trigger: bool = sqlx::query_scalar(
+            "SELECT position(
+                        'audit_chain_head'
+                        in pg_get_functiondef('compute_audit_chain_hash_trg'::regproc)
+                    ) > 0",
+        )
+        .fetch_one(&worker.config.audit_pool)
+        .await
+        .expect("head trigger probe");
+        if head_present && head_trigger {
+            let (valid, head_seq, last_seq): (bool, i64, i64) =
+                sqlx::query_as("SELECT valid, head_seq, last_seq FROM verify_audit_chain_head()")
+                    .fetch_one(&worker.config.audit_pool)
+                    .await
+                    .expect("verify head");
+            assert!(valid, "the head matches the newest audit row");
+            assert_eq!(head_seq, last_seq);
+        }
+
+        let _ = sqlx::query("DELETE FROM audit_outbox WHERE id = ANY($1::uuid[])")
+            .bind(&ids)
             .execute(&pool)
             .await;
     }

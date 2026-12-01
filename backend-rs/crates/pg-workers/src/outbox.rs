@@ -340,6 +340,9 @@ impl OutboxRow {
 struct RelayState {
     delay_ms: i64,
     last_prune_ms: i64,
+    /// True once the first drain ran, so a drained (delay 0) cadence is not confused with the
+    /// pre-first-tick default.
+    started: bool,
     counters: OutboxRelayCounters,
     pending_cases: BTreeMap<String, Vec<OutboxParkedEvent>>,
 }
@@ -381,7 +384,11 @@ impl OutboxRelayWorker {
             base,
             self.config.max_idle_interval_ms,
         );
-        self.state.lock().delay_ms = delay;
+        {
+            let mut state = self.state.lock();
+            state.delay_ms = delay;
+            state.started = true;
+        }
         Ok(drained)
     }
 
@@ -860,12 +867,15 @@ impl Worker for OutboxRelayWorker {
     }
 
     fn next_delay(&self) -> Option<Duration> {
-        let delay = self.state.lock().delay_ms;
-        if delay <= 0 {
-            None
-        } else {
-            Some(Duration::from_millis(delay as u64))
+        let state = self.state.lock();
+        if !state.started {
+            // The first tick is scheduled by the runtime at once; no override yet.
+            return None;
         }
+        // `0` is the TS "drain again immediately" cadence after a full batch, not a missing value.
+        Some(Duration::from_millis(
+            u64::try_from(state.delay_ms.max(0)).unwrap_or(0),
+        ))
     }
 
     async fn tick(&self, ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
@@ -1342,6 +1352,18 @@ mod tests {
         assert_eq!(next_poll_delay_ms(100, 100, 2_000, 250, 2_000), 0);
         // A degenerate max idle never delays less than the base.
         assert_eq!(next_poll_delay_ms(0, 100, 5, 100, 10), 100);
+    }
+
+    #[tokio::test]
+    async fn the_relay_has_no_override_before_its_first_tick() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused/unused").expect("lazy");
+        let relay = OutboxRelayWorker::new(
+            pool,
+            Arc::new(OutboxRegistry::new()),
+            OutboxRelayConfig::default(),
+        );
+        assert_eq!(relay.next_delay(), None);
+        assert_eq!(relay.counters(), OutboxRelayCounters::default());
     }
 
     #[test]

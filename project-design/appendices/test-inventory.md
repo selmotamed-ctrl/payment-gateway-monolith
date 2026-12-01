@@ -9,10 +9,10 @@
 | `core-back/test/academy-exam-engine.test.ts` | 839 | 54 |
 | `core-back/test/academy-progress.test.ts` | 476 | 32 |
 | `core-back/test/academy-team.test.ts` | 270 | 31 |
-| `core-back/test/admin-commerce.test.ts` | 918 | 25 |
+| `core-back/test/admin-commerce.test.ts` | 1018 | 27 |
 | `core-back/test/admin-slice/admin-ledger.test.ts` | 376 | 9 |
 | `core-back/test/admin-slice/admin-operations.test.ts` | 329 | 7 |
-| `core-back/test/admin-slice/admin-rails-routes.test.ts` | 167 | 3 |
+| `core-back/test/admin-slice/admin-rails-routes.test.ts` | 211 | 4 |
 | `core-back/test/admin-slice/admin-report-engine.test.ts` | 158 | 6 |
 | `core-back/test/admin-slice/admin-system.test.ts` | 314 | 13 |
 | `core-back/test/admin-slice/harness.ts` | 243 | 1 |
@@ -28,7 +28,7 @@
 | `core-back/test/automation/backup-monitor.test.ts` | 191 | 9 |
 | `core-back/test/automation/business-time.test.ts` | 51 | 7 |
 | `core-back/test/automation/commission-netting.test.ts` | 405 | 21 |
-| `core-back/test/automation/deadline-worker.test.ts` | 613 | 17 |
+| `core-back/test/automation/deadline-worker.test.ts` | 619 | 17 |
 | `core-back/test/automation/expiry-housekeeping.test.ts` | 423 | 9 |
 | `core-back/test/automation/expiry-notice.test.ts` | 220 | 8 |
 | `core-back/test/automation/join-request-expiry.test.ts` | 147 | 4 |
@@ -46,7 +46,7 @@
 | `core-back/test/automation/regulatory-reports.test.ts` | 401 | 11 |
 | `core-back/test/automation/runtime-wiring.test.ts` | 171 | 12 |
 | `core-back/test/automation/stale-unknown-attempts.test.ts` | 274 | 11 |
-| `core-back/test/automation/statement-schedule.test.ts` | 214 | 11 |
+| `core-back/test/automation/statement-schedule.test.ts` | 223 | 11 |
 | `core-back/test/automation/worker-health-registry.test.ts` | 237 | 12 |
 | `core-back/test/background-jobs.test.ts` | 684 | 11 |
 | `core-back/test/backup-admin/backup-admin-routes.test.ts` | 839 | 19 |
@@ -66,6 +66,7 @@
 | `core-back/test/content-disposition.test.ts` | 106 | 9 |
 | `core-back/test/create-admin-plan.test.ts` | 103 | 8 |
 | `core-back/test/db-connection-config.test.ts` | 46 | 4 |
+| `core-back/test/db-integrity-migration.test.ts` | 377 | 18 |
 | `core-back/test/db-wait-budgets.test.ts` | 50 | 3 |
 | `core-back/test/dev-users-plan.test.ts` | 114 | 6 |
 | `core-back/test/e2e/postgres-payment.test.ts` | 987 | 0 |
@@ -93,7 +94,7 @@
 | `core-back/test/engine/suspense-settlement.test.ts` | 554 | 9 |
 | `core-back/test/engine/transform-pipeline.test.ts` | 225 | 33 |
 | `core-back/test/engine/visible-rails.test.ts` | 307 | 15 |
-| `core-back/test/exhaustive/01-schema/check-constraints-and-triggers.test.ts` | 466 | 25 |
+| `core-back/test/exhaustive/01-schema/check-constraints-and-triggers.test.ts` | 467 | 25 |
 | `core-back/test/exhaustive/01-schema/indexes-and-query-plans.test.ts` | 166 | 6 |
 | `core-back/test/exhaustive/01-schema/models-and-columns.test.ts` | 303 | 23 |
 | `core-back/test/exhaustive/01-schema/unique-and-fk-constraints.test.ts` | 385 | 17 |
@@ -133,7 +134,7 @@
 | `core-back/test/google-oauth-pg.test.ts` | 133 | 2 |
 | `core-back/test/governance-execution.test.ts` | 1301 | 30 |
 | `core-back/test/guides-support.test.ts` | 172 | 8 |
-| `core-back/test/hardening-gap-regressions.test.ts` | 643 | 42 |
+| `core-back/test/hardening-gap-regressions.test.ts` | 667 | 44 |
 | `core-back/test/helpers/appendOnlyMaintenance.ts` | 26 | 0 |
 | `core-back/test/helpers/automationCatalog.ts` | 355 | 0 |
 | `core-back/test/helpers/backgroundJobFake.ts` | 423 | 0 |
@@ -143,7 +144,7 @@
 | `core-back/test/helpers/governanceFake.ts` | 236 | 0 |
 | `core-back/test/helpers/guardsFake.ts` | 794 | 0 |
 | `core-back/test/helpers/ledgerMaintenance.ts` | 54 | 0 |
-| `core-back/test/helpers/retentionFake.ts` | 619 | 3 |
+| `core-back/test/helpers/retentionFake.ts` | 634 | 4 |
 | `core-back/test/helpers/seederFixture.ts` | 100 | 0 |
 | `core-back/test/inbound-inbox-claim-pg.test.ts` | 34 | 1 |
 | `core-back/test/incident-lifecycle.test.ts` | 38 | 3 |
@@ -160,12 +161,13 @@
 | `core-back/test/list-query-keyset.test.ts` | 89 | 7 |
 | `core-back/test/list-query.test.ts` | 89 | 6 |
 | `core-back/test/load/ledger-load.ts` | 283 | 0 |
-| `core-back/test/merchant-app-scope-escalation.test.ts` | 306 | 10 |
+| `core-back/test/merchant-app-scope-escalation.test.ts` | 331 | 11 |
 | `core-back/test/merchant-dispute-attachment-scope.test.ts` | 48 | 2 |
 | `core-back/test/merchant-operations.test.ts` | 57 | 4 |
 | `core-back/test/merchant-read-exposure.test.ts` | 106 | 7 |
 | `core-back/test/merchant-read-scope.test.ts` | 437 | 13 |
 | `core-back/test/merchant-webhooks-api.test.ts` | 234 | 9 |
+| `core-back/test/notification-legacy-scrub.test.ts` | 76 | 1 |
 | `core-back/test/notifications-and-gl-accounts.test.ts` | 530 | 21 |
 | `core-back/test/objectStorageEngine.test.ts` | 806 | 32 |
 | `core-back/test/objectStorageOrphanSweepGuard.test.ts` | 24 | 3 |
@@ -173,10 +175,11 @@
 | `core-back/test/operator-case-catalog.test.ts` | 56 | 4 |
 | `core-back/test/operator-cases.test.ts` | 87 | 5 |
 | `core-back/test/partition-truncate-guard.test.ts` | 86 | 5 |
-| `core-back/test/phase1-mtls-and-schema.test.ts` | 519 | 16 |
+| `core-back/test/phase1-mtls-and-schema.test.ts` | 528 | 16 |
 | `core-back/test/phase2-ledger-and-governance.test.ts` | 281 | 11 |
 | `core-back/test/phase3-dynamic-engine-and-blueprints.test.ts` | 273 | 12 |
 | `core-back/test/phase4-onboarding-aml-disputes-recon.test.ts` | 237 | 16 |
+| `core-back/test/redirect-allowlist.test.ts` | 57 | 6 |
 | `core-back/test/refund-and-aml-guards.test.ts` | 142 | 6 |
 | `core-back/test/refund-merchant-direct.test.ts` | 381 | 14 |
 | `core-back/test/refund-three-phase.test.ts` | 131 | 3 |
@@ -271,7 +274,7 @@
 | `core-back/test/ui-authorities.test.ts` | 35 | 3 |
 | `core-back/test/worker-runtime-health.test.ts` | 185 | 11 |
 | `admin-back/test/academy-progress.test.ts` | 240 | 13 |
-| `admin-back/test/admin-surface.test.ts` | 1756 | 89 |
+| `admin-back/test/admin-surface.test.ts` | 1757 | 89 |
 | `admin-back/test/admin-ui-completion.test.ts` | 455 | 29 |
 | `admin-back/test/auth-account-limiters.test.ts` | 97 | 3 |
 | `admin-back/test/backups.test.ts` | 457 | 21 |
@@ -279,7 +282,7 @@
 | `admin-back/test/core-internal-client.test.ts` | 663 | 23 |
 | `admin-back/test/env-isolation.test.ts` | 24 | 1 |
 | `admin-back/test/helpers/core-schema.ts` | 912 | 0 |
-| `admin-back/test/helpers/core.ts` | 253 | 8 |
+| `admin-back/test/helpers/core.ts` | 255 | 8 |
 | `admin-back/test/helpers/session.ts` | 135 | 0 |
 | `admin-back/test/helpers/upstream.ts` | 106 | 0 |
 | `admin-back/test/mtls-client.test.ts` | 83 | 8 |
@@ -442,7 +445,7 @@
 | `tests/unit/builders-route-models.test.ts` | 193 | 15 |
 | `tests/unit/builders-settings-parser.test.ts` | 206 | 18 |
 | `tests/unit/checklist-labels.test.ts` | 46 | 1 |
-| `tests/unit/checkout-redirect.test.ts` | 34 | 5 |
+| `tests/unit/checkout-redirect.test.ts` | 41 | 6 |
 | `tests/unit/commerce-actions.test.ts` | 185 | 22 |
 | `tests/unit/commerce-governance.test.ts` | 144 | 14 |
 | `tests/unit/commerce-i18n.test.ts` | 127 | 7 |
@@ -474,5 +477,5 @@
 | `tests/unit/ui-locale-default.test.ts` | 25 | 2 |
 | `tests/unit/wallet-details.test.ts` | 85 | 11 |
 
-- Total files: **469**
-- Total literal test declarations: **4597**
+- Total files: **472**
+- Total literal test declarations: **4630**

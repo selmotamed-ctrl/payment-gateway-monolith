@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pg_deploy_config::{ImplKind, PgctlConfig};
 use pg_deploy_plan::{
-    plan, render_systemd_unit, CoreRoutes, EdgeRoutes, Plan, PlannedService, RouteTable, GENERATOR,
-    ROUTE_TABLE_SCHEMA,
+    plan, render_systemd_unit_with_options, CoreRoutes, EdgeRoutes, Plan, PlannedService,
+    RouteTable, UnitOptions, GENERATOR, ROUTE_TABLE_SCHEMA,
 };
 use serde::{Deserialize, Serialize};
 
@@ -286,7 +286,7 @@ pub fn build_plan(
     let mut ts_cores = Vec::new();
 
     for service in desired.services.iter().filter(rust_service) {
-        let staged = staged_service(service);
+        let staged = staged_service(config, service);
         if service.name.starts_with("pg-core-back") || service.name.starts_with("pg-core-sandbox") {
             core_services.push(staged);
         } else if service.name.starts_with("pg-admin-back")
@@ -727,14 +727,25 @@ fn ts_service(service: &PlannedService) -> CutoverService {
     }
 }
 
-fn staged_service(service: &PlannedService) -> CutoverService {
+fn staged_service(config: &PgctlConfig, service: &PlannedService) -> CutoverService {
+    let credentials = pg_deploy_plan::credentials_for_config(config, &service.name);
+    let user = crate::commands_ops::service_account(config, &service.name);
+    let metrics_bind = pg_deploy_plan::metrics_bind_for(config, &service.name);
     CutoverService {
         host: service.host.clone(),
         service: service.name.clone(),
         unit: service.systemd_unit.clone(),
         binary: binary_for(&service.name).to_owned(),
         port: service.port,
-        unit_content: render_systemd_unit(service),
+        unit_content: render_systemd_unit_with_options(
+            service,
+            &UnitOptions {
+                user,
+                group: user,
+                credentials: Some(credentials.as_slice()),
+                metrics_bind: metrics_bind.as_deref(),
+            },
+        ),
     }
 }
 

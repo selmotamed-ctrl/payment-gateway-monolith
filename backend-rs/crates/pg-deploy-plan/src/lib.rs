@@ -22,8 +22,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod backup_daemon;
 pub mod diff;
 pub mod firewall;
+pub mod metrics;
+pub mod minio;
+pub mod nginx;
 pub mod object_storage;
 pub mod observability;
 pub mod plan;
@@ -32,11 +36,18 @@ pub mod storage;
 pub mod systemd;
 pub mod verify;
 
+pub use backup_daemon::{plan_backup_daemon, BackupDaemonPlan};
 pub use diff::{plan_diff, ChangeKind, PlanDiff, RestartPlan, ServiceDiff, ServiceView};
 pub use firewall::{
     parse_rule_ports, plan_firewall, render_ruleset, FirewallPlan, FirewallRule, Proto,
     FIREWALL_TABLE, MANAGED_MARKER,
 };
+pub use metrics::{
+    metrics_bind, metrics_bind_for, metrics_env_line, metrics_offset, metrics_port,
+    prometheus_enabled, service_implements_metrics, METRICS_BIND_ENV, METRICS_HOST,
+};
+pub use minio::{plan_minio, MinioPlan};
+pub use nginx::{plan_nginx, NginxPlan};
 pub use observability::{
     baseline_alert_rules, plan_observability, render_alert_rules, render_alertmanager_config,
     render_grafana_dashboard, render_grafana_datasource, render_grafana_provider,
@@ -57,13 +68,34 @@ pub use route::{
 };
 pub use storage::{
     plan_all_storage, plan_storage, ProvisionFinding, ProvisionHost, ProvisionMode, ProvisionPlan,
-    ProvisionStep, ProvisionTarget, StorageConfigFile, StorageOverrides, StorageSettings,
+    ProvisionStep, ProvisionTarget, ProvisionTargetKind, StorageConfigFile, StorageOverrides,
+    StorageSettings,
 };
 pub use systemd::{
     credentials_for, is_provisioner_managed, render_systemd_unit,
-    render_systemd_unit_with_credentials, writable_path, Credential,
+    render_systemd_unit_with_credentials, render_systemd_unit_with_options, service_user,
+    writable_path, Credential, UnitOptions,
 };
 pub use verify::{verification_checks, CheckKind, VerificationCheck};
+
+/// Credentials a service needs, resolved against the document.
+///
+/// Most services have a static list ([`credentials_for`]). The backup daemon is the exception:
+/// its S3 key pair only exists when a non-`pg-native` engine has an endpoint and a bucket, so the
+/// list is document-dependent. Callers that install a unit must use this function instead of
+/// [`credentials_for`] or systemd would refuse to start a unit whose S3
+/// `LoadCredential=` files were never placed.
+#[must_use]
+pub fn credentials_for_config(
+    config: &pg_deploy_config::PgctlConfig,
+    service_name: &str,
+) -> Vec<Credential> {
+    if service_name.starts_with("pg-backup-daemon") {
+        backup_daemon::credentials(config, service_name)
+    } else {
+        systemd::credentials_for(service_name)
+    }
+}
 
 #[cfg(test)]
 mod tests {

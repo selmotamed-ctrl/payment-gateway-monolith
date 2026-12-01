@@ -63,6 +63,12 @@ pub struct Config {
     pub portal_rate_window_ms: i64,
     pub timeout_hang_ms: u64,
     pub timezone: String,
+    /// S-SEC-10: PEM certificate chain for the listener. TLS is disabled when unset.
+    pub tls_cert_path: Option<String>,
+    /// S-SEC-10: PEM private key matching `tls_cert_path`.
+    pub tls_key_path: Option<String>,
+    /// S-SEC-10: internal CA used to verify client certificates (mTLS) when set.
+    pub tls_ca_path: Option<String>,
 }
 
 impl Config {
@@ -164,6 +170,9 @@ impl Config {
             timezone: env
                 .get_non_empty("FAKE_RAILS_TIMEZONE")
                 .unwrap_or_else(|| "Africa/Tripoli".to_owned()),
+            tls_cert_path: env.get_non_empty("FAKE_RAILS_TLS_CERT_PATH"),
+            tls_key_path: env.get_non_empty("FAKE_RAILS_TLS_KEY_PATH"),
+            tls_ca_path: env.get_non_empty("FAKE_RAILS_TLS_CA_PATH"),
         };
         config.validate()?;
         Ok(config)
@@ -274,9 +283,23 @@ impl Config {
                 500,
                 "CONFIG_ERROR",
                 format!(
-                    "FAKE_RAILS_TIMEZONE must be 'Africa/Tripoli' or 'UTC' (got '{}'); another IANA zone is not supported by the Rust port",
+                    "FAKE_RAILS_TIMEZONE must be a valid IANA time zone (got '{}')",
                     self.timezone
                 ),
+            ));
+        }
+        if self.tls_cert_path.is_some() != self.tls_key_path.is_some() {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "FAKE_RAILS_TLS_CERT_PATH and FAKE_RAILS_TLS_KEY_PATH must be set together",
+            ));
+        }
+        if self.tls_ca_path.is_some() && self.tls_cert_path.is_none() {
+            return Err(ApiError::new(
+                500,
+                "CONFIG_ERROR",
+                "FAKE_RAILS_TLS_CA_PATH requires FAKE_RAILS_TLS_CERT_PATH and FAKE_RAILS_TLS_KEY_PATH",
             ));
         }
         if let Err(reason) = TrustProxy::parse(&self.trust_proxy) {
@@ -319,6 +342,9 @@ impl Config {
             portal_rate_window_ms: 15 * 60_000,
             timeout_hang_ms: 40,
             timezone: "Africa/Tripoli".to_owned(),
+            tls_cert_path: None,
+            tls_key_path: None,
+            tls_ca_path: None,
         }
     }
 
@@ -414,7 +440,15 @@ mod tests {
         config.timezone = "Africa/Tripoli".to_owned();
         config.trust_proxy = "loopback,10.0.0.0/8".to_owned();
         assert!(config.validate().is_ok());
+        // Any valid IANA zone is accepted, with its DST rules (TS `Intl.DateTimeFormat`).
         config.timezone = "Europe/London".to_owned();
+        assert!(config.validate().is_ok());
+        config.timezone = "America/New_York".to_owned();
+        assert!(config.validate().is_ok());
+        config.timezone = "europe/london".to_owned();
+        assert!(config.validate().is_ok());
+        // Only an invalid zone is refused.
+        config.timezone = "Europe/Atlantis".to_owned();
         assert_eq!(config.validate().expect_err("zone").code, "CONFIG_ERROR");
         config.timezone = "Africa/Tripoli".to_owned();
         config.trust_proxy = "not-a-proxy".to_owned();
@@ -422,5 +456,19 @@ mod tests {
             config.validate().expect_err("trust proxy").code,
             "CONFIG_ERROR"
         );
+    }
+
+    #[test]
+    fn tls_paths_must_be_paired_and_ca_requires_a_listener_certificate() {
+        let mut config = Config::test_config("/tmp/x.sqlite");
+        config.tls_cert_path = Some("/certs/server.crt".to_owned());
+        assert_eq!(config.validate().expect_err("key").code, "CONFIG_ERROR");
+        config.tls_key_path = Some("/certs/server.key".to_owned());
+        assert!(config.validate().is_ok());
+        config.tls_ca_path = Some("/certs/internal-ca.crt".to_owned());
+        assert!(config.validate().is_ok());
+        config.tls_cert_path = None;
+        config.tls_key_path = None;
+        assert_eq!(config.validate().expect_err("ca").code, "CONFIG_ERROR");
     }
 }

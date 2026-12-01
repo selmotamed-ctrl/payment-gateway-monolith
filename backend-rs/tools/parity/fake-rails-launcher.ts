@@ -35,6 +35,18 @@ export interface FakeRailsTransaction {
   createdAt: string | null;
 }
 
+export interface FakeRailsCheckoutHelper {
+  ourReference: string;
+  providerReference: string | null;
+  expectedOtp: string | null;
+  collectionMode: string;
+  boundAccountIdentifier: string | null;
+  canSimulateMobilePushOrQrApproval: boolean;
+  qrPayload: string | null;
+  deepLinkUrl: string | null;
+  redirectUrl: string | null;
+}
+
 export interface FakeRailsHandle {
   baseUrl: string;
   port: number;
@@ -49,8 +61,13 @@ export interface FakeRailsHandle {
   resetScenarios: () => Promise<void>;
   findTransaction: (input: {
     reference: string;
-    railCode: string;
+    railCode?: string;
   }) => Promise<FakeRailsTransaction | null>;
+  checkoutHelper: (reference: string) => Promise<FakeRailsCheckoutHelper | null>;
+  simulateAction: (
+    reference: string,
+    action: "APPROVE_PUSH_OR_QR" | "DECLINE_PUSH_OR_QR" | "APPROVE_WITH_VARIANCE",
+  ) => Promise<void>;
   logs: () => string[];
   stop: () => Promise<void>;
 }
@@ -123,6 +140,14 @@ export interface StartFakeRailsOptions {
   port?: number;
   tmpDir?: string;
   healthTimeoutMs?: number;
+  /**
+   * Base the emulator uses for outbound webhooks: `${base}/{gateway}/{env}/{pathToken}`.
+   *
+   * The dual-database replay points this at its loopback webhook bridge so the webhook reaches
+   * the core under test over the mTLS checkout channel. Omitted => the emulator's documented
+   * default (`http://127.0.0.1:4103/api/v1/inbound`).
+   */
+  coreInboundBaseUrl?: string;
 }
 
 export const startFakeRails = async (
@@ -146,6 +171,16 @@ export const startFakeRails = async (
   const resolved = resolveFakeRailsCommand();
   const command = [...resolved.command, "serve"];
   log(`$ ${command.join(" ")} (cwd ${resolved.cwd})`);
+  const inboundBase = options.coreInboundBaseUrl ?? process.env.CORE_INBOUND_BASE_URL;
+  const webhookHost = (() => {
+    if (!inboundBase) return undefined;
+    try {
+      const parsed = new URL(inboundBase);
+      return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+    } catch {
+      return undefined;
+    }
+  })();
   const proc = Bun.spawn({
     cmd: command,
     cwd: resolved.cwd,
@@ -167,7 +202,10 @@ export const startFakeRails = async (
       FAKE_RAILS_PUBLIC_BASE_URL: baseUrl,
       FAKE_RAILS_BROWSER_BASE_URL: baseUrl,
       FAKE_RAILS_ALLOWED_CIDRS: "127.0.0.1/32,::1/128",
-      FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS: "127.0.0.1,localhost",
+      FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS: ["127.0.0.1", "localhost", webhookHost]
+        .filter((value): value is string => typeof value === "string" && value.length > 0)
+        .join(","),
+      ...(inboundBase ? { CORE_INBOUND_BASE_URL: inboundBase } : {}),
       FAKE_RAILS_TIMEOUT_HANG_MS: "1000",
       FAKE_RAILS_TRUST_PROXY: "loopback",
     },
@@ -267,10 +305,9 @@ export const startFakeRails = async (
 
   const findTransaction: FakeRailsHandle["findTransaction"] = async (input) => {
     const query = (url: string) => request(url);
-    const byReference = await query(
-      `/control/transactions?reference=${encodeURIComponent(input.reference)}` +
-        `&railCode=${encodeURIComponent(input.railCode)}&limit=5`,
-    );
+    const byReferenceParams = new URLSearchParams({ reference: input.reference, limit: "5" });
+    if (input.railCode) byReferenceParams.set("railCode", input.railCode);
+    const byReference = await query(`/control/transactions?${byReferenceParams.toString()}`);
     if (byReference.status === 200) {
       const parsed = asRecord(JSON.parse(byReference.bodyText));
       const rows = Array.isArray(parsed.rows) ? parsed.rows : [];
@@ -284,9 +321,26 @@ export const startFakeRails = async (
         .sort((left, right) => String(right.createdAt ?? "").localeCompare(String(left.createdAt ?? "")))[0];
       if (newest) return newest;
     }
-    const latest = await query(
-      `/control/transactions?railCode=${encodeURIComponent(input.railCode)}&limit=10`,
-    );
+    // The core rail code and the emulator's canonical rail code differ for several gateways
+    // (`lypay` -> `ly_pay`, `evo_pay` -> `evopay`, `moamalat_card` -> `moamalat`). If the filtered
+    // lookup found nothing, retry by reference alone before falling back to the newest row.
+    if (input.railCode) {
+      const unfiltered = await query(
+        `/control/transactions?reference=${encodeURIComponent(input.reference)}&limit=5`,
+      );
+      if (unfiltered.status === 200) {
+        const parsed = asRecord(JSON.parse(unfiltered.bodyText));
+        const rows = Array.isArray(parsed.rows) ? parsed.rows : [];
+        const match = rows
+          .map(transactionFromRow)
+          .find((row) => row && row.ourReference === input.reference);
+        if (match) return match;
+      }
+    }
+    const latestUrl = input.railCode
+      ? `/control/transactions?railCode=${encodeURIComponent(input.railCode)}&limit=10`
+      : "/control/transactions?limit=10";
+    const latest = await query(latestUrl);
     if (latest.status !== 200) return null;
     const parsed = asRecord(JSON.parse(latest.bodyText));
     const rows = Array.isArray(parsed.rows) ? parsed.rows : [];
@@ -297,6 +351,40 @@ export const startFakeRails = async (
         .sort((left, right) => String(right.createdAt ?? "").localeCompare(String(left.createdAt ?? "")))[0] ??
       null
     );
+  };
+
+  const checkoutHelper: FakeRailsHandle["checkoutHelper"] = async (reference) => {
+    const response = await request(
+      `/control/checkout-helper/${encodeURIComponent(reference)}`,
+    );
+    if (response.status !== 200) return null;
+    const parsed = asRecord(JSON.parse(response.bodyText));
+    const secrets = asRecord(parsed.activeAttemptSecrets);
+    const ourReference = stringOrNull(secrets.ourReference);
+    if (!ourReference) return null;
+    return {
+      ourReference,
+      providerReference: stringOrNull(secrets.providerReference),
+      expectedOtp: stringOrNull(secrets.expectedOtp),
+      collectionMode: String(secrets.collectionMode ?? ""),
+      boundAccountIdentifier: stringOrNull(secrets.boundAccountIdentifier),
+      canSimulateMobilePushOrQrApproval: secrets.canSimulateMobilePushOrQrApproval === true,
+      qrPayload: stringOrNull(secrets.qrPayload),
+      deepLinkUrl: stringOrNull(secrets.deepLinkUrl),
+      redirectUrl: stringOrNull(secrets.redirectUrl),
+    };
+  };
+
+  const simulateAction: FakeRailsHandle["simulateAction"] = async (reference, action) => {
+    const response = await request(
+      `/control/checkout-helper/${encodeURIComponent(reference)}/simulate-action`,
+      { method: "POST", body: JSON.stringify({ action }) },
+    );
+    if (response.status !== 200) {
+      throw new Error(
+        `PARITY_FAKE_RAILS_SIMULATE_FAILED: ${reference}/${action} answered ${response.status}`,
+      );
+    }
   };
 
   return {
@@ -333,6 +421,8 @@ export const startFakeRails = async (
       }
     },
     findTransaction,
+    checkoutHelper,
+    simulateAction,
     logs: () => logs.slice(),
     stop: async () => {
       await stop();

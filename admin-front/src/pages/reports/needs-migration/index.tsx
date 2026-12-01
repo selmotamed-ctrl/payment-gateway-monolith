@@ -16,6 +16,7 @@ import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { downloadText } from "@/utils/reports/jsonSpec";
 import { showSnackBar } from "@/utils/snackBar";
 
@@ -106,6 +107,13 @@ const Page = dc(() => {
     if (!result) return;
     try {
       await navigator.clipboard.writeText(result.prompt);
+      void auditClientExport({
+        surface: "REPORT_MIGRATION_QUEUE",
+        entityType: "REPORT_SPEC",
+        entityId: row.id,
+        format: "COPY",
+        recordCount: 1,
+      });
       showSnackBar({ message: t("Migration prompt copied"), type: "success" });
     } catch {
       showSnackBar({ message: t("Copy failed"), type: "error" });
@@ -116,6 +124,13 @@ const Page = dc(() => {
     const result = await fetchPrompt(row);
     if (!result) return;
     downloadText(result.filename, result.prompt, "text/markdown");
+    void auditClientExport({
+      surface: "REPORT_MIGRATION_QUEUE",
+      entityType: "REPORT_SPEC",
+      entityId: row.id,
+      format: "COPY",
+      recordCount: 1,
+    });
   };
 
   const openStudio = (row: MigrationRow) => {
@@ -225,6 +240,14 @@ const Page = dc(() => {
       await xlsxUIPipeline.downloadXlsxFromCsvLines({ title: `reports-needing-migration-${new Date().toISOString().slice(0, 10)}.xlsx`, lines });
       exportOpen.value = false;
       exportChecklist.value = {};
+      void auditClientExport({
+        surface: "REPORT_MIGRATION_QUEUE",
+        entityType: "REPORT_SPEC",
+        entityId: source.value,
+        format: "XLSX",
+        recordCount: rows.length,
+        checklist: EXPORT_CHECKS.map((check) => check.key),
+      });
       showSnackBar({
         message: rows.length < total
           ? t("Exported {exported} of {total} migration items; narrow the search to export the rest.", { exported: rows.length, total })

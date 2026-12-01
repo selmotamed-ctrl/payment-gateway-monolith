@@ -7,20 +7,26 @@
 
 #![forbid(unsafe_code)]
 
+use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Instant;
 
-use ntex::http::body::BodySize;
-use ntex::http::body::MessageBody;
+use ntex::http::body::{Body, BodySize, MessageBody};
 use ntex::http::header::{HeaderName, HeaderValue};
 use ntex::http::{HeaderMap, Method, StatusCode};
+use ntex::util::Bytes;
 use ntex::web::{self, middleware::from_fn, App, HttpRequest, HttpResponse, WebAppConfig};
+use pg_http::metrics::{HttpMetricsRegistry, LoopbackMetricsServer};
 use pg_http::RequestId;
 
 use crate::logging::{apply_request_id, record, AccessRecord, UPSTREAM_HEADER};
 use crate::routes::match_route;
 use crate::service::{Classification, EdgeService, RequestMeta};
 use crate::EdgeFailure;
+
+/// Prometheus prefix of this edge (`pg_checkout_edge_http_requests_total`, …).
+pub const METRICS_PREFIX: &str = "pg_checkout_edge";
 
 const SECURITY_HEADERS: [(&str, &str); 6] = [
     ("x-content-type-options", "nosniff"),
@@ -54,13 +60,13 @@ macro_rules! app_for {
                 let query = req.query_string().to_owned();
                 let service = req.app_value::<Arc<EdgeService>>().cloned();
 
-                // CORS preflight: only when `CORS_ALLOWED_ORIGINS` is configured (the TS
-                // middleware calls `next()` without the cors handler when the list is empty).
+                // CORS preflight: only when `CORS_ALLOWED_ORIGINS` is configured. With the list
+                // configured the TS `cors` handler ends *every* OPTIONS request with `204`, even
+                // without `Access-Control-Request-Method` or for a disallowed origin; only the
+                // allow-origin header depends on the origin.
                 if method == Method::OPTIONS {
                     if let Some(service) = &service {
-                        if service.config().cors.is_enabled()
-                            && req.headers().get("access-control-request-method").is_some()
-                        {
+                        if service.config().cors.is_enabled() {
                             let origin = req
                                 .headers()
                                 .get(ntex::http::header::ORIGIN)
@@ -80,7 +86,9 @@ macro_rules! app_for {
                             if let Some(allowed) = allow_origin {
                                 builder.header("access-control-allow-origin", allowed);
                                 builder.header("vary", "Origin");
-                            } else if origin.is_some() {
+                            } else {
+                                // The `cors` package always varies by Origin for a function
+                                // origin, including when the origin is absent or disallowed.
                                 builder.header("vary", "Origin");
                             }
                             if let Some(requested) = requested_headers {
@@ -139,6 +147,20 @@ pub async fn run_server_with_listener(
     server.run().await
 }
 
+/// Spawn the optional loopback `/metrics` listener (`METRICS_BIND`).
+///
+/// A non-loopback address is refused before a socket is opened (`METRICS_BIND_NOT_LOOPBACK`).
+pub fn spawn_metrics_listener(
+    registry: Arc<HttpMetricsRegistry>,
+) -> Result<Option<LoopbackMetricsServer>, String> {
+    let Some(bind) = pg_http::metrics::metrics_bind_from_env() else {
+        return Ok(None);
+    };
+    LoopbackMetricsServer::spawn(&bind, registry)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
 fn configure(config: &mut web::ServiceConfig<(), ()>) {
     config.service(web::resource("/{tail}*").to(dispatch));
 }
@@ -176,6 +198,12 @@ fn finish_response(
     }
     if let Some(service) = service {
         if service.config().cors.is_enabled() {
+            // The cors package always varies by Origin when the option is configured,
+            // including when the origin is absent or disallowed.
+            response.headers_mut().insert(
+                HeaderName::from_static("vary"),
+                HeaderValue::from_static("Origin"),
+            );
             let origin = response
                 .request()
                 .headers()
@@ -183,12 +211,6 @@ fn finish_response(
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
             if let Some(origin) = origin {
-                // The cors package always varies by Origin when the option is configured,
-                // including for a disallowed origin (which then gets no allow-origin header).
-                response.headers_mut().insert(
-                    HeaderName::from_static("vary"),
-                    HeaderValue::from_static("Origin"),
-                );
                 if let Some(allowed) = service.config().cors.allow_origin(Some(origin.as_str())) {
                     if let Ok(value) = HeaderValue::from_str(&allowed) {
                         response.headers_mut().insert(
@@ -201,8 +223,14 @@ fn finish_response(
         }
     }
     // Chapter 2 §2: every response echoes the resolved request id. `insert` keeps exactly one
-    // copy; the id alphabet is validated, so the header value can never be split.
+    // copy; the id alphabet is validated, so the header value can never be split. The TypeScript
+    // checkout edge forwards the id but never echoes it (DEV-052, same as admin).
     apply_request_id(response.headers_mut(), request_id.as_str());
+    let status = response.status().as_u16();
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Some(service) = service {
+        service.metrics().observe(status, duration_ms as f64);
+    }
     let upstream = response
         .headers()
         .get(UPSTREAM_HEADER)
@@ -213,8 +241,11 @@ fn finish_response(
         method: method.as_str(),
         path,
         query,
-        status: response.status().as_u16(),
-        duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        status,
+        duration_ms,
+        // An edge issues no SQL (`HttpAccessLogRecord` shape parity).
+        db_queries: 0,
+        db_duration_ms: 0,
         // Checkout payer and inbound requests carry no session: there is no actor to name.
         actor_id: None,
         upstream: upstream.as_deref(),
@@ -239,6 +270,19 @@ async fn dispatch(req: HttpRequest, payload: web::types::Payload) -> HttpRespons
         request_id: request_id.to_string(),
     };
     let method = meta.method.clone();
+    // Express's default OPTIONS responder: a known route path answers `200` with the sorted,
+    // comma+space joined `Allow` list, `text/plain`, `nosniff`. `/api/v1/inbound` is a `router.all`
+    // route (its own 405 guard) and an unknown path has no default answer. The pay limiter runs
+    // before the api router in TS, so it is honoured for a pay OPTIONS too.
+    if method == Method::OPTIONS {
+        let allowed = crate::routes::allowed_methods(&meta.path);
+        if !allowed.is_empty() {
+            if let Some(response) = service.check_pay_limiter(&meta) {
+                return suppress_head(&method, response);
+            }
+            return suppress_head(&method, options_response(&allowed));
+        }
+    }
     let response = match service.classify(&meta) {
         Classification::Health => service.health(),
         Classification::Inbound => service.handle_inbound(meta, payload).await,
@@ -259,6 +303,36 @@ async fn dispatch(req: HttpRequest, payload: web::types::Payload) -> HttpRespons
     suppress_head(&method, response)
 }
 
+/// The Express default OPTIONS response: `Allow` sorted and comma+space joined, `text/plain`,
+/// `nosniff`, status `200`, body equal to the header value.
+fn options_response(methods: &[&str]) -> HttpResponse {
+    let allow = methods.join(", ");
+    HttpResponse::builder(StatusCode::OK)
+        .header("allow", allow.as_str())
+        .header("content-length", allow.len().to_string())
+        .header("content-type", "text/plain")
+        .header("x-content-type-options", "nosniff")
+        .body(allow.into_bytes())
+}
+
+/// A bodyless message that still advertises a length (a HEAD response).
+struct EmptyWithLength {
+    length: u64,
+}
+
+impl MessageBody for EmptyWithLength {
+    fn size(&self) -> BodySize {
+        BodySize::Sized(self.length)
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        _context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn std::error::Error>>>> {
+        Poll::Ready(None)
+    }
+}
+
 /// Express suppresses the body of a HEAD response but keeps `content-length`.
 fn suppress_head(method: &Method, response: ntex::http::Response) -> ntex::http::Response {
     if *method != Method::HEAD {
@@ -271,8 +345,115 @@ fn suppress_head(method: &Method, response: ntex::http::Response) -> ntex::http:
     for (name, value) in &headers {
         builder.header(name.clone(), value.clone());
     }
-    if let BodySize::Sized(length) = size {
-        builder.header("content-length", length.to_string());
+    let has_length = headers.contains_key(ntex::http::header::CONTENT_LENGTH);
+    let body = match size {
+        BodySize::Sized(length) => {
+            if !has_length {
+                builder.header("content-length", length.to_string());
+            }
+            Body::from_message(EmptyWithLength { length })
+        }
+        BodySize::Empty => {
+            if !has_length {
+                builder.header("content-length", "0");
+            }
+            Body::Empty
+        }
+        // An unknown-length stream is dropped without inventing a length.
+        BodySize::None | BodySize::Stream => Body::None,
+    };
+    builder.body(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_echoes_the_request_id_exactly_once() {
+        let mut response = web::WebResponse::new(
+            HttpResponse::new(StatusCode::OK),
+            ntex::web::test::TestRequest::default().to_http_request(),
+        );
+        response.headers_mut().insert(
+            HeaderName::from_static("x-request-id"),
+            HeaderValue::from_static("stale"),
+        );
+        let request_id = RequestId::from_incoming(Some("req-1"));
+        finish_response(
+            &mut response,
+            &request_id,
+            &Method::GET,
+            "/health",
+            "",
+            Instant::now(),
+            None,
+        );
+        let values: Vec<&str> = response
+            .headers()
+            .get_all("x-request-id")
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        assert_eq!(values, vec!["req-1"]);
     }
-    builder.body(Vec::new())
+
+    #[test]
+    fn head_keeps_the_get_content_length() {
+        let response = HttpResponse::builder(StatusCode::OK)
+            .header("content-type", "application/json")
+            .body(b"{\"ok\":true}".to_vec());
+        let response = suppress_head(&Method::HEAD, response);
+        assert_eq!(
+            response
+                .headers()
+                .get("content-length")
+                .and_then(|value| value.to_str().ok()),
+            Some("11")
+        );
+        // The body declares the GET length but yields no bytes.
+        assert!(matches!(response.body().size(), BodySize::Sized(11)));
+    }
+
+    #[test]
+    fn a_get_response_is_not_suppressed() {
+        let response = HttpResponse::builder(StatusCode::OK).body(b"body".to_vec());
+        let response = suppress_head(&Method::GET, response);
+        assert!(matches!(response.body().size(), BodySize::Sized(4)));
+    }
+
+    #[test]
+    fn the_default_options_response_matches_express() {
+        let response = options_response(&["GET", "HEAD", "POST"]);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("allow")
+                .and_then(|value| value.to_str().ok()),
+            Some("GET, HEAD, POST")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("text/plain")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|value| value.to_str().ok()),
+            Some("nosniff")
+        );
+    }
+
+    #[test]
+    fn the_edge_registry_uses_its_own_prefix() {
+        let registry = HttpMetricsRegistry::new(METRICS_PREFIX);
+        registry.observe(502, 12.0);
+        let text = registry.render();
+        assert!(text.contains("pg_checkout_edge_http_requests_total 1"));
+        assert!(text.contains("pg_checkout_edge_http_responses_total{class=\"5xx\"} 1"));
+    }
 }

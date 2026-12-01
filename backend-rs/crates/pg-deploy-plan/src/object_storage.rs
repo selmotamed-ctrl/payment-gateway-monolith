@@ -236,6 +236,9 @@ pub struct ObjectStorageSettings {
     pub client_sources: Vec<String>,
     /// PKI directory used by the control-host health probe.
     pub pki_dir: String,
+    /// `METRICS_BIND` (`127.0.0.1:9615`) when the observability stack is deployed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics_bind: Option<String>,
     /// Reference to the KEK keyring (`secret:<name>`), never the value.
     ///
     /// Not serialised: the plan JSON must not carry a `secret:` reference to a key name, and the
@@ -335,6 +338,7 @@ impl ObjectStorageSettings {
             orphan_sweep_enabled: !config.sandbox.enabled,
             client_sources,
             pki_dir: config.tls.pki_dir.clone(),
+            metrics_bind: crate::metrics::metrics_bind_for(config, UNIT_NAME),
             kek_reference: config.object_storage.kek.clone(),
         }
     }
@@ -848,7 +852,7 @@ pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
             format!("{credentials}/{file}")
         }
     };
-    let pairs = vec![
+    let mut pairs = vec![
         ("NODE_ENV".to_owned(), "production".to_owned()),
         (
             "OBJECT_STORAGE_DAEMON_BIND_HOST".to_owned(),
@@ -920,6 +924,9 @@ pub fn env_pairs(settings: &ObjectStorageSettings) -> Vec<(String, String)> {
             .to_owned(),
         ),
     ];
+    if let Some(bind) = &settings.metrics_bind {
+        pairs.push((crate::metrics::METRICS_BIND_ENV.to_owned(), bind.clone()));
+    }
     pairs
 }
 
@@ -1053,7 +1060,7 @@ User={user}
 Group={group}
 EnvironmentFile={env}
 Environment=HOME={state}
-ExecStart={binary} serve
+{metrics}ExecStart={binary} serve
 {credentials}Restart=always
 RestartSec=3
 TimeoutStopSec=30
@@ -1093,6 +1100,10 @@ WantedBy=multi-user.target
         state = settings.state_dir,
         root = settings.root_dir,
         binary = settings.binary_path,
+        metrics = match &settings.metrics_bind {
+            Some(bind) => format!("Environment={}\n", crate::metrics::metrics_env_line(bind)),
+            None => String::new(),
+        },
         credential_dir = credential_dir,
         credentials = credential_lines,
     )
@@ -2429,5 +2440,34 @@ mod tests {
         let disabled = plan_object_storage(&PgctlConfig::default(), ProvisionMode::Update);
         assert!(disabled.is_applicable());
         assert_eq!(disabled.step_count(), 0);
+    }
+
+    #[test]
+    fn observability_adds_the_loopback_metrics_listener_to_env_and_unit() {
+        let mut config = config();
+        config.observability.enabled = true;
+        config.observability.prometheus.core_metrics_port = 9600;
+        let plan = plan_object_storage(&config, ProvisionMode::Update);
+        let settings = plan.settings.as_ref().expect("settings");
+        assert_eq!(
+            settings.metrics_bind.as_deref(),
+            Some("127.0.0.1:9615"),
+            "object-storage-daemon-rs maps to base + 15"
+        );
+        let env = render_env_file(settings).expect("env");
+        assert!(env.contains("METRICS_BIND='127.0.0.1:9615'"), "{env}");
+        let unit = render_unit(settings, &credentials_for(&settings.service));
+        assert!(
+            unit.contains("Environment=METRICS_BIND=127.0.0.1:9615"),
+            "{unit}"
+        );
+
+        // Disabled stack: no listener and no extra environment key.
+        let disabled = plan_object_storage(&self::config(), ProvisionMode::Update);
+        let settings = disabled.settings.as_ref().expect("settings");
+        assert!(settings.metrics_bind.is_none());
+        assert!(!render_env_file(settings)
+            .expect("env")
+            .contains("METRICS_BIND"));
     }
 }

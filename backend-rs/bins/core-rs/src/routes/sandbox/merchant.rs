@@ -1368,12 +1368,12 @@ async fn load_studio_overview(
 ) -> Result<Value, ApiError> {
     let pool = &state.pools.main;
     let currency = resolve_reporting_currency(query_scalar(request, "currency").as_deref());
-    let selected_wallets: Vec<WalletRow> = merchant_wallets(state, merchant_id)
-        .await?
-        .into_iter()
-        .filter(|wallet| wallet.2 == currency)
-        .collect();
     let all_wallets = merchant_wallets(state, merchant_id).await?;
+    let selected_wallets: Vec<WalletRow> = all_wallets
+        .iter()
+        .filter(|wallet| wallet.2 == currency)
+        .cloned()
+        .collect();
     let selected_amounts = wallet_amounts(pool, &wallet_refs(&selected_wallets)).await?;
     let all_amounts = wallet_amounts(pool, &wallet_refs(&all_wallets)).await?;
 

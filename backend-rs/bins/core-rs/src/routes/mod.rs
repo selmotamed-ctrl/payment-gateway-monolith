@@ -26,6 +26,7 @@ pub mod checkout;
 pub mod common;
 pub mod health;
 pub mod merchant;
+pub mod object_store;
 pub mod report_host;
 pub mod sandbox;
 pub mod search;

@@ -1669,7 +1669,7 @@ mod tests {
     #[test]
     fn the_reviewed_allowlist_parses_with_fingerprints() {
         let allowlist = allowlist();
-        assert_eq!(allowlist.objects.len(), 57);
+        assert_eq!(allowlist.objects.len(), 145);
         assert!(allowlist
             .objects
             .iter()

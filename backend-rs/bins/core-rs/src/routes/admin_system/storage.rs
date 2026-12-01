@@ -4,15 +4,17 @@
 //! control-plane metadata only: wrapped DEKs, nonces and plaintext bytes are never selected, and
 //! storage keys are returned to the authenticated console but never logged.
 //!
-//! The P3 shell has no object-storage daemon client in `AppState`. The summary therefore reports the
-//! documented TS `UnavailableBlobStore.healthCheck()` fallback (`ok:false`, `STORAGE_UNAVAILABLE`
-//! detail) instead of pretending the vault is healthy; the list/detail/access-log endpoints read
-//! the control plane only and work without the daemon.
+//! The summary probes the same blob store the upload/download paths use: the shared vault over
+//! mTLS when `OBJECT_STORAGE_DAEMON_URL` is set, the local filesystem store in development, and
+//! the documented TS `UnavailableBlobStore.healthCheck()` fallback (`ok:false`, shared storage
+//! required) when neither is available or production refuses the local fallback. The list/detail/
+//! access-log endpoints read the control plane only and work without the daemon.
 
 #![forbid(unsafe_code)]
 
 use ntex::web::HttpRequest;
 use pg_http::ApiError;
+use pg_objstore::{BlobHealthReport, BlobStore, FsBlobStore, RemoteMtlsBlobStore, RemoteTlsConfig};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -62,13 +64,7 @@ const ACCESS_LOG_SELECT: &str = "id, object_id, actor_type, actor_id, action, al
     occurred_at";
 
 /// The documented `UnavailableBlobStore.healthCheck()` result (TS `blobStore.ts:488-496`).
-fn storage_health() -> Value {
-    let detail = match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-        Ok(value) if !value.trim().is_empty() => {
-            "The Rust core has no object-storage daemon client in this build"
-        }
-        _ => "OBJECT_STORAGE_DAEMON_URL is not configured",
-    };
+fn unavailable_health(detail: &str) -> Value {
     json!({
         "ok": false,
         "mode": "REMOTE_MTLS",
@@ -77,6 +73,93 @@ fn storage_health() -> Value {
         "latencyMs": 0,
         "error": format!("{detail}; shared storage is required"),
     })
+}
+
+/// A store that could not be opened: the TS SDK would have failed its boot, so the health probe
+/// reports the failure with the configured location instead of pretending the vault is absent.
+fn unavailable_store(mode: &str, location: &str, detail: &str) -> Value {
+    json!({
+        "ok": false,
+        "mode": mode,
+        "rootDirOrUrl": location,
+        "freeBytes": 0,
+        "latencyMs": 0,
+        "error": detail,
+    })
+}
+
+fn health_value(report: BlobHealthReport) -> Value {
+    serde_json::to_value(report)
+        .unwrap_or_else(|_| unavailable_health("The blob store health probe failed"))
+}
+
+fn env_trimmed(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn env_flag(key: &str) -> bool {
+    std::env::var(key).ok().is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn node_count() -> u64 {
+    std::env::var("CLUSTER_CORE_NODE_COUNT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1)
+}
+
+fn remote_tls_config() -> RemoteTlsConfig {
+    RemoteTlsConfig {
+        ca_cert_path: env_trimmed("OBJECT_STORAGE_TLS_CA_PATH"),
+        client_cert_path: env_trimmed("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH"),
+        client_key_path: env_trimmed("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH"),
+        timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(30_000),
+    }
+}
+
+/// `createBlobStore(...).healthCheck()` of `lib/objectStorageSdk/blobStore.ts`. It mirrors the
+/// store selection of the upload/download paths: mTLS daemon, then the local filesystem store in
+/// development only, otherwise the documented unavailable store.
+async fn storage_health() -> Value {
+    if let Some(url) = env_trimmed("OBJECT_STORAGE_DAEMON_URL") {
+        let tls = remote_tls_config();
+        let store = if env_flag("OBJECT_STORAGE_ALLOW_INSECURE_HTTP") {
+            RemoteMtlsBlobStore::new_with_insecure_http(&url, tls)
+        } else {
+            RemoteMtlsBlobStore::new(&url, tls)
+        };
+        return match store {
+            Ok(store) => health_value(store.health_check().await),
+            Err(error) => unavailable_store("REMOTE_MTLS", &url, &error.to_string()),
+        };
+    }
+    if node_count() > 1 {
+        return unavailable_health(
+            "OBJECT_STORAGE_DAEMON_URL_REQUIRED: shared storage is mandatory on a multi-node core",
+        );
+    }
+    if std::env::var("NODE_ENV").as_deref() == Ok("production") {
+        return unavailable_health("OBJECT_STORAGE_DAEMON_URL is not configured");
+    }
+    let root = env_trimmed("OBJECT_STORAGE_ROOT_DIR")
+        .unwrap_or_else(|| "/tmp/pg-object-storage-dev".to_owned());
+    match FsBlobStore::new(root.clone()).await {
+        Ok(store) => health_value(store.health_check().await),
+        Err(error) => unavailable_store("FS_LOCAL", &root, &error.to_string()),
+    }
 }
 
 fn active_kek_version() -> i64 {
@@ -410,7 +493,7 @@ pub async fn summary(state: &AppState, _request: &HttpRequest) -> Result<Value, 
         .await
         .map_err(crate::routes::common::database_error)?;
     Ok(json!({
-        "health": storage_health(),
+        "health": storage_health().await,
         "activeKekVersion": active_kek_version(),
         "countsByStatus": counts_by_status,
         "bytesByNamespace": bytes_by_namespace,
@@ -921,7 +1004,7 @@ mod tests {
 
     #[test]
     fn unavailable_health_matches_the_ts_fallback() {
-        let health = storage_health();
+        let health = unavailable_health("OBJECT_STORAGE_DAEMON_URL is not configured");
         assert_eq!(health["ok"], false);
         assert_eq!(health["mode"], "REMOTE_MTLS");
         assert_eq!(health["rootDirOrUrl"], "unavailable");
@@ -929,6 +1012,33 @@ mod tests {
         assert!(health["error"]
             .as_str()
             .is_some_and(|value| value.contains("shared storage is required")));
+    }
+
+    #[test]
+    fn health_value_uses_the_ts_blob_health_shape() {
+        let health = health_value(BlobHealthReport {
+            ok: true,
+            mode: "REMOTE_MTLS".to_owned(),
+            root_dir_or_url: "https://obj-1:4095".to_owned(),
+            free_bytes: 4096,
+            latency_ms: 1.25,
+            error: None,
+        });
+        assert_eq!(health["ok"], true);
+        assert_eq!(health["mode"], "REMOTE_MTLS");
+        assert_eq!(health["rootDirOrUrl"], "https://obj-1:4095");
+        assert_eq!(health["freeBytes"], 4096);
+        assert_eq!(health["latencyMs"], 1.25);
+        assert!(health.get("error").is_none());
+    }
+
+    #[test]
+    fn an_unopened_store_reports_its_location_and_error() {
+        let health = unavailable_store("FS_LOCAL", "/var/lib/pg-objects", "permission denied");
+        assert_eq!(health["ok"], false);
+        assert_eq!(health["mode"], "FS_LOCAL");
+        assert_eq!(health["rootDirOrUrl"], "/var/lib/pg-objects");
+        assert_eq!(health["error"], "permission denied");
     }
 
     #[test]

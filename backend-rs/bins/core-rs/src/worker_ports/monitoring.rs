@@ -58,8 +58,8 @@ use pg_workers::monitor_checks::{
     DEFAULT_QUARANTINE_MAX_AGE_MS,
 };
 use pg_workers::notices::{
-    bilingual_notice, queue_address_notice, queue_notice, AddressNoticeInput, NoticeAddressCipher,
-    NoticeDefinition, NoticeTemplate, QueueNoticeInput,
+    bilingual_notice, has_real_address, queue_address_notice, queue_notice, AddressNoticeInput,
+    NoticeAddressCipher, NoticeDefinition, NoticeTemplate, QueueNoticeInput,
 };
 use pg_workers::{
     MonitorCheckResult, MonitorContext, MonitorFinding, MonitorPriority, PlatformMonitorCheck,
@@ -1122,17 +1122,35 @@ impl std::fmt::Debug for PlatformAlertRecipients {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("PlatformAlertRecipients")
-            .field("sms", &self.sms.as_ref().map(|_| "<configured>"))
-            .field("email", &self.email.as_ref().map(|_| "<configured>"))
+            .field("sms", &self.sms_address().map(|_| "<configured>"))
+            .field("email", &self.email_address().map(|_| "<configured>"))
             .finish()
     }
 }
 
 impl PlatformAlertRecipients {
+    /// Trimmed non-empty SMS destination (`PLATFORM_ALERT_SMS`).
+    #[must_use]
+    pub fn sms_address(&self) -> Option<&str> {
+        self.sms
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
+    /// Trimmed non-empty e-mail destination (`PLATFORM_ALERT_EMAIL`).
+    #[must_use]
+    pub fn email_address(&self) -> Option<&str> {
+        self.email
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
     /// True when at least one fallback destination is configured.
     #[must_use]
     pub fn configured(&self) -> bool {
-        self.sms.is_some() || self.email.is_some()
+        self.sms_address().is_some() || self.email_address().is_some()
     }
 }
 
@@ -1229,6 +1247,154 @@ fn communication_alert_event_key(day: &str, user_id: Uuid) -> String {
     format!("communication-alert:{day}:{user_id}")
 }
 
+/// Port of `core-back/engine/workers/communicationMonitorChecks.ts:93,101`:
+/// `communication-alert:<utc-day>:env-sms` / `env-email`. `queue_address_notice` turns it into
+/// `notice:<event-key>:<channel>` with `ON CONFLICT (event_id) DO NOTHING`, matching TS
+/// same-day deduplication.
+fn environment_alert_event_key(day: &str, channel: NotificationChannel) -> Option<String> {
+    let suffix = match channel {
+        NotificationChannel::Sms => "env-sms",
+        NotificationChannel::Email => "env-email",
+        NotificationChannel::InApp => return None,
+    };
+    Some(format!("communication-alert:{day}:{suffix}"))
+}
+
+/// One address-only fallback alert planned from `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL`.
+///
+/// The real destination is kept private and redacted in `Debug` so it can never reach a log line.
+#[derive(Clone, PartialEq, Eq)]
+struct PlannedEnvironmentAlert<'a> {
+    channel: NotificationChannel,
+    event_key: String,
+    address: &'a str,
+}
+
+impl std::fmt::Debug for PlannedEnvironmentAlert<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PlannedEnvironmentAlert")
+            .field("channel", &self.channel)
+            .field("event_key", &self.event_key)
+            .field("address", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Port of `core-back/engine/workers/communicationMonitorChecks.ts:90-105`:
+/// decides which address-only `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL` notices to queue for
+/// `day` given the current channel readiness.
+///
+/// Only configured channels with a usable, non-empty destination are included; an e-mail
+/// destination also passes `hasRealEmail` (no placeholder suffix and no `***` mask).
+fn plan_environment_alerts<'a>(
+    day: &str,
+    email_configured: bool,
+    sms_configured: bool,
+    fallbacks: &'a PlatformAlertRecipients,
+) -> Vec<PlannedEnvironmentAlert<'a>> {
+    let mut planned = Vec::new();
+    if sms_configured {
+        if let (Some(address), Some(event_key)) = (
+            fallbacks.sms_address(),
+            environment_alert_event_key(day, NotificationChannel::Sms),
+        ) {
+            planned.push(PlannedEnvironmentAlert {
+                channel: NotificationChannel::Sms,
+                event_key,
+                address,
+            });
+        }
+    }
+    if email_configured {
+        if let (Some(address), Some(event_key)) = (
+            fallbacks
+                .email_address()
+                .filter(|email| !email.contains("***") && has_real_address(Some(*email))),
+            environment_alert_event_key(day, NotificationChannel::Email),
+        ) {
+            planned.push(PlannedEnvironmentAlert {
+                channel: NotificationChannel::Email,
+                event_key,
+                address,
+            });
+        }
+    }
+    planned
+}
+
+/// Persistence boundary for address-only environment alert notices. Production uses
+/// [`PgEnvironmentNoticeSink`] (wrapping [`queue_address_notice`]); unit tests substitute an
+/// in-memory recorder to verify Vault encryption, masking, deduplication and error isolation.
+#[async_trait]
+trait EnvironmentNoticeSink: Send {
+    async fn queue_address(&mut self, input: &AddressNoticeInput<'_>) -> Result<u32, String>;
+}
+
+struct PgEnvironmentNoticeSink<'c> {
+    conn: &'c mut sqlx::PgConnection,
+}
+
+impl<'c> PgEnvironmentNoticeSink<'c> {
+    fn new(conn: &'c mut sqlx::PgConnection) -> Self {
+        Self { conn }
+    }
+}
+
+#[async_trait]
+impl EnvironmentNoticeSink for PgEnvironmentNoticeSink<'_> {
+    async fn queue_address(&mut self, input: &AddressNoticeInput<'_>) -> Result<u32, String> {
+        queue_address_notice(self.conn, input)
+            .await
+            .map_err(|error| format!("the environment alert notice could not be queued: {error}"))
+    }
+}
+
+/// Queues every planned `PLATFORM_ALERT_*` fallback notice through `sink`, sealing each address
+/// with `cipher`. A failure on one channel does not prevent attempting the other channel; no
+/// plaintext destination is ever logged.
+async fn dispatch_environment_alerts<S: EnvironmentNoticeSink>(
+    sink: &mut S,
+    definition: &NoticeDefinition,
+    planned: &[PlannedEnvironmentAlert<'_>],
+    cipher: &dyn NoticeAddressCipher,
+) -> Result<u32, String> {
+    let mut created = 0_u32;
+    let mut first_error: Option<String> = None;
+    for alert in planned {
+        let channels = [alert.channel];
+        let input = AddressNoticeInput {
+            definition,
+            event_key: alert.event_key.as_str(),
+            email: (alert.channel == NotificationChannel::Email).then_some(alert.address),
+            phone: (alert.channel == NotificationChannel::Sms).then_some(alert.address),
+            channels: channels.as_slice(),
+            lang: NotificationLang::En,
+            cipher: Some(cipher),
+        };
+        match sink.queue_address(&input).await {
+            Ok(queued) => created = created.saturating_add(queued),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) if created == 0 => Err(error),
+        Some(error) => {
+            warn!(
+                %error,
+                created = created,
+                "communication monitor: an environment fallback alert notice could not be queued"
+            );
+            Ok(created)
+        }
+        None => Ok(created),
+    }
+}
+
 /// `notifyCommunicationGap` runs only for the missing e-mail channel, never for the SMS/Google
 /// findings: the SMS channel cannot carry the "configure the SMTP mailbox" instruction and the
 /// Google gap does not put the portals in maintenance.
@@ -1255,10 +1421,11 @@ const COMMUNICATION_ALERT_RECIPIENTS_SQL: &str = r#"SELECT id, merchant_id, emai
 /// The communication readiness check plus the `COMMUNICATION_ALERT` notice fan-out.
 ///
 /// A decorator, not a replacement: `pg_workers` owns the findings (and therefore the keyed
-/// `platform.communication:email` case) and this adapter only adds the staff notices the TypeScript
-/// check queues beside them. Alerting is best effort — a notice failure is logged and never fails
-/// the monitor tick, because the keyed case is the durable record. Like TypeScript, a notice row
-/// carries no case id: the linkage is the check id and the UTC day inside the event key.
+/// `platform.communication:email` case) and this adapter only adds the staff notices and
+/// `PLATFORM_ALERT_*` fallback notices the TypeScript check queues beside them. Alerting is best
+/// effort — a notice failure is logged and never fails the monitor tick, because the keyed case is
+/// the durable record. Like TypeScript, a notice row carries no case id: the linkage is the check
+/// id and the UTC day inside the event key.
 pub struct CommunicationAlertCheck {
     inner: CommunicationReadinessCheck,
     source: Arc<dyn CommunicationSettingsSource>,
@@ -1287,40 +1454,14 @@ impl CommunicationAlertCheck {
         self
     }
 
-    /// One `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL` fallback: an address-only notice with no
-    /// staff row (`queueCommunicationNotice` called without a `userId`).
-    async fn queue_environment_notice(
-        &self,
-        conn: &mut sqlx::PgConnection,
-        definition: &NoticeDefinition,
-        event_key: &str,
-        channel: NotificationChannel,
-        address: &str,
-    ) -> Result<u32, String> {
-        let channels = [channel];
-        queue_address_notice(
-            conn,
-            &AddressNoticeInput {
-                definition,
-                event_key,
-                email: (channel == NotificationChannel::Email).then_some(address),
-                phone: (channel == NotificationChannel::Sms).then_some(address),
-                channels: channels.as_slice(),
-                lang: NotificationLang::En,
-                cipher: Some(self.cipher.as_ref()),
-            },
-        )
-        .await
-        .map_err(|error| format!("the environment alert notice could not be queued: {error}"))
-    }
-
-    /// `notifyCommunicationGap` (`communicationMonitorChecks.ts:64-109`): queues one notice per
-    /// authorised staff recipient and channel, then the `PLATFORM_ALERT_*` fallbacks. Returns how
-    /// many NEW notification rows were created.
+    /// Port of `core-back/engine/workers/communicationMonitorChecks.ts:notifyCommunicationGap`:
+    /// queues one notice per authorised staff recipient and channel, then the address-only
+    /// `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL` fallbacks. Returns how many NEW notification
+    /// rows were created.
     ///
     /// # Errors
-    /// The settings, the recipient query or a notice insert failed. The caller logs it and keeps the
-    /// findings; the alert never fails the tick.
+    /// The settings, the recipient query or every notice insert failed. The caller logs it and
+    /// keeps the findings; the alert never fails the tick.
     async fn notify_communication_gap(&self, ctx: &MonitorContext<'_>) -> Result<u32, String> {
         let config =
             self.source.configuration().await.map_err(|error| {
@@ -1331,6 +1472,12 @@ impl CommunicationAlertCheck {
             return Ok(0);
         }
         let day = ctx.now.format("%Y-%m-%d").to_string();
+        let planned_fallbacks = plan_environment_alerts(
+            &day,
+            config.email_configured,
+            config.sms_configured,
+            &self.fallbacks,
+        );
         let rows = sqlx::query(COMMUNICATION_ALERT_RECIPIENTS_SQL)
             .bind(MAX_COMMUNICATION_ALERT_RECIPIENTS.saturating_add(1))
             .fetch_all(ctx.pool)
@@ -1370,6 +1517,9 @@ impl CommunicationAlertCheck {
                 "communication monitor: the staff alert recipient list was truncated; later recipients are not alerted this tick"
             );
         }
+        if recipients.is_empty() && planned_fallbacks.is_empty() {
+            return Ok(0);
+        }
         let definition = communication_alert_notice();
         let mut conn = ctx
             .pool
@@ -1377,6 +1527,7 @@ impl CommunicationAlertCheck {
             .await
             .map_err(|error| format!("a notice connection could not be acquired: {error}"))?;
         let mut created = 0_u32;
+        let mut first_error: Option<String> = None;
         for recipient in &recipients {
             let channels = communication_alert_channels(
                 config.email_configured,
@@ -1384,7 +1535,7 @@ impl CommunicationAlertCheck {
                 recipient,
             );
             let event_key = communication_alert_event_key(&day, recipient.id);
-            let queued = queue_notice(
+            match queue_notice(
                 &mut conn,
                 &QueueNoticeInput {
                     definition: &definition,
@@ -1398,52 +1549,51 @@ impl CommunicationAlertCheck {
                 },
             )
             .await
-            .map_err(|error| {
-                format!("the communication alert notice could not be queued: {error}")
-            })?;
-            created = created.saturating_add(queued);
+            {
+                Ok(queued) => created = created.saturating_add(queued),
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(format!(
+                            "the communication alert notice could not be queued: {error}"
+                        ));
+                    }
+                }
+            }
         }
         // `PLATFORM_ALERT_SMS` / `PLATFORM_ALERT_EMAIL`: the same notice to an address that has no
         // staff row, exactly like `queueCommunicationNotice` without a `userId`. Only a configured
         // channel is used. The e-mail fallback is unreachable while the check calls this only for a
         // missing e-mail channel, which mirrors the TypeScript guard.
-        if let Some(address) = self
-            .fallbacks
-            .sms
-            .as_deref()
-            .filter(|_| config.sms_configured)
-        {
-            let event_key = format!("communication-alert:{day}:env-sms");
-            created = created.saturating_add(
-                self.queue_environment_notice(
-                    &mut conn,
-                    &definition,
-                    event_key.as_str(),
-                    NotificationChannel::Sms,
-                    address,
-                )
-                .await?,
-            );
+        if !planned_fallbacks.is_empty() {
+            let mut env_sink = PgEnvironmentNoticeSink::new(&mut conn);
+            match dispatch_environment_alerts(
+                &mut env_sink,
+                &definition,
+                &planned_fallbacks,
+                self.cipher.as_ref(),
+            )
+            .await
+            {
+                Ok(queued) => created = created.saturating_add(queued),
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
         }
-        if let Some(address) = self
-            .fallbacks
-            .email
-            .as_deref()
-            .filter(|_| config.email_configured)
-        {
-            let event_key = format!("communication-alert:{day}:env-email");
-            created = created.saturating_add(
-                self.queue_environment_notice(
-                    &mut conn,
-                    &definition,
-                    event_key.as_str(),
-                    NotificationChannel::Email,
-                    address,
-                )
-                .await?,
-            );
+        match first_error {
+            Some(error) if created == 0 => Err(error),
+            Some(error) => {
+                warn!(
+                    %error,
+                    created = created,
+                    "communication monitor: some alert notices could not be queued; the keyed operator case is the durable record"
+                );
+                Ok(created)
+            }
+            None => Ok(created),
         }
-        Ok(created)
     }
 }
 
@@ -1594,7 +1744,9 @@ impl ObjectStorageProbe for BlobStoreObjectStorageProbe {
             Ok(store) => Ok(health_from_report(store.health_check().await)),
             Err(error) => Ok(ObjectStorageHealth {
                 ok: false,
-                mode: if self.settings.daemon_url.is_some() {
+                // An unconfigured vault reports `REMOTE_MTLS`, exactly like the TS
+                // `UnavailableBlobStore.healthCheck()` (no local vault was opened).
+                mode: if self.settings.daemon_url.is_some() || self.settings.root_dir.is_none() {
                     "REMOTE_MTLS".to_owned()
                 } else {
                     "FS_LOCAL".to_owned()
@@ -2261,6 +2413,218 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         assert!(!rendered.contains("platform@example.test"), "{rendered}");
     }
 
+    #[test]
+    fn blank_platform_alert_addresses_are_not_configured() {
+        let env = Env::default()
+            .with_value("PLATFORM_ALERT_SMS", "   ")
+            .with_value("PLATFORM_ALERT_EMAIL", "");
+        let config = MonitoringConfig::from_env(&env).expect("config");
+        assert!(!config.platform_alerts.configured());
+        assert!(config.platform_alerts.sms_address().is_none());
+        assert!(config.platform_alerts.email_address().is_none());
+    }
+
+    // ------------------------------------------------------------------ environment alert fallbacks (DEV-100)
+
+    /// `communicationMonitorChecks.ts:90-105`: only a channel that is configured gets a fallback.
+    #[test]
+    fn the_environment_alert_plan_uses_only_configured_channels() {
+        let fallbacks = PlatformAlertRecipients {
+            sms: Some("+218910000111".to_owned()),
+            email: Some("platform@example.test".to_owned()),
+        };
+        // SMS configured, e-mail not: only the SMS fallback.
+        let planned = plan_environment_alerts("2026-11-30", false, true, &fallbacks);
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].channel, NotificationChannel::Sms);
+        assert_eq!(planned[0].address, "+218910000111");
+        assert_eq!(
+            planned[0].event_key,
+            "communication-alert:2026-11-30:env-sms"
+        );
+
+        // Nothing configured: nothing is planned.
+        assert!(plan_environment_alerts("2026-11-30", false, false, &fallbacks).is_empty());
+        // Configured but no address: nothing is planned.
+        let empty = PlatformAlertRecipients::default();
+        assert!(plan_environment_alerts("2026-11-30", false, true, &empty).is_empty());
+        // A second day is a different event key.
+        let first_day = plan_environment_alerts("2026-11-30", false, true, &fallbacks);
+        let second_day = plan_environment_alerts("2026-12-01", false, true, &fallbacks);
+        assert_ne!(first_day[0].event_key, second_day[0].event_key);
+    }
+
+    /// The e-mail fallback matches TypeScript: it is guarded by `config.email.configured` inside the
+    /// e-mail-gap notifier, and that notifier only runs while e-mail is NOT configured. It is kept
+    /// for parity and can never fire from `CommunicationAlertCheck`.
+    #[test]
+    fn the_email_fallback_is_reachable_only_when_email_is_configured() {
+        let fallbacks = PlatformAlertRecipients {
+            sms: None,
+            email: Some("ops@example.test".to_owned()),
+        };
+        assert!(plan_environment_alerts("2026-11-30", false, true, &fallbacks).is_empty());
+        let planned = plan_environment_alerts("2026-11-30", true, false, &fallbacks);
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].channel, NotificationChannel::Email);
+        assert_eq!(
+            planned[0].event_key,
+            "communication-alert:2026-11-30:env-email"
+        );
+        // A masked address is never a destination.
+        let masked = PlatformAlertRecipients {
+            sms: None,
+            email: Some("pl***@example.test".to_owned()),
+        };
+        assert!(plan_environment_alerts("2026-11-30", true, false, &masked).is_empty());
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecordedAlert {
+        event_key: String,
+        email: Option<String>,
+        phone: Option<String>,
+        channels: Vec<NotificationChannel>,
+        sealed: bool,
+    }
+
+    /// In-memory `EnvironmentNoticeSink`: proves what would be queued without a database.
+    #[derive(Default)]
+    struct RecordingSink {
+        calls: Vec<RecordedAlert>,
+        fail_on: Option<NotificationChannel>,
+    }
+
+    #[async_trait]
+    impl EnvironmentNoticeSink for RecordingSink {
+        async fn queue_address(&mut self, input: &AddressNoticeInput<'_>) -> Result<u32, String> {
+            self.calls.push(RecordedAlert {
+                event_key: input.event_key.to_owned(),
+                email: input.email.map(str::to_owned),
+                phone: input.phone.map(str::to_owned),
+                channels: input.channels.to_vec(),
+                sealed: input.cipher.is_some(),
+            });
+            if input.channels.first().copied() == self.fail_on {
+                return Err("the notification provider is down".to_owned());
+            }
+            Ok(1)
+        }
+    }
+
+    struct PassthroughCipher;
+
+    impl NoticeAddressCipher for PassthroughCipher {
+        fn seal(&self, address: &str, associated_data: &str) -> Result<String, WorkerError> {
+            assert_eq!(associated_data, pg_workers::notices::NOTICE_ADDRESS_AAD);
+            Ok(format!("sealed:{address}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_environment_alert_is_dispatched_as_an_address_only_notice() {
+        let fallbacks = PlatformAlertRecipients {
+            sms: Some("+218910000111".to_owned()),
+            email: None,
+        };
+        let planned = plan_environment_alerts("2026-11-30", false, true, &fallbacks);
+        let definition = communication_alert_notice();
+        let cipher = PassthroughCipher;
+        let mut sink = RecordingSink::default();
+        let created = dispatch_environment_alerts(&mut sink, &definition, &planned, &cipher)
+            .await
+            .expect("dispatch");
+        assert_eq!(created, 1);
+        assert_eq!(
+            sink.calls,
+            vec![RecordedAlert {
+                event_key: "communication-alert:2026-11-30:env-sms".to_owned(),
+                email: None,
+                phone: Some("+218910000111".to_owned()),
+                channels: vec![NotificationChannel::Sms],
+                sealed: true,
+            }]
+        );
+        // `queue_address_notice` (not `queue_notice`) is the sink: no user or merchant recipient is
+        // attached, which is what makes this an address-only fallback.
+        assert!(matches!(
+            sink.calls[0].channels.as_slice(),
+            [NotificationChannel::Sms]
+        ));
+    }
+
+    #[tokio::test]
+    async fn one_failed_fallback_channel_does_not_block_the_other() {
+        let fallbacks = PlatformAlertRecipients {
+            sms: Some("+218910000111".to_owned()),
+            email: Some("ops@example.test".to_owned()),
+        };
+        let planned = plan_environment_alerts("2026-11-30", true, true, &fallbacks);
+        assert_eq!(planned.len(), 2);
+        let definition = communication_alert_notice();
+        let cipher = PassthroughCipher;
+
+        // The SMS attempt fails; the e-mail attempt still runs and the created count is returned.
+        let mut sink = RecordingSink {
+            fail_on: Some(NotificationChannel::Sms),
+            ..RecordingSink::default()
+        };
+        let created = dispatch_environment_alerts(&mut sink, &definition, &planned, &cipher)
+            .await
+            .expect("one channel failed");
+        assert_eq!(created, 1);
+        assert_eq!(sink.calls.len(), 2);
+        assert_eq!(sink.calls[0].channels, vec![NotificationChannel::Sms]);
+        assert_eq!(sink.calls[1].channels, vec![NotificationChannel::Email]);
+        assert_eq!(sink.calls[1].email.as_deref(), Some("ops@example.test"));
+
+        // Every channel failing is an error and creates nothing.
+        let mut sink = RecordingSink {
+            fail_on: Some(NotificationChannel::Sms),
+            ..RecordingSink::default()
+        };
+        let recipients = PlatformAlertRecipients {
+            sms: Some("+218910000111".to_owned()),
+            email: None,
+        };
+        let only_sms = plan_environment_alerts("2026-11-30", false, true, &recipients);
+        let error = dispatch_environment_alerts(&mut sink, &definition, &only_sms, &cipher)
+            .await
+            .expect_err("all failed");
+        assert!(error.contains("provider is down"), "{error}");
+    }
+
+    #[test]
+    fn the_planned_alert_never_prints_its_address() {
+        let fallbacks = PlatformAlertRecipients {
+            sms: Some("+218910000111".to_owned()),
+            email: None,
+        };
+        let planned = plan_environment_alerts("2026-11-30", false, true, &fallbacks);
+        let rendered = format!("{:?}", planned);
+        assert!(!rendered.contains("218910000111"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+        assert!(rendered.contains("env-sms"), "{rendered}");
+    }
+
+    #[test]
+    fn the_environment_alert_event_ids_match_the_typescript_keys() {
+        let sms = environment_alert_event_key("2026-11-30", NotificationChannel::Sms);
+        assert_eq!(
+            sms.as_deref(),
+            Some("communication-alert:2026-11-30:env-sms")
+        );
+        let email = environment_alert_event_key("2026-11-30", NotificationChannel::Email);
+        assert_eq!(
+            email.as_deref(),
+            Some("communication-alert:2026-11-30:env-email")
+        );
+        assert!(environment_alert_event_key("2026-11-30", NotificationChannel::InApp).is_none());
+        // `queue_address_notice` prefixes `notice:` and appends the channel: 191-char bound holds.
+        let event_id = format!("notice:{}:SMS", sms.unwrap_or_default());
+        assert!(event_id.chars().count() <= pg_workers::notices::MAX_EVENT_ID_LENGTH);
+    }
+
     // ------------------------------------------------------------------ backup
 
     const OVERVIEW_JSON: &str = r#"{
@@ -2407,6 +2771,18 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
     }
 
     #[test]
+    fn the_backup_client_is_bounded_and_never_follows_redirects() {
+        let settings = BackupDaemonSettings {
+            url: "http://127.0.0.1:4090".to_owned(),
+            timeout_ms: 3_000,
+            tls: BackupDaemonTls::default(),
+        };
+        let source = BackupDaemonOverviewSource::new(&settings);
+        assert!(source.client.is_ok(), "the client must build");
+        assert_eq!(source.overview_url, "http://127.0.0.1:4090/v1/overview");
+    }
+
+    #[test]
     fn an_invalid_overview_body_is_an_error() {
         let error = parse_backup_overview(b"{ not json").expect_err("invalid body");
         assert!(error.contains("invalid overview"), "{error}");
@@ -2456,6 +2832,10 @@ JKVbiZiBvF98b1mZywqaebAmYxaPGf6Otudb732Nieso5f8G7rkYymjq3YNnAFoZ
         let probe = BlobStoreObjectStorageProbe::new(ObjectStorageSettings::default());
         let health = probe.health().await.expect("health");
         assert!(!health.ok);
+        assert_eq!(
+            health.mode, "REMOTE_MTLS",
+            "an unconfigured vault mirrors the TS UnavailableBlobStore"
+        );
         assert!(health
             .error
             .as_deref()

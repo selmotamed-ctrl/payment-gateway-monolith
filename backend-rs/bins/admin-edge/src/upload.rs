@@ -183,10 +183,12 @@ pub fn parse_multipart(
                     ));
                 }
                 if form.file.is_some() {
+                    // `multer.single()` reports a second file in any field as
+                    // `LIMIT_UNEXPECTED_FILE` → `400 UPLOAD_UNEXPECTED_FIELD`.
                     return Err(ApiError::new(
                         400,
-                        "UPLOAD_INVALID",
-                        "The multipart payload could not be parsed",
+                        "UPLOAD_UNEXPECTED_FIELD",
+                        "Unexpected file field in the multipart payload",
                     ));
                 }
                 let bytes = body[content_start..content_end].to_vec();
@@ -432,6 +434,22 @@ mod tests {
         );
         let error = parse_multipart("multipart/form-data; boundary=xyz", &body, "file", 1024, 32)
             .expect_err("error");
+        assert_eq!(error.code, "UPLOAD_UNEXPECTED_FIELD");
+    }
+
+    #[test]
+    fn refuses_a_second_file_like_multer_single() {
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            b"--xyz\r\nContent-Disposition: form-data; name=\"file\"; filename=\"one.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1\r\n",
+        );
+        body.extend_from_slice(
+            b"--xyz\r\nContent-Disposition: form-data; name=\"file\"; filename=\"two.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-2\r\n",
+        );
+        body.extend_from_slice(b"--xyz--\r\n");
+        let error = parse_multipart("multipart/form-data; boundary=xyz", &body, "file", 1024, 32)
+            .expect_err("error");
+        assert_eq!(error.status, 400);
         assert_eq!(error.code, "UPLOAD_UNEXPECTED_FIELD");
     }
 

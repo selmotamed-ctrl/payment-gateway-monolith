@@ -140,6 +140,11 @@ pub const POLL_TERMINATE_SQL: &str = "UPDATE payment_attempts
    SET status = $1::\"AttemptStatus\", terminal_at = $2, next_check_at = NULL, updated_at = now()
  WHERE id = $3::uuid AND terminal_at IS NULL";
 
+/// The terminal settled amount (`PollWorker.ts:269-273`): never the provider fee.
+pub const POLL_SETTLE_SQL: &str = "UPDATE payment_attempts
+   SET settled_amount = COALESCE($2, settled_amount), updated_at = now()
+ WHERE id = $1::uuid";
+
 /// `findActiveGatewayInquiry` (`GatewayInquirySchedules.ts:32`).
 pub const ACTIVE_INQUIRY_SQL: &str = "SELECT id, created_at, window_started_at
    FROM gateway_inquiry_schedules
@@ -592,17 +597,14 @@ impl PollWorker {
         amounts: bool,
     ) -> Result<(), WorkerError> {
         if amounts {
-            sqlx::query(
-                "UPDATE payment_attempts SET settled_amount = COALESCE($2, settled_amount),
-                        gateway_fee_amount = COALESCE($3, gateway_fee_amount), updated_at = now()
-                  WHERE id = $1::uuid",
-            )
-            .bind(attempt_id)
-            .bind(outcome.settled_amount)
-            .bind(outcome.provider_fee)
-            .execute(&self.pool)
-            .await
-            .map_err(poll_error)?;
+            // `PollWorker.ts:269-273` applies the settled amount only; the gateway fee is written by
+            // the confirmation/expiry paths, so a poll answer never overwrites it.
+            sqlx::query(POLL_SETTLE_SQL)
+                .bind(attempt_id)
+                .bind(outcome.settled_amount)
+                .execute(&self.pool)
+                .await
+                .map_err(poll_error)?;
         } else {
             sqlx::query(
                 "UPDATE payment_attempts SET substatus = COALESCE($2, substatus),
@@ -871,6 +873,15 @@ mod tests {
         assert!(POLL_UPDATE_OPEN_SQL.contains("COALESCE($4::text, canonical_error)"));
         assert!(POLL_TERMINATE_SQL.contains("terminal_at IS NULL"));
         assert!(POLL_TERMINATE_SQL.contains("next_check_at = NULL"));
+    }
+
+    #[test]
+    fn a_terminal_poll_never_writes_the_provider_fee() {
+        // TS applies `settledAmount` only; `gateway_fee_amount` belongs to the confirmation/
+        // expiry path and a poll answer must never clobber it.
+        assert!(POLL_SETTLE_SQL.contains("settled_amount"));
+        assert!(!POLL_SETTLE_SQL.contains("gateway_fee_amount"));
+        assert!(POLL_SETTLE_SQL.contains("COALESCE($2, settled_amount)"));
     }
 
     #[test]

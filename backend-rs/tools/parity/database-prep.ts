@@ -14,6 +14,7 @@ import path from "node:path";
 import { runChecked } from "./command";
 import { REPO_ROOT, bunBinary, resolveCoreRsCommand } from "./binaries";
 import { redactText } from "./redact";
+import { connectSql } from "./db-client";
 
 export interface FakeRailsSeedSettings {
   seederToken: string;
@@ -200,5 +201,37 @@ export const seedSideBase = async (
     await seedBaseWithRust(context, options);
     await seedFakeRailsWithRust(context, options);
     await createDevUsersWithRust(context, options);
+  }
+};
+
+/**
+ * Align the seeded webhook channels with the generic payload the Fake Rails emulator actually
+ * sends.
+ *
+ * The production blueprints correlate a hosted callback on a rail-specific field
+ * (`custom_ref`, `merchantRef`, `MerchantReference`, `order.id`) and dedupe on `eventId`.
+ * Fake Rails' shared `successBase` payload carries `reference`, `provider_reference`,
+ * `transaction_id`, `amount`, `currency` and `env`, so a callback with the production selector
+ * cannot be correlated locally. This is an emulator/blueprint integration gap, not a port
+ * difference; the harness normalises the channel rows identically on both sides and records the
+ * count in the report. Idempotency still uses the emulator's transaction id.
+ */
+export const alignFakeRailsWebhookSelectors = async (
+  context: DatabasePrepContext,
+): Promise<number> => {
+  const sql = connectSql(context.databaseUrl);
+  try {
+    const rows = await sql.query<{ id: string }>(
+      `UPDATE confirmation_channels
+          SET correlation_selector = 'reference',
+              dedupe_key_selector = 'transaction_id'
+        WHERE type = 'WEBHOOK'
+          AND (correlation_selector IS DISTINCT FROM 'reference'
+               OR dedupe_key_selector IS DISTINCT FROM 'transaction_id')
+        RETURNING id::text AS id`,
+    );
+    return rows.length;
+  } finally {
+    await sql.close();
   }
 };

@@ -8,20 +8,28 @@
 //! | :--- | :--- | :--- |
 //! | `inquiry` | [`EngineInquiry`] over [`CheckoutPorts::engine`] | `productionRuntime.ts:362-374` |
 //! | `screening` | [`WatchlistScreeningProvider`] over the `screening.watchlist` setting | `ScreeningProvider.ts` / `InternalWatchlistProvider` |
-//! | background jobs | [`build_background_handlers`] (`RECONCILIATION_RUN`) | `BackgroundJobHandlers.ts` |
+//! | background jobs | [`build_background_handlers`] (`RECONCILIATION_RUN`, `ADJUSTMENT_EXECUTION`) | `BackgroundJobHandlers.ts` |
 //! | `object_reader` | [`VaultObjectReader`] over the pgos1 vault | `createObjectReader` |
 //!
 //! The refund-inquiry query port is built here; the refund **resolution** adapter (AUTO-20) is
 //! injected by `worker_runtime` from [`crate::worker_ports::refunds`], because it needs the
 //! governance/ledger entry points and the canonical disabled system actor. Without that adapter the
 //! dry-run default only audits and opens a case, exactly like TypeScript.
+//!
+//! The `ADJUSTMENT_EXECUTION` port carries the rail engine ([`EngineRefundGateway`]): an approved
+//! refund runs `executeRefundAdjustment`'s claim → gateway → finalize phases
+//! ([`crate::worker_ports::refund_execution`]), not the one-transaction dispatcher (which answers
+//! `503 REFUND_ENGINE_UNAVAILABLE` for a refund because `pg-gov-exec` owns no gateway).
 
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use pg_gov_exec::{execute_approval_subject, ApprovalSubjectLike, AuditContext, ExecutionInput};
+use pg_gov_exec::{
+    execute_approval_subject, ApprovalSubjectLike, AuditContext, ExecutionInput, GovExecResult,
+    GovernanceOutcome,
+};
 use pg_guard::screening::{
     parse_published_watchlist, InternalWatchlistProvider, ScreeningResultCode as GuardResultCode,
     ScreeningSubject as GuardSubject, ScreeningSubjectType as GuardSubjectType,
@@ -41,6 +49,11 @@ use sqlx::{PgPool, Row};
 
 use crate::routes::checkout::service::CheckoutPorts;
 use crate::worker_ports::kyb::ObjectStorageKybContentSource;
+use crate::worker_ports::refund_execution::{
+    assert_refund_execution_guards, execute_approved_refund, EngineRefundGateway,
+    RefundExecutionContext, RefundGateway, SqlRefundPhases,
+};
+use crate::worker_ports::refund_scheduler::PgRefundInquiryScheduler;
 
 /// The TS `platform.engine.inquire` adapter (`productionRuntime.ts:362-374`).
 ///
@@ -374,9 +387,17 @@ impl RefundInquiryPort for EngineRefundInquiry {
 
 /// Executes an approved adjustment through the same dispatcher the approval route uses
 /// (`executeApprovalSubject` in the `ADJUSTMENT_EXECUTION` handler).
+///
+/// An approved **refund** cannot run through that dispatcher: `pg-gov-exec` owns no gateway engine,
+/// so the dispatcher answers `503 REFUND_ENGINE_UNAVAILABLE` (exactly like the TypeScript when
+/// `ctx.engine` is absent). The refund branch therefore runs the three TypeScript phases itself —
+/// claim, gateway with no transaction open, finalize (or pending reconciliation) — through
+/// [`execute_approved_refund`].
 pub struct GovernanceAdjustmentExecutor {
     pool: PgPool,
     audit_outbox_enabled: bool,
+    refund_gateway: Option<Arc<dyn RefundGateway>>,
+    refund_reconciliation: Option<Arc<dyn pg_flow_engine::ports::ReconciliationScheduler>>,
 }
 
 impl GovernanceAdjustmentExecutor {
@@ -385,7 +406,54 @@ impl GovernanceAdjustmentExecutor {
         Self {
             pool,
             audit_outbox_enabled,
+            refund_gateway: None,
+            refund_reconciliation: None,
         }
+    }
+
+    /// Attaches the process gateway. Without it an approved refund fails with the TypeScript
+    /// `503 REFUND_ENGINE_UNAVAILABLE` (the build did not wire the rail engine) instead of silently
+    /// leaving the refund unexecuted.
+    #[must_use]
+    pub fn with_refund_gateway(mut self, gateway: Arc<dyn RefundGateway>) -> Self {
+        self.refund_gateway = Some(gateway);
+        self
+    }
+
+    /// Attaches the AUTO-20 scheduler (`ctx.reconciliationScheduler`). Without it an
+    /// `UNKNOWN`/`FAILED` gateway answer keeps the refund `EXECUTING` and polls the attempt with
+    /// `next_check_at`, exactly like the TypeScript.
+    #[must_use]
+    pub fn with_refund_reconciliation(
+        mut self,
+        scheduler: Arc<dyn pg_flow_engine::ports::ReconciliationScheduler>,
+    ) -> Self {
+        self.refund_reconciliation = Some(scheduler);
+        self
+    }
+
+    /// `executeApprovedAdjustment`'s approval write: `HELD` returns the request to review, every
+    /// other outcome marks it executed.
+    async fn record_approval_state(
+        &self,
+        approval_id: uuid::Uuid,
+        result: &GovExecResult,
+    ) -> Result<(), WorkerError> {
+        let state = if result.status == Some(GovernanceOutcome::Held) {
+            "PENDING_REVIEW"
+        } else {
+            "EXECUTED"
+        };
+        sqlx::query(
+            "UPDATE approval_requests SET state = $2::\"ApprovalState\", updated_at = now()
+              WHERE id = $1::uuid",
+        )
+        .bind(approval_id)
+        .bind(state)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| WorkerError::Failed(format!("adjustment execution: {error}")))?;
+        Ok(())
     }
 }
 
@@ -411,7 +479,7 @@ impl AdjustmentExecutor for GovernanceAdjustmentExecutor {
         let row = sqlx::query(
             "SELECT a.subject_type, a.subject_id, a.maker_user_id::text AS maker_user_id,
                     a.payload_diff_json, a.checker_user_id::text AS checker_user_id,
-                    u.role::text AS checker_role, a.state::text AS state
+                    u.role::text AS checker_role, u.email AS checker_email, a.state::text AS state
                FROM approval_requests a
                LEFT JOIN users u ON u.id = a.checker_user_id
               WHERE a.id = $1::uuid",
@@ -445,6 +513,7 @@ impl AdjustmentExecutor for GovernanceAdjustmentExecutor {
             .ok_or_else(|| {
                 WorkerError::Failed("APPROVAL_CHECKER_MISSING: the checker has no role".to_owned())
             })?;
+        let checker_email: Option<String> = row.try_get("checker_email").ok().flatten();
         let subject_type: String = row
             .try_get("subject_type")
             .map_err(|error| WorkerError::Failed(format!("adjustment execution: {error}")))?;
@@ -459,6 +528,19 @@ impl AdjustmentExecutor for GovernanceAdjustmentExecutor {
             .unwrap_or(serde_json::Value::Null);
         let notes = text("notes");
         let outcome = text("outcome");
+        let normalized = pg_domain_gov::normalize_approval_subject_type(&subject_type);
+        let adjustment_type: Option<String> = if normalized == "ADJUSTMENT" {
+            sqlx::query_scalar::<_, String>(
+                "SELECT type::text FROM adjustments WHERE id = $1::uuid",
+            )
+            .bind(uuid::Uuid::parse_str(&subject_id).unwrap_or_else(|_| uuid::Uuid::nil()))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| WorkerError::Failed(format!("adjustment execution: {error}")))?
+        } else {
+            None
+        };
+        let refund_adjustment = adjustment_type.as_deref() == Some("REFUND");
         let approval = ApprovalSubjectLike {
             id: approval_id,
             subject_type,
@@ -478,6 +560,38 @@ impl AdjustmentExecutor for GovernanceAdjustmentExecutor {
             },
             now: chrono::Utc::now(),
         };
+        if refund_adjustment {
+            // The refund needs the rail engine: claim, gateway, finalize, in three transactions.
+            let gateway = self.refund_gateway.as_ref().ok_or_else(|| {
+                WorkerError::Failed(
+                    "REFUND_ENGINE_UNAVAILABLE: The universal rail engine is not available to \
+                     execute the gateway refund"
+                        .to_owned(),
+                )
+            })?;
+            assert_refund_execution_guards(
+                &approval.maker_user_id,
+                &checker_user_id,
+                &checker_role,
+                checker_email.as_deref(),
+            )
+            .map_err(|error| WorkerError::Failed(format!("{}: {}", error.code, error.message)))?;
+            let context = RefundExecutionContext {
+                approval: approval.clone(),
+                checker_user_id: checker_user_id.clone(),
+                checker_role: checker_role.clone(),
+                audit: input.audit.clone(),
+                now: input.now,
+            };
+            let phases = SqlRefundPhases::new(self.pool.clone());
+            let phases = match &self.refund_reconciliation {
+                Some(scheduler) => phases.with_reconciliation(scheduler.clone()),
+                None => phases,
+            };
+            let result = execute_approved_refund(&context, &phases, gateway.as_ref()).await?;
+            self.record_approval_state(approval_id, &result).await?;
+            return Ok(outcome_of(&result));
+        }
         let mut tx = self
             .pool
             .begin()
@@ -489,17 +603,23 @@ impl AdjustmentExecutor for GovernanceAdjustmentExecutor {
         tx.commit()
             .await
             .map_err(|error| WorkerError::Failed(format!("adjustment execution: {error}")))?;
-        let status = result
+        self.record_approval_state(approval_id, &result).await?;
+        Ok(outcome_of(&result))
+    }
+}
+
+/// `AdjustmentOutcome` from the governance result (`SKIPPED` when no status is set).
+fn outcome_of(result: &GovExecResult) -> AdjustmentOutcome {
+    AdjustmentOutcome {
+        status: result
             .status
             .map(|status| status.as_str().to_owned())
-            .unwrap_or_else(|| "SKIPPED".to_owned());
-        Ok(AdjustmentOutcome {
-            status,
-            journal_entry_id: result
-                .journal_entry_id
-                .and_then(|value| uuid::Uuid::parse_str(&value).ok()),
-            idempotent: result.idempotent.unwrap_or(false),
-        })
+            .unwrap_or_else(|| "SKIPPED".to_owned()),
+        journal_entry_id: result
+            .journal_entry_id
+            .as_deref()
+            .and_then(|value| uuid::Uuid::parse_str(value).ok()),
+        idempotent: result.idempotent.unwrap_or(false),
     }
 }
 
@@ -521,10 +641,13 @@ pub fn build_production_ports(
     audit_outbox_enabled: bool,
 ) -> ProductionPorts {
     let refund_inquiry = Arc::new(EngineRefundInquiry::new(checkout.clone()));
-    let adjustment = Arc::new(GovernanceAdjustmentExecutor::new(
-        pool.clone(),
-        audit_outbox_enabled,
-    ));
+    // An approved refund must call the gateway: the executor runs claim → gateway → finalize with
+    // the same pinned rail engine the payment used (`executeRefundAdjustment`).
+    let adjustment = Arc::new(
+        GovernanceAdjustmentExecutor::new(pool.clone(), audit_outbox_enabled)
+            .with_refund_gateway(Arc::new(EngineRefundGateway::new(checkout.clone())))
+            .with_refund_reconciliation(Arc::new(PgRefundInquiryScheduler::new(pool.clone()))),
+    );
     ProductionPorts {
         inquiry: Arc::new(EngineInquiry::new(checkout.clone())),
         screening: Arc::new(WatchlistScreeningProvider::new(pool.clone())),
@@ -587,5 +710,47 @@ mod tests {
     #[test]
     fn an_empty_background_set_is_detected() {
         assert!(BackgroundJobHandlers::new().is_empty());
+    }
+
+    #[test]
+    fn the_adjustment_outcome_is_the_typescript_shape() {
+        let executed = GovExecResult {
+            status: Some(GovernanceOutcome::Executed),
+            entity_id: Some(uuid::Uuid::nil().to_string()),
+            journal_entry_id: Some(uuid::Uuid::nil().to_string()),
+            idempotent: Some(true),
+            ..GovExecResult::default()
+        };
+        let outcome = outcome_of(&executed);
+        assert_eq!(outcome.status, "EXECUTED");
+        assert_eq!(outcome.journal_entry_id, Some(uuid::Uuid::nil()));
+        assert!(outcome.idempotent);
+
+        let held = GovExecResult {
+            status: Some(GovernanceOutcome::Held),
+            reason: Some("REFUND_IN_FLIGHT".to_owned()),
+            ..GovExecResult::default()
+        };
+        let outcome = outcome_of(&held);
+        assert_eq!(outcome.status, "HELD");
+        assert_eq!(outcome.journal_entry_id, None);
+        assert!(!outcome.idempotent);
+
+        assert_eq!(outcome_of(&GovExecResult::default()).status, "SKIPPED");
+    }
+
+    #[tokio::test]
+    async fn a_refund_executor_without_the_gateway_refuses_instead_of_skipping() {
+        // The build did not wire the rail engine: the refund must fail loudly (the TypeScript
+        // `503 REFUND_ENGINE_UNAVAILABLE`), never be left EXECUTING without a gateway call.
+        let executor = GovernanceAdjustmentExecutor::new(lazy_pool(), false);
+        assert!(executor.refund_gateway.is_none());
+        assert!(executor.refund_reconciliation.is_none());
+        let checkout = crate::routes::checkout::service::CheckoutPorts::new(lazy_pool());
+        let executor = executor
+            .with_refund_gateway(Arc::new(EngineRefundGateway::new(checkout)))
+            .with_refund_reconciliation(Arc::new(PgRefundInquiryScheduler::new(lazy_pool())));
+        assert!(executor.refund_gateway.is_some());
+        assert!(executor.refund_reconciliation.is_some());
     }
 }

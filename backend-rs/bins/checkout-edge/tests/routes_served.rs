@@ -228,3 +228,47 @@ async fn the_route_table_is_the_ts_table() {
         assert!(!route.ts_origin().1.is_empty());
     }
 }
+
+#[ntex::test]
+async fn request_id_is_forwarded_to_core_and_echoed() {
+    let core = core();
+    let app = TestApp::with_core(core.clone()).await;
+    let response = app
+        .call(
+            ntex::web::test::TestRequest::get()
+                .uri("/api/v1/pay/LNKTESTKEY1")
+                .peer_addr("127.0.0.1:50000".parse().expect("peer"))
+                .header("x-request-id", "req-forward-1")
+                .to_request(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.header("x-request-id"), Some("req-forward-1"));
+    assert_eq!(
+        core.last().expect("forwarded").header("x-request-id"),
+        Some("req-forward-1")
+    );
+}
+
+#[ntex::test]
+async fn options_answers_the_express_allow_list_and_echoes_the_request_id() {
+    let core = core();
+    let app = TestApp::with_core(core.clone()).await;
+    let response = app
+        .call(
+            ntex::web::test::TestRequest::default()
+                .method(ntex::http::Method::OPTIONS)
+                .uri("/api/v1/pay/LNKTESTKEY1/logs/att_123")
+                .peer_addr("127.0.0.1:50000".parse().expect("peer"))
+                .header("x-request-id", "req-options-1")
+                .to_request(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(response.header("allow"), Some("GET, HEAD"));
+    assert_eq!(response.header("content-type"), Some("text/plain"));
+    assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(response.header("x-request-id"), Some("req-options-1"));
+    assert_eq!(response.text(), "GET, HEAD");
+    assert_eq!(core.count(), 0);
+}

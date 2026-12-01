@@ -8,9 +8,13 @@
 //! * `redactSecrets` masks sensitive object keys at any depth and truncates long strings.
 //!
 //! The edge never logs a request body, a callback body, an authorization header or a payer
-//! secret: only the line `<ISO> <request-id> <METHOD> <redacted-path> <status> <duration>` plus
+//! secret: only the line `<ISO> <request-id> <METHOD> <redacted URL> <status> <duration>` plus
 //! the request-id response header. Chapter 2 §2 requires that response header; the TypeScript
-//! edge resolves and forwards the id but never echoes it.
+//! checkout edge resolves and forwards the id but never echoes it (the same Track P difference
+//! recorded for `admin-edge` in DEV-052).
+//!
+//! The access fields mirror `HttpAccessLogRecord` (`core-back/lib/storageEngine/ports.ts`). An
+//! edge issues no SQL, so `db_queries`/`db_duration_ms` are always zero.
 
 #![forbid(unsafe_code)]
 
@@ -53,7 +57,7 @@ const MAX_STRING_LENGTH: usize = 256;
 /// outcomes for the field names the edge logs (`password`, `token`, `otp`, `email`, `phone`,
 /// `authorization`, `apiKey`, `signature`, `cookie`, ...). `key` is included, exactly like the
 /// original alternation, so `apiKey` and `monkey` are redacted.
-const SENSITIVE_KEY_PARTS: [&str; 56] = [
+const SENSITIVE_KEY_PARTS: [&str; 65] = [
     "password",
     "passwd",
     "passphrase",
@@ -86,26 +90,35 @@ const SENSITIVE_KEY_PARTS: [&str; 56] = [
     "mtls",
     "key",
     "email",
+    "e-mail",
+    "e_mail",
     "phone",
     "msisdn",
     "mobile",
     "iban",
     "account_number",
+    "account-number",
     "account-no",
     "accountno",
     "full_name",
     "full-name",
+    "fullname",
     "first_name",
     "first-name",
+    "firstname",
     "last_name",
     "last-name",
+    "lastname",
     "holder_name",
     "holder-name",
+    "holdername",
     "identity",
     "national_id",
     "national-id",
+    "nationalid",
     "id_number",
     "id-number",
+    "idnumber",
     "passport",
     "dob",
     "birth",
@@ -174,8 +187,14 @@ pub fn redact_url(url: &str) -> String {
         if pair.is_empty() {
             continue;
         }
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if sensitive_key(key) {
+        let (raw_key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        // `URLSearchParams` decodes the key before the sensitive test, so `to%6ben=...` is the
+        // same capability as `token=...`.
+        let key = url::form_urlencoded::parse(format!("x={raw_key}").as_bytes())
+            .next()
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_else(|| raw_key.to_owned());
+        if sensitive_key(&key) {
             parts.push(format!("{key}={REDACTED}"));
         } else {
             let decoded = url::form_urlencoded::parse(format!("x={value}").as_bytes())
@@ -261,51 +280,109 @@ pub struct AccessRecord<'a> {
     pub query: &'a str,
     pub status: u16,
     pub duration_ms: u64,
+    /// SQL statements issued while serving the request. Always `0` at an edge (no SQL).
+    pub db_queries: u32,
+    /// Time spent in those statements. Always `0` at an edge.
+    pub db_duration_ms: u64,
     /// The session subject when a session was parsed (checkout payer flows have none).
     pub actor_id: Option<&'a str>,
     /// The core node that answered, when the edge knows it.
     pub upstream: Option<&'a str>,
 }
 
+/// The exact fields of one access-log line, after redaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedFields {
+    pub request_id: String,
+    pub channel: &'static str,
+    pub method: String,
+    /// The redacted `originalUrl` (`path` plus `?query` when a query was present).
+    pub path: String,
+    pub status: u16,
+    pub duration_ms: u64,
+    pub db_queries: u32,
+    pub db_duration_ms: u64,
+    pub actor_id: String,
+    pub upstream: String,
+}
+
+impl LoggedFields {
+    /// Build the fields of one record, redacting the combined URL exactly like `redactUrl(originalUrl)`.
+    #[must_use]
+    pub fn from_record(entry: &AccessRecord<'_>) -> Self {
+        let url = if entry.query.is_empty() {
+            entry.path.to_owned()
+        } else {
+            format!("{}?{}", entry.path, entry.query)
+        };
+        Self {
+            request_id: entry.request_id.to_owned(),
+            channel: CHANNEL,
+            method: entry.method.to_owned(),
+            path: truncate(redact_url(&url), MAX_LOGGED_URL),
+            status: entry.status,
+            duration_ms: entry.duration_ms,
+            db_queries: entry.db_queries,
+            db_duration_ms: entry.db_duration_ms,
+            actor_id: entry.actor_id.unwrap_or("-").to_owned(),
+            upstream: entry.upstream.unwrap_or("-").to_owned(),
+        }
+    }
+}
+
 /// Emit the one access-log line of a request.
 ///
-/// 4xx/5xx lines log at `warn` (the TypeScript logger routes them to `console.warn`/`error`),
-/// everything else at `info`. The path and query go through [`redact_url`] and are bounded.
+/// 5xx lines log at `error`, 4xx at `warn`, everything else at `info` (the TypeScript logger
+/// routes `hasError || statusCode >= 500` to `console.error` and `>= 400` to `console.warn`).
+///
+/// Timing difference: TS logs on `res.finish` (after a stream closes); the edge logs when the
+/// response head is ready. For a buffered response the duration is exact; for the status SSE it
+/// is time-to-headers, because measuring the stream would require buffering it.
 pub fn record(entry: &AccessRecord<'_>) {
-    let path = truncate(redact_url(entry.path), MAX_LOGGED_URL);
-    let query = if entry.query.is_empty() {
-        String::new()
-    } else {
-        truncate(redact_url(&format!("?{}", entry.query)), MAX_LOGGED_URL)
-    };
-    let actor = entry.actor_id.unwrap_or("-");
-    let upstream = entry.upstream.unwrap_or("-");
-    if entry.status >= 400 {
+    let fields = LoggedFields::from_record(entry);
+    if fields.status >= 500 {
+        tracing::error!(
+            target: "checkout_edge::request",
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
+            "request"
+        );
+    } else if fields.status >= 400 {
         tracing::warn!(
             target: "checkout_edge::request",
-            request_id = entry.request_id,
-            channel = CHANNEL,
-            method = entry.method,
-            path = %path,
-            query = %query,
-            status = entry.status,
-            duration_ms = entry.duration_ms,
-            actor_id = actor,
-            upstream = upstream,
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
             "request"
         );
     } else {
         tracing::info!(
             target: "checkout_edge::request",
-            request_id = entry.request_id,
-            channel = CHANNEL,
-            method = entry.method,
-            path = %path,
-            query = %query,
-            status = entry.status,
-            duration_ms = entry.duration_ms,
-            actor_id = actor,
-            upstream = upstream,
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
             "request"
         );
     }
@@ -391,6 +468,49 @@ mod tests {
         let redacted = redact_url(&format!("/api/v1/pay/key/status?note={long}"));
         assert!(redacted.contains("note="));
         assert!(redacted.len() < 120);
+    }
+
+    #[test]
+    fn an_encoded_sensitive_query_key_is_still_redacted() {
+        let redacted = redact_url(
+            "/api/v1/pay/LNKTESTKEY1/return?to%6ben=pg_live_secret&e%2Dmail=payer%40example.com",
+        );
+        assert!(redacted.contains("token=[REDACTED]"), "{redacted}");
+        assert!(redacted.contains("e-mail=[REDACTED]"), "{redacted}");
+        assert!(!redacted.contains("pg_live_secret"));
+        assert!(!redacted.contains("payer"));
+    }
+
+    #[test]
+    fn access_fields_combine_path_and_query_and_are_free_of_payer_secrets() {
+        let fields = LoggedFields::from_record(&AccessRecord {
+            request_id: "req-9",
+            method: "POST",
+            path: "/api/v1/pay/LNKTESTKEY1/logs/att_123/confirm",
+            query: "token=pg_live_secret&otp=123456&note=ok",
+            status: 502,
+            duration_ms: 34,
+            db_queries: 0,
+            db_duration_ms: 0,
+            actor_id: None,
+            upstream: None,
+        });
+        assert_eq!(fields.request_id, "req-9");
+        assert_eq!(fields.channel, "checkout");
+        assert_eq!(fields.method, "POST");
+        assert_eq!(
+            fields.path,
+            "/api/v1/pay/[REDACTED]/logs/[REDACTED]/confirm?token=[REDACTED]&otp=[REDACTED]&note=ok"
+        );
+        assert_eq!(fields.status, 502);
+        assert_eq!(fields.duration_ms, 34);
+        assert_eq!(fields.db_queries, 0);
+        assert_eq!(fields.db_duration_ms, 0);
+        assert_eq!(fields.actor_id, "-");
+        assert_eq!(fields.upstream, "-");
+        let debug = format!("{fields:?}");
+        assert!(!debug.contains("pg_live_secret"));
+        assert!(!debug.contains("123456"));
     }
 
     #[test]

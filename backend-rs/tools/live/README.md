@@ -73,3 +73,7 @@ URLs are masked. The report is suitable for attaching to a cutover preflight.
   settings the matrix reads. It does not run the synthetic seeder.
 - A green run does not prove every route: it proves the listed families. Extend `collection.ts`
   when a new family needs live evidence.
+- `guards.api-token-cannot-use-portal-route` deliberately expects `403 API_TOKEN_SCOPE_VIOLATION`
+  (the TypeScript contract), not `AUTHORITY_REQUIRED`. The Rust dispatcher enforces the scope code
+  centrally before the authority rule; a release binary that predates that guard fails the row.
+  `tools/parity/live-contract.test.ts` pins both orderings.

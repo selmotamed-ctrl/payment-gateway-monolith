@@ -125,7 +125,15 @@ fn descriptor() -> Value {
         "datasets": [{
             "dataset_id": "d1",
             "from_model": "paymentAttempt",
-            "select": [{"alias": "volume", "column": "total_charged_amount"}]
+            "select": [{"alias": "volume", "column": "total_charged_amount"}],
+            "where": {
+                "kind": "GROUP",
+                "logic": "AND",
+                "conditions": [
+                    {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                     "binding": {"source": "LITERAL", "value": ["2026-01-01", "2026-01-10"]}}
+                ]
+            }
         }],
         "sections": [{
             "section_id": "kpis",

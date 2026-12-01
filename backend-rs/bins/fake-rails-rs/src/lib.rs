@@ -23,9 +23,11 @@ pub mod money;
 pub mod net;
 pub mod portal;
 pub mod rails;
+pub mod redact;
 pub mod sdk;
 pub mod state;
 pub mod statements;
+pub mod tls;
 pub mod webhook;
 
 pub use config::Config;

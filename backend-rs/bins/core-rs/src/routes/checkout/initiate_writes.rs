@@ -1625,6 +1625,16 @@ fn is_unique_guard_error(error: &ApiError) -> bool {
         .unwrap_or(false)
 }
 
+/// True when the guard refused because `(link, idempotency_key)` already names an attempt.
+///
+/// `pg_guard::run_guard` joins the caller's transaction, so it cannot answer the TS `ALLOW` replay
+/// decision with the existing attempt; it answers `IDEMPOTENT_REPLAY` instead. The route serves the
+/// winner from its own `(link, idempotency key)` lookup (the TS `P2002` retry does the same,
+/// `checkout.ts:1421-1432`).
+fn is_replay_guard_error(error: &ApiError) -> bool {
+    error.code == "IDEMPOTENT_REPLAY"
+}
+
 /// Run the attempt-creation guard once, in one transaction, and read the commit LSN.
 ///
 /// INTEGRATION POINT: `run_guard` joins the caller's connection (the TS `guard(request, tx)`),
@@ -1665,12 +1675,12 @@ async fn run_guard_transaction(
 
 /// The guard transaction, with the TS `P2002` retry.
 ///
-/// A concurrent create with the same `(link, idempotencyKey)` wins the unique constraint and the
-/// loser's transaction rolls back. TS re-runs the guard once; that run finds the winner and
-/// returns `IDEMPOTENT_REPLAY`. The guard error carries no SQLSTATE (the guard maps sqlx failures
-/// to `500 SERVER_ERROR`), so the winner is detected by the same `(link, idempotencyKey)` lookup
-/// the guard performs and its row is served directly — the replay body only needs
-/// `{attemptId, reference, status}`.
+/// A concurrent create with the same `(link, idempotencyKey)` either wins the unique constraint
+/// (the loser's transaction rolls back with `23505`) or is refused by the guard's stage-1 replay
+/// check (`IDEMPOTENT_REPLAY`). Both are replay signals: the row is served from the same
+/// `(link, idempotencyKey)` lookup the guard performs, and the replay body only needs
+/// `{attemptId, reference, status}`. TS re-runs the guard once and its `ALLOW` replay decision
+/// carries the winner (`checkout.ts:1421-1432`); this route reaches the same `201`.
 async fn run_guard_with_replay(
     pool: &PgPool,
     input: &GuardInput,
@@ -1681,19 +1691,26 @@ async fn run_guard_with_replay(
     loop {
         match run_guard_transaction(pool, input).await {
             Ok((decision, lsn)) => return Ok(GuardRun::Decided(decision, lsn)),
-            Err(error) if is_unique_guard_error(&error) => {
-                // The `(link, idempotency_key)` unique index is the single-writer guard.
+            Err(error) => {
+                let replay = is_replay_guard_error(&error);
+                if !is_unique_guard_error(&error) && !replay {
+                    return Err(error);
+                }
+                // The `(link, idempotency_key)` unique index is the single-writer guard. A
+                // concurrent create that committed first (or the guard's own stage-1 replay
+                // check) is served as the replay of its winner.
                 if let Some(winner) =
                     find_attempt_by_idempotency(pool, link_id, idempotency_key).await?
                 {
                     return Ok(GuardRun::Replayed(winner));
                 }
-                if retried {
+                // No winner to serve and nothing to retry: a replay refusal that cannot find its
+                // attempt is a server fault, not a second attempt.
+                if replay || retried {
                     return Err(error);
                 }
                 retried = true;
             }
-            Err(error) => return Err(error),
         }
     }
 }
@@ -2382,6 +2399,31 @@ mod tests {
         assert_eq!(outcome_name(&FakeOutcome::Allow), "ALLOW");
         // A string-valued outcome (Debug prints the quotes) normalises the same way.
         assert_eq!(outcome_name(&"BLOCK"), "BLOCK");
+    }
+
+    // ---- idempotent replay -------------------------------------------------------------
+
+    #[test]
+    fn a_guard_replay_error_is_served_from_the_winner_lookup() {
+        // The guard joins the caller's transaction, so the TS `ALLOW` replay decision becomes this
+        // error; the route must recognise it and serve the winner instead of a `500`.
+        let error = guard_api_error(pg_guard::GuardError::idempotent_replay());
+        assert_eq!(error.status, 500);
+        assert_eq!(error.code, "IDEMPOTENT_REPLAY");
+        assert!(is_replay_guard_error(&error));
+        assert!(!is_unique_guard_error(&error));
+
+        let unique = pg_guard::GuardError {
+            sqlstate: Some("23505".to_owned()),
+            ..pg_guard::GuardError::new(500, "SERVER_ERROR", "Internal server error")
+        };
+        let unique = guard_api_error(unique);
+        assert!(is_unique_guard_error(&unique));
+        assert!(!is_replay_guard_error(&unique));
+
+        let blocked = guard_api_error(pg_guard::GuardError::payment_link_expired());
+        assert!(!is_replay_guard_error(&blocked));
+        assert!(!is_unique_guard_error(&blocked));
     }
 
     // ---- commerce gates -----------------------------------------------------------------

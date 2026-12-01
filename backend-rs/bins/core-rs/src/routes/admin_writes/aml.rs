@@ -21,15 +21,17 @@
 //! payloads, filing secrets and generated XML are never logged: only object/report ids appear in
 //! an error log.
 //!
-//! **Deferred pieces (hand-off notes; `bin/core-rs` ownership is outside this module).**
-//! The XSD compiler/blueprint validator, schema create/update with a compiled XSD or a staged
-//! XLSX template, XML/DOCX/XLSX validation previews with a `context`, XML/DOCX/XLSX simulation
-//! (generated or template-backed), workbook preview, template upload/PUT/analysis/download and
-//! `/generate-output` are wired. Residuals and hand-offs:
+//! **Authoring chain (implemented here, not a hand-off).**
+//! The XSD compiler/blueprint validator, schema create/update/clone with a compiled XSD or a
+//! staged XLSX template, XML/DOCX/XLSX validation previews with a `context`, XML/DOCX/XLSX
+//! simulation (generated or template-backed), workbook preview, template upload/PUT/delete/
+//! analysis (download is mounted by [`crate::routes::admin_aml`]), code-list preview and
+//! `/generate-output` are all wired in this module.
 //!
 //! - `/report-schemas/:id/sample-context` supports every source: the stored `SCHEMA` sample and
 //!   the derived `PAYMENT_ATTEMPT`/`AML_CASE`/`REGULATORY_REPORT` sources built by the sibling
-//!   [`aml_context`] module (same canonical context as `/generate-output`).
+//!   [`aml_context`] module (same canonical context as `/generate-output`). The actor, redacted
+//!   field list and `REGULATORY_REPORT_SCHEMA_CONTEXT_SAMPLED` audit row match TS.
 //! - Filing dispatch resolves the endpoint **once**, refuses every non-public answer and pins the
 //!   HTTP client to the checked address (`pg-egress` + `reqwest::ClientBuilder::resolve`), so a
 //!   re-resolving name cannot redirect the confidential report or the adapter secret to an
@@ -49,6 +51,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -70,8 +73,7 @@ use pg_egress::{
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
 use pg_objstore::{
     build_storage_key, decrypt_pgos1, detect_mime, retention_until, seal_pgos1, validate_stage,
-    BlobStore, BucketTier, DetectedKind, FsBlobStore, KekKeyring, ObjectCryptoMetadata,
-    RemoteMtlsBlobStore, RemoteTlsConfig, StorageNamespace,
+    BlobStore, BucketTier, DetectedKind, KekKeyring, ObjectCryptoMetadata, StorageNamespace,
 };
 use pg_types::DecimalJs;
 
@@ -1735,42 +1737,19 @@ fn storage_keyring() -> Result<KekKeyring, ApiError> {
     })
 }
 
-async fn blob_store() -> Result<Box<dyn BlobStore>, ApiError> {
-    match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-        Ok(url) if !url.trim().is_empty() => {
-            let tls = RemoteTlsConfig {
-                ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(30_000),
-            };
-            let store = RemoteMtlsBlobStore::new(url.trim(), tls).map_err(|error| {
-                tracing::error!(error = %error, "object-storage client could not be built");
-                ApiError::new(
-                    503,
-                    "STORAGE_OBJECT_UNAVAILABLE",
-                    "The storage vault is unavailable",
-                )
-            })?;
-            Ok(Box::new(store))
-        }
-        _ => {
-            let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-                .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-            let store = FsBlobStore::new(root).await.map_err(|error| {
-                tracing::error!(error = %error, "local object-storage root is unusable");
-                ApiError::new(
-                    503,
-                    "STORAGE_OBJECT_UNAVAILABLE",
-                    "The storage vault is unavailable",
-                )
-            })?;
-            Ok(Box::new(store))
-        }
-    }
+/// `createBlobStoreFromEnv()`: the shared vault, a development-only local vault, or a refusal on a
+/// production/multi-node core without a daemon URL (never a local-disk fallback).
+async fn blob_store() -> Result<Arc<dyn BlobStore>, ApiError> {
+    crate::routes::object_store::configured_blob_store()
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "object-storage store could not be selected");
+            ApiError::new(
+                503,
+                "STORAGE_OBJECT_UNAVAILABLE",
+                "The storage vault is unavailable",
+            )
+        })
 }
 
 fn staging_ttl_ms() -> i64 {
@@ -5215,7 +5194,9 @@ async fn schema_sample_context_impl(
     let include_pii = bool_default(&body, "includePii", false)?;
     let row = load_schema_row(&state.pools.main, id).await?;
     let Some(source_id) = source_id.filter(|_| source_type != "SCHEMA") else {
-        let sample: Value = opt_get(&row, "sample_context_json")?.unwrap_or_else(|| json!({}));
+        let sample: Value = opt_get::<Value>(&row, "sample_context_json")?
+            .filter(|value| !value.is_null())
+            .unwrap_or_else(|| json!({}));
         return Ok(HttpResponse::Ok()
             .content_type("application/json; charset=utf-8")
             .header("Cache-Control", "no-store")

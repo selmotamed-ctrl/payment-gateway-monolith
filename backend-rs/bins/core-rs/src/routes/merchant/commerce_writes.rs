@@ -48,6 +48,10 @@
 //!   reads it, so no replay lookup is performed (documented in the verification notes).
 //! - Path ids are parsed as UUIDs first: a malformed id answers the route's 404 instead of the
 //!   Prisma `P2023` → 500 that TS raises (same policy as DEV-076 for the read routes).
+//! - S-SEC-08: a payment-link `redirectUrl` must be on the application's
+//!   `redirectDomainAllowlist` (`core-back/lib/redirectAllowlist.ts`). An empty/absent allowlist
+//!   refuses every redirect (`400 REDIRECT_DOMAIN_NOT_ALLOWED`, details `allowedHosts`); the same
+//!   host comparison hides an off-list stored redirect from the checkout summary.
 //! - `POST /internal/merchant/disputes/:id/attachments` is capped at 25 MiB by this handler; the
 //!   shared pipeline constant is `25_000_000` while the inventory records `26_214_400`, so a body
 //!   between the two is refused before the handler (recorded for the coordinator).
@@ -953,6 +957,133 @@ fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
         Value::Array(entries) => Some(entries.iter().map(js_string).collect()),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Redirect allowlist (`core-back/lib/redirectAllowlist.ts`, S-SEC-08)
+//
+// Shared by the merchant link create path and the checkout payer summary: a stored link created
+// before the check existed (or edited directly in the database) must never become a live open
+// redirect. An allowlist entry is a bare hostname, an https origin or any absolute URL whose
+// hostname is compared exactly and case-insensitively. An empty allowlist allows no redirect.
+// ---------------------------------------------------------------------------------------------
+
+/// `HOSTNAME` (`redirectAllowlist.ts:17`): a bare DNS hostname or `localhost` (lowercase input).
+fn is_redirect_hostname(value: &str) -> bool {
+    if value == "localhost" {
+        return true;
+    }
+    let length = js_len(value);
+    if length == 0 || length > 253 {
+        return false;
+    }
+    let labels: Vec<&str> = value.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    let last_index = labels.len() - 1;
+    for (index, label) in labels.iter().enumerate() {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        if !label
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        if bytes.first() == Some(&b'-') || bytes.last() == Some(&b'-') {
+            return false;
+        }
+        if index == last_index
+            && (!(2..=63).contains(&label.len())
+                || !label.bytes().all(|byte| byte.is_ascii_lowercase()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// `allowlistHostname` (`redirectAllowlist.ts:35`): the host of a stored entry, or `None` when it
+/// is not a usable entry (empty, `*`, `*.example.com`, credentials, unparsable).
+fn allowlist_hostname(entry: &Value) -> Option<String> {
+    let raw = match entry {
+        Value::Null => String::new(),
+        other => js_string(other),
+    };
+    let value = raw.trim().to_lowercase();
+    if value.is_empty() || value == "*" || value.starts_with("*.") {
+        return None;
+    }
+    if is_redirect_hostname(&value) {
+        return Some(value);
+    }
+    let parsed = url::Url::parse(&value).ok()?;
+    if !parsed.username().is_empty()
+        || parsed
+            .password()
+            .is_some_and(|password| !password.is_empty())
+    {
+        return None;
+    }
+    parsed
+        .host_str()
+        .map(str::to_lowercase)
+        .filter(|host| !host.is_empty())
+}
+
+/// `redirectHostname` (`redirectAllowlist.ts:50`): the hostname of a merchant redirect URL, or
+/// `None` when it is not an absolute http(s) URL without credentials.
+pub(crate) fn redirect_hostname(raw: Option<&str>) -> Option<String> {
+    let value = raw?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(value).ok()?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return None;
+    }
+    if !parsed.username().is_empty()
+        || parsed
+            .password()
+            .is_some_and(|password| !password.is_empty())
+    {
+        return None;
+    }
+    parsed
+        .host_str()
+        .map(str::to_lowercase)
+        .filter(|host| !host.is_empty())
+}
+
+/// `isRedirectDomainAllowed` (`redirectAllowlist.ts:63`): fail-closed host comparison.
+pub(crate) fn is_redirect_domain_allowed(
+    redirect_url: Option<&str>,
+    allowlist: Option<&Value>,
+) -> bool {
+    let Some(host) = redirect_hostname(redirect_url) else {
+        return false;
+    };
+    allowlist.and_then(Value::as_array).is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| allowlist_hostname(entry).as_deref() == Some(host.as_str()))
+    })
+}
+
+/// `allowedRedirectUrl` (`redirectAllowlist.ts:77`): the redirect to hand the payer, or `None`.
+pub(crate) fn allowed_redirect_url(
+    redirect_url: Option<&str>,
+    allowlist: Option<&Value>,
+) -> Option<String> {
+    let raw = redirect_url?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !is_redirect_domain_allowed(Some(trimmed), allowlist) {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 /// The request body of a payment-link create (`linkCreateSchema`).
@@ -2285,27 +2416,20 @@ async fn insert_link(
     };
     assert_commerce_active(Some(merchant_status), &application.status, &wallet.status)?;
     if let Some(redirect) = body.redirect_url.as_deref() {
-        let allowlist =
-            string_list(application.redirect_domain_allowlist.as_ref()).unwrap_or_default();
-        if !allowlist.is_empty() {
-            let redirect_host = url::Url::parse(redirect)
-                .ok()
-                .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
+        // S-SEC-08: an empty allowlist permits no redirect (fail closed); a stored link is
+        // re-checked on the checkout summary as well. `400`, not the old `409`.
+        let allowlist = application.redirect_domain_allowlist.as_ref();
+        if !is_redirect_domain_allowed(Some(redirect), allowlist) {
+            let allowed_hosts = allowlist
+                .and_then(Value::as_array)
+                .cloned()
                 .unwrap_or_default();
-            let allowed = allowlist.iter().any(|entry| {
-                let value = entry.trim().to_ascii_lowercase();
-                match url::Url::parse(&value) {
-                    Ok(parsed) => parsed.host_str() == Some(redirect_host.as_str()),
-                    Err(_) => value == redirect_host,
-                }
-            });
-            if !allowed {
-                return Err(ApiError::new(
-                    409,
-                    "REDIRECT_DOMAIN_NOT_ALLOWED",
-                    "The redirect URL host is not on the application redirect allowlist",
-                ));
-            }
+            return Err(ApiError::new(
+                400,
+                "REDIRECT_DOMAIN_NOT_ALLOWED",
+                "The redirect URL host is not on the application redirect allowlist",
+            )
+            .with_details(json!({ "allowedHosts": allowed_hosts })));
         }
     }
     let key = new_link_key(plane);
@@ -3957,67 +4081,24 @@ async fn put_blob(
     storage_key: &str,
     data: &[u8],
 ) -> Result<(), String> {
-    match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-        Ok(url) if !url.trim().is_empty() => {
-            let tls = pg_objstore::RemoteTlsConfig {
-                ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(30_000),
-            };
-            let store = pg_objstore::RemoteMtlsBlobStore::new(url.trim(), tls)
-                .map_err(|error| error.to_string())?;
-            pg_objstore::BlobStore::put(&store, bucket, storage_key, data)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        _ => {
-            let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-                .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-            let store = pg_objstore::FsBlobStore::new(root)
-                .await
-                .map_err(|error| error.to_string())?;
-            pg_objstore::BlobStore::put(&store, bucket, storage_key, data)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-    }
+    // `createBlobStoreFromEnv()`: the mTLS daemon, or a development-only local vault. A production
+    // or multi-node core without a daemon URL is refused instead of writing to this node's disk.
+    let store = crate::routes::object_store::configured_blob_store()
+        .await
+        .map_err(|error| error.to_string())?;
+    pg_objstore::BlobStore::put(&*store, bucket, storage_key, data)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 async fn trash_blob(bucket: pg_objstore::BucketTier, storage_key: &str) -> Result<(), String> {
-    match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-        Ok(url) if !url.trim().is_empty() => {
-            let tls = pg_objstore::RemoteTlsConfig {
-                ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(30_000),
-            };
-            let store = pg_objstore::RemoteMtlsBlobStore::new(url.trim(), tls)
-                .map_err(|error| error.to_string())?;
-            pg_objstore::BlobStore::move_to_trash(&store, bucket, storage_key, None)
-                .await
-                .map_err(|error| error.to_string())
-        }
-        _ => {
-            let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-                .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-            let store = pg_objstore::FsBlobStore::new(root)
-                .await
-                .map_err(|error| error.to_string())?;
-            pg_objstore::BlobStore::move_to_trash(&store, bucket, storage_key, None)
-                .await
-                .map_err(|error| error.to_string())
-        }
-    }
+    let store = crate::routes::object_store::configured_blob_store()
+        .await
+        .map_err(|error| error.to_string())?;
+    pg_objstore::BlobStore::move_to_trash(&*store, bucket, storage_key, None)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// `discardStaged`: best-effort, claim-before-move, never logs the storage key.
@@ -4915,6 +4996,105 @@ mod tests {
             "title": "x", "amount": "1", "currency": "LYD", "redirectUrl": "not-a-url"
         });
         assert!(parse_link_body(&bad_url).is_err());
+    }
+
+    #[test]
+    fn redirect_allowlist_fails_closed_and_compares_hostnames() {
+        // An empty / missing allowlist allows nothing (the old Rust check skipped when empty).
+        assert!(!is_redirect_domain_allowed(
+            Some("https://shop.example.com/return"),
+            None
+        ));
+        assert!(!is_redirect_domain_allowed(
+            Some("https://shop.example.com/return"),
+            Some(&json!([]))
+        ));
+        assert!(!is_redirect_domain_allowed(
+            Some("https://shop.example.com/return"),
+            Some(&json!({ "not": "an array" }))
+        ));
+
+        // Bare hostname entries, https origins, case and the port-less hostname comparison.
+        let bare = json!(["shop.example.com"]);
+        assert!(is_redirect_domain_allowed(
+            Some("https://shop.example.com/return"),
+            Some(&bare)
+        ));
+        assert!(is_redirect_domain_allowed(
+            Some("https://SHOP.Example.com/return"),
+            Some(&json!(["https://Shop.Example.COM"]))
+        ));
+        assert!(is_redirect_domain_allowed(
+            Some("https://shop.example.com:9443/return"),
+            Some(&json!(["https://shop.example.com:8443"]))
+        ));
+        assert!(!is_redirect_domain_allowed(
+            Some("https://other.example.com/return"),
+            Some(&bare)
+        ));
+        // An entry with a path is still reduced to its hostname, exactly like `allowlistHostname`.
+        assert!(is_redirect_domain_allowed(
+            Some("https://shop.example.com/return"),
+            Some(&json!(["https://shop.example.com/ignored/path"]))
+        ));
+        // `localhost` is a usable entry, and the redirect may carry an http localhost origin.
+        assert!(is_redirect_domain_allowed(
+            Some("http://localhost:3000/pay/return"),
+            Some(&json!(["localhost"]))
+        ));
+
+        // Unusable entries never match: wildcards, credentials, garbage, null entries.
+        for entry in [
+            json!(["*"]),
+            json!(["*.example.com"]),
+            json!(["https://user:pass@shop.example.com"]),
+            json!(["not a host"]),
+            json!([null]),
+            json!([42]),
+        ] {
+            assert!(
+                !is_redirect_domain_allowed(Some("https://shop.example.com/return"), Some(&entry)),
+                "matched {entry}"
+            );
+        }
+
+        // The redirect itself must be an absolute http(s) URL without credentials.
+        for redirect in [
+            Some("ftp://shop.example.com/return"),
+            Some("https://user:pass@shop.example.com/return"),
+            Some("//shop.example.com/return"),
+            Some("shop.example.com"),
+            Some(""),
+            None,
+        ] {
+            assert!(
+                !is_redirect_domain_allowed(redirect, Some(&bare)),
+                "matched {redirect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allowed_redirect_url_returns_the_trimmed_stored_url_or_none() {
+        let allowlist = json!(["shop.example.com"]);
+        assert_eq!(
+            allowed_redirect_url(
+                Some("  https://shop.example.com/return  "),
+                Some(&allowlist)
+            ),
+            Some("https://shop.example.com/return".to_owned())
+        );
+        assert_eq!(
+            allowed_redirect_url(Some("https://evil.example/return"), Some(&allowlist)),
+            None
+        );
+        assert_eq!(allowed_redirect_url(None, Some(&allowlist)), None);
+        assert_eq!(
+            allowed_redirect_url(Some("https://shop.example.com/return"), None),
+            None
+        );
+        // A stored link with a blank redirect has nothing to hand out.
+        assert_eq!(allowed_redirect_url(Some("   "), Some(&allowlist)), None);
     }
 
     #[test]

@@ -95,6 +95,8 @@ pub struct Config {
 
     pub daemon_port: u16,
     pub bind_host: String,
+    /// Optional loopback-only Prometheus listener (`METRICS_BIND`, S-OPS-02).
+    pub metrics_bind: Option<String>,
     pub daemon_cert_path: Option<String>,
     pub daemon_key_path: Option<String>,
     pub daemon_ca_cert_path: Option<String>,
@@ -471,6 +473,7 @@ impl Config {
             alert_lag_seconds: guarded!(300, reader.u32("BACKUP_ALERT_LAG_SECONDS", 300, 1)),
             daemon_port: guarded!(4090, reader.u16("BACKUP_DAEMON_PORT", 4090, 1, 65535)),
             bind_host: reader.non_empty("BACKUP_DAEMON_BIND_HOST", "127.0.0.1"),
+            metrics_bind: reader.optional(crate::metrics::METRICS_BIND_ENV),
             daemon_cert_path,
             daemon_key_path,
             daemon_ca_cert_path,

@@ -740,4 +740,296 @@ mod tests {
         };
         assert!(error.to_string().contains("BARMAN_CLOUD_BIN"), "{error}");
     }
+
+    #[tokio::test]
+    async fn health_never_calls_wal_g_and_adds_the_audit_server_only_when_dedicated() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let barman = test_support::stub_program(
+            directory.path(),
+            "barman",
+            &directory.path().join("barman.argv"),
+            &directory.path().join("barman.env"),
+            "exit 0\n",
+        );
+        let cloud = test_support::stub_program(
+            directory.path(),
+            "barman-cloud",
+            &directory.path().join("cloud.argv"),
+            &directory.path().join("cloud.env"),
+            "exit 0\n",
+        );
+        let barman_value = barman.to_string_lossy().into_owned();
+        let cloud_value = cloud.to_string_lossy().into_owned();
+        let shared = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("BARMAN_BIN", barman_value.as_str()),
+                ("BARMAN_CLOUD_BIN", cloud_value.as_str()),
+            ],
+        ));
+        let runner = Arc::new(test_support::RecordingRunner::ok());
+        let engine_runner: Arc<dyn CommandRunner> = runner.clone();
+        let engine = BarmanEngine::new(shared, engine_runner, repository(), EngineDeps::default())
+            .expect("engine");
+        let health = engine.overview_health().await.expect("health");
+        let ids: Vec<&str> = health
+            .targets
+            .iter()
+            .map(|target| target.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["barman", "primary-s3", "postgres-primary"]);
+        assert!(health.targets.iter().all(|target| target.healthy));
+        assert!(health.healthy);
+        // A Barman-only host has no wal-g binary: the object-store proof must come from the
+        // daemon's own S3 client, never from `wal-g st ls`.
+        assert!(
+            !runner
+                .calls()
+                .iter()
+                .any(|call| call.command.contains("wal-g")),
+            "{:?}",
+            runner.commands()
+        );
+
+        let dedicated = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("BARMAN_BIN", barman_value.as_str()),
+                ("BARMAN_CLOUD_BIN", cloud_value.as_str()),
+                ("PG_AUDIT_DATA_DIR", "/var/lib/postgresql/18/audit"),
+                ("BARMAN_AUDIT_SERVER", "audit-primary"),
+            ],
+        ));
+        let engine = BarmanEngine::new(
+            dedicated,
+            Arc::new(test_support::RecordingRunner::ok()),
+            repository(),
+            EngineDeps::default(),
+        )
+        .expect("engine");
+        let health = engine.overview_health().await.expect("health");
+        assert!(health
+            .targets
+            .iter()
+            .any(|target| target.id.as_str() == "barman-audit"));
+    }
+
+    #[tokio::test]
+    async fn recover_without_a_listed_backup_asks_barman_for_latest() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let argv = directory.path().join("barman.argv");
+        let barman = test_support::stub_program(
+            directory.path(),
+            "barman",
+            &argv,
+            &directory.path().join("barman.env"),
+            "exit 0\n",
+        );
+        let cloud = test_support::stub_program(
+            directory.path(),
+            "barman-cloud",
+            &directory.path().join("cloud.argv"),
+            &directory.path().join("cloud.env"),
+            "exit 0\n",
+        );
+        let barman_value = barman.to_string_lossy().into_owned();
+        let cloud_value = cloud.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("BARMAN_BIN", barman_value.as_str()),
+                ("BARMAN_CLOUD_BIN", cloud_value.as_str()),
+            ],
+        ));
+        let engine = engine(config, spawn_runner());
+        engine
+            .recover(RecoverRequest {
+                target: RecoveryTarget::PostgresCore,
+                target_time: Utc::now(),
+                latest: true,
+                target_dir: directory.path().join("restore"),
+                port: 55432,
+            })
+            .await
+            .expect("recover");
+        let calls = test_support::recorded_argv(&argv);
+        let recover_position = calls
+            .iter()
+            .position(|value| value == "recover")
+            .expect("recover");
+        assert_eq!(
+            calls.get(recover_position + 2).map(String::as_str),
+            Some("latest")
+        );
+        assert!(!calls.contains(&"--target-time".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_recover_is_a_backup_error_naming_barman() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let barman = test_support::stub_program(
+            directory.path(),
+            "barman",
+            &directory.path().join("barman.argv"),
+            &directory.path().join("barman.env"),
+            "case \"$1\" in\n  list-backup) echo 'pg-core 20260101T030000 - Fri Jan 01 03:00:00 2026 - Size: 42' ;;\n  recover) echo 'ERROR: backup not found' >&2; exit 3 ;;\n  *) exit 0 ;;\nesac\nexit 0\n",
+        );
+        let cloud = test_support::stub_program(
+            directory.path(),
+            "barman-cloud",
+            &directory.path().join("cloud.argv"),
+            &directory.path().join("cloud.env"),
+            "exit 0\n",
+        );
+        let barman_value = barman.to_string_lossy().into_owned();
+        let cloud_value = cloud.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("BARMAN_BIN", barman_value.as_str()),
+                ("BARMAN_CLOUD_BIN", cloud_value.as_str()),
+            ],
+        ));
+        let engine = engine(config, spawn_runner());
+        let error = engine
+            .recover(RecoverRequest {
+                target: RecoveryTarget::PostgresCore,
+                target_time: Utc::now(),
+                latest: false,
+                target_dir: directory.path().join("restore"),
+                port: 55432,
+            })
+            .await
+            .expect_err("recover failure");
+        assert!(
+            error.to_string().contains("barman recover failed"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("backup not found"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn reconstruct_runs_imports_the_barman_history() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let barman = test_support::stub_program(
+            directory.path(),
+            "barman",
+            &directory.path().join("barman.argv"),
+            &directory.path().join("barman.env"),
+            "printf 'pg-core 20260101T030000 - Fri Jan 01 03:00:00 2026 - Size: 1.5 GiB\\n'\n",
+        );
+        let cloud = test_support::stub_program(
+            directory.path(),
+            "barman-cloud",
+            &directory.path().join("cloud.argv"),
+            &directory.path().join("cloud.env"),
+            "exit 0\n",
+        );
+        let barman_value = barman.to_string_lossy().into_owned();
+        let cloud_value = cloud.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("BARMAN_BIN", barman_value.as_str()),
+                ("BARMAN_CLOUD_BIN", cloud_value.as_str()),
+            ],
+        ));
+        let engine = engine(config, spawn_runner());
+        let runs = engine.reconstruct_runs().await.expect("history");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "20260101T030000");
+        assert_eq!(runs[0].engine, "barman");
+        assert_eq!(runs[0].status, "PASSED");
+        assert_eq!(runs[0].size_bytes, Some(1_610_612_736));
+    }
+
+    #[tokio::test]
+    async fn an_audit_recovery_uses_the_audit_server_name() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let argv = directory.path().join("barman.argv");
+        let barman = test_support::stub_program(
+            directory.path(),
+            "barman",
+            &argv,
+            &directory.path().join("barman.env"),
+            "case \"$1\" in\n  list-backup) echo 'pg-audit 20260101T030000 - Fri Jan 01 03:00:00 2026 - Size: 42' ;;\n  *) exit 0 ;;\nesac\nexit 0\n",
+        );
+        let cloud = test_support::stub_program(
+            directory.path(),
+            "barman-cloud",
+            &directory.path().join("cloud.argv"),
+            &directory.path().join("cloud.env"),
+            "exit 0\n",
+        );
+        let barman_value = barman.to_string_lossy().into_owned();
+        let cloud_value = cloud.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("BARMAN_BIN", barman_value.as_str()),
+                ("BARMAN_CLOUD_BIN", cloud_value.as_str()),
+                ("PG_AUDIT_DATA_DIR", "/var/lib/postgresql/18/audit"),
+                ("BARMAN_AUDIT_SERVER", "audit-primary"),
+            ],
+        ));
+        let engine = engine(config, spawn_runner());
+        engine
+            .recover(RecoverRequest {
+                target: RecoveryTarget::AuditDb,
+                target_time: Utc::now(),
+                latest: false,
+                target_dir: directory.path().join("restore-audit"),
+                port: 55433,
+            })
+            .await
+            .expect("recover");
+        let calls = test_support::recorded_argv(&argv);
+        assert!(calls.contains(&"audit-primary".to_owned()), "{calls:?}");
+        assert!(!calls.contains(&"pg-audit".to_owned()), "{calls:?}");
+        assert!(!calls.contains(&"127.0.0.1".to_owned()), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn prune_is_a_no_op_because_barman_owns_retention() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let barman = test_support::stub_program(
+            directory.path(),
+            "barman",
+            &directory.path().join("barman.argv"),
+            &directory.path().join("barman.env"),
+            "exit 0\n",
+        );
+        let cloud = test_support::stub_program(
+            directory.path(),
+            "barman-cloud",
+            &directory.path().join("cloud.argv"),
+            &directory.path().join("cloud.env"),
+            "exit 0\n",
+        );
+        let barman_value = barman.to_string_lossy().into_owned();
+        let cloud_value = cloud.to_string_lossy().into_owned();
+        let config = std::sync::Arc::new(test_support::config(
+            directory.path(),
+            "barman",
+            &[
+                ("BARMAN_BIN", barman_value.as_str()),
+                ("BARMAN_CLOUD_BIN", cloud_value.as_str()),
+            ],
+        ));
+        let runner = Arc::new(test_support::RecordingRunner::ok());
+        let engine_runner: Arc<dyn CommandRunner> = runner.clone();
+        let engine = BarmanEngine::new(config, engine_runner, repository(), EngineDeps::default())
+            .expect("engine");
+        engine
+            .prune(BackupTarget::All, Some(BackupKind::Full))
+            .await
+            .expect("prune");
+        assert!(runner.calls().is_empty(), "{:?}", runner.commands());
+    }
 }

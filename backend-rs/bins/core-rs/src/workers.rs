@@ -2,9 +2,8 @@
 //!
 //! P3 owns the shape (chapter 2 §20) but no workers: P6 registers each `pg_workers` worker here
 //! when it starts, so `core-rs` never depends on the worker implementations. The JSON field names
-//! are the TS ones (`lastTickAt`, `lastDurationMs`, …); the remaining TS fields (`intervalMs`,
-//! `processedTotal`, `backlog`, `consecutiveFailures`) are added in P6 together with the runtime
-//! that can fill them.
+//! are the TS ones (`lastTickAt`, `lastDurationMs`, ...), including `intervalMs`, `singleton`,
+//! `startedAt`, `lastErrorAt`, `lastProcessed`, `processedTotal` and `backlog`.
 
 #![forbid(dead_code)]
 
@@ -23,12 +22,19 @@ pub struct WorkerView {
     pub name: String,
     pub running: bool,
     pub leader: bool,
+    pub singleton: bool,
     pub ticks: u64,
     pub failures: u64,
+    pub interval_ms: u64,
+    pub started_at: Option<String>,
     pub last_tick_at: Option<String>,
     pub last_success_at: Option<String>,
+    pub last_error_at: Option<String>,
     pub last_error: Option<String>,
     pub last_duration_ms: Option<u64>,
+    pub last_processed: Option<u64>,
+    pub processed_total: u64,
+    pub backlog: Option<u64>,
 }
 
 impl WorkerView {
@@ -38,12 +44,19 @@ impl WorkerView {
             name: name.to_owned(),
             running,
             leader,
+            singleton: false,
             ticks: 0,
             failures: 0,
+            interval_ms: 0,
+            started_at: None,
             last_tick_at: None,
             last_success_at: None,
+            last_error_at: None,
             last_error: None,
             last_duration_ms: None,
+            last_processed: None,
+            processed_total: 0,
+            backlog: None,
         }
     }
 
@@ -54,12 +67,19 @@ impl WorkerView {
             "name": self.name,
             "running": self.running,
             "leader": self.leader,
+            "singleton": self.singleton,
             "ticks": self.ticks,
             "failures": self.failures,
+            "intervalMs": self.interval_ms,
+            "startedAt": self.started_at,
             "lastTickAt": self.last_tick_at,
             "lastSuccessAt": self.last_success_at,
+            "lastErrorAt": self.last_error_at,
             "lastError": self.last_error,
             "lastDurationMs": self.last_duration_ms,
+            "lastProcessed": self.last_processed,
+            "processedTotal": self.processed_total,
+            "backlog": self.backlog,
         })
     }
 }
@@ -94,13 +114,18 @@ impl WorkerRegistry {
 
     pub fn record_start(&self, name: &str, at: DateTime<Utc>) {
         if let Some(view) = self.views.write().get_mut(name) {
-            view.last_tick_at = Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            let at = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            if view.started_at.is_none() {
+                view.started_at = Some(at.clone());
+            }
+            view.last_tick_at = Some(at);
+            // TS `recordTickStart` counts every attempted tick, a failed one included.
+            view.ticks = view.ticks.saturating_add(1);
         }
     }
 
     pub fn record_success(&self, name: &str, at: DateTime<Utc>, duration: Duration) {
         if let Some(view) = self.views.write().get_mut(name) {
-            view.ticks = view.ticks.saturating_add(1);
             view.last_success_at = Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
             view.last_error = None;
             view.last_duration_ms = Some(duration.as_millis() as u64);
@@ -110,6 +135,8 @@ impl WorkerRegistry {
     pub fn record_failure(&self, name: &str, error: &str) {
         if let Some(view) = self.views.write().get_mut(name) {
             view.failures = view.failures.saturating_add(1);
+            view.last_error_at =
+                Some(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
             view.last_error = Some(error.chars().take(300).collect());
         }
     }

@@ -26,12 +26,13 @@
 //!
 //! ## Ports the binary supplies
 //!
-//! [`WorkerPorts`] carries the adapters the worker crate cannot own: the gateway inquiry engine,
-//! the callback handler, the object vault, the route-health probe, and (built by [`start_inner`])
-//! the KYB content reader, the reporting cipher/generator and the audit anchor signer. Without a
-//! port the affected worker is either skipped with one warning (the inbound inbox, KYB scan,
-//! regulatory report, audit anchor and audit shipper) or runs in its documented degraded mode (the
-//! sweeper and the poll worker retry their schedules with "inquiry runtime is not configured", and
+//! [`WorkerPorts`] carries the adapters a caller may override: the gateway inquiry engine, the
+//! callback handler, the object vault and the route-health probe. The production engine and
+//! stored-callback adapters are used when no override is supplied. [`start_inner`] builds the KYB
+//! content reader, the reporting cipher/generator and the audit anchor signer. Without a port the
+//! affected worker is either skipped with one warning (KYB scan, regulatory report, audit anchor and
+//! audit shipper) or runs in its documented degraded mode (the sweeper and the poll worker retry
+//! their schedules with "inquiry runtime is not configured" only when no inquiry engine exists, and
 //! the probe records `SKIPPED` / `PROBE_NOT_CONFIGURED`, exactly like the TypeScript probe service
 //! with a null credential check).
 //!
@@ -242,32 +243,108 @@ impl WorkerPlan {
     }
 }
 
-/// The accepted names of one worker in `WORKER_DISABLED`: the Rust registration key and the TypeScript
-/// class name.
+/// Every worker name the TypeScript `productionRuntime` can register (17 base + 6 compliance +
+/// 5 lifecycle = 28), with the short aliases `WORKER_DISABLED` also accepts.
+///
+/// The list is the TS class name of each worker; a `WORKER_DISABLED` entry is matched
+/// case-insensitively against either spelling. Before this table only the 17 base workers could be
+/// disabled, so `WORKER_DISABLED=MerchantWebhookWorker` silently left the worker running.
+pub const WORKER_DISABLE_ALIASES: [(&str, &[&str]); 28] = [
+    ("OutboxRelayWorker", &["OutboxRelayWorker", "OutboxRelay"]),
+    (
+        "AuditShipperWorker",
+        &["AuditShipperWorker", "AuditShipper"],
+    ),
+    ("ExpirySweeper", &["ExpirySweeper", "ExpirySweeperWorker"]),
+    ("Poll", &["Poll", "PollWorker"]),
+    ("InboundInbox", &["InboundInbox", "InboundInboxWorker"]),
+    (
+        "LedgerInvariant",
+        &["LedgerInvariant", "LedgerInvariantWorker"],
+    ),
+    (
+        "LedgerCheckpoint",
+        &["LedgerCheckpoint", "LedgerCheckpointWorker"],
+    ),
+    (
+        "LedgerShardScaler",
+        &["LedgerShardScaler", "LedgerShardScalerWorker"],
+    ),
+    (
+        "JoinRequestExpiryWorker",
+        &["JoinRequestExpiryWorker", "JoinRequestExpiry"],
+    ),
+    ("RetentionWorker", &["RetentionWorker", "Retention"]),
+    (
+        "JournalPartitionWorker",
+        &["JournalPartitionWorker", "JournalPartition"],
+    ),
+    (
+        "ExpiryHousekeepingWorker",
+        &["ExpiryHousekeepingWorker", "ExpiryHousekeeping"],
+    ),
+    (
+        "StatementScheduleWorker",
+        &["StatementScheduleWorker", "StatementSchedule"],
+    ),
+    (
+        "ConsistencyAuditWorker",
+        &["ConsistencyAuditWorker", "ConsistencyAudit"],
+    ),
+    (
+        "ObjectStorageMaintenance",
+        &["ObjectStorageMaintenance", "ObjectStorageMaintenanceWorker"],
+    ),
+    ("GatewayHealth", &["GatewayHealth", "GatewayHealthWorker"]),
+    (
+        "PlatformMonitor",
+        &["PlatformMonitor", "PlatformMonitorWorker"],
+    ),
+    (
+        "PeriodicScreeningWorker",
+        &["PeriodicScreeningWorker", "PeriodicScreening"],
+    ),
+    ("KybExpiryWorker", &["KybExpiryWorker", "KybExpiry"]),
+    ("KybScanWorker", &["KybScanWorker", "KybScan"]),
+    (
+        "RegulatoryReportWorker",
+        &["RegulatoryReportWorker", "RegulatoryReport"],
+    ),
+    (
+        "AuditChainAnchorWorker",
+        &["AuditChainAnchorWorker", "AuditChainAnchor"],
+    ),
+    (
+        "CommissionNettingWorker",
+        &["CommissionNettingWorker", "CommissionNetting"],
+    ),
+    (
+        "OutboxNotificationWorker",
+        &["OutboxNotificationWorker", "OutboxNotification"],
+    ),
+    (
+        "BackgroundJobWorker",
+        &["BackgroundJobWorker", "BackgroundJobs"],
+    ),
+    (
+        "ExpiryNoticeWorker",
+        &["ExpiryNoticeWorker", "ExpiryNotice"],
+    ),
+    ("DeadlineWorker", &["DeadlineWorker", "Deadline"]),
+    (
+        "MerchantWebhookWorker",
+        &["MerchantWebhookWorker", "MerchantWebhook"],
+    ),
+];
+
+/// The accepted names of one worker in `WORKER_DISABLED`: the Rust registration key and the
+/// TypeScript class name.
 #[must_use]
 pub fn disable_aliases(name: &str) -> &'static [&'static str] {
-    match name {
-        "OutboxRelayWorker" => &["OutboxRelayWorker", "OutboxRelay"],
-        "AuditShipperWorker" => &["AuditShipperWorker", "AuditShipper"],
-        "ExpirySweeper" => &["ExpirySweeper", "ExpirySweeperWorker"],
-        "Poll" => &["Poll", "PollWorker"],
-        "InboundInbox" => &["InboundInbox", "InboundInboxWorker"],
-        "LedgerInvariant" => &["LedgerInvariant", "LedgerInvariantWorker"],
-        "LedgerCheckpoint" => &["LedgerCheckpoint", "LedgerCheckpointWorker"],
-        "LedgerShardScaler" => &["LedgerShardScaler", "LedgerShardScalerWorker"],
-        "JoinRequestExpiryWorker" => &["JoinRequestExpiryWorker", "JoinRequestExpiry"],
-        "RetentionWorker" => &["RetentionWorker", "Retention"],
-        "JournalPartitionWorker" => &["JournalPartitionWorker", "JournalPartition"],
-        "ExpiryHousekeepingWorker" => &["ExpiryHousekeepingWorker", "ExpiryHousekeeping"],
-        "StatementScheduleWorker" => &["StatementScheduleWorker", "StatementSchedule"],
-        "ConsistencyAuditWorker" => &["ConsistencyAuditWorker", "ConsistencyAudit"],
-        "ObjectStorageMaintenance" => {
-            &["ObjectStorageMaintenance", "ObjectStorageMaintenanceWorker"]
-        }
-        "GatewayHealth" => &["GatewayHealth", "GatewayHealthWorker"],
-        "PlatformMonitor" => &["PlatformMonitor", "PlatformMonitorWorker"],
-        _ => &[],
-    }
+    WORKER_DISABLE_ALIASES
+        .iter()
+        .find(|(worker, _)| *worker == name)
+        .map_or(&[], |(_, aliases)| *aliases)
 }
 
 /// `WORKER_DISABLED` filtering, applied before registration so a disabled worker never ticks and never
@@ -309,6 +386,7 @@ pub struct WorkerSettings {
     pub outbox: OutboxRelayConfig,
     pub audit_shipper: AuditShipperSettings,
     pub compliance: ComplianceSettings,
+    pub lifecycle: LifecycleSettings,
     pub expiry_sweeper: ExpirySweeperConfig,
     pub poll: PollConfig,
     pub inbox: InboxConfig,
@@ -371,6 +449,131 @@ pub struct ComplianceSettings {
     pub audit_anchor_key_id: String,
     pub audit_anchor_segment_rows: i64,
     pub audit_anchor_max_segments_per_tick: u32,
+    pub kyb_expiry_interval_ms: u64,
+    pub kyb_expiry_batch_size: i64,
+    pub commission_netting_enabled: bool,
+    pub commission_netting_interval_ms: u64,
+    pub commission_netting_dry_run: bool,
+    pub commission_netting_cron: String,
+    pub commission_receivable_aging_days: i64,
+}
+
+/// The lifecycle family's environment (`productionRuntime.ts:521-697`).
+///
+/// Before this struct the five lifecycle workers were built with their class defaults and only
+/// `WORKER_LIFECYCLE_ENABLED`/`WORKER_DISABLED` controlled them, so every documented `WORKER_*`
+/// knob (intervals, batches, deadline leads, webhook limits) was ignored.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct LifecycleSettings {
+    pub background_jobs_enabled: bool,
+    pub background_jobs_interval_ms: i64,
+    pub background_jobs_batch_size: i64,
+    pub background_jobs_lease_seconds: i64,
+    pub deadline_enabled: bool,
+    pub deadline_interval_ms: i64,
+    pub deadline_batch_size: i64,
+    pub deadline_case_reminder_lead_minutes: i64,
+    pub deadline_join_reminder_lead_hours: i64,
+    pub deadline_catchup_hours: i64,
+    pub deadline_case_sla_hours: i64,
+    pub dispute_reminder_hours: Vec<i64>,
+    pub dispute_ruling_sla_days: i64,
+    pub cashout_sla_business_hours: f64,
+    pub cashout_reminder_ratio: f64,
+    pub emergency_grace_hours: i64,
+    pub emergency_escalate_every_hours: i64,
+    pub emergency_reminder_hours: Vec<i64>,
+    pub report_reminder_business_days: i64,
+    pub expiry_notice_enabled: bool,
+    pub expiry_notice_interval_ms: i64,
+    pub token_notice_days: Vec<i64>,
+    pub credential_notice_days: Vec<i64>,
+    pub credential_case_days: i64,
+    pub credential_reverify_after_hours: i64,
+    pub credential_reverify_batch_size: i64,
+    pub credential_reverify_dry_run: bool,
+    pub merchant_webhook_enabled: bool,
+    pub merchant_webhook_interval_ms: i64,
+    pub merchant_webhook_batch_size: i64,
+    pub merchant_webhook_timeout_ms: u64,
+    pub merchant_webhook_concurrency: usize,
+    pub merchant_webhook_allow_insecure: bool,
+    pub merchant_webhook_disable_after_days: i64,
+    pub outbox_max_attempts: i32,
+    pub outbox_retention_ms: i64,
+}
+
+impl LifecycleSettings {
+    fn from_env(env: &Env) -> Result<Self, WorkerRuntimeError> {
+        // The TS schema constrains the ratio to `(0, 1)`; a value outside it would remind after the
+        // SLA had already passed (>= 1) or at once (<= 0), so it is refused instead of clamped.
+        let cashout_reminder_ratio = number(env, "CASHOUT_SLA_REMINDER_RATIO", 0.75)?;
+        if !(cashout_reminder_ratio > 0.0 && cashout_reminder_ratio < 1.0) {
+            return Err(WorkerRuntimeError::Config(
+                "CASHOUT_SLA_REMINDER_RATIO: must be greater than 0 and less than 1".to_owned(),
+            ));
+        }
+        Ok(Self {
+            background_jobs_enabled: flag(env, "WORKER_BACKGROUND_JOBS_ENABLED", true)?,
+            background_jobs_interval_ms: count(env, "WORKER_BACKGROUND_JOBS_INTERVAL_MS", 2_000)?,
+            background_jobs_batch_size: count(env, "WORKER_BACKGROUND_JOBS_BATCH_SIZE", 10)?
+                .clamp(1, 1_000),
+            background_jobs_lease_seconds: count(env, "WORKER_BACKGROUND_JOBS_LEASE_SECONDS", 300)?
+                .max(1),
+            deadline_enabled: flag(env, "WORKER_DEADLINE_ENABLED", true)?,
+            deadline_interval_ms: count(env, "WORKER_DEADLINE_INTERVAL_MS", 300_000)?,
+            deadline_batch_size: count(env, "WORKER_DEADLINE_BATCH_SIZE", 100)?.clamp(1, 2_000),
+            deadline_case_reminder_lead_minutes: count(
+                env,
+                "DEADLINE_CASE_REMINDER_LEAD_MINUTES",
+                60,
+            )?,
+            deadline_join_reminder_lead_hours: count(env, "DEADLINE_JOIN_REMINDER_LEAD_HOURS", 24)?,
+            deadline_catchup_hours: count(env, "DEADLINE_CATCHUP_HOURS", 72)?,
+            deadline_case_sla_hours: count(env, "DEADLINE_CASE_SLA_HOURS", 24)?,
+            dispute_reminder_hours: number_list(env, "DISPUTE_REMINDER_HOURS", &[72, 24]),
+            dispute_ruling_sla_days: count(env, "DISPUTE_RULING_SLA_DAYS", 30)?,
+            cashout_sla_business_hours: number(env, "CASHOUT_SLA_BUSINESS_HOURS", 24.0)?,
+            cashout_reminder_ratio,
+            emergency_grace_hours: count(env, "EMERGENCY_RATIFICATION_GRACE_HOURS", 48)?,
+            emergency_escalate_every_hours: count(env, "EMERGENCY_ESCALATE_EVERY_HOURS", 4)?,
+            emergency_reminder_hours: number_list(env, "EMERGENCY_REMINDER_HOURS", &[4, 1]),
+            report_reminder_business_days: count(
+                env,
+                "REGULATORY_REPORT_REMINDER_BUSINESS_DAYS",
+                3,
+            )?,
+            expiry_notice_enabled: flag(env, "WORKER_EXPIRY_NOTICE_ENABLED", true)?,
+            expiry_notice_interval_ms: count(env, "WORKER_EXPIRY_NOTICE_INTERVAL_MS", 3_600_000)?,
+            token_notice_days: number_list(env, "TOKEN_EXPIRY_NOTICE_DAYS", &[30, 7, 1]),
+            credential_notice_days: number_list(env, "CREDENTIAL_EXPIRY_NOTICE_DAYS", &[30, 7, 1]),
+            credential_case_days: count(env, "CREDENTIAL_EXPIRY_CASE_DAYS", 7)?,
+            credential_reverify_after_hours: count(env, "CREDENTIAL_REVERIFY_AFTER_HOURS", 24)?,
+            credential_reverify_batch_size: count(env, "CREDENTIAL_REVERIFY_BATCH_SIZE", 5)?
+                .clamp(1, 100),
+            credential_reverify_dry_run: flag(env, "CREDENTIAL_REVERIFY_DRY_RUN", true)?,
+            merchant_webhook_enabled: flag(env, "WORKER_MERCHANT_WEBHOOK_ENABLED", true)?,
+            merchant_webhook_interval_ms: count(env, "WORKER_MERCHANT_WEBHOOK_INTERVAL_MS", 2_000)?,
+            merchant_webhook_batch_size: count(env, "WORKER_MERCHANT_WEBHOOK_BATCH_SIZE", 50)?
+                .clamp(1, 1_000),
+            merchant_webhook_timeout_ms: millis(env, "MERCHANT_WEBHOOK_TIMEOUT_MS", 10_000)?,
+            merchant_webhook_concurrency: usize::try_from(
+                count(env, "MERCHANT_WEBHOOK_CONCURRENCY", 8)?.clamp(1, 64),
+            )
+            .unwrap_or(8),
+            merchant_webhook_allow_insecure: flag(env, "MERCHANT_WEBHOOK_ALLOW_INSECURE", false)?,
+            merchant_webhook_disable_after_days: count(
+                env,
+                "MERCHANT_WEBHOOK_DISABLE_AFTER_DAYS",
+                5,
+            )?
+            .max(1),
+            outbox_max_attempts: i32::try_from(count(env, "OUTBOX_MAX_ATTEMPTS", 10)?.max(1))
+                .unwrap_or(10),
+            outbox_retention_ms: count(env, "STORAGE_OUTBOX_RETENTION_MS", 3_600_000)?.max(0),
+        })
+    }
 }
 
 fn env_flag(key: &str, default: bool) -> bool {
@@ -422,6 +625,13 @@ fn decimal(env: &Env, key: &str, default: i64) -> Result<Decimal, WorkerRuntimeE
     }
 }
 
+/// `parseHourList` (`productionRuntime.ts:322-325`): a comma list of positive integers, or the
+/// default when nothing parses.
+fn number_list(env: &Env, key: &str, default: &[i64]) -> Vec<i64> {
+    let raw = env.get(key).unwrap_or_default();
+    pg_workers::lifecycle_workers::parse_number_list(&raw, default)
+}
+
 impl WorkerSettings {
     pub fn from_env(env: &Env) -> Result<Self, WorkerRuntimeError> {
         // The switch names are the TS ones where they exist and Rust-only (documented in the module
@@ -454,11 +664,17 @@ impl WorkerSettings {
         .unwrap_or(DEFAULT_RUNTIME_THREADS)
         .max(1);
 
-        let outbox = OutboxRelayConfig {
+        let mut outbox = OutboxRelayConfig {
             interval_ms: i64::try_from(millis(env, "STORAGE_OUTBOX_INTERVAL_MS", 250)?)
                 .unwrap_or(250),
+            max_attempts: i32::try_from(count(env, "OUTBOX_MAX_ATTEMPTS", 10)?.max(1))
+                .unwrap_or(10),
             ..OutboxRelayConfig::default()
         };
+        let lifecycle = LifecycleSettings::from_env(env)?;
+        if let Some(retention) = outbox.retention.as_mut() {
+            retention.retention_ms = lifecycle.outbox_retention_ms;
+        }
         let audit_shipper = AuditShipperSettings {
             interval_ms: millis(env, "WORKER_AUDIT_SHIPPER_INTERVAL_MS", 500)?,
             batch_size: count(env, "WORKER_AUDIT_SHIPPER_BATCH_SIZE", 100)?.clamp(1, 10_000),
@@ -509,6 +725,21 @@ impl WorkerSettings {
                 count(env, "AUDIT_ANCHOR_MAX_SEGMENTS_PER_TICK", 40)?.clamp(1, 1_000),
             )
             .unwrap_or(40),
+            kyb_expiry_interval_ms: millis(env, "WORKER_KYB_EXPIRY_INTERVAL_MS", 21_600_000)?,
+            kyb_expiry_batch_size: count(env, "WORKER_KYB_EXPIRY_BATCH_SIZE", 200)?
+                .clamp(1, 10_000),
+            commission_netting_enabled: flag(env, "WORKER_COMMISSION_NETTING_ENABLED", true)?,
+            commission_netting_interval_ms: millis(
+                env,
+                "WORKER_COMMISSION_NETTING_INTERVAL_MS",
+                60_000,
+            )?,
+            commission_netting_dry_run: flag(env, "COMMISSION_NETTING_DRY_RUN", true)?,
+            commission_netting_cron: env
+                .get_non_empty("COMMISSION_NETTING_CRON")
+                .unwrap_or_else(|| "30 0 * * *".to_owned()),
+            commission_receivable_aging_days: count(env, "COMMISSION_RECEIVABLE_AGING_DAYS", 30)?
+                .max(1),
         };
         let expiry_sweeper = ExpirySweeperConfig {
             interval_ms: millis(env, "WORKER_EXPIRY_SWEEPER_INTERVAL_MS", 5_000)?,
@@ -671,6 +902,7 @@ impl WorkerSettings {
             outbox,
             audit_shipper,
             compliance,
+            lifecycle,
             expiry_sweeper,
             poll,
             inbox,
@@ -698,11 +930,11 @@ impl WorkerSettings {
 /// Adapters the binary must supply; [`WorkerPorts::from_env`] builds what it can from configuration.
 #[derive(Default)]
 pub struct WorkerPorts {
-    /// The gateway inquiry engine (`engine.inquire`). Without it the sweeper closes attempts that have no
-    /// inquiry and the poll worker retries its schedules with a documented reason.
+    /// Overrides the gateway inquiry engine (`engine.inquire`). When `None` the production engine
+    /// adapter is used, so the sweeper and the poll worker always ask the gateway first.
     pub inquiry: Option<Arc<dyn InquiryPort>>,
-    /// The callback inbound handler. Without it `InboundInboxWorker` is **not** registered (a worker that
-    /// can only fail would escalate a case per gateway callback).
+    /// Overrides the callback inbound handler. When `None` the production stored-callback handler
+    /// is used, so the webhook inbox always drains.
     pub inbound_handler: Option<Arc<dyn InboundEventHandler>>,
     pub object_blob_store: Option<Arc<dyn BlobStore>>,
     pub object_keyring: Option<Arc<KekKeyring>>,
@@ -730,6 +962,16 @@ impl WorkerPorts {
     /// Builds the object-storage ports from `OBJECT_STORAGE_*`; every failure is a warning, never a boot
     /// error (the maintenance worker degrades to its DB-only operations).
     pub async fn from_env(env: &Env) -> Self {
+        // `OBJECT_STORAGE_ALLOW_INSECURE_HTTP`: a plaintext daemon URL is refused for a non-loopback
+        // host unless this is set, exactly like `createBlobStoreFromEnv`.
+        let allow_insecure = env
+            .get("OBJECT_STORAGE_ALLOW_INSECURE_HTTP")
+            .is_some_and(|raw| {
+                matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            });
         let blob: Option<Arc<dyn BlobStore>> = match env.get_non_empty("OBJECT_STORAGE_DAEMON_URL")
         {
             Some(url) => {
@@ -741,7 +983,12 @@ impl WorkerPorts {
                         .u64("OBJECT_STORAGE_DAEMON_TIMEOUT_MS", 30_000)
                         .unwrap_or(30_000),
                 };
-                match RemoteMtlsBlobStore::new(url.trim(), tls) {
+                let built = if allow_insecure {
+                    RemoteMtlsBlobStore::new_with_insecure_http(url.trim(), tls)
+                } else {
+                    RemoteMtlsBlobStore::new(url.trim(), tls)
+                };
+                match built {
                     Ok(store) => Some(Arc::new(store)),
                     Err(error) => {
                         warn!(%error, "object storage: the daemon client could not be built");
@@ -847,6 +1094,10 @@ impl Worker for DeferredMonitorWorker {
 
     fn singleton(&self) -> bool {
         true
+    }
+
+    fn leader_key(&self) -> &'static str {
+        "PlatformMonitorWorker"
     }
 
     async fn tick(&self, ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
@@ -1056,7 +1307,14 @@ async fn start_inner(
         object_reader,
         state.pools.audit.is_some(),
     );
-    let inquiry = production_ports.inquiry.clone();
+    let inbound_handler: Arc<dyn InboundEventHandler> = ports
+        .inbound_handler
+        .clone()
+        .unwrap_or_else(|| production_ports.inbound_handler.clone());
+    let inquiry = ports
+        .inquiry
+        .clone()
+        .unwrap_or_else(|| production_ports.inquiry.clone());
     // AUTO-20: while REFUND_INQUIRY_DRY_RUN is true (the TS default) a definitive answer is only
     // audited and handed to an operator case. With it false the refund is booked/rejected as the
     // canonical disabled system principal.
@@ -1076,21 +1334,30 @@ async fn start_inner(
     let screening = production_ports.screening.clone();
     let mut workers: Vec<Arc<dyn Worker>> = Vec::new();
 
+    // A lifecycle worker can be switched off by its own documented key as well as by
+    // `WORKER_DISABLED`; a disabled worker is not registered and not reported stale.
+    let lifecycle_family_enabled = env_flag("WORKER_LIFECYCLE_ENABLED", true);
+    let merchant_webhook_enabled = lifecycle_family_enabled
+        && settings.lifecycle.merchant_webhook_enabled
+        && !is_disabled("MerchantWebhookWorker", &settings.disabled);
     if plan.is_enabled("OutboxRelayWorker") {
         // The registry projects `attempt.transitioned` into the read model and fans the
         // merchant-facing topics out to `merchant_webhook_deliveries` in the relay transaction
-        // (AUTO-34). `MerchantWebhookWorker` drains the deliveries.
+        // (AUTO-34). `MerchantWebhookWorker` drains the deliveries. Without that worker the fan-out
+        // is not registered: otherwise the relay would enqueue deliveries nothing ever sends.
         let mut outbox_registry = OutboxRegistry::new();
-        for topic in [
-            "attempt.transitioned",
-            "link.expired",
-            "dispute.opened",
-            "dispute.closed",
-            "cashout.paid",
-            "cashout.failed",
-        ] {
-            outbox_registry =
-                outbox_registry.with_fanout(topic, Arc::new(MerchantWebhookFanout::new()));
+        if merchant_webhook_enabled {
+            for topic in [
+                "attempt.transitioned",
+                "link.expired",
+                "dispute.opened",
+                "dispute.closed",
+                "cashout.paid",
+                "cashout.failed",
+            ] {
+                outbox_registry =
+                    outbox_registry.with_fanout(topic, Arc::new(MerchantWebhookFanout::new()));
+            }
         }
         workers.push(Arc::new(OutboxRelayWorker::new(
             pool.clone(),
@@ -1116,7 +1383,7 @@ async fn start_inner(
         workers.push(Arc::new(InboundInboxWorker::new(
             pool.clone(),
             settings.inbox.clone(),
-            production_ports.inbound_handler.clone(),
+            inbound_handler,
         )));
     }
     if plan.is_enabled("LedgerInvariant") {
@@ -1138,10 +1405,12 @@ async fn start_inner(
         )));
     }
     if plan.is_enabled("JoinRequestExpiryWorker") {
+        // Merchant notices are queued IN_APP + EMAIL: without the Vault cipher only the in-app row
+        // would be created and the merchant would never see the e-mail the TypeScript sends.
         workers.push(Arc::new(JoinRequestExpiryWorker::new(
             pool.clone(),
             settings.join_request_expiry.clone(),
-            None,
+            Some(Arc::new(VaultNoticeCipher::new())),
         )));
     }
     if plan.is_enabled("RetentionWorker") {
@@ -1160,7 +1429,7 @@ async fn start_inner(
         workers.push(Arc::new(ExpiryHousekeepingWorker::new(
             pool.clone(),
             settings.expiry_housekeeping.clone(),
-            None,
+            Some(Arc::new(VaultNoticeCipher::new())),
         )));
     }
     if plan.is_enabled("StatementScheduleWorker") {
@@ -1348,11 +1617,22 @@ async fn start_inner(
                 });
         let config = ComplianceWorkersConfig {
             periodic_screening: Some(PeriodicScreeningConfig::default()),
-            kyb_expiry: Some(KybExpiryConfig::default()),
+            kyb_expiry: Some(KybExpiryConfig {
+                interval_ms: settings.compliance.kyb_expiry_interval_ms.max(1),
+                batch_size: settings.compliance.kyb_expiry_batch_size,
+            }),
             kyb_scan,
             regulatory_report,
             audit_chain_anchor: audit_anchor,
-            commission_netting: Some(CommissionNettingConfig::default()),
+            commission_netting: settings.compliance.commission_netting_enabled.then(|| {
+                CommissionNettingConfig {
+                    interval_ms: settings.compliance.commission_netting_interval_ms.max(1),
+                    dry_run: settings.compliance.commission_netting_dry_run,
+                    daily_cron: settings.compliance.commission_netting_cron.clone(),
+                    aging_days: settings.compliance.commission_receivable_aging_days,
+                    ..CommissionNettingConfig::default()
+                }
+            }),
         };
         let anchor_signer: Option<Arc<dyn AnchorSigner>> =
             Some(Arc::new(anchor::process_vault_signer()));
@@ -1374,7 +1654,7 @@ async fn start_inner(
         };
         workers.extend(create_compliance_workers(config, compliance_ports));
     }
-    if env_flag("WORKER_LIFECYCLE_ENABLED", true) {
+    if lifecycle_family_enabled {
         let sms = Arc::new(
             crate::worker_transports::HttpSmsSender::new().map_err(WorkerRuntimeError::Config)?,
         );
@@ -1411,16 +1691,81 @@ async fn start_inner(
         };
         let config = LifecycleWorkersConfig {
             audit_shipper,
-            outbox_notification: Some(OutboxNotificationConfig::new(pool.clone())),
-            background_jobs: Some(BackgroundJobConfig::new(pool.clone())),
-            expiry_notice: Some(ExpiryNoticeConfig::new(pool.clone())),
-            deadline: Some(DeadlineConfig::new(pool.clone())),
-            merchant_webhook: Some(MerchantWebhookConfig::new(pool.clone())),
+            outbox_notification: Some({
+                let mut config = OutboxNotificationConfig::new(pool.clone());
+                config.claim_lease_seconds = settings.poll.claim_lease_seconds.max(1);
+                config
+            }),
+            // `WORKER_BACKGROUND_JOBS_ENABLED=false` with `..._DRAINED_EXTERNALLY=true` hands the
+            // queue to another process; starting the drainer anyway would make the hand-off a no-op.
+            background_jobs: (settings.lifecycle.background_jobs_enabled
+                && state.config.background_jobs_enabled)
+                .then(|| {
+                    let mut config = BackgroundJobConfig::new(pool.clone());
+                    config.interval_ms = settings.lifecycle.background_jobs_interval_ms.max(1);
+                    config.batch_size = settings.lifecycle.background_jobs_batch_size;
+                    config.lease_seconds = settings.lifecycle.background_jobs_lease_seconds;
+                    config
+                }),
+            expiry_notice: (settings.lifecycle.expiry_notice_enabled
+                && !is_disabled("ExpiryNoticeWorker", &settings.disabled))
+            .then(|| {
+                let mut config = ExpiryNoticeConfig::new(pool.clone());
+                config.interval_ms = settings.lifecycle.expiry_notice_interval_ms.max(1);
+                config.token_notice_days = settings.lifecycle.token_notice_days.clone();
+                config.credential_notice_days = settings.lifecycle.credential_notice_days.clone();
+                config.credential_case_days = settings.lifecycle.credential_case_days;
+                config.catchup_hours = settings.lifecycle.deadline_catchup_hours;
+                config.case_sla_hours = settings.lifecycle.deadline_case_sla_hours;
+                config.reverify_after_hours = settings.lifecycle.credential_reverify_after_hours;
+                config.reverify_batch_size = settings.lifecycle.credential_reverify_batch_size;
+                config.reverify_dry_run = settings.lifecycle.credential_reverify_dry_run;
+                config
+            }),
+            deadline: (settings.lifecycle.deadline_enabled
+                && !is_disabled("DeadlineWorker", &settings.disabled))
+            .then(|| {
+                let mut config = DeadlineConfig::new(pool.clone());
+                config.interval_ms = settings.lifecycle.deadline_interval_ms.max(1);
+                config.batch_size = settings.lifecycle.deadline_batch_size;
+                config.catchup_hours = settings.lifecycle.deadline_catchup_hours;
+                config.case_reminder_lead_minutes =
+                    settings.lifecycle.deadline_case_reminder_lead_minutes;
+                config.join_reminder_lead_hours =
+                    settings.lifecycle.deadline_join_reminder_lead_hours;
+                config.case_sla_hours = settings.lifecycle.deadline_case_sla_hours;
+                config.dispute_reminder_hours = settings.lifecycle.dispute_reminder_hours.clone();
+                config.dispute_ruling_sla_days = settings.lifecycle.dispute_ruling_sla_days;
+                config.cashout_sla_business_hours = settings.lifecycle.cashout_sla_business_hours;
+                config.cashout_reminder_ratio = settings.lifecycle.cashout_reminder_ratio;
+                config.emergency_grace_hours = settings.lifecycle.emergency_grace_hours;
+                config.emergency_escalate_every_hours =
+                    settings.lifecycle.emergency_escalate_every_hours;
+                config.emergency_reminder_hours =
+                    settings.lifecycle.emergency_reminder_hours.clone();
+                config.report_reminder_business_days =
+                    settings.lifecycle.report_reminder_business_days;
+                config
+            }),
+            merchant_webhook: merchant_webhook_enabled.then(|| {
+                let mut config = MerchantWebhookConfig::new(pool.clone());
+                config.interval_ms = settings.lifecycle.merchant_webhook_interval_ms.max(1);
+                config.batch_size = settings.lifecycle.merchant_webhook_batch_size;
+                config.timeout_ms = settings.lifecycle.merchant_webhook_timeout_ms.max(1);
+                config.concurrency = settings.lifecycle.merchant_webhook_concurrency.max(1);
+                config.allow_insecure = settings.lifecycle.merchant_webhook_allow_insecure;
+                config.disable_after_ms = settings
+                    .lifecycle
+                    .merchant_webhook_disable_after_days
+                    .max(1)
+                    .saturating_mul(86_400_000);
+                config
+            }),
         };
         workers.extend(create_lifecycle_workers(config, ports));
     }
 
-    // Apply `WORKER_DISABLED` to the families appended above too (the plan covers the original 16).
+    // Apply `WORKER_DISABLED` to the families appended above too (the plan covers the 17 base names).
     workers.retain(|worker| !is_disabled(worker.name(), &settings.disabled));
 
     let leader: Arc<dyn LeaderLock> = match &state.leader {
@@ -1502,12 +1847,19 @@ fn copy_snapshot(state: &AppState, snapshot: &Snapshot) {
             name: worker.name,
             running: worker.running,
             leader: worker.leader,
+            singleton: worker.singleton,
             ticks: worker.ticks,
             failures: worker.failures,
+            interval_ms: worker.interval_ms,
+            started_at: worker.started_at,
             last_tick_at: worker.last_run_at,
             last_success_at: worker.last_success_at,
+            last_error_at: worker.last_error_at,
             last_error: worker.last_error,
             last_duration_ms: worker.last_duration_ms,
+            last_processed: worker.last_processed,
+            processed_total: worker.processed_total,
+            backlog: worker.backlog,
         });
     }
 }
@@ -1567,6 +1919,49 @@ mod tests {
         assert!(position("GatewayHealth") < position("PlatformMonitor"));
         assert_eq!(order.last().copied(), Some("PlatformMonitor"));
         assert_eq!(order.len(), 17);
+    }
+
+    #[test]
+    fn the_registration_list_is_exactly_the_twenty_eight_workers() {
+        use std::collections::BTreeSet;
+        let mut all: Vec<&str> = PRODUCTION_ORDER.to_vec();
+        all.extend(pg_workers::compliance_workers::COMPLIANCE_WORKER_ORDER);
+        all.extend(pg_workers::lifecycle_workers::LIFECYCLE_WORKER_ORDER);
+        let unique: BTreeSet<&str> = all.iter().copied().collect();
+        assert_eq!(
+            all.len(),
+            29,
+            "17 base + 6 compliance + 6 lifecycle entries"
+        );
+        assert_eq!(
+            unique.len(),
+            28,
+            "the audit shipper appears in two families"
+        );
+        assert!(
+            unique.contains("AuditShipperWorker"),
+            "the audit shipper is registered by the lifecycle family only"
+        );
+        let alias_names: BTreeSet<&str> = WORKER_DISABLE_ALIASES
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(
+            alias_names, unique,
+            "every worker can be disabled and every alias names a real worker"
+        );
+        // The lifecycle family registers the audit shipper once, not once per family.
+        let lifecycle = pg_workers::lifecycle_workers::LIFECYCLE_WORKER_ORDER;
+        assert_eq!(
+            lifecycle
+                .iter()
+                .filter(|name| **name == "AuditShipperWorker")
+                .count(),
+            1
+        );
+        assert!(
+            !pg_workers::lifecycle_workers::LIFECYCLE_WORKER_ORDER.contains(&"OutboxRelayWorker")
+        );
     }
 
     #[test]
@@ -1631,6 +2026,56 @@ mod tests {
     }
 
     #[test]
+    fn all_twenty_eight_workers_are_disable_able() {
+        // 17 base + 6 compliance + 5 lifecycle.
+        assert_eq!(WORKER_DISABLE_ALIASES.len(), 28);
+        let mut names: Vec<&str> = WORKER_DISABLE_ALIASES
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 28, "no worker is listed twice");
+        for name in PRODUCTION_ORDER {
+            assert!(
+                WORKER_DISABLE_ALIASES
+                    .iter()
+                    .any(|(entry, _)| *entry == name),
+                "the base worker {name} must be disable-able"
+            );
+        }
+        for name in [
+            "PeriodicScreeningWorker",
+            "KybExpiryWorker",
+            "KybScanWorker",
+            "RegulatoryReportWorker",
+            "AuditChainAnchorWorker",
+            "CommissionNettingWorker",
+            "OutboxNotificationWorker",
+            "BackgroundJobWorker",
+            "ExpiryNoticeWorker",
+            "DeadlineWorker",
+            "MerchantWebhookWorker",
+        ] {
+            assert!(
+                is_disabled(name, &[name.to_owned()]),
+                "{name} must be disable-able by its TypeScript name"
+            );
+            assert!(
+                WORKER_DISABLE_ALIASES
+                    .iter()
+                    .any(|(entry, _)| *entry == name),
+                "{name} is missing from the alias table"
+            );
+        }
+        // A name outside the table is never treated as disabled.
+        assert!(!is_disabled(
+            "SomeFutureWorker",
+            &["SomeFutureWorker".to_owned()]
+        ));
+    }
+
+    #[test]
     fn a_plan_can_be_empty() {
         let flags = WorkerFlags {
             outbox: false,
@@ -1677,6 +2122,13 @@ mod tests {
         assert_eq!(settings.compliance.regulatory_max_periods, 2);
         assert_eq!(settings.compliance.audit_anchor_key_id, "audit-anchor-v1");
         assert_eq!(settings.compliance.audit_anchor_segment_rows, 5_000);
+        assert_eq!(settings.compliance.kyb_expiry_interval_ms, 21_600_000);
+        assert_eq!(settings.compliance.kyb_expiry_batch_size, 200);
+        assert!(settings.compliance.commission_netting_enabled);
+        assert_eq!(settings.compliance.commission_netting_interval_ms, 60_000);
+        assert!(settings.compliance.commission_netting_dry_run);
+        assert_eq!(settings.compliance.commission_netting_cron, "30 0 * * *");
+        assert_eq!(settings.compliance.commission_receivable_aging_days, 30);
         assert_eq!(settings.ledger_invariant.interval_ms, 60_000);
         assert!(settings.ledger_invariant.verify_shards);
         assert_eq!(settings.ledger_invariant.shard_verify_batch, 32);
@@ -1701,6 +2153,89 @@ mod tests {
         assert_eq!(settings.monitor.interval_ms, 60_000);
         assert_eq!(settings.monitor.check_failure_threshold, 3);
         assert_eq!(settings.outbox.interval_ms, 250);
+        // Lifecycle family defaults (`productionRuntime.ts` + `lib/env/index.ts`).
+        assert_eq!(settings.lifecycle.background_jobs_interval_ms, 2_000);
+        assert_eq!(settings.lifecycle.background_jobs_batch_size, 10);
+        assert_eq!(settings.lifecycle.background_jobs_lease_seconds, 300);
+        assert_eq!(settings.lifecycle.deadline_interval_ms, 300_000);
+        assert_eq!(settings.lifecycle.deadline_batch_size, 100);
+        assert_eq!(settings.lifecycle.deadline_case_reminder_lead_minutes, 60);
+        assert_eq!(settings.lifecycle.deadline_join_reminder_lead_hours, 24);
+        assert_eq!(settings.lifecycle.deadline_catchup_hours, 72);
+        assert_eq!(settings.lifecycle.deadline_case_sla_hours, 24);
+        assert_eq!(settings.lifecycle.dispute_reminder_hours, vec![72, 24]);
+        assert_eq!(settings.lifecycle.dispute_ruling_sla_days, 30);
+        assert_eq!(settings.lifecycle.cashout_sla_business_hours, 24.0);
+        assert_eq!(settings.lifecycle.cashout_reminder_ratio, 0.75);
+        assert_eq!(settings.lifecycle.emergency_grace_hours, 48);
+        assert_eq!(settings.lifecycle.emergency_escalate_every_hours, 4);
+        assert_eq!(settings.lifecycle.emergency_reminder_hours, vec![4, 1]);
+        assert_eq!(settings.lifecycle.report_reminder_business_days, 3);
+        assert_eq!(settings.lifecycle.expiry_notice_interval_ms, 3_600_000);
+        assert_eq!(settings.lifecycle.token_notice_days, vec![30, 7, 1]);
+        assert_eq!(settings.lifecycle.credential_case_days, 7);
+        assert_eq!(settings.lifecycle.credential_reverify_after_hours, 24);
+        assert_eq!(settings.lifecycle.credential_reverify_batch_size, 5);
+        assert!(settings.lifecycle.credential_reverify_dry_run);
+        assert_eq!(settings.lifecycle.merchant_webhook_interval_ms, 2_000);
+        assert_eq!(settings.lifecycle.merchant_webhook_batch_size, 50);
+        assert_eq!(settings.lifecycle.merchant_webhook_timeout_ms, 10_000);
+        assert_eq!(settings.lifecycle.merchant_webhook_concurrency, 8);
+        assert!(!settings.lifecycle.merchant_webhook_allow_insecure);
+        assert_eq!(settings.lifecycle.merchant_webhook_disable_after_days, 5);
+        assert_eq!(settings.lifecycle.outbox_max_attempts, 10);
+        assert_eq!(settings.lifecycle.outbox_retention_ms, 3_600_000);
+        assert_eq!(
+            settings
+                .outbox
+                .retention
+                .as_ref()
+                .map(|retention| retention.retention_ms),
+            Some(3_600_000)
+        );
+    }
+
+    #[test]
+    fn the_lifecycle_keys_override_their_defaults() {
+        let env = Env::default()
+            .with_value("WORKER_BACKGROUND_JOBS_INTERVAL_MS", "1500")
+            .with_value("WORKER_BACKGROUND_JOBS_BATCH_SIZE", "25")
+            .with_value("WORKER_BACKGROUND_JOBS_LEASE_SECONDS", "60")
+            .with_value("DISPUTE_REMINDER_HOURS", "48,24,2")
+            .with_value("TOKEN_EXPIRY_NOTICE_DAYS", "90,30,7")
+            .with_value("CREDENTIAL_REVERIFY_DRY_RUN", "false")
+            .with_value("WORKER_MERCHANT_WEBHOOK_ENABLED", "false")
+            .with_value("MERCHANT_WEBHOOK_CONCURRENCY", "3")
+            .with_value("OUTBOX_MAX_ATTEMPTS", "6")
+            .with_value("STORAGE_OUTBOX_RETENTION_MS", "0")
+            .with_value("WORKER_BACKGROUND_JOBS_ENABLED", "false")
+            .with_value("COMMISSION_NETTING_DRY_RUN", "false")
+            .with_value("COMMISSION_NETTING_CRON", "15 1 * * *")
+            .with_value("WORKER_KYB_EXPIRY_BATCH_SIZE", "150");
+        let settings = WorkerSettings::from_env(&env).expect("overrides");
+        assert_eq!(settings.lifecycle.background_jobs_interval_ms, 1_500);
+        assert_eq!(settings.lifecycle.background_jobs_batch_size, 25);
+        assert_eq!(settings.lifecycle.background_jobs_lease_seconds, 60);
+        assert_eq!(settings.lifecycle.dispute_reminder_hours, vec![48, 24, 2]);
+        assert_eq!(settings.lifecycle.token_notice_days, vec![90, 30, 7]);
+        assert!(!settings.lifecycle.credential_reverify_dry_run);
+        assert!(!settings.lifecycle.merchant_webhook_enabled);
+        assert_eq!(settings.lifecycle.merchant_webhook_concurrency, 3);
+        assert_eq!(settings.lifecycle.outbox_max_attempts, 6);
+        assert_eq!(settings.outbox.max_attempts, 6);
+        assert_eq!(settings.lifecycle.outbox_retention_ms, 0);
+        assert!(!settings.lifecycle.background_jobs_enabled);
+        assert!(!settings.compliance.commission_netting_dry_run);
+        assert_eq!(settings.compliance.commission_netting_cron, "15 1 * * *");
+        assert_eq!(settings.compliance.kyb_expiry_batch_size, 150);
+        assert_eq!(
+            settings
+                .outbox
+                .retention
+                .as_ref()
+                .map(|retention| retention.retention_ms),
+            Some(0)
+        );
     }
 
     #[test]
@@ -1746,6 +2281,18 @@ mod tests {
         let plan = plan_workers(&settings.flags, &settings.disabled);
         assert!(!plan.is_enabled("Poll"));
         assert!(!plan.is_enabled("LedgerShardScaler"));
+    }
+
+    #[test]
+    fn an_invalid_cashout_reminder_ratio_is_refused() {
+        for ratio in ["1.5", "0", "-0.2"] {
+            let env = Env::default().with_value("CASHOUT_SLA_REMINDER_RATIO", ratio);
+            let error = WorkerSettings::from_env(&env).expect_err("must be refused");
+            assert!(
+                error.to_string().contains("CASHOUT_SLA_REMINDER_RATIO"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

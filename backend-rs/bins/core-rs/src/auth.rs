@@ -15,6 +15,10 @@
 //!
 //! Deliberate parity notes:
 //!
+//! - the revoke list uses the shared auth-state store of `crate::auth::AuthService` (the same
+//!   Redis-backed store the login/MFA throttles use, `core-back/lib/auth/sharedState.ts`), so a
+//!   revocation written by one core node is enforced by every node. The durable
+//!   `session_revocations` row stays the fallback copy and re-warms a Redis flag after an eviction;
 //! - the `mfa` claim is **not** inspected here; the central authoriser re-checks it on every
 //!   staff route and the sensitive merchant families (`crate::security::mfa`, S-SEC-04). API
 //!   tokens are exempt there, exactly like the TS guard;
@@ -25,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -37,55 +42,73 @@ use pg_domain_auth::{
     verify_session, ApiToken, AuthError, ExecutionPlane, Principal, SessionClaims,
 };
 use pg_http::ApiError;
-use pg_redis::revocation::{decide, RevocationEntry, MIN_REVOCATION_TTL_MS};
+use pg_redis::auth_state::{
+    auth_state_for, AuthStateStore, MemoryAuthStateStore, RedisAuthStateStore,
+};
+use pg_redis::revocation::{decide, RevocationEntry};
 use redis::aio::ConnectionManager;
-use redis::AsyncCommands;
 
 /// Result of authenticating one request.
 pub type AuthResult = Result<Principal, ApiError>;
 
-/// Server-side revoke list: Redis fast path, `session_revocations` durable copy.
-#[derive(Debug, Clone)]
+/// Server-side revoke list: the shared auth-state store first, `session_revocations` as the
+/// durable copy.
+///
+/// Port of `core-back/lib/auth/revocation.ts`: the TS `getAuthStateStore()` is the Redis-backed
+/// store when `REDIS_URL` is set, so a revocation written on one node is enforced on every node;
+/// the row re-warms a flag that Redis lost (eviction or restart).
+#[derive(Clone)]
 pub struct RevocationStore {
     pool: sqlx::PgPool,
-    redis: Option<ConnectionManager>,
+    state: Arc<dyn AuthStateStore>,
+}
+
+impl std::fmt::Debug for RevocationStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RevocationStore")
+            .field("pool", &"<pool>")
+            .finish_non_exhaustive()
+    }
 }
 
 impl RevocationStore {
+    /// Build the store from the process Redis connection.
+    ///
+    /// This constructor is the pre-existing contract (`tests/shell.rs` builds it directly): a
+    /// configured connection means Redis only, without the process mirror of
+    /// [`pg_redis::FallbackAuthStateStore`]. The production authenticator uses
+    /// [`RevocationStore::with_auth_state`] with the shared store of [`AuthService`], which keeps
+    /// the TS memory fallback on a runtime Redis error.
     #[must_use]
     pub fn new(pool: sqlx::PgPool, redis: Option<ConnectionManager>) -> Self {
-        Self { pool, redis }
+        let state: Arc<dyn AuthStateStore> = match redis {
+            Some(connection) => Arc::new(RedisAuthStateStore::new(connection)),
+            None => Arc::new(MemoryAuthStateStore::default()),
+        };
+        Self { pool, state }
     }
 
-    /// `flagRemainingMs(key)`: 0 when absent or when Redis is unavailable (the TS store falls back
-    /// to memory, which is "no flag" for a fresh process; the table still decides).
+    /// Build the store over an explicit auth-state store (the composition root passes the same
+    /// store the throttles use, exactly like `getAuthStateStore()` in TS).
+    #[must_use]
+    pub fn with_auth_state(pool: sqlx::PgPool, state: Arc<dyn AuthStateStore>) -> Self {
+        Self { pool, state }
+    }
+
+    /// `flagRemainingMs(key)`: 0 when absent or when the store cannot answer (the table decides).
     async fn flag_remaining_ms(&self, jti: &str) -> u64 {
-        let Some(redis) = &self.redis else {
-            return 0;
-        };
-        let key = pg_redis::revocation_key(jti);
-        let mut connection = redis.clone();
-        match connection.pttl::<_, i64>(key).await {
-            Ok(ttl) if ttl > 0 => u64::try_from(ttl).unwrap_or(0),
-            _ => 0,
-        }
+        self.state
+            .flag_remaining_ms(&pg_redis::revocation_key(jti))
+            .await
+            .unwrap_or_default()
     }
 
     async fn set_flag(&self, jti: &str, ttl_ms: u64) -> bool {
-        let Some(redis) = &self.redis else {
-            return false;
-        };
-        let key = pg_redis::revocation_key(jti);
-        let mut connection = redis.clone();
-        let millis = i64::try_from(ttl_ms.max(MIN_REVOCATION_TTL_MS)).unwrap_or(i64::MAX);
-        let result: Result<(), _> = redis::cmd("SET")
-            .arg(key)
-            .arg("1")
-            .arg("PX")
-            .arg(millis)
-            .query_async(&mut connection)
-            .await;
-        result.is_ok()
+        self.state
+            .set_flag(&pg_redis::revocation_key(jti), ttl_ms)
+            .await
+            .is_ok()
     }
 
     /// `isSessionRevoked(jti, nowMs)`. A missing `jti` is never revoked.
@@ -95,14 +118,18 @@ impl RevocationStore {
         };
         let now_ms = now.timestamp_millis();
         let remaining = self.flag_remaining_ms(jti).await;
+        // `revocation.ts` returns on a live Redis flag without touching the table.
+        if remaining > 0 {
+            return true;
+        }
         let table = match pg_db::find_session_revocation(&self.pool, jti).await {
             Ok(row) => row.map(|expires_at| RevocationEntry {
                 jti: jti.to_owned(),
                 expires_at_ms: expires_at.timestamp_millis(),
             }),
-            // The table is best effort in one direction: if it cannot be read the Redis answer
+            // The table is best effort in one direction: if it cannot be read the store answer
             // stands (`revocation.ts:isSessionRevoked` catch).
-            Err(_) => return remaining > 0,
+            Err(_) => return false,
         };
         let decision = decide(remaining, table.as_ref(), now_ms);
         if decision.revoked {
@@ -115,10 +142,11 @@ impl RevocationStore {
 
     /// `revokeSession(jti, expiresAtSeconds)`: flag + durable row (+ prune ~1 in 50).
     ///
-    /// `revocation.ts` treats the durable copy as best effort: once the Redis flag is set, a failed
-    /// row write still counts as a successful logout. Keeping the operation successful here too
-    /// avoids a `500` that makes the portal believe the session is still live; the failure is only
-    /// surfaced when neither store recorded the revocation.
+    /// `revocation.ts` treats the durable copy as best effort: once the shared flag is set, a failed
+    /// row write still counts as a successful logout. The process copy of the fallback store also
+    /// holds the flag, so this keeps the operation successful (and logs the durable failure) exactly
+    /// like the TS `try { ... } catch {}`; a `500` would only make the portal believe the session is
+    /// still live while the flag already blocks it.
     pub async fn revoke(
         &self,
         jti: &str,
@@ -143,7 +171,7 @@ impl RevocationStore {
                 }
                 tracing::warn!(
                     error = %crate::security::pan::redact_text(&error.to_string()),
-                    "session revocation stored in Redis only; the durable copy failed"
+                    "session revocation stored in the auth-state flag only; the durable copy failed"
                 );
             }
         }
@@ -157,15 +185,30 @@ impl RevocationStore {
 }
 
 /// The authenticator of one process.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthService {
     pool: sqlx::PgPool,
     master_key: String,
     plane: ExecutionPlane,
+    auth_state: Arc<dyn AuthStateStore>,
     revocations: RevocationStore,
 }
 
+impl std::fmt::Debug for AuthService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthService")
+            .field("plane", &self.plane)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AuthService {
+    /// Build the authenticator and its shared auth-state store.
+    ///
+    /// `redis` is the process connection manager (`state.rs` connects it from `REDIS_URL`). Some
+    /// connection means the TS `FallbackAuthStateStore` (Redis shared by every core node, a bounded
+    /// process copy on a runtime Redis error); `None` means the process copy only.
     #[must_use]
     pub fn new(
         pool: sqlx::PgPool,
@@ -173,17 +216,43 @@ impl AuthService {
         plane: ExecutionPlane,
         redis: Option<ConnectionManager>,
     ) -> Self {
+        let auth_state = auth_state_for(redis);
         Self {
-            revocations: RevocationStore::new(pool.clone(), redis),
+            revocations: RevocationStore::with_auth_state(pool.clone(), auth_state.clone()),
             pool,
             master_key,
             plane,
+            auth_state,
+        }
+    }
+
+    /// Build the authenticator over an explicit store (tests and a future composition root that
+    /// knows whether `REDIS_URL` was configured but unreachable at boot).
+    #[must_use]
+    pub fn with_auth_state(
+        pool: sqlx::PgPool,
+        master_key: String,
+        plane: ExecutionPlane,
+        auth_state: Arc<dyn AuthStateStore>,
+    ) -> Self {
+        Self {
+            revocations: RevocationStore::with_auth_state(pool.clone(), auth_state.clone()),
+            pool,
+            master_key,
+            plane,
+            auth_state,
         }
     }
 
     #[must_use]
     pub fn plane(&self) -> ExecutionPlane {
         self.plane
+    }
+
+    /// The shared throttle/revocation state (`getAuthStateStore()`).
+    #[must_use]
+    pub fn auth_state(&self) -> &dyn AuthStateStore {
+        self.auth_state.as_ref()
     }
 
     #[must_use]
@@ -704,5 +773,109 @@ mod tests {
             vec!["a".to_owned(), "b".to_owned()]
         );
         assert!(string_array(&serde_json::json!(null)).is_empty());
+    }
+
+    /* ------------------------------------------------- shared revocation tests */
+
+    use std::collections::HashMap;
+    use std::sync::{Mutex as StdMutex, PoisonError};
+
+    use async_trait::async_trait;
+    use pg_redis::auth_state::AuthStateError;
+
+    /// The shared store of two core "instances"; the database is never reached in these tests.
+    #[derive(Default)]
+    struct SharedFlags {
+        flags: StdMutex<HashMap<String, u64>>,
+    }
+
+    #[async_trait]
+    impl AuthStateStore for SharedFlags {
+        async fn incr_window(&self, _key: &str, _window_ms: u64) -> Result<u64, AuthStateError> {
+            Ok(1)
+        }
+
+        async fn set_flag(&self, key: &str, ttl_ms: u64) -> Result<(), AuthStateError> {
+            self.flags
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.to_owned(), ttl_ms.max(1));
+            Ok(())
+        }
+
+        async fn flag_remaining_ms(&self, key: &str) -> Result<u64, AuthStateError> {
+            Ok(self
+                .flags
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+                .copied()
+                .unwrap_or_default())
+        }
+
+        async fn del(&self, keys: &[String]) -> Result<(), AuthStateError> {
+            let mut flags = self.flags.lock().unwrap_or_else(PoisonError::into_inner);
+            for key in keys {
+                flags.remove(key);
+            }
+            Ok(())
+        }
+
+        async fn clear(&self) -> Result<(), AuthStateError> {
+            self.flags
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            Ok(())
+        }
+    }
+
+    fn unreachable_pool() -> sqlx::PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgresql://postgres@127.0.0.1:1/unreachable")
+            .expect("a lazy pool parses the URL without connecting")
+    }
+
+    #[tokio::test]
+    async fn a_revocation_written_on_one_instance_is_enforced_on_another() {
+        let shared: Arc<dyn AuthStateStore> = Arc::new(SharedFlags::default());
+        let first = RevocationStore::with_auth_state(unreachable_pool(), shared.clone());
+        let second = RevocationStore::with_auth_state(unreachable_pool(), shared.clone());
+        let jti = "cross-instance-jti";
+        let now = Utc::now();
+
+        // No flag: the table is unreachable, so the answer is "not revoked" (fail-open).
+        assert!(!second.is_revoked(Some(jti), now).await);
+
+        // The first node logs the session out; the shared flag is the authoritative copy.
+        shared
+            .set_flag(&pg_redis::revocation_key(jti), 60_000)
+            .await
+            .expect("shared flag");
+        assert!(first.is_revoked(Some(jti), now).await);
+        assert!(second.is_revoked(Some(jti), now).await);
+
+        // Redis/flag loss with an expired durable row is not revoked; a missing jti never is.
+        shared
+            .del(&[pg_redis::revocation_key(jti)])
+            .await
+            .expect("del");
+        assert!(!second.is_revoked(Some(jti), now).await);
+        assert!(!first.is_revoked(None, now).await);
+        assert!(!first.is_revoked(Some(""), now).await);
+    }
+
+    #[tokio::test]
+    async fn an_unconfigured_redis_uses_the_process_copy() {
+        // The selection helper is the composition rule applied by `AuthService::new`: no
+        // connection means the bounded process store, and it answers every call.
+        let store = auth_state_for(None);
+        assert!(store.flag_remaining_ms("pgauth:revoked:x").await.is_ok());
+        assert_eq!(
+            store.incr_window("pgauth:login-id:x:count", 60_000).await,
+            Ok(1)
+        );
     }
 }

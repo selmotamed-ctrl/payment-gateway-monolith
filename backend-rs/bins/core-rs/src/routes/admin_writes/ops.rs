@@ -91,8 +91,7 @@ use pg_compliance::incidents::{
 use pg_domain_auth::{b64url, Principal};
 use pg_domain_gov::ApprovalSubjectType;
 use pg_objstore::{
-    build_storage_key, seal_pgos1, BlobStore, BucketTier, FsBlobStore, KekKeyring,
-    RemoteMtlsBlobStore, RemoteTlsConfig, StorageNamespace,
+    build_storage_key, seal_pgos1, BlobStore, BucketTier, KekKeyring, StorageNamespace,
 };
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -4635,36 +4634,22 @@ fn storage_unavailable() -> ApiError {
 }
 
 async fn put_blob(bucket: BucketTier, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
-    if let Ok(url) = std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-        if !url.trim().is_empty() {
-            let tls = RemoteTlsConfig {
-                ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(30_000),
-            };
-            let store =
-                RemoteMtlsBlobStore::new(url.trim(), tls).map_err(|_| storage_unavailable())?;
-            return store
-                .put(bucket, key, bytes)
-                .await
-                .map(|_| ())
-                .map_err(|_| storage_unavailable());
-        }
-    }
-    let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-        .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-    let store = FsBlobStore::new(root)
+    // The shared selector refuses a production or multi-node core without a daemon URL instead of
+    // writing KYB evidence to this node's disk.
+    let store = crate::routes::object_store::configured_blob_store()
         .await
-        .map_err(|_| storage_unavailable())?;
+        .map_err(|error| {
+            tracing::error!(error = %error, "object-storage store could not be selected");
+            storage_unavailable()
+        })?;
     store
         .put(bucket, key, bytes)
         .await
         .map(|_| ())
-        .map_err(|_| storage_unavailable())
+        .map_err(|error| {
+            tracing::error!(error = %error, "object-storage write failed");
+            storage_unavailable()
+        })
 }
 
 /// Stage the bytes exactly like `stageUploadInternal` (seal → STAGING row → blob).

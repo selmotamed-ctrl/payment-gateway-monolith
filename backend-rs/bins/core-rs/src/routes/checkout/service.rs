@@ -1,8 +1,9 @@
 //! Shared checkout money-path wiring (P5-T06..T08).
 //!
 //! Builds the long-lived ports once (store, slots, provider, egress factory, ledger, vault,
-//! transition sink, case sink) and a per-attempt [`RailEngine`] whose egress/credential ports are
-//! bound to the attempt's pinned gateway version and credential set (`PgEgressAdapter::bind`).
+//! transition sink, case sink, post-settlement reporting evaluator and the refund inquiry scheduler)
+//! and a per-attempt [`RailEngine`] whose egress/credential ports are bound to the attempt's pinned
+//! gateway version and credential set (`PgEgressAdapter::bind`).
 //!
 //! The wiring is intentionally thin: every adapter is the tested `pg-flow-engine` one; this module
 //! only chooses the process-wide configuration (env knobs) and the executor limits.
@@ -18,10 +19,13 @@ use pg_flow_engine::adapters::{
 };
 use pg_flow_engine::clock::{OsRng, SystemClock};
 use pg_flow_engine::engine::{RailEngine, RailEngineOptions};
-use pg_flow_engine::ports::{Attempt, FlowStore};
+use pg_flow_engine::ports::{Attempt, FlowStore, ReconciliationScheduler, ReportingEvaluator};
 use pg_flow_engine::step::{StepExecutor, StepExecutorOptions};
 use pg_http::ApiError;
 use sqlx::PgPool;
+
+use crate::worker_ports::refund_scheduler::PgRefundInquiryScheduler;
+use crate::worker_ports::reporting_evaluator::PgReportingEvaluator;
 
 /// Long-lived checkout ports.
 pub struct CheckoutPorts {
@@ -36,6 +40,10 @@ pub struct CheckoutPorts {
     pub vault: Arc<PgVaultAdapter>,
     pub transitions: Arc<PgTransitionSink>,
     pub cases: Arc<PgCaseSink>,
+    /// Post-settlement `ReportingRuleEvaluator` (`DynamicRailEngine.evaluateReporting`).
+    pub reporting: Arc<PgReportingEvaluator>,
+    /// Refund `UNKNOWN`/`FAILED` inquiry scheduler (`createRefundInquiryScheduler`).
+    pub refund_inquiry: Arc<PgRefundInquiryScheduler>,
     /// Return-inquiry cooldown; Redis when configured, process-local only when `REDIS_URL` is
     /// absent. [`Self::set_return_inquiry`] installs the deployment store before requests start.
     return_inquiry: OnceLock<Arc<dyn super::return_cooldown::ReturnInquiryCooldown>>,
@@ -105,6 +113,8 @@ impl CheckoutPorts {
             slots.clone(),
             Some(ledger.clone()),
         ));
+        let reporting = Arc::new(PgReportingEvaluator::from_process_env(pool.clone()));
+        let refund_inquiry = Arc::new(PgRefundInquiryScheduler::new(pool.clone()));
         Arc::new(Self {
             store,
             slots,
@@ -113,6 +123,8 @@ impl CheckoutPorts {
             finalizer,
             cases: Arc::new(PgCaseSink::new(pool.clone())),
             transitions: Arc::new(PgTransitionSink::new(256)),
+            reporting,
+            refund_inquiry,
             clock: Arc::new(SystemClock),
             rng: Arc::new(OsRng),
             return_inquiry: OnceLock::new(),
@@ -142,6 +154,18 @@ impl CheckoutPorts {
             Arc::new(super::return_cooldown::ProcessReturnInquiryCooldown::default())
                 as Arc<dyn super::return_cooldown::ReturnInquiryCooldown>
         })
+    }
+
+    /// The post-settlement reporting evaluator (`DynamicRailEngine.evaluateReporting`).
+    #[must_use]
+    pub(crate) fn reporting_port(&self) -> Arc<dyn ReportingEvaluator> {
+        self.reporting.clone()
+    }
+
+    /// The refund inquiry scheduler (`DynamicRailEngine.reconciliationScheduler`).
+    #[must_use]
+    pub(crate) fn reconciliation_port(&self) -> Arc<dyn ReconciliationScheduler> {
+        self.refund_inquiry.clone()
     }
 
     /// Load one attempt through the flow store.
@@ -192,9 +216,9 @@ impl CheckoutPorts {
             transition_sink: Some(self.transitions.clone()),
             callback_verifier: None,
             callback_inbox: None,
-            reconciliation: None,
+            reconciliation: Some(self.reconciliation_port()),
             cases: Some(self.cases.clone()),
-            reporting: None,
+            reporting: Some(self.reporting_port()),
             pan_field_names: vec![
                 "cardNumber".to_owned(),
                 "pan".to_owned(),

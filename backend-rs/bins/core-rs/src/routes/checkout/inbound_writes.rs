@@ -1926,9 +1926,9 @@ async fn build_engine(
         transition_sink: Some(checkout.transitions.clone()),
         callback_verifier: Some(callback_verifier),
         callback_inbox: None,
-        reconciliation: None,
+        reconciliation: Some(checkout.reconciliation_port()),
         cases: Some(checkout.cases.clone()),
-        reporting: None,
+        reporting: Some(checkout.reporting_port()),
         pan_field_names: vec![
             "cardNumber".to_owned(),
             "pan".to_owned(),

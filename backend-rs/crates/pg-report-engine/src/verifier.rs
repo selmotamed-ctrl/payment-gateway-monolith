@@ -11,14 +11,16 @@
 //! - `core-back/lib/reportEngineSdk/verifier/AuthorityInferenceEngine.ts` (suggested-access
 //!   warnings, `SUGGESTED_ACCESS_CONFLICT`, `ZERO_NATURAL_ROLE_INTERSECTION`)
 //!
-//! The query-safety layer (mandatory date bounds, seq-scan cost, join cardinality) needs
-//! PostgreSQL `EXPLAIN` and is therefore P8-T01's executor step, not this pure verifier.
+//! The pure query-safety layer is in [`validate_query_safety`]: `INDEXED_FILTER_REQUIRED`, the
+//! `optimizationRule.mandatoryFilterColumns` bounded-range rules and their input validation. The
+//! `EXPLAIN` cost/sequential-scan half needs PostgreSQL and runs in the report host's dry run
+//! (`report_host::verify`); nothing in this file executes SQL.
 
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::authority::{infer_authorities, is_reportable_model, Catalog, CatalogModel, Domain};
 use crate::diagnostics::{
@@ -26,8 +28,9 @@ use crate::diagnostics::{
 };
 use crate::limits;
 use crate::spec::{
-    AudienceScope, DatasetSpec, ReportSpec, SectionSpec, SectionType, TransformOperation,
+    AudienceScope, DatasetSpec, InputSpec, ReportSpec, SectionSpec, SectionType, TransformOperation,
 };
+use crate::transcript::catalog::{MandatoryFilter, TranscriptCatalog};
 
 /// Verification knobs.
 #[derive(Debug, Clone, Copy, Default)]
@@ -299,7 +302,7 @@ fn section_field_references(section: &SectionSpec) -> Vec<(String, String, Strin
         }
         SectionType::DataTable => {
             if let Some(dataset) = section.dataset_id.as_deref() {
-                for (index, column) in section.columns.iter().enumerate() {
+                for (index, column) in section.columns.list().iter().enumerate() {
                     references.push((
                         dataset.to_owned(),
                         column.field.clone(),
@@ -522,6 +525,448 @@ fn has_scope_predicate(
         && operator == Some("eq")
         && binding_source == Some("INPUT")
         && binding_key == Some(input_key)
+}
+
+/* ------------------------------------------------- query safety (layer 2) */
+
+/// The group logic of a `WhereFilterNode`, or `None` for a predicate.
+fn where_group_logic(node: &Map<String, Value>) -> Option<&str> {
+    let kind = node.get("kind").and_then(Value::as_str);
+    if kind == Some("GROUP") || (kind.is_none() && node.get("conditions").is_some()) {
+        Some(node.get("logic").and_then(Value::as_str).unwrap_or("AND"))
+    } else {
+        None
+    }
+}
+
+/// Every predicate under the top-level AND chain, regardless of column
+/// (`collectPredicatesInAnd`). OR branches do not count: a mandatory filter must hold for every
+/// row, not only some branch.
+fn collect_predicates_in_and<'a>(node: &'a Value, out: &mut Vec<&'a Map<String, Value>>) {
+    let Some(object) = node.as_object() else {
+        return;
+    };
+    if let Some(logic) = where_group_logic(object) {
+        if logic == "AND" {
+            if let Some(Value::Array(conditions)) = object.get("conditions") {
+                for child in conditions {
+                    collect_predicates_in_and(child, out);
+                }
+            }
+        }
+        return;
+    }
+    out.push(object);
+}
+
+fn predicates_in_and<'a>(
+    node: &'a Value,
+    column: &str,
+    dataset: &DatasetSpec,
+    alias: &str,
+) -> Vec<&'a Map<String, Value>> {
+    let mut all = Vec::new();
+    collect_predicates_in_and(node, &mut all);
+    all.into_iter()
+        .filter(|predicate| {
+            predicate.get("column").and_then(Value::as_str) == Some(column)
+                && predicate
+                    .get("table_alias")
+                    .and_then(Value::as_str)
+                    .unwrap_or(dataset.from_alias.as_str())
+                    == alias
+        })
+        .collect()
+}
+
+fn predicate_op(predicate: &Map<String, Value>) -> &str {
+    predicate
+        .get("op")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn predicate_binding(predicate: &Map<String, Value>) -> Option<&Map<String, Value>> {
+    predicate.get("binding").and_then(Value::as_object)
+}
+
+fn binding_source(binding: &Map<String, Value>) -> Option<&str> {
+    binding.get("source").and_then(Value::as_str)
+}
+
+fn binding_input_key(binding: &Map<String, Value>) -> Option<&str> {
+    binding.get("input_key").and_then(Value::as_str)
+}
+
+/// The compiler's operator key: `between` stays, `gte`/`gt`/`lte`/`lt` fold to `gte_lte`.
+fn operator_key(operator: &str) -> &str {
+    match operator {
+        "gte" | "gt" | "lte" | "lt" => "gte_lte",
+        other => other,
+    }
+}
+
+/// `(start, end)` of a literal `between` binding (array pair or `{start,end}`).
+fn literal_range(binding: &Map<String, Value>) -> Option<(String, String)> {
+    match binding.get("value") {
+        Some(Value::Array(items)) if items.len() == 2 => {
+            let start = items[0].as_str()?;
+            let end = items[1].as_str()?;
+            Some((start.to_owned(), end.to_owned()))
+        }
+        Some(Value::Object(range)) => {
+            let start = range.get("start").and_then(Value::as_str)?;
+            let end = range.get("end").and_then(Value::as_str)?;
+            Some((start.to_owned(), end.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn days_between(start: &str, end: &str) -> Option<f64> {
+    let start = crate::time::parse_iso_epoch_ms(start)?;
+    let end = crate::time::parse_iso_epoch_ms(end)?;
+    Some(crate::time::range_days(start, end))
+}
+
+fn input_by_key<'a>(spec: &'a ReportSpec, key: &str) -> Option<&'a InputSpec> {
+    spec.inputs.iter().find(|input| input.key == key)
+}
+
+fn input_max_range_days(input: Option<&InputSpec>) -> Option<u32> {
+    input
+        .and_then(|input| input.extra.get("validation"))
+        .and_then(|validation| validation.get("max_range_days"))
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+fn input_has_default(input: &InputSpec) -> bool {
+    input.extra.contains_key("default_value")
+}
+
+/// `validateMandatoryInputBounds`: a mandatory-filter input must be required (or defaulted) and
+/// carry a `max_range_days` no wider than the model's cap.
+fn validate_mandatory_input_bounds(
+    input_key: &str,
+    column: &str,
+    max_days: u32,
+    spec: &ReportSpec,
+    diagnostics: &mut Vec<ReportDiagnostic>,
+) {
+    let input = input_by_key(spec, input_key);
+    if input.is_some_and(|input| input.required != Some(true) && !input_has_default(input)) {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("inputs({input_key})"),
+                codes::MANDATORY_FILTER_INPUT_NOT_REQUIRED,
+                format!(
+                    "Input \"{input_key}\" bounds mandatory column \"{column}\" but is optional with no default."
+                ),
+            )
+            .with_hint("Make the input required or give it a default value."),
+        );
+    }
+    if input_max_range_days(input).is_none_or(|days| days == 0 || days > max_days) {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("inputs({input_key}).validation.max_range_days"),
+                codes::PARTITION_DATE_RANGE_UNBOUNDED,
+                format!(
+                    "Input \"{input_key}\" filters partitioned column \"{column}\" and must set validation.max_range_days <= {max_days}."
+                ),
+            )
+            .with_hint(format!(
+                "Set \"validation\": {{ \"max_range_days\": {max_days} }} on input \"{input_key}\"."
+            )),
+        );
+    }
+}
+
+/// True when any top-level AND predicate targets an indexed column of the dataset alias.
+fn has_indexed_predicate(
+    dataset: &DatasetSpec,
+    catalog: &Catalog,
+    metadata: &TranscriptCatalog,
+) -> bool {
+    let mut predicates = Vec::new();
+    if let Some(where_filter) = &dataset.where_filter {
+        collect_predicates_in_and(where_filter, &mut predicates);
+    }
+    predicates.into_iter().any(|predicate| {
+        let column = predicate.get("column").and_then(Value::as_str);
+        let alias = predicate
+            .get("table_alias")
+            .and_then(Value::as_str)
+            .unwrap_or(dataset.from_alias.as_str());
+        let Some(column) = column else {
+            return false;
+        };
+        let Some(model) = alias_model(dataset, catalog, alias) else {
+            return false;
+        };
+        metadata
+            .get(&model.table_name)
+            .and_then(|model| model.columns.iter().find(|entry| entry.name == column))
+            .is_some_and(|entry| entry.indexed)
+    })
+}
+
+/// The model's released `optimizationRule`, when the catalogue has one.
+fn model_optimization<'a>(
+    model: &CatalogModel,
+    metadata: &'a TranscriptCatalog,
+) -> Option<&'a crate::transcript::catalog::TranscriptModel> {
+    metadata.get(&model.table_name)
+}
+
+/// `validateQueriesAndOptimizations` — the pure half.
+///
+/// Enforces the released `optimizationRule`: a model with `requireIndexedFilter` needs one
+/// top-level AND predicate on an indexed column, and every `mandatoryFilterColumns` entry needs a
+/// bounded predicate (`between`, or a gte+lt(e) pair from one required daterange input with
+/// `max_range_days`). `omit_if_empty` on a mandatory predicate is always an error. The EXPLAIN
+/// cost and sequential-scan checks run in the report host's dry run (they need PostgreSQL).
+#[must_use]
+pub fn validate_query_safety(spec: &ReportSpec, catalog: &Catalog) -> Vec<ReportDiagnostic> {
+    let metadata = TranscriptCatalog::released();
+    let mut diagnostics = Vec::new();
+    for (index, dataset) in spec.datasets.iter().enumerate() {
+        let base_path = format!("datasets[{index}]({})", dataset.dataset_id);
+        let Some(model) = catalog.model(&dataset.from_model) else {
+            continue;
+        };
+        let Some(released) = model_optimization(model, metadata) else {
+            continue;
+        };
+        if released.require_indexed_filter && !has_indexed_predicate(dataset, catalog, metadata) {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.where"),
+                    codes::INDEXED_FILTER_REQUIRED,
+                    format!(
+                        "Query on \"{}\" must include at least one indexed-column predicate.",
+                        dataset.from_model
+                    ),
+                )
+                .with_hint(
+                    "Filter on an indexed column such as an id, status, merchant_id or created_at.",
+                ),
+            );
+        }
+        for mandatory in &released.mandatory_filters {
+            validate_mandatory_filter(spec, dataset, &base_path, mandatory, &mut diagnostics);
+        }
+    }
+    diagnostics
+}
+
+fn validate_mandatory_filter(
+    spec: &ReportSpec,
+    dataset: &DatasetSpec,
+    base_path: &str,
+    mandatory: &MandatoryFilter,
+    diagnostics: &mut Vec<ReportDiagnostic>,
+) {
+    let Some(where_filter) = &dataset.where_filter else {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("{base_path}.where"),
+                codes::MANDATORY_PARTITION_FILTER_MISSING,
+                format!(
+                    "Query on \"{}\" MUST filter on \"{}\" ({}).",
+                    dataset.from_model, mandatory.column, mandatory.rationale
+                ),
+            )
+            .with_hint(format!(
+                "Add a bounded {} filter, e.g. a daterange input bound to \"{}\".",
+                mandatory.column, mandatory.column
+            )),
+        );
+        return;
+    };
+    let predicates = predicates_in_and(
+        where_filter,
+        &mandatory.column,
+        dataset,
+        dataset.from_alias.as_str(),
+    );
+    if predicates.is_empty() {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("{base_path}.where"),
+                codes::MANDATORY_PARTITION_FILTER_MISSING,
+                format!(
+                    "Query on \"{}\" MUST filter on \"{}\" ({}).",
+                    dataset.from_model, mandatory.column, mandatory.rationale
+                ),
+            )
+            .with_hint(format!(
+                "Add a bounded {} filter, e.g. a daterange input bound to \"{}\".",
+                mandatory.column, mandatory.column
+            )),
+        );
+        return;
+    }
+    let allowed: Vec<&str> = if mandatory.allowed_operators.is_empty() {
+        vec!["between", "gte_lte"]
+    } else {
+        mandatory
+            .allowed_operators
+            .iter()
+            .map(String::as_str)
+            .collect()
+    };
+    for predicate in &predicates {
+        let operator = predicate_op(predicate);
+        if let Some(binding) = predicate_binding(predicate) {
+            if binding_source(binding) == Some("INPUT")
+                && binding
+                    .get("omit_if_empty")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            {
+                diagnostics.push(
+                    ReportDiagnostic::error(
+                        LAYER_QUERY,
+                        format!("{base_path}.where"),
+                        codes::MANDATORY_FILTER_OPTIONAL_BINDING,
+                        format!(
+                            "The mandatory filter on \"{}\" uses binding.omit_if_empty, so the predicate can disappear at runtime.",
+                            mandatory.column
+                        ),
+                    )
+                    .with_hint("Remove omit_if_empty from a mandatory partition filter."),
+                );
+            }
+        }
+        if !allowed.contains(&operator_key(operator)) {
+            diagnostics.push(
+                ReportDiagnostic::error(
+                    LAYER_QUERY,
+                    format!("{base_path}.where"),
+                    codes::MANDATORY_FILTER_OPERATOR_NOT_ALLOWED,
+                    format!(
+                        "Operator \"{operator}\" on mandatory column \"{}\" is not allowed ({}).",
+                        mandatory.column,
+                        allowed.join(", ")
+                    ),
+                )
+                .with_hint(format!(
+                    "Use one of the allowed operators on \"{}\".",
+                    mandatory.column
+                )),
+            );
+        }
+    }
+    let between = predicates
+        .iter()
+        .find(|predicate| predicate_op(predicate) == "between");
+    let lower = predicates
+        .iter()
+        .find(|predicate| matches!(predicate_op(predicate), "gte" | "gt"));
+    let upper = predicates
+        .iter()
+        .find(|predicate| matches!(predicate_op(predicate), "lte" | "lt"));
+    let lower_input = lower
+        .and_then(|predicate| predicate_binding(predicate))
+        .filter(|binding| binding_source(binding) == Some("INPUT"));
+    let upper_input = upper
+        .and_then(|predicate| predicate_binding(predicate))
+        .filter(|binding| binding_source(binding) == Some("INPUT"));
+    let pair_uses_same_input = match (lower_input, upper_input) {
+        (Some(lower), Some(upper)) => {
+            binding_input_key(lower) == binding_input_key(upper)
+                && lower.get("range_bound").and_then(Value::as_str) == Some("START")
+                && upper.get("range_bound").and_then(Value::as_str) == Some("END")
+        }
+        _ => false,
+    };
+    let lower_literal = lower
+        .and_then(|predicate| predicate_binding(predicate))
+        .and_then(binding_source)
+        == Some("LITERAL");
+    let upper_literal = upper
+        .and_then(|predicate| predicate_binding(predicate))
+        .and_then(binding_source)
+        == Some("LITERAL");
+    let pair_uses_literals = lower_literal && upper_literal;
+    if between.is_none() && !pair_uses_same_input && !pair_uses_literals {
+        diagnostics.push(
+            ReportDiagnostic::error(
+                LAYER_QUERY,
+                format!("{base_path}.where"),
+                codes::MANDATORY_PARTITION_FILTER_UNBOUNDED,
+                format!(
+                    "The filter on \"{}\" is not a bounded range. Use op=\"between\" or a gte+lt(e) pair bound to the same required daterange input.",
+                    mandatory.column
+                ),
+            )
+            .with_hint(format!(
+                "Add a bounded {} range (between, or gte+lt(e) from one daterange input).",
+                mandatory.column
+            )),
+        );
+        return;
+    }
+    let Some(max_days) = mandatory.max_date_range_days else {
+        return;
+    };
+    if let Some(between) = between {
+        if let Some(binding) = predicate_binding(between) {
+            match binding_source(binding) {
+                Some("INPUT") => {
+                    if let Some(input_key) = binding_input_key(binding) {
+                        validate_mandatory_input_bounds(
+                            input_key,
+                            &mandatory.column,
+                            max_days,
+                            spec,
+                            diagnostics,
+                        );
+                    }
+                }
+                Some("LITERAL") => {
+                    if let Some((start, end)) = literal_range(binding) {
+                        if days_between(&start, &end).is_some_and(|days| days > f64::from(max_days))
+                        {
+                            diagnostics.push(
+                                ReportDiagnostic::error(
+                                    LAYER_QUERY,
+                                    format!("{base_path}.where"),
+                                    codes::PARTITION_DATE_RANGE_UNBOUNDED,
+                                    format!(
+                                        "Literal range on \"{}\" spans {} days; the maximum is {max_days}.",
+                                        mandatory.column,
+                                        days_between(&start, &end).unwrap_or_default().round() as i64
+                                    ),
+                                )
+                                .with_hint(format!(
+                                    "Use a bounded daterange input with validation.max_range_days <= {max_days}."
+                                )),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else if pair_uses_same_input {
+        if let Some(input_key) = lower_input.and_then(binding_input_key) {
+            validate_mandatory_input_bounds(
+                input_key,
+                &mandatory.column,
+                max_days,
+                spec,
+                diagnostics,
+            );
+        }
+    }
 }
 
 /// `MERCHANT_REPORT_AUTOCOMPLETE_SOURCE_KEYS` plus the scope input's own `merchants` source.
@@ -992,6 +1437,43 @@ fn validate_where_node(
                 );
             }
             Some(_) => {}
+        }
+    }
+    if operator == "between" {
+        let literal_binding = object
+            .get("binding")
+            .and_then(Value::as_object)
+            .filter(|binding| binding.get("source").and_then(Value::as_str) == Some("LITERAL"));
+        if let Some(binding) = literal_binding {
+            let max_days = TranscriptCatalog::released()
+                .get(&model.table_name)
+                .and_then(|model| {
+                    model
+                        .mandatory_filters
+                        .iter()
+                        .find(|mandatory| mandatory.column == column)
+                })
+                .and_then(|mandatory| mandatory.max_date_range_days);
+            if let (Some((start, end)), Some(max_days)) = (literal_range(binding), max_days) {
+                if let Some(days) =
+                    days_between(&start, &end).filter(|days| *days > f64::from(max_days))
+                {
+                    diagnostics.push(
+                        ReportDiagnostic::error(
+                            LAYER_QUERY,
+                            format!("{path}.binding"),
+                            codes::PARTITION_DATE_RANGE_UNBOUNDED,
+                            format!(
+                                "Literal BETWEEN range on \"{column}\" spans {} days; the maximum is {max_days}.",
+                                days.round() as i64
+                            ),
+                        )
+                        .with_hint(format!(
+                            "Use a bounded daterange input with validation.max_range_days <= {max_days}."
+                        )),
+                    );
+                }
+            }
         }
     }
 }
@@ -1943,6 +2425,114 @@ mod tests {
                 "missing {expected}: {diagnostics:?}"
             );
         }
+    }
+
+    #[test]
+    fn query_safety_requires_the_released_indexed_and_partition_filters() {
+        let spec = spec(json!({
+            "datasets": [{
+                "dataset_id": "d",
+                "from_model": "paymentAttempt",
+                "select": [{"alias": "id", "column": "reference"}]
+            }],
+            "sections": [{"section_id": "t", "section_type": "DATA_TABLE", "dataset_id": "d",
+                          "columns": [{"field": "id", "header_i18n_key": "h"}]}]
+        }));
+        let found = codes_of(&validate_query_safety(&spec, &reference_catalog()));
+        assert!(found.contains(&codes::INDEXED_FILTER_REQUIRED.to_owned()));
+        assert!(found.contains(&codes::MANDATORY_PARTITION_FILTER_MISSING.to_owned()));
+    }
+
+    #[test]
+    fn query_safety_accepts_a_bounded_literal_range() {
+        let spec = spec(json!({
+            "datasets": [{
+                "dataset_id": "d",
+                "from_model": "paymentAttempt",
+                "select": [{"alias": "id", "column": "reference"}],
+                "where": {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                          "binding": {"source": "LITERAL", "value": ["2026-01-01", "2026-01-10"]}}
+            }],
+            "sections": [{"section_id": "t", "section_type": "DATA_TABLE", "dataset_id": "d",
+                          "columns": [{"field": "id", "header_i18n_key": "h"}]}]
+        }));
+        assert!(validate_query_safety(&spec, &reference_catalog()).is_empty());
+    }
+
+    #[test]
+    fn query_safety_rejects_an_unbounded_or_oversized_literal_range() {
+        let mut value = json!({
+            "datasets": [{
+                "dataset_id": "d",
+                "from_model": "paymentAttempt",
+                "select": [{"alias": "id", "column": "reference"}],
+                "where": {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                          "binding": {"source": "LITERAL", "value": ["2024-01-01", "2025-12-31"]}}
+            }],
+            "sections": [{"section_id": "t", "section_type": "DATA_TABLE", "dataset_id": "d",
+                          "columns": [{"field": "id", "header_i18n_key": "h"}]}]
+        });
+        let parsed = spec(value.clone());
+        let found = codes_of(&validate_query_safety(&parsed, &reference_catalog()));
+        assert!(found.contains(&codes::PARTITION_DATE_RANGE_UNBOUNDED.to_owned()));
+
+        value["datasets"][0]["where"] = json!({
+            "kind": "GROUP", "logic": "OR", "conditions": [
+                {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                 "binding": {"source": "LITERAL", "value": ["2026-01-01", "2026-01-10"]}},
+                {"kind": "PREDICATE", "column": "reference", "op": "eq"}
+            ]
+        });
+        let parsed = spec(value);
+        let found = codes_of(&validate_query_safety(&parsed, &reference_catalog()));
+        assert!(found.contains(&codes::MANDATORY_PARTITION_FILTER_MISSING.to_owned()));
+    }
+
+    #[test]
+    fn query_safety_validates_the_mandatory_input_contract() {
+        let parsed = spec(json!({
+            "inputs": [{"key": "period", "type": "daterange"}],
+            "datasets": [{
+                "dataset_id": "d",
+                "from_model": "paymentAttempt",
+                "select": [{"alias": "id", "column": "reference"}],
+                "where": {"kind": "GROUP", "logic": "AND", "conditions": [
+                    {"kind": "PREDICATE", "column": "created_at", "op": "between",
+                     "binding": {"source": "INPUT", "input_key": "period", "omit_if_empty": true}}
+                ]}
+            }],
+            "sections": [{"section_id": "t", "section_type": "DATA_TABLE", "dataset_id": "d",
+                          "columns": [{"field": "id", "header_i18n_key": "h"}]}]
+        }));
+        let found = codes_of(&validate_query_safety(&parsed, &reference_catalog()));
+        for expected in [
+            codes::MANDATORY_FILTER_OPTIONAL_BINDING,
+            codes::MANDATORY_FILTER_INPUT_NOT_REQUIRED,
+            codes::PARTITION_DATE_RANGE_UNBOUNDED,
+        ] {
+            assert!(found.iter().any(|code| code == expected), "{found:?}");
+        }
+
+        let safe = spec(json!({
+            "inputs": [{
+                "key": "period", "type": "daterange", "required": true,
+                "validation": {"max_range_days": 180}
+            }],
+            "datasets": [{
+                "dataset_id": "d",
+                "from_model": "paymentAttempt",
+                "select": [{"alias": "id", "column": "reference"}],
+                "where": {"kind": "GROUP", "logic": "AND", "conditions": [
+                    {"kind": "PREDICATE", "column": "created_at", "op": "gte",
+                     "binding": {"source": "INPUT", "input_key": "period", "range_bound": "START"}},
+                    {"kind": "PREDICATE", "column": "created_at", "op": "lt",
+                     "binding": {"source": "INPUT", "input_key": "period", "range_bound": "END"}}
+                ]}
+            }],
+            "sections": [{"section_id": "t", "section_type": "DATA_TABLE", "dataset_id": "d",
+                          "columns": [{"field": "id", "header_i18n_key": "h"}]}]
+        }));
+        assert!(validate_query_safety(&safe, &reference_catalog()).is_empty());
     }
 
     #[test]

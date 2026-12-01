@@ -402,6 +402,12 @@ async fn session_double_check_happy_path_and_failures() {
         .execute(&state.pools.main)
         .await
         .expect("cleanup revocation");
+    // The store keeps the revocation flag cached (in memory or Redis); use a fresh jti for the
+    // remaining checks instead of assuming the table delete clears it.
+    let fresh_jti = Uuid::new_v4();
+    let fresh_token = mint_admin_session(user, fresh_jti, now);
+    let fresh_pairs = auth_header(&fresh_token);
+    let headers = as_pairs(&fresh_pairs);
 
     // `sessionsInvalidBefore` invalidates older tokens.
     sqlx::query("UPDATE users SET sessions_invalid_before = $2 WHERE id = $1")

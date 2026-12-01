@@ -200,6 +200,18 @@ fn an_endpoint_without_a_bucket_is_rejected() {
 }
 
 #[test]
+fn reads_the_optional_metrics_bind() {
+    assert!(make_config(&[]).metrics_bind.is_none());
+    assert_eq!(
+        make_config(&[("METRICS_BIND", "127.0.0.1:9102")])
+            .metrics_bind
+            .as_deref(),
+        Some("127.0.0.1:9102")
+    );
+    assert!(make_config(&[("METRICS_BIND", "")]).metrics_bind.is_none());
+}
+
+#[test]
 fn the_wal_stream_alert_threshold_defaults_to_256_mib() {
     let config = make_config(&[("BACKUP_ENGINE_MODE", "pg-native")]);
     assert_eq!(config.stream_alert_bytes, 256 * 1024 * 1024);

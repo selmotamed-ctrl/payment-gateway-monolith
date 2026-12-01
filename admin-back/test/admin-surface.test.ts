@@ -1553,6 +1553,7 @@ describe("admin route surface", () => {
     { method: "GET", path: "/api/v1/admin/stats/recent-activity/export?limit=200" },
     { method: "GET", path: "/api/v1/admin/stats/export?period=7d" },
     { method: "POST", path: "/api/v1/admin/stats/export-audit", body: { period: "7d" } },
+    { method: "POST", path: "/api/v1/admin/audit/client-export", body: { surface: "USER_ACCESS_RECORD", entityType: "USER", entityId: "usr_1", format: "XLSX", recordCount: 1 } },
     { method: "POST", path: "/api/v1/admin/users", body: { email: "admin@example.com", fullName: "Admin", role: "FINANCE" } },
     { method: "PATCH", path: "/api/v1/admin/users", body: { userIds: ["usr_1"], role: "SUPPORT" } },
     { method: "PATCH", path: "/api/v1/admin/users/usr_1", body: { fullName: "Admin Two" } },

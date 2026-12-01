@@ -16,28 +16,38 @@
 //!
 //! The refund gateway call is split into [`claim_refund_adjustment`] and
 //! [`finalize_refund_adjustment`] because a refund is three short transactions in the TypeScript:
-//! claim, gateway call with no transaction open, finalize. `pg-gov-exec` owns no gateway engine, so
-//! `execute_adjustment` refuses a REFUND with the exact TypeScript `503 REFUND_ENGINE_UNAVAILABLE`
-//! and the `ADJUSTMENT_EXECUTION` background job drives the two public phases instead.
+//! claim, gateway call with no transaction open, finalize. An `UNKNOWN`/`FAILED` gateway answer
+//! takes [`mark_refund_pending_reconciliation`] instead of the finalize. `pg-gov-exec` owns no
+//! gateway engine, so `execute_adjustment` refuses a REFUND with the exact TypeScript
+//! `503 REFUND_ENGINE_UNAVAILABLE` and the `ADJUSTMENT_EXECUTION` background job drives the public
+//! phases with the process rail engine.
+//!
+//! The cash-out money path lives here too: [`net_commission_before_cashout`] is the one
+//! merchant-direct commission-netting sequence (`AUTO-21`, decision D8) that `executeCashout` and
+//! every other cash-out executor share before a payout — wallet debit lock, the cash-out and
+//! netting shard rows locked in one statement, the balance read under them, then the
+//! `COMMISSION_NETTING` posting keyed `netting:<merchantId>:cashout:<cashoutId>:<receivableAccount>`.
 
 #![forbid(unsafe_code)]
 
-use chrono::NaiveDateTime;
+use std::collections::HashMap;
+
+use chrono::{NaiveDateTime, Utc};
 use pg_domain_ledger::{AccountType, LedgerScenario, LedgerScenarioStage};
 use pg_ledger::{JournalTemplate, PostContext, PostOptions};
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::common::{
-    as_record, money_fixed_4, payload_i64, payload_string, ExecutionInput, GovExecError,
-    GovExecResult,
+    as_record, money_fixed_4, payload_i64, payload_string, AuditContext, ExecutionInput,
+    GovExecError, GovExecResult, SYSTEM_AUTOMATION_EMAIL,
 };
 use crate::support::{
     append_case_event, enqueue_attempt_terminal_outbox, enqueue_outbox, load_attempt,
     merchant_wallet_balance, negative_balance_ceiling, open_keyed_case, open_operator_case,
-    resolve_merchant_wallet_gl_account, write_audit, AttemptSnapshot,
+    resolve_merchant_wallet_gl_account, write_audit, write_audit_outbox, AttemptSnapshot,
 };
 use crate::templates::{
     build_ledger_template, build_payment_confirmation_template, correction_wallet_template,
@@ -247,6 +257,25 @@ fn post_context(
     }
     if let Some(wallet) = wallet_override {
         context = context.with_account(AccountType::MerchantWallet, wallet);
+    }
+    context
+}
+
+/// The posting context of a refund (`finalizeRefundAdjustment`, `GovernanceExecution.ts:2690-2711`).
+///
+/// A refund of a SUSPENSE settlement must debit the exact account the settlement credited
+/// (`accounts = { SUSPENSE: adjustment.targetGlAccountId }` in the TypeScript), never "the"
+/// suspense account of the currency: resolving by type would leave the credited account funded if
+/// the two ever differ.
+fn refund_post_context(
+    merchant_id: Uuid,
+    currency: &str,
+    wallet_override: Option<Uuid>,
+    suspense_target: Option<Uuid>,
+) -> PostContext {
+    let mut context = post_context(Some(merchant_id), currency, wallet_override);
+    if let Some(suspense) = suspense_target {
+        context = context.with_account(AccountType::Suspense, suspense);
     }
     context
 }
@@ -1039,6 +1068,73 @@ pub async fn claim_refund_adjustment(
     })))
 }
 
+/// Phase 2b of an approved refund: the gateway may or may not have moved the money.
+///
+/// Port of `executeRefundAdjustment` (`GovernanceExecution.ts:2776-2813`). The adjustment stays
+/// `EXECUTING` (it still counts against the refundable amount), the attempt is re-checked soon and
+/// `ADJUSTMENT_REFUND_PENDING_RECONCILIATION` records the gateway answer. Reconciliation (the
+/// `REFUND_INQUIRY` job, or the platform monitor when it is not enqueued) later books or rejects it
+/// through [`finalize_refund_adjustment`] / [`crate::refund_inquiry`].
+///
+/// Nothing is booked here: a refund the gateway did not confirm is never posted.
+#[allow(clippy::too_many_arguments)]
+pub async fn mark_refund_pending_reconciliation(
+    connection: &mut PgConnection,
+    input: &ExecutionInput<'_>,
+    adjustment_id: Uuid,
+    attempt_id: Uuid,
+    amount: Decimal,
+    gateway_status: &str,
+    approval_request_id: Option<Uuid>,
+    reconciliation_scheduled: bool,
+) -> Result<GovExecResult, GovExecError> {
+    // The TypeScript re-reads the adjustment and only records the marker while it is still
+    // EXECUTING (`:2781-2784`): a refund that settled elsewhere meanwhile is left alone.
+    if let Some(current) = load_adjustment(connection, adjustment_id).await? {
+        if current.state == "EXECUTING" {
+            if !reconciliation_scheduled {
+                // No reconciliation scheduler: poll the attempt in a minute (`:2785-2790`).
+                sqlx::query(
+                    "UPDATE payment_attempts SET next_check_at = $2, updated_at = $3
+                      WHERE id = $1::uuid",
+                )
+                .bind(attempt_id)
+                .bind((input.now + chrono::Duration::minutes(1)).naive_utc())
+                .bind(input.now.naive_utc())
+                .execute(&mut *connection)
+                .await?;
+            }
+            write_audit(
+                connection,
+                input,
+                "ADJUSTMENT_REFUND_PENDING_RECONCILIATION",
+                "ADJUSTMENT",
+                &current.id.to_string(),
+                json!({}),
+                json!({
+                    "state": "EXECUTING",
+                    "gatewayStatus": gateway_status,
+                    "attemptId": attempt_id.to_string(),
+                    "amount": money_fixed_4(amount),
+                }),
+                approval_request_id,
+            )
+            .await?;
+        }
+    }
+    let reason = if gateway_status.eq_ignore_ascii_case("FAILED") {
+        "REFUND_GATEWAY_FAILED"
+    } else {
+        "REFUND_GATEWAY_UNKNOWN"
+    };
+    Ok(GovExecResult {
+        status: Some(crate::common::GovernanceOutcome::Held),
+        reason: Some(reason.to_owned()),
+        entity_id: Some(adjustment_id.to_string()),
+        ..GovExecResult::default()
+    })
+}
+
 /// Phase 3 of an approved refund: re-read, post the refund journal, mark `EXECUTED` and audit.
 pub async fn finalize_refund_adjustment(
     connection: &mut PgConnection,
@@ -1056,6 +1152,18 @@ pub async fn finalize_refund_adjustment(
         Some(input.approval_id()),
     )
     .await
+}
+
+/// A merchant-direct refund with nothing to reverse has an empty template by design
+/// (`MERCHANT_DIRECT_ZERO_COMMISSION`, `GovernanceExecution.ts:2702-2711`).
+fn empty_refund_template_by_design(
+    scenario: LedgerScenario,
+    stage: Option<LedgerScenarioStage>,
+    commission: Decimal,
+) -> bool {
+    scenario == LedgerScenario::MerchantDirectConfirmation
+        && stage == Some(LedgerScenarioStage::Refund)
+        && commission.is_zero()
 }
 
 /// The same phase 3 without an approval: the AUTO-20 reconciliation path books a refund the gateway
@@ -1133,8 +1241,20 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
         &currency,
     ) {
         Ok(template) => Some(template),
-        // A merchant-direct refund with no commission to reverse moves nothing.
-        Err(error) if error.code == "INVALID_JOURNAL_TEMPLATE" => None,
+        // The one documented empty template: a merchant-direct refund with no commission to
+        // reverse moves nothing on the ledger (the merchant refunds the payer from their own
+        // gateway account). Any other `INVALID_JOURNAL_TEMPLATE` is a real defect and must fail
+        // the finalize instead of silently marking the refund EXECUTED without a posting.
+        Err(error)
+            if error.code == "INVALID_JOURNAL_TEMPLATE"
+                && empty_refund_template_by_design(
+                    template_scenario,
+                    template_stage,
+                    commission,
+                ) =>
+        {
+            None
+        }
         Err(error) => return Err(error),
     };
     if let Some(template) = template.as_mut() {
@@ -1159,7 +1279,9 @@ pub(crate) async fn finalize_refund_adjustment_with_approval(
                     .await?,
                 ),
             };
-            let context = post_context(Some(merchant_id), &currency, wallet);
+            // A SUSPENSE refund targets the settlement's own suspense account (`accounts.SUSPENSE`).
+            let suspense_target = from_suspense.then_some(adjustment.target_gl_account_id);
+            let context = refund_post_context(merchant_id, &currency, wallet, suspense_target);
             Some(post_template(connection, template, context).await?)
         }
     };
@@ -1334,6 +1456,612 @@ pub async fn reject_adjustment_on(
     )
     .await?;
     Ok(reversal_journal_entry_id)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Merchant-direct commission netting at cash-out (AUTO-21, decision D8)
+// ---------------------------------------------------------------------------------------------
+
+/// `OPEN_CASHOUT_STATES` (`lib/cashoutBalance.ts:14`): cash-outs that already reserve the balance.
+pub const OPEN_CASHOUT_STATES: [&str; 2] = ["PENDING", "PROCESSING"];
+
+/// `nettingRefPrefix` (`engine/ledger/commissionNetting.ts:30`).
+#[must_use]
+pub fn netting_ref_prefix(merchant_id: Uuid) -> String {
+    format!("netting:{merchant_id}:")
+}
+
+/// `nettingRefId` (`engine/ledger/commissionNetting.ts:32`): one entry per merchant, run and
+/// receivable account, so a repeated run of the same day (or the same cash-out) never nets twice.
+#[must_use]
+pub fn netting_ref_id(merchant_id: Uuid, run_key: &str, receivable_account_id: Uuid) -> String {
+    format!(
+        "{}{run_key}:{receivable_account_id}",
+        netting_ref_prefix(merchant_id)
+    )
+}
+
+/// `computeNettingAmount` (`engine/ledger/commissionNetting.ts:38`):
+/// `min(receivable, max(0, wallet balance - open cash-outs))`, 4 dp, never negative.
+#[must_use]
+pub fn compute_netting_amount(
+    receivable: Decimal,
+    wallet_balance: Decimal,
+    open_cashouts: Decimal,
+) -> Decimal {
+    if receivable <= Decimal::ZERO {
+        return Decimal::ZERO;
+    }
+    let available = (wallet_balance - open_cashouts).max(Decimal::ZERO);
+    receivable
+        .min(available)
+        .round_dp_with_strategy(4, RoundingStrategy::ToZero)
+}
+
+/// The netting decision for one receivable bucket (`commissionNetting.ts:233-244`): the bucket
+/// still owes something, it is in the cash-out's currency, and this run key has not netted it yet.
+///
+/// The merchant's `commissionReceivableCeiling` is deliberately not consulted. The ceiling pauses
+/// new merchant-direct attempts in the attempt guard (`pg-guard` → `CEILING_EXCEEDED_PAUSE`); a
+/// collection at cash-out time must still take whatever the wallet can cover, otherwise a merchant
+/// above the ceiling could never settle the receivable it owes.
+#[must_use]
+pub fn netting_is_due(
+    requested_currency: &str,
+    bucket_currency: &str,
+    receivable: Decimal,
+    already_posted: bool,
+) -> bool {
+    !already_posted
+        && receivable > Decimal::ZERO
+        && bucket_currency.trim() == requested_currency.trim()
+}
+
+/// The receivable movement attribution of `commissionNetting.ts:307-335`, scoped to one merchant
+/// (`$1`) and one currency (`$2`).
+///
+/// `COMMISSION_RECEIVABLE` is debit-natural: a recognition (debit) adds to the receivable, a netting
+/// or a refund reversal (credit) subtracts. Recognitions are attributed through the attempt the
+/// journal entry names; refund reversals through the adjustment's source attempt; merchant-level
+/// netting entries through the `netting:<merchantId>:` ref prefix.
+const RECEIVABLE_MOVEMENT_SQL: &str = "\
+WITH movement AS ( \
+  SELECT jl.gl_account_id AS account_id, a.currency::text AS currency, \
+         CASE WHEN jl.direction = 'DEBIT' THEN jl.amount ELSE -jl.amount END AS delta \
+    FROM journal_lines jl \
+    INNER JOIN gl_accounts a ON a.id = jl.gl_account_id \
+    INNER JOIN journal_entries je ON je.id = jl.entry_id \
+    INNER JOIN payment_attempts pa ON je.ref_id = pa.id::text \
+   WHERE a.account_type = 'COMMISSION_RECEIVABLE' \
+     AND je.ref_type IN ('PAYMENT_ATTEMPT', 'COMMISSION_NETTING') \
+     AND pa.merchant_id = $1::uuid \
+  UNION ALL \
+  SELECT jl.gl_account_id, a.currency::text, \
+         CASE WHEN jl.direction = 'DEBIT' THEN jl.amount ELSE -jl.amount END \
+    FROM journal_lines jl \
+    INNER JOIN gl_accounts a ON a.id = jl.gl_account_id \
+    INNER JOIN journal_entries je ON je.id = jl.entry_id AND je.ref_type = 'ADJUSTMENT' \
+    INNER JOIN adjustments adj ON je.ref_id = adj.id::text \
+    INNER JOIN payment_attempts pa ON pa.id = adj.source_attempt_id \
+   WHERE a.account_type = 'COMMISSION_RECEIVABLE' AND pa.merchant_id = $1::uuid \
+  UNION ALL \
+  SELECT jl.gl_account_id, a.currency::text, \
+         CASE WHEN jl.direction = 'DEBIT' THEN jl.amount ELSE -jl.amount END \
+    FROM journal_entries je \
+    INNER JOIN journal_lines jl ON jl.entry_id = je.id \
+    INNER JOIN gl_accounts a ON a.id = jl.gl_account_id \
+   WHERE je.ref_type = 'COMMISSION_NETTING' \
+     AND a.account_type = 'COMMISSION_RECEIVABLE' \
+     AND starts_with(je.ref_id, 'netting:' || $1::text || ':') \
+) \
+SELECT account_id, currency, SUM(delta)::text AS receivable \
+  FROM movement \
+ WHERE ($2::text IS NULL OR trim(currency) = $2::text) \
+ GROUP BY account_id, currency \
+ ORDER BY account_id";
+
+/// One receivable account of a merchant.
+#[derive(Debug, Clone)]
+struct ReceivableBucket {
+    account_id: Uuid,
+    currency: String,
+    receivable: Decimal,
+}
+
+/// A decimal read from a `::text` projection; an unparseable value reads zero.
+fn decimal_text(value: &str) -> Decimal {
+    use std::str::FromStr;
+    Decimal::from_str(value.trim()).unwrap_or_default()
+}
+
+async fn receivable_buckets(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    currency: Option<&str>,
+) -> Result<Vec<ReceivableBucket>, GovExecError> {
+    let rows = sqlx::query(RECEIVABLE_MOVEMENT_SQL)
+        .bind(merchant_id)
+        .bind(currency)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut buckets = Vec::with_capacity(rows.len());
+    for row in &rows {
+        buckets.push(ReceivableBucket {
+            account_id: row.try_get("account_id")?,
+            currency: row.try_get("currency")?,
+            receivable: decimal_text(&row.try_get::<String, _>("receivable")?),
+        });
+    }
+    Ok(buckets)
+}
+
+/// `merchantReceivable` (`engine/ledger/commissionNetting.ts:377-387`): the receivable of one
+/// merchant, optionally for one currency (what the PAUSE guard compares with the ceiling).
+pub async fn merchant_receivable(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    currency: Option<&str>,
+) -> Result<Decimal, GovExecError> {
+    let buckets = receivable_buckets(connection, merchant_id, currency).await?;
+    Ok(buckets.iter().map(|bucket| bucket.receivable).sum())
+}
+
+async fn receivable_for_account(
+    connection: &mut PgConnection,
+    merchant_id: Uuid,
+    receivable_account_id: Uuid,
+    currency: &str,
+) -> Result<Decimal, GovExecError> {
+    let buckets = receivable_buckets(connection, merchant_id, Some(currency)).await?;
+    Ok(buckets
+        .into_iter()
+        .find(|bucket| bucket.account_id == receivable_account_id)
+        .map_or(Decimal::ZERO, |bucket| bucket.receivable))
+}
+
+/// `openCashoutTotal` (`lib/cashoutBalance.ts:62-70`): the reserved amount of a wallet.
+async fn open_cashouts(
+    connection: &mut PgConnection,
+    wallet_id: Uuid,
+) -> Result<Decimal, GovExecError> {
+    let states: Vec<String> = OPEN_CASHOUT_STATES
+        .iter()
+        .map(|state| (*state).to_owned())
+        .collect();
+    let value: String = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount), 0)::text FROM cashout_requests \
+          WHERE wallet_id = $1::uuid AND state::text = ANY($2::text[])",
+    )
+    .bind(wallet_id)
+    .bind(states)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(decimal_text(&value))
+}
+
+async fn netting_entry_exists(
+    connection: &mut PgConnection,
+    ref_id: &str,
+) -> Result<bool, GovExecError> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM journal_entries \
+          WHERE ref_type = 'COMMISSION_NETTING'::\"JournalRefType\" AND ref_id = $1 LIMIT 1",
+    )
+    .bind(ref_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(id.is_some())
+}
+
+/// `ensureLedgerSystemActor` (`engine/ledger/ledgerAlerts.ts:67-91`): the canonical disabled system
+/// user, found (and created) by its e-mail so the database assigns the UUID.
+async fn ensure_system_actor(connection: &mut PgConnection) -> Result<Uuid, GovExecError> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
+        .bind(SYSTEM_AUTOMATION_EMAIL)
+        .fetch_optional(&mut *connection)
+        .await?
+    {
+        return Ok(id);
+    }
+    sqlx::query(
+        "INSERT INTO users (id, created_at, updated_at, email, role, authorities_map, app_scope_ids,
+                            is_maker, is_checker, mfa_required, status)
+         VALUES ($1, now(), now(), $2, 'OPERATOR', '{}'::jsonb, '[]'::jsonb, false, false, false,
+                 'DISABLED')
+         ON CONFLICT (email) DO NOTHING",
+    )
+    .bind(pg_types::new_v7())
+    .bind(SYSTEM_AUTOMATION_EMAIL)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
+        .bind(SYSTEM_AUTOMATION_EMAIL)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(GovExecError::from)
+}
+
+/// `writeSystemAudit` (`engine/ledger/ledgerAlerts.ts:94-112`): one `audit_log` row as the system
+/// actor, mirrored to the transactional audit outbox when a dedicated audit database exists.
+#[allow(clippy::too_many_arguments)]
+async fn write_system_audit(
+    connection: &mut PgConnection,
+    audit_outbox_enabled: bool,
+    merchant_id: Option<Uuid>,
+    action: &str,
+    entity_type: &str,
+    entity_id: &str,
+    before_json: Value,
+    after_json: Value,
+) -> Result<(), GovExecError> {
+    let actor_id = ensure_system_actor(connection).await?;
+    let id = pg_types::new_v7();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO audit_log (id, created_at, updated_at, actor_id, role, action, entity_type,
+                                entity_id, before_json, after_json, approval_request_id)
+         VALUES ($1::uuid, $2, $3, $4::uuid, 'SYSTEM', $5, $6, $7, $8::jsonb, $9::jsonb, NULL)",
+    )
+    .bind(id)
+    .bind(now.naive_utc())
+    .bind(now.naive_utc())
+    .bind(actor_id)
+    .bind(action)
+    .bind(entity_type)
+    .bind(entity_id)
+    .bind(before_json.clone())
+    .bind(after_json.clone())
+    .execute(&mut *connection)
+    .await?;
+    if audit_outbox_enabled {
+        let audit = AuditContext {
+            audit_outbox_enabled,
+            merchant_id,
+            email: None,
+            request_id: None,
+            client_ip: None,
+            user_agent: None,
+        };
+        write_audit_outbox(
+            connection,
+            id,
+            actor_id,
+            "SYSTEM",
+            &audit,
+            action,
+            entity_type,
+            entity_id,
+            before_json,
+            after_json,
+            None,
+            now,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// One receivable account of a prepared cash-out netting.
+#[derive(Debug, Clone)]
+struct PendingNetting {
+    ref_id: String,
+    receivable_account_id: Uuid,
+    receivable: Decimal,
+}
+
+/// `CashoutNettingInput` (`engine/ledger/commissionNetting.ts:201-207`).
+#[derive(Debug, Clone)]
+pub struct CashoutNettingInput {
+    pub merchant_id: Uuid,
+    pub wallet_id: Uuid,
+    pub wallet_gl_account_id: Uuid,
+    pub currency: String,
+    pub cashout_id: Uuid,
+}
+
+/// `PreparedCashoutNetting` (`engine/ledger/commissionNetting.ts:209-217`).
+///
+/// The netting postings must be locked together with the cash-out's, before the wallet balance is
+/// read; [`PreparedCashoutNetting::apply`] then nets with that balance under the lock. The
+/// receivable is read again inside `apply` because another netting run (the daily worker or a
+/// concurrent cash-out) may have collected part of it while this one waited.
+#[derive(Debug, Clone)]
+pub struct PreparedCashoutNetting {
+    merchant_id: Uuid,
+    wallet_id: Uuid,
+    wallet_gl_account_id: Uuid,
+    currency: String,
+    cashout_id: Uuid,
+    dry_run: bool,
+    audit_outbox_enabled: bool,
+    pending: Vec<PendingNetting>,
+}
+
+impl PreparedCashoutNetting {
+    /// The netting postings whose shard rows must be locked in the same statement as the cash-out's
+    /// (`lockTemplates`).
+    pub fn lock_postings(&self) -> Result<Vec<(JournalTemplate, PostContext)>, GovExecError> {
+        let mut postings = Vec::with_capacity(self.pending.len());
+        for item in &self.pending {
+            postings.push((
+                self.netting_template(item, item.receivable)?,
+                self.netting_context(item.receivable_account_id),
+            ));
+        }
+        Ok(postings)
+    }
+
+    /// The receivable this preparation saw before the wallet lock (diagnostics only).
+    #[must_use]
+    pub fn receivable_total(&self) -> Decimal {
+        self.pending.iter().map(|item| item.receivable).sum()
+    }
+
+    /// `apply` (`engine/ledger/commissionNetting.ts:248-292`): nets with the wallet balance read
+    /// under the wallet lock and returns the amount netted.
+    pub async fn apply(
+        &self,
+        connection: &mut PgConnection,
+        wallet_balance: Decimal,
+    ) -> Result<Decimal, GovExecError> {
+        let open = open_cashouts(connection, self.wallet_id).await?;
+        let mut available = (wallet_balance - open).max(Decimal::ZERO);
+        let mut netted = Decimal::ZERO;
+        let run_key = format!("cashout:{}", self.cashout_id);
+        for item in &self.pending {
+            let fresh = receivable_for_account(
+                connection,
+                self.merchant_id,
+                item.receivable_account_id,
+                &self.currency,
+            )
+            .await?;
+            if fresh <= Decimal::ZERO {
+                continue;
+            }
+            let amount = compute_netting_amount(fresh, available, Decimal::ZERO);
+            if amount <= Decimal::ZERO {
+                break;
+            }
+            let details = json!({
+                "trigger": "CASHOUT",
+                "runKey": run_key,
+                "cashoutId": self.cashout_id.to_string(),
+                "currency": self.currency,
+                "receivableAccountId": item.receivable_account_id.to_string(),
+                "walletId": self.wallet_id.to_string(),
+                "receivable": money_fixed_4(fresh),
+                "walletBalance": money_fixed_4(wallet_balance),
+                "openCashouts": money_fixed_4(open),
+                "amount": money_fixed_4(amount),
+                "remainder": money_fixed_4(fresh - amount),
+            });
+            if self.dry_run {
+                let after = with_fields(details, json!({ "dryRun": true }));
+                write_system_audit(
+                    connection,
+                    self.audit_outbox_enabled,
+                    Some(self.merchant_id),
+                    "COMMISSION_NETTING_PROPOSED",
+                    "MERCHANT",
+                    &self.merchant_id.to_string(),
+                    json!({}),
+                    after,
+                )
+                .await?;
+                available -= amount;
+                continue;
+            }
+            let template = self.netting_template(item, amount)?;
+            let posted = pg_ledger::post_entry(
+                connection,
+                &template,
+                &PostOptions::from_env(self.netting_context(item.receivable_account_id))?,
+            )
+            .await?;
+            if !posted.created {
+                continue;
+            }
+            let after = with_fields(
+                details,
+                json!({ "journalEntryId": posted.entry.id.to_string() }),
+            );
+            write_system_audit(
+                connection,
+                self.audit_outbox_enabled,
+                Some(self.merchant_id),
+                "COMMISSION_NETTED",
+                "MERCHANT",
+                &self.merchant_id.to_string(),
+                json!({ "receivable": money_fixed_4(fresh) }),
+                after,
+            )
+            .await?;
+            available -= amount;
+            netted += amount;
+        }
+        Ok(netted)
+    }
+
+    /// `nettingTemplate` (`engine/ledger/commissionNetting.ts:106-110`): the NETTING stage of
+    /// `MERCHANT_DIRECT_CONFIRMATION` (`Dr MERCHANT_WALLET / Cr COMMISSION_RECEIVABLE`).
+    fn netting_template(
+        &self,
+        item: &PendingNetting,
+        amount: Decimal,
+    ) -> Result<JournalTemplate, GovExecError> {
+        let mut template = build_ledger_template(
+            LedgerScenario::MerchantDirectConfirmation,
+            &TemplateInput {
+                amount,
+                commission_amount: Some(amount),
+                merchant_amount: Some(amount),
+                stage: Some(LedgerScenarioStage::Netting),
+                ..TemplateInput::default()
+            },
+            &self.currency,
+        )?;
+        template.ref_id = item.ref_id.clone();
+        Ok(template)
+    }
+
+    /// `nettingContext` (`engine/ledger/commissionNetting.ts:112-116`).
+    fn netting_context(&self, receivable_account_id: Uuid) -> PostContext {
+        let mut accounts = HashMap::new();
+        accounts.insert(AccountType::MerchantWallet, self.wallet_gl_account_id);
+        accounts.insert(AccountType::CommissionReceivable, receivable_account_id);
+        PostContext {
+            accounts,
+            merchant_id: Some(self.merchant_id.to_string()),
+            gateway_id: None,
+            credential_set_id: None,
+            env: None,
+            currency: Some(self.currency.clone()),
+        }
+    }
+}
+
+/// `createCashoutCommissionNetting(...).prepare` (`engine/ledger/commissionNetting.ts:231-246`).
+///
+/// Returns `None` when the merchant owes nothing in `currency` or every netting of this cash-out is
+/// already posted. `dry_run` audits `COMMISSION_NETTING_PROPOSED` instead of posting, exactly like
+/// `COMMISSION_NETTING_DRY_RUN` (default `true` in TypeScript).
+pub async fn prepare_cashout_netting(
+    connection: &mut PgConnection,
+    input: &CashoutNettingInput,
+    dry_run: bool,
+    audit_outbox_enabled: bool,
+) -> Result<Option<PreparedCashoutNetting>, GovExecError> {
+    let run_key = format!("cashout:{}", input.cashout_id);
+    let buckets =
+        receivable_buckets(connection, input.merchant_id, Some(input.currency.as_str())).await?;
+    let mut pending = Vec::new();
+    for bucket in buckets {
+        let ref_id = netting_ref_id(input.merchant_id, &run_key, bucket.account_id);
+        let already_posted = netting_entry_exists(connection, &ref_id).await?;
+        if !netting_is_due(
+            &input.currency,
+            &bucket.currency,
+            bucket.receivable,
+            already_posted,
+        ) {
+            continue;
+        }
+        pending.push(PendingNetting {
+            ref_id,
+            receivable_account_id: bucket.account_id,
+            receivable: bucket.receivable,
+        });
+    }
+    if pending.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PreparedCashoutNetting {
+        merchant_id: input.merchant_id,
+        wallet_id: input.wallet_id,
+        wallet_gl_account_id: input.wallet_gl_account_id,
+        currency: input.currency.clone(),
+        cashout_id: input.cashout_id,
+        dry_run,
+        audit_outbox_enabled,
+        pending,
+    }))
+}
+
+/// The result of [`net_commission_before_cashout`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CashoutNettingOutcome {
+    /// The wallet ledger balance read under the debit lock, before the netting (credit positive).
+    pub wallet_balance: Decimal,
+    /// The amount collected from the merchant-direct commission receivable. Zero when nothing was
+    /// owed, the wallet had no balance the open cash-outs do not reserve, or the run is a dry run.
+    pub netted: Decimal,
+    /// The receivable the preparation saw before the wallet lock (diagnostics only).
+    pub receivable_before: Decimal,
+    /// `true` when the netting only audited `COMMISSION_NETTING_PROPOSED` and posted nothing.
+    pub dry_run: bool,
+}
+
+impl CashoutNettingOutcome {
+    /// What the wallet still holds once the netting has collected: what the payout may spend
+    /// without touching an open cash-out's reservation (`balance.minus(netted)` in `executeCashout`).
+    #[must_use]
+    pub fn available_after_netting(&self) -> Decimal {
+        self.wallet_balance - self.netted
+    }
+}
+
+/// Lock the wallet, read its balance and net the merchant-direct commission receivable before a
+/// cash-out payout (`executeCashout` `GovernanceExecution.ts:3386-3436` plus
+/// `createCashoutCommissionNetting(...).prepare/apply` `commissionNetting.ts:231-292`).
+///
+/// This is the ONE netting-before-cash-out sequence, so the admin process route and any other
+/// cash-out executor (the sandbox path) share exactly the TypeScript order:
+///
+/// 1. prepare the netting **unlocked**: which receivable accounts still owe, and which
+///    `netting:<merchantId>:cashout:<cashoutId>:<accountId>` keys this run has already posted;
+/// 2. take the wallet debit advisory lock (`pg_ledger::acquire_wallet_advisory_lock`);
+/// 3. lock, in ONE statement and the global `(account, shard)` order, the shard rows of the cash-out
+///    posting AND every netting posting (`lock_shards_for_many`), so a confirmation/refund cannot
+///    slip between the check and the debits;
+/// 4. read the wallet balance under those locks;
+/// 5. net with that balance, protecting the open cash-outs that already reserve it (the cash-out
+///    being approved is `PROCESSING` and therefore among them).
+///
+/// The caller's transaction must already have claimed the cash-out (`PROCESSING`) and must post the
+/// payout only after this returns, because the netting and the payout share the locks and commit
+/// together. `enabled = false` reproduces the pre-netting behaviour (lock + balance only), and
+/// `dry_run = true` only audits `COMMISSION_NETTING_PROPOSED` (`COMMISSION_NETTING_DRY_RUN`, the TS
+/// default).
+pub async fn net_commission_before_cashout(
+    connection: &mut PgConnection,
+    cashout_posting: (&JournalTemplate, &PostContext),
+    input: &CashoutNettingInput,
+    enabled: bool,
+    dry_run: bool,
+    audit_outbox_enabled: bool,
+) -> Result<CashoutNettingOutcome, GovExecError> {
+    let prepared = if enabled {
+        prepare_cashout_netting(connection, input, dry_run, audit_outbox_enabled).await?
+    } else {
+        None
+    };
+    let netting_postings = match &prepared {
+        Some(plan) => plan.lock_postings()?,
+        None => Vec::new(),
+    };
+    pg_ledger::acquire_wallet_advisory_lock(connection, input.wallet_gl_account_id).await?;
+    let mut postings: Vec<(&JournalTemplate, &PostContext)> =
+        Vec::with_capacity(1 + netting_postings.len());
+    postings.push(cashout_posting);
+    for (template, context) in &netting_postings {
+        postings.push((template, context));
+    }
+    pg_ledger::lock_shards_for_many(connection, &postings, None).await?;
+    let wallet_balance =
+        pg_ledger::wallet_ledger_balance(connection, input.wallet_gl_account_id).await?;
+    let mut outcome = CashoutNettingOutcome {
+        wallet_balance,
+        netted: Decimal::ZERO,
+        receivable_before: Decimal::ZERO,
+        dry_run,
+    };
+    if let Some(plan) = &prepared {
+        outcome.receivable_before = plan.receivable_total();
+        outcome.netted = plan.apply(connection, wallet_balance).await?;
+    }
+    Ok(outcome)
+}
+
+/// `{ ...details, ...extra }` (a small local helper so the audit payload keeps the TypeScript key
+/// order).
+fn with_fields(mut value: Value, extra: Value) -> Value {
+    if let (Some(target), Some(source)) = (value.as_object_mut(), extra.as_object()) {
+        for (key, entry) in source {
+            target.insert(key.clone(), entry.clone());
+        }
+    }
+    value
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3125,5 +3853,221 @@ mod tests {
         assert!(OPERATOR_CASE_SUCCESS_STATUSES.contains(&"FAILED"));
         assert!(!OPERATOR_CASE_CLOSEABLE_STATUSES.contains(&"CREATED"));
         assert_eq!(OPERATOR_CASE_RELEASE_STATUSES, &["UNKNOWN", "VERIFYING"]);
+    }
+
+    #[test]
+    fn a_suspense_refund_targets_the_settlement_suspense_account() {
+        let merchant = Uuid::parse_str("0190a5c4-0000-7000-8000-000000000001").expect("merchant");
+        let suspense = Uuid::parse_str("0190a5c4-0000-7000-8000-0000000000aa").expect("suspense");
+        let wallet = Uuid::parse_str("0190a5c4-0000-7000-8000-0000000000bb").expect("wallet");
+
+        // A SUSPENSE refund overrides the suspense leg and never a merchant wallet.
+        let context = refund_post_context(merchant, "LYD", None, Some(suspense));
+        assert_eq!(
+            context.accounts.get(&AccountType::Suspense),
+            Some(&suspense)
+        );
+        assert!(!context.accounts.contains_key(&AccountType::MerchantWallet));
+
+        // A wallet-target refund carries the explicit wallet and no suspense override.
+        let context = refund_post_context(merchant, "LYD", Some(wallet), None);
+        assert_eq!(
+            context.accounts.get(&AccountType::MerchantWallet),
+            Some(&wallet)
+        );
+        assert!(!context.accounts.contains_key(&AccountType::Suspense));
+    }
+
+    fn dec(raw: &str) -> Decimal {
+        use std::str::FromStr;
+        Decimal::from_str(raw).expect("test decimal")
+    }
+
+    #[test]
+    fn only_the_merchant_direct_zero_commission_refund_has_an_empty_template() {
+        assert!(empty_refund_template_by_design(
+            LedgerScenario::MerchantDirectConfirmation,
+            Some(LedgerScenarioStage::Refund),
+            Decimal::ZERO
+        ));
+        // A commission reversal has lines, so the template must never be skipped.
+        assert!(!empty_refund_template_by_design(
+            LedgerScenario::MerchantDirectConfirmation,
+            Some(LedgerScenarioStage::Refund),
+            dec("0.0300")
+        ));
+        assert!(!empty_refund_template_by_design(
+            LedgerScenario::MerchantDirectConfirmation,
+            Some(LedgerScenarioStage::Netting),
+            Decimal::ZERO
+        ));
+        assert!(!empty_refund_template_by_design(
+            LedgerScenario::FullRefund,
+            None,
+            Decimal::ZERO
+        ));
+        assert!(!empty_refund_template_by_design(
+            LedgerScenario::InternalRefund,
+            None,
+            Decimal::ZERO
+        ));
+
+        // The real builder still reports the empty template; the finalizer only tolerates it for
+        // the documented merchant-direct zero-commission refund.
+        let error = build_ledger_template(
+            LedgerScenario::MerchantDirectConfirmation,
+            &TemplateInput {
+                amount: dec("10"),
+                commission_amount: Some(Decimal::ZERO),
+                merchant_amount: Some(dec("10")),
+                stage: Some(LedgerScenarioStage::Refund),
+                ..TemplateInput::default()
+            },
+            "LYD",
+        )
+        .expect_err("the empty merchant-direct refund template");
+        assert_eq!(error.code, "INVALID_JOURNAL_TEMPLATE");
+
+        // With a commission the same scenario builds a two-line template.
+        let template = build_ledger_template(
+            LedgerScenario::MerchantDirectConfirmation,
+            &TemplateInput {
+                amount: dec("10"),
+                commission_amount: Some(dec("0.3000")),
+                merchant_amount: Some(dec("9.7000")),
+                stage: Some(LedgerScenarioStage::Refund),
+                ..TemplateInput::default()
+            },
+            "LYD",
+        )
+        .expect("commission reversal template");
+        assert_eq!(template.lines.len(), 2);
+    }
+
+    #[test]
+    fn a_zero_amount_refund_template_is_not_the_documented_empty_one() {
+        // `build_ledger_template` also answers INVALID_JOURNAL_TEMPLATE for a non-empty scenario
+        // when the template has no line; the finalizer must not treat that as "no posting".
+        let error = build_ledger_template(
+            LedgerScenario::MerchantDirectConfirmation,
+            &TemplateInput {
+                amount: dec("10"),
+                commission_amount: Some(Decimal::ZERO),
+                merchant_amount: Some(dec("10")),
+                stage: Some(LedgerScenarioStage::Confirm),
+                ..TemplateInput::default()
+            },
+            "LYD",
+        )
+        .expect_err("a confirmation without commission");
+        assert_eq!(error.code, "INVALID_JOURNAL_TEMPLATE");
+        assert!(!empty_refund_template_by_design(
+            LedgerScenario::MerchantDirectConfirmation,
+            Some(LedgerScenarioStage::Confirm),
+            Decimal::ZERO
+        ));
+    }
+
+    #[test]
+    fn netting_amount_is_the_typescript_formula() {
+        // min(receivable, max(0, wallet - open cash-outs)), truncated to 4 dp, never negative.
+        assert_eq!(
+            compute_netting_amount(dec("10"), dec("125"), dec("0")),
+            dec("10")
+        );
+        assert_eq!(
+            compute_netting_amount(dec("500"), dec("125"), dec("100")),
+            dec("25")
+        );
+        assert_eq!(
+            compute_netting_amount(dec("500"), dec("100"), dec("125")),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            compute_netting_amount(dec("0"), dec("100"), dec("0")),
+            Decimal::ZERO
+        );
+        // Rounds DOWN to the money scale, so a fractional receivable can never over-collect.
+        assert_eq!(
+            compute_netting_amount(dec("1.23456"), dec("100"), dec("0")),
+            dec("1.2345")
+        );
+    }
+
+    #[test]
+    fn netting_ref_ids_are_merchant_and_run_scoped() {
+        let merchant = Uuid::parse_str("0190a5c4-0000-7000-8000-000000000001").expect("merchant");
+        let account = Uuid::parse_str("0190a5c4-0000-7000-8000-0000000000aa").expect("account");
+        assert_eq!(netting_ref_prefix(merchant), format!("netting:{merchant}:"));
+        assert_eq!(
+            netting_ref_id(merchant, "cashout:c1", account),
+            format!("netting:{merchant}:cashout:c1:{account}")
+        );
+        // A different run key (the daily run) is a different idempotency key.
+        assert_ne!(
+            netting_ref_id(merchant, "cashout:c1", account),
+            netting_ref_id(merchant, "daily:2026-11-30", account)
+        );
+        assert_eq!(OPEN_CASHOUT_STATES, ["PENDING", "PROCESSING"]);
+    }
+
+    #[test]
+    fn netting_decision_needs_a_positive_receivable() {
+        // Nothing owed: no candidate, even when the wallet has money and nothing is reserved.
+        assert!(!netting_is_due("LYD", "LYD", Decimal::ZERO, false));
+        // A negative bucket (a refund reversal beyond the recognition) is not collected either.
+        assert!(!netting_is_due("LYD", "LYD", dec("-0.5000"), false));
+        assert!(netting_is_due("LYD", "LYD", dec("0.0001"), false));
+    }
+
+    #[test]
+    fn netting_decision_is_per_currency() {
+        // The cash-out of a LYD wallet may only net LYD receivable, even when the same merchant
+        // owes USD on another receivable account.
+        assert!(netting_is_due("LYD", "LYD", dec("10"), false));
+        assert!(netting_is_due("LYD", " LYD ", dec("10"), false));
+        assert!(!netting_is_due("LYD", "USD", dec("10"), false));
+        assert!(!netting_is_due("LYD", "EUR", dec("10"), false));
+    }
+
+    #[test]
+    fn netting_decision_is_idempotent_per_cashout_run() {
+        // `netting:<merchantId>:cashout:<cashoutId>:<accountId>` already posted: never net twice.
+        assert!(!netting_is_due("LYD", "LYD", dec("10"), true));
+    }
+
+    #[test]
+    fn netting_decision_collects_above_the_receivable_ceiling() {
+        // The ceiling pauses new merchant-direct attempts in pg-guard; it must not stop a
+        // collection. A receivable far above any ceiling still nets what the wallet can cover.
+        assert_eq!(
+            compute_netting_amount(dec("500"), dec("200"), dec("50")),
+            dec("150")
+        );
+        // ... and never more than the available balance.
+        assert_eq!(
+            compute_netting_amount(dec("500"), dec("200"), dec("200")),
+            Decimal::ZERO
+        );
+    }
+
+    #[test]
+    fn cashout_netting_outcome_reports_the_available_balance() {
+        let outcome = CashoutNettingOutcome {
+            wallet_balance: dec("100"),
+            netted: dec("10"),
+            receivable_before: dec("10"),
+            dry_run: false,
+        };
+        assert_eq!(outcome.available_after_netting(), dec("90"));
+        // Nothing netted (nothing owed, no available balance, or a dry run): the payout sees the
+        // whole balance.
+        let untouched = CashoutNettingOutcome {
+            wallet_balance: dec("100"),
+            netted: Decimal::ZERO,
+            receivable_before: Decimal::ZERO,
+            dry_run: true,
+        };
+        assert_eq!(untouched.available_after_netting(), dec("100"));
     }
 }

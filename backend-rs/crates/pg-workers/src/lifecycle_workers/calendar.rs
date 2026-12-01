@@ -5,9 +5,9 @@
 //! clock time in `Africa/Tripoli` (UTC+2, no daylight saving), resolved through
 //! [`crate::cron`] so this module and the cron evaluator agree on the offset.
 //!
-//! The TS module formats instants with `Intl.DateTimeFormat` in the configured zone. `chrono-tz` is
-//! not a dependency of `pg-workers`, so the port uses the fixed Tripoli offset and refuses any other
-//! zone instead of silently choosing a wrong offset (same rule as [`crate::cron`], DEV-078).
+//! The TS module formats instants with `Intl.DateTimeFormat` in the configured zone. This port
+//! resolves any valid IANA zone through `chrono-tz` (DST and historical transitions included) and
+//! refuses an invalid zone, so it matches the TS business calendar (DEV-078).
 
 #![forbid(unsafe_code)]
 
@@ -60,7 +60,7 @@ impl BusinessCalendar {
         self
     }
 
-    /// Rejects a zone whose offset this build cannot resolve (see the module note).
+    /// Rejects an invalid IANA zone.
     pub fn validate(&self) -> Result<(), CronError> {
         time_zone_offset_minutes(&self.time_zone).map(|_| ())
     }
@@ -293,13 +293,21 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_zone_is_refused() {
-        let calendar = BusinessCalendar::default().with_time_zone("Europe/Paris");
-        assert!(calendar.validate().is_err());
+    fn an_invalid_zone_is_refused_and_any_iana_zone_is_accepted() {
+        let paris = BusinessCalendar::default().with_time_zone("Europe/Paris");
+        assert!(paris.validate().is_ok());
         assert!(business_hours_between(
             utc("2026-11-30T08:00:00"),
             utc("2026-11-30T09:00:00"),
-            &calendar
+            &paris
+        )
+        .is_ok());
+        let invalid = BusinessCalendar::default().with_time_zone("Not/AZone");
+        assert!(invalid.validate().is_err());
+        assert!(business_hours_between(
+            utc("2026-11-30T08:00:00"),
+            utc("2026-11-30T09:00:00"),
+            &invalid
         )
         .is_err());
     }

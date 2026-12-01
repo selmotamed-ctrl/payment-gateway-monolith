@@ -1116,7 +1116,6 @@ impl DrillRunner for RestoreDrillRunner {
                 // Shared cluster: the audit database normally came back inside the physical restore;
                 // if it did not, restore the newest logical dump into the same scratch cluster.
                 let mut audit_note = String::new();
-                let mut object_storage_query = true;
                 if !dedicated_audit {
                     let present = self
                         .psql(
@@ -1132,7 +1131,6 @@ impl DrillRunner for RestoreDrillRunner {
                         )
                         .await;
                     if present.code == 0 && present.stdout.trim() != "1" {
-                        object_storage_query = false;
                         let restored = self
                             .deps
                             .engine
@@ -1203,24 +1201,16 @@ impl DrillRunner for RestoreDrillRunner {
                         .clone()
                         .or_else(|| self.deps.engine.repository());
                     if let Some(repository) = repository {
-                        if object_storage_query {
-                            checks.object_storage = Some(
-                                self.object_storage_check(
-                                    &repository,
-                                    &config,
-                                    dedicated_audit,
-                                    core_port,
-                                    audit_port,
-                                )
-                                .await,
-                            );
-                        } else {
-                            checks.object_storage = Some(DrillCheckResult {
-                                ok: true,
-                                detail: "audit database was restored logically; the core schema was not reachable for the object-storage manifest check"
-                                    .to_owned(),
-                            });
-                        }
+                        checks.object_storage = Some(
+                            self.object_storage_check(
+                                &repository,
+                                &config,
+                                dedicated_audit,
+                                core_port,
+                                audit_port,
+                            )
+                            .await,
+                        );
                     } else {
                         checks.object_storage = Some(DrillCheckResult {
                             ok: false,

@@ -44,15 +44,67 @@ pub trait Worker: Send + Sync {
     fn singleton(&self) -> bool {
         false
     }
-    /// Cadence for the next tick. `None` uses [`Worker::interval`].
+    /// The TypeScript `BaseWorker.leaderKey` name (`worker:<ClassName>`).
     ///
-    /// Additive to the TS runtime: the outbox relay backs off while the queue is idle
-    /// (`nextPollDelayMs`, `core-back/lib/storageEngine/outboxWorkers.ts:373`) and shortens the
-    /// delay after a busy drain. Other workers keep the fixed interval.
+    /// The advisory lock is `pgw:worker:<this>`; the TS `PgAdvisoryLeaderElection` uses the worker's
+    /// TypeScript class name, so this MUST be that class name (not the shorter Rust health key) for
+    /// TS and Rust to contend on the same lock while both run (cutover / worker hand-off).
+    /// It defaults to [`Worker::name`], which is already the class name for most workers.
+    fn leader_key(&self) -> &'static str {
+        self.name()
+    }
+    /// Cadence for the next tick. `None` uses a jittered [`Worker::interval`].
+    ///
+    /// The fixed interval is jittered by ±10 % on every tick, exactly like `BaseWorker`'s
+    /// `jitter(this.intervalMs, this.random)` (`workerRuntime.ts:261-264,425`), so a fleet that
+    /// started together does not keep ticking in lock-step. The outbox relay (and any other worker
+    /// that returns a delay here) owns its own cadence and is NOT jittered again.
     fn next_delay(&self) -> Option<Duration> {
         None
     }
     async fn tick(&self, ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError>;
+}
+
+/// `jitter` (`core-back/engine/workers/workerRuntime.ts:261-264`): `0.9..=1.1` of `base_ms`, at
+/// least 1 ms. Deterministic for a `(worker, tick)` seed so the sequence is reproducible in a test.
+#[must_use]
+pub fn jitter_delay_ms(base_ms: u64, seed: u64) -> u64 {
+    if base_ms == 0 {
+        return 0;
+    }
+    let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+    state ^= state >> 12;
+    state ^= state << 25;
+    state ^= state >> 27;
+    let unit = state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11;
+    // 900..=1100 permille.
+    let permille = 900 + (unit % 201);
+    let scaled = base_ms.saturating_mul(permille);
+    // Round to nearest millisecond (never up to a second step for a 1 ms base) and keep >= 1.
+    (scaled.saturating_add(500) / 1_000).max(1)
+}
+
+/// FNV-1a of the worker name: a stable per-worker phase for [`jitter_delay_ms`].
+#[must_use]
+pub fn worker_seed(name: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in name.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+/// The delay before the next tick: the worker's own cadence, or its jittered interval.
+#[must_use]
+pub fn next_tick_delay(worker: &dyn Worker, tick: u64) -> Duration {
+    match worker.next_delay() {
+        Some(delay) => delay,
+        None => {
+            let base = u64::try_from(worker.interval().as_millis()).unwrap_or(u64::MAX);
+            Duration::from_millis(jitter_delay_ms(base, worker_seed(worker.name()) ^ tick))
+        }
+    }
 }
 
 #[async_trait]
@@ -191,8 +243,9 @@ impl WorkerRuntime {
                         break;
                     }
                     tick += 1;
+                    let leader_key = worker.leader_key();
                     if worker.singleton() {
-                        match leader.try_acquire(worker.name()).await {
+                        match leader.try_acquire(leader_key).await {
                             Ok(true) => snapshot.set_leader(worker.name(), true),
                             Ok(false) => {
                                 snapshot.set_leader(worker.name(), false);
@@ -213,7 +266,7 @@ impl WorkerRuntime {
                     }
                     // Re-prove ownership every tick; fail closed without running.
                     if worker.singleton() {
-                        match leader.verify(worker.name()).await {
+                        match leader.verify(leader_key).await {
                             Ok(true) => {}
                             Ok(false) | Err(_) => {
                                 snapshot.set_leader(worker.name(), false);
@@ -274,13 +327,13 @@ impl WorkerRuntime {
                             error!(worker = worker.name(), "worker tick panicked");
                         }
                     }
-                    let delay = worker.next_delay().unwrap_or_else(|| worker.interval());
+                    let delay = next_tick_delay(worker.as_ref(), tick);
                     if sleep_or_shutdown(&mut shutdown, delay).await {
                         break;
                     }
                 }
                 if worker.singleton() {
-                    let _ = leader.release(worker.name()).await;
+                    let _ = leader.release(worker.leader_key()).await;
                 }
                 snapshot.set_running(worker.name(), false);
             });
@@ -394,5 +447,130 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
         handle.shutdown().await;
         assert_eq!(ticks.load(Ordering::SeqCst), 0);
+    }
+
+    struct FixedIntervalWorker {
+        name: &'static str,
+        interval: Duration,
+        custom: Option<Duration>,
+    }
+
+    #[async_trait]
+    impl Worker for FixedIntervalWorker {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn interval(&self) -> Duration {
+            self.interval
+        }
+        fn next_delay(&self) -> Option<Duration> {
+            self.custom
+        }
+        async fn tick(&self, _ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
+            Ok(WorkerOutcome::Skipped)
+        }
+    }
+
+    #[test]
+    fn the_interval_jitter_stays_inside_ten_percent() {
+        let base = 5_000_u64;
+        for tick in 0..500_u64 {
+            let delay = jitter_delay_ms(base, worker_seed("Poll") ^ tick);
+            assert!(
+                (4_500..=5_500).contains(&delay),
+                "tick {tick} produced {delay} ms"
+            );
+        }
+        assert_eq!(jitter_delay_ms(0, 1), 0);
+        assert_eq!(jitter_delay_ms(1, 1).max(1), 1);
+        // The same seed always gives the same delay (reproducible ticks).
+        assert_eq!(jitter_delay_ms(1_234, 42), jitter_delay_ms(1_234, 42));
+    }
+
+    #[test]
+    fn a_worker_with_its_own_cadence_is_not_jittered_twice() {
+        let custom = FixedIntervalWorker {
+            name: "OutboxRelayWorker",
+            interval: Duration::from_millis(250),
+            custom: Some(Duration::from_millis(2_000)),
+        };
+        assert_eq!(
+            next_tick_delay(&custom, 9),
+            Duration::from_millis(2_000),
+            "the adaptive relay delay is used as is"
+        );
+        let fixed = FixedIntervalWorker {
+            name: "Poll",
+            interval: Duration::from_millis(5_000),
+            custom: None,
+        };
+        let delay = next_tick_delay(&fixed, 3).as_millis() as u64;
+        assert!((4_500..=5_500).contains(&delay), "{delay}");
+    }
+
+    #[derive(Default)]
+    struct RecordingLeader {
+        acquired: std::sync::Mutex<Vec<String>>,
+        released: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl LeaderLock for RecordingLeader {
+        async fn try_acquire(&self, worker: &str) -> Result<bool, WorkerError> {
+            self.acquired.lock().expect("lock").push(worker.to_owned());
+            Ok(true)
+        }
+        async fn verify(&self, _worker: &str) -> Result<bool, WorkerError> {
+            Ok(true)
+        }
+        async fn release(&self, worker: &str) -> Result<(), WorkerError> {
+            self.released.lock().expect("lock").push(worker.to_owned());
+            Ok(())
+        }
+    }
+
+    struct RenamedWorker;
+
+    #[async_trait]
+    impl Worker for RenamedWorker {
+        fn name(&self) -> &'static str {
+            "LedgerInvariant"
+        }
+        fn leader_key(&self) -> &'static str {
+            "LedgerInvariantWorker"
+        }
+        fn interval(&self) -> Duration {
+            Duration::from_millis(10)
+        }
+        fn singleton(&self) -> bool {
+            true
+        }
+        async fn tick(&self, _ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
+            Ok(WorkerOutcome::Skipped)
+        }
+    }
+
+    #[tokio::test]
+    async fn singleton_locks_use_the_typescript_leader_key() {
+        let leader = Arc::new(RecordingLeader::default());
+        let runtime = WorkerRuntime::new(
+            vec![Arc::new(RenamedWorker)],
+            leader.clone(),
+            WorkerRuntimeConfig {
+                jitter_ms: 0,
+                ..WorkerRuntimeConfig::default()
+            },
+        );
+        let handle = runtime.spawn();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        handle.shutdown().await;
+        let acquired = leader.acquired.lock().expect("lock").clone();
+        assert!(
+            acquired.iter().all(|key| key == "LedgerInvariantWorker"),
+            "TS and Rust must contend on `worker:<ClassName>`: {acquired:?}"
+        );
+        assert!(!acquired.is_empty());
+        let released = leader.released.lock().expect("lock").clone();
+        assert!(released.contains(&"LedgerInvariantWorker".to_owned()));
     }
 }

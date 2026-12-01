@@ -147,15 +147,24 @@ describeDb("statement schedule (live PostgreSQL)", () => {
 
 describeDb("slot counter audit (live PostgreSQL)", () => {
   const NOW = new Date();
+  // S-DB-09 installs a BEFORE UPDATE trigger that overwrites `updated_at` with the statement
+  // time. These fixtures intentionally need a historical value (the worker ignores recent links),
+  // so the test-only transaction disables user triggers for that one update.
+  const backdate = async (sql: string, ...params: unknown[]) => {
+    await client.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe("SET LOCAL session_replication_role = replica");
+      await tx.$executeRawUnsafe(sql, ...params);
+    });
+  };
   const link = async () => {
     const catalog = await createAutomationCatalog(client, { label: "slots" });
     catalogs.push(catalog);
     // finite-use link, settled long ago
-    await client.$executeRawUnsafe(`UPDATE payment_links SET infinite_use = false, use_count = 5, updated_at = $2 WHERE id = $1::uuid`, catalog.linkId, new Date(NOW.getTime() - 3_600_000));
+    await backdate(`UPDATE payment_links SET infinite_use = false, use_count = 5, updated_at = $2 WHERE id = $1::uuid`, catalog.linkId, new Date(NOW.getTime() - 3_600_000));
     return catalog;
   };
   const setActive = (id: string, n: number, updatedAt = new Date(NOW.getTime() - 3_600_000)) =>
-    client.$executeRawUnsafe(`UPDATE payment_links SET active_locked_count = $2, updated_at = $3 WHERE id = $1::uuid`, id, n, updatedAt);
+    backdate(`UPDATE payment_links SET active_locked_count = $2, updated_at = $3 WHERE id = $1::uuid`, id, n, updatedAt);
   const worker = (ids: string[], extra: Partial<ConstructorParameters<typeof ConsistencyAuditWorker>[0]> = {}) =>
     new ConsistencyAuditWorker({ db: client as never, repositories: createFakeRepositories(), logger: quiet, healthRegistry: null, clock: () => NOW, linkIds: ids, ...extra } as never);
   const caseOf = (id: string) => client.operatorCase.findMany({ where: { subjectKey: `link.slot_drift:${id}` } });

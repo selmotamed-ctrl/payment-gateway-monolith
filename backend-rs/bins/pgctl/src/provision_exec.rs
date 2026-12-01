@@ -386,10 +386,12 @@ pub fn apply_host(
     };
     for step in &host.steps {
         let marker = marker_path(plan.target, &host.id, &step.id);
+        let expected =
+            marker_check(step, secrets).map_err(|message| failure(host, step, message))?;
         let current = actuator
             .read_marker(&marker)
             .map_err(|message| failure(host, step, message))?;
-        if current.trim() == step.idempotency_check {
+        if current.trim() == expected {
             report.skipped.push(step.id.clone());
             continue;
         }
@@ -413,7 +415,7 @@ pub fn apply_host(
         run_step(host, step, actuator, secrets, options)
             .map_err(|message| failure(host, step, message))?;
         actuator
-            .write_marker(&marker, &step.idempotency_check)
+            .write_marker(&marker, &expected)
             .map_err(|message| failure(host, step, message))?;
         if step.restart != RestartPolicy::None {
             report
@@ -423,6 +425,46 @@ pub fn apply_host(
         report.changed.push(step.id.clone());
     }
     Ok(report)
+}
+
+/// Every secret a step references (sorted and deduplicated).
+fn step_secret_refs(step: &ProvisionStep) -> Vec<String> {
+    let mut names: Vec<String> = match &step.apply {
+        StepApply::WriteFile(file) => file.secret_refs.clone(),
+        StepApply::RunScript(script) => script.secret_refs.clone(),
+        StepApply::Sql(sql) => sql.secret_refs.clone(),
+        _ => Vec::new(),
+    };
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The convergence marker value of a step.
+///
+/// A step that references secrets hashes the resolved values into its marker: changing a password,
+/// a KMS key or an S3 key re-runs the step (and re-writes the file) instead of leaving a stale
+/// secret on the host. Only a SHA-256 digest is stored; a value is never written to a marker.
+pub(crate) fn marker_check(step: &ProvisionStep, secrets: &Secrets) -> Result<String, String> {
+    let refs = step_secret_refs(step);
+    if refs.is_empty() {
+        return Ok(step.idempotency_check.clone());
+    }
+    let mut material = step.idempotency_check.clone();
+    for name in &refs {
+        let value = secrets
+            .get(name)
+            .ok_or_else(|| SecretError::Missing(name.clone()).to_string())?;
+        material.push('\0');
+        material.push_str(name);
+        material.push('\0');
+        material.push_str(value);
+    }
+    Ok(format!(
+        "{}:{}",
+        step.idempotency_check,
+        util::sha256_bytes(material.as_bytes())
+    ))
 }
 
 fn failure(host: &ProvisionHost, step: &ProvisionStep, message: impl Into<String>) -> StepFailure {
@@ -442,7 +484,7 @@ fn restart_label(policy: RestartPolicy) -> &'static str {
     }
 }
 
-fn run_step(
+pub(crate) fn run_step(
     host: &ProvisionHost,
     step: &ProvisionStep,
     actuator: &mut dyn Actuator,
@@ -1023,5 +1065,56 @@ writer_password = "secret:log_writer_password"
             apply_host(&plan, host, &mut host_actuator, &secrets(), &options).expect("second");
         assert_eq!(second.changed, vec!["postgresql-conf".to_owned()]);
         assert!(second.skipped.len() + 4 >= host.steps.len());
+    }
+
+    #[test]
+    fn a_rotated_secret_reruns_its_step_and_never_reaches_the_marker() {
+        let plan = plan(ProvisionTarget::Postgres);
+        let host = &plan.hosts[0];
+        let mut host_actuator = FakeHost::default();
+        let options = ApplyOptions::default();
+        let first =
+            apply_host(&plan, host, &mut host_actuator, &secrets(), &options).expect("first");
+        assert!(!first.changed.is_empty());
+
+        // Same document, new password value: the SQL step that carries `pg_db_password` re-runs.
+        let mut rotated = BTreeMap::new();
+        for name in [
+            "pg_db_password",
+            "pg_app_password",
+            "pg_replication_password",
+            "pgw_owner_password",
+            "audit_writer_password",
+            "log_writer_password",
+            "redis_core_password",
+            "redis_password",
+        ] {
+            let value = if name == "pg_db_password" {
+                "rotated-pg-db-password".to_owned()
+            } else {
+                format!("value-of-{name}")
+            };
+            rotated.insert(name.to_owned(), value);
+        }
+        let second = apply_host(
+            &plan,
+            host,
+            &mut host_actuator,
+            &Secrets::from_map(&rotated),
+            &options,
+        )
+        .expect("second");
+        assert!(
+            second.changed.contains(&"roles-databases".to_owned()),
+            "{second:?}"
+        );
+        assert!(!second.changed.contains(&"postgresql-conf".to_owned()));
+        // Markers carry a digest, never the value.
+        for check in host_actuator.markers.values() {
+            assert!(
+                !check.contains("rotated-pg-db-password"),
+                "a secret value reached a marker"
+            );
+        }
     }
 }

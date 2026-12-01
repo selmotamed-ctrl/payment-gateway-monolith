@@ -18,11 +18,10 @@
 //!    generator binds to, and [`mask_context_pii`] applies the three redactions of
 //!    `maskContextPii` unless `includePii` is set.
 //!
-//! **Deviation (for `DEVIATIONS.md`).** `payment_attempts` has no `payer_phone` / `payer_name`
-//! columns: the TypeScript `loadAttempt` selects them, so the TypeScript `PAYMENT_ATTEMPT` path
-//! fails with PostgreSQL 42703 as well. This port omits the two columns and lets `payerPhone` /
-//! `payerName` come out as `null`. The masking paths are still reproduced because the
-//! payload-transaction branch and future attempt columns can carry them.
+//! **Payer fields.** The TypeScript `loadAttempt` does not select `payer_phone`/`payer_name`
+//! either (the table has no such columns), so `attemptContext` emits `payerPhone: null` and
+//! `payerName: null`. This port returns the same nulls; the masking paths are still reproduced
+//! because the payload-transaction branch can carry those keys.
 //!
 //! A non-UUID `sourceId` is treated as "row not found" (`None`) instead of surfacing a PostgreSQL
 //! cast error. The synthetic report id still carries the raw value and the audit row records

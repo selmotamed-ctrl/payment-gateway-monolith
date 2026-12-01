@@ -7,6 +7,7 @@
  *
  * - the attempt (status, substatus, canonical error, every money column, OTP attempts);
  * - the adjustments created for the attempt (the refund);
+ * - the disputes created for the attempt (the Sandbox chargeback intake);
  * - journal control totals for the attempt's entries and those adjustments, grouped by account
  *   type, direction and currency;
  * - outbox events that carry the attempt/adjustment as their aggregate, grouped by topic/type;
@@ -67,9 +68,18 @@ export interface AuditTotal {
   events: string;
 }
 
+export interface DisputeSnapshot {
+  status: string;
+  source: string;
+  reasonCode: string;
+  amount: string;
+  currency: string;
+}
+
 export interface JourneyDbSnapshot {
   attempt: AttemptSnapshot | null;
   adjustments: AdjustmentSnapshot[];
+  disputes: DisputeSnapshot[];
   journals: JournalTotal[];
   outbox: OutboxTotal[];
   audit: AuditTotal[];
@@ -130,6 +140,15 @@ interface AuditRow {
   events: string;
 }
 
+interface DisputeRow {
+  id: string;
+  status: string;
+  source: string;
+  reason_code: string;
+  amount: string;
+  currency: string;
+}
+
 const attemptFromRow = (row: AttemptRow): AttemptSnapshot => ({
   status: String(row.status),
   substatus: row.substatus ?? null,
@@ -187,7 +206,20 @@ export const readJourneySnapshot = async (
     [input.attemptId],
   );
   const adjustmentIds = adjustments.map((row) => String(row.id));
-  const entityIds = [input.attemptId, ...adjustmentIds];
+
+  const disputes = await sql.query<DisputeRow>(
+    `SELECT id::text AS id,
+            status::text AS status,
+            source::text AS source,
+            reason_code,
+            amount::text AS amount,
+            currency::text AS currency
+       FROM disputes
+      WHERE attempt_id = $1::uuid
+      ORDER BY status, reason_code, amount`,
+    [input.attemptId],
+  );
+  const entityIds = [input.attemptId, ...adjustmentIds, ...disputes.map((row) => String(row.id))];
 
   const journals = await sql.query<JournalRow>(
     `SELECT ga.account_type::text AS account_type,
@@ -239,6 +271,13 @@ export const readJourneySnapshot = async (
       state: String(row.state),
       amount: String(row.amount),
       reverseCommission: row.reverse_commission === true,
+    })),
+    disputes: disputes.map((row) => ({
+      status: String(row.status),
+      source: String(row.source),
+      reasonCode: String(row.reason_code),
+      amount: String(row.amount),
+      currency: String(row.currency),
     })),
     journals: journals.map((row) => ({
       accountType: String(row.account_type),

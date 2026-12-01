@@ -1,12 +1,17 @@
-//! `pgctl provision plan|apply` — the D5 storage provisioner surface.
+//! `pgctl provision plan|apply` — the D5 storage and service provisioner surface.
 //!
-//! The planner is pure (`pg_deploy_plan::storage`): it renders files, SQL, packages and service
-//! actions from the document. `--execute` (and `provision apply`) converge the hosts through the
-//! D5 executor (`crate::provision_exec`): host-key-pinned SSH, hash-verified uploads, secrets
-//! resolved from a 0600 store, convergence markers, and a fail-closed stop on the first error.
+//! The planner is pure (`pg_deploy_plan::{storage,minio,nginx,backup_daemon,observability}`): it
+//! renders files, SQL, packages and service actions from the document. `--execute` (and `provision
+//! apply`) converge the hosts through the D5 executor (`crate::provision_exec`): host-key-pinned
+//! SSH, hash-verified uploads, secrets resolved from a 0600 store, convergence markers, and a
+//! fail-closed stop on the first error.
+//!
+//! `--target object-storage|minio|backup-daemon|nginx|observability` dispatch to their service
+//! modules; `--target all` prints every plan in one document (plan-only).
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,12 +22,16 @@ use pg_deploy_plan::storage::{
 
 use crate::cli::{Cli, ProvisionApplyArgs, ProvisionCommand, ProvisionExecArgs, ProvisionPlanArgs};
 use crate::commands::{Report, EXIT_FAILURE, EXIT_OK, EXIT_PRECONDITION};
+use crate::credential_upload::{apply_host_with_credentials, CredentialBinding};
 use crate::provision_exec::{
     apply_host, ensure_secrets, plan_secret_refs, ApplyOptions, HostReport, RemoteActuator, Secrets,
 };
 use crate::redact;
 use crate::ssh::{HostLock, KnownHosts, RemoteRunner, SshTarget};
 use crate::util;
+
+/// Schema of the combined document printed by `--target all`.
+const PROVISION_ALL_SCHEMA: &str = "pgctl.provision-all/v1";
 
 /// `pgctl provision …`.
 #[must_use]
@@ -71,14 +80,39 @@ fn execute(
             "provision plan requires --file <pgctl.toml> (or the global --config)",
         );
     };
-    if target.eq_ignore_ascii_case("object-storage")
-        || target.eq_ignore_ascii_case("object_storage")
-    {
-        return crate::service_object_storage::run(cli, Some(path), mode, execute, out, exec);
+    if target.eq_ignore_ascii_case("all") {
+        return execute_all(cli, &path, mode, execute, out);
+    }
+    if let Some(target) = ProvisionTarget::parse(target) {
+        match target {
+            ProvisionTarget::Minio => {
+                return crate::service_minio::run(cli, Some(path), mode, execute, out, exec)
+            }
+            ProvisionTarget::BackupDaemon => {
+                return crate::service_backup_daemon::run(cli, Some(path), mode, execute, out, exec)
+            }
+            ProvisionTarget::Nginx => {
+                return crate::service_nginx::run(cli, Some(path), mode, execute, out, exec)
+            }
+            ProvisionTarget::Observability => {
+                return crate::service_observability::run(cli, Some(path), mode, execute, out, exec)
+            }
+            ProvisionTarget::ObjectStorage => {
+                return crate::service_object_storage::run(
+                    cli,
+                    Some(path),
+                    mode,
+                    execute,
+                    out,
+                    exec,
+                )
+            }
+            _ => {}
+        }
     }
     let Some(target) = ProvisionTarget::parse(target) else {
         return Report::usage(format!(
-            "unknown --target; expected one of {}",
+            "unknown --target; expected one of {} or all",
             ProvisionTarget::ALL
                 .iter()
                 .map(|target| target.as_str())
@@ -109,7 +143,15 @@ fn execute(
         stderr.push(format!("wrote {}", out.display()));
     }
     if execute {
-        return execute_plan(&plan, &loaded.config, exec, cli, json, stderr);
+        return execute_plan(
+            &plan,
+            &loaded.config,
+            exec,
+            cli,
+            json,
+            stderr,
+            target.as_str(),
+        );
     }
     Report {
         exit: exit_for(&plan),
@@ -119,13 +161,46 @@ fn execute(
 }
 
 /// Converge every host of the plan, in order, stopping at the first failure.
-fn execute_plan(
+///
+/// `target_label` is the canonical `--target` spelling used in the operator summary. The generic
+/// [`ProvisionPlan`] carries the real [`ProvisionTarget`] for every plan, so the executor derives
+/// the marker directory from it and two targets on one host never share markers.
+pub(crate) fn execute_plan(
+    plan: &ProvisionPlan,
+    config: &PgctlConfig,
+    args: &ProvisionExecArgs,
+    cli: &Cli,
+    plan_json: String,
+    stderr: Vec<String>,
+    target_label: &str,
+) -> Report {
+    execute_plan_with_bindings(
+        plan,
+        config,
+        args,
+        cli,
+        plan_json,
+        stderr,
+        target_label,
+        &BTreeMap::new(),
+    )
+}
+
+/// Converge every host of the plan, uploading bound credentials before their steps.
+///
+/// `bindings` maps a host id to the [`CredentialBinding`] list of that host. The service targets
+/// (MinIO TLS material, backup-daemon `LoadCredential` files) resolve the bytes on the control
+/// host and pass them here; storage targets pass an empty map and use the plain executor.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_plan_with_bindings(
     plan: &ProvisionPlan,
     config: &PgctlConfig,
     args: &ProvisionExecArgs,
     cli: &Cli,
     plan_json: String,
     mut stderr: Vec<String>,
+    target_label: &str,
+    bindings: &BTreeMap<String, Vec<CredentialBinding>>,
 ) -> Report {
     if !plan.is_applicable() {
         for finding in plan.findings.iter().filter(|finding| finding.is_error()) {
@@ -225,7 +300,17 @@ fn execute_plan(
         };
         let outcome = {
             let mut actuator = RemoteActuator::new(&mut runner);
-            apply_host(plan, host_plan, &mut actuator, &secrets, &options)
+            match bindings.get(&host_plan.id) {
+                Some(host_bindings) if !host_bindings.is_empty() => apply_host_with_credentials(
+                    plan.target,
+                    host_plan,
+                    host_bindings,
+                    &secrets,
+                    &mut actuator,
+                    &options,
+                ),
+                _ => apply_host(plan, host_plan, &mut actuator, &secrets, &options),
+            }
         };
         let _ = runner.close();
         drop(lock);
@@ -279,15 +364,23 @@ fn execute_plan(
                 stdout.push(format!("  fact {step} = {value}"));
             }
         }
-        let secrets_note = if secrets.is_empty() {
+        let credential_count: usize = bindings
+            .values()
+            .flat_map(|host_bindings| host_bindings.iter())
+            .map(|binding| binding.credentials.len())
+            .sum();
+        let secrets_note = if secrets.is_empty() && credential_count == 0 {
             "no secrets".to_owned()
         } else {
-            format!("{} secret(s) resolved", secrets.len())
+            format!(
+                "{} secret placeholder(s), {credential_count} credential file(s)",
+                secrets.len()
+            )
         };
         stdout.push(format!(
             "{} {} converged ({secrets_note} from {})",
             plan.environment,
-            plan.target,
+            target_label,
             args.secrets
                 .as_ref()
                 .map(|path| path.display().to_string())
@@ -296,6 +389,245 @@ fn execute_plan(
     }
     Report {
         exit: EXIT_OK,
+        stdout,
+        stderr,
+    }
+}
+
+/// Re-apply the plan redaction rules to an already-serialized plan.
+///
+/// The plan models never carry a secret value and each `to_json_pretty()` already redacts, but the
+/// service modules print plans built by other modules. This is defence in depth: parse, redact
+/// every string (including credential-shaped keys), and re-serialize so stdout stays valid JSON.
+pub(crate) fn redact_plan_json(json: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(value) => {
+            let redacted = pg_deploy_plan::storage::redact::redact_value(&value);
+            serde_json::to_string_pretty(&redacted).unwrap_or_else(|_| json.to_owned())
+        }
+        Err(_) => redact::redact_line(json),
+    }
+}
+
+/// Human summary lines for a service plan.
+pub(crate) fn plan_summary_lines(plan: &ProvisionPlan, target_label: &str) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} {} plan ({}): {} host(s), {} step(s), {} error(s), {} warning(s)",
+        plan.environment,
+        target_label,
+        plan.mode,
+        plan.hosts.len(),
+        plan.step_count(),
+        plan.error_count(),
+        plan.warning_count()
+    )];
+    for host in &plan.hosts {
+        lines.push(format!(
+            "  {} ({}) {} on :{} ({} step(s))",
+            host.id,
+            host.address,
+            host.role,
+            host.port,
+            host.steps.len()
+        ));
+    }
+    for finding in &plan.findings {
+        lines.push(format!("  {finding}"));
+    }
+    for note in &plan.notes {
+        lines.push(format!("  note: {note}"));
+    }
+    lines.push(format!("  fingerprint {}", plan.fingerprint));
+    lines
+}
+
+/// One plan of the `--target all` document.
+struct AllTargetPlan {
+    label: &'static str,
+    json: serde_json::Value,
+}
+
+/// Build every target plan, in deploy order.
+///
+/// Pure: no SSH, no secret, no filesystem beyond the document already read by the caller. The
+/// service tiers render through [`plan_storage`] (which delegates to their own module), so the
+/// nested `target` field is always the real [`ProvisionTarget`]. Observability keeps its own
+/// multi-service document.
+fn all_target_plans(
+    config: &PgctlConfig,
+    overrides: &pg_deploy_plan::storage::StorageOverrides,
+    mode: ProvisionMode,
+) -> Vec<AllTargetPlan> {
+    let mut plans = Vec::with_capacity(ProvisionTarget::ALL.len());
+    let desired = pg_deploy_plan::plan(config);
+    for target in ProvisionTarget::ALL {
+        if target == ProvisionTarget::Observability {
+            let observability =
+                pg_deploy_plan::observability::plan_observability(config, &desired.services);
+            let mut json: serde_json::Value = serde_json::from_str(&observability.to_json_pretty())
+                .unwrap_or(serde_json::Value::Null);
+            if let Some(object) = json.as_object_mut() {
+                object.insert(
+                    "target".to_owned(),
+                    serde_json::Value::String(target.as_str().to_owned()),
+                );
+            }
+            plans.push(AllTargetPlan {
+                label: target.as_str(),
+                json,
+            });
+            continue;
+        }
+        push_all_plan(
+            &mut plans,
+            target.as_str(),
+            plan_storage(config, overrides, target, mode),
+        );
+    }
+    plans
+}
+
+fn push_all_plan(plans: &mut Vec<AllTargetPlan>, label: &'static str, plan: ProvisionPlan) {
+    let mut json: serde_json::Value =
+        serde_json::from_str(&plan.to_json_pretty()).unwrap_or(serde_json::Value::Null);
+    if let Some(object) = json.as_object_mut() {
+        // The wrapper always names the target, even for a plan document that omits a `target`
+        // field (observability).
+        object.insert(
+            "target".to_owned(),
+            serde_json::Value::String(label.to_owned()),
+        );
+    }
+    plans.push(AllTargetPlan { label, json });
+}
+
+fn findings_of(plan: &serde_json::Value) -> &[serde_json::Value] {
+    plan.get("findings")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn is_error_finding(finding: &serde_json::Value) -> bool {
+    finding
+        .get("severity")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|severity| severity.eq_ignore_ascii_case("error"))
+}
+
+fn steps_of(plan: &serde_json::Value) -> usize {
+    if let Some(host) = plan.get("host") {
+        return host
+            .get("steps")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
+    }
+    plan.get("hosts")
+        .and_then(serde_json::Value::as_array)
+        .map(|hosts| {
+            hosts
+                .iter()
+                .map(|host| {
+                    host.get("steps")
+                        .and_then(serde_json::Value::as_array)
+                        .map_or(0, Vec::len)
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// `pgctl provision plan --target all`: every target in one deterministic document.
+///
+/// Plan-only by design: each target has its own apply path (secret resolution, health probes,
+/// credential uploads), so converging them from one command would hide which target failed after
+/// a partial run. `--execute` is refused and the operator applies one target at a time.
+fn execute_all(cli: &Cli, path: &Path, mode: &str, execute: bool, out: Option<&Path>) -> Report {
+    let Some(mode) = ProvisionMode::parse(mode) else {
+        return Report::usage("--mode must be fresh or update");
+    };
+    if execute {
+        return Report::usage(
+            "--target all is plan-only; apply one target at a time (for example --target postgres)",
+        );
+    }
+    let loaded = match load_storage_file(path) {
+        Ok(loaded) => loaded,
+        Err(error) => return Report::failure(redact::redact_line(&error.to_string())),
+    };
+    let plans = all_target_plans(&loaded.config, &loaded.overrides, mode);
+
+    let mut stderr = Vec::new();
+    let mut error_count = 0usize;
+    let mut targets = Vec::with_capacity(plans.len());
+    let mut summary = Vec::with_capacity(plans.len() + 1);
+    summary.push(format!(
+        "{} all-target plan ({}): {} target(s)",
+        loaded.config.deployment.environment.as_str(),
+        mode.as_str(),
+        plans.len()
+    ));
+    for plan in &plans {
+        let findings = findings_of(&plan.json);
+        let errors = findings
+            .iter()
+            .filter(|finding| is_error_finding(finding))
+            .count();
+        let warnings = findings.len().saturating_sub(errors);
+        error_count += errors;
+        for finding in findings {
+            stderr.push(redact::redact_line(&format!(
+                "{}: {}",
+                plan.label,
+                finding
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("finding")
+            )));
+        }
+        summary.push(format!(
+            "  {:<14} {} step(s), {errors} error(s), {warnings} warning(s)",
+            plan.label,
+            steps_of(&plan.json)
+        ));
+        targets.push(serde_json::json!({
+            "target": plan.label,
+            "errors": errors,
+            "warnings": warnings,
+            "steps": steps_of(&plan.json),
+            "plan": &plan.json,
+        }));
+    }
+
+    let document = serde_json::json!({
+        "schema": PROVISION_ALL_SCHEMA,
+        "environment": loaded.config.deployment.environment.as_str(),
+        "mode": mode.as_str(),
+        "targets": targets,
+        "errorCount": error_count,
+    });
+    let json = match serde_json::to_string_pretty(&document) {
+        Ok(json) => redact_plan_json(&json),
+        Err(error) => return Report::failure(error.to_string()),
+    };
+    if let Some(out) = out {
+        let payload = format!("{json}\n");
+        if let Err(error) = util::write_atomic(out, payload.as_bytes(), 0o600) {
+            return Report::failure(format!("{}: {error}", out.display()));
+        }
+        stderr.push(format!("wrote {}", out.display()));
+    }
+    let stdout = if cli.json {
+        vec![json]
+    } else {
+        vec![json, summary.join("\n")]
+    };
+    Report {
+        exit: if error_count == 0 {
+            EXIT_OK
+        } else {
+            EXIT_FAILURE
+        },
         stdout,
         stderr,
     }
@@ -319,7 +651,7 @@ fn reports_json(reports: &[HostReport]) -> String {
         .unwrap_or_else(|_| "{}".to_owned())
 }
 
-fn load_secrets(args: &ProvisionExecArgs, refs: &[String]) -> Result<Secrets, String> {
+pub(crate) fn load_secrets(args: &ProvisionExecArgs, refs: &[String]) -> Result<Secrets, String> {
     let path = args
         .secrets
         .clone()
@@ -389,6 +721,20 @@ name = "core-1"
 address = "10.0.0.11"
 private_ip = "10.0.0.11"
 roles = ["core"]
+[[hosts]]
+name = "backup-1"
+address = "10.0.0.60"
+private_ip = "10.0.0.60"
+roles = ["backup"]
+[services.backup]
+enabled = true
+[backup]
+s3_mode = "managed-minio"
+endpoint = "https://10.0.0.60:9000"
+bucket = "s3://pg-backups"
+access_key = "secret:backup_s3_access_key"
+secret_key = "secret:backup_s3_secret_key"
+encryption_key = "secret:backup_encryption_key"
 [database]
 mode = "managed"
 host = "10.0.0.21"
@@ -420,7 +766,7 @@ mode = "managed"
     fn provision_plan_prints_json_for_every_target() {
         let dir = temp_document();
         let path = dir.path().join("pgctl.toml");
-        for target in ProvisionTarget::ALL {
+        for target in ProvisionTarget::STORAGE {
             let report = crate::commands::execute(&cli(&[
                 "pgctl",
                 "provision",
@@ -441,6 +787,37 @@ mode = "managed"
                     .as_array()
                     .is_some_and(|hosts| !hosts.is_empty()));
             }
+        }
+        // The service tiers keep their own document schemas, and every one is reachable from the
+        // CLI spelling.
+        for (target, schema) in [
+            (
+                ProvisionTarget::ObjectStorage,
+                "pgctl.object-storage-plan/v1",
+            ),
+            (ProvisionTarget::Minio, "pgctl.minio-plan/v1"),
+            (ProvisionTarget::BackupDaemon, "pgctl.backup-daemon-plan/v1"),
+            (ProvisionTarget::Nginx, "pgctl.nginx-plan/v1"),
+            (
+                ProvisionTarget::Observability,
+                "pgctl.observability-plan/v1",
+            ),
+        ] {
+            let report = crate::commands::execute(&cli(&[
+                "pgctl",
+                "provision",
+                "plan",
+                "--file",
+                path.to_str().unwrap_or_default(),
+                "--target",
+                target.as_str(),
+            ]));
+            // The fixture is intentionally minimal; a service plan may carry blocking findings.
+            // The dispatch contract is that the target's own document is printed.
+            let json: serde_json::Value =
+                serde_json::from_str(report.stdout.first().expect("a plan document"))
+                    .expect("plan is JSON");
+            assert_eq!(json["schema"], schema, "{target}: {report:?}");
         }
     }
 
@@ -619,6 +996,201 @@ roles = { owner = "pg_bad", app = "pgw_app_login", app_group = "pgw_app", replic
         assert_eq!(report.exit, EXIT_FAILURE);
         assert!(report.stdout[0].contains("PROVISION_POSTGRES_ROLE"));
         assert!(report.stdout[0].contains("PROVISION_POSTGRES_RAM"));
+    }
+
+    #[test]
+    fn service_summaries_name_the_real_target() {
+        let dir = temp_document();
+        let loaded = load_storage_file(&dir.path().join("pgctl.toml")).expect("document");
+        let plan = pg_deploy_plan::minio::plan_minio(&loaded.config, ProvisionMode::Update)
+            .to_provision_plan();
+        let lines = plan_summary_lines(&plan, "minio");
+        assert!(lines[0].contains(" minio plan "), "{}", lines[0]);
+        assert!(!lines[0].contains("object-storage"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn service_plans_carry_their_real_target_and_a_unique_marker_directory() {
+        let dir = temp_document();
+        let loaded = load_storage_file(&dir.path().join("pgctl.toml")).expect("document");
+        for target in [
+            ProvisionTarget::ObjectStorage,
+            ProvisionTarget::Minio,
+            ProvisionTarget::BackupDaemon,
+            ProvisionTarget::Nginx,
+        ] {
+            let plan = plan_storage(
+                &loaded.config,
+                &loaded.overrides,
+                target,
+                ProvisionMode::Update,
+            );
+            assert_eq!(plan.target, target, "{target}");
+            let marker = crate::provision_exec::marker_path(target, "backup-1", "env-file");
+            assert!(
+                marker.starts_with(&format!(
+                    "/var/lib/pgctl/state/provision/{}/",
+                    target.as_str()
+                )),
+                "{marker}"
+            );
+        }
+        // Every target label is distinct, so no two plans can share a marker directory.
+        let mut labels: Vec<&str> = ProvisionTarget::ALL
+            .iter()
+            .map(|target| target.as_str())
+            .collect();
+        let total = labels.len();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), total);
+    }
+
+    #[test]
+    fn service_target_aliases_dispatch_before_storage_parse() {
+        let dir = temp_document();
+        let path = dir.path().join("pgctl.toml");
+        for (alias, schema) in [
+            ("minio", "pgctl.minio-plan/v1"),
+            ("backup-daemon", "pgctl.backup-daemon-plan/v1"),
+            ("backup_daemon", "pgctl.backup-daemon-plan/v1"),
+            ("nginx", "pgctl.nginx-plan/v1"),
+            ("observability", "pgctl.observability-plan/v1"),
+        ] {
+            let report = crate::commands::execute(&cli(&[
+                "pgctl",
+                "provision",
+                "plan",
+                "--file",
+                path.to_str().unwrap_or_default(),
+                "--target",
+                alias,
+            ]));
+            let json: serde_json::Value =
+                serde_json::from_str(report.stdout.first().expect("a plan document"))
+                    .expect("plan is JSON");
+            assert_eq!(json["schema"], schema, "{alias}: {report:?}");
+        }
+        // `--target all` builds one document for every target.
+        let report = crate::commands::execute(&cli(&[
+            "pgctl",
+            "provision",
+            "plan",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--target",
+            "all",
+        ]));
+        let json: serde_json::Value = serde_json::from_str(&report.stdout[0]).expect("all is JSON");
+        assert_eq!(json["schema"], PROVISION_ALL_SCHEMA);
+        let targets = json["targets"].as_array().expect("targets");
+        assert_eq!(targets.len(), 10);
+        for expected in [
+            "postgres",
+            "pgbouncer",
+            "redis",
+            "audit-log",
+            "clamav",
+            "object-storage",
+            "minio",
+            "backup-daemon",
+            "nginx",
+            "observability",
+        ] {
+            assert!(
+                targets.iter().any(|target| target["target"] == expected),
+                "missing {expected}"
+            );
+        }
+        // The nested generic plan names the real target too, never the placeholder.
+        assert!(targets
+            .iter()
+            .any(|target| target["target"] == "backup-daemon"
+                && target["plan"]["target"] == "backup-daemon"));
+        assert!(targets
+            .iter()
+            .any(|target| target["target"] == "minio" && target["plan"]["target"] == "minio"));
+        assert!(targets
+            .iter()
+            .any(|target| target["target"] == "object-storage"
+                && target["plan"]["target"] == "object-storage"));
+        assert!(targets
+            .iter()
+            .any(|target| target["target"] == "nginx" && target["plan"]["target"] == "nginx"));
+        assert!(targets
+            .iter()
+            .any(|target| target["target"] == "observability"));
+    }
+
+    #[test]
+    fn all_is_plan_only_and_lists_the_new_targets_in_usage_errors() {
+        let dir = temp_document();
+        let path = dir.path().join("pgctl.toml");
+        let refused = crate::commands::execute(&cli(&[
+            "pgctl",
+            "provision",
+            "plan",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--target",
+            "all",
+            "--execute",
+        ]));
+        assert_eq!(refused.exit, crate::commands::EXIT_USAGE);
+        assert!(refused
+            .stderr
+            .iter()
+            .any(|line| line.contains("apply one target at a time")));
+
+        let unknown = crate::commands::execute(&cli(&[
+            "pgctl",
+            "provision",
+            "plan",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--target",
+            "mysql",
+        ]));
+        assert_eq!(unknown.exit, crate::commands::EXIT_USAGE);
+        let message = unknown.stderr.join("\n");
+        for target in ["minio", "backup-daemon", "nginx", "observability", "all"] {
+            assert!(message.contains(target), "{message}");
+        }
+    }
+
+    #[test]
+    fn service_plan_json_keeps_its_own_keys_and_never_carries_a_secret() {
+        let dir = temp_document();
+        let path = dir.path().join("pgctl.toml");
+        let minio = crate::commands::execute(&cli(&[
+            "pgctl",
+            "provision",
+            "plan",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--target",
+            "minio",
+        ]));
+        let json: serde_json::Value = serde_json::from_str(&minio.stdout[0]).expect("minio JSON");
+        assert!(json.get("host").is_some());
+        assert!(json.get("credentials").is_some());
+        assert!(json.get("tls_files").is_some());
+        assert!(!minio.stdout[0].contains("backup_s3_access_key="));
+        assert!(!minio.stdout[0].contains("backup_s3_secret_key="));
+
+        let backup = crate::commands::execute(&cli(&[
+            "pgctl",
+            "provision",
+            "plan",
+            "--file",
+            path.to_str().unwrap_or_default(),
+            "--target",
+            "backup-daemon",
+        ]));
+        let json: serde_json::Value = serde_json::from_str(&backup.stdout[0]).expect("backup JSON");
+        assert!(json.get("host").is_some());
+        assert_eq!(json["mode"], "update");
+        assert!(!backup.stdout[0].contains("{{secret:"));
     }
 
     #[test]

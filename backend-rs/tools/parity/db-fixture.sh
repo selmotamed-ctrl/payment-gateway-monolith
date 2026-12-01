@@ -9,16 +9,22 @@
 #   tools/parity/db-fixture.sh dump
 #   tools/parity/db-fixture.sh dump-plain
 #   tools/parity/db-fixture.sh adopt
-#   tools/parity/db-fixture.sh verify [--strict]
+#   tools/parity/db-fixture.sh verify [--strict] [--json]
 #   tools/parity/db-fixture.sh status
-#   tools/parity/db-fixture.sh smoke
+#   tools/parity/db-fixture.sh smoke [--json]
+#   tools/parity/db-fixture.sh smoke-check
 #   tools/parity/db-fixture.sh smoke-status
-#   tools/parity/db-fixture.sh smoke-restore --yes
+#   tools/parity/db-fixture.sh smoke-restore --verify
+#   tools/parity/db-fixture.sh smoke-restore --yes [--assert]
+#   tools/parity/db-fixture.sh smoke-ci
+#   tools/parity/db-fixture.sh restore --verify
 #   tools/parity/db-fixture.sh restore --yes
+#   tools/parity/db-fixture.sh prepare --verify
 #   tools/parity/db-fixture.sh prepare --yes
 #
 # Environment: DATABASE_URL (source), DATABASE_URL_A/DATABASE_URL_B (targets),
-# PARITY_DB_FIXTURE_DIR, PG_BIN_DIR, SYNTHETIC_SEED_PROFILE, PARITY_SEED_MARKER.
+# PARITY_SMOKE_ADMIN_URL (smoke-ci maintenance URL), PARITY_DB_FIXTURE_DIR, PG_BIN_DIR,
+# SYNTHETIC_SEED_PROFILE, PARITY_SEED_MARKER.
 
 set -euo pipefail
 
@@ -245,10 +251,100 @@ verify_fixture() {
 }
 
 require_yes() {
-  if [[ "${1:-}" != "--yes" ]]; then
-    printf 'db-fixture: refusing a destructive %s without --yes\n' "${2:-operation}" >&2
+  local flag
+  for flag in "${@:2}"; do
+    if [[ "$flag" == "--yes" ]]; then
+      return 0
+    fi
+  done
+  printf 'db-fixture: refusing a destructive %s without --yes\n' "${1:-operation}" >&2
+  exit 2
+}
+
+has_flag() {
+  local wanted="$1" flag
+  shift
+  for flag in "$@"; do
+    if [[ "$flag" == "$wanted" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+assert_smoke_restored() {
+  local url="$1"
+  local failed=0
+  check() {
+    local name="$1" expected="$2" sql="$3" actual
+    actual="$(query_scalar "$url" "$sql")"
+    if [[ "$expected" == ">="* ]]; then
+      local floor="${expected#>=}" value
+      value="$(printf '%s' "$actual" | tr -cd '0-9')"
+      if [[ -z "$value" ]] || (( value < floor )); then
+        printf 'db-fixture: assertion failed: %s expected %s, got %s\n' "$name" "$expected" "${actual:-<null>}" >&2
+        failed=1
+      else
+        printf '   %s: %s (%s)\n' "$name" "$actual" "$expected"
+      fi
+      return
+    fi
+    if [[ "$actual" != "$expected" ]]; then
+      printf 'db-fixture: assertion failed: %s expected %s, got %s\n' "$name" "$expected" "${actual:-<null>}" >&2
+      failed=1
+    else
+      printf '   %s: %s (%s)\n' "$name" "$actual" "$expected"
+    fi
+  }
+  check "schema version" "46" "select max(version)::text from schema_versions"
+  check "execution plane" "LIVE" "select plane::text from system_execution_plane order by id limit 1"
+  check "payment link" "LNKPARITY001" "select key from payment_links where key = 'LNKPARITY001'"
+  check "merchant owner" "owner@parity.example" "select email from users where email = 'owner@parity.example'"
+  check "gateway" "parity_edfali" "select code from gateways where code = 'parity_edfali'"
+  check "rail" "edfali" "select code from rails where code = 'edfali'"
+  check "table count" ">=150" "select count(*)::text from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'"
+  if (( failed != 0 )); then
     exit 2
   fi
+}
+
+smoke_ci() {
+  local admin_url="${PARITY_SMOKE_ADMIN_URL:-${DATABASE_URL_ADMIN:-}}"
+  if [[ -z "$admin_url" ]]; then
+    printf 'db-fixture: PARITY_SMOKE_ADMIN_URL (or DATABASE_URL_ADMIN) is required for smoke-ci\n' >&2
+    exit 2
+  fi
+  local name="pgw_parity_smoke_$$_$(date +%s)"
+  local target
+  target="$(printf '%s' "$admin_url" | sed -E "s#^(postgres(ql)?://[^/]+)/.*#\\1/${name}#")"
+  if [[ "$target" == "$admin_url" ]]; then
+    printf 'db-fixture: could not derive a target URL from the admin URL\n' >&2
+    exit 2
+  fi
+  SMOKE_CI_ADMIN_URL="$admin_url"
+  SMOKE_CI_NAME="$name"
+  "$(bin psql)" --no-psqlrc -q -v ON_ERROR_STOP=1 --dbname="$admin_url" \
+    -c "DROP DATABASE IF EXISTS \"$name\" WITH (FORCE)" \
+    -c "CREATE DATABASE \"$name\" TEMPLATE template0 ENCODING 'UTF8'"
+  trap 'drop_smoke_ci "${SMOKE_CI_ADMIN_URL:-}" "${SMOKE_CI_NAME:-}"' EXIT
+  FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
+  verify_fixture
+  printf 'Restoring smoke fixture -> %s\n' "$(redact "$target")"
+  restore_into "$target"
+  assert_smoke_restored "$target"
+  printf 'Smoke fixture restored and asserted; dropping the scratch database.\n'
+  "$(bin psql)" --no-psqlrc -q -v ON_ERROR_STOP=1 --dbname="$admin_url" \
+    -c "DROP DATABASE IF EXISTS \"$name\" WITH (FORCE)"
+  trap - EXIT
+}
+
+drop_smoke_ci() {
+  local admin_url="$1" name="$2"
+  if [[ -z "$admin_url" || -z "$name" ]]; then
+    return 0
+  fi
+  "$(bin psql)" --no-psqlrc -q -v ON_ERROR_STOP=1 --dbname="$admin_url" \
+    -c "DROP DATABASE IF EXISTS \"$name\" WITH (FORCE)" >/dev/null 2>&1 || true
 }
 
 restore_into() {
@@ -317,7 +413,20 @@ case "$command" in
     printf 'Adopted %s\n' "$FIXTURE_DIR/$MANIFEST_NAME"
     ;;
   verify)
-    verify_fixture "${2:-}"
+    if has_flag --json "$@"; then
+      if has_flag --strict "$@"; then
+        verify_fixture --strict >/dev/null
+      else
+        verify_fixture >/dev/null
+      fi
+      cat "$FIXTURE_DIR/$MANIFEST_NAME"
+    else
+      if has_flag --strict "$@"; then
+        verify_fixture --strict
+      else
+        verify_fixture
+      fi
+    fi
     ;;
   status)
     if [[ ! -f "$FIXTURE_DIR/$MANIFEST_NAME" ]]; then
@@ -328,7 +437,17 @@ case "$command" in
     ;;
   smoke)
     FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
-    verify_fixture --strict
+    if has_flag --json "$@"; then
+      verify_fixture --strict >/dev/null
+      cat "$FIXTURE_DIR/$MANIFEST_NAME"
+    else
+      verify_fixture --strict
+    fi
+    ;;
+  smoke-check)
+    FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
+    verify_fixture
+    printf 'Verified the db-smoke fixture; no database was touched (smoke-check).\n'
     ;;
   smoke-status)
     FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
@@ -338,34 +457,52 @@ case "$command" in
     fi
     cat "$FIXTURE_DIR/$MANIFEST_NAME"
     ;;
+  smoke-ci)
+    smoke_ci
+    ;;
   smoke-restore)
-    require_yes "${2:-}" smoke-restore
+    FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
+    verify_fixture
+    if has_flag --verify "$@"; then
+      printf 'Verified the db-smoke fixture; no database was touched (--verify).\n'
+      exit 0
+    fi
+    require_yes smoke-restore "$@"
     if [[ -z "${DATABASE_URL_B:-}" ]]; then
       printf 'db-fixture: DATABASE_URL_B is required for smoke-restore\n' >&2
       exit 2
     fi
-    FIXTURE_DIR="$SMOKE_FIXTURE_DIR"
-    verify_fixture
     printf 'Restoring -> %s\n' "$(redact "$DATABASE_URL_B")"
     restore_into "$DATABASE_URL_B"
+    if has_flag --assert "$@"; then
+      assert_smoke_restored "$DATABASE_URL_B"
+    fi
     ;;
   restore)
-    require_yes "${2:-}" restore
+    verify_fixture
+    if has_flag --verify "$@"; then
+      printf 'Verified the fixture; no database was touched (--verify).\n'
+      exit 0
+    fi
+    require_yes restore "$@"
     if [[ -z "${DATABASE_URL_B:-}" ]]; then
       printf 'db-fixture: DATABASE_URL_B is required for restore\n' >&2
       exit 2
     fi
-    verify_fixture
     printf 'Restoring -> %s\n' "$(redact "$DATABASE_URL_B")"
     restore_into "$DATABASE_URL_B"
     ;;
   prepare)
-    require_yes "${2:-}" prepare
+    verify_fixture
+    if has_flag --verify "$@"; then
+      printf 'Verified the fixture; no database was touched (--verify).\n'
+      exit 0
+    fi
+    require_yes prepare "$@"
     if [[ -z "${DATABASE_URL_A:-}" || -z "${DATABASE_URL_B:-}" ]]; then
       printf 'db-fixture: DATABASE_URL_A and DATABASE_URL_B are required for prepare\n' >&2
       exit 2
     fi
-    verify_fixture
     printf 'Restoring A -> %s\n' "$(redact "$DATABASE_URL_A")"
     restore_into "$DATABASE_URL_A"
     printf 'Restoring B -> %s\n' "$(redact "$DATABASE_URL_B")"

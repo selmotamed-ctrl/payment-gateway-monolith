@@ -3,7 +3,7 @@
 > Live work log for the Rust/ntex port. Any agent can resume from here.
 > Plan: `design/14-rust-port/porting_to_ntex_rust.md` and chapters 1-9.
 > Canonical tracking part: `project-design/parts/09-future-and-unimplemented/05-rust-ntex-port.md`.
-> Last updated: 2026-11-29 (session 6, full deviation/code audit + verification).
+> Last updated: 2026-12-01 (session 8, completion wave + full verification).
 
 ## 1. How to resume
 
@@ -443,6 +443,70 @@ Closed in this session:
   (`check_forwarded_ports` ignored its index; `-vga none` makes the cloud GRUB loop). The host's
   existing TS dev stack occupies the forwarded service ports, so the run used bridge mode; cloud-init
   was still installing when the run was stopped to free the saturated disk for verification.
+
+### 5j. Session 8 (2026-12-01) — completion wave, full worker/binary verification
+
+A 24-agent read/write wave (plus the session-7 carry-over) closed the remaining port and
+production-readiness gaps. Agents wrote code only; the coordinator compiled, formatted, linted and
+ran every suite.
+
+**Integrated**
+
+- **Deploy engine.** Real `ProvisionTarget::{Minio,BackupDaemon,Nginx,Observability}` variants and
+  `pgctl provision` dispatch (aliases, `--target all` plan, marker namespaces); shared
+  `credential_upload` resolves/upload TLS and secret bytes with digest-only convergence markers;
+  MinIO, backup-daemon, Nginx and observability plans (systemd units, certbot renewal, alert
+  rules); `pgctl service install` writes the backup credential launcher/drop-in, WAL-G selects
+  `postgres`, S3 credentials use `LoadCredential`; `METRICS_BIND` is emitted for every instrumented
+  Rust service (port map in `pg-deploy-plan::metrics`); audit/log DDL renderers preserve the
+  S-DB-14 chain head.
+- **Zero-downtime listener.** `pg-http::net` (`SO_REUSEPORT`, loopback readiness, release probe) is
+  adopted by core, all three edges, Fake Rails, object storage and the backup daemon; the `@next`
+  units and handoff executor are wired.
+- **Metrics.** `pg-http::metrics` serves `pg_core_*`, edge, Fake Rails and daemon series on a
+  loopback-only listener (`METRICS_BIND`), with request counters/histograms, worker/leader/pool
+  gauges and a panic-safe renderer.
+- **Audit/database.** S-DB-14 audit-chain head table + head-locking trigger + 500-row batched
+  shipper; S-DB-06/S-DB-09 mirrored SQL-only migration (BRIN + `updated_at` defaults/trigger on 88
+  tables); 53-migration history/schema 47; SQL-only allowlist (145 Rust / 142 TS reviewed objects);
+  `migrate lint` and `schema check-sql-objects` gates.
+- **Money path.** Approved refund execution (claim → gateway → finalize/reconciliation), shared
+  merchant-direct commission netting at admin/Sandbox cash-out, post-finalize reporting evaluator,
+  refund-inquiry scheduler, Sandbox refund scenarios/chargeback HELD case, reporting query-safety
+  and EXPLAIN layers, `KPI_GRID.columns` vs `DATA_TABLE.columns` polymorphism, and the
+  `MERCHANT_DIRECT` zero-commission empty-template guard.
+- **Parity/hardening.** Shared Redis auth state (throttle/revocation, bounded local fallback),
+  Google OAuth token/JWKS transport, access logs/request-id/HEAD/OPTIONS/query redaction in all
+  edges, Fake Rails TCP reset/any-IANA calendar/optional TLS+mTLS/HMAC/header redaction, worker
+  TypeScript leader keys/jitter/adaptive cadence/all env knobs, S-SEC-08 redirect allowlist,
+  audited client-export route (+ admin-edge route), POS reactivation approval, UTC Prisma pinning,
+  object-storage production guard, and the S-SEC/S-OPS items.
+- **Parity assets.** 18-row Fake Rails journey matrix with an mTLS webhook bridge, deterministic
+  `db-smoke` fixture (`--verify`/`smoke-ci`), live-contract tests, `tools/parity/RUNBOOK.md`, and
+  `status.json`/`PARITY.md` at 1,154 `ported`, 0 `todo`, 0 `live-rs`.
+
+**Verification (coordinator)**
+
+```
+cargo fmt --all --check                       # clean
+cargo clippy --workspace --all-targets -- -D warnings   # 0 warnings
+cargo nextest run --workspace --no-fail-fast  # 5,079 passed / 3 skipped / 0 failed
+cargo test --workspace --doc                  # pass
+bun tools/codegen/gen.ts --check              # 123 models / 131 enums / schema 47
+bun tools/route-inventory/index.ts --check    # 611 core + edge routes
+bun tools/golden/check.ts                     # 25 files / 1,311 cases
+bun tools/seed-snapshot/gen.ts --check        # 10 snapshots
+bun tools/report-transcripts/gen.ts --check   # 31 artefacts
+bun tools/parity/parity-md.ts --check --strict # 1,154 ported / 0 todo
+bun test tools/parity/*.test.ts               # 59 pass
+bash tools/parity/db-fixture.sh smoke         # 658,182 bytes, sha256 verified
+```
+
+`core-back` TypeScript: 25,534 pass / 85 skipped / 0 failed with Bun 1.4.5 (the same suite times out
+only in Bun 1.4.0-canary's `node:tls` manual-connection path). `bun run schema:sql-only-check`
+passes with 142 reviewed objects. Remaining: the live-shadow/double-DB journey replay and cutover
+need release binaries and a live stack; the two-host object-storage/restore labs, `pgctl cutover`
+execution, Playwright and Track E are lab/future actions.
 
 ## 6. Verification window
 

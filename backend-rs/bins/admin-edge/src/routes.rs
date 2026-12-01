@@ -93,6 +93,28 @@ pub const G_SETTINGS: Guard = rw(
     &["/settings/restore-preview"],
 );
 pub const G_AUDIT: Guard = rw(&["security:read"], &["security:read"], &[]);
+/// S-SEC-13 client-export audit (`/audit/client-export`): every staff read authority that opens
+/// a surface page may record a copy/export, not only `security:read`.
+pub const G_AUDIT_EXPORT: Guard = rw(
+    &["security:read"],
+    &[
+        "security:read",
+        "security:write",
+        "merchant:read",
+        "kyb:read",
+        "compliance:read",
+        "user:read",
+        "report:review",
+        "report:approve",
+        "report_engine:run",
+        "report_engine:author",
+        "system:storage:read",
+        "case:read",
+        "operator:read",
+        "finance:read",
+    ],
+    &[],
+);
 pub const G_OBJECT_STORAGE: Guard = rw(
     &[
         "system:storage:read",
@@ -1555,6 +1577,12 @@ fn credentials(routes: &mut Vec<Route>) {
 }
 
 fn audit(routes: &mut Vec<Route>) {
+    // S-SEC-13: the browser produces the file; this records who copied/exported what.
+    routes.push(
+        post("/audit/client-export", G_AUDIT_EXPORT)
+            .body(schemas::client_export())
+            .status(201),
+    );
     routes.push(get("/audit-logs", G_AUDIT).query(schemas::audit_list_query()));
     routes.push(get("/audit-logs/export", G_AUDIT).query(schemas::list_query()));
     routes.push(get("/audit-logs/summary/export", G_AUDIT).query(schemas::summary_export_query()));
@@ -2229,10 +2257,10 @@ mod tests {
     #[test]
     fn covers_every_route_of_the_ts_inventory() {
         let routes = table();
-        // 418 inventory entries: 10 auth (2 are limiter registrations for /login and /mfa) and
-        // 408 protected. Five protected routes are multipart (`uploads()`), so the JSON table is
-        // 8 auth + 403 forwarding/raw routes.
-        assert_eq!(routes.len(), 411, "route count");
+        // 420 inventory rows (`/health`, 10 auth and 409 protected; two auth rows are the limiter
+        // registrations for `/login` and `/mfa`). Five protected routes are multipart
+        // (`uploads()`), so the JSON table is 8 auth + 404 forwarding/raw/local routes.
+        assert_eq!(routes.len(), 412, "route count");
         assert_eq!(
             routes
                 .iter()
@@ -2259,6 +2287,7 @@ mod tests {
             ("/applications", 5),
             ("/approvals", 9),
             ("/assets", 5), // 6 inventory, the multipart upload is separate
+            ("/audit", 1),
             ("/audit-logs", 5),
             ("/credential-sets", 6),
             ("/disputes", 10), // 11 inventory, the attachment upload is separate
@@ -2340,6 +2369,10 @@ mod tests {
 
     #[test]
     fn matches_the_committed_route_inventory_exactly() {
+        // The committed inventory predates `POST /audit/client-export` (added to admin-back with
+        // S-SEC-13). The route is ported; name post-inventory additions here so every other
+        // difference still fails the gate. Regenerating the inventory makes this list inert.
+        const POST_INVENTORY_ADDITIONS: &[(&str, &str)] = &[("POST", "/audit/client-export")];
         let raw = include_str!("../../../tests/golden-vectors/route-inventory/edge-routes.json");
         let inventory: Vec<serde_json::Value> =
             serde_json::from_str(raw).expect("route inventory JSON");
@@ -2370,10 +2403,21 @@ mod tests {
         for spec in uploads() {
             served.insert(("POST".to_owned(), spec.pattern.to_owned()));
         }
-        assert_eq!(
-            expected, served,
-            "the Rust table must serve every inventory route exactly once"
+        let allowed: std::collections::BTreeSet<(String, String)> = POST_INVENTORY_ADDITIONS
+            .iter()
+            .map(|(method, path)| ((*method).to_owned(), (*path).to_owned()))
+            .collect();
+        let missing: Vec<_> = expected.difference(&served).collect();
+        assert!(
+            missing.is_empty(),
+            "inventory route(s) not served: {missing:?}"
         );
+        for extra in served.difference(&expected) {
+            assert!(
+                allowed.contains(extra),
+                "served route not in the inventory and not a documented addition: {extra:?}"
+            );
+        }
     }
 
     #[test]

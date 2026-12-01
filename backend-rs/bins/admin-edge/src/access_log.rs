@@ -3,11 +3,17 @@
 //! Port of the observability half of `admin-back/lib/requestLogger/index.ts` (`resolveRequestId`,
 //! `redactUrl`) and of `core-back/lib/storageEngine/dedicatedLogSink` (`HttpAccessLogRecord`):
 //! one line per request with the request id, method, redacted path, status, duration, channel,
-//! actor and the core node that answered.
+//! client address, actor and the core node that answered.
 //!
 //! The TypeScript edges resolve and forward `x-request-id` but never set the response header
-//! (chapter 2 §2 says they should). Track P now follows the chapter: the resolved id is echoed on
-//! every response with `insert` semantics, so a response never carries the header twice.
+//! (chapter 2 §2 says they should), and each `resolveRequestId(req)` call mints a *different*
+//! UUID when the caller sent none. Track P follows the chapter and the stronger contract: the id
+//! is resolved once per request, forwarded to core, used as the error `reference` and echoed on
+//! the response with `insert` semantics (never twice).
+//!
+//! The fields mirror `HttpAccessLogRecord` (`core-back/lib/storageEngine/ports.ts`). The admin
+//! edge issues no SQL (every read/write goes through core), so `db_queries`/`db_duration_ms` are
+//! always zero and exist only so a collector can index one uniform record shape.
 //!
 //! Never logged: request or response bodies, cookies, credentials, card/PAN/CVV data, vault
 //! material or any other secret. Only the fields on [`AccessRecord`] reach the log, and the URL
@@ -54,10 +60,11 @@ const REDACTED: &str = "[REDACTED]";
 
 /// `SENSITIVE_KEY_PATTERN`, as a case-insensitive substring predicate.
 ///
-/// The TypeScript pattern is one large alternation; matching substrings keeps the same outcomes
-/// for the query names the edge logs. `key` is included exactly like the original, so `apiKey`
-/// and `monkey` are redacted.
-const SENSITIVE_KEY_PARTS: [&str; 56] = [
+/// The TypeScript pattern is one large alternation (`e[_-]?mail`, `card[_-]?number`,
+/// `account[_-]?(number|no)`, `^name$`, …); spelling out the separator-less variants keeps the
+/// same outcomes. `key` is included exactly like the original, so `apiKey` and `monkey` are
+/// redacted.
+const SENSITIVE_KEY_PARTS: [&str; 66] = [
     "password",
     "passwd",
     "passphrase",
@@ -87,9 +94,12 @@ const SENSITIVE_KEY_PARTS: [&str; 56] = [
     "client-secret",
     "clientsecret",
     "encryption_key",
+    "encryptionkey",
     "mtls",
     "key",
     "email",
+    "e-mail",
+    "e_mail",
     "phone",
     "msisdn",
     "mobile",
@@ -97,19 +107,26 @@ const SENSITIVE_KEY_PARTS: [&str; 56] = [
     "account_number",
     "account-no",
     "accountno",
+    "accountnumber",
     "full_name",
     "full-name",
+    "fullname",
     "first_name",
     "first-name",
+    "firstname",
     "last_name",
     "last-name",
+    "lastname",
     "holder_name",
     "holder-name",
+    "holdername",
     "identity",
     "national_id",
     "national-id",
+    "nationalid",
     "id_number",
     "id-number",
+    "idnumber",
     "passport",
     "dob",
     "birth",
@@ -135,10 +152,55 @@ pub struct AccessRecord<'a> {
     pub query: &'a str,
     pub status: u16,
     pub duration_ms: u64,
+    /// SQL statements issued while serving the request. Always `0` at an edge (no SQL).
+    pub db_queries: u32,
+    /// Time spent in those statements. Always `0` at an edge.
+    pub db_duration_ms: u64,
+    /// The resolved client address (`resolveClientIp`), never a raw forwarded header.
+    pub client_ip: &'a str,
     /// The session subject when a session was parsed, never the token.
     pub actor_id: Option<&'a str>,
     /// The core node that answered, when the edge knows it.
     pub upstream: Option<&'a str>,
+}
+
+/// The exact fields of one access-log line, after redaction.
+///
+/// Kept separate from [`record`] so the shape can be asserted in tests without installing a
+/// tracing subscriber. Absent actor/upstream values use the same `-` placeholder as the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedFields {
+    pub request_id: String,
+    pub channel: &'static str,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub duration_ms: u64,
+    pub db_queries: u32,
+    pub db_duration_ms: u64,
+    pub client_ip: String,
+    pub actor_id: String,
+    pub upstream: String,
+}
+
+impl LoggedFields {
+    /// Build the fields of one record, redacting the URL.
+    #[must_use]
+    pub fn from_record(entry: &AccessRecord<'_>) -> Self {
+        Self {
+            request_id: entry.request_id.to_owned(),
+            channel: CHANNEL,
+            method: entry.method.to_owned(),
+            path: redacted_url(entry.path, entry.query),
+            status: entry.status,
+            duration_ms: entry.duration_ms,
+            db_queries: entry.db_queries,
+            db_duration_ms: entry.db_duration_ms,
+            client_ip: entry.client_ip.to_owned(),
+            actor_id: entry.actor_id.unwrap_or("-").to_owned(),
+            upstream: entry.upstream.unwrap_or("-").to_owned(),
+        }
+    }
 }
 
 /// `redactUrl`: mask sensitive query values, truncate the rest and bound the whole line.
@@ -149,8 +211,11 @@ pub fn redacted_url(path: &str, query: &str) -> String {
         if pair.is_empty() {
             continue;
         }
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if sensitive_key(key) {
+        let (raw_key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        // `URLSearchParams` decodes the key before the sensitive test, so `to%6ben=...` is the
+        // same capability as `token=...`. Decode first and log the decoded name.
+        let key = decode_form_component(raw_key);
+        if sensitive_key(&key) {
             parts.push(format!("{key}={REDACTED}"));
         } else {
             parts.push(format!("{key}={}", encode_value(value)));
@@ -164,14 +229,36 @@ pub fn redacted_url(path: &str, query: &str) -> String {
     truncate(output, MAX_LOGGED_URL)
 }
 
-/// `encodeURIComponent(value.slice(0, 64))` after URLSearchParams decoding.
-fn encode_value(value: &str) -> String {
-    let decoded = url::form_urlencoded::parse(format!("x={value}").as_bytes())
+fn decode_form_component(value: &str) -> String {
+    url::form_urlencoded::parse(format!("x={value}").as_bytes())
         .next()
         .map(|(_, value)| value.into_owned())
-        .unwrap_or_default();
+        .unwrap_or_else(|| value.to_owned())
+}
+
+/// `encodeURIComponent(value.slice(0, 64))` after URLSearchParams decoding.
+///
+/// `form_urlencoded::byte_serialize` is close, but it writes a space as `+` and escapes `!'()~`,
+/// which `encodeURIComponent` leaves alone. The log is compared with the TS line, so the exact
+/// `encodeURIComponent` alphabet is emitted.
+fn encode_value(value: &str) -> String {
+    let decoded = decode_form_component(value);
     let truncated: String = decoded.chars().take(MAX_QUERY_VALUE).collect();
-    url::form_urlencoded::byte_serialize(truncated.as_bytes()).collect()
+    let mut encoded = String::with_capacity(truncated.len());
+    for byte in truncated.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 fn truncate(mut value: String, max: usize) -> String {
@@ -186,37 +273,58 @@ fn truncate(mut value: String, max: usize) -> String {
 
 /// Emit the one access-log line of a request.
 ///
-/// 4xx/5xx lines log at `warn` (the TypeScript logger routes them to `console.warn`/`error`),
-/// everything else at `info`. The fields are structured, so a log shipper can index them without
-/// parsing the message.
+/// 5xx lines log at `error`, 4xx at `warn`, everything else at `info` — the same routing as the
+/// TypeScript logger (`hasError || statusCode >= 500` → `console.error`, `hasWarn || >= 400` →
+/// `console.warn`). The fields are structured, so a log shipper can index them without parsing
+/// the message.
 pub fn record(entry: &AccessRecord<'_>) {
-    let url = redacted_url(entry.path, entry.query);
-    let actor = entry.actor_id.unwrap_or("-");
-    let upstream = entry.upstream.unwrap_or("-");
-    if entry.status >= 400 {
+    let fields = LoggedFields::from_record(entry);
+    if fields.status >= 500 {
+        tracing::error!(
+            target: "admin_edge::request",
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            client_ip = %fields.client_ip,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
+            "request"
+        );
+    } else if fields.status >= 400 {
         tracing::warn!(
             target: "admin_edge::request",
-            request_id = entry.request_id,
-            channel = CHANNEL,
-            method = entry.method,
-            path = %url,
-            status = entry.status,
-            duration_ms = entry.duration_ms,
-            actor_id = actor,
-            upstream = upstream,
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            client_ip = %fields.client_ip,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
             "request"
         );
     } else {
         tracing::info!(
             target: "admin_edge::request",
-            request_id = entry.request_id,
-            channel = CHANNEL,
-            method = entry.method,
-            path = %url,
-            status = entry.status,
-            duration_ms = entry.duration_ms,
-            actor_id = actor,
-            upstream = upstream,
+            request_id = %fields.request_id,
+            channel = fields.channel,
+            method = %fields.method,
+            path = %fields.path,
+            status = fields.status,
+            duration_ms = fields.duration_ms,
+            db_queries = fields.db_queries,
+            db_duration_ms = fields.db_duration_ms,
+            client_ip = %fields.client_ip,
+            actor_id = %fields.actor_id,
+            upstream = %fields.upstream,
             "request"
         );
     }
@@ -260,6 +368,21 @@ pub fn apply_request_id(headers: &mut HeaderMap, request_id: &str) {
     if let Ok(value) = HeaderValue::from_str(request_id) {
         headers.insert(HeaderName::from_static(REQUEST_ID_HEADER), value);
     }
+}
+
+/// The caller's `x-request-id`, when exactly one readable line is present.
+///
+/// Node joins duplicate header lines into `a, b`, which fails `resolveRequestId`'s alphabet
+/// check and produces a fresh UUID. Treating a repeated line the same way keeps the edge from
+/// preferring one of two conflicting ids.
+#[must_use]
+pub fn incoming_request_id(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(REQUEST_ID_HEADER);
+    let first = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    Some(first)
 }
 
 /// Copy the core rate-limit/retry headers onto an edge response.
@@ -331,6 +454,24 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_request_id_is_not_preferred() {
+        let mut headers = HeaderMap::new();
+        let name = HeaderName::from_static(REQUEST_ID_HEADER);
+        headers.append(name.clone(), HeaderValue::from_static("req-1"));
+        headers.append(name.clone(), HeaderValue::from_static("req-2"));
+        assert_eq!(incoming_request_id(&headers), None);
+
+        let mut single = HeaderMap::new();
+        single.insert(name, HeaderValue::from_static("  req-3  "));
+        // The value itself is trimmed by `request_id_from_header`, not here.
+        assert_eq!(incoming_request_id(&single), Some("  req-3  "));
+        assert_eq!(
+            pg_http::request_id::request_id_from_header(incoming_request_id(&single)).as_str(),
+            "req-3"
+        );
+    }
+
+    #[test]
     fn query_tokens_cookies_and_otps_are_redacted() {
         let url = redacted_url(
             "/api/v1/admin/search",
@@ -344,6 +485,24 @@ mod tests {
         assert!(!url.contains("123456"));
     }
 
+    /// `URLSearchParams` decodes the key before the sensitive test, so a percent-encoded name is
+    /// still the same capability. The old implementation tested the raw `to%6ben` and leaked the
+    /// token value.
+    #[test]
+    fn a_percent_encoded_sensitive_key_is_redacted() {
+        let url = redacted_url(
+            "/api/v1/admin/search",
+            "to%6ben=pg_live_secret&pa%73sword=hunter2&oauth_token=abc",
+        );
+        assert_eq!(
+            url,
+            "/api/v1/admin/search?token=[REDACTED]&password=[REDACTED]&oauth_token=[REDACTED]"
+        );
+        assert!(!url.contains("pg_live_secret"));
+        assert!(!url.contains("hunter2"));
+        assert!(!url.contains("abc"));
+    }
+
     #[test]
     fn non_sensitive_values_survive_and_are_bounded() {
         let long = "x".repeat(200);
@@ -355,6 +514,13 @@ mod tests {
         let bounded = redacted_url(&path, "");
         assert!(bounded.chars().count() <= MAX_LOGGED_URL);
         assert!(bounded.ends_with("..."));
+    }
+
+    /// `encodeURIComponent`, not `form_urlencoded`: a space is `%20` and `!'()~` stay literal.
+    #[test]
+    fn query_values_are_encoded_like_encode_uri_component() {
+        let url = redacted_url("/api/v1/admin/merchants", "search=a%20b%2Fc%21d~e-f.g_h");
+        assert_eq!(url, "/api/v1/admin/merchants?search=a%20b%2Fc!d~e-f.g_h");
     }
 
     #[test]
@@ -434,12 +600,76 @@ mod tests {
     #[test]
     fn sensitive_names_match_the_typescript_pattern() {
         for name in [
-            "token", "linkKey", "api_key", "session", "otp", "pan", "email",
+            "token",
+            "linkKey",
+            "api_key",
+            "session",
+            "otp",
+            "pan",
+            "email",
+            "e-mail",
+            "e_mail",
+            "fullname",
+            "firstname",
+            "lastname",
+            "holdername",
+            "accountnumber",
+            "nationalid",
+            "idnumber",
+            "encryptionkey",
         ] {
             assert!(is_sensitive_key(name), "{name}");
         }
         for name in ["page", "status", "q", "currency", "from", "to"] {
             assert!(!is_sensitive_key(name), "{name}");
         }
+    }
+
+    #[test]
+    fn the_logged_shape_carries_every_access_log_field() {
+        let fields = LoggedFields::from_record(&AccessRecord {
+            request_id: "req-1",
+            method: "POST",
+            path: "/api/v1/admin/merchants",
+            query: "token=secret&page=2",
+            status: 500,
+            duration_ms: 42,
+            db_queries: 0,
+            db_duration_ms: 0,
+            client_ip: "10.1.2.3",
+            actor_id: Some("u-1"),
+            upstream: Some("core-1"),
+        });
+        assert_eq!(fields.request_id, "req-1");
+        assert_eq!(fields.channel, "admin");
+        assert_eq!(fields.method, "POST");
+        assert_eq!(
+            fields.path,
+            "/api/v1/admin/merchants?token=[REDACTED]&page=2"
+        );
+        assert_eq!(fields.status, 500);
+        assert_eq!(fields.duration_ms, 42);
+        assert_eq!(fields.db_queries, 0);
+        assert_eq!(fields.db_duration_ms, 0);
+        assert_eq!(fields.client_ip, "10.1.2.3");
+        assert_eq!(fields.actor_id, "u-1");
+        assert_eq!(fields.upstream, "core-1");
+        // Absent values use the same placeholder as the line.
+        let anonymous = LoggedFields::from_record(&AccessRecord {
+            request_id: "req-2",
+            method: "GET",
+            path: "/health",
+            query: "",
+            status: 200,
+            duration_ms: 1,
+            db_queries: 0,
+            db_duration_ms: 0,
+            client_ip: "127.0.0.1",
+            actor_id: None,
+            upstream: None,
+        });
+        assert_eq!(anonymous.actor_id, "-");
+        assert_eq!(anonymous.upstream, "-");
+        assert_eq!(anonymous.path, "/health");
     }
 }

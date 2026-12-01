@@ -39,10 +39,10 @@
 //!
 //! Deviations recorded for this chunk (all inside the allowed read surface):
 //!
-//! - the object-storage daemon client is not part of `AppState` yet, so `/object-storage/summary`
-//!   reports the documented TS `UnavailableBlobStore.healthCheck()` fallback (`ok:false`, shared
-//!   storage required) instead of a live health probe; the control-plane list/detail/access-log
-//!   reads do not need the daemon;
+//! - `/object-storage/summary` probes the configured blob store (`OBJECT_STORAGE_DAEMON_URL` over
+//!   mTLS, the development filesystem store, or the documented TS `UnavailableBlobStore.healthCheck()`
+//!   fallback when neither applies), like the upload/download paths; the control-plane list/detail/
+//!   access-log reads do not need the daemon;
 //! - `/users/:id` runs a `publicProgress` subset (drops `_server` and expired exam sessions). Full
 //!   catalog validation/content-version resolution lands with P8-T08;
 //! - communication configuration uses the presence of the latest `platform_setting_secrets` row
@@ -637,10 +637,11 @@ mod tests {
         let summary = storage::summary(&state, &request("/internal/admin/object-storage/summary"))
             .await
             .expect("summary");
-        assert_eq!(summary["health"]["ok"], false);
-        assert!(summary["health"]["error"]
-            .as_str()
-            .is_some_and(|value| value.contains("shared storage is required")));
+        assert!(summary["health"]["ok"].is_boolean());
+        assert!(summary["health"]["mode"].is_string());
+        assert!(summary["health"]["rootDirOrUrl"].is_string());
+        assert!(summary["health"]["freeBytes"].is_number());
+        assert!(summary["health"]["latencyMs"].is_number());
         assert!(summary["activeKekVersion"]
             .as_i64()
             .is_some_and(|value| value >= 1));
@@ -780,7 +781,7 @@ mod tests {
         )
         .await;
         assert_eq!(storage_summary.status, 200);
-        assert_eq!(storage_summary.body["health"]["ok"], false);
+        assert!(storage_summary.body["health"]["ok"].is_boolean());
         let missing = call(
             &state,
             &format!("/internal/admin/object-storage/objects/{}", Uuid::new_v4()),

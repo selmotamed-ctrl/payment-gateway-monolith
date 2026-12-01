@@ -16,7 +16,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::spec::ReportSpec;
 use crate::version::{
     is_supported_engine_version, is_supported_report_spec_version, major_version_of,
     REPORT_ENGINE_VERSION, REPORT_SPEC_VERSION,
@@ -164,31 +163,31 @@ fn base_result(
 }
 
 fn validate_current_schema(value: &Value) -> Vec<CompatibilityIssue> {
+    // The current schema has polymorphic section fields (for example `KPI_GRID.columns` is a
+    // number while `DATA_TABLE.columns` is an array). A typed `serde` round-trip would reject a
+    // valid stored spec for the wrong section shape, so the compatibility gate checks the two
+    // mandatory collections structurally; the verifier layer performs the full typed validation
+    // when a spec is authored or executed.
     let mut issues = Vec::new();
-    match serde_json::from_value::<ReportSpec>(value.clone()) {
-        Ok(spec) => {
-            if spec.datasets.is_empty() {
-                issues.push(CompatibilityIssue::new(
-                    "datasets",
-                    "too_small",
-                    "Array must contain at least 1 element(s)",
-                ));
-            }
-            if spec.sections.is_empty() {
-                issues.push(CompatibilityIssue::new(
-                    "sections",
-                    "too_small",
-                    "Array must contain at least 1 element(s)",
-                ));
-            }
-        }
-        Err(error) => {
-            issues.push(CompatibilityIssue::new(
-                "<root>",
-                "invalid_type",
-                error.to_string(),
-            ));
-        }
+    let non_empty = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    };
+    if !non_empty("datasets") {
+        issues.push(CompatibilityIssue::new(
+            "datasets",
+            "too_small",
+            "Array must contain at least 1 element(s)",
+        ));
+    }
+    if !non_empty("sections") {
+        issues.push(CompatibilityIssue::new(
+            "sections",
+            "too_small",
+            "Array must contain at least 1 element(s)",
+        ));
     }
     issues
 }

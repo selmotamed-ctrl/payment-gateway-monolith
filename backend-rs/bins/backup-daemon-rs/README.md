@@ -1,8 +1,8 @@
 # `backup-daemon-rs` — backup control plane and restore drills (P9-T02)
 
 Rust/ntex port of `deploy/backup-daemon/src/**`. The daemon owns the backup schedule, the
-`pg-native` backup engine, the encrypted artifact repository, WAL ingest and the scratch-cluster
-restore drill.
+`pg-native` engine, the `wal-g` and `barman` adapters, the encrypted artifact repository, WAL ingest
+and the scratch-cluster restore drill.
 
 - `src/lib.rs` — modules; integration tests can call the router and every helper directly.
 - `src/main.rs` — `serve`, `trigger`, `drill`, `catalog`, `wal-fetch` subcommands.
@@ -44,13 +44,45 @@ Error envelope: `{"error":{"code","message","requestId"}}`; every response carri
 `x-request-id` (echoing a valid incoming value) and `cache-control: no-store`. Secrets are redacted
 from every response and error (`password=...`, configured key values, credential-shaped JSON keys).
 
+## Metrics (optional)
+
+`METRICS_BIND=127.0.0.1:9102` starts an independent Prometheus listener on the shared
+`pg-http::metrics` loopback server (same one core and the edges use). It is **disabled unless set**,
+a non-loopback address is refused, and an invalid or already-bound address fails at boot (explicit
+settings are validated like every other config key). Every HTTP answer on the mTLS listener is
+counted (`pg_backup_daemon_http_*`); the page also renders `pg_backup_last_success_age_seconds{target}`,
+`pg_wal_archive_lag_seconds`, `pg_backup_wal_streamers_running|restarts|swept` and uptime, refreshed
+from the live catalog and engine state without disk/subprocess calls.
+
 ## Engines
 
 | `BACKUP_ENGINE_MODE` | Status |
 | :--- | :--- |
-| `pg-native` (default, and what `auto` maps to in TS) | **Implemented** |
-| `wal-g` | Explicit configuration error at startup: this build does not pretend to back up with a tool it cannot verify/restore |
-| `barman` | Same explicit configuration error |
+| `pg-native` (the TS `auto` default) | **Implemented** — see below |
+| `wal-g` | **Implemented** — `backup-push [--delta]`, `backup-list --json`, `st ls`, `delete retain`, `backup-fetch`, generated `wal-fetch` `restore_command` |
+| `barman` | **Implemented** — `barman check/backup [--incremental]/list-backup/recover`, `barman-cloud-backup` to S3 |
+
+All three modes are selected by `create_backup_engine`. `wal-g`/`barman` fail **at boot** with a
+configuration error naming `WALG_BIN` / `BARMAN_BIN` / `BARMAN_CLOUD_BIN` when the tool cannot be
+resolved, and with the missing S3 keys when the endpoint/bucket is absent; the daemon never starts
+in a mode it cannot drive. An unknown mode is also a configuration error (the TS factory silently
+fell back to Barman).
+
+The alternate engines share the same result types, catalog, scheduler, queue and drill runner as
+`pg-native`:
+
+* `wal-g` — per-target S3 prefix (`core`/`audit_db`), `PGDATA` from `PG_DATA_DIR` /
+  `PG_AUDIT_DATA_DIR`, `--delta` keeps its "requires a base backup" hint, `st ls` proves the bucket
+  after every push, the off-site mirror is best effort, retention is
+  `delete retain FULL <ceil(days/7)> --confirm` from the live maker-checker policy (never below 1),
+  and a shared-cluster audit database is a logical dump instead of a physical target.
+* `barman` — `check` before every backup, full/incremental backup, then `barman-cloud-backup` to the
+  configured S3 endpoint; audit uses `BARMAN_AUDIT_SERVER` (default `PG_AUDIT_DB_NAME`) and gets its
+  own health target only on a dedicated cluster. S3 health is proven by the daemon's own SigV4
+  client, never by `wal-g` (a Barman-only host has no `wal-g`). Barman owns retention, so `prune`
+  is deliberately a no-op.
+* Both — Redis `BGSAVE` + `--rdb` + `rclone copyto` upload, the optional `rclone`/`rsync` vault and
+  the same shared-cluster audit logical dump as the TS engines.
 
 `pg-native` implements:
 
@@ -140,7 +172,7 @@ initialised empty directory may be initialised. `restore_command` calls
 
 | Key | Default | Notes |
 | :--- | :--- | :--- |
-| `BACKUP_ENGINE_MODE` | required (`pg-native` for this build) | `wal-g`/`barman` are explicit errors |
+| `BACKUP_ENGINE_MODE` | required | `pg-native`, `wal-g` or `barman`; unknown/`auto` is refused |
 | `BACKUP_ENCRYPTION_KEY_HEX` | required | ≥16 bytes, even hex |
 | `BACKUP_COMPRESSION` | `zstd` | accepted for parity; the envelope always zstd's with the CLI |
 | `BACKUP_PRIMARY_S3_ENDPOINT` / `_BUCKET` / `_ACCESS_KEY` / `_SECRET_KEY` / `_REGION` | — / — / — / — / `us-east-1` | path-style SigV4 tier; required for `wal-g`/`barman` too |
@@ -150,6 +182,7 @@ initialised empty directory may be initialised. `restore_command` calls
 | `BACKUP_FULL_CRON` / `_DELTA_CRON` / `_DRILL_CRON` | `0 2 * * 0` / `0 2 * * 1-6` / `0 4 * * 0` | UTC |
 | `BACKUP_RETENTION_DAYS` equivalents | full count 8 (×7 days), WAL 14 days, alert lag 300 s | policy overrides at runtime |
 | `BACKUP_DAEMON_PORT` / `_BIND_HOST` | 4090 / 127.0.0.1 | |
+| `METRICS_BIND` | unset (disabled) | loopback-only Prometheus `/metrics` on an independent listener, e.g. `127.0.0.1:9102` |
 | `BACKUP_ALLOWED_CLIENT_CNS` / `_WAL_CLIENT_CNS` | `backup-client` / `wal-archive-client` | CN or DNS SAN |
 | `BACKUP_WAL_PUSH_MAX_BYTES` / `_STREAM_ALERT_BYTES` | 64 MiB / 256 MiB | |
 | `BACKUP_COMMAND_TIMEOUT_MS` / `_RECOVERY_TIMEOUT_MS` | 30 min / 10 min | every subprocess has a timeout |
@@ -172,17 +205,20 @@ keyring) are never logged, never echoed in responses and redacted from errors.
 
 Implemented: mTLS control/WAL planes, all eight routes, FIFO queue + persisted idempotency, instance
 lock, five-field cron scheduler, JSON catalog + encrypted signed mirror, `PGBKv2` (seal/open,
-manifest HMAC, drill HMAC), `pg-native` full/incremental backups, logical dumps, `pg_verifybackup`,
-chain restore with `pg_combinebackup`, policy pruning, WAL ingest/mirror/reconcile, the supervised
-continuous `pg_receivewal` path (one per cluster, spool sweeper, restart/backoff, `conflicts/`
-quarantine), the S3/MinIO SigV4 tier, the SSH/rclone vault, object-storage blob copy + KEK escrow +
-`pgos1` drill decryption sample, scratch drill with double-entry/shard/audit-chain proofs, `latest`
-and `targetTime`, CLI.
+manifest HMAC, drill HMAC), `pg-native` full/incremental backups, `wal-g` and `barman` engines,
+logical dumps, `pg_verifybackup`, chain restore with `pg_combinebackup`, policy pruning, WAL
+ingest/mirror/reconcile, the supervised continuous `pg_receivewal` path (one per cluster, spool
+sweeper, restart/backoff, `conflicts/` quarantine), the S3/MinIO SigV4 tier, the SSH/rclone vault,
+object-storage blob copy + KEK escrow + `pgos1` drill decryption sample, scratch drill with
+double-entry/shard/audit-chain proofs, `latest` and `targetTime`, CLI, and the optional loopback
+`METRICS_BIND` Prometheus listener.
 
 Remaining (documented gaps, fail closed rather than pretend):
 
-1. **`wal-g` / `barman` engines** — explicit configuration error; run the TypeScript daemon for
-   those two alternate engines. `pg-native` (the default) is complete.
+1. **Live `wal-g` / `barman` host run** — the adapters, argument sets, error mapping, retention and
+   restore recipes are covered by database-free tests, but neither tool has been executed against a
+   real PostgreSQL/S3/Barman host in this port. Treat the first production WAL-G/Barman deployment
+   as a lab run (backup, `backup-fetch`, drill, prune) before relying on it.
 2. **Streaming compression/encryption** — the TS pipeline streams; this build buffers the
    plaintext/compressed artifact because the workspace has no `zstd` crate and the `zstd` CLI works
    through files. Wire format and output bytes are identical; memory use is not. Large-database
@@ -195,6 +231,19 @@ Remaining (documented gaps, fail closed rather than pretend):
 
 ## Deviations from the TypeScript daemon
 
+* `wal-g`/`barman` fail closed at boot when the tool or its S3 configuration is missing; the TS
+  factory silently fell back to Barman for an unknown mode and only failed on the first backup.
+* WAL-G/Barman `AWS_REGION` follows `BACKUP_PRIMARY_S3_REGION` (default `us-east-1`) instead of
+  being hardcoded, so an AWS/R2 bucket in another region works.
+* `barman list-backup` sizes keep their unit (`Size: 1.5 GiB` → 1.5 GiB); the TS parser read only
+  the number (it stored 2 bytes).
+* A `rclone:` off-site target is passed to `rclone` without the scheme prefix (`rclone:offsite:pg`
+  → `offsite:pg`); the TS mirror passed the whole string, which is not an rclone remote.
+* The Redis userinfo password is percent-decoded for `REDISCLI_AUTH` (like `url.password`); a
+  malformed escape is sent as written instead of dropping the Redis target.
+* Alternate-engine storage target lists are sorted for a deterministic catalog; the TS code kept
+  `Set` insertion order. The LSN WAL-G prints on a push is recorded as `startLsn` (the TS engine
+  built it and then dropped it).
 * `startup.ts` is a module (`startup::restore_job_state`) and used by `main`, not inlined in `index.ts`.
 * Catalog mirroring is synchronous in `save()` (latest-wins) instead of scheduled; it still never
   fails a catalog write and `when_mirrored()` exists for parity.
@@ -238,6 +287,8 @@ starts a real PostgreSQL cluster:
 | `tests/startup_test.rs` | `startup.test.ts` |
 | `tests/mtls_roles_test.rs` | `mtlsAuthorization.test.ts` + role half of `mtlsRoles.test.ts` |
 | `tests/object_storage_manifest_test.rs` | `objectStorageManifest.test.ts` |
+| `src/engine/{alternate,wal_g,barman}.rs` (in-file) | `backupEngine.test.ts` command builders, parsers, error mapping, retention, restore chains and factory |
+| `src/metrics.rs` (in-file) | S-OPS-02 listeners/registry (no TS counterpart) |
 | `tests/live_pg18_pitr_test.rs` | `live-pg18-pitr.test.ts` scratch-cluster smoke (ignored; opt-in) |
 | `tests/live_pg18_pitr_full_test.rs` + `tests/lab/live_pg18_pitr.rs` | real full backup + archived WAL + latest/PITR restore lab (ignored; opt-in) |
 

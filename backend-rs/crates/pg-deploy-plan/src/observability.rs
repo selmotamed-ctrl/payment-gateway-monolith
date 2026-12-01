@@ -206,6 +206,10 @@ pub mod codes {
     pub const GRAFANA_DEFAULT_PASSWORD: &str = "OBSERVABILITY_GRAFANA_DEFAULT_PASSWORD";
     /// `postgres_exporter` is enabled but the plan has no PostgreSQL primary.
     pub const NO_POSTGRES: &str = "OBSERVABILITY_NO_POSTGRES";
+    /// Bootstrap binaries are not downloaded by `pgctl`.
+    pub const BINARIES_UNMANAGED: &str = "OBSERVABILITY_BINARIES_UNMANAGED";
+    /// A credential field is set but is not a `secret:<name>` reference.
+    pub const INVALID_SECRET_REF: &str = "OBSERVABILITY_INVALID_SECRET_REF";
     /// An operator rule file is referenced but is not rendered by pgctl.
     pub const ALERT_RULES_OPERATOR: &str = "OBSERVABILITY_ALERT_RULES_OPERATOR";
 }
@@ -696,6 +700,23 @@ impl ObservabilitySettings {
                 "observability.grafana.admin_password",
                 "no password reference: Grafana starts with its built-in default administrator account",
             ));
+        } else if let Some(reference) = observability.grafana.admin_password.as_deref() {
+            if !reference.trim().starts_with("secret:") {
+                notes.push(PlanNote::new(
+                    codes::INVALID_SECRET_REF,
+                    "observability.grafana.admin_password",
+                    "must be a secret:<name> reference; a literal password never belongs in pgctl.toml or a plan",
+                ));
+            }
+        }
+        if let Some(reference) = observability.postgres_exporter.data_source.as_deref() {
+            if !reference.trim().starts_with("secret:") {
+                notes.push(PlanNote::new(
+                    codes::INVALID_SECRET_REF,
+                    "observability.postgres_exporter.data_source",
+                    "must be a secret:<name> reference; a literal DSN never belongs in pgctl.toml or a plan",
+                ));
+            }
         }
 
         let node_exporter = NodeExporterSettings {
@@ -779,6 +800,13 @@ impl ObservabilitySettings {
             codes::FIREWALL_UNMANAGED,
             "observability",
             "pgctl firewall does not open the observability ports yet; allow the ports listed in firewall_rules from the LAN before enabling the stack on a live host",
+        ));
+        notes.push(PlanNote::new(
+            codes::BINARIES_UNMANAGED,
+            "observability",
+            format!(
+                "pinned binaries under {BIN_DIR} are not downloaded by pgctl; a fresh apply verifies them and fails with the missing path"
+            ),
         ));
         if observability.alert_rules_path.is_some() {
             notes.push(PlanNote::new(
@@ -1186,7 +1214,6 @@ fn build_scrape_jobs(
     notes: &mut Vec<PlanNote>,
 ) -> Vec<ScrapeJob> {
     let mut jobs = Vec::new();
-    let mut missing_endpoints: Vec<String> = Vec::new();
 
     // Core: only the Rust implementation serves `/metrics` (S-OPS-02). A live and a sandbox core
     // on the same host cannot share one metrics port, so the sandbox uses the next port.
@@ -1199,10 +1226,15 @@ fn build_scrape_jobs(
         let (targets, port) = if service.name.starts_with("pg-core-sandbox") {
             (
                 &mut sandbox_targets,
-                prometheus.core_metrics_port.saturating_add(1),
+                crate::metrics::metrics_port(prometheus.core_metrics_port, "pg-core-sandbox")
+                    .unwrap_or_else(|| prometheus.core_metrics_port.saturating_add(1)),
             )
         } else if service.name.starts_with("pg-core-back") {
-            (&mut core_targets, prometheus.core_metrics_port)
+            (
+                &mut core_targets,
+                crate::metrics::metrics_port(prometheus.core_metrics_port, "pg-core-back")
+                    .unwrap_or(prometheus.core_metrics_port),
+            )
         } else {
             continue;
         };
@@ -1248,33 +1280,28 @@ fn build_scrape_jobs(
         ("pg-merchant", "pg-merchant-back"),
         ("pg-checkout", "pg-checkout-back"),
         ("pg-fake-rails", "pg-fake-rails-back"),
+        ("pg-backup", "pg-backup-daemon"),
+        ("pg-object-storage", "pg-object-storage-daemon"),
     ] {
-        let targets = planned_targets(config, planned, prefix);
+        let targets = metrics_targets(config, planned, prefix);
         if targets.is_empty() {
             continue;
         }
-        // None of these services exposes `/metrics` yet (S-OPS-02 covers core-rs only).
-        missing_endpoints.push(job.to_owned());
+        // Every one of these binaries serves Prometheus text on its own loopback
+        // `METRICS_BIND` socket (`pgctl` sets it when this stack is enabled), never on the
+        // service listener, so the scrape is plain HTTP at the mapped port.
         jobs.push(scrape_job(job, targets, false));
     }
-
-    // mTLS daemons: the scrape presents the `prometheus` client certificate.
-    for (job, prefix) in [
-        ("pg-object-storage", "pg-object-storage-daemon"),
-        ("pg-backup", "pg-backup-daemon"),
-    ] {
-        let targets = planned_targets(config, planned, prefix);
-        if targets.is_empty() {
-            continue;
-        }
-        missing_endpoints.push(job.to_owned());
-        jobs.push(scrape_job(job, targets, true));
-    }
-    if jobs.iter().any(|job| job.client_certificate) {
+    if planned.iter().any(|service| {
+        service.impl_ == ImplKind::Rs
+            && crate::metrics::service_implements_metrics(&service.name)
+            && !service.name.starts_with("pg-core")
+            && service.host != prometheus.host.name
+    }) {
         notes.push(PlanNote::new(
-            codes::MTLS_SCRAPE,
+            codes::CORE_METRICS_LOOPBACK,
             "observability.prometheus",
-            "scraping the object-storage and backup daemons needs a `prometheus` client leaf; add its CN to object_storage.allowed_client_cns and backup.allowed_client_cns",
+            "the Rust metrics listeners bind loopback only (S-OPS-02); a monitor node other than the service host needs an SSH tunnel or a service change before these targets can be scraped",
         ));
     }
 
@@ -1326,24 +1353,12 @@ fn build_scrape_jobs(
         false,
     ));
 
-    if !missing_endpoints.is_empty() {
-        missing_endpoints.sort();
-        missing_endpoints.dedup();
-        notes.push(PlanNote::new(
-            codes::METRICS_ENDPOINT_MISSING,
-            "observability.prometheus",
-            format!(
-                "no /metrics endpoint yet on {}; those jobs report DOWN until S-OPS-02 covers the daemons",
-                missing_endpoints.join(", ")
-            ),
-        ));
-    }
-
     jobs
 }
 
-/// Targets of every planned service whose name starts with `prefix` (nginx sites excluded).
-fn planned_targets(
+/// Targets of every planned Rust service whose name starts with `prefix`, at its mapped
+/// `METRICS_BIND` port (nginx sites and TypeScript services are excluded).
+fn metrics_targets(
     config: &PgctlConfig,
     planned: &[PlannedService],
     prefix: &str,
@@ -1353,7 +1368,16 @@ fn planned_targets(
         if !service.name.starts_with(prefix) || service.name.ends_with("-nginx") {
             continue;
         }
-        if let Some(target) = app_target(config, service, service.port, "service") {
+        if service.impl_ != ImplKind::Rs {
+            continue;
+        }
+        let Some(port) = crate::metrics::metrics_port(
+            config.observability.prometheus.core_metrics_port,
+            &service.name,
+        ) else {
+            continue;
+        };
+        if let Some(target) = app_target(config, service, port, "service") {
             targets.push(target);
         }
     }
@@ -2253,6 +2277,7 @@ mod tests {
         config.services.edges.implementation = ImplKind::Rs;
         config.services.fake_rails.enabled = true;
         config.services.fake_rails.allow_in_production = true;
+        config.services.fake_rails.implementation = ImplKind::Rs;
         config.services.backup.enabled = true;
         config.services.backup.implementation = ImplKind::Rs;
         config.services.object_storage.enabled = true;
@@ -2428,11 +2453,16 @@ mod tests {
         }
         // Core metrics use the dedicated loopback listener, not the API port.
         assert!(text.contains("          - 10.0.0.11:9600"));
-        // mTLS scrapes carry the CA and the client leaf from the credential directory.
-        assert!(text.contains("    scheme: https"));
-        assert!(text.contains("      ca_file: /etc/pg/credentials/pg-prometheus/internal-ca.crt"));
-        assert!(text
-            .contains("      cert_file: /etc/pg/credentials/pg-prometheus/prometheus-client.crt"));
+        // Edge, Fake Rails, backup and object-storage metrics use their mapped loopback port,
+        // never the service listener and never mTLS.
+        assert!(text.contains("          - 10.0.0.30:9610"));
+        assert!(text.contains("          - 10.0.0.60:9614"));
+        assert!(text.contains("          - 10.0.0.70:9615"));
+        assert!(
+            !text.contains("scheme: https"),
+            "the metrics listeners are plaintext loopback: {text}"
+        );
+        assert!(!text.contains("cert_file: /etc/pg/credentials/pg-prometheus"));
         // Deterministic: rendering twice is byte-identical, and targets are sorted.
         assert_eq!(text, render_prometheus_config(&settings));
         let core = settings
@@ -2602,7 +2632,12 @@ mod tests {
         assert!(prometheus
             .content
             .contains("ExecReload=/bin/kill -HUP $MAINPID"));
-        assert!(prometheus.content.contains("LoadCredential=tls-ca:"));
+        // The Rust metrics listeners are plaintext loopback, so Prometheus needs no client leaf.
+        assert!(
+            !prometheus.content.contains("LoadCredential="),
+            "{}",
+            prometheus.content
+        );
         for unit in &plan.units {
             assert!(
                 !unit.content.contains('{'),
@@ -2666,9 +2701,11 @@ mod tests {
             .iter()
             .map(|credential| credential.source)
             .collect();
-        assert!(sources.contains(&CredentialSource::InternalCa));
-        assert!(sources.contains(&CredentialSource::PrometheusClientCert));
-        assert!(sources.contains(&CredentialSource::PrometheusClientKey));
+        // The daemons expose plaintext loopback metrics now, so Prometheus needs no client leaf;
+        // only the Grafana password and the exporter DSN are credentials of the stack itself.
+        assert!(!sources.contains(&CredentialSource::InternalCa));
+        assert!(!sources.contains(&CredentialSource::PrometheusClientCert));
+        assert!(!sources.contains(&CredentialSource::PrometheusClientKey));
         assert!(sources.contains(&CredentialSource::GrafanaAdminPassword));
         assert!(sources.contains(&CredentialSource::PostgresDsn));
         for credential in &plan.credentials {
@@ -2712,15 +2749,30 @@ mod tests {
     }
 
     #[test]
-    fn notes_name_the_uninstrumented_targets_and_the_loopback_core_metrics() {
+    fn notes_name_the_loopback_metrics_and_absent_exporters() {
         let plan = monitoring();
         let found: Vec<&str> = plan.notes.iter().map(|note| note.code.as_str()).collect();
-        assert!(found.contains(&codes::METRICS_ENDPOINT_MISSING));
         assert!(found.contains(&codes::CORE_METRICS_LOOPBACK));
-        assert!(found.contains(&codes::MTLS_SCRAPE));
         assert!(found.contains(&codes::REDIS_EXPORTER_ABSENT));
         // The sandbox core is not planned: no sandbox job.
         assert!(plan.scrape_job("pg-core-sandbox").is_none());
+        // Every plan now scrapes the Rust `/metrics` listener at its mapped port, not the service
+        // listener, and never over mTLS.
+        for job in &plan.scrape_jobs {
+            assert!(!job.client_certificate, "{} uses mTLS", job.job);
+            for target in &job.targets {
+                assert!(
+                    !target.address.ends_with(":4090"),
+                    "{} scrapes the backup API",
+                    job.job
+                );
+                assert!(
+                    !target.address.ends_with(":4095"),
+                    "{} scrapes the vault API",
+                    job.job
+                );
+            }
+        }
     }
 
     #[test]
@@ -2910,5 +2962,57 @@ mod tests {
         assert_eq!(duration_label(90), "90s");
         assert_eq!(duration_label(300), "5m");
         assert_eq!(duration_label(7_200), "2h");
+    }
+
+    #[test]
+    fn plan_is_secret_free_even_with_operator_values() {
+        let plan = monitoring();
+        let json = plan.to_json_pretty();
+        assert!(!json.contains("grafana_admin_password"));
+        assert!(!json.contains("postgres_exporter_dsn"));
+        for file in &plan.files {
+            assert!(!file.content.to_lowercase().contains("password"));
+            assert!(!file.content.contains("{{secret:"));
+        }
+        for unit in &plan.units {
+            // Grafana reads the password through a credential file reference, never a value.
+            assert!(unit.content.contains("__FILE=%d/") || !unit.content.contains("PASSWORD"));
+            assert!(!unit.content.contains("hunter"));
+        }
+        assert!(plan.credentials.iter().all(|cred| cred.mode == 0o400));
+    }
+
+    #[test]
+    fn binaries_are_never_downloaded_by_the_plan() {
+        let plan = monitoring();
+        assert!(plan
+            .notes
+            .iter()
+            .any(|note| note.code == codes::BINARIES_UNMANAGED));
+        assert!(!plan
+            .files
+            .iter()
+            .any(|file| file.content.contains("curl ") && file.content.contains("prometheus")));
+    }
+
+    #[test]
+    fn literal_credentials_are_flagged_and_not_rendered() {
+        let mut config = config();
+        config.observability.grafana.admin_password = Some("hunter2".to_owned());
+        config.observability.postgres_exporter.data_source =
+            Some("postgresql://monitor:hunter3@db-1:5432/core".to_owned());
+        let desired = plan(&config);
+        let plan = plan_observability(&config, &desired.services);
+        let flagged: Vec<&str> = plan
+            .notes
+            .iter()
+            .filter(|note| note.code == codes::INVALID_SECRET_REF)
+            .map(|note| note.path.as_str())
+            .collect();
+        assert!(flagged.contains(&"observability.grafana.admin_password"));
+        assert!(flagged.contains(&"observability.postgres_exporter.data_source"));
+        let json = plan.to_json_pretty();
+        assert!(!json.contains("hunter2"));
+        assert!(!json.contains("hunter3"));
     }
 }

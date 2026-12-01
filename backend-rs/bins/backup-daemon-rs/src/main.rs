@@ -256,6 +256,9 @@ async fn build_runtime() -> std::io::Result<Runtime> {
 async fn serve() -> std::io::Result<()> {
     let runtime = build_runtime().await?;
     let config = Arc::clone(&runtime.config);
+    let listener_options = pg_http::net::listener_options_from_env().map_err(io_err)?;
+    server::validate_listener_options(&config, listener_options).map_err(io_err)?;
+    let readiness_release = release();
     let state_dir = Path::new(&config.catalog_path)
         .parent()
         .map(Path::to_path_buf)
@@ -319,13 +322,21 @@ async fn serve() -> std::io::Result<()> {
         config.scheduler_tick_ms
     );
 
-    let result = server::serve(state).await;
+    let result = server::serve_with_options(state, listener_options, readiness_release).await;
     scheduler.stop();
     let _ = runtime.engine.stop().await;
     runtime.catalog.when_mirrored().await;
     jobs.when_persisted().await;
     lock.release().await;
     result
+}
+
+fn release() -> String {
+    std::env::var("APP_RELEASE")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "dev".to_owned())
 }
 
 async fn trigger(target: &str, kind: &str) -> std::io::Result<()> {
@@ -382,7 +393,11 @@ async fn trigger(target: &str, kind: &str) -> std::io::Result<()> {
             Ok(())
         }
         Err(error) => {
-            let message = error.to_string();
+            // A tool can echo a credential in its stderr; the catalog and the CLI must not keep it.
+            let message = backup_daemon::config::redact_text(
+                &error.to_string(),
+                &runtime.config.secret_values(),
+            );
             runtime
                 .catalog
                 .update_run(

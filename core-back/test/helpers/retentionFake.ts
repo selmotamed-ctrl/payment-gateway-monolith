@@ -534,6 +534,7 @@ export const createRetentionFake = (): RetentionFake => {
   };
 
   const setConfigCalls: unknown[][] = [];
+  const retentionPurgeCalls: unknown[][] = [];
 
   const aggregateGlBalances =(): FakeRow[] =>
     table("gl_accounts").map((raw) => {
@@ -567,6 +568,19 @@ export const createRetentionFake = (): RetentionFake => {
       if (/^\s*SELECT\s+set_config\(/i.test(sql)) {
         setConfigCalls.push([sql, ...params]);
         return [{}];
+      }
+      // S-DB-02: the audit purge goes through the SECURITY DEFINER function.
+      if (/^\s*SELECT\s+pgw_retention_purge\(/i.test(sql)) {
+        retentionPurgeCalls.push([sql, ...params]);
+        const tableName = String(params[0]);
+        const cutoff = params[1] as Date;
+        const source = table(tableName);
+        const kept = source.filter((row) => {
+          const createdAt = row.created_at ?? row.createdAt;
+          return !(createdAt instanceof Date) || createdAt.getTime() >= cutoff.getTime();
+        });
+        tables.set(tableName, kept);
+        return [{ deleted: source.length - kept.length }];
       }
       if (/FROM\s+gl_accounts\s+g\s+LEFT\s+JOIN\s+journal_lines/i.test(sql)) {
         return aggregateGlBalances();
@@ -607,6 +621,7 @@ export const createRetentionFake = (): RetentionFake => {
   return {
     db: db as PrismaLike,
     setConfigCalls,
+    retentionPurgeCalls,
     rows: (name: string) => table(name),
     seed: (name: string, rows: FakeRow[]) => {
       table(name).push(...rows);

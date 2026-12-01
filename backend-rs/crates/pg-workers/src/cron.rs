@@ -1,12 +1,11 @@
-//! Five-field cron in the Tripoli business clock (`core-back/lib/cron.ts`).
+//! Five-field cron in any IANA time zone (`core-back/lib/cron.ts`).
 //!
 //! Ports the small cron used by the statement-schedule worker (AUTO-07). The TypeScript version
-//! evaluates the fields with `Intl.DateTimeFormat` in `Africa/Tripoli`; Libya has observed a fixed
-//! UTC+2 offset with no daylight saving since 2013, so this port resolves the same wall-clock times
-//! with a fixed offset (`TRIPOLI_UTC_OFFSET_MINUTES`). That is exact for the production time zone and
-//! keeps the crate free of a time-zone database dependency. `UTC` is supported as well. Any other
-//! IANA name is refused with [`CronError::UnsupportedTimeZone`] instead of silently using the wrong
-//! offset; `chrono-tz` is not a dependency of `pg-workers` yet.
+//! evaluates the fields with `Intl.DateTimeFormat` in any configured IANA time zone (defaulting to
+//! `Africa/Tripoli`). This port resolves wall-clock times through `chrono-tz` so every valid IANA
+//! zone is evaluated accurately with full daylight-saving support (including historical transitions
+//! in `Africa/Tripoli`), while invalid zone strings are rejected with
+//! [`CronError::UnsupportedTimeZone`].
 //!
 //! Syntax per field: `*`, `a`, `a-b`, `a,b,c`, a step after a star or a range (`*/n`, `a-b/n`) and
 //! `a/n` (from `a` to the field maximum). Day-of-week `0` and `7` are Sunday. When both day-of-month
@@ -17,14 +16,17 @@
 use std::collections::BTreeSet;
 
 use chrono::{
-    DateTime, Datelike, Duration as ChronoDuration, NaiveDate, NaiveDateTime, Timelike, Utc,
+    DateTime, Datelike, Duration as ChronoDuration, LocalResult, NaiveDate, NaiveDateTime,
+    NaiveTime, Offset, TimeZone, Timelike, Utc,
 };
+use chrono_tz::Tz;
 use thiserror::Error;
 
-/// `DEFAULT_BUSINESS_TIME_ZONE` (`engine/workers/deadlines/businessTime.ts:6`).
+/// `DEFAULT_BUSINESS_TIME_ZONE` (`core-back/engine/workers/deadlines/businessTime.ts:7`).
 pub const DEFAULT_TIME_ZONE: &str = "Africa/Tripoli";
 
-/// `Africa/Tripoli` is UTC+2 all year (no daylight saving since 2013).
+/// Current standard UTC offset of `Africa/Tripoli` in minutes (`UTC+2`, retained for
+/// compatibility; evaluation uses `chrono-tz` directly).
 pub const TRIPOLI_UTC_OFFSET_MINUTES: i32 = 120;
 
 /// The default look-back bound of [`last_scheduled_at_or_before`] (`maxDays`).
@@ -40,7 +42,7 @@ pub enum CronError {
     InvalidStep { field: &'static str, value: String },
     #[error("cron {field} value out of range in \"{value}\"")]
     OutOfRange { field: &'static str, value: String },
-    #[error("unsupported time zone \"{0}\" (supported: Africa/Tripoli, UTC)")]
+    #[error("invalid IANA time zone \"{0}\"")]
     UnsupportedTimeZone(String),
 }
 
@@ -50,7 +52,7 @@ impl From<CronError> for crate::runtime::WorkerError {
     }
 }
 
-/// The parsed sets of a five-field expression (`ParsedCron` in `cron.ts`).
+/// The parsed sets of a five-field expression (`ParsedCron` in `core-back/lib/cron.ts:10`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCron {
     pub minutes: BTreeSet<u32>,
@@ -63,7 +65,7 @@ pub struct ParsedCron {
     pub dow_restricted: bool,
 }
 
-/// The local wall clock of an instant (`LocalClock` in `businessTime.ts`).
+/// The local wall clock of an instant (`LocalClock` in `businessTime.ts:14`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalClock {
     pub date: NaiveDate,
@@ -149,7 +151,9 @@ fn parse_field(
     Ok(values)
 }
 
-/// Parses a five-field expression (`parseCron`).
+/// Port of `core-back/lib/cron.ts:parseCron`.
+///
+/// Parses a five-field cron expression.
 pub fn parse_cron(expression: &str) -> Result<ParsedCron, CronError> {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     if fields.len() != 5 {
@@ -174,25 +178,82 @@ pub fn parse_cron(expression: &str) -> Result<ParsedCron, CronError> {
     })
 }
 
-/// The fixed offset of a supported time zone, in minutes east of UTC.
-pub fn time_zone_offset_minutes(time_zone: &str) -> Result<i32, CronError> {
-    match time_zone {
-        "Africa/Tripoli" => Ok(TRIPOLI_UTC_OFFSET_MINUTES),
-        "UTC" | "Etc/UTC" | "Z" => Ok(0),
-        other => Err(CronError::UnsupportedTimeZone(other.to_owned())),
+/// Parses any valid IANA time-zone identifier (plus the `"Z"` UTC shorthand) into a
+/// [`chrono_tz::Tz`]. Rejects empty or unknown zone names with
+/// [`CronError::UnsupportedTimeZone`].
+pub fn parse_time_zone(time_zone: &str) -> Result<Tz, CronError> {
+    let trimmed = time_zone.trim();
+    if trimmed.is_empty() {
+        return Err(CronError::UnsupportedTimeZone(time_zone.to_owned()));
     }
+    if trimmed == "Z" {
+        return Ok(chrono_tz::UTC);
+    }
+    trimmed
+        .parse::<Tz>()
+        .map_err(|_| CronError::UnsupportedTimeZone(time_zone.to_owned()))
 }
 
-/// `localClock`: the wall clock of `instant` in the time zone.
+/// The UTC offset of `time_zone` at `instant`, in minutes east of UTC (DST-aware).
+pub fn time_zone_offset_minutes_at(
+    time_zone: &str,
+    instant: DateTime<Utc>,
+) -> Result<i32, CronError> {
+    let tz = parse_time_zone(time_zone)?;
+    Ok(instant.with_timezone(&tz).offset().fix().local_minus_utc() / 60)
+}
+
+/// The current UTC offset of a valid IANA time zone, in minutes east of UTC.
+///
+/// Retained for backward compatibility; callers that need DST-aware offsets at a specific instant
+/// should prefer [`parse_time_zone`] or [`time_zone_offset_minutes_at`].
+pub fn time_zone_offset_minutes(time_zone: &str) -> Result<i32, CronError> {
+    time_zone_offset_minutes_at(time_zone, Utc::now())
+}
+
+/// Port of `core-back/engine/workers/deadlines/businessTime.ts:localClock`.
+///
+/// The DST-aware wall clock of `instant` in `time_zone`.
 pub fn local_clock(instant: DateTime<Utc>, time_zone: &str) -> Result<LocalClock, CronError> {
-    let offset = time_zone_offset_minutes(time_zone)?;
-    let local = instant.naive_utc() + ChronoDuration::minutes(i64::from(offset));
+    let tz = parse_time_zone(time_zone)?;
+    let local = instant.with_timezone(&tz);
     Ok(LocalClock {
-        date: local.date(),
+        date: local.date_naive(),
         weekday: local.weekday().num_days_from_sunday(),
         minutes: local.hour() * 60 + local.minute(),
         seconds: local.second(),
     })
+}
+
+/// Port of `core-back/engine/workers/regulatory/periods.ts:startOfLocalDay`.
+///
+/// The UTC instant at which local calendar day `date` starts in `time_zone` (DST-aware).
+pub fn start_of_local_day(date: NaiveDate, time_zone: &str) -> Result<DateTime<Utc>, CronError> {
+    let tz = parse_time_zone(time_zone)?;
+    let midnight = NaiveDateTime::new(date, NaiveTime::MIN);
+    match tz.from_local_datetime(&midnight) {
+        LocalResult::Single(dt) => Ok(dt.with_timezone(&Utc)),
+        LocalResult::Ambiguous(earliest, _latest) => Ok(earliest.with_timezone(&Utc)),
+        LocalResult::None => {
+            for offset_minutes in 1..=180_i64 {
+                if let Some(candidate) =
+                    midnight.checked_add_signed(ChronoDuration::minutes(offset_minutes))
+                {
+                    match tz.from_local_datetime(&candidate) {
+                        LocalResult::Single(dt) => return Ok(dt.with_timezone(&Utc)),
+                        LocalResult::Ambiguous(earliest, _) => {
+                            return Ok(earliest.with_timezone(&Utc));
+                        }
+                        LocalResult::None => continue,
+                    }
+                }
+            }
+            Err(CronError::InvalidField {
+                field: "date",
+                value: date.format("%Y-%m-%d").to_string(),
+            })
+        }
+    }
 }
 
 fn day_matches(cron: &ParsedCron, date: NaiveDate) -> bool {
@@ -219,37 +280,48 @@ fn minutes_of_day(cron: &ParsedCron) -> Vec<u32> {
     out
 }
 
-fn start_of_local_day(date: NaiveDate, offset_minutes: i32) -> DateTime<Utc> {
-    let midnight = NaiveDateTime::new(date, chrono::NaiveTime::MIN);
-    DateTime::<Utc>::from_naive_utc_and_offset(midnight, Utc)
-        - ChronoDuration::minutes(i64::from(offset_minutes))
+/// Resolves `(date, minute_of_day)` in `tz` to a UTC instant:
+/// - `Single`: unambiguous wall-clock time.
+/// - `Ambiguous`: fall-back overlap — returns the first (earliest) occurrence so a daily schedule
+///   fires once per day and `earliest(date, m)` remains strictly monotonic in `m`.
+/// - `None`: spring-forward gap — skipped because that wall-clock time never occurred on `date`.
+fn resolve_local_minute(date: NaiveDate, minute_of_day: u32, tz: Tz) -> Option<DateTime<Utc>> {
+    let hour = minute_of_day / 60;
+    let minute = minute_of_day % 60;
+    let time = NaiveTime::from_hms_opt(hour, minute, 0)?;
+    let naive = NaiveDateTime::new(date, time);
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
+        LocalResult::Ambiguous(earliest, _latest) => Some(earliest.with_timezone(&Utc)),
+        LocalResult::None => None,
+    }
 }
 
-/// The latest scheduled instant at or before `instant` (`lastScheduledAtOrBefore`).
-/// Scheduled times are local clock times: `0 6 * * *` is 06:00 in the zone. `max_days` bounds the
-/// look-back (400 in the TypeScript default).
+/// Port of `core-back/lib/cron.ts:lastScheduledAtOrBefore`.
+///
+/// The latest scheduled instant at or before `instant`. Scheduled times are local wall-clock times
+/// in `time_zone`: `0 6 * * *` is 06:00 in the zone, accounting for DST transitions. `max_days`
+/// bounds the look-back (400 in the TypeScript default).
 pub fn last_scheduled_at_or_before(
     cron: &ParsedCron,
     instant: DateTime<Utc>,
     time_zone: &str,
     max_days: Option<u32>,
 ) -> Result<Option<DateTime<Utc>>, CronError> {
-    let offset = time_zone_offset_minutes(time_zone)?;
-    let local = local_clock(instant, time_zone)?;
+    let tz = parse_time_zone(time_zone)?;
+    let local = instant.with_timezone(&tz);
     let times = minutes_of_day(cron);
     if times.is_empty() {
         return Ok(None);
     }
-    let mut date = local.date;
-    for back in 0..=max_days.unwrap_or(DEFAULT_MAX_LOOKBACK_DAYS) {
+    let mut date = local.date_naive();
+    for _back in 0..=max_days.unwrap_or(DEFAULT_MAX_LOOKBACK_DAYS) {
         if day_matches(cron, date) {
-            let limit = if back == 0 { local.minutes } else { 1_439 };
             for minute in times.iter().rev() {
-                if *minute <= limit {
-                    return Ok(Some(
-                        start_of_local_day(date, offset)
-                            + ChronoDuration::minutes(i64::from(*minute)),
-                    ));
+                if let Some(candidate) = resolve_local_minute(date, *minute, tz) {
+                    if candidate <= instant {
+                        return Ok(Some(candidate));
+                    }
                 }
             }
         }
@@ -264,7 +336,6 @@ pub fn last_scheduled_at_or_before(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn utc(value: &str) -> DateTime<Utc> {
         chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
@@ -357,13 +428,37 @@ mod tests {
     }
 
     #[test]
-    fn tripoli_is_a_fixed_utc_plus_two_clock() {
-        // Winter and summer resolve to the same offset: no daylight saving.
+    fn tripoli_current_and_historical_offsets_are_dst_aware() {
+        // Modern Libya (2026): permanent UTC+2 in both winter and summer.
         let winter = local_clock(utc("2026-01-15T06:00:00"), DEFAULT_TIME_ZONE).expect("clock");
         let summer = local_clock(utc("2026-07-15T06:00:00"), DEFAULT_TIME_ZONE).expect("clock");
         assert_eq!((winter.minutes, summer.minutes), (480, 480));
         assert_eq!(winter.weekday, 4); // Thursday
         assert_eq!(summer.weekday, 3); // Wednesday
+
+        // Historical Libya (2013): CET (UTC+1) in winter, CEST (UTC+2) in summer.
+        let cron = parse_cron("0 6 * * *").expect("cron");
+        let winter_2013 =
+            last_scheduled_at_or_before(&cron, utc("2013-01-15T10:00:00"), DEFAULT_TIME_ZONE, None)
+                .expect("schedule")
+                .expect("slot");
+        assert_eq!(winter_2013, utc("2013-01-15T05:00:00")); // 06:00 CET (+01:00)
+
+        let summer_2013 =
+            last_scheduled_at_or_before(&cron, utc("2013-07-15T10:00:00"), DEFAULT_TIME_ZONE, None)
+                .expect("schedule")
+                .expect("slot");
+        assert_eq!(summer_2013, utc("2013-07-15T04:00:00")); // 06:00 CEST (+02:00)
+        assert_eq!(
+            time_zone_offset_minutes_at(DEFAULT_TIME_ZONE, utc("2013-01-15T10:00:00"))
+                .expect("offset"),
+            60
+        );
+        assert_eq!(
+            time_zone_offset_minutes_at(DEFAULT_TIME_ZONE, utc("2013-07-15T10:00:00"))
+                .expect("offset"),
+            120
+        );
     }
 
     #[test]
@@ -380,8 +475,7 @@ mod tests {
     #[test]
     fn a_slot_before_the_local_time_rolls_back_one_day() {
         let cron = parse_cron("0 6 * * *").expect("cron");
-        // 05:00 UTC = 07:00 Tripoli, so 06:00 local today is already past; 12:00 UTC = 14:00
-        // Tripoli keeps today. Just before 04:00 UTC it must be yesterday.
+        // Just before 04:00 UTC it must be yesterday.
         let early =
             last_scheduled_at_or_before(&cron, utc("2026-11-28T03:59:00"), DEFAULT_TIME_ZONE, None)
                 .expect("schedule")
@@ -459,14 +553,141 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_zone_is_refused() {
+    fn new_york_dst_spring_forward_and_fall_back_are_accurate() {
+        let daily_6am = parse_cron("0 6 * * *").expect("cron");
+
+        // Spring forward on 2026-03-08 (02:00 EST -> 03:00 EDT).
+        // Day before: 06:00 EST (-05:00) = 11:00Z.
+        let before_spring = last_scheduled_at_or_before(
+            &daily_6am,
+            utc("2026-03-07T12:00:00"),
+            "America/New_York",
+            None,
+        )
+        .expect("schedule")
+        .expect("slot");
+        assert_eq!(before_spring, utc("2026-03-07T11:00:00"));
+
+        // Spring-forward day: 06:00 EDT (-04:00) = 10:00Z.
+        let after_spring = last_scheduled_at_or_before(
+            &daily_6am,
+            utc("2026-03-08T12:00:00"),
+            "America/New_York",
+            None,
+        )
+        .expect("schedule")
+        .expect("slot");
+        assert_eq!(after_spring, utc("2026-03-08T10:00:00"));
+
+        // Non-existent wall time 02:30 on spring-forward day 2026-03-08 is skipped cleanly.
+        let gap_cron = parse_cron("30 2 * * *").expect("cron");
+        let after_gap = last_scheduled_at_or_before(
+            &gap_cron,
+            utc("2026-03-08T10:00:00"),
+            "America/New_York",
+            None,
+        )
+        .expect("schedule")
+        .expect("slot");
+        assert_eq!(after_gap, utc("2026-03-07T07:30:00")); // 2026-03-07 02:30 EST
+
+        // Fall back on 2026-11-01 (02:00 EDT -> 01:00 EST).
+        // Day before: 06:00 EDT (-04:00) = 10:00Z.
+        let before_fall = last_scheduled_at_or_before(
+            &daily_6am,
+            utc("2026-10-31T12:00:00"),
+            "America/New_York",
+            None,
+        )
+        .expect("schedule")
+        .expect("slot");
+        assert_eq!(before_fall, utc("2026-10-31T10:00:00"));
+
+        // Fall-back day: 06:00 EST (-05:00) = 11:00Z.
+        let after_fall = last_scheduled_at_or_before(
+            &daily_6am,
+            utc("2026-11-01T12:00:00"),
+            "America/New_York",
+            None,
+        )
+        .expect("schedule")
+        .expect("slot");
+        assert_eq!(after_fall, utc("2026-11-01T11:00:00"));
+
+        // Ambiguous wall time 01:30 on 2026-11-01 occurs at 05:30Z (EDT) and 06:30Z (EST).
+        // Fires once at the first occurrence (05:30Z), and stays visible at 06:15Z (01:15 EST).
+        let overlap_cron = parse_cron("30 1 * * *").expect("cron");
+        let during_first_pass = last_scheduled_at_or_before(
+            &overlap_cron,
+            utc("2026-11-01T05:45:00"),
+            "America/New_York",
+            None,
+        )
+        .expect("schedule")
+        .expect("slot");
+        assert_eq!(during_first_pass, utc("2026-11-01T05:30:00"));
+
+        let during_second_pass = last_scheduled_at_or_before(
+            &overlap_cron,
+            utc("2026-11-01T06:15:00"),
+            "America/New_York",
+            None,
+        )
+        .expect("schedule")
+        .expect("slot");
+        assert_eq!(during_second_pass, utc("2026-11-01T05:30:00"));
+    }
+
+    #[test]
+    fn utc_and_tokyo_zones_evaluate_accurately() {
         let cron = parse_cron("0 6 * * *").expect("cron");
-        assert!(matches!(
-            last_scheduled_at_or_before(&cron, utc("2026-11-28T12:00:00"), "Europe/Paris", None),
-            Err(CronError::UnsupportedTimeZone(_))
-        ));
+
+        // UTC
+        let utc_slot = last_scheduled_at_or_before(&cron, utc("2026-11-28T12:00:00"), "UTC", None)
+            .expect("schedule")
+            .expect("slot");
+        assert_eq!(utc_slot, utc("2026-11-28T06:00:00"));
         assert_eq!(time_zone_offset_minutes("UTC").expect("utc offset"), 0);
-        // Sanity: the fixed offset is exactly two hours.
+        assert_eq!(time_zone_offset_minutes("Z").expect("z offset"), 0);
+
+        // Asia/Tokyo (UTC+9, no DST): 2026-11-28 06:00 JST = 2026-11-27 21:00 UTC.
+        let tokyo_slot =
+            last_scheduled_at_or_before(&cron, utc("2026-11-28T00:00:00"), "Asia/Tokyo", None)
+                .expect("schedule")
+                .expect("slot");
+        assert_eq!(tokyo_slot, utc("2026-11-27T21:00:00"));
+        assert_eq!(
+            time_zone_offset_minutes("Asia/Tokyo").expect("tokyo offset"),
+            540
+        );
+    }
+
+    #[test]
+    fn invalid_time_zones_are_refused() {
+        let cron = parse_cron("0 6 * * *").expect("cron");
+        // Valid IANA zone that previously failed is now accepted.
+        assert!(last_scheduled_at_or_before(
+            &cron,
+            utc("2026-11-28T12:00:00"),
+            "Europe/Paris",
+            None
+        )
+        .is_ok());
+
+        for bad in ["Mars/Olympus", "Not/A_Zone", "", "   ", "UTC+2"] {
+            assert!(
+                matches!(
+                    last_scheduled_at_or_before(&cron, utc("2026-11-28T12:00:00"), bad, None),
+                    Err(CronError::UnsupportedTimeZone(_))
+                ),
+                "expected invalid zone rejection for {bad:?}"
+            );
+            assert!(matches!(
+                local_clock(utc("2026-11-28T12:00:00"), bad),
+                Err(CronError::UnsupportedTimeZone(_))
+            ));
+        }
+
         assert_eq!(
             local_clock(utc("2026-11-28T00:00:00"), DEFAULT_TIME_ZONE)
                 .expect("clock")

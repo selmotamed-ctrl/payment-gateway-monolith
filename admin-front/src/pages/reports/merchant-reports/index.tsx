@@ -14,6 +14,7 @@ import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { auditClientExport } from "@/utils/audit/clientExport";
 import { showSnackBar } from "@/utils/snackBar";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 
@@ -142,6 +143,14 @@ const MerchantReportsPage = dc(() => {
       await xlsxUIPipeline.downloadXlsxFromCsvLines({ title: `merchant-report-executions-${merchant.merchantId}-${new Date().toISOString().slice(0, 10)}.xlsx`, lines });
       executionExportOpen.value = false;
       executionExportChecklist.value = {};
+      void auditClientExport({
+        surface: "REPORT_EXECUTION_HISTORY",
+        entityType: "MERCHANT_REPORT",
+        entityId: merchant.merchantId,
+        format: "XLSX",
+        recordCount: executions.value.length,
+        checklist: EXECUTION_EXPORT_CHECKS.map((check) => check.key),
+      });
       showSnackBar({ message: t("Execution history exported"), type: "success" });
     } catch (caught) {
       showSnackBar({ message: extractApiErrorMessage(caught), type: "error" });

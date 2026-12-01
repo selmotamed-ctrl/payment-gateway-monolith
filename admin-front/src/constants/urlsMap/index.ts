@@ -11,6 +11,7 @@ export const urlsMap = {
     authPasswordReset: "v1/admin/auth/password/reset",
     profileMe: "v1/admin/auth/me",
     auditLogs: "v1/admin/audit-logs",
+    auditClientExport: "v1/admin/audit/client-export",
     auditLogsSummary: "v1/admin/audit-logs/summary",
     auditLogsSummaryExport: "v1/admin/audit-logs/summary/export",
     auditLogsExport: "v1/admin/audit-logs/export",

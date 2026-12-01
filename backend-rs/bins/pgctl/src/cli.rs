@@ -204,7 +204,7 @@ pub struct PlanArgs {
 pub enum ProvisionCommand {
     /// Print the provision plan as JSON (no remote changes).
     Plan(ProvisionPlanArgs),
-    /// Apply a provision plan (refused until the D1 service/SSH integration lands).
+    /// Apply a provision plan (D5 executor; aliases `plan --execute`).
     Apply(ProvisionApplyArgs),
 }
 
@@ -214,7 +214,8 @@ pub struct ProvisionPlanArgs {
     /// Path to `pgctl.toml` (may contain `[storage.*]`); defaults to the global `--config`.
     #[arg(long, value_name = "PATH")]
     pub file: Option<PathBuf>,
-    /// Storage component: postgres, pgbouncer, redis, audit-log or clamav.
+    /// Target: postgres, pgbouncer, redis, audit-log, clamav, object-storage, minio,
+    /// backup-daemon, nginx, observability, or all (plan-only).
     #[arg(long, value_name = "TARGET")]
     pub target: String,
     /// fresh (install/clone) or update (converge); defaults to update.
@@ -237,7 +238,8 @@ pub struct ProvisionApplyArgs {
     /// Path to `pgctl.toml`.
     #[arg(long, value_name = "PATH")]
     pub file: Option<PathBuf>,
-    /// Storage component: postgres, pgbouncer, redis, audit-log or clamav.
+    /// Target: postgres, pgbouncer, redis, audit-log, clamav, object-storage, minio,
+    /// backup-daemon, nginx or observability.
     #[arg(long, value_name = "TARGET")]
     pub target: String,
     /// fresh or update.

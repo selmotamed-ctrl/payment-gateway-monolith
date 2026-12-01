@@ -24,11 +24,12 @@ pub const QUICK_PRESETS: [&str; 4] = [
     "RESET_DAILY_SPENT",
 ];
 
-/// The `Africa/Tripoli` business date (`YYYY-MM-DD`), retained for callers without a store handle.
-/// The store-backed paths use [`Db::business_date`], which follows `FAKE_RAILS_TIMEZONE`.
+/// The default `Africa/Tripoli` business date (`YYYY-MM-DD`), retained for callers without a
+/// store handle. The store-backed paths use [`Db::business_date`], which follows the configured
+/// `FAKE_RAILS_TIMEZONE` (any IANA zone).
 #[must_use]
 pub fn business_date() -> String {
-    BusinessZone::Tripoli.today()
+    BusinessZone::TRIPOLI.today()
 }
 
 #[derive(Debug, Clone)]

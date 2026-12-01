@@ -16,6 +16,8 @@ import { buildListQuery, countUnlessSkipped, listResponse } from "../../lib/list
 import { buildMerchantUserInfo } from "../../lib/auth/uiAuthorities";
 import { generateAccessToken, hashAccessToken, hashPassword, signSession, verifyPasswordOrDummy } from "../../lib/auth";
 import { accessTokenPrefixForPlane, getExecutionPlane } from "../../lib/executionPlane";
+import { APPROVAL_PENDING_STATES, approvalSubjectTypeVariants } from "../../lib/approvalQueue";
+import { isRedirectDomainAllowed } from "../../lib/redirectAllowlist";
 import { issueMfaChallenge, verifyMfaChallenge } from "../../lib/auth/mfaChallenges";
 import { communicationStatus, getCommunicationConfiguration, publicCommunicationStatus } from "../../lib/communication/settings";
 import { resolveOtpDelivery } from "../../lib/communication/policy";
@@ -77,6 +79,7 @@ import {
 import { actorFromRequest } from "../middleware/makerCheckerGuard";
 import { publishRealtimePos, subscribeRealtimeAttempt, subscribeRealtimePos } from "../../lib/realtimeBus";
 import { writeAudit } from "../../lib/audit/writeAudit";
+import { auditClientIdentity } from "../../lib/audit/edgeIdentity";
 import { getObjectStorageSdk } from "../../lib/objectStorageSdk/runtime";
 import { env } from "../../lib/env";
 import { resolveReportingCurrency } from "../../lib/reportingCurrency";
@@ -727,6 +730,11 @@ const auditMerchantAction = async (
   entry: { action: string; entityType: string; entityId: string; before?: Record<string, unknown>; after?: Record<string, unknown> },
 ): Promise<void> => {
   const principal = principalOf(request);
+  const identity = auditClientIdentity({
+    clientIp: clientIp(request),
+    userAgent: request.headers["user-agent"]?.toString(),
+    edgeCn: request.edgeCn,
+  });
   await writeAudit(db, {
     data: {
       actorId: principal.userId as string,
@@ -734,6 +742,8 @@ const auditMerchantAction = async (
       action: entry.action,
       entityType: entry.entityType,
       entityId: entry.entityId,
+      clientIp: identity.clientIp,
+      userAgent: identity.userAgent,
       beforeJson: entry.before ?? {},
       afterJson: entry.after ?? {},
     },
@@ -2457,24 +2467,16 @@ const createLink = async (
     env,
   });
   if (body.redirectUrl) {
+    // S-SEC-08: an empty allowlist permits no redirect (fail closed); a stored
+    // link is re-checked on the checkout summary as well.
     const allowlist = asStringArray(application.redirectDomainAllowlist) ?? [];
-    if (allowlist.length > 0) {
-      const redirectHost = new URL(body.redirectUrl).hostname.toLowerCase();
-      const allowed = allowlist.some((entry) => {
-        const value = entry.trim().toLowerCase();
-        try {
-          return new URL(value).hostname === redirectHost;
-        } catch {
-          return value === redirectHost;
-        }
-      });
-      if (!allowed) {
-        throw new ApiError(
-          409,
-          "REDIRECT_DOMAIN_NOT_ALLOWED",
-          "The redirect URL host is not on the application redirect allowlist",
-        );
-      }
+    if (!isRedirectDomainAllowed(body.redirectUrl, allowlist)) {
+      throw new ApiError(
+        400,
+        "REDIRECT_DOMAIN_NOT_ALLOWED",
+        "The redirect URL host is not on the application redirect allowlist",
+        { allowedHosts: allowlist },
+      );
     }
   }
   const key = env === "SANDBOX"
@@ -3788,6 +3790,68 @@ router.patch("/pos/terminals/:id", async (request: Request, response: Response) 
   // reactivation lifts it, never the merchant's own PATCH.
   if (terminal.status === "BLOCKED" && body.status !== undefined && body.status !== "BLOCKED") {
     throw new ApiError(409, "POS_TERMINAL_BLOCKED", "A blocked terminal can only be reactivated by the platform");
+  }
+  // S-SEC-12: a merchant may deactivate its own terminal but may not silently
+  // reactivate an INACTIVE one; the reactivation goes through a staff checker
+  // (POS_TERMINAL approval), exactly like the admin route. Sandbox stays
+  // self-service because it holds no real traffic.
+  if (terminal.status === "INACTIVE" && body.status === "ACTIVE" && getExecutionPlane() !== "SANDBOX") {
+    const principal = principalOf(request);
+    const requesterId = principal.userId;
+    if (!requesterId) {
+      throw new ApiError(403, "MERCHANT_SESSION_REQUIRED", "A merchant user session is required to request a reactivation");
+    }
+    const pending = await client.approvalRequest.findFirst({
+      where: {
+        subjectType: { in: approvalSubjectTypeVariants("POS_TERMINAL") },
+        subjectId: terminal.id,
+        state: { in: [...APPROVAL_PENDING_STATES] },
+      },
+      select: { id: true },
+    });
+    if (pending) {
+      throw new ApiError(409, "POS_TERMINAL_APPROVAL_PENDING", "A POS terminal change is already awaiting a checker", {
+        approvalRequestId: pending.id,
+      });
+    }
+    const approval = await client.$transaction(async (tx) => {
+      if (body.name !== undefined || body.location !== undefined) {
+        await tx.posTerminal.update({ where: { id: terminal.id }, data: { name: body.name, location: body.location } });
+      }
+      const row = await tx.approvalRequest.create({
+        data: {
+          subjectType: "POS_TERMINAL",
+          subjectId: terminal.id,
+          payloadDiffJson: {
+            action: "POS_TERMINAL_REACTIVATE",
+            fromStatus: "INACTIVE",
+            toStatus: "ACTIVE",
+            reason: "MERCHANT_REQUEST",
+            requestedBy: requesterId,
+            requestedByChannel: "MERCHANT",
+          } as never,
+          makerReason: "Merchant requested POS terminal reactivation",
+          mode: "STANDARD",
+          makerUserId: requesterId,
+          state: "PENDING_REVIEW",
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        },
+      });
+      await writeAudit(tx, {
+        data: {
+          actorId: requesterId,
+          role: principal.role ?? "MERCHANT_ADMIN",
+          action: "POS_TERMINAL_REACTIVATE_REQUESTED",
+          entityType: "POS_TERMINAL",
+          entityId: terminal.id,
+          beforeJson: { status: "INACTIVE" },
+          afterJson: { status: "INACTIVE", requestedStatus: "ACTIVE", approvalRequestId: row.id, merchantId },
+        },
+      });
+      return row;
+    });
+    response.status(202).json({ status: "PENDING_REVIEW", approvalRequestId: approval.id });
+    return;
   }
   const updated = await client.posTerminal.update({
     where: { id: terminal.id },

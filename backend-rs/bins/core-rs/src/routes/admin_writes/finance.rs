@@ -16,6 +16,7 @@
 //! | `PATCH /internal/admin/reconciliation/sources/:id` | `reconciliation:write` | JSON 1 MB | `admin.ts:17126` |
 //! | `POST /internal/admin/reconciliation/upload` | `reconciliation:write` | raw 100 MB | `admin.ts:17530` |
 //! | `POST /internal/admin/stats/export-audit` | `security:read` OR `security:write` | JSON 1 MB | `admin.ts:1521` |
+//! | `POST /internal/admin/audit/client-export` | staff read/write union (see the port) | JSON 1 MB | `admin.ts:1583` |
 //! | `POST /internal/admin/assets` | `gateway:write` | JSON 1 MB | `admin.ts:16857` |
 //! | `POST /internal/admin/assets/upload` | `gateway:write` | raw 5 MB | `admin.ts:16901` |
 //! | `DELETE /internal/admin/assets/:id` | `gateway:write` | none | `admin.ts:17011` |
@@ -25,12 +26,16 @@
 //! - **adjustment draft** — the `adjustments` row (`PENDING_REVIEW`), its `ADJUSTMENT` approval
 //!   (STANDARD, 3 days) and the `ADJUSTMENT_DRAFTED` audit row commit together, exactly as the TS
 //!   `$transaction`.
-//! - **cash-out decision** — one transaction: the conditional state claim, the wallet advisory lock,
-//!   the shard locks of the journal that is about to be posted (global `(account, shard)` order,
-//!   taken *before* the balance read), the PENDING_REVIEW adjustment, the `CASHOUT` posting
-//!   (`Dr MERCHANT_WALLET / Cr TREASURY`, ref = the cash-out id), the terminal state, the
-//!   `cashout.paid|failed` outbox row and the audit row. The flat `CASHOUT_PROCESS_CHECKLIST` audit
-//!   row is written afterwards in its own transaction (TS `writeAudit(client, …)`).
+//! - **cash-out decision** — one transaction: the conditional state claim, the merchant-direct
+//!   commission netting (AUTO-21/decision D8: the wallet advisory lock, the shard locks of the
+//!   cash-out journal **and** every netting posting in one statement in the global `(account,
+//!   shard)` order, the balance read, then `Dr MERCHANT_WALLET / Cr COMMISSION_RECEIVABLE` for
+//!   `min(receivable, max(0, balance - open cash-outs))`), the PENDING_REVIEW adjustment, the
+//!   `CASHOUT` posting (`Dr MERCHANT_WALLET / Cr TREASURY`, ref = the cash-out id), the terminal
+//!   state, the `cashout.paid|failed` outbox row and the audit row. The flat
+//!   `CASHOUT_PROCESS_CHECKLIST` audit row is written afterwards in its own transaction (TS
+//!   `writeAudit(client, …)`). `COMMISSION_NETTING_AT_CASHOUT=false` skips the netting and
+//!   `COMMISSION_NETTING_DRY_RUN=true` (the TS default) only audits what it would net.
 //! - **dispute intake** — the request only queues an `ADJUSTMENT_EXECUTION`/`DISPUTE_INTAKE`
 //!   background job and answers `202`; the job performs the dispute, reserve and chargeback work.
 //! - **dispute evidence** — the status change and the audit row commit together.
@@ -53,8 +58,6 @@
 //! - `DISPUTE_INTAKE` execution (dispute row, `DISPUTED` attempt status, reserve/ceiling check,
 //!   drafted chargeback and its approval) belongs to the `background_jobs` handler of `pg-workers`;
 //!   this route only enqueues the job with the exact TS payload.
-//! - commission netting before a cash-out (AUTO-21) is not applied: the Rust runtime has no netting
-//!   service yet, so the wallet must already hold the commission receivable.
 //! - the SVG brand-asset sanitizer is a hand-written port of the TS regex list (no regex crate is
 //!   pinned); it is stricter about `<use>` (any `href` with `//`/`http:` rejects the file).
 //! - upload MIME detection is a local port of `sniff.ts` (the shared `pg_objstore::sniff` helper has
@@ -74,16 +77,18 @@ use ntex::web::types::Payload;
 use ntex::web::HttpRequest;
 use pg_domain_auth::Principal;
 use pg_domain_ledger::AccountType;
+use pg_gov_exec::finance::{net_commission_before_cashout, CashoutNettingInput};
+use pg_gov_exec::templates::{build_ledger_template, LedgerScenario, TemplateInput};
 use pg_http::limits::{
     MAX_JSON_BODY_BYTES_DEFAULT, RAW_ASSET_UPLOAD, RAW_DISPUTE_ATTACHMENT,
     RAW_RECONCILIATION_UPLOAD,
 };
 use pg_http::validation::Issue;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy};
-use pg_ledger::{AccountSelector, JournalTemplate, LedgerLineTemplate, PostContext, PostOptions};
+use pg_ledger::{PostContext, PostOptions};
 use pg_objstore::{
     build_storage_key, seal_pgos1, BlobStore, BucketTier, FsBlobStore, KekKeyring,
-    RemoteMtlsBlobStore, RemoteTlsConfig, StorageNamespace,
+    RemoteMtlsBlobStore, StorageNamespace,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
@@ -104,6 +109,47 @@ const GATEWAY_WRITE: &[&str] = &["gateway:write"];
 const FINANCE_WRITE: &[&str] = &["finance:write"];
 const CASHOUT_REVIEW: &[&str] = &["cashout:review"];
 const STATS_EXPORT: &[&str] = &["security:read", "security:write"];
+
+/// `CLIENT_EXPORT_SURFACES` (`admin.ts:1557`).
+const CLIENT_EXPORT_SURFACES: [&str; 6] = [
+    "USER_ACCESS_RECORD",
+    "KYB_RECORD",
+    "REPORT_EXECUTION_HISTORY",
+    "REPORT_MIGRATION_QUEUE",
+    "SANDBOX_SUMMARY",
+    "SUMMARY_COPY",
+];
+/// `CLIENT_EXPORT_FORMATS` (`admin.ts:1566`).
+const CLIENT_EXPORT_FORMATS: [&str; 5] = ["CSV", "XLSX", "PDF", "JSON", "COPY"];
+/// `CLIENT_EXPORT_AUTHORITIES` (`admin.ts:1569`): every staff authority that can reach a page
+/// with a client-side export/copy. `requireAuthorities` is OR, so this is the union of
+/// `STAFF_READ_AUTHORITIES` and the surface-specific write/read authorities.
+const CLIENT_EXPORT_AUTHORITIES: &[&str] = &[
+    "merchant:read",
+    "finance:read",
+    "gateway:read",
+    "case:read",
+    "operator:read",
+    "kyb:read",
+    "compliance:read",
+    "aml:read",
+    "security:read",
+    "reconciliation:read",
+    "approval:read",
+    "cashout:read",
+    "dispute:read",
+    "attempt:read",
+    "user:read",
+    "report:review",
+    "report:approve",
+    "report_engine:run",
+    "report_engine:author",
+    "security:write",
+    "gateway:write",
+    "system:storage:read",
+    "system:storage:admin",
+    "system:storage:legal-hold",
+];
 
 /// `DISPUTE_OPEN_STATUSES` (`admin.ts:17540`).
 const DISPUTE_OPEN_STATUSES: [&str; 3] = ["OPENED", "EVIDENCE_REQUESTED", "EVIDENCE_SUBMITTED"];
@@ -252,6 +298,14 @@ pub fn routes() -> Vec<MountedRoute> {
             BodyRule::Json { limit: JSON_LIMIT },
             "core-back/api/internal/admin.ts:1521",
             stats_export_audit_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/audit/client-export",
+            CLIENT_EXPORT_AUTHORITIES,
+            BodyRule::Json { limit: JSON_LIMIT },
+            "core-back/api/internal/admin.ts:1583",
+            client_export_audit_handler,
         ),
         mounted(
             "POST",
@@ -556,6 +610,78 @@ impl Body {
                 self.issues.push(Issue::invalid_value(
                     vec![key.to_owned(), index.to_string()],
                     allowed.iter().map(|entry| (*entry).to_owned()).collect(),
+                ));
+                return Vec::new();
+            }
+            out.push(text.to_owned());
+        }
+        out
+    }
+
+    /// `z.enum([...])` without `.trim()` (unlike [`Self::enum_text`]): the client-export schema
+    /// enumerates the surface and format exactly.
+    fn enum_exact(&mut self, key: &str, allowed: &[&str], required: bool) -> Option<String> {
+        let Some(value) = self.map.get(key) else {
+            if required {
+                self.issues
+                    .push(Issue::invalid_type(vec![key.to_owned()], "string"));
+            }
+            return None;
+        };
+        let Some(raw) = value.as_str() else {
+            self.issues
+                .push(Issue::invalid_type(vec![key.to_owned()], "string"));
+            return None;
+        };
+        if !allowed.contains(&raw) {
+            self.issues.push(Issue::invalid_value(
+                vec![key.to_owned()],
+                allowed.iter().map(|entry| (*entry).to_owned()).collect(),
+            ));
+            return None;
+        }
+        Some(raw.to_owned())
+    }
+
+    /// `z.array(z.string().trim().min(1).max(max)).max(10).optional()`: an arbitrary,
+    /// non-enumerated checklist (`client-export`). Items are trimmed like zod's `.trim()`.
+    fn trimmed_string_list(&mut self, key: &str, min: usize, max: usize) -> Vec<String> {
+        let Some(value) = self.map.get(key) else {
+            return Vec::new();
+        };
+        let Some(items) = value.as_array() else {
+            self.issues
+                .push(Issue::invalid_type(vec![key.to_owned()], "array"));
+            return Vec::new();
+        };
+        if items.len() > 10 {
+            self.issues
+                .push(Issue::too_big(vec![key.to_owned()], 10, true));
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let Some(raw) = item.as_str() else {
+                self.issues.push(Issue::invalid_type(
+                    vec![key.to_owned(), index.to_string()],
+                    "string",
+                ));
+                return Vec::new();
+            };
+            let text = raw.trim();
+            if text.chars().count() < min {
+                self.issues.push(Issue::too_small(
+                    vec![key.to_owned(), index.to_string()],
+                    i64::try_from(min).unwrap_or(i64::MAX),
+                    true,
+                ));
+                return Vec::new();
+            }
+            if text.chars().count() > max {
+                self.issues.push(Issue::too_big(
+                    vec![key.to_owned(), index.to_string()],
+                    i64::try_from(max).unwrap_or(i64::MAX),
+                    true,
                 ));
                 return Vec::new();
             }
@@ -1489,34 +1615,21 @@ enum BlobAccess {
 }
 
 impl BlobAccess {
+    /// Opens the store the shared selector chose (`routes::object_store::plan`): the mTLS daemon,
+    /// a development-only local vault, or a refusal on a production/multi-node core without one.
     async fn open() -> Result<Self, String> {
-        match std::env::var("OBJECT_STORAGE_DAEMON_URL") {
-            Ok(url) if !url.trim().is_empty() => {
-                let tls = RemoteTlsConfig {
-                    ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-                    client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-                    client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-                    timeout_ms: std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-                        .ok()
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(30_000),
-                };
-                RemoteMtlsBlobStore::new(url.trim(), tls)
-                    .map(Self::Remote)
-                    .map_err(|error| error.to_string())
+        match crate::routes::object_store::open_configured().await {
+            Ok(crate::routes::object_store::ConfiguredStore::Remote(store)) => {
+                Ok(Self::Remote(store))
             }
-            _ => {
-                let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-                    .unwrap_or_else(|_| "/tmp/pg-object-storage-dev".to_owned());
-                let store = FsBlobStore::new(root)
-                    .await
-                    .map_err(|error| error.to_string())?;
+            Ok(crate::routes::object_store::ConfiguredStore::Local(store)) => {
                 store
                     .ensure_layout()
                     .await
                     .map_err(|error| error.to_string())?;
                 Ok(Self::Fs(store))
             }
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -2295,6 +2408,7 @@ async fn create_adjustment(
 struct CashoutRow {
     id: Uuid,
     merchant_id: Uuid,
+    wallet_id: Uuid,
     amount: Decimal,
     state: String,
     wallet_gl_account_id: Uuid,
@@ -2304,8 +2418,8 @@ struct CashoutRow {
 
 async fn load_cashout(conn: &mut PgConnection, id: Uuid) -> Result<CashoutRow, ApiError> {
     let row = sqlx::query(
-        "SELECT c.id, c.merchant_id, c.amount::text AS amount, c.state::text AS state,
-                w.gl_account_id, w.currency::text AS currency,
+        "SELECT c.id, c.merchant_id, w.id AS wallet_id, c.amount::text AS amount,
+                c.state::text AS state, w.gl_account_id, w.currency::text AS currency,
                 w.status::text AS wallet_status
          FROM cashout_requests c INNER JOIN wallets w ON w.id = c.wallet_id
          WHERE c.id = $1::uuid",
@@ -2325,6 +2439,7 @@ async fn load_cashout(conn: &mut PgConnection, id: Uuid) -> Result<CashoutRow, A
     Ok(CashoutRow {
         id: row.try_get("id").map_err(database_error)?,
         merchant_id: row.try_get("merchant_id").map_err(database_error)?,
+        wallet_id: row.try_get("wallet_id").map_err(database_error)?,
         amount: Decimal::from_str(&amount_text).unwrap_or_default(),
         state: row.try_get("state").map_err(database_error)?,
         wallet_gl_account_id: row.try_get("gl_account_id").map_err(database_error)?,
@@ -2361,8 +2476,9 @@ fn cashout_conflict(cashout: &CashoutRow, decision: &str) -> ApiError {
     }))
 }
 
-/// `executeCashout` (`GovernanceExecution.ts:3233-3460`) without commission netting (see the module
-/// deferrals). The caller owns the transaction.
+/// `executeCashout` (`GovernanceExecution.ts:3233-3490`), including the merchant-direct commission
+/// netting the TypeScript runs between the `PROCESSING` claim and the payout (AUTO-21, decision
+/// D8). The caller owns the transaction.
 async fn execute_cashout(
     state: &AppState,
     conn: &mut PgConnection,
@@ -2543,21 +2659,15 @@ async fn execute_cashout(
     }
 
     let currency = cashout.wallet_currency.trim().to_owned();
-    let template = JournalTemplate::new(
-        "ADJUSTMENT",
-        cashout.id.to_string(),
-        "Merchant cash-out execution",
-        currency.clone(),
+    // `buildLedgerTemplate("CASHOUT", { amount })`; the reference is the cash-out id, a stable
+    // idempotency key, so the ledger itself refuses a second payout of the same request.
+    let mut template = build_ledger_template(
+        LedgerScenario::Cashout,
+        &TemplateInput::amount(cashout.amount),
+        &currency,
     )
-    .with_line(LedgerLineTemplate::debit(
-        cashout.amount,
-        AccountSelector::new(AccountType::MerchantWallet)
-            .with_account_id(cashout.wallet_gl_account_id),
-    ))
-    .with_line(LedgerLineTemplate::credit(
-        cashout.amount,
-        AccountSelector::new(AccountType::Treasury),
-    ));
+    .map_err(gov_exec_http)?;
+    template.ref_id = cashout.id.to_string();
     let mut accounts = HashMap::new();
     accounts.insert(AccountType::MerchantWallet, cashout.wallet_gl_account_id);
     let context = PostContext {
@@ -2568,18 +2678,30 @@ async fn execute_cashout(
         env: None,
         currency: Some(currency.clone()),
     };
-    // Lock order: wallet advisory lock, then the shard rows of the posting in the global
-    // (account, shard) order, then read the balance. A confirmation locks the same rows in the same
-    // order, so a cash-out can never form a cycle with it.
-    pg_ledger::acquire_wallet_advisory_lock(conn, cashout.wallet_gl_account_id)
-        .await
-        .map_err(ledger_http)?;
-    pg_ledger::lock_shards_for(conn, &template, &context, None)
-        .await
-        .map_err(ledger_http)?;
-    let balance = pg_ledger::wallet_ledger_balance(conn, cashout.wallet_gl_account_id)
-        .await
-        .map_err(ledger_http)?;
+    // Lock order (TS `lockWalletLedgerBalance` with `lockShardsForMany`): wallet advisory lock, the
+    // shard rows of the cash-out posting AND every commission-netting posting in the global
+    // (account, shard) order in ONE statement, then read the balance. A confirmation locks the same
+    // rows in the same order, so a cash-out can never form a cycle with it.
+    //
+    // Merchant-direct commission netting (AUTO-21, decision D8): this cash-out is already
+    // PROCESSING, so `apply` counts it among the open cash-outs and can never take its amount.
+    let netting = net_commission_before_cashout(
+        conn,
+        (&template, &context),
+        &CashoutNettingInput {
+            merchant_id: cashout.merchant_id,
+            wallet_id: cashout.wallet_id,
+            wallet_gl_account_id: cashout.wallet_gl_account_id,
+            currency: currency.clone(),
+            cashout_id: cashout.id,
+        },
+        netting_at_cashout_enabled(),
+        netting_dry_run(),
+        audit_enabled(state),
+    )
+    .await
+    .map_err(gov_exec_http)?;
+    let balance = netting.wallet_balance;
     if balance < cashout.amount {
         return Err(ApiError::new(
             409,
@@ -2589,6 +2711,20 @@ async fn execute_cashout(
         .with_details(json!({
             "cashoutId": cashout.id,
             "balance": money4(balance),
+            "amount": money4(cashout.amount),
+        })));
+    }
+    // Netting leaves at least the open cash-outs (this one included) in the wallet; refuse if that
+    // ever stops holding, exactly like `executeCashout` after `netting.apply`.
+    if netting.available_after_netting() < cashout.amount {
+        return Err(ApiError::new(
+            409,
+            "CASHOUT_INSUFFICIENT_BALANCE",
+            "The wallet balance does not cover this cash-out after commission netting",
+        )
+        .with_details(json!({
+            "cashoutId": cashout.id,
+            "balance": money4(netting.available_after_netting()),
             "amount": money4(cashout.amount),
         })));
     }
@@ -2676,6 +2812,56 @@ async fn execute_cashout(
 fn ledger_http(error: pg_ledger::LedgerError) -> ApiError {
     tracing::error!(code = error.code(), error = %error, "cash-out ledger operation failed");
     ApiError::server_error()
+}
+
+/// Map a netting/governance failure onto the API envelope (`GovExecError` carries the TS status,
+/// code, message and details).
+///
+/// A 5xx keeps the TS shape: the generic `SERVER_ERROR` body, with the raw SQL/ledger text logged
+/// only (a database error message never reaches the client).
+fn gov_exec_http(error: pg_gov_exec::GovExecError) -> ApiError {
+    if error.status >= 500 {
+        tracing::error!(
+            code = %error.code,
+            error = %error.message,
+            "cash-out commission-netting operation failed"
+        );
+        return ApiError::server_error();
+    }
+    let mut mapped = ApiError::new(error.status, error.code, error.message);
+    if let Some(details) = error.details {
+        mapped = mapped.with_details(details);
+    }
+    mapped
+}
+
+/// A boolean environment flag with the TS `booleanFromEnvironment` spellings (`true/1/yes`,
+/// `false/0/no`; anything else takes the default, like the zod coercion).
+fn env_flag(name: &str, default: bool) -> bool {
+    env_flag_value(std::env::var(name).ok().as_deref(), default)
+}
+
+/// The pure half of [`env_flag`] (testable without touching the process environment).
+fn env_flag_value(value: Option<&str>, default: bool) -> bool {
+    match value {
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => true,
+            "false" | "0" | "no" => false,
+            _ => default,
+        },
+        None => default,
+    }
+}
+
+/// `COMMISSION_NETTING_AT_CASHOUT` (TS default `true`).
+fn netting_at_cashout_enabled() -> bool {
+    env_flag("COMMISSION_NETTING_AT_CASHOUT", true)
+}
+
+/// `COMMISSION_NETTING_DRY_RUN` (TS default `true`: the staged rollout only audits the proposal; an
+/// operator turns it off to collect).
+fn netting_dry_run() -> bool {
+    env_flag("COMMISSION_NETTING_DRY_RUN", true)
 }
 
 fn parse_cashout_body(value: Value) -> Result<(String, Option<String>, Vec<String>), ApiError> {
@@ -3844,6 +4030,98 @@ async fn stats_export_audit(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Client-side export/copy audit (S-SEC-13, GAP-073)
+// ---------------------------------------------------------------------------------------------
+
+/// The validated `POST /internal/admin/audit/client-export` body (`admin.ts:1588-1596`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClientExportBody {
+    surface: String,
+    entity_type: Option<String>,
+    entity_id: Option<String>,
+    format: String,
+    record_count: i64,
+    checklist: Vec<String>,
+}
+
+/// `clientExportSchema` (`admin.ts:1587-1596`). The payload is metadata only: the browser has
+/// already produced the file/clipboard content, so nothing is stored or returned but the audit id.
+fn parse_client_export_body(value: Value) -> Result<ClientExportBody, ApiError> {
+    let mut body = Body::new(
+        value,
+        &[
+            "surface",
+            "entityType",
+            "entityId",
+            "format",
+            "recordCount",
+            "checklist",
+        ],
+    )?;
+    let surface = body
+        .enum_exact("surface", &CLIENT_EXPORT_SURFACES, true)
+        .unwrap_or_default();
+    let entity_type = body.text("entityType", 1, 64, false);
+    let entity_id = body.text("entityId", 1, 64, false);
+    let format = body
+        .enum_exact("format", &CLIENT_EXPORT_FORMATS, false)
+        .unwrap_or_else(|| "COPY".to_owned());
+    let record_count = if body.present("recordCount") {
+        body.integer("recordCount", 0, 10_000_000)
+            .unwrap_or_default()
+    } else {
+        0
+    };
+    let checklist = body.trimmed_string_list("checklist", 1, 64);
+    body.finish()?;
+    Ok(ClientExportBody {
+        surface,
+        entity_type,
+        entity_id,
+        format,
+        record_count,
+        checklist,
+    })
+}
+
+async fn client_export_audit(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    payload: Payload,
+) -> Result<(u16, Value), ApiError> {
+    // `auditActor(request)`: the actor, role, client IP and user agent of the staff session.
+    let actor = AuditActor::from_request(principal, request)?;
+    let raw = read_body_or_empty(request, payload).await?;
+    let body = parse_client_export_body(raw)?;
+    let entity_id = body
+        .entity_id
+        .clone()
+        .unwrap_or_else(|| body.surface.clone());
+    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let audit_id = write_audit_on(
+        &mut tx,
+        &actor,
+        audit_enabled(state),
+        "CLIENT_EXPORT_AUDITED",
+        "CLIENT_EXPORT",
+        &entity_id,
+        json!({}),
+        json!({
+            "surface": body.surface,
+            "entityType": body.entity_type,
+            "entityId": body.entity_id,
+            "format": body.format,
+            "recordCount": body.record_count,
+            "checklist": body.checklist,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok((201, json!({ "id": audit_id })))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Brand assets
 // ---------------------------------------------------------------------------------------------
 
@@ -4163,6 +4441,7 @@ json_handler!(create_statement_source_handler, create_statement_source);
 json_handler!(patch_statement_source_handler, patch_statement_source);
 json_handler!(upload_statement_handler, upload_statement);
 json_handler!(stats_export_audit_handler, stats_export_audit);
+json_handler!(client_export_audit_handler, client_export_audit);
 json_handler!(create_asset_handler, create_asset);
 json_handler!(upload_asset_handler, upload_asset);
 json_handler!(delete_asset_handler, delete_asset);
@@ -4174,7 +4453,7 @@ mod tests {
     #[test]
     fn routes_are_admin_session_writes_with_the_typescript_policies() {
         let routes = routes();
-        assert_eq!(routes.len(), 13);
+        assert_eq!(routes.len(), 14);
         for route in &routes {
             assert_eq!(route.policy.channel, Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);
@@ -4450,6 +4729,108 @@ mod tests {
     }
 
     #[test]
+    fn client_export_route_carries_the_broad_staff_authority_union() {
+        let routes = routes();
+        let route = routes
+            .iter()
+            .find(|route| route.policy.path == "/internal/admin/audit/client-export")
+            .expect("client-export route");
+        assert_eq!(route.policy.method, "POST");
+        assert_eq!(route.policy.channel, Channel::Admin);
+        assert_eq!(route.policy.authn, Authn::Session);
+        assert_eq!(route.policy.body, BodyRule::Json { limit: JSON_LIMIT });
+        assert_eq!(
+            route.policy.ts_origin,
+            "core-back/api/internal/admin.ts:1583"
+        );
+        assert_eq!(
+            route.policy.authorities,
+            CLIENT_EXPORT_AUTHORITIES
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .collect::<Vec<_>>()
+        );
+        // The union is wider than the audit page itself (security:read only) and includes the
+        // surface-specific write authorisations the TS list adds.
+        for authority in [
+            "merchant:read",
+            "user:read",
+            "report:review",
+            "report_engine:author",
+            "security:write",
+            "gateway:write",
+            "system:storage:legal-hold",
+        ] {
+            assert!(
+                route
+                    .policy
+                    .authorities
+                    .iter()
+                    .any(|entry| entry.as_str() == authority),
+                "missing {authority}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_export_body_matches_the_strict_zod_schema() {
+        let parsed = parse_client_export_body(json!({
+            "surface": "USER_ACCESS_RECORD",
+            "entityType": "USER",
+            "entityId": "usr_1",
+            "format": "XLSX",
+            "recordCount": 1,
+            "checklist": [" USER_SCOPE_VERIFIED ", "ACCESS_HISTORY_REVIEWED"]
+        }))
+        .expect("valid body");
+        assert_eq!(parsed.surface, "USER_ACCESS_RECORD");
+        assert_eq!(parsed.entity_type.as_deref(), Some("USER"));
+        assert_eq!(parsed.entity_id.as_deref(), Some("usr_1"));
+        assert_eq!(parsed.format, "XLSX");
+        assert_eq!(parsed.record_count, 1);
+        assert_eq!(
+            parsed.checklist,
+            vec!["USER_SCOPE_VERIFIED", "ACCESS_HISTORY_REVIEWED"]
+        );
+
+        // Defaults: COPY / 0 / [] exactly like `body.format ?? "COPY"` and friends.
+        let minimal =
+            parse_client_export_body(json!({ "surface": "SUMMARY_COPY" })).expect("minimal body");
+        assert_eq!(minimal.format, "COPY");
+        assert_eq!(minimal.record_count, 0);
+        assert!(minimal.checklist.is_empty());
+
+        let error = parse_client_export_body(json!({ "surface": "EVERYTHING" }))
+            .expect_err("unknown surface");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "INVALID_BODY");
+        // Strict object: unknown keys are refused, not ignored.
+        assert!(parse_client_export_body(json!({ "surface": "SUMMARY_COPY", "nope": 1 })).is_err());
+        for invalid in [
+            // `z.enum` does not trim: the surface/format must be exactly one of the values.
+            json!({ "surface": " SUMMARY_COPY " }),
+            json!({ "surface": "SUMMARY_COPY", "format": " PDF " }),
+            json!({ "surface": "SUMMARY_COPY", "format": "PDF/" }),
+            json!({ "surface": "SUMMARY_COPY", "recordCount": -1 }),
+            json!({ "surface": "SUMMARY_COPY", "recordCount": 1.5 }),
+            json!({ "surface": "SUMMARY_COPY", "recordCount": 10_000_001 }),
+            json!({ "surface": "SUMMARY_COPY", "checklist": [" "] }),
+        ] {
+            assert!(
+                parse_client_export_body(invalid.clone()).is_err(),
+                "accepted {invalid}"
+            );
+        }
+        let too_many: Vec<Value> = (0..11)
+            .map(|index| json!(format!("ITEM_{index}")))
+            .collect();
+        assert!(parse_client_export_body(
+            json!({ "surface": "SUMMARY_COPY", "checklist": too_many })
+        )
+        .is_err());
+    }
+
+    #[test]
     fn path_parameters_come_from_the_end_of_the_path() {
         use ntex::web::test;
         let request = test::TestRequest::default()
@@ -4476,5 +4857,21 @@ mod tests {
             param_before(&request, 1).as_deref(),
             Some("018f0b4e-7a7b-7000-8000-000000000000")
         );
+    }
+
+    #[test]
+    fn netting_switches_follow_the_typescript_env_spellings() {
+        // `booleanFromEnvironment`: true/1/yes and false/0/no, case and surrounding spaces ignored.
+        for raw in ["true", "TRUE", "1", "yes", " yes "] {
+            assert!(env_flag_value(Some(raw), false), "accepted {raw}");
+        }
+        for raw in ["false", "FALSE", "0", "no", " no "] {
+            assert!(!env_flag_value(Some(raw), true), "accepted {raw}");
+        }
+        // An unrecognised or absent value takes the caller's default.
+        assert!(env_flag_value(Some("maybe"), true));
+        assert!(!env_flag_value(Some("maybe"), false));
+        assert!(env_flag_value(None, true));
+        assert!(!env_flag_value(None, false));
     }
 }

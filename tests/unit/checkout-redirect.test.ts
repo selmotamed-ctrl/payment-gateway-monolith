@@ -30,4 +30,11 @@ describe("checkout redirect allowlist", () => {
     expect(isAllowedRedirect("https://bank.example", ["*.bank.example"], false)).toBe(false);
     expect(isAllowedRedirect("https://evilbank.example", ["*.bank.example"], false)).toBe(false);
   });
+
+  // The admin allowlist stores a bare hostname or an https origin; both must match the host.
+  test("an https-origin allowlist entry matches by its hostname", () => {
+    expect(isAllowedRedirect("https://bank.example/pay", ["https://bank.example"], false)).toBe(true);
+    expect(isAllowedRedirect("https://bank.example/pay", ["https://other.example"], false)).toBe(false);
+    expect(isAllowedRedirect("https://bank.example/pay", ["https://user:pass@bank.example"], false)).toBe(false);
+  });
 });

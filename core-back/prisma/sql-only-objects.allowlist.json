@@ -39,6 +39,374 @@
       "name": "merchant_report_studio_status_merchant_id_fkey"
     },
     {
+      "kind": "DEFAULT",
+      "name": "academy_certificates.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "access_token_ips.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "access_tokens.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "adjustments.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "aml_case_evidence.id"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "aml_cases.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "aml_rules.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "aml_screening_matches.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "aml_screenings.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "applications.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "approval_requests.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "assets.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "attempt_groups.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "attempt_step_logs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "background_jobs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "beneficial_owners.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "cashout_requests.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "commission_profiles.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "communication_channel_status.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "confirmation_channels.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "credential_sets.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "crypto_profiles.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "detail_change_logs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "dispute_attachments.id"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "disputes.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "error_maps.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "external_filing_adapters.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "external_submissions.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "flow_steps.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "flows.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateway_auth.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateway_environments.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateway_health_samples.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateway_inquiry_schedules.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateway_settings.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateway_version_evidence.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateway_versions.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gateways.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gl_account_shards.shard_id"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "gl_accounts.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "inbound_events.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "incident_action_items.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "incidents.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "join_requests.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "kyb_documents.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "kyb_revalidation_requests.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "manual_instructions.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "merchant_report_chrome_specs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "merchant_report_specs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "merchant_report_studio_status.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "merchant_webhook_deliveries.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "merchant_webhook_endpoints.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "merchants.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "notification_templates.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "notifications.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "operator_cases.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "payment_attempts.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "payment_links.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "platform_setting_secrets.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "platform_settings.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "poll_policies.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "pos_screens.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "pos_terminals.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "rail_fields.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "rail_routes.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "rails.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "reconciliation_items.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "reconciliation_runs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "redirect_definitions.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "regulatory_report_outputs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "regulatory_report_schemas.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "regulatory_reports.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "regulatory_schema_default_bindings.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "report_asset_bundle_entries.id"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "report_chrome_specs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "report_definition_specs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "reporting_rules.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "rm_merchant_daily_stats.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "rm_route_daily_volumes.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "statement_sources.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "status_rules.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "step_outputs.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "step_parameters.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_object_access_logs.id"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_object_locks.id"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_objects.id"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "storage_objects.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "user_identities.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "users.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "velocity_rules.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "wallets.updated_at"
+    },
+    {
+      "kind": "DEFAULT",
+      "name": "widget_definitions.updated_at"
+    },
+    {
       "kind": "INDEX",
       "name": "adjustments_trgm_search_idx"
     },
@@ -60,10 +428,6 @@
     },
     {
       "kind": "INDEX",
-      "name": "idx_assets_storage_object"
-    },
-    {
-      "kind": "INDEX",
       "name": "audit_log_trgm_search_idx"
     },
     {
@@ -77,6 +441,50 @@
     {
       "kind": "INDEX",
       "name": "gateways_trgm_search_idx"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_assets_storage_object"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_kyb_documents_storage_object"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_merchant_report_asset_bundles_storage_object"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_payment_links_env_created"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_reconciliation_runs_storage_object"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_reg_report_outputs_storage_object"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_reg_report_schemas_template_object"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_report_asset_bundles_storage_object"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_storage_objects_filename_trgm"
+    },
+    {
+      "kind": "INDEX",
+      "name": "idx_storage_objects_key_trgm"
+    },
+    {
+      "kind": "INDEX",
+      "name": "inbound_events_received_at_brin_idx"
     },
     {
       "kind": "INDEX",
@@ -108,19 +516,15 @@
     },
     {
       "kind": "INDEX",
-      "name": "idx_kyb_documents_storage_object"
-    },
-    {
-      "kind": "INDEX",
       "name": "kyb_documents_trgm_file_name_idx"
     },
     {
       "kind": "INDEX",
-      "name": "idx_merchant_report_asset_bundles_storage_object"
+      "name": "merchants_trgm_search_idx"
     },
     {
       "kind": "INDEX",
-      "name": "merchants_trgm_search_idx"
+      "name": "notifications_created_at_brin_idx"
     },
     {
       "kind": "INDEX",
@@ -140,15 +544,7 @@
     },
     {
       "kind": "INDEX",
-      "name": "idx_payment_links_env_created"
-    },
-    {
-      "kind": "INDEX",
       "name": "rails_trgm_search_idx"
-    },
-    {
-      "kind": "INDEX",
-      "name": "idx_reconciliation_runs_storage_object"
     },
     {
       "kind": "INDEX",
@@ -156,27 +552,7 @@
     },
     {
       "kind": "INDEX",
-      "name": "idx_reg_report_outputs_storage_object"
-    },
-    {
-      "kind": "INDEX",
-      "name": "idx_reg_report_schemas_template_object"
-    },
-    {
-      "kind": "INDEX",
       "name": "regulatory_reports_trgm_search_idx"
-    },
-    {
-      "kind": "INDEX",
-      "name": "idx_report_asset_bundles_storage_object"
-    },
-    {
-      "kind": "INDEX",
-      "name": "idx_storage_objects_filename_trgm"
-    },
-    {
-      "kind": "INDEX",
-      "name": "idx_storage_objects_key_trgm"
     },
     {
       "kind": "INDEX",
@@ -184,51 +560,15 @@
     },
     {
       "kind": "TABLE",
+      "name": "retention_allowlist"
+    },
+    {
+      "kind": "TABLE",
+      "name": "retention_runs"
+    },
+    {
+      "kind": "TABLE",
       "name": "schema_versions"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "academy_certificates.updated_at"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "aml_case_evidence.id"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "dispute_attachments.id"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "gl_account_shards.shard_id"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "report_asset_bundle_entries.id"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "rm_merchant_daily_stats.updated_at"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "rm_route_daily_volumes.updated_at"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "storage_object_access_logs.id"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "storage_object_locks.id"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "storage_objects.id"
-    },
-    {
-      "kind": "DEFAULT",
-      "name": "storage_objects.updated_at"
     }
   ]
 }

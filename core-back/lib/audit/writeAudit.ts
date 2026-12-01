@@ -47,9 +47,12 @@ const writeInTransaction = async (
   const data = args.data;
   const id = data.id ?? uuidv7();
   const createdAt = data.createdAt ?? new Date();
+  // The compatibility `audit_log` table has no address columns (S-SEC-05); the
+  // same values are kept for the dedicated audit outbox below.
+  const { clientIp, userAgent, ...compatData } = data;
   const created = await db.auditLog.create({
     ...args,
-    data: { ...data, id, createdAt },
+    data: { ...compatData, id, createdAt },
   });
 
   // The audit outbox is only populated when a dedicated audit database is
@@ -68,8 +71,8 @@ const writeInTransaction = async (
         merchantId: data.merchantId ?? null,
         approvalRequestId: data.approvalRequestId ?? null,
         requestId: data.requestId ?? null,
-        clientIp: data.clientIp ?? null,
-        userAgent: data.userAgent ?? null,
+        clientIp: clientIp ?? null,
+        userAgent: userAgent ?? null,
         beforeJson: data.beforeJson,
         afterJson: data.afterJson,
         createdAt,

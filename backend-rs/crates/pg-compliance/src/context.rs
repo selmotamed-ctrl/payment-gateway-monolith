@@ -545,12 +545,23 @@ fn map_rows(value: Option<&Value>) -> Vec<Value> {
                 "key": raw_key,
                 "currency": entry.get("currency").cloned()
                     .unwrap_or_else(|| key_currency.map_or(Value::Null, |currency| Value::String(currency.to_owned()))),
-                "count": entry.get("count").cloned().unwrap_or_else(|| Value::from(0)),
+                "count": match entry.get("count") {
+                    None | Some(Value::Null) => Value::from(0),
+                    Some(Value::Number(number)) => Value::Number(number.clone()),
+                    Some(Value::String(text)) => text
+                        .trim()
+                        .parse::<i64>()
+                        .map_or(Value::Null, Value::from),
+                    Some(_) => Value::Null,
+                },
                 "amount": match entry.get("amount") {
-                    None | Some(Value::Null) => Value::Null,
+                    None => Value::Null,
+                    // `row.amount !== undefined ? money(row.amount) : null`: an explicit null
+                    // becomes "0.0000" in TS (money(null)), only an absent key stays null.
+                    Some(Value::Null) => Value::String(money4(None)),
                     Some(Value::String(text)) => Value::String(money4(Some(text))),
                     Some(Value::Number(number)) => Value::String(money4(Some(&number.to_string()))),
-                    Some(_) => Value::Null,
+                    Some(_) => Value::String(money4(None)),
                 },
             })
         })
@@ -881,6 +892,33 @@ mod tests {
             "sadad"
         );
         assert_eq!(value["paymentRails"][0]["rail"], "edfali");
+    }
+
+    #[test]
+    fn aggregate_rows_keep_the_ts_null_and_zero_rules() {
+        let payload = json!({
+            "sections": {
+                "refunds": {
+                    "2026-10::LYD": {"count": 2, "amount": null},
+                    "missing-amount::LYD": {"count": null}
+                }
+            }
+        });
+        let context =
+            build_canonical_value(&report(), &payload, &Map::new(), None, None, None, None);
+        let rows = context["aggregates"]["refundsRows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let with_null_amount = rows
+            .iter()
+            .find(|row| row["key"] == "2026-10")
+            .expect("first row");
+        assert_eq!(with_null_amount["amount"], "0.0000");
+        let missing_amount = rows
+            .iter()
+            .find(|row| row["key"] == "missing-amount")
+            .expect("second row");
+        assert!(missing_amount["amount"].is_null());
+        assert_eq!(missing_amount["count"], 0);
     }
 
     #[test]

@@ -2967,6 +2967,32 @@ pub fn audit_list_query() -> Schema {
         .build()
 }
 
+/// `clientExportSchema` (`api/protected/auditClientExport.ts`).
+pub fn client_export() -> Schema {
+    object()
+        .req(
+            "surface",
+            enumeration(&[
+                "USER_ACCESS_RECORD",
+                "KYB_RECORD",
+                "REPORT_EXECUTION_HISTORY",
+                "REPORT_MIGRATION_QUEUE",
+                "SANDBOX_SUMMARY",
+                "SUMMARY_COPY",
+            ]),
+        )
+        .opt("entityType", trimmed(1, 64))
+        .opt("entityId", trimmed(1, 64))
+        .opt(
+            "format",
+            enumeration(&["CSV", "XLSX", "PDF", "JSON", "COPY"]),
+        )
+        .opt("recordCount", integer(0, 10_000_000))
+        .opt("checklist", array_sized(trimmed(1, 64), 0, 10))
+        .strict()
+        .build()
+}
+
 /* --------------------------------------------------------------------- report engine */
 
 pub fn report_engine_id_params() -> Schema {

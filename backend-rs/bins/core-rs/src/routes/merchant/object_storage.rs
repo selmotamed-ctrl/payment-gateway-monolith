@@ -7,9 +7,8 @@
 
 #![forbid(unsafe_code)]
 
-use pg_objstore::blob_store::{BlobStore, BucketTier, FsBlobStore};
+use pg_objstore::blob_store::{BlobStore, BucketTier};
 use pg_objstore::pgos1::{self, KekKeyring, ObjectCryptoMetadata};
-use pg_objstore::remote::{RemoteMtlsBlobStore, RemoteTlsConfig};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -309,42 +308,18 @@ fn keyring(state: &AppState) -> Result<KekKeyring, ApiError> {
 
 /// Read and decrypt one object from the shared store.
 pub async fn read_object(state: &AppState, object: &ObjectRow) -> Result<Vec<u8>, ApiError> {
-    let daemon = std::env::var("OBJECT_STORAGE_DAEMON_URL")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let timeout = std::env::var("OBJECT_STORAGE_DAEMON_TIMEOUT_MS")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(30_000);
-    let ciphertext = if let Some(base_url) = daemon {
-        let tls = RemoteTlsConfig {
-            ca_cert_path: std::env::var("OBJECT_STORAGE_TLS_CA_PATH").ok(),
-            client_cert_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_CERT_PATH").ok(),
-            client_key_path: std::env::var("OBJECT_STORAGE_TLS_CLIENT_KEY_PATH").ok(),
-            timeout_ms: timeout,
-        };
-        let store =
-            RemoteMtlsBlobStore::new(&base_url, tls).map_err(|_| ApiError::server_error())?;
-        store
-            .read_bytes(object.bucket, &object.storage_key)
-            .await
-            .map_err(|error| blob_error(error, object.id))?
-    } else {
-        let root = std::env::var("OBJECT_STORAGE_ROOT_DIR")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "/tmp/pg-object-storage-dev".to_owned());
-        let store = FsBlobStore::new(root)
-            .await
-            .map_err(|error| blob_error(error, object.id))?;
-        store
-            .read_bytes(object.bucket, &object.storage_key)
-            .await
-            .map_err(|error| blob_error(error, object.id))?
-    };
+    // `createBlobStoreFromEnv()`: the mTLS daemon, or a development-only local vault. A production
+    // or multi-node core without a daemon URL refuses the read instead of looking on its own disk.
+    let store = crate::routes::object_store::configured_blob_store()
+        .await
+        .map_err(|error| {
+            tracing::error!(object = %object.id, error = %error, "object-storage store could not be selected");
+            ApiError::server_error()
+        })?;
+    let ciphertext = store
+        .read_bytes(object.bucket, &object.storage_key)
+        .await
+        .map_err(|error| blob_error(error, object.id))?;
     let keyring = keyring(state)?;
     let metadata = ObjectCryptoMetadata {
         kek_version: object.kek_key_version,

@@ -8,8 +8,11 @@
 //! | :--- | :--- |
 //! | [`kyb`] | `lib/objectStorageSdk/index.ts` `readForScan`/`applyScanVerdict` + `KybScanWorker.ts` |
 //! | [`reporting`] | `ReportGenerationService.ts` + `CanonicalReportContext.ts` + `XsdXmlGenerator.ts` |
+//! | [`reporting_evaluator`] | `ReportingRuleEvaluator.ts` + `DynamicRailEngine.ts` `evaluateReporting` |
 //! | [`anchor`] | `AuditChainAnchorWorker.ts` (`Vault.sign`) |
 //! | [`refunds`] | `RefundInquiry.ts` `createGovernanceRefundResolution` + the reconciled refund entry points |
+//! | [`refund_execution`] | `executeRefundAdjustment` (claim → gateway → finalize) |
+//! | [`refund_scheduler`] | `RefundInquiry.ts` `createRefundInquiryScheduler` |
 
 #![forbid(unsafe_code)]
 
@@ -19,5 +22,8 @@ pub mod inbound;
 pub mod kyb;
 pub mod monitoring;
 pub mod production;
+pub mod refund_execution;
+pub mod refund_scheduler;
 pub mod refunds;
 pub mod reporting;
+pub mod reporting_evaluator;
