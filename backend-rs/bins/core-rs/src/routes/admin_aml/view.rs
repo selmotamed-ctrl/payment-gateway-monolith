@@ -890,6 +890,7 @@ pub(super) struct ReportDb {
     pub acknowledged_at: Option<NaiveDateTime>,
     pub rejection_reason: Option<String>,
     pub payload_sha256: String,
+    pub corrected_from_report_id: Option<Uuid>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
@@ -918,6 +919,7 @@ impl ReportDb {
             acknowledged_at: opt_get(row, "acknowledged_at")?,
             rejection_reason: opt_get(row, "rejection_reason")?,
             payload_sha256: get(row, "payload_sha256")?,
+            corrected_from_report_id: opt_get(row, "corrected_from_report_id")?,
             created_at: get(row, "created_at")?,
             updated_at: get(row, "updated_at")?,
         })
@@ -946,6 +948,7 @@ pub(super) const REPORT_PROJECTION: &[&str] = &[
     "acknowledged_at",
     "rejection_reason",
     "payload_sha256",
+    "corrected_from_report_id",
     "created_at",
     "updated_at",
 ];
@@ -989,6 +992,7 @@ pub(super) fn report_row(
         "rejectionReason": report.rejection_reason,
         "outputs": output_rows,
         "payloadSha256": report.payload_sha256,
+        "correctedFromReportId": report.corrected_from_report_id,
         "confidential": report.confidential,
         "approvalRequestId": report.approval_request_id,
         "approvalState": approval_state,

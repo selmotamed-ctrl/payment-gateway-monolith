@@ -452,8 +452,8 @@ mod tests {
         let history = history();
         assert_eq!(
             history.migrations.len(),
-            55,
-            "55 migrations imported (52 Prisma-derived + retention + integrity + evolution v2 + concurrent indexes)"
+            59,
+            "59 migrations imported (52 Prisma-derived + retention + integrity + evolution v2 + concurrent indexes + F1 checkout hydration + F3 gateway wire logs + runtime reliability)"
         );
         assert_eq!(
             history.migrations.first().map(|m| m.name.as_str()),
@@ -461,7 +461,7 @@ mod tests {
         );
         assert_eq!(
             history.migrations.last().map(|m| m.name.as_str()),
-            Some("20261201090100_evolution_v2_concurrent_indexes")
+            Some("20261203100000_finalization_followups")
         );
         let mut names = history.names();
         let sorted = {

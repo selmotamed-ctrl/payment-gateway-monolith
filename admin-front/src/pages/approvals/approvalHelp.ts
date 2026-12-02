@@ -14,10 +14,10 @@ export const APPROVAL_DOMAIN_HELP: Record<string, string> = {
     MERCHANT: "Merchant profile, application and lifecycle changes.",
     FINANCE: "Adjustments, cash-outs, commission profiles and velocity rules.",
     COMPLIANCE: "AML cases, AML rules, reporting rules and regulatory reports.",
-    OPERATIONS: "Operator case resolutions.",
+    OPERATIONS: "Operator case resolutions and runtime worker controls (pause, interval, batch, concurrency, dry run).",
     GATEWAY: "Gateway versions, credential sets and gateway configuration.",
     SECURITY: "Admin user role and authority changes.",
-    SETTINGS: "Platform setting changes.",
+    SETTINGS: "Platform setting changes, feature flags and scoped configuration overrides.",
     OTHER: "Unclassified approval subject.",
 };
 
@@ -26,7 +26,13 @@ export const APPROVAL_BLOCK_REASON_HELP: Record<string, string> = {
     MAKER_CANNOT_CHECK: "You are the maker of this request. A different checker must decide it.",
     ADMIN_ASSISTED_MAKER_CANNOT_CHECK: "You prepared this admin-assisted onboarding. A different checker must decide it.",
     MERCHANT_CHECKER_DOMAIN_FORBIDDEN: "Your role cannot check this merchant field domain.",
+    DOMAIN_CHECKER_REQUIRED: "Your role is not one of the domain checker roles for this subject. A Security Admin, Operator, MLRO or Compliance checker is required.",
     APPROVAL_EXPIRED: "The request has expired and can no longer be approved.",
+    USER_VERSION_CONFLICT: "The user changed after this request was prepared. Reload the user and submit a fresh request.",
+    APPLICATION_STATE_CHANGED: "The application changed after this request was prepared. Reload it and submit a fresh request.",
+    WORKER_APPROVAL_REQUIRED: "This worker is money-critical. The change must go through an independent checker approval.",
+    CONFIG_APPROVAL_REQUIRED: "This configuration definition requires an approval. Submit it for an independent checker instead of applying it immediately.",
+    CATALOG_CREATE_ID_CONFLICT: "The pre-allocated identifier is already used by another record or approval. Start a fresh create request.",
 };
 
 export const APPROVAL_HELP_SECTIONS = [

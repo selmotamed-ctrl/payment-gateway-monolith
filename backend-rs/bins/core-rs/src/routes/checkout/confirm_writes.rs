@@ -6,15 +6,18 @@
 //! | :--- | :--- | :--- |
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/confirm` | `checkout.ts:1647` | atomic claim + engine `SUBMIT` |
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/resend` | `checkout.ts:1703` | OTP resend + cooldown |
-//! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/cancel` | `checkout.ts:1726` | atomic cancel |
+//! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/cancel` | `checkout.ts:1726` | atomic cancel (gateway `CANCEL` phase when defined) |
+//! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/capture` | `checkout.ts:1264` | two-phase `CAPTURE` + finalize (`E-F07`) |
+//! | `POST /internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch` | `checkout.ts:1264` | staff `SETTLEMENT_FETCH` inquiry (`finance:read`) |
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/client-event` | `checkout.ts:1737` | browser hint → `engine.inquire` |
 //! | `GET/POST /internal/checkout/return/:attemptToken` | `checkout.ts:1793-1794` | shared handler: cooldown + `engine.inquire` (GET has no body parser) |
 //! | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/sandbox-simulate` | `checkout.ts:2198` | Fake Rails simulate-action |
 //! | `POST /internal/checkout/pay/:linkKey/sandbox-accounts` | `checkout.ts:2105` | Fake Rails account create |
 //! | `PATCH /internal/checkout/pay/:linkKey/sandbox-accounts/:accountId` | `checkout.ts:2135` | Fake Rails account adjust |
 //!
-//! Every route is `Channel::Checkout`, `Authn::None` (only the router-level `mtlsGuard` runs) and
-//! `RateClass::Public`, with the inventory's 1 MiB JSON body limit. No handler logs the payer's OTP or
+//! Payer routes are `Channel::Checkout`, `Authn::None` (only the router-level `mtlsGuard` runs)
+//! and `RateClass::Public`, with the inventory's 1 MiB JSON body limit. The staff
+//! settlement-fetch inquiry is `Channel::Admin`, `Authn::Session`, `finance:read`. No handler logs the payer's OTP or
 //! any credential: the OTP only travels to the engine evidence map, and the Fake Rails control
 //! token is read from the environment and never logged.
 //!
@@ -76,7 +79,7 @@ use pg_flow_engine::ports::Attempt;
 use pg_http::limits::{json_limit_for, MAX_JSON_BODY_BYTES_DEFAULT, URLENCODED_LIMIT};
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, RateClass};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -84,12 +87,16 @@ use uuid::Uuid;
 
 use crate::http;
 use crate::routes::common::{database_error, json_ok, json_response};
+use crate::routes::write_support::AuditActor;
 use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
 
 const CONFIRM_PATH: &str = "/internal/checkout/pay/:linkKey/logs/:attemptId/confirm";
 const RESEND_PATH: &str = "/internal/checkout/pay/:linkKey/logs/:attemptId/resend";
 const CANCEL_PATH: &str = "/internal/checkout/pay/:linkKey/logs/:attemptId/cancel";
+const CAPTURE_PATH: &str = "/internal/checkout/pay/:linkKey/logs/:attemptId/capture";
+const SETTLEMENT_FETCH_PATH: &str =
+    "/internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch";
 const CLIENT_EVENT_PATH: &str = "/internal/checkout/pay/:linkKey/logs/:attemptId/client-event";
 const RETURN_POST_PATH: &str = "/internal/checkout/return/:attemptToken";
 const SANDBOX_SIMULATE_PATH: &str =
@@ -133,6 +140,19 @@ pub fn routes() -> Vec<MountedRoute> {
         ),
         mounted(
             "POST",
+            CAPTURE_PATH,
+            "core-back/api/internal/checkout.ts:1264",
+            capture_handler,
+        ),
+        mounted_session(
+            "POST",
+            SETTLEMENT_FETCH_PATH,
+            "core-back/api/internal/checkout.ts:1264",
+            settlement_fetch_handler,
+            &["finance:read"],
+        ),
+        mounted(
+            "POST",
             CLIENT_EVENT_PATH,
             "core-back/api/internal/checkout.ts:1737",
             client_event_handler,
@@ -173,6 +193,33 @@ fn mounted(method: &str, path: &str, ts_origin: &str, handler: CustomHandler) ->
             }),
         handler: Handler::Custom(handler),
         guard: PrincipalGuard::None,
+    }
+}
+
+/// A staff/session checkout route: the admin or merchant edge forwards a signed-in operator here
+/// over mTLS. The `authn`/authority pair is duplicated in the edge route policy.
+fn mounted_session(
+    method: &str,
+    path: &str,
+    ts_origin: &str,
+    handler: CustomHandler,
+    authorities: &[&str],
+) -> MountedRoute {
+    // The staff settlement-fetch inquiry lives on the admin channel so the admin edge can reach
+    // it; every payer route uses `mounted()` (Checkout, `Authn::None`).
+    let channel = if path.starts_with("/internal/admin/") {
+        Channel::Admin
+    } else {
+        Channel::Checkout
+    };
+    MountedRoute {
+        policy: Policy::new(method, path, channel, Authn::Session, ts_origin)
+            .authorities(authorities)
+            .body(BodyRule::Json {
+                limit: MAX_JSON_BODY_BYTES_DEFAULT,
+            }),
+        handler: Handler::Custom(handler),
+        guard: PrincipalGuard::Staff,
     }
 }
 
@@ -652,6 +699,113 @@ fn parse_cancel_body(body: Option<&Value>) -> Result<(), ApiError> {
         return Err(issues.into_error());
     }
     Ok(())
+}
+
+/// `captureSchema`: the payer presents the attempt reference as a capability token. The link key
+/// and attempt id already scope the row; the token defends a leaked attempt id from being captured
+/// through a different payer session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CaptureBody {
+    attempt_token: Option<String>,
+    idempotency_key: Option<String>,
+}
+
+fn parse_capture_body(body: Option<&Value>) -> Result<CaptureBody, ApiError> {
+    let mut issues = Issues::default();
+    let empty = Map::new();
+    let map = match body {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            issues.at(
+                &[],
+                "invalid_type",
+                format!(
+                    "Invalid input: expected object, received {}",
+                    json_type(other)
+                ),
+            );
+            return Err(issues.into_error());
+        }
+    };
+    let attempt_token = optional_string(map, "attemptToken", false, &mut issues);
+    if let Some(token) = &attempt_token {
+        check_len(&mut issues, "attemptToken", token, Some(8), Some(256));
+    }
+    let idempotency_key = optional_string(map, "idempotencyKey", false, &mut issues);
+    if let Some(key) = &idempotency_key {
+        check_len(&mut issues, "idempotencyKey", key, Some(8), Some(128));
+        if !is_idempotency_key(key) {
+            issues.at(
+                &["idempotencyKey"],
+                "invalid_format",
+                pattern_message(IDEMPOTENCY_PATTERN),
+            );
+        }
+    }
+    reject_unknown(map, &["attemptToken", "idempotencyKey"], &mut issues);
+    if issues.has_any() {
+        return Err(issues.into_error());
+    }
+    Ok(CaptureBody {
+        attempt_token,
+        idempotency_key,
+    })
+}
+
+/// `settlementFetchSchema`: optional `input` object passed to the read-only `SETTLEMENT_FETCH`
+/// phase, plus the same attempt-token capability as capture.
+#[derive(Debug, Clone, PartialEq)]
+struct SettlementFetchBody {
+    attempt_token: Option<String>,
+    input: Map<String, Value>,
+}
+
+fn parse_settlement_fetch_body(body: Option<&Value>) -> Result<SettlementFetchBody, ApiError> {
+    let mut issues = Issues::default();
+    let empty = Map::new();
+    let map = match body {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            issues.at(
+                &[],
+                "invalid_type",
+                format!(
+                    "Invalid input: expected object, received {}",
+                    json_type(other)
+                ),
+            );
+            return Err(issues.into_error());
+        }
+    };
+    let attempt_token = optional_string(map, "attemptToken", false, &mut issues);
+    if let Some(token) = &attempt_token {
+        check_len(&mut issues, "attemptToken", token, Some(8), Some(256));
+    }
+    let input = match map.get("input") {
+        None => Map::new(),
+        Some(Value::Object(input)) => input.clone(),
+        Some(other) => {
+            issues.at(
+                &["input"],
+                "invalid_type",
+                format!(
+                    "Invalid input: expected object, received {}",
+                    json_type(other)
+                ),
+            );
+            Map::new()
+        }
+    };
+    reject_unknown(map, &["attemptToken", "input"], &mut issues);
+    if issues.has_any() {
+        return Err(issues.into_error());
+    }
+    Ok(SettlementFetchBody {
+        attempt_token,
+        input,
+    })
 }
 
 /// `clientEventSchema` (`checkout.ts:129`); returns the validated `event`.
@@ -1245,6 +1399,17 @@ async fn confirm_inner(
         .as_ref()
         .map(client_action_payload)
         .unwrap_or(Value::Null);
+    if let Err(error) = super::service::persist_attempt_details(
+        &state.pools.main,
+        attempt.id,
+        &attempt_row,
+        (!client_action.is_null()).then_some(&client_action),
+        &result.outputs,
+    )
+    .await
+    {
+        tracing::warn!(%error, attempt = %attempt.id, "payment attempt details were not persisted");
+    }
     let payload = json!({
         "attemptId": attempt.id.to_string(),
         "reference": attempt.reference,
@@ -1293,7 +1458,8 @@ async fn resend_inner(
         ));
     }
     let row = sqlx::query(
-        "SELECT pa.last_otp_sent_at, gs.otp_resend_cooldown_seconds
+        "SELECT pa.last_otp_sent_at, pa.otp_resend_attempts,
+                gs.otp_resend_cooldown_seconds, gs.otp_resend_max_attempts
            FROM payment_attempts pa
            LEFT JOIN gateway_settings gs ON gs.gateway_version_id = pa.gateway_version_id
           WHERE pa.id = $1",
@@ -1308,38 +1474,112 @@ async fn resend_inner(
     let last_sent = row
         .try_get::<Option<NaiveDateTime>, _>("last_otp_sent_at")
         .map_err(|_| ApiError::server_error())?;
+    let max_resends = row
+        .try_get::<Option<i32>, _>("otp_resend_max_attempts")
+        .map_err(|_| ApiError::server_error())?
+        .unwrap_or(3);
     let cooldown = row
         .try_get::<Option<i32>, _>("otp_resend_cooldown_seconds")
         .map_err(|_| ApiError::server_error())?
         .unwrap_or(60);
-    if let Some(last_sent) = last_sent {
-        let elapsed = Utc::now()
-            .naive_utc()
-            .signed_duration_since(last_sent)
-            .num_milliseconds();
-        if elapsed < i64::from(cooldown) * 1_000 {
-            return Err(ApiError::new(
-                429,
-                "OTP_RESEND_COOLDOWN",
-                "The OTP resend cooldown has not elapsed",
-            ));
-        }
-    }
-    let updated = sqlx::query_scalar::<_, String>(
-        "UPDATE payment_attempts
-            SET last_otp_sent_at = now(), otp_attempts = otp_attempts, updated_at = now()
-          WHERE id = $1
-      RETURNING status::text",
+
+    // Reserve the resend atomically before dispatching. The conditional update is the single
+    // writer for both the cap and the cooldown, so two browsers can never exceed
+    // `otp_resend_max_attempts` or bypass the cooldown through a read-then-write race.
+    let reserved = sqlx::query(
+        "UPDATE payment_attempts pa
+            SET last_otp_sent_at = now(),
+                otp_resend_attempts = pa.otp_resend_attempts + 1,
+                updated_at = now()
+          WHERE pa.id = $1
+            AND pa.otp_resend_attempts < COALESCE(
+                  (SELECT gs.otp_resend_max_attempts
+                     FROM gateway_settings gs
+                    WHERE gs.gateway_version_id = pa.gateway_version_id), 3)
+            AND (pa.last_otp_sent_at IS NULL
+                 OR pa.last_otp_sent_at <= now() - make_interval(
+                       secs => COALESCE(
+                         (SELECT gs.otp_resend_cooldown_seconds
+                            FROM gateway_settings gs
+                           WHERE gs.gateway_version_id = pa.gateway_version_id), 60)::double precision))
+      RETURNING pa.otp_resend_attempts",
     )
     .bind(attempt.id)
     .fetch_optional(&state.pools.main)
     .await
-    .map_err(database_error)?
-    .ok_or_else(ApiError::server_error)?;
+    .map_err(database_error)?;
+    let Some(reserved) = reserved else {
+        // Distinguish the cap from the cooldown with a re-read (the row is unchanged by the
+        // failed conditional update).
+        let attempts = sqlx::query_scalar::<_, i32>(
+            "SELECT otp_resend_attempts FROM payment_attempts WHERE id = $1",
+        )
+        .bind(attempt.id)
+        .fetch_optional(&state.pools.main)
+        .await
+        .map_err(database_error)?
+        .unwrap_or(0);
+        let code = if attempts >= max_resends {
+            "OTP_RESEND_LIMIT_EXCEEDED"
+        } else {
+            "OTP_RESEND_COOLDOWN"
+        };
+        let message = if attempts >= max_resends {
+            "The maximum number of OTP resends has been reached"
+        } else {
+            "The OTP resend cooldown has not elapsed"
+        };
+        return Err(ApiError::new(429, code, message));
+    };
+    let resend_attempts = reserved
+        .try_get::<i32, _>("otp_resend_attempts")
+        .unwrap_or(1)
+        .saturating_sub(1);
+    let attempt_row = domain_attempt(state, &attempt.id.to_string()).await?;
+    let engine = state.checkout.engine(&attempt_row).await?;
+    let resend_outcome = match engine.resend_otp(&attempt_row.id).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // The dispatch failed, so the reservation must not consume a resend.
+            if let Err(rollback_error) = sqlx::query(
+                "UPDATE payment_attempts
+                    SET otp_resend_attempts = GREATEST(0, otp_resend_attempts - 1),
+                        last_otp_sent_at = $2,
+                        updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(attempt.id)
+            .bind(last_sent)
+            .execute(&state.pools.main)
+            .await
+            {
+                tracing::warn!(%rollback_error, attempt = %attempt.id,
+                    "OTP resend reservation could not be rolled back");
+            }
+            return Err(engine_api_error(error));
+        }
+    };
+    let updated = resend_outcome.attempt.status.as_str().to_owned();
+    let client_action = resend_outcome
+        .client_action
+        .as_ref()
+        .map(client_action_payload);
+    if let Err(error) = super::service::persist_attempt_details(
+        &state.pools.main,
+        attempt.id,
+        &attempt_row,
+        client_action.as_ref().filter(|action| !action.is_null()),
+        &resend_outcome.outputs,
+    )
+    .await
+    {
+        tracing::warn!(%error, attempt = %attempt.id, "resend details were not persisted");
+    }
     Ok(json_ok(&json!({
         "attemptId": attempt.id.to_string(),
         "status": updated,
         "resendAvailableInSeconds": cooldown,
+        "resendAttemptsRemaining": (max_resends - resend_attempts - 1).max(0),
     })))
 }
 
@@ -1375,12 +1615,290 @@ async fn cancel_inner(
     let attempt_row = domain_attempt(state, &attempt.id.to_string()).await?;
     let engine = state.checkout.engine(&attempt_row).await?;
     let cancelled = engine
-        .cancel(&attempt_row.id)
+        .cancel_at_gateway(&attempt_row.id)
         .await
         .map_err(engine_api_error)?;
     Ok(json_ok(&json!({
         "attemptId": cancelled.attempt_id,
         "status": cancelled.status.as_str(),
+    })))
+}
+
+// ---- capture / settlement fetch ------------------------------------------------------------
+
+/// `POST /internal/checkout/pay/:linkKey/logs/:attemptId/capture` (`E-F07`).
+fn capture_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match capture_inner(state, request, payload).await {
+            Ok(response) => response,
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+fn capture_status_is_pending(status: &str) -> bool {
+    matches!(status, "AUTHORIZING" | "UNKNOWN" | "VERIFYING")
+}
+
+async fn capture_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let body = read_json_body(request, payload).await?;
+    let link_key =
+        super::link_key_parameter(super::path_param(CAPTURE_PATH, request.path(), "linkKey"))?;
+    let attempt_id =
+        super::attempt_id_parameter(super::path_param(CAPTURE_PATH, request.path(), "attemptId"))?;
+    let parsed = parse_capture_body(body.as_ref())?;
+    let idempotency_key = parsed.idempotency_key;
+    let attempt = super::load_attempt(&state.pools.main, &link_key, &attempt_id).await?;
+    if let Some(token) = &parsed.attempt_token {
+        if token != &attempt.reference {
+            return Err(ApiError::new(
+                403,
+                "ATTEMPT_TOKEN_MISMATCH",
+                "The attempt token does not match this payment attempt",
+            ));
+        }
+    }
+    if attempt.status == "SUCCEEDED" {
+        return Ok(json_ok(&json!({
+            "attemptId": attempt.id.to_string(),
+            "reference": attempt.reference,
+            "status": attempt.status,
+            "substatus": attempt.substatus,
+            "publicOutputs": attempt.public_outputs.unwrap_or_else(|| json!({})),
+        })));
+    }
+    if !capture_status_is_pending(&attempt.status) {
+        return Err(ApiError::new(
+            409,
+            "ATTEMPT_NOT_CAPTURABLE",
+            "The attempt is not awaiting capture",
+        ));
+    }
+    let attempt_row = domain_attempt(state, &attempt.id.to_string()).await?;
+    let engine = state.checkout.engine(&attempt_row).await?;
+    let result = engine
+        .capture(&attempt_row.id)
+        .await
+        .map_err(engine_api_error)?;
+    let client_action = result
+        .client_action
+        .as_ref()
+        .map(client_action_payload)
+        .filter(|action| !action.is_null());
+    if let Err(error) = super::service::persist_attempt_details(
+        &state.pools.main,
+        attempt.id,
+        &result.attempt,
+        client_action.as_ref(),
+        &result.outputs,
+    )
+    .await
+    {
+        tracing::warn!(%error, attempt = %attempt.id, "capture details were not persisted");
+    }
+    if let Err(error) = audit_capture(
+        state,
+        &attempt,
+        &attempt_row,
+        result.status.as_str(),
+        idempotency_key.as_deref(),
+    )
+    .await
+    {
+        tracing::warn!(%error, attempt = %attempt.id, "capture audit was not written");
+    }
+    Ok(json_ok(&json!({
+        "attemptId": attempt.id.to_string(),
+        "reference": attempt.reference,
+        "status": result.status.as_str(),
+        "substatus": result.substatus,
+        "canonicalError": result.canonical_error,
+        "settlement": result.settlement.map(|settlement| match settlement {
+            pg_flow_engine::engine::Settlement::Normal => "NORMAL",
+            pg_flow_engine::engine::Settlement::Suspense => "SUSPENSE",
+        }),
+        "clientAction": client_action.unwrap_or(Value::Null),
+        "publicOutputs": Value::Object(result.outputs),
+    })))
+}
+
+const SYSTEM_AUDIT_ACTOR_EMAIL: &str = "system-drafter@payment-gateway.internal";
+
+/// Resolve (or create) the canonical disabled automation principal for a payer-initiated action
+/// that has no staff session. The audit row records the system actor rather than inventing a user.
+async fn resolve_system_audit_actor(conn: &mut PgConnection) -> Result<AuditActor, ApiError> {
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = $1 LIMIT 1")
+            .bind(SYSTEM_AUDIT_ACTOR_EMAIL)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(database_error)?;
+    let id = match existing {
+        Some(id) => id,
+        None => {
+            let id = Uuid::now_v7();
+            let now = Utc::now().naive_utc();
+            sqlx::query(
+                "INSERT INTO users \
+                    (id, created_at, updated_at, email, role, authorities_map, app_scope_ids, \
+                     is_maker, is_checker, mfa_required, status) \
+                 VALUES ($1, $2, $2, $3, 'OPERATOR'::\"UserRole\", '{}'::jsonb, '[]'::jsonb, \
+                         false, false, false, 'ACTIVE'::\"UserStatus\") \
+                 ON CONFLICT (email) DO NOTHING",
+            )
+            .bind(id)
+            .bind(now)
+            .bind(SYSTEM_AUDIT_ACTOR_EMAIL)
+            .execute(&mut *conn)
+            .await
+            .map_err(database_error)?;
+            sqlx::query_scalar("SELECT id FROM users WHERE email = $1 LIMIT 1")
+                .bind(SYSTEM_AUDIT_ACTOR_EMAIL)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(database_error)?
+        }
+    };
+    Ok(AuditActor {
+        id,
+        role: "SYSTEM".to_owned(),
+        email: None,
+        merchant_id: None,
+        request_id: None,
+        client_ip: None,
+        user_agent: None,
+    })
+}
+
+async fn audit_capture(
+    state: &AppState,
+    attempt: &super::LoadedAttempt,
+    attempt_row: &Attempt,
+    status: &str,
+    idempotency_key: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let actor = resolve_system_audit_actor(&mut tx).await?;
+    crate::routes::write_support::write_audit_on(
+        &mut tx,
+        &actor,
+        state.pools.audit.is_some(),
+        "PAYMENT_CAPTURED",
+        "PAYMENT_ATTEMPT",
+        &attempt.id.to_string(),
+        json!({ "status": attempt.status }),
+        json!({
+            "status": status,
+            "reference": attempt.reference,
+            "routeId": attempt_row.route_id,
+            "idempotencyKey": idempotency_key,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(())
+}
+
+/// `POST /internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch` (`E-F07`).
+///
+/// This is the staff inquiry path for `SETTLEMENT_FETCH` gateways. The admin/merchant edges do not
+/// forward it yet (the checkout edge deliberately does not expose a read-only statement phase to a
+/// payer); a signed-in operator calls the core route over mTLS with `finance:read`.
+fn settlement_fetch_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    _principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match settlement_fetch_inner(state, request, payload).await {
+            Ok(response) => response,
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn settlement_fetch_inner(
+    state: &AppState,
+    request: &HttpRequest,
+    payload: Payload,
+) -> Result<HttpResponse, ApiError> {
+    let body = read_json_body(request, payload).await?;
+    let link_key = super::link_key_parameter(super::path_param(
+        SETTLEMENT_FETCH_PATH,
+        request.path(),
+        "linkKey",
+    ))?;
+    let attempt_id = super::attempt_id_parameter(super::path_param(
+        SETTLEMENT_FETCH_PATH,
+        request.path(),
+        "attemptId",
+    ))?;
+    let parsed = parse_settlement_fetch_body(body.as_ref())?;
+    let attempt = super::load_attempt(&state.pools.main, &link_key, &attempt_id).await?;
+    if let Some(token) = &parsed.attempt_token {
+        if token != &attempt.reference {
+            return Err(ApiError::new(
+                403,
+                "ATTEMPT_TOKEN_MISMATCH",
+                "The attempt token does not match this payment attempt",
+            ));
+        }
+    }
+    let attempt_row = domain_attempt(state, &attempt.id.to_string()).await?;
+    let engine = state.checkout.engine(&attempt_row).await?;
+    let outputs = engine
+        .fetch_settlement(&attempt_row.id, &parsed.input)
+        .await
+        .map_err(engine_api_error)?;
+    if !outputs.is_empty() {
+        // `payment_attempts.public_outputs` is the canonical hydration snapshot.
+        if let Err(error) = sqlx::query(
+            "UPDATE payment_attempts
+                SET public_outputs = COALESCE(public_outputs, '{}'::jsonb) || $2::jsonb,
+                    updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(attempt.id)
+        .bind(Value::Object(outputs.clone()))
+        .execute(&state.pools.main)
+        .await
+        {
+            tracing::warn!(%error, attempt = %attempt.id, "settlement outputs were not persisted");
+        }
+    }
+    let mut merged_outputs = attempt
+        .public_outputs
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    merged_outputs.extend(outputs.clone());
+    if let Err(error) = super::service::persist_attempt_details(
+        &state.pools.main,
+        attempt.id,
+        &attempt_row,
+        None,
+        &merged_outputs,
+    )
+    .await
+    {
+        tracing::warn!(%error, attempt = %attempt.id, "settlement details were not persisted");
+    }
+    Ok(json_ok(&json!({
+        "attemptId": attempt.id.to_string(),
+        "reference": attempt.reference,
+        "status": attempt.status,
+        "publicOutputs": Value::Object(outputs),
     })))
 }
 
@@ -2197,6 +2715,53 @@ mod tests {
     }
 
     #[test]
+    fn capture_and_settlement_bodies_validate_the_attempt_token_and_input() {
+        let capture = parse_capture_body(Some(&json!({
+            "attemptToken": "PG-REF-0001",
+            "idempotencyKey": "capture-idem-1",
+        })))
+        .expect("capture body");
+        assert_eq!(capture.attempt_token.as_deref(), Some("PG-REF-0001"));
+        assert_eq!(capture.idempotency_key.as_deref(), Some("capture-idem-1"));
+        assert!(parse_capture_body(None).is_ok());
+        assert!(parse_capture_body(Some(&Value::Null)).is_ok());
+
+        let result = parse_capture_body(Some(&json!({"attemptToken": "short"})));
+        assert_eq!(details(&result)[0]["code"], json!("too_small"));
+        let result = parse_capture_body(Some(&json!({"amount": "10.0000"})));
+        assert_eq!(details(&result)[0]["code"], json!("unrecognized_keys"));
+        let result = parse_capture_body(Some(&json!({"idempotencyKey": "bad key!!"})));
+        assert_eq!(details(&result)[0]["code"], json!("invalid_format"));
+
+        let settlement = parse_settlement_fetch_body(Some(&json!({
+            "attemptToken": "PG-REF-0001",
+            "input": {"batch": "2026-12-01"},
+        })))
+        .expect("settlement body");
+        assert_eq!(settlement.input["batch"], json!("2026-12-01"));
+        let result = parse_settlement_fetch_body(Some(&json!({"input": []})));
+        assert_eq!(details(&result)[0]["path"], json!(["input"]));
+    }
+
+    #[test]
+    fn capture_only_accepts_a_pending_authorization_or_verification() {
+        assert!(capture_status_is_pending("AUTHORIZING"));
+        assert!(capture_status_is_pending("UNKNOWN"));
+        assert!(capture_status_is_pending("VERIFYING"));
+        for status in [
+            "CREATED",
+            "AWAITING_CUSTOMER",
+            "SUCCEEDED",
+            "FAILED",
+            "CANCELLED",
+            "EXPIRED",
+            "BLOCKED",
+        ] {
+            assert!(!capture_status_is_pending(status), "{status}");
+        }
+    }
+
+    #[test]
     fn client_event_uses_the_zod_enum_wording() {
         let result = parse_client_event_body(Some(&json!({"event": "nope"})));
         assert_eq!(
@@ -2392,18 +2957,30 @@ mod tests {
     #[test]
     fn routes_are_public_checkout_json_routes() {
         let routes = routes();
-        assert_eq!(routes.len(), 8);
+        assert_eq!(
+            routes.len(),
+            10,
+            "capture and staff settlement-fetch were added"
+        );
+        // `settlement-fetch` is staff-only (Session + finance:read); every other route in this
+        // module is an anonymous payer route.
+        let public: Vec<_> = routes
+            .iter()
+            .filter(|route| route.policy.authn == Authn::None)
+            .collect();
+        assert_eq!(public.len(), 9);
         let expected = [
             ("POST", CONFIRM_PATH),
             ("POST", RESEND_PATH),
             ("POST", CANCEL_PATH),
+            ("POST", CAPTURE_PATH),
             ("POST", CLIENT_EVENT_PATH),
             ("POST", RETURN_POST_PATH),
             ("POST", SANDBOX_SIMULATE_PATH),
             ("POST", super::super::SANDBOX_ACCOUNTS_PATH),
             ("PATCH", SANDBOX_ACCOUNT_PATH),
         ];
-        for (route, (method, path)) in routes.iter().zip(expected) {
+        for (route, (method, path)) in public.iter().zip(expected) {
             assert_eq!(route.policy.method, method);
             assert_eq!(route.policy.path, path);
             assert_eq!(route.policy.channel, Channel::Checkout);

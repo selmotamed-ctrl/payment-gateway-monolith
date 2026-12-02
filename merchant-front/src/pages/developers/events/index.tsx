@@ -19,6 +19,7 @@ import {
 import type { TableHeader } from "@pg/ui";
 import { DataTable } from "@/tables/DataTable";
 import { api } from "@/state/api";
+import { getBaseUrl } from "@/constants/baseUrl";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
@@ -39,6 +40,9 @@ type SchemaCatalogueEntry = {
     properties?: Record<string, unknown>;
 };
 
+/** `v1/external/...` is a public edge route: a plain link needs the API base prefix. */
+const publicApiUrl = (path: string): string => `${getBaseUrl()}/${path.replace(/^\/+/, "")}`;
+
 const DeveloperEventsPage = dc(() => {
     const { t } = useLocale();
     const tab = ref<"events" | "schemas" | "openapi">("events");
@@ -53,12 +57,19 @@ const DeveloperEventsPage = dc(() => {
 
     const schemas = ref<SchemaCatalogueEntry[]>([]);
     const openapiDoc = ref<Record<string, unknown> | null>(null);
+    const schemaUrl = publicApiUrl(urlsMap.externalEventsSchema);
+    const openApiUrl = publicApiUrl(urlsMap.externalOpenApi);
 
     const loadInitial = async () => {
         loading.value = true;
         error.value = null;
+        events.value = [];
+        nextCursor.value = null;
+        hasMore.value = false;
         try {
-            const [eventsResp, schemaResp, openapiResp] = await Promise.all([
+            // The event feed is the source of truth for this page; a schema or
+            // OpenAPI failure must not hide the events that did load.
+            const [eventsResult, schemaResult, openapiResult] = await Promise.allSettled([
                 api.get(urlsMap.merchantEvents, {
                     params: {
                         limit: 50,
@@ -68,14 +79,23 @@ const DeveloperEventsPage = dc(() => {
                 api.get(urlsMap.externalEventsSchema),
                 api.get(urlsMap.externalOpenApi),
             ]);
-            const ePayload = eventsResp.data?.data ?? eventsResp.data ?? {};
-            const sPayload = schemaResp.data?.data ?? schemaResp.data ?? {};
-            const oPayload = openapiResp.data?.data ?? openapiResp.data ?? {};
-            events.value = ePayload.events ?? [];
+            if (eventsResult.status === "rejected") {
+                throw eventsResult.reason;
+            }
+            const ePayload = eventsResult.value.data?.data ?? eventsResult.value.data ?? {};
+            events.value = Array.isArray(ePayload.events) ? ePayload.events : [];
             nextCursor.value = ePayload.nextCursor ?? null;
             hasMore.value = !!ePayload.hasMore;
-            schemas.value = sPayload.events ?? [];
-            openapiDoc.value = oPayload;
+            if (schemaResult.status === "fulfilled") {
+                const sPayload = schemaResult.value.data?.data ?? schemaResult.value.data ?? {};
+                schemas.value = Array.isArray(sPayload.events) ? sPayload.events : [];
+            } else {
+                schemas.value = [];
+            }
+            openapiDoc.value =
+                openapiResult.status === "fulfilled"
+                    ? ((openapiResult.value.data?.data ?? openapiResult.value.data ?? null) as Record<string, unknown> | null)
+                    : null;
         } catch (e) {
             error.value = extractApiErrorMessage(e);
         } finally {
@@ -97,7 +117,7 @@ const DeveloperEventsPage = dc(() => {
                 },
             });
             const payload = resp.data?.data ?? resp.data ?? {};
-            events.value = [...events.value, ...(payload.events ?? [])];
+            events.value = [...events.value, ...(Array.isArray(payload.events) ? payload.events : [])];
             nextCursor.value = payload.nextCursor ?? null;
             hasMore.value = !!payload.hasMore;
         } catch (e) {
@@ -120,39 +140,59 @@ const DeveloperEventsPage = dc(() => {
         URL.revokeObjectURL(url);
     };
 
+    const openInNewTab = (url: string) => {
+        // These endpoints are public; the session header is not required.
+        window.open(url, "_blank", "noopener,noreferrer");
+    };
+
+    // The schema catalogue can be unavailable on an older edge; keep the
+    // filter usable from the event types already returned.
+    const eventTypeOptions = computed(() => {
+        const seen = new Set<string>();
+        for (const schema of schemas.value) {
+            if (schema?.type) seen.add(schema.type);
+        }
+        for (const event of events.value) {
+            if (event?.eventType) seen.add(event.eventType);
+        }
+        return [...seen].sort((a, b) => a.localeCompare(b));
+    });
+
     const eventHeaders = computed<TableHeader<MerchantEventRow>[]>(() => [
-        { key: "id", label: "Event ID", Value: ({ row }) => <MonoRef value={row.id} truncate={16} /> },
+        { key: "id", label: "Event ID", Value: ({ row }) => (row.id ? <MonoRef value={row.id} truncate={16} /> : <>—</>) },
         {
             key: "eventType",
             label: "Event Type",
-            Value: ({ row }) => <MetaPill size="x-small" color="info">{row.eventType}</MetaPill>,
+            Value: ({ row }) => (
+                <MetaPill size="x-small" color="info">{row.eventType ?? "—"}</MetaPill>
+            ),
         },
-        { key: "schemaVersion", label: "Version", value: (row) => row.schemaVersion },
+        { key: "schemaVersion", label: "Version", value: (row) => row.schemaVersion ?? "—" },
         {
             key: "payload",
             label: "Payload",
-            value: (row) => JSON.stringify(row.payload),
+            value: (row) => (row.payload ? JSON.stringify(row.payload) : "—"),
             Value: ({ row }) => (
                 <ThemedText style={{ fontSize: "12px", fontFamily: "monospace", direction: "ltr" }}>
-                    {JSON.stringify(row.payload)}
+                    {row.payload ? JSON.stringify(row.payload) : "—"}
                 </ThemedText>
             ),
         },
-        { key: "createdAt", label: "Created", value: (row) => row.createdAt },
+        { key: "createdAt", label: "Created", value: (row) => row.createdAt ?? "—" },
     ]);
 
     const schemaHeaders = computed<TableHeader<SchemaCatalogueEntry>[]>(() => [
-        { key: "type", label: "Event Type", Value: ({ row }) => <MonoRef value={row.type} /> },
-        { key: "schemaVersion", label: "Version", value: (row) => row.schemaVersion },
+        { key: "type", label: "Event Type", Value: ({ row }) => <MonoRef value={row.type ?? "—"} /> },
+        { key: "schemaVersion", label: "Version", value: (row) => row.schemaVersion ?? "—" },
         {
             key: "required",
             label: "Required Fields",
-            value: (row) => (row.required ?? []).join(", "),
+            value: (row) => (row.required ?? []).join(", ") || "—",
         },
         {
             key: "properties",
             label: "Properties",
-            value: (row) => Object.keys(row.properties ?? {}).join(", "),
+            value: (row) => Object.keys(row.properties ?? {}).join(", ") || "—",
         },
     ]);
 
@@ -166,6 +206,12 @@ const DeveloperEventsPage = dc(() => {
                     <ThemedView style={{ flexDirection: "row", gap: "8px", flexWrap: "wrap" }}>
                         <PgButton variant="tonal" prependIcon="mdi-refresh" loading={loading.value} onClick={() => void loadInitial()}>
                             {t("Refresh")}
+                        </PgButton>
+                        <PgButton variant="text" prependIcon="mdi-open-in-new" onClick={() => openInNewTab(schemaUrl)}>
+                            {t("Event schema reference")}
+                        </PgButton>
+                        <PgButton variant="text" prependIcon="mdi-open-in-new" onClick={() => openInNewTab(openApiUrl)}>
+                            {t("OpenAPI reference")}
                         </PgButton>
                         {openapiDoc.value && (
                             <PgButton color="primary" prependIcon="mdi-download" onClick={downloadOpenApi}>
@@ -191,17 +237,33 @@ const DeveloperEventsPage = dc(() => {
                 {error.value ? (
                     <StateView error={error.value} onRetry={() => void loadInitial()} />
                 ) : tab.value === "schemas" ? (
-                    <DataTable
-                        title={t("Published Event Schemas")}
-                        data={schemas.value}
-                        headers={schemaHeaders.value}
-                        loading={loading.value}
-                        showNumber={true}
-                        xlsx={false}
-                        noElevation={true}
-                    />
+                    <PgStack gap="md">
+                        <SurfaceCard title={t("Event schema reference")}>
+                            <ThemedView style={{ flexDirection: "row", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
+                                <ThemedText class="text-medium-emphasis">{schemaUrl}</ThemedText>
+                                <PgButton size="small" variant="tonal" prependIcon="mdi-open-in-new" onClick={() => openInNewTab(schemaUrl)}>
+                                    {t("Open")}
+                                </PgButton>
+                            </ThemedView>
+                        </SurfaceCard>
+                        <DataTable
+                            title={t("Published Event Schemas")}
+                            data={schemas.value}
+                            headers={schemaHeaders.value}
+                            loading={loading.value}
+                            showNumber={true}
+                            xlsx={false}
+                            noElevation={true}
+                        />
+                    </PgStack>
                 ) : tab.value === "openapi" ? (
                     <SurfaceCard title={t("OpenAPI 3.1 Contract")}>
+                        <ThemedView style={{ flexDirection: "row", gap: "12px", alignItems: "center", flexWrap: "wrap", marginBottom: "12px" }}>
+                            <ThemedText class="text-medium-emphasis">{openApiUrl}</ThemedText>
+                            <PgButton size="small" variant="tonal" prependIcon="mdi-open-in-new" onClick={() => openInNewTab(openApiUrl)}>
+                                {t("Open")}
+                            </PgButton>
+                        </ThemedView>
                         <pre style={{ margin: 0, overflowX: "auto", fontSize: "12px", direction: "ltr" }}>
                             {JSON.stringify(openapiDoc.value ?? {}, null, 2)}
                         </pre>
@@ -219,7 +281,7 @@ const DeveloperEventsPage = dc(() => {
                                         }}
                                         items={[
                                             { title: t("All"), value: null },
-                                            ...schemas.value.map((s) => ({ title: s.type, value: s.type })),
+                                            ...eventTypeOptions.value.map((type) => ({ title: type, value: type })),
                                         ]}
                                         density="compact"
                                         hideDetails

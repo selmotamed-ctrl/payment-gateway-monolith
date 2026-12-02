@@ -835,6 +835,8 @@ pub struct GatewaySetting {
     pub maxResponseBytes: i32,
     #[sqlx(rename = "gateway_timezone")]
     pub gatewayTimezone: String,
+    #[sqlx(rename = "otp_resend_max_attempts")]
+    pub otpResendMaxAttempts: i32,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -1493,6 +1495,8 @@ pub struct PaymentAttempt {
     pub updatedAtTz: Option<chrono::DateTime<chrono::Utc>>,
     #[sqlx(rename = "terminal_at_tz")]
     pub terminalAtTz: Option<chrono::DateTime<chrono::Utc>>,
+    #[sqlx(rename = "otp_resend_attempts")]
+    pub otpResendAttempts: i32,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -2330,6 +2334,8 @@ pub struct RegulatoryReport {
     pub rejectionReason: Option<String>,
     #[sqlx(rename = "supersedes_id")]
     pub supersedesId: Option<uuid::Uuid>,
+    #[sqlx(rename = "corrected_from_report_id")]
+    pub correctedFromReportId: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -3955,6 +3961,10 @@ pub struct InboundEventsV2 {
     pub lastError: Option<String>,
     #[sqlx(rename = "created_at")]
     pub createdAt: chrono::DateTime<chrono::Utc>,
+    #[sqlx(rename = "claimed_at")]
+    pub claimedAt: Option<chrono::DateTime<chrono::Utc>>,
+    #[sqlx(rename = "claimed_by")]
+    pub claimedBy: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -4134,6 +4144,12 @@ pub struct PaymentAttemptDetail {
     pub createdAt: chrono::DateTime<chrono::Utc>,
     #[sqlx(rename = "updated_at")]
     pub updatedAt: chrono::DateTime<chrono::Utc>,
+    #[sqlx(rename = "client_action")]
+    pub clientAction: Option<serde_json::Value>,
+    #[sqlx(rename = "public_outputs")]
+    pub publicOutputs: Option<serde_json::Value>,
+    #[sqlx(rename = "rail_metadata")]
+    pub railMetadata: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -4181,6 +4197,12 @@ pub struct RefreshTokenFamily {
     pub createdAt: chrono::DateTime<chrono::Utc>,
     #[sqlx(rename = "updated_at")]
     pub updatedAt: chrono::DateTime<chrono::Utc>,
+    #[sqlx(rename = "mfa_completed")]
+    pub mfaCompleted: bool,
+    #[sqlx(rename = "last_used_at")]
+    pub lastUsedAt: Option<chrono::DateTime<chrono::Utc>>,
+    #[sqlx(rename = "user_agent")]
+    pub userAgent: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -4276,6 +4298,10 @@ pub struct WebhookDeliveryAttempt {
     pub errorClass: Option<String>,
     #[sqlx(rename = "response_snippet_enc")]
     pub responseSnippetEnc: Option<String>,
+    #[sqlx(rename = "request_id")]
+    pub requestId: Option<String>,
+    #[sqlx(rename = "error_message")]
+    pub errorMessage: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -4301,7 +4327,53 @@ pub struct WorkerControl {
     pub updatedAt: chrono::DateTime<chrono::Utc>,
 }
 
-pub const MODEL_COUNT: usize = 151;
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayWireLog {
+    pub id: uuid::Uuid,
+    #[sqlx(rename = "created_at")]
+    pub createdAt: chrono::DateTime<chrono::Utc>,
+    #[sqlx(rename = "attempt_id")]
+    pub attemptId: Option<uuid::Uuid>,
+    #[sqlx(rename = "gateway_id")]
+    pub gatewayId: Option<uuid::Uuid>,
+    #[sqlx(rename = "route_id")]
+    pub routeId: Option<uuid::Uuid>,
+    pub phase: String,
+    pub method: String,
+    pub url: String,
+    #[sqlx(rename = "request_headers_json")]
+    pub requestHeadersJson: serde_json::Value,
+    #[sqlx(rename = "request_body_redacted")]
+    pub requestBodyRedacted: Option<String>,
+    #[sqlx(rename = "response_status")]
+    pub responseStatus: Option<i32>,
+    #[sqlx(rename = "response_headers_json")]
+    pub responseHeadersJson: Option<serde_json::Value>,
+    #[sqlx(rename = "response_body_redacted")]
+    pub responseBodyRedacted: Option<String>,
+    #[sqlx(rename = "latency_ms")]
+    pub latencyMs: Option<i32>,
+    #[sqlx(rename = "error_code")]
+    pub errorCode: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct InboundEventDedupe {
+    #[sqlx(rename = "gateway_code")]
+    pub gatewayCode: String,
+    #[sqlx(rename = "dedupe_key")]
+    pub dedupeKey: String,
+    #[sqlx(rename = "event_id")]
+    pub eventId: i64,
+    #[sqlx(rename = "claimed_by")]
+    pub claimedBy: Option<String>,
+    #[sqlx(rename = "created_at")]
+    pub createdAt: chrono::DateTime<chrono::Utc>,
+}
+
+pub const MODEL_COUNT: usize = 153;
 
 #[cfg(test)]
 #[rustfmt::skip]
@@ -4316,7 +4388,7 @@ mod tests {
 
     #[test]
     fn model_count_matches_generated() {
-        assert_eq!(MODEL_COUNT, 151);
+        assert_eq!(MODEL_COUNT, 153);
     }
 
     #[test]
@@ -4472,5 +4544,7 @@ mod tests {
         assert_from_row::<SlaPolicy>();
         assert_from_row::<WebhookDeliveryAttempt>();
         assert_from_row::<WorkerControl>();
+        assert_from_row::<GatewayWireLog>();
+        assert_from_row::<InboundEventDedupe>();
     }
 }

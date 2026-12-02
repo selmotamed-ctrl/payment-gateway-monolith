@@ -8,8 +8,8 @@ use std::process::{Command, Stdio};
 use pg_deploy_config::{ImplKind, PgctlConfig};
 use pg_deploy_plan::systemd::render_handoff_units;
 use pg_deploy_plan::{
-    plan, render_systemd_unit_with_options, route_table_json, workers_json, UnitOptions,
-    WorkerTarget,
+    is_provisioner_managed, plan, render_systemd_unit_with_options, route_table_json, workers_json,
+    UnitOptions, WorkerTarget,
 };
 
 use crate::release::handoff::DeployPlan;
@@ -208,7 +208,7 @@ fn render_configuration(
     for service in desired
         .services
         .iter()
-        .filter(|service| service.impl_ == ImplKind::Rs)
+        .filter(|service| service.impl_ == ImplKind::Rs && !is_provisioner_managed(&service.name))
     {
         let credentials = pg_deploy_plan::credentials_for_config(config, &service.name);
         let user = crate::commands_ops::service_account(config, &service.name);

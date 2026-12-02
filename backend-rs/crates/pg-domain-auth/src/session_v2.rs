@@ -13,16 +13,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
+use std::sync::RwLock;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
-use crate::channel::{Audience, Channel, SESSION_TTL_SECONDS};
+use crate::channel::{Audience, Channel, SESSION_ISSUER, SESSION_TTL_SECONDS};
 use crate::error::AuthError;
 use crate::session::{verify_session, SessionClaims, VerifiedSession};
 
@@ -31,6 +34,23 @@ pub const DEFAULT_STAFF_IDLE_TIMEOUT_SECONDS: i64 = 1_800;
 
 /// Default merchant idle timeout in seconds (60 minutes, E-SEC-02).
 pub const DEFAULT_MERCHANT_IDLE_TIMEOUT_SECONDS: i64 = 3_600;
+
+/// `SESSION_SIGNING_V2_ENABLED=true` switches session signing from HS256 to EdDSA and enables
+/// dual-accept verification (`E-SEC-01`).
+pub const SESSION_SIGNING_V2_ENABLED_ENV: &str = "SESSION_SIGNING_V2_ENABLED";
+/// 32-byte Ed25519 seed, hex or base64url (`SESSION_SIGNING_ED25519_SEED`).
+pub const SESSION_SIGNING_ED25519_SEED_ENV: &str = "SESSION_SIGNING_ED25519_SEED";
+/// Optional explicit `kid`; derived from the public key SHA-256 thumbprint when absent.
+pub const SESSION_SIGNING_KEY_ID_ENV: &str = "SESSION_SIGNING_KEY_ID";
+/// Independent switch for refresh-token families. Defaults to the value of
+/// [`SESSION_SIGNING_V2_ENABLED_ENV`] so a v2 rollout gets rotation automatically.
+pub const SESSION_REFRESH_TOKENS_ENABLED_ENV: &str = "SESSION_REFRESH_TOKENS_ENABLED";
+/// Refresh-token lifetime in seconds (`SESSION_REFRESH_TTL_SECONDS`, default 30 days).
+pub const SESSION_REFRESH_TTL_SECONDS_ENV: &str = "SESSION_REFRESH_TTL_SECONDS";
+/// Default refresh-token lifetime (30 days).
+pub const DEFAULT_REFRESH_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
+/// Prefix of every opaque refresh token.
+pub const REFRESH_TOKEN_PREFIX: &str = "rt_";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct JwtHeader<'a> {
@@ -83,7 +103,7 @@ impl Ed25519SessionKeyPair {
         }
     }
 
-    /// Parse a base64url or hex 32-byte seed string from systemd credentials/env.
+    /// Parse a base64, base64url or hex 32-byte seed string from systemd credentials/env.
     pub fn parse_seed(raw: &str, kid: Option<String>) -> Result<Self, AuthError> {
         let trimmed = raw.trim();
         let bytes = if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -93,12 +113,18 @@ impl Ed25519SessionKeyPair {
                 .decode(trimmed)
                 .ok()
                 .and_then(|v| <[u8; 32]>::try_from(v).ok())
+                .or_else(|| {
+                    STANDARD
+                        .decode(trimmed)
+                        .ok()
+                        .and_then(|v| <[u8; 32]>::try_from(v).ok())
+                })
         };
         let Some(seed) = bytes else {
             return Err(AuthError::new(
                 500,
                 "SESSION_KEY_INVALID",
-                "Ed25519 session signing key must be 32 raw bytes (base64url or hex)",
+                "Ed25519 session signing key must be 32 raw bytes (base64, base64url or hex)",
             ));
         };
         Ok(Self::from_seed_bytes(seed, kid))
@@ -173,6 +199,307 @@ impl JsonWebKeySet {
     pub fn find_by_kid(&self, kid: &str) -> Option<&OkpJwk> {
         self.keys.iter().find(|k| k.kid == kid)
     }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
+/// Resolved `SESSION_SIGNING_*` / `SESSION_REFRESH_*` configuration (`E-SEC-01`, `E-SEC-02`).
+///
+/// The seed is held privately and never rendered by [`fmt::Debug`]; the derived keypair only
+/// exists in [`SessionSigningSettings::load_keypair`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionSigningSettings {
+    eddsa_enabled: bool,
+    refresh_tokens_enabled: bool,
+    refresh_ttl_seconds: i64,
+    seed: Option<String>,
+    key_id: Option<String>,
+}
+
+impl fmt::Debug for SessionSigningSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionSigningSettings")
+            .field("eddsa_enabled", &self.eddsa_enabled)
+            .field("refresh_tokens_enabled", &self.refresh_tokens_enabled)
+            .field("refresh_ttl_seconds", &self.refresh_ttl_seconds)
+            .field("has_seed", &self.seed.is_some())
+            .field("key_id", &self.key_id)
+            .finish()
+    }
+}
+
+impl Default for SessionSigningSettings {
+    fn default() -> Self {
+        Self {
+            eddsa_enabled: false,
+            refresh_tokens_enabled: false,
+            refresh_ttl_seconds: DEFAULT_REFRESH_TTL_SECONDS,
+            seed: None,
+            key_id: None,
+        }
+    }
+}
+
+impl SessionSigningSettings {
+    /// Read the process environment (including systemd `$CREDENTIALS_DIRECTORY/<KEY>` files for the
+    /// seed, like every other secret).
+    #[must_use]
+    pub fn from_process_env() -> Self {
+        let mut values = BTreeMap::new();
+        for key in [
+            SESSION_SIGNING_V2_ENABLED_ENV,
+            SESSION_SIGNING_ED25519_SEED_ENV,
+            SESSION_SIGNING_KEY_ID_ENV,
+            SESSION_REFRESH_TOKENS_ENABLED_ENV,
+            SESSION_REFRESH_TTL_SECONDS_ENV,
+        ] {
+            let value = credential_or_env(key);
+            if let Some(value) = value {
+                values.insert(key.to_owned(), value);
+            }
+        }
+        Self::from_map(&values)
+    }
+
+    /// Build from an explicit map (tests and embedders).
+    #[must_use]
+    pub fn from_map(values: &BTreeMap<String, String>) -> Self {
+        let eddsa_enabled = values
+            .get(SESSION_SIGNING_V2_ENABLED_ENV)
+            .is_some_and(|value| env_flag(value));
+        let refresh_tokens_enabled = values
+            .get(SESSION_REFRESH_TOKENS_ENABLED_ENV)
+            .map_or(eddsa_enabled, |value| env_flag(value));
+        let refresh_ttl_seconds = values
+            .get(SESSION_REFRESH_TTL_SECONDS_ENV)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .filter(|seconds| *seconds > 0)
+            .unwrap_or(DEFAULT_REFRESH_TTL_SECONDS);
+        let seed = values
+            .get(SESSION_SIGNING_ED25519_SEED_ENV)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let key_id = values
+            .get(SESSION_SIGNING_KEY_ID_ENV)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        Self {
+            eddsa_enabled,
+            refresh_tokens_enabled,
+            refresh_ttl_seconds,
+            seed,
+            key_id,
+        }
+    }
+
+    #[must_use]
+    pub fn eddsa_enabled(&self) -> bool {
+        self.eddsa_enabled
+    }
+
+    #[must_use]
+    pub fn refresh_tokens_enabled(&self) -> bool {
+        self.refresh_tokens_enabled
+    }
+
+    #[must_use]
+    pub fn refresh_ttl_seconds(&self) -> i64 {
+        self.refresh_ttl_seconds
+    }
+
+    #[must_use]
+    pub fn has_seed(&self) -> bool {
+        self.seed.is_some()
+    }
+
+    /// Load the signing keypair. Returns `Ok(None)` when EdDSA signing is off; a missing or
+    /// malformed seed while the switch is on is an error (the process must not silently fall back
+    /// to a keyless or symmetric-only posture).
+    pub fn load_keypair(&self) -> Result<Option<Ed25519SessionKeyPair>, AuthError> {
+        if !self.eddsa_enabled {
+            return Ok(None);
+        }
+        let seed = self.seed.as_deref().ok_or_else(|| {
+            AuthError::new(
+                500,
+                "SESSION_SIGNING_KEY_MISSING",
+                "SESSION_SIGNING_V2_ENABLED requires SESSION_SIGNING_ED25519_SEED",
+            )
+        })?;
+        Ed25519SessionKeyPair::parse_seed(seed, self.key_id.clone()).map(Some)
+    }
+}
+
+fn credential_or_env(key: &str) -> Option<String> {
+    if let Some(directory) = std::env::var_os("CREDENTIALS_DIRECTORY") {
+        if let Ok(text) = std::fs::read_to_string(Path::new(&directory).join(key)) {
+            let trimmed = text.trim().to_owned();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn env_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
+}
+
+/// The only keypair this process signs with plus the verifier key set it publishes/caches.
+///
+/// The DB registration and persistence live in the process (`session_signing_keys`); this type is
+/// pure so the domain crate can be tested without a database.
+pub struct SessionKeyManager {
+    keypair: Ed25519SessionKeyPair,
+    jwks: RwLock<JsonWebKeySet>,
+}
+
+impl fmt::Debug for SessionKeyManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionKeyManager")
+            .field("kid", &self.keypair.kid())
+            .field("jwks_keys", &self.jwks().keys.len())
+            .finish()
+    }
+}
+
+impl SessionKeyManager {
+    #[must_use]
+    pub fn new(keypair: Ed25519SessionKeyPair) -> Self {
+        let jwks = JsonWebKeySet::from_pairs(std::slice::from_ref(&keypair));
+        Self {
+            keypair,
+            jwks: RwLock::new(jwks),
+        }
+    }
+
+    #[must_use]
+    pub fn keypair(&self) -> &Ed25519SessionKeyPair {
+        &self.keypair
+    }
+
+    #[must_use]
+    pub fn current_jwk(&self) -> OkpJwk {
+        self.keypair.to_jwk()
+    }
+
+    /// The cached JWKS: this process's public key followed by every other active key (`kid`
+    /// distinct). Older keys stay published during the overlap window so pre-rotation tokens keep
+    /// verifying (E-SEC-01).
+    #[must_use]
+    pub fn jwks(&self) -> JsonWebKeySet {
+        self.jwks
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Merge the keys loaded from `session_signing_keys` into the cache. This process's own JWK is
+    /// always present first, even when the DB read is stale or unavailable.
+    pub fn merge_public_jwks(&self, mut extra: JsonWebKeySet) {
+        let own = self.keypair.to_jwk();
+        extra.keys.retain(|key| key.kid != own.kid);
+        let mut merged = vec![own];
+        merged.extend(extra.keys);
+        *self
+            .jwks
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = JsonWebKeySet { keys: merged };
+    }
+}
+
+/// The `alg` of a compact JWT header (`HS256`, `EdDSA`, …), without verifying it.
+///
+/// Callers use it to choose the verification path before trusting any claim.
+pub fn session_algorithm(token: &str) -> Result<String, AuthError> {
+    peek_alg(token)
+}
+
+/// Create a fresh opaque refresh token for a family: `rt_<familyUuid>_<base64url(32 random bytes)>`.
+#[must_use]
+pub fn generate_refresh_token(family_id: &str) -> String {
+    format!(
+        "{REFRESH_TOKEN_PREFIX}{family_id}_{}",
+        URL_SAFE_NO_PAD.encode(crate::api_token::random_bytes())
+    )
+}
+
+/// The family id carried by a refresh token. The token itself is never trusted for anything else.
+pub fn parse_refresh_token(token: &str) -> Result<Uuid, AuthError> {
+    let rest = token
+        .trim()
+        .strip_prefix(REFRESH_TOKEN_PREFIX)
+        .ok_or_else(AuthError::refresh_token_invalid)?;
+    let (family, secret) = rest
+        .split_once('_')
+        .ok_or_else(AuthError::refresh_token_invalid)?;
+    if secret.len() < 22
+        || !secret
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(AuthError::refresh_token_invalid());
+    }
+    Uuid::parse_str(family).map_err(|_| AuthError::refresh_token_invalid())
+}
+
+/// The value stored in `refresh_token_families.active_token_id` / `retired_token_ids`: a SHA-256
+/// hex digest of the whole token, so a database reader never holds a usable refresh credential.
+#[must_use]
+pub fn hash_refresh_token(token: &str) -> String {
+    hex_encode(&Sha256::digest(token.trim().as_bytes()))
+}
+
+/// Absolute-lifetime and revocation check derived from the claims alone (`E-SEC-02`).
+///
+/// The session JWT carries no server-side "last activity" claim, so `last_activity_at` is
+/// supplied by the caller; `None` disables the idle check (absolute lifetime and
+/// `sessionsInvalidBefore` still apply).
+pub fn check_session_liveness_for_claims(
+    now: DateTime<Utc>,
+    claims: &SessionClaims,
+    sessions_invalid_before: Option<DateTime<Utc>>,
+    last_activity_at: Option<DateTime<Utc>>,
+    policy: SessionLifecyclePolicy,
+) -> Result<(), AuthError> {
+    let issued_at = claims
+        .iat
+        .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
+        .ok_or_else(AuthError::session_invalid)?;
+    let activity = last_activity_at.unwrap_or(now);
+    if last_activity_at.is_none() {
+        // No activity clock: evaluate the absolute and revocation rules only.
+        let mut policy = policy;
+        policy.idle_timeout_seconds = i64::MAX;
+        return check_session_liveness(
+            now,
+            issued_at,
+            activity,
+            sessions_invalid_before,
+            None,
+            None,
+            policy,
+        );
+    }
+    check_session_liveness(
+        now,
+        issued_at,
+        activity,
+        sessions_invalid_before,
+        None,
+        None,
+        policy,
+    )
 }
 
 /// Sign `claims` as an `EdDSA` compact JWT with `kid` in the JOSE header (`E-SEC-01`).
@@ -266,6 +593,11 @@ pub fn verify_session_eddsa(
         .map_err(|_| AuthError::session_invalid())?;
     let claims: SessionClaims =
         serde_json::from_slice(&payload_bytes).map_err(|_| AuthError::session_invalid())?;
+    // `verify_session` enforces the issuer through `jsonwebtoken`'s validation; the EdDSA path
+    // verifies the signature itself, so the issuer must be checked explicitly (E-SEC-01).
+    if claims.iss.as_deref() != Some(SESSION_ISSUER) {
+        return Err(AuthError::session_invalid());
+    }
     claims.validate(expected_audience, now, sessions_invalid_before)?;
     Ok(VerifiedSession {
         channel: claims.channel(),
@@ -642,6 +974,21 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_jwks_keeps_hs256_working_and_rejects_eddsa() {
+        let now = Utc::now();
+        let claims = sample_claims(now);
+        let master = "test-master-key-at-least-32-chars-long";
+        let hs = sign_session_at(&claims, master, now).expect("hs sign");
+        let keypair = Ed25519SessionKeyPair::generate(Some("only-key".to_owned()));
+        let ed = sign_session_eddsa(&claims, &keypair).expect("eddsa sign");
+
+        let dual = SessionVerifier::dual_accept(master, JsonWebKeySet::default());
+        assert!(dual.verify(&hs, Some(Audience::ADMIN), now, None).is_ok());
+        assert!(dual.verify(&ed, Some(Audience::ADMIN), now, None).is_err());
+        assert!(JsonWebKeySet::default().is_empty());
+    }
+
+    #[test]
     fn idle_timeout_and_refresh_reuse_detection_work() {
         let now = Utc::now();
         let policy = SessionLifecyclePolicy::for_channel(Channel::Admin);
@@ -694,5 +1041,147 @@ mod tests {
             .expect("reuse detection returns outcome");
         assert_eq!(replay, RefreshRotationOutcome::ReuseDetectedRevokedFamily);
         assert!(family.revoked);
+    }
+
+    #[test]
+    fn signing_settings_parse_env_and_derive_the_key_id() {
+        let seed = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let values = BTreeMap::from([
+            (SESSION_SIGNING_V2_ENABLED_ENV.to_owned(), "true".to_owned()),
+            (SESSION_SIGNING_ED25519_SEED_ENV.to_owned(), seed.to_owned()),
+        ]);
+        let settings = SessionSigningSettings::from_map(&values);
+        assert!(settings.eddsa_enabled());
+        // Refresh rotation follows the signing switch unless it is set explicitly.
+        assert!(settings.refresh_tokens_enabled());
+        assert_eq!(settings.refresh_ttl_seconds(), DEFAULT_REFRESH_TTL_SECONDS);
+        let keypair = settings
+            .load_keypair()
+            .expect("seed parses")
+            .expect("keypair");
+        assert!(keypair.kid().starts_with("ed25519-"));
+        assert_eq!(keypair.verifying_key().to_bytes().len(), 32);
+        let jwk = keypair.to_jwk();
+        assert_eq!(jwk.kty, "OKP");
+        assert_eq!(jwk.crv, "Ed25519");
+
+        // An explicit kid wins and an explicit refresh switch/lifetime overrides the default.
+        let values = BTreeMap::from([
+            (SESSION_SIGNING_V2_ENABLED_ENV.to_owned(), "true".to_owned()),
+            (SESSION_SIGNING_ED25519_SEED_ENV.to_owned(), seed.to_owned()),
+            (
+                SESSION_SIGNING_KEY_ID_ENV.to_owned(),
+                "key-2026-q4".to_owned(),
+            ),
+            (
+                SESSION_REFRESH_TOKENS_ENABLED_ENV.to_owned(),
+                "false".to_owned(),
+            ),
+            (
+                SESSION_REFRESH_TTL_SECONDS_ENV.to_owned(),
+                "3600".to_owned(),
+            ),
+        ]);
+        let settings = SessionSigningSettings::from_map(&values);
+        assert!(!settings.refresh_tokens_enabled());
+        assert_eq!(settings.refresh_ttl_seconds(), 3600);
+        let keypair = settings.load_keypair().expect("seed").expect("keypair");
+        assert_eq!(keypair.kid(), "key-2026-q4");
+
+        // Flag on without a seed must fail closed, never fall back silently.
+        let values =
+            BTreeMap::from([(SESSION_SIGNING_V2_ENABLED_ENV.to_owned(), "true".to_owned())]);
+        let error = SessionSigningSettings::from_map(&values)
+            .load_keypair()
+            .expect_err("missing seed");
+        assert_eq!(error.code, "SESSION_SIGNING_KEY_MISSING");
+        // Debug never prints the seed material.
+        let rendered = format!("{:?}", SessionSigningSettings::from_map(&values));
+        assert!(!rendered.contains(seed));
+    }
+
+    #[test]
+    fn key_manager_keeps_the_previous_key_during_rotation_overlap() {
+        let old = Ed25519SessionKeyPair::generate(Some("old".to_owned()));
+        let new = Ed25519SessionKeyPair::generate(Some("new".to_owned()));
+        let manager = SessionKeyManager::new(new.clone());
+        // Before the DB merge only this process's key is published.
+        assert_eq!(manager.jwks().keys.len(), 1);
+        assert_eq!(manager.jwks().keys[0].kid, "new");
+
+        // The DB still lists the old active key: both are published so old tokens verify.
+        manager.merge_public_jwks(JsonWebKeySet::from_pairs(&[old.clone(), new.clone()]));
+        let jwks = manager.jwks();
+        assert_eq!(jwks.keys.len(), 2);
+        assert_eq!(jwks.keys[0].kid, "new", "this process's key stays first");
+        assert!(jwks.find_by_kid("old").is_some());
+
+        // Merging twice is idempotent and never duplicates the own key.
+        manager.merge_public_jwks(JsonWebKeySet::from_pairs(std::slice::from_ref(&new)));
+        assert_eq!(manager.jwks().keys.len(), 1);
+    }
+
+    #[test]
+    fn refresh_tokens_are_opaque_family_bound_and_hashed_for_storage() {
+        let family = Uuid::new_v4();
+        let token = generate_refresh_token(&family.to_string());
+        assert!(token.starts_with(REFRESH_TOKEN_PREFIX));
+        assert_eq!(parse_refresh_token(&token).expect("family"), family);
+        // Two tokens for one family differ (fresh 32-byte secret each time).
+        assert_ne!(token, generate_refresh_token(&family.to_string()));
+        // The stored value is a SHA-256 digest and cannot be turned back into the token.
+        let hash = hash_refresh_token(&token);
+        assert_eq!(hash.len(), 64);
+        assert_eq!(hash, hash_refresh_token(&format!("  {token}  ")));
+        assert!(!hash.contains(&token));
+
+        // Malformed tokens are refused, not guessed at.
+        assert!(parse_refresh_token("not-a-token").is_err());
+        assert!(parse_refresh_token("rt_not-a-uuid_secretsecretsecretsecret").is_err());
+        assert!(parse_refresh_token(&format!("rt_{family}_")).is_err());
+        assert!(parse_refresh_token(&format!("rt_{family}_short")).is_err());
+    }
+
+    #[test]
+    fn eddsa_rejects_a_token_with_a_foreign_issuer() {
+        let now = Utc::now();
+        let mut claims = sample_claims(now);
+        claims.iss = Some("some-other-issuer".to_owned());
+        let keypair = Ed25519SessionKeyPair::generate(Some("issuer-check".to_owned()));
+        let jwks = JsonWebKeySet::from_pairs(std::slice::from_ref(&keypair));
+        let token = sign_session_eddsa(&claims, &keypair).expect("sign");
+        let error = verify_session_eddsa(&token, &jwks, Some(Audience::ADMIN), now, None)
+            .expect_err("foreign issuer");
+        assert_eq!(error.code, "SESSION_INVALID");
+    }
+
+    #[test]
+    fn claims_liveness_uses_the_prepared_absolute_lifetime() {
+        let now = Utc::now();
+        let keypair = Ed25519SessionKeyPair::generate(Some("liveness".to_owned()));
+        let claims = sample_claims(now).prepared(now).expect("prepared");
+        assert!(check_session_liveness_for_claims(
+            now,
+            &claims,
+            None,
+            None,
+            SessionLifecyclePolicy::for_channel(Channel::Admin),
+        )
+        .is_ok());
+        // A session minted longer ago than the 12-hour ceiling is refused even when exp was
+        // extended by a malicious signer (the ceiling is derived from iat here).
+        let mut stale = claims.clone();
+        stale.iat = Some(now.timestamp() - SESSION_TTL_SECONDS - 1);
+        stale.exp = Some(now.timestamp() + 3600);
+        assert!(check_session_liveness_for_claims(
+            now,
+            &stale,
+            None,
+            None,
+            SessionLifecyclePolicy::for_channel(Channel::Admin),
+        )
+        .is_err());
+        // The keypair is used by the test above; keep it referenced.
+        assert_eq!(keypair.kid(), "liveness");
     }
 }

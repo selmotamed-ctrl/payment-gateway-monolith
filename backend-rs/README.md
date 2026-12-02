@@ -11,10 +11,10 @@ source is implemented) and 0 `live-rs` until a Rust deployment proves the routes
 flow, egress, governance, report-executor and seeder/migrator libraries are in place; 24 of the 28
 workers are registered. See `IMPLEMENTATION_TRACKER.md`, `PARITY.md` and `DEVIATIONS.md`.
 
-For a development-only handover (no production data), use
-`scripts/dev-cutover-to-rust.sh` and `docs/runbooks/dev-cutover-to-rust.md`: it tags TypeScript,
-starts the Rust backends on the same database/ports, runs the real payer smoke test and can roll
-back. The production R2 programme is unchanged.
+The TypeScript → Rust handover is complete. The historical
+`scripts/dev-cutover-to-rust.sh` is kept as an inspect-only helper; use
+`docs/runbooks/dev-cutover-to-rust.md` and `pgctl local up|down` for the development stack.
+The production R2 programme is unchanged.
 
 ## Layout
 
@@ -110,7 +110,7 @@ not implemented yet; the plans are `--execute`-refused.
 
 ```bash
 # Desired state
-pgctl config import --env-file ../deploy/deploy.env --out pgctl.toml
+pgctl config import --env-file ../deploy.env --out pgctl.toml
 pgctl config validate --file pgctl.toml
 pgctl config schema > pgctl.schema.json
 pgctl plan --file pgctl.toml --json

@@ -68,12 +68,18 @@ pub struct RouteTable {
     pub edges: Vec<EdgeRoutes>,
 }
 
-/// Which implementation owns the workers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which implementation owns the background workers.
+///
+/// Since the TypeScript retirement the Rust core (systemd `pg-core-rs`) owns every worker and
+/// [`WorkerTarget::Rs`] is the default. `ts` is still parsed so a historical cutover
+/// (`pgctl workers --target ts`) can be replayed from an old state file; no shipped service
+/// consumes a `ts` assignment any more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WorkerTarget {
-    /// TypeScript (PM2) owns them.
+    /// Retired: TypeScript (PM2) owned them during the port.
     Ts,
-    /// Rust (systemd) owns them.
+    /// Rust (systemd) owns them — the default.
+    #[default]
     Rs,
 }
 

@@ -39,9 +39,10 @@ use crate::inbound::{
 use crate::monetary::assert_no_monetary_fields;
 use crate::routes::{under_pay_prefix, Route, RouteMatch};
 use crate::validation::{
-    parse_cancel, parse_client_event, parse_confirm, parse_inbound_params, parse_initiate,
-    parse_resend, parse_sandbox_create, parse_sandbox_patch, parse_sandbox_simulate,
-    validate_attempt_id, validate_attempt_token, validate_link_key, validate_public_id,
+    parse_cancel, parse_capture, parse_client_event, parse_confirm, parse_inbound_params,
+    parse_initiate, parse_resend, parse_sandbox_create, parse_sandbox_patch,
+    parse_sandbox_simulate, validate_attempt_id, validate_attempt_token, validate_link_key,
+    validate_public_id,
 };
 
 /// The inbound webhook timeout (`checkout-back/api/public/inbound.ts` `timeoutMs: 10_000`).
@@ -525,13 +526,18 @@ impl EdgeService {
                 self.proxy_status_stream(meta, Plane::from_link_key(&link_key), path)
                     .await
             }
-            Route::Confirm | Route::Resend | Route::Cancel | Route::ClientEvent => {
-                assert_no_monetary_fields(body.as_value())?;
+            Route::Confirm
+            | Route::Resend
+            | Route::Cancel
+            | Route::Capture
+            | Route::ClientEvent => {
+                assert_body_monetary_safe(matched.route, body)?;
                 let (link_key, attempt_id) = self.link_and_attempt(matched)?;
                 let (payload, suffix) = match matched.route {
                     Route::Confirm => (parse_confirm(body.as_value())?, "confirm"),
                     Route::Resend => (parse_resend(Some(&body.value_or_empty_object()))?, "resend"),
                     Route::Cancel => (parse_cancel(Some(&body.value_or_empty_object()))?, "cancel"),
+                    Route::Capture => (parse_capture(body.as_value())?, "capture"),
                     Route::ClientEvent => (parse_client_event(body.as_value())?, "client-event"),
                     _ => return Err(EdgeFailure::server_error()),
                 };
@@ -894,6 +900,31 @@ fn require_param(value: &Option<String>) -> Result<&str, EdgeFailure> {
     value.as_deref().ok_or_else(EdgeFailure::server_error)
 }
 
+/// The monetary guard for one API route.
+///
+/// A widget `postMessage` carries the gateway's own view (`{reference, amount, status}`) in
+/// `payload`; the payer never sets it and core ignores it (the client event always re-inquires the
+/// gateway, never trusts the body). Scanning inside `payload` therefore rejected every
+/// `fake-rails:complete` event with `400 AMOUNT_NOT_ACCEPTED`. Top-level monetary keys are still
+/// refused for every route.
+fn assert_body_monetary_safe(route: Route, body: &ParsedBody) -> Result<(), EdgeFailure> {
+    let Some(value) = body.as_value() else {
+        return Ok(());
+    };
+    if route != Route::ClientEvent {
+        return assert_no_monetary_fields(Some(value));
+    }
+    let scrubbed = match value {
+        serde_json::Value::Object(map) => {
+            let mut map = map.clone();
+            map.remove("payload");
+            serde_json::Value::Object(map)
+        }
+        other => other.clone(),
+    };
+    assert_no_monetary_fields(Some(&scrubbed))
+}
+
 fn assert_sandbox_link(link_key: &str) -> Result<(), EdgeFailure> {
     if link_key.starts_with("sbx_") {
         Ok(())
@@ -1133,5 +1164,44 @@ mod tests {
         assert_eq!(encode_uri_component("a b/c?d"), "a%20b%2Fc%3Fd");
         assert_eq!(encode_uri_component("!'()*~-._"), "!'()*~-._");
         assert_eq!(encode_uri_component("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn the_monetary_guard_exempts_only_the_client_event_payload_object() {
+        let widget = ParsedBody::Value(serde_json::json!({
+            "event": "fake-rails:complete",
+            "payload": { "reference": "REF-1", "amount": "10.0000", "status": "SUCCESS" },
+        }));
+        assert!(assert_body_monetary_safe(Route::ClientEvent, &widget).is_ok());
+        let parsed = parse_client_event(widget.as_value()).expect("client event");
+        assert_eq!(parsed["event"], "completeCallback");
+        assert_eq!(parsed["payload"]["amount"], "10.0000");
+
+        // A top-level money field is still refused for a client event...
+        let top_level = ParsedBody::Value(serde_json::json!({
+            "event": "fake-rails:complete",
+            "amount": "10.0000",
+            "payload": { "reference": "REF-1" },
+        }));
+        let failure = assert_body_monetary_safe(Route::ClientEvent, &top_level)
+            .expect_err("top-level amount");
+        assert_eq!(failure.code, "AMOUNT_NOT_ACCEPTED");
+        assert_eq!(
+            failure.details,
+            Some(serde_json::json!({"field": "amount"}))
+        );
+
+        // ...and the payload exemption never applies to any other route.
+        let confirm = ParsedBody::Value(serde_json::json!({
+            "otp": "123456",
+            "payload": { "amount": "10.0000" },
+        }));
+        let failure =
+            assert_body_monetary_safe(Route::Confirm, &confirm).expect_err("confirm payload");
+        assert_eq!(failure.code, "AMOUNT_NOT_ACCEPTED");
+        assert_eq!(
+            failure.details,
+            Some(serde_json::json!({"field": "payload.amount"}))
+        );
     }
 }

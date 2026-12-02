@@ -193,16 +193,19 @@ pub fn service_group(config: &PgctlConfig) -> &'static str {
     service_user(config)
 }
 
-/// True when the daemon needs S3 credentials: a non-`pg-native` engine with an endpoint and a
-/// bucket configured (the same condition [`render_env_file`] uses to emit the S3 keys).
+/// True when the daemon needs S3 credentials: any engine with an endpoint and a bucket
+/// configured (the same condition [`render_env_file`] uses to emit the S3 keys).
+///
+/// `pg-native` keeps its artifacts in the encrypted local repository by default, but it also
+/// mirrors them to the S3 tier when one is configured, so it needs the same pair of credentials
+/// as `wal-g`/`barman`.
 #[must_use]
 pub fn s3_credentials_enabled(config: &PgctlConfig) -> bool {
-    config.backup.engine.effective() != BackupEngine::PgNative
-        && config
-            .backup
-            .endpoint
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
+    config
+        .backup
+        .endpoint
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
         && config
             .backup
             .bucket
@@ -425,14 +428,14 @@ pub fn plan_backup_daemon(config: &PgctlConfig, mode: ProvisionMode) -> BackupDa
             .to_owned(),
     );
     plan.notes.push(format!(
-        "the daemon runs as {user} from the active release ({DAEMON_BINARY}); the wal-fetch helper is {WAL_FETCH_BINARY}"
+        "the daemon runs as {user} from the active release ({DAEMON_BINARY}); restore_command uses its `wal-fetch <target> %f %p` subcommand, while the standalone {WAL_FETCH_BINARY} helper reads plaintext/S3 archives and is not used for the sealed repository"
     ));
     plan.notes.push(format!(
         "{LAUNCHER_PATH} exports BACKUP_ENCRYPTION_KEY_HEX and the TLS paths from $CREDENTIALS_DIRECTORY; {UNIT_DROPIN_PATH} replaces the base ExecStart with it"
     ));
     if s3_credentials_enabled(config) {
         plan.notes.push(format!(
-            "S3 keys arrive as LoadCredential files ({S3_ACCESS_KEY_FILE}, {S3_SECRET_KEY_FILE}) and the launcher exports BACKUP_PRIMARY_S3_ACCESS_KEY/BACKUP_PRIMARY_S3_SECRET_KEY from $CREDENTIALS_DIRECTORY; the unit and the environment file carry no value"
+            "S3 keys arrive as LoadCredential files ({S3_ACCESS_KEY_FILE}, {S3_SECRET_KEY_FILE}) and the launcher exports BACKUP_PRIMARY_S3_ACCESS_KEY/BACKUP_PRIMARY_S3_SECRET_KEY from $CREDENTIALS_DIRECTORY; the unit and the environment file carry no value. WAL-G/Barman also receive the effective per-target prefixes (BACKUP_CORE_S3_PREFIX/BACKUP_AUDIT_S3_PREFIX); pg-native keeps its own key layout and omits them."
         ));
     }
     if let Some(bind) = metrics_bind.as_deref() {
@@ -645,6 +648,12 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
         format!("BACKUP_COMMAND_TIMEOUT_MS={}", backup.command_timeout_ms),
         format!("BACKUP_ALERT_LAG_SECONDS={}", backup.alert_lag_seconds),
         format!("BACKUP_WAL_SPOOL_DIR={WAL_SPOOL_DIR}"),
+        // The daemon implements `wal-fetch <target> %f %p` and decrypts the sealed repository.
+        // `/opt/pg/current/bin/wal-fetch` is the standalone plaintext/S3 helper with a different
+        // argument list; pointing this variable at it without WAL_FETCH_TARGET is refused at
+        // restore time instead of writing a restore_command that can never succeed.
+        "# WAL_FETCH_BIN must implement `wal-fetch <postgres_core|audit_db> %f %p`".to_owned(),
+        format!("WAL_FETCH_BIN={DAEMON_BINARY}"),
     ];
     if let Some(bind) = metrics_bind_for(config, SERVICE_NAME) {
         lines.push(format!("{}={bind}", crate::metrics::METRICS_BIND_ENV));
@@ -657,25 +666,52 @@ pub fn render_env_file(config: &PgctlConfig, port: u16) -> String {
     if backup.engine.effective() == BackupEngine::WalG {
         lines.push(format!("BACKUP_WALG_BIN={}", backup.walg_bin));
     }
+    if let Some(endpoint) = backup.endpoint.as_deref() {
+        lines.push(format!("BACKUP_PRIMARY_S3_ENDPOINT={endpoint}"));
+    }
+    if let Some(bucket) = backup.bucket.as_deref() {
+        lines.push(format!(
+            "BACKUP_PRIMARY_S3_BUCKET={}",
+            crate::minio::s3_bucket_name(bucket)
+        ));
+    }
+    // WAL-G and Barman consume these prefixes as their repository roots. The pg-native engine
+    // keeps its own `backups/<target>/` and `wal/<target>/` key layout under the bucket and has no
+    // per-target prefix setting, so the keys are omitted there instead of advertising an ignored
+    // knob. The effective value (configured, or the daemon's `<bucket>/<suffix>` default) is
+    // forwarded for the engines that read it.
     if backup.engine.effective() != BackupEngine::PgNative {
-        if let Some(endpoint) = backup.endpoint.as_deref() {
-            lines.push(format!("BACKUP_PRIMARY_S3_ENDPOINT={endpoint}"));
+        if let Some(prefix) = effective_s3_prefix(
+            backup.bucket.as_deref(),
+            &backup.core_s3_prefix,
+            "postgres_core",
+        ) {
+            lines.push(format!("BACKUP_CORE_S3_PREFIX={prefix}"));
         }
-        if let Some(bucket) = backup.bucket.as_deref() {
-            lines.push(format!(
-                "BACKUP_PRIMARY_S3_BUCKET={}",
-                crate::minio::s3_bucket_name(bucket)
-            ));
-        }
-        if !backup.core_s3_prefix.trim().is_empty() {
-            lines.push(format!("BACKUP_CORE_S3_PREFIX={}", backup.core_s3_prefix));
-        }
-        if !backup.audit_s3_prefix.trim().is_empty() {
-            lines.push(format!("BACKUP_AUDIT_S3_PREFIX={}", backup.audit_s3_prefix));
+        if let Some(prefix) = effective_s3_prefix(
+            backup.bucket.as_deref(),
+            &backup.audit_s3_prefix,
+            "audit_db",
+        ) {
+            lines.push(format!("BACKUP_AUDIT_S3_PREFIX={prefix}"));
         }
     }
     lines.push(String::new());
     lines.join("\n")
+}
+
+/// The prefix a target uses: the configured one, otherwise the daemon's `<bucket>/<suffix>`
+/// default (the same derivation `backup-daemon-rs` applies when the variable is absent).
+fn effective_s3_prefix(bucket: Option<&str>, configured: &str, suffix: &str) -> Option<String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return Some(configured.to_owned());
+    }
+    let bucket = bucket?.trim();
+    if bucket.is_empty() {
+        return None;
+    }
+    Some(format!("{}/{suffix}", crate::minio::s3_bucket_name(bucket)))
 }
 
 /// Bind address of the daemon: `backup.daemon_bind_host` or the backup host's private IP.
@@ -912,6 +948,14 @@ mod tests {
         let env = render_env_file(&config, 4090);
         assert!(env.contains("BACKUP_DAEMON_PORT=4090"));
         assert!(env.contains("BACKUP_WAL_SPOOL_DIR=/var/lib/pg-backup/wal-spool"));
+        assert!(
+            env.contains(&format!("WAL_FETCH_BIN={DAEMON_BINARY}")),
+            "the daemon subcommand implements the pg-native restore contract: {env}"
+        );
+        assert!(
+            env.contains("wal-fetch <postgres_core|audit_db> %f %p"),
+            "{env}"
+        );
         let lowered = env.to_ascii_lowercase();
         assert!(!lowered.contains("encryption_key"));
         assert!(!lowered.contains("password"));
@@ -1026,16 +1070,64 @@ mod tests {
         assert_eq!(
             credential_ids_for(&config, SERVICE_NAME),
             credential_ids(),
-            "a pg-native local-repo daemon needs no S3 credential"
+            "a pg-native local-repo daemon without S3 needs no S3 credential"
         );
 
-        config.backup.engine = BackupEngine::WalG;
-        config.backup.walg_sha256 = Some("00".repeat(32));
+        // The default engine also mirrors its encrypted artifacts to the S3 tier when one is
+        // configured, so the pair must be delivered for pg-native too (F4 audit item 2).
         config.backup.endpoint = Some("https://10.0.0.60:9000".to_owned());
         config.backup.bucket = Some("s3://pg-backups/prod".to_owned());
         config.backup.access_key = Some("secret:backup_s3_access_key".to_owned());
         config.backup.secret_key = Some("secret:backup_s3_secret_key".to_owned());
+        assert_eq!(config.backup.engine.effective(), BackupEngine::PgNative);
         assert!(s3_credentials_enabled(&config));
+        let ids = credential_ids_for(&config, SERVICE_NAME);
+        assert!(ids.iter().any(|id| id == S3_ACCESS_KEY_CREDENTIAL_ID));
+        assert!(ids.iter().any(|id| id == S3_SECRET_KEY_CREDENTIAL_ID));
+        let env = render_env_file(&config, 4090);
+        assert!(env.contains("BACKUP_PRIMARY_S3_ENDPOINT="), "{env}");
+        assert!(
+            !env.contains("BACKUP_CORE_S3_PREFIX="),
+            "pg-native keeps its own key layout and has no target prefix: {env}"
+        );
+        assert!(
+            !env.contains("BACKUP_AUDIT_S3_PREFIX="),
+            "pg-native keeps its own key layout and has no target prefix: {env}"
+        );
+        let plan = plan_backup_daemon(&config, ProvisionMode::Update);
+        let host = plan.host.as_ref().expect("planned host");
+        let unit = host
+            .steps
+            .iter()
+            .find(|step| step.id == "unit-file")
+            .and_then(|step| match &step.apply {
+                StepApply::WriteFile(file) => Some(file.content.clone()),
+                _ => None,
+            })
+            .expect("unit step");
+        assert!(unit.contains(&format!(
+            "LoadCredential={S3_ACCESS_KEY_CREDENTIAL_ID}:/etc/pg/credentials/{SERVICE_NAME}/{S3_ACCESS_KEY_FILE}"
+        )));
+        assert!(unit.contains(&format!(
+            "LoadCredential={S3_SECRET_KEY_CREDENTIAL_ID}:/etc/pg/credentials/{SERVICE_NAME}/{S3_SECRET_KEY_FILE}"
+        )));
+        assert!(render_launcher_script_for(&config)
+            .contains("export BACKUP_PRIMARY_S3_ACCESS_KEY=\"$(cat \"$CREDENTIALS_DIRECTORY/"));
+
+        // Switching to WAL-G keeps the credential pair and the same per-target prefixes.
+        config.backup.engine = BackupEngine::WalG;
+        config.backup.walg_sha256 = Some("00".repeat(32));
+        config.backup.core_s3_prefix = "pg-backups/custom-core".to_owned();
+        assert!(s3_credentials_enabled(&config));
+        let env = render_env_file(&config, 4090);
+        assert!(
+            env.contains("BACKUP_CORE_S3_PREFIX=pg-backups/custom-core"),
+            "{env}"
+        );
+        assert!(
+            env.contains("BACKUP_AUDIT_S3_PREFIX=pg-backups/audit_db"),
+            "{env}"
+        );
         assert_eq!(
             s3_secret_names(&config),
             (
@@ -1229,6 +1321,8 @@ mod tests {
         assert!(env.contains("BACKUP_ENGINE_MODE=wal-g"));
         assert!(env.contains("BACKUP_PRIMARY_S3_ENDPOINT=https://10.0.0.60:9000"));
         assert!(env.contains("BACKUP_PRIMARY_S3_BUCKET=pg-backups"));
+        assert!(env.contains("BACKUP_CORE_S3_PREFIX=pg-backups/postgres_core"));
+        assert!(env.contains("BACKUP_AUDIT_S3_PREFIX=pg-backups/audit_db"));
         assert!(env.contains("BACKUP_WALG_BIN=wal-g"));
         assert!(!env.contains("backup_s3_access_key"));
         assert!(!env.contains("backup_s3_secret_key"));

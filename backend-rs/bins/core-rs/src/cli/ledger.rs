@@ -18,6 +18,13 @@
 //! * a successful repair writes one `JOURNAL_DEFAULT_PARTITION_REPAIRED` audit row.
 //!
 //! A month is identified by `YYYY_MM`; anything else is refused before any DDL.
+//!
+//! The repair moves lines, it does not post them: their entries were already projected into
+//! `rm_ledger_daily_balances` when posted, so the projection is deliberately not re-applied.
+//!
+//! `core-rs ledger rebuild-daily-balances [--from YYYY-MM-DD] [--to YYYY-MM-DD]` recomputes the
+//! `rm_ledger_daily_balances` read model from `journal_lines` (backfill / repair) in one transaction
+//! via [`pg_ledger::rebuild_daily_balances`] and writes one `LEDGER_DAILY_BALANCES_REBUILT` audit row.
 
 #![forbid(unsafe_code)]
 
@@ -41,6 +48,26 @@ pub enum LedgerCommand {
     /// Move the journal lines stranded in `journal_lines_default` into their monthly partitions.
     #[command(name = "repair-default-partition")]
     RepairDefaultPartition(RepairDefaultPartitionArgs),
+    /// Recompute the `rm_ledger_daily_balances` read model from `journal_lines`.
+    #[command(name = "rebuild-daily-balances")]
+    RebuildDailyBalances(RebuildDailyBalancesArgs),
+}
+
+/// `ledger rebuild-daily-balances`.
+#[derive(Debug, Args)]
+pub struct RebuildDailyBalancesArgs {
+    /// First balance date to rebuild (inclusive, `YYYY-MM-DD`); omitted = from the beginning.
+    #[arg(long)]
+    pub from: Option<chrono::NaiveDate>,
+    /// Last balance date to rebuild (inclusive, `YYYY-MM-DD`); omitted = up to today.
+    #[arg(long)]
+    pub to: Option<chrono::NaiveDate>,
+    /// `lock_timeout` for the projection lock, in milliseconds (100..60000).
+    #[arg(long = "lock-timeout-ms", default_value_t = 5000)]
+    pub lock_timeout_ms: u64,
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `ledger repair-default-partition`.
@@ -135,7 +162,68 @@ pub async fn run(pool: &PgPool, command: LedgerCommand) -> Result<bool, String> 
                 true
             })
         }
+        LedgerCommand::RebuildDailyBalances(args) => {
+            rebuild_daily_balances(pool, &args).await.map(|report| {
+                if args.json {
+                    match serde_json::to_string_pretty(&report) {
+                        Ok(text) => println!("{text}"),
+                        Err(error) => {
+                            eprintln!("serialise report: {error}");
+                            return false;
+                        }
+                    }
+                } else {
+                    println!(
+                        "rm_ledger_daily_balances rebuilt ({}..{}): {} row(s) removed, {} row(s) written.",
+                        report.from.map_or_else(|| "start".to_owned(), |d| d.to_string()),
+                        report.to.map_or_else(|| "end".to_owned(), |d| d.to_string()),
+                        report.deleted,
+                        report.inserted
+                    );
+                }
+                true
+            })
+        }
     }
+}
+
+/// Recompute `rm_ledger_daily_balances` in one transaction and audit it.
+pub async fn rebuild_daily_balances(
+    pool: &PgPool,
+    args: &RebuildDailyBalancesArgs,
+) -> Result<pg_ledger::DailyBalanceRebuild, String> {
+    if let (Some(from), Some(to)) = (args.from, args.to) {
+        if from > to {
+            return Err("--from must not be after --to".to_owned());
+        }
+    }
+    let lock_timeout_ms = args.lock_timeout_ms.clamp(100, 60_000);
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!("{lock_timeout_ms}ms"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("set lock_timeout: {error}"))?;
+    let report = pg_ledger::rebuild_daily_balances(&mut tx, args.from, args.to)
+        .await
+        .map_err(|error| format!("rebuild rm_ledger_daily_balances: {error}"))?;
+    let audit = pg_workers::cases::SystemAudit::new(
+        "LEDGER_DAILY_BALANCES_REBUILT",
+        "LEDGER",
+        "rm_ledger_daily_balances",
+        json!({}),
+        json!({
+            "from": report.from.map(|d| d.to_string()),
+            "to": report.to.map(|d| d.to_string()),
+            "deleted": report.deleted,
+            "inserted": report.inserted,
+        }),
+    );
+    pg_workers::cases::write_system_audit(&mut tx, &audit)
+        .await
+        .map_err(|error| format!("audit row: {error}"))?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(report)
 }
 
 /// The repair, shared by the CLI and tests.
@@ -395,7 +483,9 @@ mod tests {
     fn the_command_parses_with_and_without_apply() {
         let cli =
             TestCli::try_parse_from(["core-rs", "repair-default-partition"]).expect("dry run");
-        let LedgerCommand::RepairDefaultPartition(args) = cli.command;
+        let LedgerCommand::RepairDefaultPartition(args) = cli.command else {
+            panic!("expected repair-default-partition");
+        };
         assert!(!args.apply);
         assert_eq!(args.lock_timeout_ms, 5_000);
         assert!(!args.json);
@@ -409,10 +499,33 @@ mod tests {
             "--json",
         ])
         .expect("apply");
-        let LedgerCommand::RepairDefaultPartition(args) = cli.command;
+        let LedgerCommand::RepairDefaultPartition(args) = cli.command else {
+            panic!("expected repair-default-partition");
+        };
         assert!(args.apply);
         assert_eq!(args.lock_timeout_ms, 250);
         assert!(args.json);
+    }
+
+    #[test]
+    fn the_rebuild_command_parses_dates() {
+        let cli = TestCli::try_parse_from([
+            "core-rs",
+            "rebuild-daily-balances",
+            "--from",
+            "2026-01-01",
+            "--json",
+        ])
+        .expect("rebuild");
+        let LedgerCommand::RebuildDailyBalances(args) = cli.command else {
+            panic!("expected rebuild-daily-balances");
+        };
+        assert_eq!(args.from, chrono::NaiveDate::from_ymd_opt(2026, 1, 1));
+        assert!(args.to.is_none());
+        assert!(args.json);
+        assert!(
+            TestCli::try_parse_from(["core-rs", "rebuild-daily-balances", "--from", "x"]).is_err()
+        );
     }
 
     #[test]

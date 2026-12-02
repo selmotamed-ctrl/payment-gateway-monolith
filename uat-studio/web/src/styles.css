@@ -785,7 +785,7 @@ pre,
   text-overflow: ellipsis;
 }
 
-/* 16-Act Roadmap Grid */
+/* 17-Act Roadmap Grid */
 .acts-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -1345,7 +1345,7 @@ pre,
 }
 
 /* ============================================================================
-   Tables (Coverage Explorer, History, Parity Diff)
+   Tables (Coverage Explorer, History, Comparison Diff)
    ============================================================================ */
 
 .table-wrap {

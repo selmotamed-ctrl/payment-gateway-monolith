@@ -10,6 +10,7 @@ const WidgetFramePage = dc(() => {
   const params = new URLSearchParams(window.location.search);
   const reference =
     params.get("MerchantReference")
+    ?? params.get("merchantReference")
     ?? params.get("merchant_reference")
     ?? params.get("reference")
     ?? params.get("our_reference")
@@ -39,7 +40,9 @@ const WidgetFramePage = dc(() => {
         // The widget still reports completion so the T-06 spoof test is possible.
       }
     }
-    post("fake-rails:complete", { reference, amount, status: "PAID" });
+    // The checkout edge rejects monetary fields anywhere in a client-event payload
+    // (`400 AMOUNT_NOT_ACCEPTED`); money comes from the payment link, not the widget.
+    post("fake-rails:complete", { reference, status: "PAID" });
   };
 
   const decline = async () => {

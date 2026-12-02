@@ -129,6 +129,8 @@ impl CredentialBinding {
 pub fn secret_name_for_file(file: &str) -> Option<&'static str> {
     match file {
         "kms_master_key" => Some("KMS_MASTER_KEY"),
+        "kms_keys_json" => Some("KMS_KEYS_JSON"),
+        "session_signing_ed25519_seed" => Some("SESSION_SIGNING_ED25519_SEED"),
         "backup_encryption_key" => Some("BACKUP_ENCRYPTION_KEY_HEX"),
         "backup_s3_access_key" => Some("BACKUP_S3_ACCESS_KEY"),
         "backup_s3_secret_key" => Some("BACKUP_S3_SECRET_KEY"),
@@ -448,6 +450,11 @@ mod tests {
         assert_eq!(
             secret_name_for_file("kms_master_key"),
             Some("KMS_MASTER_KEY")
+        );
+        assert_eq!(
+            secret_name_for_file("kms_keys_json"),
+            Some("KMS_KEYS_JSON"),
+            "the explicit key ring is a LoadCredential named after the env key"
         );
         assert_eq!(
             secret_name_for_file("backup_encryption_key"),

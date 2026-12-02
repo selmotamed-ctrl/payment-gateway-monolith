@@ -2553,6 +2553,12 @@
           "column": "gateway_timezone",
           "type": "string",
           "nullable": false
+        },
+        {
+          "name": "otpResendMaxAttempts",
+          "column": "otp_resend_max_attempts",
+          "type": "int",
+          "nullable": false
         }
       ]
     },
@@ -4600,6 +4606,12 @@
           "column": "terminal_at_tz",
           "type": "datetime",
           "nullable": true
+        },
+        {
+          "name": "otpResendAttempts",
+          "column": "otp_resend_attempts",
+          "type": "int",
+          "nullable": false
         }
       ]
     },
@@ -7191,6 +7203,12 @@
         {
           "name": "supersedesId",
           "column": "supersedes_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "correctedFromReportId",
+          "column": "corrected_from_report_id",
           "type": "uuid",
           "nullable": true
         }
@@ -12095,6 +12113,18 @@
           "column": "created_at",
           "type": "datetime",
           "nullable": false
+        },
+        {
+          "name": "claimedAt",
+          "column": "claimed_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "claimedBy",
+          "column": "claimed_by",
+          "type": "string",
+          "nullable": true
         }
       ]
     },
@@ -12619,6 +12649,24 @@
           "column": "updated_at",
           "type": "datetime",
           "nullable": false
+        },
+        {
+          "name": "clientAction",
+          "column": "client_action",
+          "type": "json",
+          "nullable": true
+        },
+        {
+          "name": "publicOutputs",
+          "column": "public_outputs",
+          "type": "json",
+          "nullable": true
+        },
+        {
+          "name": "railMetadata",
+          "column": "rail_metadata",
+          "type": "json",
+          "nullable": true
         }
       ]
     },
@@ -12757,6 +12805,24 @@
           "column": "updated_at",
           "type": "datetime",
           "nullable": false
+        },
+        {
+          "name": "mfaCompleted",
+          "column": "mfa_completed",
+          "type": "boolean",
+          "nullable": false
+        },
+        {
+          "name": "lastUsedAt",
+          "column": "last_used_at",
+          "type": "datetime",
+          "nullable": true
+        },
+        {
+          "name": "userAgent",
+          "column": "user_agent",
+          "type": "string",
+          "nullable": true
         }
       ]
     },
@@ -13022,6 +13088,18 @@
           "column": "response_snippet_enc",
           "type": "string",
           "nullable": true
+        },
+        {
+          "name": "requestId",
+          "column": "request_id",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "errorMessage",
+          "column": "error_message",
+          "type": "string",
+          "nullable": true
         }
       ]
     },
@@ -13092,6 +13170,138 @@
         {
           "name": "updatedAt",
           "column": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "GatewayWireLog",
+      "table": "gateway_wire_logs",
+      "fields": [
+        {
+          "name": "id",
+          "column": "id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "attemptId",
+          "column": "attempt_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "gatewayId",
+          "column": "gateway_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "routeId",
+          "column": "route_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "phase",
+          "column": "phase",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "method",
+          "column": "method",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "url",
+          "column": "url",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "requestHeadersJson",
+          "column": "request_headers_json",
+          "type": "json",
+          "nullable": false
+        },
+        {
+          "name": "requestBodyRedacted",
+          "column": "request_body_redacted",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "responseStatus",
+          "column": "response_status",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "responseHeadersJson",
+          "column": "response_headers_json",
+          "type": "json",
+          "nullable": true
+        },
+        {
+          "name": "responseBodyRedacted",
+          "column": "response_body_redacted",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "latencyMs",
+          "column": "latency_ms",
+          "type": "int",
+          "nullable": true
+        },
+        {
+          "name": "errorCode",
+          "column": "error_code",
+          "type": "string",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "InboundEventDedupe",
+      "table": "inbound_event_dedupe",
+      "fields": [
+        {
+          "name": "gatewayCode",
+          "column": "gateway_code",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "dedupeKey",
+          "column": "dedupe_key",
+          "type": "string",
+          "nullable": false
+        },
+        {
+          "name": "eventId",
+          "column": "event_id",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "claimedBy",
+          "column": "claimed_by",
+          "type": "string",
+          "nullable": true
+        },
+        {
+          "name": "createdAt",
+          "column": "created_at",
           "type": "datetime",
           "nullable": false
         }

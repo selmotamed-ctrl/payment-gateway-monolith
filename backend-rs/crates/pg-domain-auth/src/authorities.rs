@@ -100,6 +100,7 @@ const UI_MERCHANT_READ: &[&str] = &[
     "wallets.read",
     "statements.read",
     "applications.read",
+    "tokens.read",
     "links.read",
     "payments.read",
     "cashout.read",
@@ -263,6 +264,10 @@ pub fn effective_merchant_authorities(principal: &MerchantPrincipal) -> BTreeSet
         .filter(|authority| authority != "*")
         .collect();
     if principal.kind == PrincipalKind::ApiToken {
+        if held.contains("payment:write") {
+            held.insert("payment:read".to_owned());
+            held.insert("link:write".to_owned());
+        }
         if held.contains("link:write") {
             held.insert("link:read".to_owned());
         }
@@ -270,6 +275,14 @@ pub fn effective_merchant_authorities(principal: &MerchantPrincipal) -> BTreeSet
     }
     if held.contains("merchant:write") {
         for implied in IMPLIED_BY_MERCHANT_WRITE {
+            held.insert(implied.to_owned());
+        }
+        for implied in [
+            "payment:write",
+            "event:read",
+            "webhook:manage",
+            "report:read",
+        ] {
             held.insert(implied.to_owned());
         }
         if principal.role == "MERCHANT_ADMIN" {
@@ -285,6 +298,8 @@ pub fn effective_merchant_authorities(principal: &MerchantPrincipal) -> BTreeSet
             "payment:read",
             "cashout:read",
             "report_engine:run",
+            "event:read",
+            "report:read",
         ] {
             held.insert(implied.to_owned());
         }
@@ -657,6 +672,7 @@ mod tests {
                 "wallets.read",
                 "statements.read",
                 "applications.read",
+                "tokens.read",
                 "links.read",
                 "payments.read",
                 "cashout.read",

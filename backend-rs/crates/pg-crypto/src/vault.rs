@@ -2,6 +2,16 @@
 //!
 //! Port of `core-back/engine/crypto/Vault.ts`. Stored form: `keyId:b64(iv12):b64(tag16):b64(ct)`.
 //! AES-256-GCM with AAD = keyId. Key resolution order is identical to the TS implementation.
+//!
+//! Vault v2 (E-SEC-03) dual-read: [`Vault::decrypt_secret`] also opens `v2:<keyId>:<ver>:..`
+//! payloads (through [`crate::vault_v2::VaultV2`]) so a reader never depends on which format a
+//! row was written in. Writes stay v1 unless the resolver reports v2 writes as enabled
+//! (`VAULT_V2_WRITE_ENABLED=true` for [`EnvironmentKeyResolver::from_process_env`]). The v2 key
+//! of `(keyId, version)` is HKDF-derived from the v1 key of `keyId` (see
+//! [`VaultKeyResolver::resolve_v2_key`]), so every deployment that can read v1 can read v2.
+//!
+//! Callers without a row binding use [`UNBOUND_AAD`]; callers that know the table/column/row use
+//! [`Vault::encrypt_secret_bound`] / [`Vault::decrypt_secret_bound`].
 
 #![forbid(unsafe_code)]
 
@@ -74,6 +84,140 @@ pub type VaultKey = [u8; 32];
 /// plug in through this trait.
 pub trait VaultKeyResolver: Send + Sync {
     fn resolve_key(&self, key_id: &str) -> Result<VaultKey, VaultError>;
+
+    /// True when new ciphertext must be written in the Vault v2 format (E-SEC-03). Defaults to
+    /// `false` so existing resolvers keep writing v1.
+    fn v2_write_enabled(&self) -> bool {
+        false
+    }
+
+    /// The active Vault v2 key version for `key_id` (defaults to `1`).
+    fn v2_active_version(&self, _key_id: &str) -> u32 {
+        1
+    }
+
+    /// The Vault v2 key of `(key_id, version)`: HKDF-SHA256 over the v1 key of `key_id` with the
+    /// version in the info string (`VersionedVaultKeyRing::register_from_master`). Every version
+    /// is derivable, so old versions stay readable after the active version moves on.
+    fn resolve_v2_key(&self, key_id: &str, version: u32) -> Result<VaultKey, VaultError> {
+        let master = zeroize::Zeroizing::new(self.resolve_key(key_id)?);
+        let mut ring = crate::vault_v2::VersionedVaultKeyRing::default();
+        ring.register_from_master(key_id, version, master.as_slice(), true)?;
+        ring.key_for(key_id, version)
+            .copied()
+            .ok_or_else(|| VaultError::KeyNotFound(key_id.to_owned()))
+    }
+
+    /// True when callers must bind ciphertext to its table/column/row before writing
+    /// (`VAULT_V2_BOUND_AAD_ENABLED`). Defaults to `false` so readers that do not yet supply row
+    /// context keep working. Enable only together with every reader's row-bound decrypt.
+    fn bound_aad_enabled(&self) -> bool {
+        false
+    }
+}
+
+/// The AAD binding used when the caller has no table/column/row context.
+pub const UNBOUND_AAD: crate::vault_v2::VaultAadContext<'static> =
+    crate::vault_v2::VaultAadContext {
+        table: "_vault",
+        column: "_secret",
+        row_id: "_",
+    };
+
+/// Environment switch that turns Vault v2 writes on.
+pub const VAULT_V2_WRITE_ENABLED_ENV: &str = "VAULT_V2_WRITE_ENABLED";
+/// Optional JSON object `{"keyId": activeVersion}` selecting the active Vault v2 versions.
+pub const VAULT_V2_ACTIVE_VERSIONS_ENV: &str = "VAULT_V2_ACTIVE_VERSIONS";
+/// Opt-in: bind every v2 write to `table|column|row` AAD. Requires every reader of those columns to
+/// decrypt with the same binding; defaults to `false`.
+pub const VAULT_V2_BOUND_AAD_ENABLED_ENV: &str = "VAULT_V2_BOUND_AAD_ENABLED";
+
+/// Resolved Vault v2 configuration, exposed so the core configuration and the deploy docs read the
+/// same keys the resolver does (E-SEC-03).
+///
+/// `VAULT_V2_WRITE_ENABLED` defaults to false (v1 writes) and `VAULT_V2_ACTIVE_VERSIONS` defaults to
+/// version 1 for every key. A malformed active-version document is reported by
+/// [`VaultV2Settings::invalid_active_versions`] instead of silently changing the key version.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultV2Settings {
+    pub write_enabled: bool,
+    pub active_versions: BTreeMap<String, u32>,
+    pub bound_aad_enabled: bool,
+    invalid_active_versions: bool,
+}
+
+impl VaultV2Settings {
+    /// Read the process environment (these values are configuration, not secrets).
+    #[must_use]
+    pub fn from_process_env() -> Self {
+        let mut map = BTreeMap::new();
+        for key in [
+            VAULT_V2_WRITE_ENABLED_ENV,
+            VAULT_V2_ACTIVE_VERSIONS_ENV,
+            VAULT_V2_BOUND_AAD_ENABLED_ENV,
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                map.insert(key.to_owned(), value);
+            }
+        }
+        Self::from_map(&map)
+    }
+
+    /// Build from an explicit map (tests and embedders).
+    #[must_use]
+    pub fn from_map(values: &BTreeMap<String, String>) -> Self {
+        let write_enabled = values.get(VAULT_V2_WRITE_ENABLED_ENV).is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            )
+        });
+        let bound_aad_enabled = values
+            .get(VAULT_V2_BOUND_AAD_ENABLED_ENV)
+            .is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes" | "on"
+                )
+            });
+        let mut active_versions = BTreeMap::new();
+        let mut invalid_active_versions = false;
+        if let Some(raw) = values.get(VAULT_V2_ACTIVE_VERSIONS_ENV) {
+            match serde_json::from_str::<serde_json::Value>(raw) {
+                Ok(serde_json::Value::Object(entries)) => {
+                    for (key_id, version) in entries {
+                        match version.as_u64().and_then(|value| u32::try_from(value).ok()) {
+                            Some(version)
+                                if version >= 1 && assert_valid_key_id(&key_id).is_ok() =>
+                            {
+                                active_versions.insert(key_id, version);
+                            }
+                            _ => invalid_active_versions = true,
+                        }
+                    }
+                }
+                _ => invalid_active_versions = true,
+            }
+        }
+        Self {
+            write_enabled,
+            active_versions,
+            bound_aad_enabled,
+            invalid_active_versions,
+        }
+    }
+
+    /// True when `VAULT_V2_ACTIVE_VERSIONS` was present but not a `{"keyId": version>=1}` object.
+    #[must_use]
+    pub fn invalid_active_versions(&self) -> bool {
+        self.invalid_active_versions
+    }
+
+    /// Active version for `key_id` (matching [`VaultKeyResolver::v2_active_version`]).
+    #[must_use]
+    pub fn active_version(&self, key_id: &str) -> u32 {
+        self.active_versions.get(key_id).copied().unwrap_or(1)
+    }
 }
 
 /// Environment-backed resolver (`KMS_KEYS_JSON`, `KMS_MASTER_KEY`).
@@ -117,11 +261,25 @@ impl EnvironmentKeyResolver {
     }
 
     /// Build from the process environment.
+    ///
+    /// The key material (`KMS_KEYS_JSON`, `KMS_MASTER_KEY`) may also arrive as systemd
+    /// credentials (`LoadCredential=KMS_KEYS_JSON:...`): a non-empty
+    /// `$CREDENTIALS_DIRECTORY/<KEY>` file wins over the environment, exactly like
+    /// `pg_config::CredentialsDirectory`.
     #[must_use]
     pub fn from_process_env() -> Self {
         let mut map = BTreeMap::new();
-        for key in ["KMS_KEYS_JSON", "KMS_MASTER_KEY"] {
-            if let Ok(value) = std::env::var(key) {
+        for key in [
+            "KMS_KEYS_JSON",
+            "KMS_MASTER_KEY",
+            VAULT_V2_WRITE_ENABLED_ENV,
+            VAULT_V2_ACTIVE_VERSIONS_ENV,
+            VAULT_V2_BOUND_AAD_ENABLED_ENV,
+        ] {
+            let credential = matches!(key, "KMS_KEYS_JSON" | "KMS_MASTER_KEY")
+                .then(|| read_systemd_credential(key))
+                .flatten();
+            if let Some(value) = credential.or_else(|| std::env::var(key).ok()) {
                 map.insert(key.to_owned(), value);
             }
         }
@@ -152,6 +310,42 @@ impl VaultKeyResolver for EnvironmentKeyResolver {
         }
         Err(VaultError::KeyNotFound(key_id.to_owned()))
     }
+
+    fn v2_write_enabled(&self) -> bool {
+        self.source
+            .get(VAULT_V2_WRITE_ENABLED_ENV)
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    }
+
+    fn v2_active_version(&self, key_id: &str) -> u32 {
+        self.source
+            .get(VAULT_V2_ACTIVE_VERSIONS_ENV)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|value| value.get(key_id).and_then(serde_json::Value::as_u64))
+            .and_then(|version| u32::try_from(version).ok())
+            .filter(|version| *version >= 1)
+            .unwrap_or(1)
+    }
+
+    fn bound_aad_enabled(&self) -> bool {
+        self.source
+            .get(VAULT_V2_BOUND_AAD_ENABLED_ENV)
+            .is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes" | "on"
+                )
+            })
+    }
+}
+
+/// `$CREDENTIALS_DIRECTORY/<key>` (systemd `LoadCredential=`), trailing newlines trimmed; a
+/// missing, unreadable, empty or non-UTF-8 file is `None` so the environment stays the fallback.
+fn read_systemd_credential(key: &str) -> Option<String> {
+    let dir = std::env::var_os("CREDENTIALS_DIRECTORY")?;
+    let text = std::fs::read_to_string(std::path::Path::new(&dir).join(key)).ok()?;
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn load_material(source: &BTreeMap<String, String>) -> Result<KeyMaterial, VaultError> {
@@ -253,7 +447,61 @@ impl<R: VaultKeyResolver> Vault<R> {
         Self { resolver }
     }
 
+    /// True when callers should bind new ciphertext to its table/column/row
+    /// (`VAULT_V2_BOUND_AAD_ENABLED`).
+    #[must_use]
+    pub fn bound_aad_enabled(&self) -> bool {
+        self.resolver.bound_aad_enabled()
+    }
+
+    /// Encrypt `plaintext` under `key_id`: v1 by default, v2 (with [`UNBOUND_AAD`]) when the
+    /// resolver enables v2 writes.
     pub fn encrypt_secret(&self, plaintext: &str, key_id: &str) -> Result<String, VaultError> {
+        if self.resolver.v2_write_enabled() {
+            return self.encrypt_secret_bound(plaintext, key_id, UNBOUND_AAD);
+        }
+        self.encrypt_secret_v1(plaintext, key_id)
+    }
+
+    /// Always write Vault v2 bound to `aad` (table/column/row).
+    pub fn encrypt_secret_bound(
+        &self,
+        plaintext: &str,
+        key_id: &str,
+        aad: crate::vault_v2::VaultAadContext<'_>,
+    ) -> Result<String, VaultError> {
+        assert_valid_key_id(key_id)?;
+        let version = self.resolver.v2_active_version(key_id);
+        self.v2_for(key_id, version)?
+            .encrypt(plaintext, key_id, aad)
+    }
+
+    /// Dual-read with an explicit binding: v1 payloads open as v1, v2 payloads must match `aad`.
+    pub fn decrypt_secret_bound(
+        &self,
+        payload: &str,
+        aad: crate::vault_v2::VaultAadContext<'_>,
+    ) -> Result<String, VaultError> {
+        if !crate::vault_v2::VaultV2::<EnvironmentKeyResolver>::is_v2_ciphertext(payload) {
+            return self.decrypt_secret_v1(payload);
+        }
+        let header = crate::vault_v2::VaultV2::<EnvironmentKeyResolver>::parse_v2_header(payload)?;
+        self.v2_for(&header.key_id, header.key_version)?
+            .decrypt_v2(payload, aad)
+    }
+
+    fn v2_for(
+        &self,
+        key_id: &str,
+        version: u32,
+    ) -> Result<crate::vault_v2::VaultV2<EnvironmentKeyResolver>, VaultError> {
+        let key = zeroize::Zeroizing::new(self.resolver.resolve_v2_key(key_id, version)?);
+        let mut ring = crate::vault_v2::VersionedVaultKeyRing::default();
+        ring.insert_key(key_id, version, *key, true)?;
+        Ok(crate::vault_v2::VaultV2::new(ring, None))
+    }
+
+    fn encrypt_secret_v1(&self, plaintext: &str, key_id: &str) -> Result<String, VaultError> {
         assert_valid_key_id(key_id)?;
         let key = self.resolver.resolve_key(key_id)?;
         let cipher = Aes256Gcm::new_from_slice(&key)
@@ -281,7 +529,66 @@ impl<R: VaultKeyResolver> Vault<R> {
         ))
     }
 
+    /// Dual-read decrypt: v1 `keyId:iv:tag:ct` or v2 `v2:keyId:ver:iv:ct` (unbound AAD).
     pub fn decrypt_secret(&self, payload: &str) -> Result<String, VaultError> {
+        self.decrypt_secret_bound(payload, UNBOUND_AAD)
+    }
+
+    /// Rewrap one ciphertext into the active v2 version of `key_id` with an explicit row binding.
+    ///
+    /// Returns `None` when the row is already `v2:<key_id>:<activeVersion>`. Works on v1 and older
+    /// v2 payloads; the plaintext is decrypted with the same binding before it is rewritten, so a
+    /// ciphertext moved to another row cannot be laundered into a fresh one.
+    ///
+    /// Call site for the operations CLI (`pgctl ops vault-rewrap`): select
+    /// `(table_name, column_name, row_id, ciphertext)` rows, call this per row with
+    /// [`crate::vault_v2::VaultAadContext::new`], and `UPDATE` only the returned `Some` values inside
+    /// the same transaction that re-reads the row (compare-and-swap on the old ciphertext).
+    pub fn rewrap_secret_bound(
+        &self,
+        payload: &str,
+        key_id: &str,
+        aad: crate::vault_v2::VaultAadContext<'_>,
+    ) -> Result<Option<String>, VaultError> {
+        assert_valid_key_id(key_id)?;
+        let active = self.resolver.v2_active_version(key_id);
+        if crate::vault_v2::VaultV2::<EnvironmentKeyResolver>::is_v2_ciphertext(payload) {
+            if let Ok(header) =
+                crate::vault_v2::VaultV2::<EnvironmentKeyResolver>::parse_v2_header(payload)
+            {
+                if header.key_id == key_id && header.key_version == active {
+                    return Ok(None);
+                }
+            }
+        }
+        let plaintext = self.decrypt_secret_bound(payload, aad)?;
+        let rewritten = self.encrypt_secret_bound(&plaintext, key_id, aad)?;
+        Ok(Some(rewritten))
+    }
+
+    /// Rewrap a batch of bound ciphertexts, keeping row indexes so a CLI can map results back.
+    ///
+    /// This is the pure half of the `vault-rewrap` operator command; it performs no I/O and leaves
+    /// every database write to the caller. `rows` are `(aad, ciphertext)` pairs.
+    pub fn rewrap_batch<'a, I>(
+        &self,
+        key_id: &str,
+        rows: I,
+    ) -> Result<crate::vault_v2::VaultRewrapBatch, VaultError>
+    where
+        I: IntoIterator<Item = (crate::vault_v2::VaultAadContext<'a>, &'a str)>,
+    {
+        let mut batch = crate::vault_v2::VaultRewrapBatch::default();
+        for (index, (aad, payload)) in rows.into_iter().enumerate() {
+            match self.rewrap_secret_bound(payload, key_id, aad)? {
+                Some(rewritten) => batch.rewritten.push((index, rewritten)),
+                None => batch.unchanged += 1,
+            }
+        }
+        Ok(batch)
+    }
+
+    fn decrypt_secret_v1(&self, payload: &str) -> Result<String, VaultError> {
         let parts: Vec<&str> = payload.split(':').collect();
         if parts.len() != 4 {
             return Err(VaultError::InvalidPayload(
@@ -413,6 +720,44 @@ mod tests {
     }
 
     #[test]
+    fn v2_writes_are_opt_in_and_reads_accept_both_formats() {
+        let key = STANDARD.encode([7_u8; 32]);
+        let mut map = BTreeMap::new();
+        map.insert(
+            "KMS_KEYS_JSON".to_owned(),
+            format!(r#"{{"test-key":"{key}"}}"#),
+        );
+        let v1_vault = Vault::new(EnvironmentKeyResolver::from_map(map.clone()));
+        let v1 = v1_vault.encrypt_secret("hello", "test-key").expect("v1");
+        assert!(!v1.starts_with("v2:"));
+
+        map.insert(VAULT_V2_WRITE_ENABLED_ENV.to_owned(), "true".to_owned());
+        map.insert(
+            VAULT_V2_ACTIVE_VERSIONS_ENV.to_owned(),
+            r#"{"test-key":3}"#.to_owned(),
+        );
+        let v2_vault = Vault::new(EnvironmentKeyResolver::from_map(map));
+        let v2 = v2_vault.encrypt_secret("hello", "test-key").expect("v2");
+        assert!(v2.starts_with("v2:test-key:3:"), "{v2}");
+        // Both vaults read both formats.
+        assert_eq!(v1_vault.decrypt_secret(&v2).expect("v1 reads v2"), "hello");
+        assert_eq!(v2_vault.decrypt_secret(&v1).expect("v2 reads v1"), "hello");
+
+        // Row-bound ciphertext cannot be moved to another row.
+        let row1 = crate::vault_v2::VaultAadContext::new("merchants", "contact_email_enc", "r1");
+        let row2 = crate::vault_v2::VaultAadContext::new("merchants", "contact_email_enc", "r2");
+        let bound = v1_vault
+            .encrypt_secret_bound("x@example.com", "test-key", row1)
+            .expect("bound");
+        assert_eq!(
+            v1_vault.decrypt_secret_bound(&bound, row1).expect("row1"),
+            "x@example.com"
+        );
+        assert!(v1_vault.decrypt_secret_bound(&bound, row2).is_err());
+        assert!(v1_vault.decrypt_secret(&bound).is_err());
+    }
+
+    #[test]
     fn the_resolver_debug_never_prints_key_material() {
         let map = BTreeMap::from([(
             "KMS_MASTER_KEY".to_owned(),
@@ -423,5 +768,57 @@ mod tests {
         let rendered = format!("{resolver:?}");
         assert!(!rendered.contains("super-secret"), "{rendered}");
         assert!(!rendered.contains("KMS_MASTER_KEY"), "{rendered}");
+    }
+
+    #[test]
+    fn rewrap_batch_upgrades_v1_to_the_active_v2_binding() {
+        let key = STANDARD.encode([9_u8; 32]);
+        let map = BTreeMap::from([(
+            "KMS_KEYS_JSON".to_owned(),
+            format!(r#"{{"test-key":"{key}"}}"#),
+        )]);
+        let vault = Vault::new(EnvironmentKeyResolver::from_map(map));
+        let v1 = vault.encrypt_secret("iban", "test-key").expect("v1");
+        assert!(!v1.starts_with("v2:"));
+        let row1 = crate::vault_v2::VaultAadContext::new("merchants", "payout", "m1");
+        let row2 = crate::vault_v2::VaultAadContext::new("merchants", "payout", "m2");
+
+        let report = vault
+            .rewrap_batch("test-key", [(row1, v1.as_str()), (row1, v1.as_str())])
+            .expect("rewrap batch");
+        assert_eq!(report.rewritten.len(), 2);
+        let (_, upgraded) = &report.rewritten[0];
+        assert!(upgraded.starts_with("v2:test-key:1:"), "{upgraded}");
+        assert_eq!(
+            vault.decrypt_secret_bound(upgraded, row1).expect("row1"),
+            "iban"
+        );
+        // A row swap is refused, and an already-active payload is left untouched.
+        assert!(vault.decrypt_secret_bound(upgraded, row2).is_err());
+        assert_eq!(
+            vault
+                .rewrap_secret_bound(upgraded, "test-key", row1)
+                .expect("already active"),
+            None
+        );
+    }
+
+    #[test]
+    fn vault_v2_settings_expose_the_environment_contract() {
+        let settings = VaultV2Settings::from_map(&BTreeMap::from([
+            (VAULT_V2_WRITE_ENABLED_ENV.to_owned(), "true".to_owned()),
+            (
+                VAULT_V2_ACTIVE_VERSIONS_ENV.to_owned(),
+                r#"{"pii-enc":3,"bad key":2,"webhook-secrets":0}"#.to_owned(),
+            ),
+        ]));
+        assert!(settings.write_enabled);
+        assert_eq!(settings.active_version("pii-enc"), 3);
+        // Version 0 and an invalid key id are rejected, which marks the document as invalid but
+        // never silently changes the active version of the rejected key.
+        assert_eq!(settings.active_version("webhook-secrets"), 1);
+        assert!(settings.invalid_active_versions());
+        assert!(!VaultV2Settings::default().write_enabled);
+        assert_eq!(VaultV2Settings::default().active_version("pii-enc"), 1);
     }
 }

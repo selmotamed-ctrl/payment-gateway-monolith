@@ -59,3 +59,7 @@
 | `20261130140000_db_integrity_hardening` | 202 | ============================================================================ |
 | `20261201090000_evolution_database_v2` | 856 | ============================================================================ |
 | `20261201090100_evolution_v2_concurrent_indexes` | 35 | pgw:no-transaction |
+| `20261202090000_system_finalization_checkout_and_logs` | 16 | ============================================================================ |
+| `20261202100000_gateway_wire_logs` | 30 | F3: Gateway HTTP wire logs (PII-redacted) + regulatory report correction lineage. |
+| `20261203090000_system_finalization_runtime` | 42 | ============================================================================ |
+| `20261203100000_finalization_followups` | 53 | pgw:no-transaction |

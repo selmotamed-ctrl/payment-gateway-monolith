@@ -45,7 +45,10 @@ use pg_workers::lifecycle_workers::{
     RefundInquiryInput, RefundInquiryOutcome, RefundInquiryPort, RefundResolutionPort,
 };
 use pg_workers::runtime::WorkerError;
+use rust_decimal::Decimal;
+use serde_json::json;
 use sqlx::{PgPool, Row};
+use uuid::Uuid;
 
 use crate::routes::checkout::service::CheckoutPorts;
 use crate::worker_ports::kyb::ObjectStorageKybContentSource;
@@ -432,6 +435,268 @@ impl GovernanceAdjustmentExecutor {
         self
     }
 
+    /// The `DISPUTE_INTAKE` job (the admin dispute route and the reconciliation follow-up).
+    ///
+    /// Creates the `disputes` row, moves the attempt to `DISPUTED`, writes the audit row and the
+    /// `dispute.opened` outbox event (which the webhook fan-out turns into the merchant event and
+    /// delivery) in ONE transaction. Idempotent on `(gateway_id, external_dispute_ref)`; the
+    /// negative-balance ceiling is checked and a breach opens a P1 case instead of being ignored.
+    async fn execute_dispute_intake(
+        &self,
+        job: &BackgroundJobRow,
+    ) -> Result<AdjustmentOutcome, WorkerError> {
+        let intake = DisputeIntake::parse(job)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| WorkerError::Failed(format!("dispute intake: {error}")))?;
+        // Serialise two deliveries of the same provider dispute (webhook + statement).
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "dispute-intake:{}:{}",
+                intake.gateway_id, intake.external_dispute_ref
+            ))
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| WorkerError::Failed(format!("dispute intake lock: {error}")))?;
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM disputes WHERE gateway_id = $1 AND external_dispute_ref = $2 LIMIT 1",
+        )
+        .bind(intake.gateway_id)
+        .bind(&intake.external_dispute_ref)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| WorkerError::Failed(format!("dispute intake lookup: {error}")))?;
+        if existing.is_some() {
+            tx.rollback().await.ok();
+            return Ok(AdjustmentOutcome {
+                status: "SKIPPED".to_owned(),
+                journal_entry_id: None,
+                idempotent: true,
+            });
+        }
+        let attempt = sqlx::query(
+            "SELECT id, status::text AS status, trim(currency) AS currency, merchant_id,
+                    reference, total_charged_amount, rail_id
+               FROM payment_attempts WHERE id = $1 FOR UPDATE",
+        )
+        .bind(intake.attempt_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| WorkerError::Failed(format!("dispute intake attempt: {error}")))?;
+        let Some(attempt) = attempt else {
+            return Err(WorkerError::Failed(
+                "DISPUTE_INTAKE_ATTEMPT_NOT_FOUND: the disputed payment does not exist".to_owned(),
+            ));
+        };
+        let status: String = attempt
+            .try_get("status")
+            .map_err(|error| WorkerError::Failed(format!("dispute intake attempt: {error}")))?;
+        if !matches!(
+            status.as_str(),
+            "SUCCEEDED" | "PARTIALLY_REFUNDED" | "DISPUTED" | "REFUNDED"
+        ) {
+            // A chargeback can only hit a settled payment. Record a case so the operator sees why
+            // the provider's notification produced nothing, then finish the job.
+            let notes = format!(
+                "DISPUTE_INTAKE for {}:{} was ignored because attempt {} is {status}",
+                intake.gateway_id, intake.external_dispute_ref, intake.attempt_id
+            );
+            pg_gov_exec::support::open_operator_case(
+                &mut tx,
+                "MANUAL_REVIEW",
+                "P2",
+                Some(intake.attempt_id),
+                None,
+                &notes,
+                24,
+                chrono::Utc::now(),
+            )
+            .await
+            .map_err(|error| WorkerError::Failed(format!("dispute intake case: {error}")))?;
+            tx.commit()
+                .await
+                .map_err(|error| WorkerError::Failed(format!("dispute intake: {error}")))?;
+            return Ok(AdjustmentOutcome {
+                status: "SKIPPED".to_owned(),
+                journal_entry_id: None,
+                idempotent: false,
+            });
+        }
+        let attempt_currency: String = attempt
+            .try_get("currency")
+            .map_err(|error| WorkerError::Failed(format!("dispute intake currency: {error}")))?;
+        if !intake
+            .currency
+            .eq_ignore_ascii_case(attempt_currency.trim())
+        {
+            return Err(WorkerError::Failed(format!(
+                "DISPUTE_INTAKE_CURRENCY_MISMATCH: the dispute is {} but the payment is {}",
+                intake.currency, attempt_currency
+            )));
+        }
+        let merchant_id: Uuid = attempt
+            .try_get("merchant_id")
+            .map_err(|error| WorkerError::Failed(format!("dispute intake merchant: {error}")))?;
+        let reference: String = attempt
+            .try_get("reference")
+            .map_err(|error| WorkerError::Failed(format!("dispute intake reference: {error}")))?;
+        let attempt_amount: Decimal = attempt
+            .try_get("total_charged_amount")
+            .map_err(|error| WorkerError::Failed(format!("dispute intake amount: {error}")))?;
+        let rail_id: Uuid = intake.rail_id.unwrap_or(
+            attempt
+                .try_get("rail_id")
+                .map_err(|error| WorkerError::Failed(format!("dispute intake rail: {error}")))?,
+        );
+        // A refunded/partially refunded attempt can still be charged back for what was captured.
+        let amount = intake.amount.min(attempt_amount);
+        if amount <= Decimal::ZERO {
+            return Err(WorkerError::Failed(
+                "DISPUTE_INTAKE_AMOUNT_INVALID: the dispute amount must be positive".to_owned(),
+            ));
+        }
+        let now = chrono::Utc::now();
+        let dispute_id = Uuid::now_v7();
+        let evidence_due_at = now + chrono::Duration::days(7);
+        sqlx::query(
+            "INSERT INTO disputes
+               (id, created_at, updated_at, attempt_id, gateway_id, rail_id, external_dispute_ref,
+                source, reason_code, amount, currency, status, opened_at, evidence_due_at)
+             VALUES ($1::uuid, $2, $2, $3::uuid, $4::uuid, $5::uuid, $6, $7::\"DisputeSource\",
+                     $8, $9, $10::char(3), 'OPENED'::\"DisputeStatus\", $2, $11)",
+        )
+        .bind(dispute_id)
+        .bind(now.naive_utc())
+        .bind(intake.attempt_id)
+        .bind(intake.gateway_id)
+        .bind(rail_id)
+        .bind(&intake.external_dispute_ref)
+        .bind(&intake.source)
+        .bind(intake.reason_code.as_deref())
+        .bind(amount)
+        .bind(intake.currency.to_uppercase())
+        .bind(evidence_due_at.naive_utc())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| WorkerError::Failed(format!("dispute intake insert: {error}")))?;
+        sqlx::query(
+            "UPDATE payment_attempts
+                SET status = 'DISPUTED'::\"AttemptStatus\", updated_at = $2
+              WHERE id = $1",
+        )
+        .bind(intake.attempt_id)
+        .bind(now.naive_utc())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| WorkerError::Failed(format!("dispute intake attempt update: {error}")))?;
+        // The intake posts no journal entry: the chargeback adjustment books the money when a
+        // finance checker decides LOST. The ceiling is nevertheless checked now, so a chargeback
+        // the merchant cannot absorb is escalated before its deadline.
+        let balance = pg_gov_exec::support::merchant_wallet_balance(
+            &mut tx,
+            merchant_id,
+            Some(intake.currency.as_str()),
+        )
+        .await
+        .map_err(|error| WorkerError::Failed(format!("dispute intake balance: {error}")))?;
+        let ceiling = pg_gov_exec::support::negative_balance_ceiling(&mut tx, merchant_id)
+            .await
+            .map_err(|error| WorkerError::Failed(format!("dispute intake ceiling: {error}")))?;
+        let projected = balance - amount;
+        let mut operator_case_id = None;
+        if projected < -ceiling {
+            let notes = format!(
+                "Dispute {dispute_id} ({}) would take the wallet of {merchant_id} to {projected} from {balance}, below the ceiling of -{ceiling}. Review the merchant's ability to absorb the chargeback.",
+                intake.external_dispute_ref
+            );
+            operator_case_id = pg_gov_exec::support::open_operator_case(
+                &mut tx,
+                "MANUAL_REVIEW",
+                "P1",
+                Some(intake.attempt_id),
+                None,
+                &notes,
+                4,
+                now,
+            )
+            .await
+            .map_err(|error| WorkerError::Failed(format!("dispute intake case: {error}")))?;
+        }
+        pg_gov_exec::support::enqueue_outbox(
+            &mut tx,
+            "dispute.opened",
+            "DISPUTE",
+            &dispute_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "disputeId": dispute_id.to_string(),
+                "attemptId": intake.attempt_id.to_string(),
+                "reference": reference,
+                "amount": amount.round_dp(4).to_string(),
+                "currency": intake.currency.to_uppercase(),
+                "source": intake.source,
+                "occurredAt": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            }),
+        )
+        .await
+        .map_err(|error| WorkerError::Failed(format!("dispute intake outbox: {error}")))?;
+        let actor_id = match intake.actor_user_id {
+            Some(id) => id,
+            None => sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE email = $1 LIMIT 1")
+                .bind(pg_gov_exec::common::SYSTEM_AUTOMATION_EMAIL)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| WorkerError::Failed(format!("dispute intake actor: {error}")))?
+                .ok_or_else(|| {
+                    WorkerError::Failed(
+                        "DISPUTE_INTAKE_ACTOR_MISSING: no system automation user is provisioned"
+                            .to_owned(),
+                    )
+                })?,
+        };
+        sqlx::query(
+            "INSERT INTO audit_log
+               (id, created_at, updated_at, actor_id, role, action, entity_type, entity_id,
+                before_json, after_json)
+             VALUES ($1, now(), now(), $2::uuid, $3, 'DISPUTE_OPENED', 'DISPUTE', $4,
+                     '{}'::jsonb, $5::jsonb)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(actor_id)
+        .bind(if intake.actor_user_id.is_some() {
+            "ADMIN"
+        } else {
+            "SYSTEM"
+        })
+        .bind(dispute_id.to_string())
+        .bind(json!({
+            "attemptId": intake.attempt_id,
+            "gatewayId": intake.gateway_id,
+            "externalDisputeRef": intake.external_dispute_ref,
+            "amount": amount.round_dp(4).to_string(),
+            "currency": intake.currency.to_uppercase(),
+            "source": intake.source,
+            "reasonCode": intake.reason_code,
+            "balance": balance.round_dp(4).to_string(),
+            "ceiling": ceiling.round_dp(4).to_string(),
+            "operatorCaseId": operator_case_id,
+            "jobId": job.id.to_string(),
+        }))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| WorkerError::Failed(format!("dispute intake audit: {error}")))?;
+        tx.commit()
+            .await
+            .map_err(|error| WorkerError::Failed(format!("dispute intake commit: {error}")))?;
+        Ok(AdjustmentOutcome {
+            status: "EXECUTED".to_owned(),
+            journal_entry_id: None,
+            idempotent: false,
+        })
+    }
+
     /// `executeApprovedAdjustment`'s approval write: `HELD` returns the request to review, every
     /// other outcome marks it executed.
     async fn record_approval_state(
@@ -468,6 +733,16 @@ impl AdjustmentExecutor for GovernanceAdjustmentExecutor {
                 .map(str::to_owned)
                 .filter(|value| !value.is_empty())
         };
+        // `DISPUTE_INTAKE` carries no approval: the request itself is the operator's decision (the
+        // admin dispute route) or the reconciliation follow-up's finding. It is handled before the
+        // approval lookup because its reference id is `<gatewayId>:<externalDisputeRef>`, not a UUID.
+        let kind = text("kind");
+        if kind.as_deref() == Some("DISPUTE_INTAKE")
+            || job.reference_type == "DISPUTE_INTAKE"
+            || job.reference_type == "DISPUTE"
+        {
+            return self.execute_dispute_intake(job).await;
+        }
         let approval_id = text("approvalRequestId")
             .or_else(|| Some(job.reference_id.clone()))
             .and_then(|value| uuid::Uuid::parse_str(&value).ok())
@@ -606,6 +881,104 @@ impl AdjustmentExecutor for GovernanceAdjustmentExecutor {
         self.record_approval_state(approval_id, &result).await?;
         Ok(outcome_of(&result))
     }
+}
+
+/// The `DISPUTE_INTAKE` job payload.
+///
+/// The reference id is `<gatewayId>:<externalDisputeRef>`; the payload carries the ids and the
+/// amount. `source` is the `DisputeSource` label (`WEBHOOK`, `STATEMENT`, `MANUAL`).
+#[derive(Debug, Clone, PartialEq)]
+struct DisputeIntake {
+    attempt_id: Uuid,
+    gateway_id: Uuid,
+    /// `None` resolves to the attempt's rail (the `disputes.rail_id` column is NOT NULL).
+    rail_id: Option<Uuid>,
+    external_dispute_ref: String,
+    source: String,
+    reason_code: Option<String>,
+    amount: Decimal,
+    currency: String,
+    actor_user_id: Option<Uuid>,
+}
+
+impl DisputeIntake {
+    fn parse(job: &BackgroundJobRow) -> Result<Self, WorkerError> {
+        let payload = job
+            .payload_json
+            .as_object()
+            .ok_or_else(|| invalid_payload("payload_json must be an object"))?;
+        let field = |name: &str| {
+            payload
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let uuid = |name: &str| -> Result<Uuid, WorkerError> {
+            field(name)
+                .ok_or_else(|| invalid_payload(&format!("{name} is required")))?
+                .parse::<Uuid>()
+                .map_err(|_| invalid_payload(&format!("{name} must be a UUID")))
+        };
+        let attempt_id = uuid("attemptId")?;
+        let gateway_id = uuid("gatewayId")?;
+        // The rail is optional for a provider notification; it is resolved from the attempt when
+        // absent (the `disputes.rail_id` column is NOT NULL).
+        let rail_id = match field("railId") {
+            Some(raw) => Some(
+                raw.parse::<Uuid>()
+                    .map_err(|_| invalid_payload("railId must be a UUID"))?,
+            ),
+            None => None,
+        };
+        let (reference_gateway, reference_external) = job
+            .reference_id
+            .split_once(':')
+            .map_or(("", job.reference_id.as_str()), |(gateway, external)| {
+                (gateway, external)
+            });
+        let external_dispute_ref =
+            field("externalDisputeRef").unwrap_or_else(|| reference_external.trim().to_owned());
+        if external_dispute_ref.is_empty() {
+            return Err(invalid_payload("externalDisputeRef is required"));
+        }
+        let source = field("source")
+            .map(|value| value.to_ascii_uppercase())
+            .filter(|value| matches!(value.as_str(), "WEBHOOK" | "STATEMENT" | "MANUAL"))
+            .unwrap_or_else(|| "MANUAL".to_owned());
+        let amount = field("amount")
+            .ok_or_else(|| invalid_payload("amount is required"))?
+            .parse::<Decimal>()
+            .map_err(|_| invalid_payload("amount must be a decimal"))?;
+        if amount <= Decimal::ZERO {
+            return Err(invalid_payload("amount must be positive"));
+        }
+        let currency = field("currency")
+            .map(|value| value.to_ascii_uppercase())
+            .filter(|value| value.chars().count() == 3)
+            .ok_or_else(|| invalid_payload("currency must be a three-letter code"))?;
+        let gateway_id = if reference_gateway.is_empty() {
+            gateway_id
+        } else {
+            reference_gateway.parse::<Uuid>().unwrap_or(gateway_id)
+        };
+        Ok(Self {
+            attempt_id,
+            gateway_id,
+            rail_id,
+            external_dispute_ref,
+            source,
+            reason_code: field("reasonCode"),
+            amount,
+            currency,
+            actor_user_id: field("actorUserId").and_then(|raw| raw.parse().ok()),
+        })
+    }
+}
+
+fn invalid_payload(message: &str) -> WorkerError {
+    WorkerError::Failed(format!("DISPUTE_INTAKE_PAYLOAD_INVALID: {message}"))
 }
 
 /// `AdjustmentOutcome` from the governance result (`SKIPPED` when no status is set).
@@ -752,5 +1125,119 @@ mod tests {
             .with_refund_reconciliation(Arc::new(PgRefundInquiryScheduler::new(lazy_pool())));
         assert!(executor.refund_gateway.is_some());
         assert!(executor.refund_reconciliation.is_some());
+    }
+
+    fn dispute_job(payload: serde_json::Value) -> BackgroundJobRow {
+        BackgroundJobRow {
+            id: Uuid::nil(),
+            job_type: "ADJUSTMENT_EXECUTION".to_owned(),
+            reference_type: "DISPUTE_INTAKE".to_owned(),
+            reference_id: format!("{}:CB-EXT-1", Uuid::from_u128(7)),
+            payload_json: payload,
+            attempts: 0,
+            max_attempts: 5,
+        }
+    }
+
+    #[test]
+    fn a_dispute_intake_payload_is_parsed_and_validated() {
+        let attempt = Uuid::from_u128(1);
+        let gateway = Uuid::from_u128(7);
+        let rail = Uuid::from_u128(9);
+        let intake = DisputeIntake::parse(&dispute_job(serde_json::json!({
+            "kind": "DISPUTE_INTAKE",
+            "attemptId": attempt.to_string(),
+            "gatewayId": gateway.to_string(),
+            "railId": rail.to_string(),
+            "externalDisputeRef": "CB-EXT-1",
+            "source": "webhook",
+            "reasonCode": "FRAUD",
+            "amount": "12.5000",
+            "currency": "lyd",
+        })))
+        .expect("parsed");
+        assert_eq!(intake.attempt_id, attempt);
+        assert_eq!(intake.gateway_id, gateway);
+        assert_eq!(intake.rail_id, Some(rail));
+        assert_eq!(intake.external_dispute_ref, "CB-EXT-1");
+        assert_eq!(intake.source, "WEBHOOK");
+        assert_eq!(intake.reason_code.as_deref(), Some("FRAUD"));
+        assert_eq!(intake.amount, Decimal::new(125_000, 4));
+        assert_eq!(intake.currency, "LYD");
+        assert_eq!(intake.actor_user_id, None);
+
+        // The rail is optional (resolved from the attempt) and the reference supplies the external
+        // dispute ref when the payload omits it.
+        let intake = DisputeIntake::parse(&dispute_job(serde_json::json!({
+            "attemptId": attempt.to_string(),
+            "gatewayId": gateway.to_string(),
+            "amount": "1",
+            "currency": "USD",
+        })))
+        .expect("parsed");
+        assert_eq!(intake.rail_id, None);
+        assert_eq!(intake.external_dispute_ref, "CB-EXT-1");
+        assert_eq!(intake.source, "MANUAL");
+    }
+
+    #[test]
+    fn an_invalid_dispute_intake_is_refused_with_a_typed_error() {
+        let attempt = Uuid::from_u128(1).to_string();
+        let gateway = Uuid::from_u128(7).to_string();
+        for (payload, expected) in [
+            (
+                serde_json::json!({"gatewayId": gateway, "amount": "1", "currency": "LYD"}),
+                "attemptId is required",
+            ),
+            (
+                serde_json::json!({"attemptId": "nope", "gatewayId": gateway, "amount": "1", "currency": "LYD"}),
+                "attemptId must be a UUID",
+            ),
+            (
+                serde_json::json!({"attemptId": attempt, "gatewayId": gateway, "currency": "LYD"}),
+                "amount is required",
+            ),
+            (
+                serde_json::json!({"attemptId": attempt, "gatewayId": gateway, "amount": "-1", "currency": "LYD"}),
+                "amount must be positive",
+            ),
+            (
+                serde_json::json!({"attemptId": attempt, "gatewayId": gateway, "amount": "1", "currency": "LY"}),
+                "currency must be a three-letter code",
+            ),
+            (
+                serde_json::json!({"attemptId": attempt, "gatewayId": gateway, "amount": "1", "currency": "LYD", "railId": "x"}),
+                "railId must be a UUID",
+            ),
+        ] {
+            let error = DisputeIntake::parse(&dispute_job(payload)).expect_err("invalid");
+            let text = error.to_string();
+            assert!(text.contains("DISPUTE_INTAKE_PAYLOAD_INVALID"), "{text}");
+            assert!(text.contains(expected), "{text} !~ {expected}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_dispute_intake_is_routed_before_the_approval_lookup() {
+        // The reference of a dispute intake is `gateway:ref`, not a UUID: the executor must not
+        // look for an approval. With an unreachable pool the failure therefore comes from the
+        // intake transaction, never from `APPROVAL_REQUEST_NOT_FOUND`/`BACKGROUND_JOB_PAYLOAD_INVALID`.
+        let executor = GovernanceAdjustmentExecutor::new(lazy_pool(), false);
+        let job = dispute_job(serde_json::json!({
+            "kind": "DISPUTE_INTAKE",
+            "attemptId": Uuid::from_u128(1).to_string(),
+            "gatewayId": Uuid::from_u128(7).to_string(),
+            "amount": "1",
+            "currency": "LYD",
+        }));
+        let error = executor.execute(&job).await.expect_err("no database");
+        let text = error.to_string();
+        assert!(text.starts_with("dispute intake:"), "{text}");
+        assert!(!text.contains("APPROVAL"), "{text}");
+        // The reconciliation follow-up uses reference_type DISPUTE.
+        let mut job = job;
+        job.reference_type = "DISPUTE".to_owned();
+        let error = executor.execute(&job).await.expect_err("no database");
+        assert!(error.to_string().starts_with("dispute intake:"), "{error}");
     }
 }

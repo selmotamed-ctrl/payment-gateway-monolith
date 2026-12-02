@@ -1,488 +1,386 @@
 ---
 id: platform.security
 title: Security and mTLS
-status: partial
+status: implemented
 confidence: high
-last_verified: 2026-12-01
-verified_against: ts-retirement+evolution
+last_verified: 2026-12-02
+verified_against: system-finalization-2026-12-02
 code:
   - backend-rs/bins/core-rs/src/**
-  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/bins/core-rs/src/auth.rs
+  - backend-rs/bins/core-rs/src/security/**
+  - backend-rs/crates/pg-mtls/src/**
   - backend-rs/crates/pg-domain-auth/src/**
+  - backend-rs/crates/pg-crypto/src/**
+  - backend-rs/crates/pg-egress/src/**
+  - backend-rs/crates/pg-http/src/**
   - backend-rs/crates/pg-edge/src/**
   - backend-rs/bins/admin-edge/src/**
   - backend-rs/bins/merchant-edge/src/**
-  - backend-rs/bins/pgctl/src/**
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/crates/pg-crypto/src/**
-  - backend-rs/crates/pg-egress/src/**
-  - backend-rs/crates/pg-flow-engine/src/**
-  - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/bins/checkout-edge/src/**
+  - backend-rs/bins/object-storage-daemon-rs/src/**
+  - backend-rs/bins/backup-daemon-rs/src/**
+  - backend-rs/crates/pg-db/src/rls.rs
+  - backend-rs/crates/pg-db/src/uow.rs
   - backend-rs/bins/pgctl/src/pki/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#12-fourteen-engineering-safeguards-inter-service-double-validation--stride-threat-model
+  - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#101-the-14-code-level-engineering-safeguards
   - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#102-complete-24-item-stride-threat-register
-  - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#41-core-back-mtls-server--channel-bound-cn-guard
+  - design/14-rust-port/05_security_v2.md
 tests:
   - backend-rs/bins/core-rs/tests/**
-  - backend-rs/crates/pg-guard/tests/**
-  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/crates/pg-mtls/src/lib.rs
+  - backend-rs/crates/pg-crypto/tests/**
+  - backend-rs/crates/pg-crypto/src/audit_anchor.rs
+  - backend-rs/crates/pg-http/src/policy.rs
+  - backend-rs/bins/admin-edge/src/http_tests.rs
   - backend-rs/bins/merchant-edge/tests/**
-  - backend-rs/bins/core-rs/tests/migrate_pg.rs
   - backend-rs/bins/checkout-edge/tests/**
+  - backend-rs/bins/object-storage-daemon-rs/src/**
   - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/bins/pgctl/src/pki/**
 gaps:
-  - Session JWTs are stateless for normal requests, with a durable `session_revocations` table and optional Redis check; there is still no per-call MFA claim enforcement.
-  - API-token scopes are stored but not enforced per merchant endpoint.
-  - Merchant internal routes use per-route authority guards on the sensitive surfaces (2026-11-16 review); API-token scopes are only enforced on `/external/*`.
-  - Google OIDC login returns 501.
-  - Storage mTLS certificates are generated but not consumed by PostgreSQL/Redis.
-  - The backup daemon certificate environment names are not aligned with core.
-  - "Residual (GAP-019): httpOnly cookie storage is opt-in (`SESSION_COOKIE_MODE`, default off) and exists for admin and merchant only; the Fake Rails tester portal still keeps its token in localStorage."
-  - "Residual (GAP-027): without `REDIS_URL`, or while Redis is failing, throttle counters and the revoke list degrade to per-process memory (deliberate availability-over-strictness); the durable MFA guarantee remains the attempt counter on `mfa_challenges`."
-  - "Residual (GAP-026): the PCI scope statement and the deploy-config PAN guard exist, but the core-back PAN guard (rail registration and request-field rejection) is not implemented."
+  - Hardware HSM/cloud KMS adapters are a trait seam (`pg_crypto::key_provider`); only the local credential provider ships.
+  - PII blind-index columns (`*_bidx`) and the `pg_crypto::pii` helpers exist, but the runtime write paths do not populate them yet.
+  - Tenant RLS policies cover 15 merchant tables, but route-level enforcement depends on a handler using `UowOptions::with_tenant`; most handlers scope by `merchant_id` in SQL instead.
+  - The object-storage daemon cannot enforce S3 Object Lock; WORM retention is an advisory sidecar plus a no-overwrite rule.
+  - Raw-body PAN scanning (`security::pan::guard_bytes`) exists but no raw upload/inbound route calls it yet; card data is refused on the JSON path.
+  - The Live-to-Sandbox session mirror is not ported; a Live session without a Sandbox user row is refused with `SESSION_USER_MISSING`.
+  - PostgreSQL/Redis client certificates are issued by `pgctl pki` but the runtime database connections use PgBouncer/`sslmode=no-verify`, not a verified client certificate.
 ---
 
 # Security and mTLS
 
 ## 1. Purpose and scope
 
-This part records the actual security controls of the platform: the TLS and mutual-TLS configuration, channel-bound certificate identity, bearer authentication and authority checks, MFA and revocation behavior, maker-checker enforcement, secret storage and redaction, SSRF protections, webhook verification, edge LAN controls and the deployment PKI.
+This part records the actual security controls of the platform: the TLS and mutual-TLS configuration, channel-bound certificate identity, bearer authentication and authority checks, MFA and revocation behavior, maker-checker enforcement, secret storage and redaction, SSRF protections, webhook verification, tenant isolation, edge LAN controls and the deployment PKI.
 
-It describes what the code enforces, not what the historical designs aspired to. Where the historical documents claim a control that is only partially wired, the limitation is stated explicitly.
+It describes what the Rust code enforces, not what the historical designs aspired to. Where a control exists only as a helper or an opt-in, the limitation is stated explicitly.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
 The historical design is a zero-trust seven-service architecture:
 
-- `core-back` is the only service with database and KMS access and the only service that executes outbound money-moving calls.
+- `core-back` (now `core-rs`) is the only service with database and KMS access and the only service that executes outbound money-moving calls.
 - The three edge backends are untrusted from core's point of view. They authenticate to core with distinct client certificates whose common names are bound to namespaces: `admin-back`, `merchant-back`, `checkout-back`.
 - Core independently re-validates every payload, token, user/merchant state, authority, amount, link state and maker-checker invariant. Compromising an edge must not be enough to move money or elevate authority.
-- Fifteen engineering safeguards are specified: prototype-pollution-safe `recursiveSet`, promise-cached consumers, single-flight token refresh, jittered refresh timers, atomic rotated-refresh persistence, per-step timeouts, strict money-step retry boundaries, raw-text-first parsing, multi-layer secret redaction, SSRF/DNS-rebinding protection, host-pinned credentials, distributed invalidation, destination-correct encoding, final-URL re-validation, and edge-to-core double validation.
+- The engineering safeguards cover prototype-pollution-safe input handling, cached consumers, single-flight token refresh, jittered refresh timers, atomic rotated-refresh persistence, per-step timeouts, strict money-step retry boundaries, raw-text-first parsing, multi-layer secret redaction, SSRF/DNS-rebinding protection, host-pinned credentials, distributed invalidation, destination-correct encoding, final-URL re-validation, and edge-to-core double validation.
 - Maker-checker is enforced at the database constraint/trigger, the approval service and the HTTP middleware. A checker must differ from the maker; system automation can never check.
 - Browser callbacks and return URLs are untrusted hints. Webhooks are verified with constant-time signatures across active secret versions, source IP allowlists and replay windows.
-- Secrets are write-only to clients, encrypted at rest with AES-256-GCM, bound to a key id, redacted from logs, and never exported in configuration.
+- Secrets are write-only to clients, encrypted at rest, bound to a key id, redacted from logs, and never exported in configuration.
 
 ## 3. As-built architecture
 
 ### 3.1 TLS 1.3 server and client
 
-`core-back/createHttpsServer()` reads the server key, server certificate and internal CA from `MTLS_SERVER_KEY_PATH`, `MTLS_SERVER_CERT_PATH` and `MTLS_CA_CERT_PATH`. A missing file aborts startup with a message instructing the operator to run `bun run generate-mtls-certs`.
+The internal transport is `pg-mtls` on `rustls`:
 
-The server is created with Node's `tls.createServer`:
-
-```ts
-tls.createServer({
-  key: readSecretFile("mTLS server key", env.MTLS_SERVER_KEY_PATH),
-  cert: readSecretFile("mTLS server certificate", env.MTLS_SERVER_CERT_PATH),
-  ca: [readSecretFile("internal CA certificate", env.MTLS_CA_CERT_PATH)],
-  requestCert: true,
-  rejectUnauthorized: true,
-  minVersion: "TLSv1.3",
-});
-```
-
-A plain `http.Server` is created around the Express app, and every `secureConnection` socket is fed into it. TLS handshake errors are logged without certificate material. `x-powered-by` is disabled.
-
-The edge backends use `https.Agent` with:
-
-- `cert`, `key` and `ca` read from their client certificate paths.
-- `minVersion: "TLSv1.3"` and `maxVersion: "TLSv1.3"`.
-- `rejectUnauthorized: true`.
-- keep-alive with 30-second keep-alive and 64 maximum sockets.
-- the request timeout from `CORE_REQUEST_TIMEOUT_MS`.
-
-The edge sets SNI `servername` only when the core URL host is not an IP literal. A core server certificate must therefore contain the DNS/IP identity used by `CORE_BACK_URLS`.
+- `MTLS_CA_CERT_PATH`, `MTLS_SERVER_CERT_PATH` and `MTLS_SERVER_KEY_PATH` must be set together; a missing file aborts startup with the legacy instruction to run `pgctl pki dev`.
+- The server requires a client certificate and verifies it against the internal CA. TLS 1.2 and below are refused.
+- ALPN is pinned to HTTP/1.1 on every internal endpoint, so a Rust edge client cannot silently negotiate HTTP/2 while the contract (and every error-body test) is HTTP/1.1.
+- `MTLS_CRL_PATH` accepts comma-separated PEM/DER CRLs; the verifier checks the end-entity serial by default (whole-chain and CRL-expiry enforcement are explicit `CrlPolicy` options). With no CRL configured nothing is checked.
+- `MTLS_RELOAD_SECONDS` (default 60, `0` disables) re-reads leaf/CA/CRL material behind the running config; a SIGHUP also triggers a reload. A rotated certificate therefore does not require a restart, and a bad new file leaves the old material in place.
+- `security::transport` refuses a plain-HTTP listener in a deployed posture: production markers or a non-loopback bind without mTLS fail before the socket opens. Plain HTTP remains available only as the explicit development/test posture (`MTLS_REQUIRED=false`, loopback).
+- Edges use a `reqwest`/rustls client with the `admin-back`/`merchant-back`/`checkout-back` client certificate, key and CA, TLS 1.3 and hostname verification. The URL host is the server name; an IP SAN is required for an IP literal.
 
 ### 3.2 Channel-bound common-name guard
 
-`requireEdgeIdentity(expectedCn)` runs before every internal namespace router. It:
+`pg_mtls::allowed_channel_cns(path)` runs before every `/internal/*` router. It:
 
-1. Reads `request.socket` as a `TLSSocket`.
-2. Rejects with `401 MTLS_UNAUTHORIZED` if `socket.authorized` is false.
-3. Reads the peer certificate subject CN; array CNs use the first entry.
-4. Rejects with `401 MTLS_UNAUTHORIZED` if the CN cannot be inspected.
-5. Rejects with `403 FORBIDDEN_SERVICE_IDENTITY` if the CN differs from the expected edge name.
+1. Reads the verified peer certificate from the `ntex` connection metadata (`PeerCertDer`).
+2. Rejects with `401 MTLS_UNAUTHORIZED` if the certificate is absent or the handshake did not verify.
+3. Reads the subject CN (and the DNS SAN where the daemon allow-lists SANs).
+4. Compares against the channel table:
+   - `/internal/admin/*` -> `admin-back`.
+   - `/internal/merchant/*` -> `merchant-back`.
+   - `/internal/checkout/*` -> `checkout-back`.
+   - `/internal/sandbox/*` -> `merchant-back` or `admin-back`.
+   - Any other `/internal/*` -> empty allow-list (fail closed).
+5. Rejects with `403 FORBIDDEN_SERVICE_IDENTITY` on a mismatch.
 
-The bindings are exactly:
+The names `admin-back`, `merchant-back` and `checkout-back` are wire identifiers preserved from the retired TypeScript services. The running binaries are `admin-edge`, `merchant-edge` and `checkout-edge`; the certificate CNs did not change so a rolling replacement keeps the same PKI.
 
-```text
-/internal/admin/*     -> admin-back
-/internal/merchant/*  -> merchant-back
-/internal/checkout/*  -> checkout-back
-```
+There is no mapping from a certificate to a specific core node or tenant. One certificate per edge role is the trust unit. The object-storage and backup daemons use their own CN/SAN allow-lists (section 3.10).
 
-There is no mapping from a certificate to a specific core node or tenant. One certificate per edge role is the trust unit.
+### 3.3 Session authentication and MFA
 
-### 3.3 Bearer authentication
+`AuthService` resolves a bearer credential in two modes:
 
-`authenticate()` resolves a bearer token in two modes:
+1. **API token.**
+   - v1 `pg_live_...`/`pg_test_...`: SHA-256 lookup by `token_hash`.
+   - v2 `pg_<plane>_<publicId>_<secret>`: public-id lookup plus constant-time HMAC verification.
+   - The token's `env` column must match the process plane (`LIVE`/`SANDBOX`), or the request is refused with the plane error.
+   - Revoked, expired and IP-restricted tokens are refused; an IP allowlist uses the resolved client IP. The token's merchant must be `ACTIVE` (a suspended/closed merchant's token is refused with `403 MERCHANT_NOT_ACTIVE`).
+   - `lastUsedAt` is best-effort and never fails the request.
+   - API tokens may only call `/external/*`; a token principal on a session route is refused with `403 API_TOKEN_SCOPE_VIOLATION`.
 
-1. **`pg_live_...` API token.**
-   - SHA-256 hashes the token and looks up `AccessToken` by `tokenHash`.
-   - Rejects an unknown token with `401 ACCESS_TOKEN_INVALID`.
-   - Rejects a revoked token with `401 ACCESS_TOKEN_REVOKED`.
-   - Reads scopes from `AccessToken.scopes`.
-   - If `ipWhitelistEnabled`, resolves the client IP from `x-real-client-ip` first and checks it against `AccessTokenIp.cidr` entries; failure is `403 ACCESS_TOKEN_IP_NOT_ALLOWED`.
-   - Updates `lastUsedAt`.
-   - Returns a principal with `kind: "apiToken"`, `role: "MERCHANT_API"`, the token merchant/application, and the scopes as both authorities and scopes.
+2. **Session JWT.**
+   - HS256 is the historical mode; `SESSION_SIGNING_V2_ENABLED=true` switches signing to EdDSA (Ed25519) with a key id and publishes the public JWK through `GET /internal/auth/jwks.json`. The verifier dual-accepts HS256 and EdDSA so existing sessions survive the rollout; EdDSA is accepted as soon as a published key exists.
+   - Issuer, channel audience (`payment-gateway-admin`/`-merchant`/`-checkout`), expiry and signature are checked.
+   - `jti` revocation is checked in the shared auth state (Redis) and the durable `session_revocations` table; logout revokes the session.
+   - The user row is re-read: a missing user is `SESSION_USER_MISSING`, a non-`ACTIVE` user is `SESSION_USER_INACTIVE`, an empty authority set is `SESSION_AUTHORITIES_EMPTY`. Authorities never come from the token.
+   - `sessions_invalid_before` lets a staff change invalidate older sessions.
+   - Refresh-token families (`SESSION_REFRESH_TOKENS_ENABLED`, default follows Ed25519) store only token digests, rotate on use and detect reuse; a family is revoked on replay.
 
-2. **Session JWT (anything else).**
-   - Verifies the HS256 signature, issuer `payment-gateway-core` and a channel audience: `payment-gateway-admin`, `payment-gateway-merchant` or `payment-gateway-checkout` (the old shared `payment-gateway-edge` audience is rejected). The admin router additionally requires the admin channel and the merchant router the merchant channel (`401 SESSION_AUDIENCE_INVALID`).
-   - Rejects a session whose `jti` is on the revoke list with `401 SESSION_REVOKED`.
-   - Rejects an invalid or expired token with `401 SESSION_INVALID`.
-   - Loads the user and rejects a missing user with `401 SESSION_USER_MISSING`.
-   - Rejects a non-`ACTIVE` user with `403 SESSION_USER_INACTIVE`.
-   - Reads `authoritiesMap` from the database, not from the JWT; empty authorities are rejected with `403 SESSION_AUTHORITIES_EMPTY`.
-   - Returns `kind: "session"`, user id, role, merchant id, authorities and `sessionId` equal to the JWT subject.
+MFA is enforced after login by the central authoriser (`security::mfa`), not only at the login gate:
 
-(Superseded for MFA: challenges are now rows in `mfa_challenges`, 5-minute lifetime; the `mfa-challenge` HKDF purpose no longer signs a challenge token. See section 11.) The session key and the legacy MFA-challenge key are derived with HKDF-SHA256 from `KMS_MASTER_KEY` using the purposes `session-signing` and `mfa-challenge`. Session lifetime is 12 hours; MFA challenge lifetime is 10 minutes. The JWT includes a `mfa` boolean claim and an `appScopeIds` array.
+- A staff session on any staff route is refused with `MFA_REQUIRED` when `users.mfa_required` is true and the token did not complete MFA.
+- A merchant session is refused on the sensitive families (`cashouts`, `tokens`, `webhooks`, `users`, `onboarding`) under the same rule.
+- API tokens are exempt because they cannot reach those routes.
+- The MFA challenge itself is a `mfa_challenges` row (opaque id, HMAC-stored code, 5-minute expiry, attempt counter, per-IP throttle, single-use). Resend supersedes the previous challenge and suppresses its queued notification so a late SMS cannot deliver an old code.
 
-### 3.4 Actual MFA, revocation and IP behavior
+### 3.4 Authority enforcement and tenancy
 
-| Control | Admin | Merchant | API token | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| Password login | Yes | Yes | N/A | bcrypt cost 12 |
-| MFA challenge issued when `user.mfaRequired` | Yes | Yes | N/A | 6-digit code, HMAC stored on the `mfa_challenges` row; code and full phone encrypted in the notification row; no phone -> `409 MFA_DESTINATION_MISSING` |
-| MFA enforced on every request | No | No | N/A | `resolveSessionPrincipal` does not inspect `claims.mfa` |
-| Session revocation | No per-session revocation | No per-session revocation | Yes, `revokedAt` | Disabling a user blocks the next request because the user is re-read; changing a password does not invalidate existing JWTs |
-| IP allowlist | Edge LAN CIDR only | API token CIDR only | Yes | Core does not enforce an admin IP list |
-| Authority source | DB `authoritiesMap` | DB `authoritiesMap` | Token scopes | Session JWT authorities are not trusted for authorization decisions |
-| Google OIDC | N/A | 501 | N/A | Merchant `/auth/google` is a stub |
+- **Admin.** Each route policy names the accepted authorities; the handler/authoriser requires at least one (or `*` for a super-admin). The authority list is read from the database-backed principal.
+- **Merchant.** The catalogue is closed: 17 authorities (`merchant:read`, `merchant:write`, `link:write`, `payment:read`, `link:read`, `wallet:create`, `application:manage`, `pos:manage`, `onboarding:write`, `dispute:respond`, `cashout:read`, `cashout:request`, `user:manage`, `token:manage`, `credential:manage`, `report_engine:run`, `report_engine:author`). Unknown strings and `*` are rejected. Implication rules expand `merchant:write`/`merchant:read`/`link:write` to the documented sets.
+- **API token scopes.** v1 tokens carry the three-scope catalogue; v2 tokens carry the seven-scope catalogue (`link:write`, `link:read`, `payment:read`, `payment:write`, `event:read`, `webhook:manage`, `report:read`). The dispatcher enforces `ScopeRule::Required` on every external route; a missing scope is `403`.
+- **Application scope.** `withAppScope`/`assertApplicationInScope` narrow an app-scoped merchant user to its application; cross-application access is refused with `403 APP_SCOPE_VIOLATION`/`APP_SCOPE_RESTRICTED`.
+- **Tenant RLS.** Migration `20261201090000_evolution_database_v2` enables `pgw_tenant_isolation` on 15 merchant tables (`payment_attempts`, `payment_links`, `applications`, `wallets`, `access_tokens`, webhook endpoints/deliveries, `cashout_requests`, `disputes`, `adjustments`, `notifications`, `merchant_events`, two merchant report tables and `rm_merchant_daily_stats`). `pg_db::rls::apply_merchant_tenant_context` switches the transaction to `pgw_merchant_rt` and binds `app.tenant_id`; `UowOptions::with_tenant` is the opt-in helper. Most handlers still scope by `merchant_id` in SQL, so RLS is defense-in-depth, not the primary mechanism.
 
-The `pg_live_` token IP check trusts `x-real-client-ip` (always overwritten by the edge with the validated resolved IP; core's `edgeReportedClientIp` falls back to `request.ip` for an invalid value) without checking that the immediate peer is a trusted proxy. That is acceptable only because core is expected to be reachable solely through the mTLS edge and a private network; a direct core access path would make the header spoofable.
-
-The admin edge also enforces `ADMIN_LAN_CIDRS` through `enforceLanAccess`, resolving the client IP through `TRUSTED_PROXY_CIDRS`. That is an edge control; core itself has no admin IP guard.
-
-### 3.5 Authority enforcement
-
-Most admin internal routes call `requireAuthorities(request, [...])` per handler. The semantics are OR: any one of the listed authorities (or `*`) satisfies the requirement. The authority list is read from the database-backed principal. Examples:
-
-- `security:read` for users/audit/backups overview.
-- `merchant:read` / `merchant:write` for merchant surfaces.
-- `kyb:read` / `kyb:write`, `compliance:read` / `compliance:write`.
-- `approval:read` and `approval:check` / `approval:write`.
-- `gateway:read` / `gateway:write`, `gateway:test`.
-- `settings:read` / `settings:write`, `finance:read` / `finance:write`, `cashout:read` / `cashout:review`.
-- `case:read` / `case:write`, `operator:read` / `operator:write`.
-
-Not every authenticated admin route has a specific authority. `GET /stats/overview`, `POST /stats/export-audit`, `GET /options/:kind` and the current-user academy progress/exam routes require only a valid back-office session (the team view requires the `SECURITY_ADMIN` role). See `01-core-back/01-api-surface.md`.
-
-The admin edge's `requireAuthorities` parses unverified JWT claims only to hide/deny screens early. It normalizes a small role-to-authority alias map for `COMPLIANCE`/`MLRO`. Core is the authority.
-
-Merchant internal routes authenticate, require a `merchantId` binding, and use `merchantIdOf(request)` to scope queries. The sensitive surfaces now call `assertMerchantAuthority` per route (wallets, applications, links, payments, disputes, cash-outs, users, tokens, credential sets, POS, onboarding, webhooks and the report engine), and application-scoped users are narrowed with `withAppScope` / `assertApplicationInScope`. API-token scopes are still a separate, narrower catalogue enforced on `/external/*`; `requireMerchantScope` remains exported for compatibility but has no production caller. As of 2026-11-16, all merchant reads and writes reviewed in the security sweep carry a route guard; new routes must follow the deny-by-default pattern.
-
-The 2026-11-16 sweep also tightened the staff surface: AML mutations (match disposition, case evidence, case proposal, rule creation) require `aml:write` / `compliance:write` (or the COMPLIANCE/MLRO role) rather than the read-level confidential guard, gateway-version configuration writes require the version to be `DRAFT`, operator-case bodies are redacted before they leave core, credential-set and gateway responses no longer select ciphertext columns, and the object-storage KEK has no deterministic production fallback.
-
-Checkout internal routes are intentionally unauthenticated: the long link key and attempt id are capabilities, and the payer must not need an account. The checkout edge validates the shape and forbids monetary fields; core re-validates and resolves the amount from `payment_links.amount`.
-
-### 3.6 Maker-checker enforcement
+### 3.5 Maker-checker enforcement
 
 There are three enforcement layers:
 
-1. **Database:** `approval_requests_checker_not_maker_insert` is a `CHECK` constraint, and `approval_requests_checker_not_maker_update` is a `BEFORE UPDATE` trigger. Both are in the PostgreSQL baseline migration.
-2. **Middleware:** `actorFromRequest` requires a human user id, rejects `SYSTEM_AUTOMATION` as an actor, and computes `isChecker` from `approval:check`. `assertCheckerIsNotMaker` rejects equal or missing maker/checker ids. `assertCheckerAuthority` requires the checker authority.
-3. **Execution:** `executeApprovalSubject` re-checks that the checker is not the system automation principal, that a checker exists and that maker != checker before dispatching to a subject-specific handler.
+1. **Database.** `approval_requests_checker_not_maker_insert` is a `CHECK` constraint and `approval_requests_checker_not_maker_update` is a `BEFORE UPDATE` trigger.
+2. **Middleware.** `actorFromRequest` requires a human user id, rejects the system automation principal as a checker, computes `isChecker` from `approval:check` and rejects equal/missing maker and checker ids.
+3. **Execution.** `pg-gov-exec` re-checks the checker domain role and maker ≠ checker before dispatching. It executes **27 subject families**, including commerce, finance, AML rule/case/screening, reporting rule/schema/binding, regulatory report, filing adapter, storage legal hold, gateway version, POS terminal, `WORKER_CONTROL`, `FEATURE_FLAG`, `CONFIG_DEFINITION_OVERRIDE`, `PLATFORM_SETTING` and `CASHOUT_REQUEST`.
 
-The approval endpoint additionally applies domain checks:
+System automation may draft but never check. The approval decision carries a version check so a stale approval cannot be applied after the underlying row changed.
 
-- An admin-assisted join request prepared by the same operator cannot be checked by that operator.
-- Merchant approvals restrict the checker role by payload domain via `merchantApprovalCheckerAllowed`.
-- Backup policy approvals require the daemon to be configured and are executed out of band by the backup route.
+### 3.6 Secrets and cryptographic material
 
-The executable subject coverage is uneven. `executeApprovalSubject` handles `AML_CASE`, `OPERATOR_CASE`, `ADJUSTMENT`, `REGULATORY_REPORT`, `REPORTING_RULE`, `AML_RULE`, `JOIN_REQUEST`, `MERCHANT`, `COMMISSION_PROFILE`, `VELOCITY_RULE`, `USER` and `GATEWAY_VERSION`. Any other subject type throws `409 NO_EXECUTABLE_SUBJECT`. `BACKUP_POLICY` is handled specially in the approve route. `APPLICATION` approvals are created by the merchant route but have no handler, so they remain `PENDING_REVIEW` and cannot be executed. Cash-out processing and some settings/commission/velocity writes execute under a single authority-holding actor rather than through the approval queue; see `01-core-back/01-api-surface.md` for the exact list.
+- **Vault.** AES-256-GCM with a random 12-byte IV and the key id as AAD. Key material comes from `KMS_MASTER_KEY` (raw/base64/`keyId:base64`/JSON map), optional `KMS_KEYS_JSON`, or a systemd `LoadCredential` file; per-key material is derived with HKDF-SHA256.
+- **Vault v2.** `VAULT_V2_WRITE_ENABLED=true` writes `v2:<keyId>:<version>:<iv>:<ciphertext||tag>` envelopes; `VAULT_V2_ACTIVE_VERSIONS` selects versions per key class, and `VAULT_V2_BOUND_AAD_ENABLED` advertises the row-bound contract where a caller uses `encrypt_secret_bound` with table/column/row AAD. Readers dual-read v1 and v2, so a rollout does not require a data rewrite. `pgctl ops vault-rewrap` is a documented dry-run stub until the rewrap loop is compiled; v1 remains readable.
+- **Write-only secrets.** Credential-set entries, webhook secrets, platform-setting secrets, SMTP/SMS/Google secrets and MFA destinations are sealed. No route returns a secret; verification returns a verdict. A settings export masks sealed values.
+- **Redaction.** Sensitive names, broad sensitive-name patterns, literal decrypted secrets (longest first), Luhn-valid PANs and PII keys (email, phone, msisdn, iban, account number, names, identity, national id, passport, dob, address) are redacted before logs. URLs are redacted for path tokens, link keys, attempt tokens and sensitive query values.
+- **PAN guard.** `security::pan` rejects PAN/CVV fields on the JSON body path used by handlers (`parse_json_body_for_path` → `400 PAN_NOT_ACCEPTED`) and redacts PAN-shaped values from errors and logs; no rail is allow-listed for card data. `guard_bytes` is the raw-body equivalent for upload/inbound handlers that call it.
+- **PII helpers.** `pg_crypto::pii` provides HMAC blind indexes and Libyan (`+218`) E.164 normalization for the `*_bidx`/`*_enc` column conventions.
+- **Audit anchor.** The daily anchor is a `pg_crypto::audit_anchor` HMAC record; when WORM is enabled it is published to object storage as a compliance-lock object with retention metadata and a no-overwrite rule.
 
-### 3.7 Secrets and cryptographic material
+### 3.7 SSRF and outbound hardening
 
-- The vault encrypts with AES-256-GCM, a random 12-byte IV and the key id as additional authenticated data. The payload is `keyId:iv:authTag:ciphertext` in base64 segments.
-- The master key resolution supports `KMS_MASTER_KEY` as a 32-byte value, a base64 32-byte value, a `keyId:base64key` value, or a JSON key map. `KMS_KEYS_JSON` can hold multiple direct 32-byte keys.
-- A non-32-byte master secret is SHA-256 hashed once; per-key material is derived with HKDF-SHA256 using the key id and the context `payment-gateway:vault:aes-256-gcm:v1`.
-- Redaction covers exact sensitive names (`password`, `secret`, `token`, `otp`, `cvv`, `pan`, `authorization`, `apikey`, `webhooksecret`, `clientsecret`, `privatekey`), a broad sensitive-name pattern, literal decrypted secrets (longest first), and Luhn-valid 12-19 digit sequences.
-- Credential sets store encrypted entries in `entriesCiphertext`; the API never returns a secret, only write/replace/verify operations.
-- KMS material is core-only. Edge services receive only their client certificate, key and CA. Deploy writes database and KMS values only to the core host.
+Outbound gateway and webhook calls run through `pg-egress`:
 
-`CryptoEngine` implements the signing side of the declarative crypto profiles: HMAC-SHA256/512, RSA-SHA256 and SHA-256, with UTF8/HEX/BASE64 key decoding and HEX_LOWER/HEX_UPPER/BASE64 output. Canonicalization modes include `MOAMALAT_SECURE_HASH`, `DPAY_WEBHOOK_VERIFY`, `PLUTU_CALLBACK_HASH`, `MYPAY_RAW_BODY`, `SORTED_KEY_VALUE_AMP`, `TIMESTAMP_DOT_RAW_BODY`, `SORTED_VALUES_HASH`, `TEMPLATE_STRING`, `JSON_CANONICAL` and `RAW_BODY`. Signature comparison is constant-time via SHA-256 hashing plus `timingSafeEqual`.
+- **HTTPS only**, except the explicitly scoped Fake Rails host.
+- **Host allowlist:** the final URL host must appear in the gateway version's `allowed_hosts`; an empty list fails closed (`HOST_ALLOWLIST_EMPTY`). Private/loopback/link-local literals are blocked unless the scoped Fake Rails relaxation is active.
+- **No userinfo, fragments, backslashes, encoded separators, traversal or control characters.**
+- **No redirects:** a 3xx is `GATEWAY_REDIRECT_BLOCKED`.
+- **Pinned DNS:** the host is resolved once; every returned address must be public; the executor connects to the pinned address, so a second DNS answer cannot redirect the request.
+- **Blocked ranges:** the full IPv4/IPv6 private, loopback, link-local, CGNAT, documentation, multicast, reserved, mapped/Teredo/6to4/NAT64 sets are rejected.
+- **Fake Rails exception:** only when `ALLOW_FAKE_RAILS_HOSTS=true`, the host is in `FAKE_RAILS_ALLOWED_HOSTS`, and the same host is in the gateway version's `allowed_hosts`. It is exact-host, never a CIDR.
+- **Caps:** response byte cap, JSON depth cap, XML DTD/entity rejection, per-step timeout, and one attempt for any step that moves money. Timeouts, resets and 5xx on a money step become `UNKNOWN`, not retries.
+- **Credentials:** gateway secrets are host-pinned; a token refresh is single-flight with jitter and the rotated token is persisted before the refresh resolves. Mutual-TLS gateway credentials are supported per credential set.
 
-### 3.8 SSRF and outbound hardening
+### 3.8 Inbound webhook verification
 
-Outbound gateway calls run through `StepExecutor` and/or `ApiConsumer`. Both enforce:
+The inbound flow:
 
-- **HTTPS only**, except for the explicitly scoped Fake Rails host.
-- **Host allowlist:** the final URL host must appear in the gateway version's `allowed_hosts`. An empty list fails closed (`HOST_ALLOWLIST_EMPTY`) unless `ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST=true`; private/loopback/link-local literals are blocked at compile time unless `allowPrivateHosts`.
-- **No userinfo, no fragments, no backslashes, no encoded path separators, no `.`/`..` traversal.**
-- **No control characters** in URLs, headers, query keys/values.
-- **No redirects:** fetch uses `redirect: "manual"` and a 3xx response becomes `GATEWAY_REDIRECT_BLOCKED`.
-- **DNS resolution guard:** for a hostname, every resolved address must be public. The blocked IPv4 ranges include `0.0.0.0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.0.2/24`, `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, multicast and reserved ranges. IPv6 blocks loopback, unspecified, IPv4-mapped/compatible, NAT64, discard, Teredo, 6to4, unique-local, link-local, multicast and documentation ranges.
-- **Fake Rails exception:** only when `ALLOW_FAKE_RAILS_HOSTS=true`, the host is in `FAKE_RAILS_ALLOWED_HOSTS`, and the same host is in the gateway version's `allowed_hosts`. The exception is exact-host, not a CIDR.
-- **Response cap:** default 2 MiB, enforced both by `Content-Length` and by streaming byte count.
-- **JSON depth cap:** 64 by default.
-- **XML DTD/entity block:** a response containing `<!DOCTYPE` or `<!ENTITY` is rejected.
-- **Timeouts:** per-step `timeout_ms` or the consumer timeout, implemented with `AbortController`.
-- **Retry boundary:** a `MOVES_MONEY` step always has one attempt. Timeouts, resets and 5xx on a money step become `UNKNOWN`, not retries. Non-money steps may retry according to the declarative policy.
+1. `checkout-edge` captures the raw bytes and a small forwardable header set.
+2. Core resolves the confirmation channel by path token, checks the gateway/environment and computes a dedupe key from the channel id and raw body.
+3. An `inbound_events` row is created/claimed; the callback verifier checks the source-IP allowlist, timestamp tolerance, correlation and the channel verification method.
+4. Signed methods are verified in constant time against every active secret version of the attempt's credential set (HMAC or RSA, six canonicalisation modes).
+5. `IP_ONLY`/`NONE_PLUS_INQUIRY` callbacks only mark `mustInquire`; the engine performs an inquiry before trusting the result.
+6. Evidence is built from the payload plus derived status/reference/amount/currency/environment; payload fields may not overwrite the derived money facts.
+7. The engine applies the trusted-success facts and posts the ledger only when status, reference, amount tolerance, currency and environment all match.
+8. The async v2 path uses a lease, a nonce replay window (`pg_crypto::inbound_auth`), signature verification and exponential backoff; a failed signature is `401` and is never retried as success.
 
-`ApiConsumer` also blocks authentication errors on safe pre-money steps by refreshing once and retrying, with a single-flight refresh promise. Refresh timers use ±10% jitter and are unref'd. The newer refresh token is persisted before the refresh promise resolves.
+### 3.9 Edge controls
 
-### 3.9 Webhook verification
+- `admin-edge` runs the LAN guard (`ADMIN_LAN_CIDRS`, `TRUSTED_PROXY_CIDRS`) on `/api/v1/admin` and refuses a non-private peer with `ADMIN_LAN_ONLY` before authentication.
+- Rate limits: admin auth 10/15 min, admin protected 600/60 s, admin upload 20/window, backup jobs 6/10 min; merchant auth 20/15 min, portal 300/60 s, external 120/60 s; checkout pay 120/60 s, inbound 600/60 s.
+- Uploads: admin 20 MiB, merchant 10 MiB, checkout inbound 1 MiB at the edge; core raw-body limit 25 MiB. Upload guards verify the session shape/expiry, a per-address limit and `Content-Length` before buffering; KYB uploads are checked by declared MIME and magic bytes in core, which stores the detected type.
+- Session cookies: `SESSION_COOKIE_MODE` and `SESSION_COOKIE_SECURE` are opt-in. In cookie mode the edge sets an `HttpOnly; SameSite=Strict` cookie and converts it back to a bearer header for core; unsafe methods require `x-pg-csrf: 1` (`CSRF_HEADER_REQUIRED`), and login/MFA are exempt.
+- Security headers: `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, CORP, `no-store`; HTTPS edges add HSTS and a restrictive `Permissions-Policy`.
+- CORS: admin/merchant emit no CORS headers unless `CORS_ALLOWED_ORIGINS` is set; checkout is same-origin by default. The bearer model and the reverse proxy are the real boundary.
+- Client IP: forwarded headers are honoured only from a trusted proxy; the edge always overwrites `x-real-client-ip` towards core.
 
-The inbound channel flow is:
+### 3.10 Daemon security
 
-1. Checkout edge captures the raw bytes and a small forwardable header set.
-2. Core resolves `ConfirmationChannel` by `pathToken`.
-3. Core checks the gateway code and the bound environment are enabled.
-4. Core computes a dedupe key from `channel.id` and the raw body, creates an `inbound_events` row, and correlates the attempt from the channel's selector.
-5. `PrismaCallbackVerifier` checks the source IP allowlist, timestamp tolerance (default 300 seconds), correlation, and the channel verification method.
-6. For `IP_ONLY` or `NONE_PLUS_INQUIRY`, the callback is accepted only as `mustInquire`; the engine then performs an inquiry before trusting the result.
-7. For signed methods, the signature is verified in constant time against every active secret version of the attempt's credential set.
-8. Evidence is built from the payload plus derived status/reference/amount/currency and the attempt environment; raw payload fields may not overwrite the derived status/amount/currency.
-9. The engine applies the trusted-success facts and posts the ledger only when status, reference, amount tolerance, currency and environment all match.
-
-The inbox stores `content-type` and `content-length` in `redactedHeadersJson`, not the full signature header set. The live request path verifies with the full request headers before responding, so the synchronous path is correct; the inbox worker's replay path has less header material. That is recorded as a gap for asynchronous replay.
-
-### 3.10 Edge controls
-
-- `admin-back` runs `enforceLanAccess` on `/api/v1/admin`, using `ADMIN_LAN_CIDRS` and trusted proxy CIDRs.
-- Admin auth has a 10-request/15-minute limiter; admin protected routes have a 600-request/60-second limiter.
-- Merchant auth has a 20-request/15-minute limiter; portal API 300/60s; external API 120/60s.
-- Checkout pay has 120/60s; inbound webhook has 600/60s.
-- Upload limits: admin 20 MiB, merchant 10 MiB, checkout inbound 1 MiB at the edge (`MAX_INBOUND_BODY_BYTES`); core raw-body limit is 25 MiB.
-- KYB uploads are checked by declared MIME and magic bytes in both the edge and core; core stores the detected type, not the declared one.
-- The admin edge's authority guard is advisory; core re-checks authorities.
-- CORS: admin-back and merchant-back emit no CORS headers unless `CORS_ALLOWED_ORIGINS` is set; checkout-back is permissive without credentials unless it is set. The source of truth for browser safety is the reverse proxy/CSP and the bearer-token model, not CORS.
+- **Object storage.** `object-storage-daemon-rs` terminates mTLS with the internal CA and authorizes the peer by CN or DNS SAN against `OBJECT_STORAGE_ALLOWED_CLIENT_CNS` (default `object-storage-client,backup-daemon,backup-client`). Objects are `pgos1` envelopes sealed with a DEK wrapped by the vault KEK; the daemon never sees the plaintext key. A production daemon refuses to start without all three TLS files.
+- **Backup.** `backup-daemon-rs` classifies the peer certificate into the control plane (`BACKUP_ALLOWED_CLIENT_CNS`, default `backup-client`) and the WAL plane (`BACKUP_WAL_CLIENT_CNS`, default `wal-archive-client`) before routing. The WAL endpoint accepts only `PUT /v1/wal/...`; policy changes require a second checker.
+- **Fake Rails.** Its control plane requires `x-fake-rails-control-token` when configured; the tester portal keeps its own JWT. Webhook targets are allow-listed at acceptance and send time and redirects are not followed.
 
 ## 4. Contracts and invariants
 
-1. **No plaintext core listener.** `core-back` only exposes the `tls.Server` created by `createHttpsServer`. Tests may call `createApp()` directly, but production startup does not.
+1. **No plaintext core listener in a deployed posture.** `core-rs` refuses production/non-loopback plain HTTP.
 2. **No edge database credentials.** Env isolation tests assert that `DATABASE_URL`, `KMS_MASTER_KEY` and other core-only variables are absent from edge plans.
-3. **Certificate identity is namespace identity.** A valid certificate from the internal CA is not enough; the CN must match the namespace.
-4. **Authorities come from core's database.** The edge may decode a JWT to hide a screen, but cannot grant access.
-5. **Maker-checker is never relaxed for automation.** `SYSTEM_AUTOMATION` may draft but may never check.
-6. **Money steps never auto-retry.** This is enforced in both `StepExecutor` and `ApiConsumer`.
-7. **Secrets are write-only.** No route returns a credential value; verification returns a verdict, not the secret.
-8. **Payload validation is repeated in core.** Edges validate for UX; core re-parses with Zod and enforces business invariants.
-9. **Client-supplied amount/currency is rejected on checkout.** The edge calls `assertNoMonetaryFields`; core reads the amount from the link.
+3. **Certificate identity is namespace identity.** A valid CA certificate is not enough; the CN must match the channel.
+4. **Authorities come from core's database.** The edge may decode a JWT to hide a screen but cannot grant access.
+5. **Maker-checker is never relaxed for automation.** System automation may draft but never check.
+6. **Money steps never auto-retry.** Enforced in `pg-flow-engine`/`pg-egress`.
+7. **Secrets are write-only.** No route returns a credential value.
+8. **Payload validation is repeated in core.** Edges validate for UX; core re-parses and enforces business invariants.
+9. **Client-supplied amounts/currencies are rejected on checkout.** The edge forbids monetary fields; core reads the amount from the link.
 10. **SSRF is default-deny.** The Fake Rails exception requires three simultaneous conditions and is exact-host.
+11. **Tenant rows fail closed.** An RLS-bound transaction without `app.tenant_id` sees no merchant rows.
 
 ## 5. Data / API / config / deployment surface
 
-### 5.1 Certificate inventory
+### 5.1 Certificate inventory (`pgctl pki`)
 
-| Certificate | Common name | Consumer | Purpose |
+| Certificate | Common name / SAN | Consumer | Purpose |
 | :--- | :--- | :--- | :--- |
-| `internal-ca.crt/key` | CA | Core server, all edges, backup daemon | Signs and verifies internal certificates |
-| `core-back.crt/key` | Server identity (SAN: core DNS/IPs) | `core-back` | TLS server |
-| `admin-back-client.crt/key` | `admin-back` | `admin-back` | mTLS client to core |
-| `merchant-back-client.crt/key` | `merchant-back` | `merchant-back` | mTLS client to core |
-| `checkout-back-client.crt/key` | `checkout-back` | `checkout-back` | mTLS client to core |
-| Backup daemon certificate/key | Daemon identity | `pg-backup-daemon` | mTLS server for core backup client |
-| Storage client certs | Storage roles | Generated by deploy | PostgreSQL/Redis mTLS where configured |
-| `object-storage-daemon.crt/key` | `object-storage-daemon.internal` | `pg-object-storage-daemon` | mTLS server for the shared vault |
-| `object-storage-client.crt/key` | `object-storage-client` | Core nodes and `pgbackup` | mTLS client to the shared vault |
+| `internal-ca` | CA | Core, edges, daemons | Signs and verifies internal certificates |
+| `core-back` | `core-back` (dev) / `core-back.internal` (prod), plus core IPs | `core-rs` | TLS server |
+| `admin-back-client` | `admin-back` | `admin-edge` | mTLS client to core |
+| `merchant-back-client` | `merchant-back` | `merchant-edge` | mTLS client to core |
+| `checkout-back-client` | `checkout-back` | `checkout-edge` | mTLS client to core |
+| `fake-rails` | Fake Rails host | Fake Rails vhost | TLS server for the tester portal |
+| `fake-rails-client` | `fake-rails-client` | core Sandbox control | Control-plane client |
+| `backup-daemon` | `backup-daemon.internal` | `backup-daemon-rs` | mTLS server |
+| `backup-client` | `backup-client` | core | Backup control client |
+| `backup-admin` | `backup-admin` | Policy-change client (add its CN to `BACKUP_ALLOWED_CLIENT_CNS`) | Backup policy client (S-SEC-09) |
+| `wal-archive-client` | `wal-archive-client` | PostgreSQL `archive_command` | WAL-only client |
+| `object-storage-daemon` | `object-storage-daemon.internal` | object daemon | mTLS server |
+| `object-storage-client` | `object-storage-client` | core, backup daemon | Vault client |
+| `pg-client`, `audit-db-client`, `log-db-client`, `redis-client` | storage roles | Reserved for verified storage mTLS | PostgreSQL/Redis client certificates |
+
+`pgctl pki` issues, renews, revokes and verifies the bundle, supports ECDSA rotation and a `--check-certs` inventory; `MTLS_RENEW_WITHIN_DAYS` re-issues leaves inside the window with the same CA.
 
 ### 5.2 Security env keys
 
-- `MTLS_CA_CERT_PATH`, `MTLS_SERVER_CERT_PATH`, `MTLS_SERVER_KEY_PATH` on core.
+- `MTLS_CA_CERT_PATH`, `MTLS_SERVER_CERT_PATH`, `MTLS_SERVER_KEY_PATH`, `MTLS_REQUIRED`, `MTLS_CRL_PATH`, `MTLS_RELOAD_SECONDS` on core.
 - `MTLS_CA_CERT_PATH`, `MTLS_CLIENT_CERT_PATH`, `MTLS_CLIENT_KEY_PATH` on edges.
-- `KMS_MASTER_KEY` (minimum 16 characters), optional `KMS_KEYS_JSON`.
-- `TRUST_PROXY` on core; `TRUSTED_PROXY_CIDRS` and `ADMIN_LAN_CIDRS` on the edges.
-- `BACKUP_DAEMON_CA_CERT_PATH`, `BACKUP_DAEMON_CLIENT_CERT_PATH`, `BACKUP_DAEMON_CLIENT_KEY_PATH`.
+- `KMS_MASTER_KEY`, optional `KMS_KEYS_JSON`; `SESSION_SIGNING_V2_ENABLED`, `SESSION_SIGNING_ED25519_SEED`, `SESSION_SIGNING_KEY_ID`, `SESSION_REFRESH_TOKENS_ENABLED`, `SESSION_REFRESH_TTL_SECONDS`; `VAULT_V2_WRITE_ENABLED`, `VAULT_V2_ACTIVE_VERSIONS`, `VAULT_V2_BOUND_AAD_ENABLED`.
+- `TRUST_PROXY` on core; `TRUSTED_PROXY_CIDRS`, `ADMIN_LAN_CIDRS` on the edges.
+- `SESSION_COOKIE_MODE`, `SESSION_COOKIE_SECURE`.
+- `BACKUP_DAEMON_*` and `OBJECT_STORAGE_*` certificate paths.
 - `ALLOW_FAKE_RAILS_HOSTS`, `FAKE_RAILS_ALLOWED_HOSTS`.
-- `ACCESS_TOKEN`-related fields live in the database, not env.
 
 ### 5.3 Security-relevant routes
 
-- Public within channel: `GET /internal/admin/health`, `GET /internal/merchant/health`, `GET /internal/checkout/health`, admin/merchant auth login and MFA routes, merchant registration/verify/accept-invitation, checkout pay/return/inbound.
-- Authenticated: all other merchant routes and all admin routes after `router.use(requireAuthentication)`.
-- Authorities: most admin business routes call `requireAuthorities`; backups and approvals are the most sensitive. The documented authenticated-only exceptions are the dashboard overview/export-audit, options and current-user academy progress/exams (the academy team view requires the `SECURITY_ADMIN` role).
-- Maker-checker: `POST /internal/admin/approvals/:id/approve`, `/reject`, plus proposal routes.
-- Raw body: `/internal/checkout/inbound*`, `/internal/merchant/onboarding/kyb-documents`, `/internal/admin/reconciliation/upload`, `/internal/admin/join-requests/:id/kyb-documents`.
+- Public within channel: `GET /internal/admin/health`, `GET /internal/merchant/health`, `GET /internal/checkout/health`, admin/merchant auth login/MFA/refresh/password-reset, merchant registration and invitation acceptance, checkout pay/return/inbound, `GET /internal/auth/jwks.json`.
+- Authenticated: all other merchant routes and all admin routes after the session guard.
+- Authorities: every business route policy names its accepted authorities; `Platform Setting`, backups, approvals, legal hold and staff management are the most sensitive.
+- Maker-checker: `POST /internal/admin/approvals/:id/approve`, `/reject`, `/extend` and the proposal routes.
+- Raw body: `/internal/checkout/inbound*`, `/internal/merchant/onboarding/kyb-documents`, `/internal/admin/reconciliation/upload`, `/internal/admin/join-requests/:id/kyb-documents`, object-storage uploads.
+- Tenant RLS: merchant tables listed in `pg_db::rls::TENANT_RLS_TABLES`.
 
 ## 6. Operational usage
 
 ### 6.1 Generate and rotate PKI
 
 ```bash
-cd core-back
-bun run generate-mtls-certs
+cd backend-rs
+cargo run -p pgctl -- pki dev --dir ../.local/certs      # local CA + leaves
+cargo run -p pgctl -- pki issue --config pgctl.toml      # deployment bundle
+cargo run -p pgctl -- pki verify --dir ../.local/certs    # expiry/chain inventory
 ```
 
-The script writes the CA, server and three client certificates under `core-back/certs/`. Deploy regenerates or rotates the same material per environment. A certificate rotation must keep the old client certificate valid until every edge node has switched, or a rolling restart will produce `CORE_TLS_ERROR` handshakes.
+A rotation must keep the old client certificate valid until every edge has switched, or a rolling restart produces TLS handshake failures. `MTLS_RELOAD_SECONDS` lets a running core pick up new material without a restart.
 
 ### 6.2 Verify channel isolation
 
 1. Use the admin client certificate against `/internal/merchant/...`; expect `403 FORBIDDEN_SERVICE_IDENTITY`.
-2. Use a certificate signed by a different CA; the TLS handshake must fail.
+2. Use a certificate signed by a different CA; the handshake must fail.
 3. Use no client certificate; the handshake must fail.
 4. Use an authorized certificate with no bearer where the route requires one; expect `401 AUTH_REQUIRED`.
+5. Use a `pg_test_` token on the Live plane; expect the sandbox-token-on-live error, and the reverse on the Sandbox plane.
 
 ### 6.3 Verify a `pg_live_` token
 
 1. Create a token in the merchant portal; the plaintext is returned once.
 2. Call `/api/v1/external/*` with `Authorization: Bearer pg_live_...`.
 3. If the token has an IP allowlist and the request comes from another address, expect `403 ACCESS_TOKEN_IP_NOT_ALLOWED`.
-4. Revoke with `DELETE /internal/merchant/tokens/:id`; the next call must return `401 ACCESS_TOKEN_REVOKED`.
+4. Revoke it; the next call must return the revoked-token error.
+5. Suspend the merchant; the next call must return `403 MERCHANT_NOT_ACTIVE`.
 
 ### 6.4 Emergency controls
 
-- Disable a user by setting `status` away from `ACTIVE`; the next session request is rejected because the user is re-read.
-- Revoke an API token with `revokedAt`; the next API request is rejected.
-- Suspend a merchant; checkout resolves the environment from merchant status, and active links become unavailable according to the link/state checks.
-- A suspected session compromise cannot be revoked per session; rotate `KMS_MASTER_KEY` or disable the user. Rotating the master key invalidates all sessions and makes existing vault ciphertext unreadable unless the old key is retained as a key id in `KMS_KEYS_JSON`.
+- Disable a user (`status` away from `ACTIVE`); the next session request is rejected because the user is re-read.
+- Revoke a session (logout) or rotate the signing key; `sessions_invalid_before` can invalidate older sessions for a user.
+- Revoke an API token (`revokedAt`); the next API request is rejected.
+- Suspend or close a merchant; token authentication refuses a non-ACTIVE merchant and checkout resolves the environment from the merchant status.
+- Rotate `KMS_MASTER_KEY` only with the old key retained in `KMS_KEYS_JSON`, or existing vault ciphertext becomes unreadable.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- TLS 1.3 mTLS server and clients with CA verification.
-- Channel-bound CN authorization for the three internal namespaces.
-- Database-backed authority checks on the admin namespace.
-- `pg_live_` revocation and optional IP allowlists.
-- Maker-checker at database, middleware and execution layers.
-- AES-256-GCM vault with per-key derivation, write-only secrets and multi-layer redaction.
-- SSRF guards in both `StepExecutor` and `ApiConsumer`, including scoped Fake Rails behavior.
-- Signed/IP/inquiry webhook verification with replay and environment checks.
-- Edge LAN guard, rate limits, upload signature checks and raw-body preservation.
+- TLS 1.3 mTLS server and clients with CA verification, CRLs and hot reload.
+- Channel-bound CN authorization for the three internal namespaces plus the Sandbox channel.
+- Database-backed authority checks on admin and merchant routes, closed catalogues and API-token scopes.
+- Session JWTs (HS256/EdDSA), JWKS, refresh families, revocation and per-route MFA re-checks.
+- Maker-checker at database, middleware and execution layers with 27 subject families.
+- AES-256-GCM vault with v2 envelopes, write-only secrets, PAN guard and multi-layer redaction.
+- Pinned-DNS SSRF guards in `pg-egress`, including the scoped Fake Rails exception.
+- Signed/IP/inquiry webhook verification with fail-closed async v2, replay windows and dedupe.
+- Edge LAN guard, rate limits, upload signature checks, raw-body preservation, session cookies/CSRF and strict headers.
+- Object-storage and backup daemon CN/SAN authorization and `pgos1` encryption.
 
 ### Partial
 
-- **Session lifecycle.** JWTs are stateless with a 12-hour TTL. There is no session table, no per-session revoke and no per-request MFA assertion. Disabling a user is the effective emergency stop.
-- **Merchant authorization.** Merchant routes scope by `merchantId` but do not enforce per-route authorities or token scopes. This is broader than the design.
-- **Approval execution.** Some subject types have no executable handler; `APPLICATION` is the clearest example. Some money-adjacent writes bypass the approval queue.
-- **Admin IP enforcement.** The CIDR check is at `admin-back`; a direct mTLS call that bypasses the edge is not IP-restricted.
-- **Backup/storage mTLS.** The backup control plane is mTLS-capable but the provisioner variable names are mismatched; storage certificates are not consumed by PostgreSQL/Redis.
-- **Inbound replay.** The inbox stores a reduced header set, which limits asynchronous signature replay.
+- **Tenant RLS.** Policies and the `with_tenant` unit-of-work helper exist for 15 tables, but most handlers do SQL scoping; RLS is defense-in-depth once a transaction opts in.
+- **PII blind indexes.** The schema columns and helpers exist; the runtime write paths do not fill them yet.
+- **Storage mTLS.** Client certificates are issued; runtime PostgreSQL/Redis connections do not require a verified client certificate.
+- **WORM retention.** Object-lock retention is advisory metadata plus a no-overwrite rule; the daemon cannot enforce S3 Object Lock.
+- **Raw-body PAN guard.** The helper exists; the raw upload/inbound routes do not call it.
+- **Sandbox continuity.** The Live-to-Sandbox session mirror is not ported.
 
 ### Missing / deferred
 
-- Google OIDC login (501).
-- A session-revocation list or token-version claim.
-- Per-endpoint merchant scopes and authority checks.
-- A universal approval handler for `APPLICATION`, `CASHOUT_REQUEST`, `GATEWAY`, `CREDENTIAL_SET`, `KYB_DOCUMENT`, `PLATFORM_SETTING` and similar subject types.
-- Hardware KMS/HSM integration; the current KMS is an environment master key or an injected `VaultKms` resolver.
+- Hardware HSM/cloud KMS adapters (the `KeyProvider` trait is the seam).
+- A universal step-up re-authentication flow beyond the MFA-at-login rule.
+- A verified PostgreSQL/Redis client-certificate posture.
 - Data-loss-prevention or outbound secret scanning beyond redaction.
-- Full gateway wire-log redaction pipeline; step logs are redacted, but no separate wire log database exists.
+- Live multi-host PKI rotation evidence (single-host deploys are recorded).
 
 ### Known bugs / risks
 
-- **Code gap:** `resolveSessionPrincipal` ignores the `mfa` claim, so MFA is a login gate, not a per-call assertion.
-- **Code gap:** the `x-real-client-ip` header is trusted by the API-token IP check without verifying that the peer is the edge. Core's private-only boundary is the compensating control.
-- **Code gap:** `requireMerchantScope` is dead code in production.
-- **Code gap:** `auth/me` in both admin and merchant routers returns a static platform name/version and is not behind the authentication middleware in the admin router (it is registered before `router.use(requireAuthentication)`).
-- **Documentation gap:** historical v5 §2.2 states that core checks revocation, MFA and IP allowlists on every call; the actual behavior is narrower, as above.
+- **Code risk:** the verified edge CN is not persisted in `http_access_logs`/`audit_outbox` (there is no column), so a forwarded-client-IP record cannot prove which edge forwarded the request.
+- **Code risk:** the sandbox session mirror gap means a Live-only staff user cannot use Sandbox Studio until a Sandbox user row exists.
+- **Operational risk:** rotating the master key without retaining the old key id makes existing ciphertext unreadable.
+- **Documentation gap:** historical claims that storage mTLS is enforced end to end and that every PII column is blind-indexed are wider than the code.
 
 ## 8. Verification and tests
 
-- `core-back/test/phase1-mtls-and-schema.test.ts` verifies the PKI material and schema.
-- `core-back/test/exhaustive/05-api-matrix/mtls-channel-isolation.test.ts` verifies the namespace/CN matrix.
-- `core-back/test/exhaustive/08-security-edge/stride-24-and-15-safeguards.test.ts` covers the STRIDE/safeguard catalog at the unit level.
-- `core-back/test/exhaustive/03-transforms-crypto/crypto-profiles-and-vault.test.ts` covers encryption, key derivation, canonicalization and redaction.
-- `core-back/test/fake-rails-allowlist.test.ts` covers the three-condition SSRF exception.
-- `core-back/test/runtime/raw-body.test.ts` covers opaque body preservation.
-- `admin-back/test/env-isolation.test.ts`, `merchant-back/test/env-isolation.test.ts` and `checkout-back/test/env-isolation.test.ts` assert the secret boundary.
-- `admin-back/test/mtls-client.test.ts`, `merchant-back/test/mtls-client.test.ts` and `checkout-back/test/mtls-client.test.ts` cover the client transport.
+- `backend-rs/crates/pg-mtls/src/lib.rs` and `test_pki.rs` cover the mTLS/CN matrix and certificate material.
+- `backend-rs/bins/core-rs/tests/**` and `backend-rs/crates/pg-http/src/policy.rs` cover channel/authn/authorities/MFA policy.
+- `backend-rs/crates/pg-crypto/tests/**` covers Vault v1/v2, canonicalisation, webhooks, PII helpers and the audit anchor.
+- `backend-rs/bins/admin-edge/src/http_tests.rs` covers the LAN guard and edge security behavior.
+- `backend-rs/bins/merchant-edge/tests/**` and `backend-rs/bins/checkout-edge/tests/**` cover mTLS, env isolation, zero-trust checkout, raw inbound and sandbox routing.
+- `backend-rs/bins/object-storage-daemon-rs/tests/**` covers mTLS CN/SAN authorization and `pgos1`.
+- `backend-rs/bins/backup-daemon-rs/tests/**` covers the control/WAL certificate planes and policy checks.
+- `backend-rs/bins/pgctl/src/pki/**` covers issuance, renewal, revocation and inventory.
 
-No test run was performed for this documentation change. Integration suites that need PostgreSQL/Redis or live certificates are environment-dependent.
+The finalization run executed the workspace suite against PostgreSQL 18 + Redis (5,301 passed / 3 skipped / 0 failed) plus the schema, route, golden-vector and migration gates. No separate external penetration test is recorded.
 
 ## 9. Source references
 
 ### Old design sections
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` §2.1 service roles, §2.2 mTLS transport, §12 safeguards and STRIDE.
-- `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §10.1 fourteen safeguards, §10.2 STRIDE register, §15.2–§15.4 roles and four-eyes.
+- `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §10.1 safeguards, §10.2 STRIDE register, §15.2–§15.4 roles and four-eyes.
 - `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §4.1 server/CN guard, §4.2 edge mTLS wrapper.
-- `design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md` §12 security.
+- `design/14-rust-port/05_security_v2.md`.
 
 ### Code paths
 
-- `core-back/index.ts` for TLS server configuration.
-- `core-back/api/middleware/mtlsGuard.ts` for CN binding.
-- `core-back/api/middleware/authDoubleCheck.ts` for bearer/session/API-token resolution.
-- `core-back/api/middleware/makerCheckerGuard.ts` for maker/checker guards.
-- `core-back/lib/auth/index.ts` for JWT/MFA derivation.
-- `core-back/engine/crypto/Vault.ts` and `CryptoEngine.ts` for encryption, signing and redaction.
-- `core-back/engine/apiConsumer/compileUrl.ts`, `ApiConsumer.ts`, `fakeRailsAllowlist.ts` for SSRF and outbound controls.
-- `core-back/engine/flow/StepExecutor.ts` for the step-level SSRF/retry controls.
-- `core-back/engine/runtime/callbackVerifier.ts` for webhook verification.
-- `admin-back/api/middleware/lanGuard.ts` and `authorityGuard.ts` for edge controls.
-- `scripts/generate-mtls-certs.ts` for local PKI.
+- `backend-rs/crates/pg-mtls/src/**` for TLS/CRL/reload.
+- `backend-rs/bins/core-rs/src/auth.rs`, `security/**` for authentication, MFA, PAN and transport checks.
+- `backend-rs/crates/pg-http/src/policy.rs` for route policies.
+- `backend-rs/crates/pg-domain-auth/src/**` for sessions, refresh families, API tokens and the authority catalogue.
+- `backend-rs/crates/pg-crypto/src/{vault,vault_v2,key_provider,pii,audit_anchor,inbound_auth,redact}.rs` for secrets and anchors.
+- `backend-rs/crates/pg-egress/src/**` for SSRF/egress.
+- `backend-rs/crates/pg-edge/src/{client_ip,session_cookie,security,limits,upload}.rs` for edge controls.
+- `backend-rs/crates/pg-db/src/{rls,uow}.rs` for tenant isolation.
+- `backend-rs/bins/pgctl/src/pki/**` for the certificate bundle.
 
 ### Generated appendices
 
-- `project-design/appendices/stale-claims-register.md` (SC-025, SC-026, SC-027)
+- `project-design/appendices/stale-claims-register.md`
 - `project-design/appendices/env-and-config-matrix.md`
 - `project-design/appendices/api-route-matrix.md`
 
 ## 10. Change history
 
-- 2026-11-03: Initial canonical security part written against `5a24f6f+working-tree`; records actual MFA/revocation/IP enforcement and the merchant authorization gap.
-
-## 11. Security hardening (2026-11-05)
-
-### Authentication and authorization (core)
-- MFA challenges are `mfa_challenges` rows (opaque UUID, HMAC-stored code, single-use, channel-bound, 5 guesses then a 15-minute cool-down, 5-minute expiry). Login throttles (per identifier, per IP, MFA per IP) use the shared auth state (`core-back/lib/auth/sharedState.ts`): Redis when `REDIS_URL` is set (shared by every core instance), otherwise, or when a Redis call fails, per-process memory; the DB attempt counter on `mfa_challenges` is the durable guarantee (GAP-027).
-- Principal separation: staff and merchant principals cannot cross routers (`STAFF_PRINCIPAL_REQUIRED`, `MERCHANT_PRINCIPAL_REQUIRED`); API tokens may only call `/external/*`. Merchant authority catalogue, escalation guards and token expiry are described in the core API part.
-- Authorities remain enforced by core. The edge guard is advisory but now deny-by-default. `*` is honoured at the edge only because core re-verifies; the edge cannot verify signatures because the key lives in core.
-
-### Edge client IP and headers
-- `TRUSTED_PROXY_CIDRS` defaults to loopback only (`127.0.0.0/8,::1/128`; deploy sets `127.0.0.1/32,::1/128` plus the node's own private address, `<NODE_PRIVATE_IP>/32`, because nginx proxies to the address the backend binds to; with loopback only, `x-real-ip` was ignored on a multi-host deploy and every client looked like the nginx host). `resolveClientIp` honours forwarded headers only from trusted peers and requires a single valid IP (`x-real-ip` preferred, `x-real-client-ip` fallback). The edge always overwrites `x-real-client-ip` towards core.
-- Hand-written security headers on all edges: `nosniff`, `no-referrer`, `X-Frame-Options`, `frame-ancestors 'none'`, CORP, default `no-store`.
-- Redaction now covers PII keys (email, phone, msisdn, iban, account number, names, identity, national id, passport, dob, address). `redactUrl` masks sensitive query values and path tokens (inbound path tokens, link keys, attempt tokens, `/logs/` ids, `/external/links/` keys).
-- Limiters key on the resolved client IP, with an extra per-account limiter on admin login/MFA and merchant auth POSTs. Window envs: `AUTH_RATE_LIMIT_WINDOW_MS`, `ADMIN_RATE_LIMIT_WINDOW_MS`, `API_RATE_LIMIT_WINDOW_MS`, `EXTERNAL_RATE_LIMIT_WINDOW_MS`, `PAY_RATE_LIMIT_WINDOW_MS`, `INBOUND_RATE_LIMIT_WINDOW_MS`.
-- Ops note: cross-origin development frontends need `CORS_ALLOWED_ORIGINS`.
-
-### Outbound and inbound engine controls
-See the core engine part: empty `allowed_hosts` fails closed, unkeyed SHA256 webhooks are rejected, timestamp requirements and capped unverified inbound storage.
-
-### Still open
-Fake Rails tester tokens stay in localStorage (GAP-019 residual); httpOnly cookies are opt-in (`SESSION_COOKIE_MODE`, default off); throttle and revoke state degrade to per-process memory without Redis (GAP-027 residual); the core-back PAN guard (GAP-026 residual). The `x-real-client-ip` trust in core still depends on the private mTLS boundary.
-
-## Gap resolutions (2026-11-05)
-
-- **Session identity, revocation and per-channel audience (GAP-019, GAP-020; RESOLVED).** `signSession(claims, channel)` mints HS256 tokens with a unique `jti` and the audience of the channel: `admin` -> `payment-gateway-admin`, `merchant` -> `payment-gateway-merchant`, `checkout` -> `payment-gateway-checkout` (`SESSION_AUDIENCES`). `verifySessionToken(token, channel?)` accepts any of the three audiences, or exactly the given channel, and exposes `jti`, `exp` and `channel` on `SessionClaims`. Because the audience changed, **sessions issued before this deploy (audience `payment-gateway-edge`) are rejected and every admin and merchant user must sign in again.** Revocation: `POST /internal/{admin,merchant}/auth/logout` calls `revokePrincipalSession`, which stores `revoked:<jti>` in the shared auth state until the token's own expiry (`core-back/lib/auth/revocation.ts`, 12 h bound), and `resolveSessionPrincipal` refuses revoked sessions. The edges proxy `POST /api/v1/admin/auth/logout` and the merchant equivalent; `admin-front` calls the admin logout best effort from its user store and always clears the local session.
-- **Optional httpOnly session cookie (GAP-019).** `SESSION_COOKIE_MODE` (`true`/`false`, default `false`) and `SESSION_COOKIE_SECURE` (default `true`; set `false` only for plain-HTTP local development) are validated in the admin-back and merchant-back env. In cookie mode login/MFA responses set the token as an `HttpOnly; SameSite=Strict` cookie (`pg_admin_session` path `/api/v1/admin`, `pg_merchant_session` path `/api/v1/merchant`, 12 h, `Secure` unless disabled) and the body carries `sessionCookie: true` instead of `token`; the edge turns the cookie back into the `Authorization: Bearer` header it forwards to core when the caller sent none, so core verifies the same JWT. Cookie-authenticated unsafe methods must carry the `x-pg-csrf: 1` header (`403 CSRF_HEADER_REQUIRED`). The cookie is ignored entirely when the mode is off, and login/MFA are exempt from the CSRF conversion so a stale cookie cannot block a new sign-in. The fronts keep a non-secret `cookie-session` sentinel (`utils/security/sessionToken.ts`) and send the CSRF header instead of a bearer token. Bearer headers keep working unchanged in both modes. The mode is off by default; enabling it needs HTTPS (or `SESSION_COOKIE_SECURE=false` locally). The frontend logout revoke call has a 5-second timeout and clears the local session regardless.
-- **Shared throttle state (GAP-027).** `core-back/lib/auth/sharedState.ts` exposes an `AuthStateStore` (`incrWindow`, `setFlag`, `flagRemainingMs`, `del`, `clear`) backed by Redis when `REDIS_URL` is configured and by a bounded in-memory store (20,000 entries, oldest half dropped under a key flood) otherwise or when a Redis call fails. Login, MFA and the revoke list use it; keys are hashed, never a clear identifier. The policy is availability over strictness: login keeps working during a Redis outage.
-- **PCI scope (GAP-026, partially resolved).** `deploy/docs/pci-scope.md` is the normative scope statement: the gateway is out of PCI DSS cardholder-data scope by design (no PAN, CVV/CVC, PIN or track data is received, processed, stored or logged; only opaque processor tokens, statuses and at most last four digits plus brand). `deploy/lib/configSchema.ts` `panRailGuardProblems` makes `loadDeployConfig` reject any `deploy.env` key naming a PAN/CVV/card-number rail and any value holding a Luhn-valid 13-19 digit token. **Still open:** the core-back guard (rejecting PAN-capable rails at registration and PAN-shaped request fields, and redacting PAN-shaped log strings) is not implemented.
-- **Still open.** GAP-023 (operator-supplied SHA256 values) and GAP-025 (real malware scanner).
-
-## Remediation round 2 (2026-11-08): account lockout, staff invitation, uploads, revocation durability
-
-- **Login throttle (GAP-053).** The lock is keyed on `identifier|ip` (`LOGIN_PAIR_POLICY`: 5 failures / 15 min, 15 min lock) with a much larger identifier-only ceiling (`LOGIN_IDENTIFIER_POLICY`: 50 failures). An anonymous caller can no longer lock a known account for its real user from another address; a successful login clears the pair bucket (`recordLoginSuccess(identifier, ip)`). The admin and merchant edges mirror this with `createAccountLimiters(accountOf)` (`{ perAddress, ceiling }`, failures-only counting via `skipSuccessfulRequests`) in `lib/authLimiters.ts`.
-- **Staff creation (GAP-052).** A maker no longer chooses a staff member's password or phone. `POST /internal/admin/users` creates an `INVITED` user; the invitee sets their own password and phone through a single-use, vault-sealed invitation token (`POST /internal/admin/auth/accept-invitation`, public and rate-limited). The `status: ACTIVE` approval is refused until the invitation is completed, and the checker context shows the masked phone and the invitation state.
-- **Uploads (GAP-054).** Both edges verify the session shape and expiry and apply a per-address limiter and a `Content-Length` pre-check before multer buffers a byte (`uploadGuards`; admin limit `UPLOAD_RATE_LIMIT_MAX`, default 20 per window).
-- **Revocation durability (GAP-058).** A revoked session is written atomically to Redis (`SET ... PX`) and to the `session_revocations` table, so a Redis eviction or restart cannot resurrect it; the lookup falls back to the table. See `core.data` section 13.
-
-## v38 execution-plane security (2026-11-13)
-
-API tokens are bound to a plane: `pg_live_*` is refused on SANDBOX with `401 LIVE_TOKEN_ON_SANDBOX_PLANE` and `pg_test_*` is refused on LIVE with `401 SANDBOX_TOKEN_ON_LIVE_PLANE`; core also compares the token row's `env`. A session minted by Live is accepted on the Sandbox core only after the signed claims are mirrored into the sandbox database (merchant envelope and user with the signed authorities); authorities never come from a header. The edge-to-core channel remains mTLS with the existing per-role client certificates; the sandbox pool uses the same client material but a separate URL set.
-
-## Review of 2026-11-16, second pass
-
-Done on top of `7cc40cf` (the remediation described above), after re-reading the object-storage and sandbox code that came with `master`.
-
-- **Download file names.** Six download routes put a user-supplied file name straight into `Content-Disposition` (KYB document view, AML case evidence, admin and merchant dispute attachments, asset download, reconciliation statement). HTTP header values are Latin-1, so `response.setHeader` threw `ERR_INVALID_CHAR` for any name with a character above U+00FF: a file with an Arabic name could not be downloaded (500), and the "viewed" audit row had already been written. `lib/contentDisposition.ts` builds the value for every such route: a printable-ASCII `filename` fallback (quotes, backslashes, control characters and path separators removed, so the name can neither leave the quoted string nor start a header) plus `filename*=UTF-8''...` (RFC 6266 / RFC 5987) carrying the real name. Fixed, generated names (`report-<id>.docx`, `statement-<month>.csv`) stay hand-written.
-- **Sandbox control routes enforce merchant authorities.** `/internal/sandbox/*` checked only that the caller was signed in and that the process was the SANDBOX plane. Any merchant user, a read-only one included, could wipe the merchant's sandbox (`POST /merchant/reset`), set wallet balances, post sandbox refunds and disputes, and obtain a `pg_test_` API token from `POST /merchant/seed-demo` without `token:manage`. A router-level guard (`assertSandboxControlAccess`) now requires a merchant read grant (`merchant:read`, `merchant:write`, `payment:read` or `link:read`) for a read and `merchant:write` for anything else; staff principals keep the routes' own checks. Still open: the demo seeder issues its token to a holder of `merchant:write`, not specifically `token:manage`.
-- **KYB document view.** Core's own response now carries `Content-Security-Policy: sandbox; default-src 'none'`, as the admin edge already set, so an uploaded document cannot run script for any other caller of core.
-- **Read and found sound:** the edge path guard (`assertCorePath`: no traversal, channel prefix) with core's certificate-to-channel binding (`requireEdgeIdentity`), so the sandbox proxies cannot be steered to another channel; the plane boot gate and `system_execution_plane` (the migration stamps `LIVE` by default); the attachment download headers (`attachment`, `nosniff`, sandbox CSP); the admin object-storage projections.
-- **Not reviewed in depth:** the object-storage SDK internals (GC against bind and legal hold, AAD binding, KEK rewrap) and the Fake Rails control client.
-
-## Admin MFA resend (2026-11-23)
-
-`POST /internal/admin/auth/mfa/resend` (admin edge `POST /api/v1/admin/auth/mfa/resend`) accepts only an opaque `challengeId` UUID. It requires a live, unconsumed, unexpired `ADMIN` challenge whose user is `ACTIVE`, `mfaRequired`, back-office, and issues a fresh challenge under a per-user row lock. The old challenge is superseded and its queued `LOGIN_MFA` notification is set to `SUPPRESSED`, so a late SMS cannot deliver the old code after the new one. Issuance keeps the existing 5-per-15-minute window, 5-minute TTL and 5-attempt/15-minute lock. Core writes `ADMIN_MFA_CHALLENGE_RESENT` with the old/new challenge IDs and request IP (never the code or phone). Invalid/consumed/expired challenges are counted by the shared MFA IP throttle. The client shows a 30-second resend cooldown and restarts it on failure.
-
-## Second-pass access-control corrections (2026-11-25)
-
-- **API-token status gate.** `resolveApiTokenPrincipal` now loads the token's merchant and refuses a merchant that is not `ACTIVE` with `403 MERCHANT_NOT_ACTIVE`. A suspended or closed merchant's existing token can no longer read or write.
-- **Closure revocation.** `executeMerchantLifecycle` revokes every unrevoked `access_token` row for the merchant inside the close transaction.
-- **AML authority vocabulary.** Confidential AML access accepts `COMPLIANCE`/`MLRO` or `aml:read`/`aml:write`; the AML operator-case visibility check now uses the same helper instead of a separate `aml.read_confidential` test. The admin route table accepts the raw and projected names.
-- **Default roles.** `SECURITY_ADMIN` now seeds `credential:read`, `settings:read` and `settings:write`; `FINANCE` seeds `reconciliation:read/write` and `velocity:read/write`. Credential-set reads also accept the write authorities for existing users.
-
-## Evolution Security v2 (2026-12-01)
-
-- **Ed25519 sessions & refresh rotation (`E-SEC-01`, `E-SEC-02`):** `pg_domain_auth::session_v2` adds Ed25519 (`EdDSA`) session key pairs, JWKS (`JsonWebKeySet`), dual-accept HS256+EdDSA verifier, lifecycle policy checks, and `RefreshFamilyState` rotation with reuse detection and device fingerprint hashing, backed by `session_signing_keys` and `refresh_token_families` tables.
-- **Envelope KMS & Vault v2 (`E-SEC-03`):** `pg_crypto::{key_provider, vault_v2}` provides the `KeyProvider` trait (`LocalEnvelopeKeyProvider`) and `VaultV2` `v2:<keyId>:<keyVersion>:<iv>:<ct||tag>` envelope encryption with row/column AAD binding and dual-read v1/v2 decryption.
-- **API Token v2 (`E-SEC-04`):** `pg_domain_auth::api_token` adds `ApiTokenV2` (`pg_<plane>_<publicId>_<secret>`), HMAC secret verification, and `API_TOKEN_V2_SCOPE_CATALOGUE` validation.
-- **PII blind indexes & E.164 normalization (`E-SEC-05`):** `pg_crypto::pii` provides HMAC blind indexes and Libya (`+218`) E.164 normalization matching migration `*_bidx` / `*_enc` columns.
-- **Rate limiter, inbound fail-closed & strict headers (`E-SEC-07`..`E-SEC-10`, `E-OPS-01`):** `pg_redis::sliding_window` provides Redis Lua sliding-window rate limiting (`GlobalRateLimiter`); `pg_crypto::inbound_auth` provides fail-closed inbound webhook verification and `ReplayNonceWindow`; `pg_crypto::audit_anchor` produces WORM `AuditChainAnchorRecord` payloads; `pg_http::security` exposes strict `Permissions-Policy` / HSTS headers; `pg_http::trace` and `pg_upstream::headers` propagate W3C `traceparent` headers.
-- **PostgreSQL 18 tenant RLS (`E-DB-02`):** `pg_db::rls` (`apply_merchant_tenant_context` / `find_tables_missing_tenant_rls`) and `UowOptions::with_tenant` enforce `pgw_tenant_isolation` across 15 tenant tables under non-superuser roles.
+- 2026-11-03: Initial canonical security part written against `5a24f6f+working-tree`.
+- 2026-11-05: Security hardening (MFA challenges, principal separation, cookie mode, shared throttles, PCI scope).
+- 2026-11-08: Lockout, staff invitation, upload guards, durable revocations.
+- 2026-11-16/25: Route-health hardening, sandbox control authorities, AML vocabulary, close-merchant revocation.
+- 2026-12-01: Evolution Security v2 (Ed25519 sessions, refresh families, Vault v2, API Tokens v2, PII helpers, WORM anchor, inbound fail-closed, sliding-window limiter, RLS).
+- 2026-12-02: Rewritten for the completed Rust/ntex implementation (rustls mTLS, CRL/hot reload, per-route MFA, 27 approval subjects, 653 routes).

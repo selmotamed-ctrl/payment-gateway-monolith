@@ -505,6 +505,7 @@ enum Bind {
     Text(String),
     Bool(bool),
     Uuid(Uuid),
+    Timestamp(chrono::DateTime<chrono::Utc>),
 }
 
 impl Bind {
@@ -532,10 +533,12 @@ pub async fn objects(state: &AppState, request: &HttpRequest) -> Result<Value, A
             "search",
             "sortKey",
             "sortDirection",
+            "cursor",
         ],
     )?;
     let page = coerce_int(params.get("page"), 1, 1, i64::MAX, "page")?;
     let page_size = coerce_int(params.get("pageSize"), 25, 1, 200, "pageSize")?;
+    let cursor = decode_cursor_param(&params)?;
     let namespace = enum_param(&params, "namespace", NAMESPACES)?;
     let status = enum_param(&params, "status", STATUSES)?;
     let bucket = enum_param(&params, "bucket", BUCKETS)?;
@@ -577,6 +580,13 @@ pub async fn objects(state: &AppState, request: &HttpRequest) -> Result<Value, A
     .unwrap_or_else(|| "createdAt".to_owned());
     let sort_direction = enum_param(&params, "sortDirection", &["asc", "desc"])?
         .unwrap_or_else(|| "desc".to_owned());
+    if cursor.is_some() && sort_key != "createdAt" {
+        return Err(invalid_body(
+            &["query", "cursor"],
+            "invalid_string",
+            "Cursor pagination is only available with sortKey=createdAt",
+        ));
+    }
 
     let mut clauses: Vec<String> = Vec::new();
     let mut binds: Vec<Bind> = Vec::new();
@@ -644,38 +654,72 @@ pub async fn objects(state: &AppState, request: &HttpRequest) -> Result<Value, A
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
+    let count_binds_len = binds.len();
+    // Keyset pagination is offered on the default `createdAt` order only (`created_at, id`).
+    let keyset_order = sort_key == "createdAt";
+    let direction_sql = if sort_direction == "asc" {
+        "ASC"
+    } else {
+        "DESC"
+    };
+    let mut page_where = where_sql.clone();
+    let cursor_applied = keyset_order && cursor.is_some();
+    if let (true, Some((ts, id))) = (keyset_order, cursor) {
+        let ts_placeholder = Bind::Timestamp(ts).push(&mut binds);
+        let id_placeholder = Bind::Uuid(id).push(&mut binds);
+        let comparator = if sort_direction == "asc" { ">" } else { "<" };
+        let clause = format!(
+            "(created_at, id) {comparator} ({ts_placeholder}::timestamptz, {id_placeholder})"
+        );
+        page_where = if page_where.is_empty() {
+            format!(" WHERE {clause}")
+        } else {
+            format!("{page_where} AND {clause}")
+        };
+    }
     let limit = Bind::Text(String::new());
     let limit_placeholder = limit.push(&mut binds);
     let offset_placeholder = Bind::Text(String::new()).push(&mut binds);
     let sql = format!(
-        "SELECT {OBJECT_SELECT} FROM storage_objects{where_sql} ORDER BY {} {} LIMIT {limit_placeholder} OFFSET {offset_placeholder}",
+        "SELECT {OBJECT_SELECT} FROM storage_objects{page_where} ORDER BY {} {direction_sql}, id {direction_sql} LIMIT {limit_placeholder} OFFSET {offset_placeholder}",
         object_sort_column(&sort_key),
-        if sort_direction == "asc" { "ASC" } else { "DESC" },
     );
     // The two pagination binds are integers, not text; bind them separately.
     let binds_where_len = binds.len().saturating_sub(2);
+    let offset = if cursor_applied {
+        0
+    } else {
+        (page - 1).saturating_mul(page_size)
+    };
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
     for bind in &binds[..binds_where_len] {
         query = match bind {
             Bind::Text(value) => query.bind(value.as_str()),
             Bind::Bool(value) => query.bind(*value),
             Bind::Uuid(value) => query.bind(*value),
+            Bind::Timestamp(value) => query.bind(*value),
         };
     }
     let rows = query
         .bind(page_size)
-        .bind((page - 1).saturating_mul(page_size))
+        .bind(offset)
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
+    let next_cursor = if keyset_order && i64::try_from(rows.len()).unwrap_or(0) >= page_size {
+        rows.last().and_then(|row| encode_cursor(row, "created_at"))
+    } else {
+        None
+    };
     let count_sql = format!("SELECT count(*)::bigint FROM storage_objects{where_sql}");
     let total: i64 = {
         let mut query = sqlx::query(sqlx::AssertSqlSafe(count_sql.as_str()));
-        for bind in &binds[..binds_where_len] {
+        for bind in &binds[..count_binds_len] {
             query = match bind {
                 Bind::Text(value) => query.bind(value.as_str()),
                 Bind::Bool(value) => query.bind(*value),
                 Bind::Uuid(value) => query.bind(*value),
+                Bind::Timestamp(value) => query.bind(*value),
             };
         }
         query
@@ -735,7 +779,43 @@ pub async fn objects(state: &AppState, request: &HttpRequest) -> Result<Value, A
         "total": total,
         "page": page,
         "pageSize": page_size,
+        "nextCursor": next_cursor,
     }))
+}
+
+/// Opaque keyset cursor: base64url of `<timestamp>|<uuid>` taken from the last page row.
+fn encode_cursor(row: &sqlx::postgres::PgRow, ts_column: &str) -> Option<String> {
+    use base64::Engine as _;
+    let ts: chrono::DateTime<chrono::Utc> = row.try_get(ts_column).ok()?;
+    let id: Uuid = row.try_get("id").ok()?;
+    let raw = format!(
+        "{}|{id}",
+        ts.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    );
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_bytes()))
+}
+
+fn decode_cursor_param(
+    params: &Params,
+) -> Result<Option<(chrono::DateTime<chrono::Utc>, Uuid)>, ApiError> {
+    use base64::Engine as _;
+    let Some(token) = params.string("cursor") else {
+        return Ok(None);
+    };
+    let invalid = || invalid_body(&["query", "cursor"], "invalid_string", "Invalid cursor");
+    if token.len() > 256 {
+        return Err(invalid());
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token.as_bytes())
+        .map_err(|_| invalid())?;
+    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+    let (ts, id) = text.split_once('|').ok_or_else(invalid)?;
+    let ts = chrono::DateTime::parse_from_rfc3339(ts)
+        .map_err(|_| invalid())?
+        .with_timezone(&chrono::Utc);
+    let id = Uuid::parse_str(id).map_err(|_| invalid())?;
+    Ok(Some((ts, id)))
 }
 
 type BTreeObjectLocks = std::collections::BTreeMap<Uuid, Vec<Value>>;
@@ -795,11 +875,12 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
     check_keys(
         &params,
         &[
-            "page", "pageSize", "allowed", "action", "objectId", "search",
+            "page", "pageSize", "allowed", "action", "objectId", "search", "cursor",
         ],
     )?;
     let page = coerce_int(params.get("page"), 1, 1, i64::MAX, "page")?;
     let page_size = coerce_int(params.get("pageSize"), 50, 1, 200, "pageSize")?;
+    let cursor = decode_cursor_param(&params)?;
     let allowed = enum_param(&params, "allowed", &["true", "false"])?;
     let object_id = match params.string("objectId") {
         Some(raw) => Some(require_uuid(&raw, "objectId")?),
@@ -848,6 +929,20 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
+    let count_binds_len = binds.len();
+    let cursor_applied = cursor.is_some();
+    let mut page_where = where_sql.clone();
+    if let Some((ts, id)) = cursor {
+        let ts_placeholder = Bind::Timestamp(ts).push(&mut binds);
+        let id_placeholder = Bind::Uuid(id).push(&mut binds);
+        let clause =
+            format!("(l.occurred_at, l.id) < ({ts_placeholder}::timestamptz, {id_placeholder})");
+        page_where = if page_where.is_empty() {
+            format!(" WHERE {clause}")
+        } else {
+            format!("{page_where} AND {clause}")
+        };
+    }
     let limit_placeholder = Bind::Text(String::new()).push(&mut binds);
     let offset_placeholder = Bind::Text(String::new()).push(&mut binds);
     let binds_where_len = binds.len().saturating_sub(2);
@@ -860,7 +955,7 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
                 o.id AS related_id, o.namespace::text AS related_namespace,
                 o.storage_key AS related_storage_key, o.detected_mime_type AS related_mime_type
            FROM storage_object_access_logs l
-           JOIN storage_objects o ON o.id = l.object_id{where_sql}
+           JOIN storage_objects o ON o.id = l.object_id{page_where}
           ORDER BY l.occurred_at DESC, l.id DESC
           LIMIT {limit_placeholder} OFFSET {offset_placeholder}"
     );
@@ -870,22 +965,35 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
             Bind::Text(value) => query.bind(value.as_str()),
             Bind::Bool(value) => query.bind(*value),
             Bind::Uuid(value) => query.bind(*value),
+            Bind::Timestamp(value) => query.bind(*value),
         };
     }
+    let offset = if cursor_applied {
+        0
+    } else {
+        (page - 1).saturating_mul(page_size)
+    };
     let rows = query
         .bind(page_size)
-        .bind((page - 1).saturating_mul(page_size))
+        .bind(offset)
         .fetch_all(&state.pools.main)
         .await
         .map_err(crate::routes::common::database_error)?;
+    let next_cursor = if i64::try_from(rows.len()).unwrap_or(0) >= page_size {
+        rows.last()
+            .and_then(|row| encode_cursor(row, "occurred_at"))
+    } else {
+        None
+    };
     let count_sql = format!("SELECT count(*)::bigint FROM storage_object_access_logs l{where_sql}");
     let total: i64 = {
         let mut query = sqlx::query(sqlx::AssertSqlSafe(count_sql.as_str()));
-        for bind in &binds[..binds_where_len] {
+        for bind in &binds[..count_binds_len] {
             query = match bind {
                 Bind::Text(value) => query.bind(value.as_str()),
                 Bind::Bool(value) => query.bind(*value),
                 Bind::Uuid(value) => query.bind(*value),
+                Bind::Timestamp(value) => query.bind(*value),
             };
         }
         query
@@ -928,6 +1036,7 @@ pub async fn access_logs(state: &AppState, request: &HttpRequest) -> Result<Valu
         "total": total,
         "page": page,
         "pageSize": page_size,
+        "nextCursor": next_cursor,
     }))
 }
 

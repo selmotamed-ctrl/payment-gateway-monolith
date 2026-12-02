@@ -3009,7 +3009,7 @@
     "refs": [
       "b12-12"
     ],
-    "stem": "What happens if an operator configures two `CORE_NODES` in `deploy.env` and leaves `OBJECT_STORAGE_NODE` empty?",
+    "stem": "What happens if an operator configures two `CORE_NODES` in `pgctl.toml` and leaves `OBJECT_STORAGE_NODE` empty?",
     "options": [
       {
         "id": "o1",
@@ -3059,5 +3059,425 @@
       }
     ],
     "why": "Stamping compliance retention before AV scanning would make malware undeletable; retention is stamped at promotion time."
+  },
+  {
+    "id": "c-l-m11-1-1",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 1,
+    "critical": false,
+    "lesson": "l-m11-1",
+    "refs": [
+      "b14-01"
+    ],
+    "stem": "A collection-time ceiling is 24 hours at platform scope, 12 hours at merchant scope and 6 hours at application scope. A checkout on that application starts. Which value applies?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "6 hours, because the application scope is the most specific effective value.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "12 hours, because the merchant owns the application.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "24 hours, because the platform default is the base value.",
+        "correct": false
+      }
+    ],
+    "why": "Resolution walks APPLICATION, MERCHANT, RAIL, GATEWAY, JURISDICTION and PLATFORM and takes the first effective version, so the application value wins."
+  },
+  {
+    "id": "c-l-m11-1-2",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-1",
+    "refs": [
+      "b14-01"
+    ],
+    "stem": "An operator uses **Rollback** on a configuration key. What does the system do?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "Writes the old value as a new version and audits it; the history is not deleted.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "Deletes every version after the selected one.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "Restores the database from the last backup.",
+        "correct": false
+      }
+    ],
+    "why": "Configuration versions are immutable; rollback copies the selected value forward as a new version and publishes the invalidation topic."
+  },
+  {
+    "id": "c-l-m11-2-1",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-2",
+    "refs": [
+      "b14-02"
+    ],
+    "stem": "A flag is enabled, the plane matches, merchant M-200 is on the deny list and also inside the percentage bucket. What is the result for M-200?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "Off (`merchant_denied`), because the deny list is checked before the percentage.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "On (`percentage_in`), because the bucket matched.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "On (`default_on`), because the flag is enabled.",
+        "correct": false
+      }
+    ],
+    "why": "The evaluation order is disabled, window, plane, denied merchant, allowed merchant, percentage, default on. Deny wins before the rollout."
+  },
+  {
+    "id": "c-l-m11-2-2",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-2",
+    "refs": [
+      "b14-02"
+    ],
+    "stem": "A flag has a 25% rollout and no merchant context, for example a background worker. What is the evaluation?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "Off (`percentage_missing_merchant`), because a percentage cannot be bucketed without a merchant.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "On, because 25% of calls are always allowed.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "It throws an error and stops the worker.",
+        "correct": false
+      }
+    ],
+    "why": "A percentage rollout needs a merchant id; without one the safe answer is off, not on."
+  },
+  {
+    "id": "c-l-m11-3-1",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-3",
+    "refs": [
+      "b14-03"
+    ],
+    "stem": "A `HIGH` incident with `business_hours: true` opens on Thursday at 16:00 in the Libya calendar. Which statement is true?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "Friday and Saturday are not business days, so the business clock does not run on them.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "Friday counts, because it is a weekday.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "Business hours always mean the same time tomorrow.",
+        "correct": false
+      }
+    ],
+    "why": "The Libya profile works Sunday to Thursday; business-hours SLAs skip Friday, Saturday and holiday overrides."
+  },
+  {
+    "id": "c-l-m11-3-2",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-3",
+    "refs": [
+      "b14-03"
+    ],
+    "stem": "A retry policy has delays 5 s, 30 s, 2 min, 10 min and 1 h, with 10% jitter and 5 attempts. What does the jitter do?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "It spreads retries by a small random amount so many senders do not hit the partner at the same instant.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "It adds a sixth attempt.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "It changes the maximum delay to 10 hours.",
+        "correct": false
+      }
+    ],
+    "why": "Jitter protects the partner and our queue from a thundering herd; it does not change the attempt count or the base delays."
+  },
+  {
+    "id": "c-l-m11-4-1",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-4",
+    "refs": [
+      "b14-04"
+    ],
+    "stem": "An operator tries to disable `outbox-relay` without `proposeApproval`. What happens?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "The request is refused with `WORKER_APPROVAL_REQUIRED`; a money-critical worker needs a maker-checker approval.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "The worker is disabled immediately and audited.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "The worker is deleted and recreated on the next boot.",
+        "correct": false
+      }
+    ],
+    "why": "`outbox-relay` is money-critical; disabling it requires a `WORKER_CONTROL` approval proposed by the maker and approved by a different authorised checker."
+  },
+  {
+    "id": "c-l-m11-4-2",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-4",
+    "refs": [
+      "b14-04"
+    ],
+    "stem": "What is the difference between `pausedUntil` and `enabled: false`?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "A pause resumes automatically at the recorded time; disabled stays off until someone changes it.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "They are identical; both resume on the next tick.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "A pause deletes the queued work; disabled keeps it.",
+        "correct": false
+      }
+    ],
+    "why": "`pausedUntil` is a temporary stop; `enabled: false` is an open-ended stop that needs a later write."
+  },
+  {
+    "id": "c-l-m11-5-1",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-5",
+    "refs": [
+      "b14-05"
+    ],
+    "stem": "A requested sandbox sync lists `currencies`, `feature_flags`, `users` and `wallets`. What does the plan do?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "Allows currencies and feature flags, rejects users and wallets, and does not copy them.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "Copies all four because the caller has `settings:write`.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "Copies users but not wallets.",
+        "correct": false
+      }
+    ],
+    "why": "The safe list allows reference tables; users, wallets, ledger, tokens and credentials are on the absolute forbidden list with no override."
+  },
+  {
+    "id": "c-l-m11-5-2",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-5",
+    "refs": [
+      "b14-05"
+    ],
+    "stem": "What does `pgctl sandbox sync` do by default?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "Prints the plan (allowed, skipped, rejected) without writing; `--execute` is required to copy.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "Copies every safe table immediately.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "Drops the sandbox database first.",
+        "correct": false
+      }
+    ],
+    "why": "Dry run is the default. `--execute` needs both database URLs, and every executed sync writes a `sandbox_sync_audits` row."
+  },
+  {
+    "id": "c-l-m11-6-1",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-6",
+    "refs": [
+      "b14-06"
+    ],
+    "stem": "How is a v2 API token authenticated?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "The public id is looked up directly, and `HMAC-SHA256(pepper, secret)` is compared in constant time; the raw secret is not stored.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "The whole token is decrypted with the master key.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "The token is compared with a plaintext copy in the database.",
+        "correct": false
+      }
+    ],
+    "why": "v2 uses `pg_<plane>_<publicId>_<secret>`, an O(1) public-id lookup and a keyed HMAC of the secret, with a constant-time comparison."
+  },
+  {
+    "id": "c-l-m11-6-2",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-6",
+    "refs": [
+      "b14-07"
+    ],
+    "stem": "A Standard Webhooks delivery arrives. What bytes does the signature cover?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "`<webhook-id>.<webhook-timestamp>.<raw body>`, hashed with HMAC-SHA256 under the endpoint secret.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "The JSON body after parsing and re-serialising.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "Only the merchant id and the event type.",
+        "correct": false
+      }
+    ],
+    "why": "The signature is `v1,<base64(HMAC-SHA256(secret, id.timestamp.rawBody))>`; verify over the raw body before parsing."
+  },
+  {
+    "id": "c-l-m11-7-1",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-7",
+    "refs": [
+      "b14-10"
+    ],
+    "stem": "What does the Vault v2 associated data bind into a ciphertext?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "The table, column, row id, key id and key version.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "The user's session id only.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "The database name and the backup date.",
+        "correct": false
+      }
+    ],
+    "why": "AAD is `<table>|<column>|<rowId>|<keyId>|<keyVersion>`, so ciphertext cannot be moved between rows, columns, tables or key versions."
+  },
+  {
+    "id": "c-l-m11-7-2",
+    "module": "m11",
+    "type": "single",
+    "difficulty": 2,
+    "critical": false,
+    "lesson": "l-m11-7",
+    "refs": [
+      "b14-10"
+    ],
+    "stem": "A merchant query runs under `pgw_merchant_rt` without `app.tenant_id` set. What happens?",
+    "options": [
+      {
+        "id": "o1",
+        "text": "The tenant policy fails closed: no rows or a policy error, not another merchant's rows.",
+        "correct": true
+      },
+      {
+        "id": "o2",
+        "text": "The query returns every merchant's rows.",
+        "correct": false
+      },
+      {
+        "id": "o3",
+        "text": "RLS is skipped for read-only queries.",
+        "correct": false
+      }
+    ],
+    "why": "The `pgw_tenant_isolation` policy is bound to `app.tenant_id`; an unbound transaction fails closed."
   }
 ]

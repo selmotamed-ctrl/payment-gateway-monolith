@@ -345,6 +345,38 @@ async fn pan_fields_are_wiped_from_the_customer_and_state_maps() {
 }
 
 #[tokio::test]
+async fn the_sandbox_plane_refuses_non_fake_rails_targets() {
+    let egress = Arc::new(FakeEgress::new());
+    egress.enqueue_json("/api", 200, json!({"ok": true}));
+    let step = FlowStep::json(
+        "verify",
+        HttpMethod::Post,
+        format!("https://{API_HOST}/api"),
+    );
+    let options = StepExecutorOptions {
+        allowed_hosts: Some(vec![API_HOST.to_owned()]),
+        fake_rails_hosts: vec!["fake-rails.local".to_owned()],
+        sandbox_plane_pinned: true,
+        ..StepExecutorOptions::default()
+    };
+    let executor = StepExecutor::new(
+        egress,
+        Arc::new(pg_flow_engine::FixedClock::at(1_700_000_000_000)),
+        Arc::new(pg_flow_engine::CounterRng::new(1)),
+    )
+    .with_options(options);
+    let outcome = executor.execute(&step, &mut context()).await;
+    let refused = match outcome {
+        Err(error) => format!("{error:?}").contains("SANDBOX_TARGET_NOT_FAKE_RAILS"),
+        Ok(result) => {
+            result.status == pg_flow_engine::CanonicalStepStatus::Failed
+                && format!("{result:?}").contains("Fake Rails")
+        }
+    };
+    assert!(refused, "sandbox plane must refuse a live bank host");
+}
+
+#[tokio::test]
 async fn the_scoped_fake_rails_headers_are_injected() {
     let egress = Arc::new(FakeEgress::new());
     egress.enqueue_json("/api", 200, json!({"ok": true}));

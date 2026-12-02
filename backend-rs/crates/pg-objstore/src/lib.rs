@@ -16,8 +16,8 @@ pub use blob_store::{
     StorageError,
 };
 pub use pgos1::{
-    decrypt_pgos1, dev_kek_from_database_url, seal_pgos1, KekKeyring, ObjectCryptoMetadata,
-    Pgos1Error,
+    decrypt_pgos1, dev_kek_from_database_url, rewrap_pgos1_dek, seal_pgos1, KekKeyring,
+    ObjectCryptoMetadata, Pgos1Error,
 };
 pub use remote::{RemoteMtlsBlobStore, RemoteTlsConfig};
 pub use sdk::{

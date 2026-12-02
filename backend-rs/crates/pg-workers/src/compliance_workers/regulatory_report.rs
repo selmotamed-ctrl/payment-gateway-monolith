@@ -288,6 +288,9 @@ pub struct RegulatoryReportWorker {
     cipher: Option<Arc<dyn ReportPayloadCipher>>,
     generator: Option<Arc<dyn ReportOutputGenerator>>,
     notice_cipher: Option<Arc<dyn NoticeAddressCipher>>,
+    /// The `jurisdictions`/`business_calendar` registry (`F2.3`): its holidays and business
+    /// weekdays are merged with the `calendar.holidays` platform setting.
+    policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
 }
 
 impl RegulatoryReportWorker {
@@ -304,7 +307,18 @@ impl RegulatoryReportWorker {
             cipher,
             generator,
             notice_cipher,
+            policy: None,
         }
+    }
+
+    /// Attaches the runtime policy registry.
+    #[must_use]
+    pub fn with_policy(
+        mut self,
+        policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
+    ) -> Self {
+        self.policy = policy;
+        self
     }
 
     pub async fn tick_once(&self) -> Result<RegulatoryReportSummary, WorkerError> {
@@ -329,7 +343,16 @@ impl RegulatoryReportWorker {
         } else {
             BTreeSet::new()
         };
-        let calendar = BusinessCalendar::new().with_holidays(holidays);
+        let mut calendar = BusinessCalendar::new().with_holidays(holidays);
+        if let Some(policy) = self.policy.as_deref() {
+            // The jurisdictions table wins over the fixed Libyan default: a deployment that moved
+            // its business week sees it here without a redeploy.
+            let jurisdiction = policy.default_jurisdiction().code.clone();
+            calendar.business_weekdays = policy.business_weekday_mask(&jurisdiction);
+            calendar
+                .holidays
+                .extend(policy.holiday_texts(&jurisdiction));
+        }
         let mut summary = RegulatoryReportSummary::default();
         for rule in &rules {
             let periods = self.periods_of(rule, now, &calendar);

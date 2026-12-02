@@ -504,7 +504,10 @@ async fn route_request(
         }
     }
 
-    if relative == crate::routes::SANDBOX_PREFIX || relative.starts_with("/sandbox/") {
+    let is_sandbox_sync = relative == "/sandbox/sync" || relative.starts_with("/sandbox/sync/");
+    if !is_sandbox_sync
+        && (relative == crate::routes::SANDBOX_PREFIX || relative.starts_with("/sandbox/"))
+    {
         if let Some(response) = admin_limiter(&state, &limiter_ip) {
             return response;
         }
@@ -643,7 +646,7 @@ async fn route_request(
         }
     }
 
-    if !is_auth {
+    if !is_auth || relative == "/auth/change-password" {
         if let Err(error) = require_session(authorization.as_deref()) {
             return error_response(&error);
         }

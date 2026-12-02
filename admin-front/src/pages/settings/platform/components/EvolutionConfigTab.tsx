@@ -1,4 +1,5 @@
 import { computed, ref } from "vue";
+import { useRoute } from "vue-router";
 import { defineComponent } from "@/utils/dc";
 import {
     FormField,
@@ -8,6 +9,7 @@ import {
     PgAlert,
     PgAutocomplete,
     PgButton,
+    PgDateInput,
     PgStack,
     PgSwitch,
     PgTextField,
@@ -27,6 +29,12 @@ import { hasOneOfAuthorities } from "@/state/user";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { useLocale } from "@/utils/vael-compat";
+import {
+    fromDateTimeParts,
+    isDateTimeWindowInvalid,
+    timeOptionsWith,
+    type DateTimeParts,
+} from "./evolutionDateTime";
 
 type ConfigDefinition = {
     key: string;
@@ -60,16 +68,45 @@ type ResolvedEntry = {
     version: number;
 };
 
+type SlaPolicyRow = {
+    domain: string;
+    severityOrPriority: string;
+    hours: number;
+    businessHours: boolean;
+};
+
+type JurisdictionRow = {
+    code: string;
+    nameJson: { en?: string; ar?: string };
+    timezone: string;
+    businessWeekdays: number[];
+    baseCurrency: string;
+    regulatorCode: string;
+    active: boolean;
+};
+
+type RegulatorProfileRow = {
+    code: string;
+    nameJson: { en?: string; ar?: string };
+    status: string;
+    reportTypesJson: unknown;
+};
+
 /** Schema-driven Configuration Registry v1 & Scoped Resolution viewer/editor (`E-F01`). */
 export const EvolutionConfigTab = defineComponent({
     name: "EvolutionConfigTab",
     setup() {
         const { t, current: locale } = useLocale();
+        const route = useRoute();
         const canWrite = computed(() => hasOneOfAuthorities(["settings:write", "settings.write"]));
 
         const definitions = ref<ConfigDefinition[]>([]);
         const values = ref<ConfigValueRow[]>([]);
         const resolved = ref<Record<string, ResolvedEntry>>({});
+        const slaPolicies = ref<SlaPolicyRow[]>([]);
+        const jurisdictions = ref<JurisdictionRow[]>([]);
+        const regulatorProfiles = ref<RegulatorProfileRow[]>([]);
+        const policyError = ref<string | null>(null);
         const loading = ref(true);
         const error = ref<string | null>(null);
 
@@ -83,14 +120,34 @@ export const EvolutionConfigTab = defineComponent({
         const editValueFields = ref<Record<string, unknown>>({});
         const editRawJson = ref("");
         const useRawJson = ref(false);
+        const editEffectiveFrom = ref<DateTimeParts>({ date: "", time: "" });
+        const editEffectiveTo = ref<DateTimeParts>({ date: "", time: "" });
+        const proposeApproval = ref(false);
         const saving = ref(false);
         const formError = ref("");
+        const scopeIdError = ref("");
+        const rawJsonError = ref("");
 
         const historyOpen = ref(false);
         const historyKey = ref("");
         const historyRows = ref<ConfigValueRow[]>([]);
         const historyLoading = ref(false);
+        const historyError = ref("");
         const rollbackLoading = ref(false);
+        let deepLinkOpened = false;
+
+        const loadPolicies = async () => {
+            policyError.value = null;
+            try {
+                const resp = await api.get(urlsMap.policiesV1);
+                const payload = resp.data?.data ?? resp.data ?? {};
+                slaPolicies.value = payload.slaPolicies ?? [];
+                jurisdictions.value = payload.jurisdictions ?? [];
+                regulatorProfiles.value = payload.regulatorProfiles ?? [];
+            } catch (e) {
+                policyError.value = extractApiErrorMessage(e);
+            }
+        };
 
         const load = async () => {
             loading.value = true;
@@ -110,6 +167,12 @@ export const EvolutionConfigTab = defineComponent({
                 definitions.value = defsPayload.definitions ?? [];
                 values.value = valsPayload.values ?? [];
                 resolved.value = valsPayload.resolved ?? {};
+                await loadPolicies();
+                const deepLink = typeof route.query.key === "string" ? route.query.key : "";
+                if (!deepLinkOpened && deepLink && definitions.value.some((definition) => definition.key === deepLink)) {
+                    deepLinkOpened = true;
+                    void openHistory(deepLink);
+                }
             } catch (e) {
                 error.value = extractApiErrorMessage(e);
             } finally {
@@ -129,6 +192,11 @@ export const EvolutionConfigTab = defineComponent({
             editValueFields.value = { ...current };
             editRawJson.value = JSON.stringify(current, null, 2);
             useRawJson.value = false;
+            editEffectiveFrom.value = { date: "", time: "" };
+            editEffectiveTo.value = { date: "", time: "" };
+            proposeApproval.value = Boolean(def.requiresApproval);
+            scopeIdError.value = "";
+            rawJsonError.value = "";
             formError.value = "";
             editOpen.value = true;
         };
@@ -137,31 +205,77 @@ export const EvolutionConfigTab = defineComponent({
             historyKey.value = key;
             historyOpen.value = true;
             historyLoading.value = true;
+            historyError.value = "";
             try {
                 const resp = await api.get(urlsMap.configHistory, { params: { key } });
                 const payload = resp.data?.data ?? resp.data ?? {};
                 historyRows.value = payload.history ?? [];
             } catch (e) {
-                showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+                const message = extractApiErrorMessage(e);
+                historyError.value = message;
+                showSnackBar({ type: "error", message });
                 historyRows.value = [];
             } finally {
                 historyLoading.value = false;
             }
         };
 
+        const effectiveFromIso = computed(() => fromDateTimeParts(editEffectiveFrom.value));
+        const effectiveToIso = computed(() => fromDateTimeParts(editEffectiveTo.value, "23:59"));
+        const effectiveWindowError = computed(() =>
+            isDateTimeWindowInvalid(effectiveFromIso.value, effectiveToIso.value)
+                ? t("Effective range must end after it starts")
+                : "",
+        );
+
         const saveConfig = async () => {
-            if (!editingDef.value) return;
-            saving.value = true;
+            if (!editingDef.value || saving.value) return;
+            scopeIdError.value = "";
+            rawJsonError.value = "";
             formError.value = "";
+            if (editScopeType.value !== "PLATFORM" && !editScopeId.value.trim()) {
+                scopeIdError.value = t("Scope ID is required");
+                return;
+            }
+            if (effectiveWindowError.value) {
+                formError.value = effectiveWindowError.value;
+                return;
+            }
+            let parsedValue: unknown;
+            if (useRawJson.value) {
+                try {
+                    parsedValue = JSON.parse(editRawJson.value);
+                } catch {
+                    rawJsonError.value = t("Invalid JSON value");
+                    return;
+                }
+            } else {
+                parsedValue = editValueFields.value;
+            }
+            if (parsedValue === null || parsedValue === undefined) {
+                formError.value = t("Value is required");
+                return;
+            }
+            saving.value = true;
             try {
-                const parsedValue = useRawJson.value ? JSON.parse(editRawJson.value) : editValueFields.value;
-                await api.put(urlsMap.configValues, {
+                const response = await api.put(urlsMap.configValues, {
                     key: editingDef.value.key,
                     scopeType: editScopeType.value,
                     scopeId: editScopeType.value === "PLATFORM" ? "" : editScopeId.value.trim(),
                     value: parsedValue,
+                    ...(effectiveFromIso.value ? { effectiveFrom: effectiveFromIso.value } : {}),
+                    ...(effectiveToIso.value ? { effectiveTo: effectiveToIso.value } : {}),
+                    ...(proposeApproval.value ? { proposeApproval: true } : {}),
                 });
-                showSnackBar({ type: "success", message: t("Configuration updated") });
+                const payload = response.data?.data ?? response.data ?? {};
+                if (payload.pendingApproval || response.status === 202) {
+                    showSnackBar({
+                        type: "primary",
+                        message: `${t("Configuration override submitted for checker approval")}${payload.approvalRequestId ? ` · ${payload.approvalRequestId}` : ""}`,
+                    });
+                } else {
+                    showSnackBar({ type: "success", message: t("Configuration updated") });
+                }
                 editOpen.value = false;
                 await load();
             } catch (e) {
@@ -254,6 +368,17 @@ export const EvolutionConfigTab = defineComponent({
                 ),
             },
             {
+                key: "approval",
+                label: "Approval",
+                value: (row) => row.requiresApproval ?? "",
+                Value: ({ row }) =>
+                    row.requiresApproval ? (
+                        <MetaPill size="x-small" color="warning">{row.requiresApproval}</MetaPill>
+                    ) : (
+                        <ThemedText style={{ fontSize: "11px", opacity: 0.55 }}>—</ThemedText>
+                    ),
+            },
+            {
                 key: "actions",
                 label: "Actions",
                 Value: ({ row }) => (
@@ -285,6 +410,7 @@ export const EvolutionConfigTab = defineComponent({
                 ),
             },
             { key: "effectiveFrom", label: "Effective from", value: (row) => row.effectiveFrom },
+            { key: "effectiveTo", label: "Effective to", value: (row) => row.effectiveTo ?? "—" },
             {
                 key: "actions",
                 label: "Actions",
@@ -300,6 +426,51 @@ export const EvolutionConfigTab = defineComponent({
                             {t("Rollback")}
                         </PgButton>
                     ) : null,
+            },
+        ]);
+
+        const slaHeaders = computed<TableHeader<SlaPolicyRow>[]>(() => [
+            { key: "domain", label: "Domain", value: (row) => row.domain },
+            { key: "severityOrPriority", label: "Severity / Priority", value: (row) => row.severityOrPriority },
+            { key: "hours", label: "Target (hours)", value: (row) => `${row.hours}h` },
+            { key: "businessHours", label: "Business hours", value: (row) => (row.businessHours ? t("Yes") : t("No")) },
+        ]);
+
+        const jurisdictionHeaders = computed<TableHeader<JurisdictionRow>[]>(() => [
+            { key: "code", label: "Code", Value: ({ row }) => <MonoRef value={row.code} /> },
+            {
+                key: "name",
+                label: "Name",
+                value: (row) => (locale.value === "ar" ? (row.nameJson?.ar ?? row.nameJson?.en ?? row.code) : (row.nameJson?.en ?? row.code)),
+            },
+            { key: "timezone", label: "Timezone", value: (row) => row.timezone },
+            { key: "baseCurrency", label: "Currency", value: (row) => row.baseCurrency },
+            { key: "regulatorCode", label: "Regulator", value: (row) => row.regulatorCode },
+            {
+                key: "active",
+                label: "Active",
+                Value: ({ row }) => (
+                    <StatusBadge
+                        status={row.active ? "ACTIVE" : "OFF"}
+                        label={row.active ? t("Active") : t("Inactive")}
+                        toneOverride={row.active ? "success" : "neutral"}
+                    />
+                ),
+            },
+        ]);
+
+        const regulatorHeaders = computed<TableHeader<RegulatorProfileRow>[]>(() => [
+            { key: "code", label: "Code", Value: ({ row }) => <MonoRef value={row.code} /> },
+            {
+                key: "name",
+                label: "Name",
+                value: (row) => (locale.value === "ar" ? (row.nameJson?.ar ?? row.nameJson?.en ?? row.code) : (row.nameJson?.en ?? row.code)),
+            },
+            { key: "status", label: "Status", Value: ({ row }) => <StatusBadge status={row.status} /> },
+            {
+                key: "reportTypes",
+                label: "Report types",
+                value: (row) => (Array.isArray(row.reportTypesJson) ? row.reportTypesJson.join(", ") : JSON.stringify(row.reportTypesJson ?? [])),
             },
         ]);
 
@@ -321,11 +492,10 @@ export const EvolutionConfigTab = defineComponent({
                             />
                         </FormField>
                         {filterScopeType.value !== "PLATFORM" && (
-                            <FormField label={t("Scope ID")}>
+                            <FormField label={t("Scope ID")} hint={filterScopeType.value === "JURISDICTION" ? jurisdictions.value.map((row) => row.code).join(", ") : ""}>
                                 <PgTextField
                                     modelValue={filterScopeId.value}
                                     onUpdate:modelValue={(v: string) => (filterScopeId.value = v)}
-                                    placeholder={filterScopeType.value === "JURISDICTION" ? "LY" : ""}
                                     density="compact"
                                     hideDetails
                                 />
@@ -351,6 +521,40 @@ export const EvolutionConfigTab = defineComponent({
                     />
                 )}
 
+                {policyError.value ? (
+                    <PgAlert tone="warning">{policyError.value}</PgAlert>
+                ) : (
+                    <>
+                        <DataTable
+                            title={t("SLA policies")}
+                            data={slaPolicies.value}
+                            headers={slaHeaders.value}
+                            loading={loading.value}
+                            showNumber={true}
+                            xlsx={false}
+                            noElevation={true}
+                        />
+                        <DataTable
+                            title={t("Jurisdictions")}
+                            data={jurisdictions.value}
+                            headers={jurisdictionHeaders.value}
+                            loading={loading.value}
+                            showNumber={true}
+                            xlsx={false}
+                            noElevation={true}
+                        />
+                        <DataTable
+                            title={t("Regulator profiles")}
+                            data={regulatorProfiles.value}
+                            headers={regulatorHeaders.value}
+                            loading={loading.value}
+                            showNumber={true}
+                            xlsx={false}
+                            noElevation={true}
+                        />
+                    </>
+                )}
+
                 <FormModal
                     modelValue={editOpen.value}
                     onUpdate:modelValue={(v: boolean) => (editOpen.value = v)}
@@ -371,14 +575,82 @@ export const EvolutionConfigTab = defineComponent({
                             />
                         </FormField>
                         {editScopeType.value !== "PLATFORM" && (
-                            <FormField label={t("Scope ID")} required>
+                            <FormField label={t("Scope ID")} required error={scopeIdError.value}>
                                 <PgTextField
                                     modelValue={editScopeId.value}
-                                    onUpdate:modelValue={(v: string) => (editScopeId.value = v)}
+                                    onUpdate:modelValue={(v: string) => {
+                                        editScopeId.value = v;
+                                        if (v.trim()) scopeIdError.value = "";
+                                    }}
                                     hideDetails
                                 />
                             </FormField>
                         )}
+                        <FormField
+                            label={t("Effective from (optional)")}
+                            hint={t("Defaults to immediately")}
+                            error={effectiveWindowError.value}
+                        >
+                            <ThemedView style={{ flexDirection: "row", gap: "8px", alignItems: "flex-start" }}>
+                                <PgDateInput
+                                    modelValue={editEffectiveFrom.value.date}
+                                    onUpdate:modelValue={(v: string | null) =>
+                                        (editEffectiveFrom.value = { ...editEffectiveFrom.value, date: v ?? "" })
+                                    }
+                                    clearable
+                                    density="compact"
+                                    hideDetails
+                                />
+                                <PgAutocomplete
+                                    modelValue={editEffectiveFrom.value.time}
+                                    onUpdate:modelValue={(v: string | null) =>
+                                        (editEffectiveFrom.value = { ...editEffectiveFrom.value, time: v ?? "" })
+                                    }
+                                    items={timeOptionsWith(editEffectiveFrom.value.time)}
+                                    placeholder={t("Time (UTC)")}
+                                    aria-label={t("Time (UTC)")}
+                                    density="compact"
+                                    hideDetails
+                                    clearable
+                                />
+                            </ThemedView>
+                        </FormField>
+                        <FormField label={t("Effective to (optional)")} error={effectiveWindowError.value}>
+                            <ThemedView style={{ flexDirection: "row", gap: "8px", alignItems: "flex-start" }}>
+                                <PgDateInput
+                                    modelValue={editEffectiveTo.value.date}
+                                    onUpdate:modelValue={(v: string | null) =>
+                                        (editEffectiveTo.value = { ...editEffectiveTo.value, date: v ?? "" })
+                                    }
+                                    clearable
+                                    density="compact"
+                                    hideDetails
+                                />
+                                <PgAutocomplete
+                                    modelValue={editEffectiveTo.value.time}
+                                    onUpdate:modelValue={(v: string | null) =>
+                                        (editEffectiveTo.value = { ...editEffectiveTo.value, time: v ?? "" })
+                                    }
+                                    items={timeOptionsWith(editEffectiveTo.value.time)}
+                                    placeholder={t("Time (UTC)")}
+                                    aria-label={t("Time (UTC)")}
+                                    density="compact"
+                                    hideDetails
+                                    clearable
+                                />
+                            </ThemedView>
+                        </FormField>
+                        <PgSwitch
+                            label={t("Propose for checker approval")}
+                            description={
+                                editingDef.value?.requiresApproval
+                                    ? t("This definition requires approval. The change is queued for a second person.")
+                                    : t("Optional: queue the change for an independent checker instead of applying it now.")
+                            }
+                            modelValue={proposeApproval.value}
+                            disabled={Boolean(editingDef.value?.requiresApproval)}
+                            onUpdate:modelValue={(v: boolean | null) => (proposeApproval.value = !!v)}
+                        />
                     </SectionFields>
 
                     <SectionFields title={t("Values")}>
@@ -403,13 +675,18 @@ export const EvolutionConfigTab = defineComponent({
                                         <FormField key={propName} label={propName}>
                                             <PgTextField
                                                 type="number"
-                                                modelValue={String(editValueFields.value[propName] ?? "")}
-                                                onUpdate:modelValue={(v: string) =>
-                                                    (editValueFields.value = {
-                                                        ...editValueFields.value,
-                                                        [propName]: Number(v || 0),
-                                                    })
-                                                }
+                                                modelValue={editValueFields.value[propName] === undefined || editValueFields.value[propName] === null ? "" : String(editValueFields.value[propName])}
+                                                onUpdate:modelValue={(v: string) => {
+                                                    const next = { ...editValueFields.value };
+                                                    if (v.trim() === "") {
+                                                        // An optional numeric field left empty stays absent — never 0.
+                                                        delete next[propName];
+                                                    } else {
+                                                        const num = Number(v);
+                                                        if (Number.isFinite(num)) next[propName] = num;
+                                                    }
+                                                    editValueFields.value = next;
+                                                }}
                                                 hideDetails
                                             />
                                         </FormField>
@@ -428,10 +705,13 @@ export const EvolutionConfigTab = defineComponent({
                                 );
                             })
                         ) : (
-                            <FormField label={t("JSON value")} required>
+                            <FormField label={t("JSON value")} required error={rawJsonError.value}>
                                 <PgTextarea
                                     modelValue={editRawJson.value}
-                                    onUpdate:modelValue={(v: string) => (editRawJson.value = v)}
+                                    onUpdate:modelValue={(v: string) => {
+                                        editRawJson.value = v;
+                                        rawJsonError.value = "";
+                                    }}
                                     rows={6}
                                     hideDetails
                                 />
@@ -443,6 +723,7 @@ export const EvolutionConfigTab = defineComponent({
                                 modelValue={useRawJson.value}
                                 onUpdate:modelValue={(v: boolean | null) => {
                                     useRawJson.value = !!v;
+                                    rawJsonError.value = "";
                                     if (useRawJson.value) {
                                         editRawJson.value = JSON.stringify(editValueFields.value, null, 2);
                                     }
@@ -458,6 +739,7 @@ export const EvolutionConfigTab = defineComponent({
                     onUpdate:modelValue={(v: boolean) => (historyOpen.value = v)}
                     title={`${t("History")} · ${historyKey.value}`}
                     size="lg"
+                    errorMessage={historyError.value}
                     submitLabel={t("Close")}
                     onSubmit={() => (historyOpen.value = false)}
                 >

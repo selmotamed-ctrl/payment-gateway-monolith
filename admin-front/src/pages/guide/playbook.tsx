@@ -1,4 +1,4 @@
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { defineComponent } from "@/utils/dc";
 import { useRoute } from "vue-router";
 import { RouterLink } from "vue-router/experimental/vapor";
@@ -7,8 +7,8 @@ import {PgPage as ScreenContainer} from "@pg/ui";
 import { MarkdownView } from "@/components/guide/MarkdownView";
 import { useGuideLocale } from "@/components/guide/widgets/useGuideLocale";
 import {
-    loadArticles,
     loadEdgeCases,
+    loadGuideArticleSet,
     loadPlaybook,
     type Article,
     type EdgeCase,
@@ -20,7 +20,7 @@ export const AdminGuidePlaybookPage = defineComponent({
     name: "AdminGuidePlaybookPage",
     setup() {
         const route = useRoute();
-        const { L } = useGuideLocale();
+        const { L, isArabic } = useGuideLocale();
         const situations = ref<Situation[]>([]);
         const articles = ref<Article[]>([]);
         const edgeCases = ref<EdgeCase[]>([]);
@@ -28,16 +28,23 @@ export const AdminGuidePlaybookPage = defineComponent({
         const query = ref("");
         const screenFilter = ref("");
 
-        onMounted(async () => {
-            const [loadedSituations, loadedArticles, loadedEdgeCases] = await Promise.all([
+        const load = async () => {
+            const [loadedSituations, articleSet, loadedEdgeCases] = await Promise.all([
                 loadPlaybook(),
-                loadArticles("en"),
+                loadGuideArticleSet(isArabic.value),
                 loadEdgeCases(),
             ]);
             situations.value = loadedSituations;
-            articles.value = loadedArticles;
+            articles.value = articleSet.articles;
             edgeCases.value = loadedEdgeCases;
             loading.value = false;
+        };
+
+        onMounted(() => {
+            void load();
+        });
+        watch(isArabic, () => {
+            void load();
         });
 
         const screens = computed(() => {

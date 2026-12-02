@@ -95,7 +95,7 @@ fn node_port(value: Option<&String>, fallback: u16, key: &str) -> Result<u16, St
 }
 
 /// Extract the password from `postgresql://user:password@host/db` when the document carries only
-/// the URL (the TS harness requires `PG_DB_PASSWORD`; the port accepts either).
+/// the URL (the harness otherwise needs `PG_DB_PASSWORD`; the port accepts either).
 fn database_url_password(value: Option<&String>) -> Option<String> {
     let value = value?.trim();
     let rest = value.split_once("://")?.1;
@@ -112,7 +112,7 @@ fn database_url_password(value: Option<&String>) -> Option<String> {
 /// Everything the context needs that does not change during a run.
 #[derive(Debug, Clone)]
 pub struct ContextOptions {
-    /// Repository root (`deploy/deploy.ts` lives here).
+    /// Repository root (the `pgctl` invocation runs from here).
     pub repo_root: PathBuf,
     /// Operator document (for messages only; never modified).
     pub env_path: PathBuf,
@@ -138,6 +138,15 @@ pub struct ContextOptions {
     pub redactor: StressRedactor,
 }
 
+/// What `pgctl` subcommand a scenario runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeployKind {
+    /// `pgctl provision plan|apply --target … --mode …` (storage and service convergence).
+    Provision,
+    /// `pgctl deploy --execute --archive … --file …` (release handoff).
+    Release,
+}
+
 /// How one deploy invocation is configured.
 #[derive(Debug, Clone)]
 pub struct DeployOptions {
@@ -147,10 +156,17 @@ pub struct DeployOptions {
     pub env_text: Option<String>,
     /// Key overrides applied on top of the document.
     pub overrides: BTreeMap<String, String>,
-    /// Arguments after `deploy/deploy.ts`.
-    pub args: Vec<String>,
-    /// Add `--skip-build` (the TS harness skips builds unless the scenario needs them).
-    pub skip_build: bool,
+    /// Provision targets, executed in order (`postgres`, `pgbouncer`, `redis`, …).
+    pub targets: Vec<String>,
+    /// Provision mode (`fresh` or `update`).
+    pub mode: String,
+    /// `provision apply` (true) or `provision plan` (false).
+    pub execute: bool,
+    /// Release handoff instead of storage convergence.
+    pub kind: DeployKind,
+    /// Release archive for [`DeployKind::Release`] (defaults to
+    /// `$PGCTL_STRESS_RELEASE_ARCHIVE`).
+    pub archive: Option<String>,
     /// Hard timeout.
     pub timeout: Duration,
     /// Process-level environment (never written to the document).
@@ -158,15 +174,22 @@ pub struct DeployOptions {
 }
 
 impl DeployOptions {
-    /// An `--update` deploy with the base document.
+    /// A converging `provision apply --target all --mode update`.
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             env_text: None,
             overrides: BTreeMap::new(),
-            args: vec!["--update".to_owned()],
-            skip_build: true,
+            targets: vec![
+                "postgres".to_owned(),
+                "pgbouncer".to_owned(),
+                "redis".to_owned(),
+            ],
+            mode: "update".to_owned(),
+            execute: true,
+            kind: DeployKind::Provision,
+            archive: None,
             timeout: Duration::from_secs(30 * 60),
             extra_env: BTreeMap::new(),
         }
@@ -179,10 +202,39 @@ impl DeployOptions {
         self
     }
 
-    /// Replace the arguments.
+    /// Use one provision target (`postgres`, `pgbouncer`, `redis`, `all`, …).
     #[must_use]
-    pub fn with_args(mut self, args: &[&str]) -> Self {
-        self.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+    pub fn target(mut self, target: &str) -> Self {
+        self.targets = vec![target.to_owned()];
+        self
+    }
+
+    /// Use several provision targets, executed in order.
+    #[must_use]
+    pub fn targets(mut self, targets: &[&str]) -> Self {
+        self.targets = targets.iter().map(|target| (*target).to_owned()).collect();
+        self
+    }
+
+    /// Use `fresh` or `update` provisioning.
+    #[must_use]
+    pub fn mode(mut self, mode: &str) -> Self {
+        self.mode = mode.to_owned();
+        self
+    }
+
+    /// Plan only (`provision plan`) instead of applying.
+    #[must_use]
+    pub fn plan_only(mut self) -> Self {
+        self.execute = false;
+        self
+    }
+
+    /// Run a release handoff (`pgctl deploy --execute`) with this archive.
+    #[must_use]
+    pub fn release(mut self, archive: impl Into<String>) -> Self {
+        self.kind = DeployKind::Release;
+        self.archive = Some(archive.into());
         self
     }
 }
@@ -229,7 +281,7 @@ pub struct ServiceSnapshot {
     pub nginx: String,
     /// Redis `run_id`.
     pub redis_run_id: String,
-    /// PM2 `pg-*` apps and status.
+    /// systemd `pg-*` units and status.
     pub pg_apps: String,
 }
 
@@ -664,65 +716,59 @@ impl<'a> StressContext<'a> {
         self.remote_env_files.push(remote.clone());
 
         let pgctl = self.env_or("PGCTL_BIN", "pgctl");
-        let mut script = format!(
+        let remote_secrets = format!("{}/secrets.{name}.env", self.options.remote_dir);
+        let mut prefix = format!(
             "cd {} && ",
             shell_quote(&self.options.repo_root.display().to_string())
         );
         if !options.extra_env.is_empty() {
-            script.push_str("env ");
+            prefix.push_str("env ");
             for (key, value) in &options.extra_env {
-                script.push_str(key);
-                script.push('=');
-                script.push_str(&shell_quote(value));
-                script.push(' ');
+                prefix.push_str(key);
+                prefix.push('=');
+                prefix.push_str(&shell_quote(value));
+                prefix.push(' ');
             }
         }
-        script.push_str(&shell_quote(&pgctl));
-        script.push_str(" config import --env-file ");
-        script.push_str(&shell_quote(&remote));
-        script.push_str(" --out ");
-        script.push_str(&shell_quote(&remote_toml));
-        script.push_str(" && ");
-        script.push_str(&shell_quote(&pgctl));
-        script.push_str(" provision plan --file ");
-        script.push_str(&shell_quote(&remote_toml));
-        script.push_str(" --target all");
-        for arg in &options.args {
-            script.push(' ');
-            script.push_str(&shell_quote(arg));
-        }
+        let script =
+            match build_deploy_script(&pgctl, &remote, &remote_toml, &remote_secrets, &options) {
+                Ok(script) => format!("{prefix}{script}"),
+                Err(error) => {
+                    return DeployRun {
+                        name: options.name,
+                        output: self.scrub(&error),
+                        ..DeployRun::default()
+                    }
+                }
+            };
         if !self.options.quiet {
             println!(
-                "    run   deploy {}  ({})",
-                options.args.join(" "),
+                "    run   {}  ({})",
+                script.split(" && ").last().unwrap_or(&script),
                 options.name
             );
         }
         let result = self.transport.exec(&script, false, options.timeout);
-        let (code, output) = match result {
+        let (code, stdout, output) = match result {
             Ok(output) => {
-                let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
-                combined.push_str(&String::from_utf8_lossy(&output.stderr));
-                (Some(output.status), self.scrub(&combined))
+                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let combined = format!("{stdout}{stderr}");
+                (Some(output.status), stdout, self.scrub(&combined))
             }
-            Err(error) => (None, self.scrub(&error)),
+            Err(error) => (None, String::new(), self.scrub(&error)),
         };
         let log_file = self.write_deploy_log(&name, &output);
         let slow_commands = output.matches("! slow command").count();
-        let outcomes = parse_outcomes(&output);
-        let mut bounced: Vec<String> = outcomes
+        let outcomes = parse_deploy_outcomes(options.kind, &stdout);
+        let bounced: Vec<String> = outcomes
             .iter()
-            .filter(|(_, outcome)| outcome == "started" || outcome == "restarted")
+            .filter(|(_, outcome)| matches!(outcome.as_str(), "started" | "restarted" | "reloaded"))
             .map(|(service, _)| service.clone())
             .collect();
-        if let Some(daemon) = parse_daemon_outcome(&output) {
-            if daemon == "started" || daemon == "restarted" {
-                bounced.push("pg-backup-daemon".to_owned());
-            }
-        }
         DeployRun {
             name: options.name,
-            ok: code == Some(0) && output.contains("Deployment complete."),
+            ok: code == Some(0) && !output.contains(" stopped at "),
             code,
             ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             output,
@@ -735,7 +781,7 @@ impl<'a> StressContext<'a> {
 
     /// Re-deploy the operator's own document.
     pub fn restore_base(&mut self) -> DeployRun {
-        self.deploy(DeployOptions::new("restore-base").with_args(&["--update", "--only=storage"]))
+        self.deploy(DeployOptions::new("restore-base"))
     }
 
     fn ensure_remote_dir(&mut self) -> Result<(), String> {
@@ -756,42 +802,212 @@ impl<'a> StressContext<'a> {
     }
 }
 
-/// Parse `services: a=started, b=unchanged` lines.
-#[must_use]
-pub fn parse_outcomes(output: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    for line in output.lines() {
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("services:") else {
+/// Build the real `pgctl` invocation for one scenario step.
+///
+/// The function is the single place that knows the deploy CLI: every scenario goes through it, so
+/// a command-line change cannot silently drift (the test module pins the exact spelling).
+///
+/// Provisioning uses `pgctl provision plan|apply --target … --mode … [--secrets …]`; a release
+/// handoff uses `pgctl deploy --execute --archive … --file …`. Removed TypeScript flags
+/// (`--update`, `--only`, `--force-restart`, `--rolling-batch`, `--rebuild`, `--skip-build`) are
+/// never emitted.
+pub fn build_deploy_script(
+    pgctl: &str,
+    env_path: &str,
+    toml_path: &str,
+    secrets_path: &str,
+    options: &DeployOptions,
+) -> Result<String, String> {
+    let mut parts = vec![format!(
+        "{} config import --env-file {} --out {} --secrets-out {}",
+        shell_quote(pgctl),
+        shell_quote(env_path),
+        shell_quote(toml_path),
+        shell_quote(secrets_path)
+    )];
+    match options.kind {
+        DeployKind::Provision => {
+            for target in &options.targets {
+                if target == "all" && options.execute {
+                    return Err(
+                        "pgctl provision apply does not accept --target all; list the targets"
+                            .to_owned(),
+                    );
+                }
+                let action = if options.execute {
+                    "provision apply"
+                } else {
+                    "provision plan"
+                };
+                let mut command = format!(
+                    "{} --json {} --file {} --target {} --mode {}",
+                    shell_quote(pgctl),
+                    action,
+                    shell_quote(toml_path),
+                    shell_quote(target),
+                    shell_quote(&options.mode)
+                );
+                if options.execute {
+                    command.push_str(" --secrets ");
+                    command.push_str(&shell_quote(secrets_path));
+                }
+                parts.push(command);
+            }
+        }
+        DeployKind::Release => {
+            let archive = options
+                .archive
+                .clone()
+                .or_else(|| std::env::var("PGCTL_STRESS_RELEASE_ARCHIVE").ok())
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| {
+                    "a release scenario needs PGCTL_STRESS_RELEASE_ARCHIVE or .release(<archive>)"
+                        .to_owned()
+                })?;
+            parts.push(format!(
+                "{} deploy --archive {} --file {} --execute",
+                shell_quote(pgctl),
+                shell_quote(&archive),
+                shell_quote(toml_path)
+            ));
+        }
+    }
+    Ok(parts.join(" && "))
+}
+
+/// One provision report host from the `--json` output.
+#[derive(Debug, Clone, Default)]
+struct ProvisionReportHost {
+    changed: Vec<String>,
+    skipped: Vec<String>,
+    restarts: Vec<String>,
+}
+
+/// Parse every JSON document printed by `pgctl --json` and keep the provision reports.
+fn provision_report_hosts(stdout: &str) -> Vec<ProvisionReportHost> {
+    let mut hosts = Vec::new();
+    let stream = serde_json::Deserializer::from_str(stdout).into_iter::<serde_json::Value>();
+    for value in stream.flatten() {
+        let Some(array) = value.get("hosts").and_then(serde_json::Value::as_array) else {
             continue;
         };
-        for pair in rest.split(',') {
-            let mut parts = pair.trim().split('=');
-            if let (Some(service), Some(outcome)) = (parts.next(), parts.next()) {
-                if !service.is_empty() && !outcome.is_empty() {
-                    found.push((service.trim().to_owned(), outcome.trim().to_owned()));
+        for host in array {
+            if host.get("changed").is_none() && host.get("restarts").is_none() {
+                continue;
+            }
+            hosts.push(ProvisionReportHost {
+                changed: string_array(host.get("changed")),
+                skipped: string_array(host.get("skipped")),
+                restarts: string_array(host.get("restarts")),
+            });
+        }
+    }
+    hosts
+}
+
+fn string_array(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(serde_json::Value::as_array)
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Service a provision step belongs to (the step ids are stable planner output).
+fn service_for_step(step: &str) -> String {
+    let lower = step.to_ascii_lowercase();
+    if lower.contains("pgbouncer") {
+        return "pgbouncer".to_owned();
+    }
+    if lower.contains("postgres")
+        || matches!(
+            lower.as_str(),
+            "apply-cluster" | "create-cluster" | "detect-cluster" | "roles-databases"
+        )
+    {
+        return "postgresql".to_owned();
+    }
+    if lower.contains("redis") {
+        return "redis".to_owned();
+    }
+    if lower.contains("minio") {
+        return "minio".to_owned();
+    }
+    if lower.contains("object-storage") {
+        return "pg-object-storage-daemon".to_owned();
+    }
+    if lower.contains("backup") {
+        return "pg-backup-daemon".to_owned();
+    }
+    if lower.contains("nginx") {
+        return "nginx".to_owned();
+    }
+    step.split('-').next().unwrap_or(step).to_owned()
+}
+
+fn restart_outcome(label: &str) -> &'static str {
+    if label.contains("reload") {
+        "reloaded"
+    } else if label.contains("restart") {
+        "restarted"
+    } else {
+        "changed"
+    }
+}
+
+/// Parse the outcomes of a real `pgctl` run.
+///
+/// - `provision … --json`: the reports carry `changed`, `skipped` and `restarts` per host.
+/// - `deploy --execute`: lines `executed <service> -> <release> …`.
+#[must_use]
+pub fn parse_deploy_outcomes(kind: DeployKind, stdout: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    match kind {
+        DeployKind::Provision => {
+            for host in provision_report_hosts(stdout) {
+                for restart in &host.restarts {
+                    if let Some((step, label)) = restart.split_once(':') {
+                        found.push((
+                            service_for_step(step.trim()),
+                            restart_outcome(label.trim()).to_owned(),
+                        ));
+                    }
+                }
+                for step in &host.changed {
+                    let service = service_for_step(step);
+                    if !found
+                        .iter()
+                        .any(|(existing, outcome)| existing == &service && outcome != "unchanged")
+                    {
+                        found.push((service, "changed".to_owned()));
+                    }
+                }
+                for step in &host.skipped {
+                    let service = service_for_step(step);
+                    if !found.iter().any(|(existing, _)| existing == &service) {
+                        found.push((service, "unchanged".to_owned()));
+                    }
+                }
+            }
+        }
+        DeployKind::Release => {
+            for line in stdout.lines() {
+                let trimmed = line.trim_start();
+                let Some(rest) = trimmed.strip_prefix("executed ") else {
+                    continue;
+                };
+                if let Some((service, _)) = rest.split_once(" -> ") {
+                    found.push((service.trim().to_owned(), "restarted".to_owned()));
                 }
             }
         }
     }
     found
-}
-
-/// `backup daemon started|restarted -> ...`.
-#[must_use]
-pub fn parse_daemon_outcome(output: &str) -> Option<String> {
-    let marker = "backup daemon ";
-    let start = output.find(marker)? + marker.len();
-    let rest = &output[start..];
-    let word: String = rest
-        .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-        .collect();
-    if word.is_empty() {
-        None
-    } else {
-        Some(word)
-    }
 }
 
 /// Parse a `key=value` snapshot.
@@ -921,7 +1137,7 @@ REDIS_PASSWORD="S3cretRedisPass!"
         let env = crate::stress::env::parse_env(ENV);
         ContextOptions {
             repo_root: PathBuf::from("/repo"),
-            env_path: PathBuf::from("/repo/deploy/deploy.env"),
+            env_path: PathBuf::from("/repo/stress.env"),
             env_text: ENV.to_owned(),
             target: Target::from_env(&env).expect("target"),
             env,
@@ -962,19 +1178,77 @@ REDIS_PASSWORD="S3cretRedisPass!"
     }
 
     #[test]
-    fn outcomes_and_daemon_lines_are_parsed() {
-        let output = "x\nservices: pg-core-back=started, pgbouncer=reloaded, redis=unchanged\nbackup daemon started -> /run\n";
+    fn provision_reports_are_parsed_from_the_json_output() {
+        let output = r#"{"schema":"pgctl.provision-plan/v1","hosts":[]}
+{"hosts":[{"host":"db-1","changed":["pgbouncer-ini","apply-cluster"],"skipped":["redis-conf"],"restarts":["pgbouncer-ini: reload","apply-cluster: restart if changed"],"converged":false}]}
+"#;
         assert_eq!(
-            parse_outcomes(output),
+            parse_deploy_outcomes(DeployKind::Provision, output),
             vec![
-                ("pg-core-back".to_owned(), "started".to_owned()),
                 ("pgbouncer".to_owned(), "reloaded".to_owned()),
+                ("postgresql".to_owned(), "restarted".to_owned()),
                 ("redis".to_owned(), "unchanged".to_owned()),
             ]
         );
-        assert_eq!(parse_daemon_outcome(output), Some("started".to_owned()));
-        assert_eq!(parse_daemon_outcome("nothing"), None);
-        assert_eq!(parse_outcomes("nothing"), Vec::new());
+        assert!(parse_deploy_outcomes(DeployKind::Provision, "nothing").is_empty());
+    }
+
+    #[test]
+    fn release_execution_lines_are_parsed() {
+        let output = "executed pg-core-back -> 2026.12.01-abc123 (4 steps, serving yes)\n";
+        assert_eq!(
+            parse_deploy_outcomes(DeployKind::Release, output),
+            vec![("pg-core-back".to_owned(), "restarted".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_deploy_command_uses_the_real_pgctl_flags() {
+        let options = DeployOptions::new("flags")
+            .targets(&["postgres", "pgbouncer"])
+            .mode("fresh");
+        let script = build_deploy_script(
+            "pgctl",
+            "/tmp/remote.env",
+            "/tmp/remote.toml",
+            "/tmp/secrets.env",
+            &options,
+        )
+        .expect("script");
+        let normalized = script.replace('\'', "");
+        assert!(normalized.contains("config import --env-file /tmp/remote.env --out /tmp/remote.toml --secrets-out /tmp/secrets.env"), "{script}");
+        assert!(normalized.contains("--json provision apply --file /tmp/remote.toml --target postgres --mode fresh --secrets /tmp/secrets.env"), "{script}");
+        assert!(normalized.contains("--target pgbouncer"), "{script}");
+        for removed in [
+            "--update",
+            "--only",
+            "--force-restart",
+            "--rolling-batch",
+            "--rebuild",
+            "--skip-build",
+        ] {
+            assert!(!script.contains(removed), "{removed} in {script}");
+        }
+
+        let plan = DeployOptions::new("plan").target("redis").plan_only();
+        let script = build_deploy_script("pgctl", "e", "t", "s", &plan).expect("plan");
+        let normalized = script.replace('\'', "");
+        assert!(
+            normalized.contains("--json provision plan --file t --target redis --mode update"),
+            "{script}"
+        );
+        assert!(!normalized.contains("--secrets "), "{script}");
+
+        let all = DeployOptions::new("all").target("all");
+        assert!(build_deploy_script("pgctl", "e", "t", "s", &all).is_err());
+
+        let release = DeployOptions::new("release").release("/srv/release.tar.zst");
+        let script = build_deploy_script("pgctl", "e", "t", "s", &release).expect("release");
+        let normalized = script.replace('\'', "");
+        assert!(
+            normalized.contains("deploy --archive /srv/release.tar.zst --file t --execute"),
+            "{script}"
+        );
     }
 
     #[test]
@@ -1045,7 +1319,7 @@ pg-admin-back.service  loaded inactive dead    Admin edge
         assert_eq!(uploads.len(), 1);
         assert!(uploads[0].0.ends_with("noop-1.env"));
         let log = std::fs::read_to_string(run.log_file.expect("log")).expect("log");
-        assert!(log.contains("Deployment complete."));
+        assert!(log.contains("\"converged\":true"), "{log}");
         assert!(!log.contains("S3cretDbPass!"));
         let _ = std::fs::remove_dir_all(&dir);
     }

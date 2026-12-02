@@ -40,7 +40,7 @@ export const ACTS_09_12: StoryAct[] = [
           whyItExists:
             "Pricing profiles directly control how much commission the platform earns and who pays it (merchant, payer surcharge, or split), while velocity rules cap exposure before a compromised token or stolen card drains clearing balances. Because loosening either control creates immediate revenue or fraud exposure, both are governed as immutable versioned rows with four-eyes approval.",
           underTheHood:
-            "Commission profiles support FLAT, PERCENTAGE, and TIERED structures via CommissionTiersEditor, bounded by minFee/maxFee, feeBearer (MERCHANT, PAYER, SPLIT), roundingMode, and merchant/application scope. Expiring an active commission profile or deactivating a velocity rule does not mutate the live row directly: core-back returns 202 with an ApprovalRequest (COMMISSION_PROFILE or VELOCITY_RULE). At checkout time, AttemptGuardPipeline evaluates velocity windows through Redis (incrWindowCounter); if Redis is unavailable, REDIS_VELOCITY_FAILURE_POLICY chooses between local-fallback (default per-node memory), fail-open, or fail-closed (VelocityUnavailableError).",
+            "Commission profiles support FLAT, PERCENTAGE, and TIERED structures via CommissionTiersEditor, bounded by minFee/maxFee, feeBearer (MERCHANT, PAYER, SPLIT), roundingMode, and merchant/application scope. Expiring an active commission profile or deactivating a velocity rule does not mutate the live row directly: core-rs returns 202 with an ApprovalRequest (COMMISSION_PROFILE or VELOCITY_RULE). At checkout time, AttemptGuardPipeline evaluates velocity windows through Redis (incrWindowCounter); if Redis is unavailable, REDIS_VELOCITY_FAILURE_POLICY chooses between local-fallback (default per-node memory), fail-open, or fail-closed (VelocityUnavailableError).",
           keyInvariants: [
             "Commission calculations use Decimal/decimal.js only — never IEEE-754 floating point — and respect LYD 3-decimal dirham rounding.",
             "Expiring a live commission profile or deactivating an active velocity rule returns 202 Pending Approval (COMMISSION_PROFILE / VELOCITY_RULE) and never skips maker ≠ checker.",
@@ -50,7 +50,7 @@ export const ACTS_09_12: StoryAct[] = [
           academyRefs: ["m6", "l-m6-1", "l-m6-2"],
           watchOutFor: [
             "Tiered brackets in CommissionTiersEditor must be contiguous with no overlapping ranges or negative bounds.",
-            "Under local-fallback, per-node memory counters reset on process restart and do not coordinate across multiple core-back replicas.",
+            "Under local-fallback, per-node memory counters reset on process restart and do not coordinate across multiple core-rs replicas.",
           ],
         },
         checks: [
@@ -111,11 +111,11 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act09-s01-c07",
             kind: "PARITY",
-            label: "Confirm TS & Rust parity on commission/velocity approval execution",
+            label: "Confirm Rust contract conformance on commission/velocity approval execution",
             detail:
-              "Approve both COMMISSION_PROFILE and VELOCITY_RULE requests on TS and Rust stacks via POST /v1/admin/approvals/:id/approve.",
+              "Approve both COMMISSION_PROFILE and VELOCITY_RULE requests on the Rust stack via POST /v1/admin/approvals/:id/approve.",
             expectedOutcome:
-              "Both COMMISSION_PROFILE and VELOCITY_RULE are among the 14 ported subjects in pg-gov-exec::commerce and produce identical state transitions and audit rows across TS and Rust.",
+              "Both COMMISSION_PROFILE and VELOCITY_RULE dispatch natively in pg-gov-exec::commerce and produce identical state transitions and audit rows against the documented contract.",
           },
         ],
         apis: [
@@ -129,10 +129,10 @@ export const ACTS_09_12: StoryAct[] = [
         workers: [],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["sbx-seed-demo", "cli-seed-synthetic-compact", "cli-parity-replay"],
+        dataActionIds: ["sbx-seed-demo", "cli-seed-synthetic-compact", "cli-live-shadow-smoke"],
         rustParity: {
           status: "EXACT",
-          note: "Commission profile & velocity rule routes, Redis velocity failure policy, and pg-gov-exec commerce handlers for COMMISSION_PROFILE and VELOCITY_RULE match TS identically.",
+          note: "Commission profile & velocity rule routes, Redis velocity failure policy, and pg-gov-exec commerce handlers for COMMISSION_PROFILE and VELOCITY_RULE conform to the documented contract.",
         },
       },
       {
@@ -161,7 +161,7 @@ export const ACTS_09_12: StoryAct[] = [
           guideRefs: ["b08-05", "b08-11", "b03-13"],
           academyRefs: ["m6", "l-m6-1", "l-m6-3", "lab-ledger-balancing"],
           watchOutFor: [
-            "Never run repair-journal-default-partition --apply without first inspecting its dry-run output; it acquires ACCESS EXCLUSIVE on journal_lines_default with a 5s lock timeout.",
+            "Never run `core-rs ledger repair-default-partition --apply` without first inspecting its dry-run output; it acquires ACCESS EXCLUSIVE on journal_lines_default with a 5s lock timeout.",
             "Rust DEV-063 refuses LEDGER_RAW_SQL=false (LEDGER_RAW_SQL_REQUIRES_RAW_PATH) and always scopes account lookup by currency.",
           ],
         },
@@ -214,9 +214,9 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act09-s02-c06",
             kind: "WORKER",
-            label: "Verify JournalPartitionWorker 6h monthly partitions & repair-journal-default-partition dry-run",
+            label: "Verify JournalPartitionWorker 6h monthly partitions & `ledger repair-default-partition` dry-run",
             detail:
-              "Confirm JournalPartitionWorker created upcoming monthly journal_lines_YYYY_MM partitions and run `bun run repair-journal-default-partition` (dry-run mode) in core-back.",
+              "Confirm JournalPartitionWorker created upcoming monthly journal_lines_YYYY_MM partitions and run `cargo run -p core-rs -- ledger repair-default-partition` (dry-run without `--apply`).",
             expectedOutcome:
               "Future monthly partitions exist, journal_lines_default has 0 stranded rows (no P1 ledger.partition.default_rows case), and the repair script exits cleanly in dry-run.",
           },
@@ -225,7 +225,7 @@ export const ACTS_09_12: StoryAct[] = [
             kind: "PARITY",
             label: "Verify Rust DEV-063 raw-SQL-only ledger enforcement",
             detail:
-              "Check Rust core-rs ledger boot/config with LEDGER_RAW_SQL=false vs true and compare posted journal lines against TS.",
+              "Check Rust core-rs ledger boot/config with LEDGER_RAW_SQL=false vs true and verify posted journal lines match the documented posting templates.",
             expectedOutcome:
               "Rust refuses LEDGER_RAW_SQL=false with LEDGER_RAW_SQL_REQUIRES_RAW_PATH (DEV-063), posts via raw SQL with always-scoped currency, and produces identical balanced journal entries.",
           },
@@ -239,7 +239,7 @@ export const ACTS_09_12: StoryAct[] = [
         workers: ["JournalPartitionWorker"],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-seed-synthetic-compact", "sbx-seed-history", "cli-parity-replay"],
+        dataActionIds: ["cli-seed-synthetic-compact", "sbx-seed-history", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
           note: "DEV-063: Rust pg-ledger enforces raw-SQL posting only (refuses LEDGER_RAW_SQL=false with LEDGER_RAW_SQL_REQUIRES_RAW_PATH), always scopes accounts by currency, generates UUIDv7 ids in Rust, and uses CAS repair locks. Money semantics are identical.",
@@ -320,7 +320,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Open ShardRepairModal on a shard, inspect GET /v1/admin/finance/gl-accounts/:id/shards/:shardId/repair-plan, verify intact sequences offer immediate RECOMPUTE while broken sequences classify as REBASELINE requiring 202 GL_SHARD_REPAIR four-eyes approval.",
             expectedOutcome:
-              "Repair plan accurately reports sequence integrity, RECOMPUTE executes immediately with a gl_shard_repairs row, and REBASELINE queues a 202 GL_SHARD_REPAIR approval (ported in both TS and Rust).",
+              "Repair plan accurately reports sequence integrity, RECOMPUTE executes immediately with a gl_shard_repairs row, and REBASELINE queues a 202 GL_SHARD_REPAIR approval (executed by `core-rs`).",
           },
           {
             id: "act09-s03-c06",
@@ -369,7 +369,7 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-seed-synthetic-compact", "fr-settle-clearing", "cli-parity-replay"],
+        dataActionIds: ["cli-seed-synthetic-compact", "fr-settle-clearing", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
           note: "DEV-063: Shard repair apply uses CAS on (current_balance, line_seq) and GL_SHARD_REPAIR approval execution is ported in pg-gov-exec::finance. Invariant, checkpoint, scaler, and netting workers are ported.",
@@ -402,7 +402,7 @@ export const ACTS_09_12: StoryAct[] = [
           guideRefs: ["b08-06", "b08-10", "b10-05"],
           academyRefs: ["m6", "l-m6-5", "lab-reconciliation-desk"],
           watchOutFor: [
-            "DEV-078: Rust StatementScheduleWorker evaluates 5-field cron using fixed UTC+2 (Africa/Tripoli) and rejects non-Tripoli/non-UTC timezones rather than silently mis-evaluating.",
+            "DEV-078: Rust StatementScheduleWorker evaluates 5-field cron with `chrono-tz` (any IANA zone, Africa/Tripoli by default) rather than a hard-coded offset.",
             "Upload & Preview streams raw bytes (up to 100 MiB) — ensure Content-Type and sourceId query/header match the configured parser.",
           ],
         },
@@ -432,7 +432,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Re-submit the exact same statement file against the same statement source.",
             expectedOutcome:
-              "core-back rejects the duplicate upload based on (sourceId, sha256) so no second RECONCILIATION_RUN or duplicate settlement sweep is queued.",
+              "core-rs rejects the duplicate upload based on (sourceId, sha256) so no second RECONCILIATION_RUN or duplicate settlement sweep is queued.",
           },
           {
             id: "act09-s04-c04",
@@ -464,11 +464,11 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act09-s04-c07",
             kind: "PARITY",
-            label: "Verify TS & Rust parity on reconciliation ingestion and StatementScheduleWorker (DEV-078)",
+            label: "Verify Rust contract conformance on reconciliation ingestion and StatementScheduleWorker (DEV-078)",
             detail:
-              "Confirm Rust executes RECONCILIATION_RUN, ReconciliationFollowUp, and StatementScheduleWorker with Africa/Tripoli UTC+2 cron evaluation.",
+              "Confirm Rust executes RECONCILIATION_RUN, ReconciliationFollowUp, and StatementScheduleWorker with IANA timezone-aware (Africa/Tripoli default) cron evaluation.",
             expectedOutcome:
-              "Reconciliation items, sweeps, follow-up cases, and statement.missing alerts match TS; non-Tripoli/non-UTC timezones fail closed per DEV-078.",
+              "Reconciliation items, sweeps, follow-up cases, and statement.missing alerts conform to the documented contract; cron schedules accept any IANA timezone (Africa/Tripoli by default) per DEV-078.",
           },
         ],
         apis: [
@@ -490,7 +490,7 @@ export const ACTS_09_12: StoryAct[] = [
         ],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "DEV-078: Rust StatementScheduleWorker uses a fixed UTC+2 Tripoli offset (accepting Africa/Tripoli and UTC only) and injected NoticeAddressCipher. Core reconciliation ingestion, sweeps, and follow-up case caps match TS.",
+          note: "DEV-078: Rust StatementScheduleWorker uses IANA timezones (Africa/Tripoli by default) and the injected NoticeAddressCipher. Core reconciliation ingestion, sweeps, and follow-up case caps conform to the documented contract.",
           deviationIds: ["DEV-078"],
         },
       },
@@ -520,7 +520,7 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 10.1 · Merchant Statements & Cash-Out Requests",
         title: "Merchant Monthly Statements & Idempotent Cash-Out Requests",
         narrative:
-          "Tariq opens the Merchant Portal to verify his monthly closing balance and wire 5,000.000 LYD to Al-Noor Tech's verified Jumhouria Bank IBAN. Along the way, UAT explicitly verifies two known frontend wiring defects (BUG-07 on /portal/statements route authority registration and BUG-01 on /portal/cashouts calling an unmounted /options/wallets endpoint) while proving that core-back's server-side MFA gate, SHA-256 snapshotHash, KYB payoutAccountHash binding, idempotencyKey, and available-balance minus open-cash-outs guards hold rock-solid.",
+          "Tariq opens the Merchant Portal to verify his monthly closing balance and wire 5,000.000 LYD to Al-Noor Tech's verified Jumhouria Bank IBAN. Along the way, UAT explicitly verifies two known frontend wiring defects (BUG-07 on /portal/statements route authority registration and BUG-01 on /portal/cashouts calling an unmounted /options/wallets endpoint) while proving that core-rs's server-side MFA gate, SHA-256 snapshotHash, KYB payoutAccountHash binding, idempotencyKey, and available-balance minus open-cash-outs guards hold rock-solid.",
         portal: "merchant-front",
         routePath: "/portal/cashouts",
         persona: "Al-Noor Tech Merchant Admin (MERCHANT_ADMIN)",
@@ -536,12 +536,12 @@ export const ACTS_09_12: StoryAct[] = [
           whyItExists:
             "Merchants rely on hash-verified monthly statements for external accounting and tax audits, and on idempotent, MFA-gated cash-outs wired strictly to their KYB-approved payout bank account so a compromised session or double-clicked button can never divert funds or overdraw a wallet.",
           underTheHood:
-            "Monthly statements are served by GET /v1/merchant/wallets/:id/statements and exported via .../statements/:month/export (shared XLSX pipeline) with a SHA-256 snapshotHash sealing opening balance, postings, and closing balance. Cash-outs require MFA verification, an idempotencyKey (header or body), and an approved KYB payoutAccountHash snapshot; core-back computes availableBalance = liveWalletBalance − sum(openCashouts) inside a locked transaction before creating the PENDING cash-out. Known UI bugs to reproduce and track: BUG-07 (merchant-front/src/layouts/sections.tsx omits Statements from routesAuthorities even though useSections renders it) and BUG-01 (merchant-front/src/pages/cashouts/index.tsx calls urlsMap.options('wallets') → /options/wallets which is not mounted on merchant-back/core-back).",
+            "Monthly statements are served by GET /v1/merchant/wallets/:id/statements and exported via .../statements/:month/export (shared XLSX pipeline) with a SHA-256 snapshotHash sealing opening balance, postings, and closing balance. Cash-outs require MFA verification, an idempotencyKey (header or body), and an approved KYB payoutAccountHash snapshot; core-rs computes availableBalance = liveWalletBalance − sum(openCashouts) inside a locked transaction before creating the PENDING cash-out. Known UI bugs to reproduce and track: BUG-07 (merchant-front/src/layouts/sections.tsx omits Statements from routesAuthorities even though useSections renders it) and BUG-01 (merchant-front/src/pages/cashouts/index.tsx calls urlsMap.options('wallets') → /options/wallets which is not mounted on merchant-edge/core-rs).",
           keyInvariants: [
             "Every monthly statement carries a deterministic SHA-256 snapshotHash where closingBalance(M) === openingBalance(M+1).",
             "Cash-out requests MUST verify MFA, match the merchant's KYB-approved payoutAccountHash, and enforce amount <= walletBalance − sum(openCashouts).",
             "Replaying POST /v1/merchant/cashouts with the same idempotencyKey returns the original cash-out rather than creating a second payout.",
-            "Edge/UI guards are advisory; core-back enforces authorities even when frontend route maps have bugs like BUG-07.",
+            "Edge/UI guards are advisory; core-rs enforces authorities even when frontend route maps have bugs like BUG-07.",
           ],
           guideRefs: ["b08-07", "b03-09", "b05-06"],
           academyRefs: ["m6", "l-m6-6", "lab-cashout-adjustments"],
@@ -585,7 +585,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Submit POST /v1/merchant/cashouts without MFA step-up verification or with an expired OTP code.",
             expectedOutcome:
-              "core-back refuses the cash-out request with 403/401 MFA required; no cash-out row is created.",
+              "core-rs refuses the cash-out request with 403/401 MFA required; no cash-out row is created.",
           },
           {
             id: "act10-s01-c05",
@@ -608,9 +608,9 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act10-s01-c07",
             kind: "PARITY",
-            label: "Confirm TS & Rust parity on merchant statements and cash-out creation",
+            label: "Confirm Rust contract conformance on merchant statements and cash-out creation",
             detail:
-              "Compare GET /v1/merchant/wallets/:id/statements and POST /v1/merchant/cashouts responses, snapshotHash, and error codes across TS and Rust.",
+              "Compare GET /v1/merchant/wallets/:id/statements and POST /v1/merchant/cashouts responses, snapshotHash, and error codes against the documented contract.",
             expectedOutcome:
               "Both stacks enforce identical MFA, payoutAccountHash, balance-minus-open-cashouts, and idempotency semantics (and both expose the frontend-only BUG-01/BUG-07 identically).",
           },
@@ -628,7 +628,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "sbx-seed-history"],
         rustParity: {
           status: "EXACT",
-          note: "Merchant statement generation, XLSX export, and idempotent MFA-gated cash-out creation match identically between TS and Rust. BUG-01 and BUG-07 are frontend/BFF wiring defects affecting both stacks.",
+          note: "Merchant statement generation, XLSX export, and idempotent MFA-gated cash-out creation conform to the documented contract. BUG-01 and BUG-07 are frontend/BFF wiring defects independent of the core.",
         },
         knownBugIds: ["BUG-01", "BUG-07"],
       },
@@ -720,9 +720,9 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act10-s02-c07",
             kind: "PARITY",
-            label: "Confirm TS & Rust parity on executeCashout and cashoutDeadlines",
+            label: "Confirm Rust contract conformance on executeCashout and cashoutDeadlines",
             detail:
-              "Compare Process/Reject responses, ledger journal entries, and DeadlineWorker SLA keys on TS vs Rust.",
+              "Compare Process/Reject responses, ledger journal entries, and DeadlineWorker SLA keys on `core-rs`.",
             expectedOutcome:
               "Both stacks execute identical CASHOUT postings, audit events, and cashout.sla:<id>:{1,2} operator cases.",
           },
@@ -742,7 +742,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "Admin cash-out listing, summary/XLSX export, executeCashout process/reject, and DeadlineWorker cashoutDeadlines match TS identically.",
+          note: "Admin cash-out listing, summary/XLSX export, executeCashout process/reject, and DeadlineWorker cashoutDeadlines conform to the documented contract.",
         },
       },
       {
@@ -824,9 +824,9 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act10-s03-c06",
             kind: "PARITY",
-            label: "Confirm TS & Rust parity on ADJUSTMENT approval execution & refund inquiry",
+            label: "Confirm Rust contract conformance on ADJUSTMENT approval execution & refund inquiry",
             detail:
-              "Execute an ADJUSTMENT approval on both TS and Rust stacks via pg-gov-exec::finance.",
+              "Execute an ADJUSTMENT approval on the Rust stack via pg-gov-exec::finance.",
             expectedOutcome:
               "Both stacks enforce FINANCE sole-checker, queue ADJUSTMENT_EXECUTION with 202, and book identical FULL_REFUND ledger lines.",
           },
@@ -843,7 +843,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "fr-chaos-preset", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "ADJUSTMENT is one of the 14 ported subjects in pg-gov-exec::finance; ADJUSTMENT_EXECUTION and AUTO-20 REFUND_INQUIRY match TS.",
+          note: "ADJUSTMENT dispatches natively in pg-gov-exec::finance; ADJUSTMENT_EXECUTION and AUTO-20 REFUND_INQUIRY conform to the documented contract.",
         },
       },
       {
@@ -925,11 +925,11 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act10-s04-c06",
             kind: "PARITY",
-            label: "Verify TS & Rust parity on dispute intake, vault attachments & disputeDeadlines",
+            label: "Verify Rust contract conformance on dispute intake, vault attachments & disputeDeadlines",
             detail:
               "Check dispute attachment upload/download via pg_objstore and DeadlineWorker disputeDeadlines on Rust.",
             expectedOutcome:
-              "Encrypted vault locks, AV quarantine gating, CHARGEBACK_RESERVE ledger entries, and EXPIRED transitions match TS identically.",
+              "Encrypted vault locks, AV quarantine gating, CHARGEBACK_RESERVE ledger entries, and EXPIRED transitions conform to the documented contract.",
           },
         ],
         apis: [
@@ -948,7 +948,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase", "sbx-seed-demo"],
         rustParity: {
           status: "EXACT",
-          note: "Dispute intake, encrypted pg_objstore attachments with AV quarantine gating, CHARGEBACK_RESERVE ledger postings, and DeadlineWorker disputeDeadlines are ported and parity-matched.",
+          note: "Dispute intake, encrypted pg_objstore attachments with AV quarantine gating, CHARGEBACK_RESERVE ledger postings, and DeadlineWorker disputeDeadlines are served by core-rs and conform to the documented contract.",
         },
       },
     ],
@@ -957,12 +957,12 @@ export const ACTS_09_12: StoryAct[] = [
     id: "act-11",
     number: 11,
     title: "Four-Eyes Governance",
-    subtitle: "Approvals Queue, 22-Subject Rust Parity, Emergency Asymmetry & Hash-Chained Audit",
+    subtitle: "Approvals Queue, 22-Subject Rust Governance, Emergency Asymmetry & Hash-Chained Audit",
     chapterTag: "CHAPTER 11 · GOVERNANCE & IMMUTABLE AUDIT",
     storyPrologue:
       "Libya's Central Bank inspectors arrive to audit the gateway's internal controls. They want mathematical proof that no single employee — not even a super-admin or system automation account — can approve their own sensitive change, that emergency brakes auto-lift if left unratified after 48 hours, that Rust's governance executor fails closed on unported subjects rather than faking success, and that the dedicated hash-chained audit database detects even a single tampered byte.",
     storyEpilogue:
-      "Three independent maker ≠ checker layers (UI, middleware, PostgreSQL trigger) hold firm, all 14 ported Rust approval subjects match TS while all 8 deferred subjects return explicit 501 APPROVAL_SUBJECT_NOT_PORTED, an emergency suspension on Al-Noor Tech proves both extension and +48h auto-lift, and the dedicated SHA-256 audit chain plus 24h Vault-signed anchors pass forensic verification with OD-4 retention never touching ledger, AML, or KYB records.",
+      "Three independent maker ≠ checker layers (UI, middleware, PostgreSQL trigger) hold firm, every approval subject executes natively in `pg-gov-exec`, an emergency suspension on Al-Noor Tech proves both extension and +48h auto-lift, and the dedicated SHA-256 audit chain plus 24h Vault-signed anchors pass forensic verification with OD-4 retention never touching ledger, AML, or KYB records.",
     personas: [
       "Security Admin (SECURITY_ADMIN)",
       "Compliance Officer (COMPLIANCE)",
@@ -1071,16 +1071,16 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "Queue listing, summary, bulk-reject, three-layer maker ≠ checker, SYSTEM_AUTOMATION ban, and DOMAIN_CHECKER_ROLES match identically between TS and Rust.",
+          note: "Queue listing, summary, bulk-reject, three-layer maker ≠ checker, SYSTEM_AUTOMATION ban, and DOMAIN_CHECKER_ROLES conform to the documented contract.",
         },
       },
       {
         id: "act11-s02",
         actId: "act-11",
-        sceneTitle: "Scene 11.2 · 22-Subject Rust Governance Parity Matrix",
-        title: "Rust Parity Check Across All 22 Executable Approval Subjects",
+        sceneTitle: "Scene 11.2 · Native Rust Governance Matrix",
+        title: "Rust Governance Check Across All Approval Subjects",
         narrative:
-          "Before cutting any traffic over to the Rust core-rs backend, Karim runs a systematic parity matrix across all 22 executable approval subjects defined in GovernanceExecution.ts. He verifies that all 14 ported commerce and finance subjects execute identically on TS and Rust — and confirms that the 8 deferred subjects fail closed on Rust with an explicit 501 APPROVAL_SUBJECT_NOT_PORTED rather than silently mutating state or pretending they ran.",
+          "Before go-live on the Rust core-rs backend, Karim runs a systematic matrix across every approval subject in the governance registry. He verifies that commerce, finance, compliance, storage, gateway and Evolution subjects all execute natively in `pg-gov-exec` with the documented database mutations, audit rows and maker ≠ checker enforcement.",
         portal: "cli-backend",
         routePath: "/approvals",
         persona: "Security Admin (SECURITY_ADMIN) + Rust Port Verification Engineer",
@@ -1088,73 +1088,73 @@ export const ACTS_09_12: StoryAct[] = [
         estimatedMinutes: 30,
         learning: {
           whyItExists:
-            "During an incremental TypeScript-to-Rust migration, the single most dangerous failure mode is a stubbed governance handler that marks an approval EXECUTED without applying the underlying change. Rust's pg-gov-exec crate solves this by splitting the 14 ported subjects into commerce.rs and finance.rs and failing closed with 501 APPROVAL_SUBJECT_NOT_PORTED for the remaining 8 deferred subjects (DEV-081).",
+            "For any governance engine, the single most dangerous failure mode is a stubbed governance handler that marks an approval EXECUTED without applying the underlying change. Rust's pg-gov-exec crate dispatches every approval subject to a real executor and refuses unknown subjects with 409 NO_EXECUTABLE_SUBJECT instead of pretending they ran.",
           underTheHood:
-            "backend-rs/crates/pg-gov-exec/src/common.rs dispatches POST /v1/admin/approvals/:id/approve across: (a) 9 commerce subjects in commerce.rs — MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST, BENEFICIAL_OWNER (additive), COMMISSION_PROFILE, VELOCITY_RULE; (b) 5 finance subjects in finance.rs — ADJUSTMENT, AML_CASE, OPERATOR_CASE, GL_SHARD_REPAIR, ROUTE_HEALTH_OVERRIDE; and (c) 8 NOT_PORTED_SUBJECTS — REGULATORY_REPORT, FILING_ADAPTER, REPORTING_RULE_SCHEMA_BINDING, REPORTING_RULE, REGULATORY_REPORT_SCHEMA, AML_RULE, STORAGE_LEGAL_HOLD, GATEWAY_VERSION — which return HTTP 501 { code: 'APPROVAL_SUBJECT_NOT_PORTED', details: { subjectType } } inside a rolled-back transaction so the approval remains PENDING_REVIEW.",
+            "backend-rs/crates/pg-gov-exec/src/common.rs dispatches POST /v1/admin/approvals/:id/approve across: (a) commerce.rs — MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST, BENEFICIAL_OWNER, COMMISSION_PROFILE, VELOCITY_RULE; (b) finance.rs — ADJUSTMENT, AML_CASE, OPERATOR_CASE, GL_SHARD_REPAIR, ROUTE_HEALTH_OVERRIDE; (c) compliance.rs — AML_RULE, REPORTING_RULE, REPORTING_RULE_SCHEMA_BINDING, REGULATORY_REPORT, REGULATORY_REPORT_SCHEMA, FILING_ADAPTER; (d) storage.rs — STORAGE_LEGAL_HOLD; (e) gateway.rs — GATEWAY_VERSION; and (f) evolution.rs — WORKER_CONTROL, FEATURE_FLAG, CONFIG_DEFINITION_OVERRIDE, PLATFORM_SETTING, CASHOUT_REQUEST.",
           keyInvariants: [
-            "All 14 ported subjects produce identical database mutations, audit rows, and HTTP envelopes on both TS and Rust.",
-            "All 8 deferred subjects MUST return HTTP 501 APPROVAL_SUBJECT_NOT_PORTED on Rust and roll back the transaction leaving the approval PENDING_REVIEW.",
-            "Unknown non-executable subjects return 409 NO_EXECUTABLE_SUBJECT on both stacks.",
+            "Every dispatched subject produces the documented database mutations, audit rows and HTTP envelopes on `core-rs`.",
+            "Maker ≠ checker, the system-automation guard and the domain checker-role table are enforced before any handler runs.",
+            "Unknown non-executable subjects return 409 NO_EXECUTABLE_SUBJECT on the Rust stack.",
           ],
           guideRefs: ["b04-03", "b04-05"],
           academyRefs: ["m3", "l-m3-4"],
           watchOutFor: [
-            "DEV-081: Do not mark a test FAILED when Rust returns 501 APPROVAL_SUBJECT_NOT_PORTED on one of the 8 deferred subjects — record verdict RUST_501_EXPECTED and verify the approval remained PENDING_REVIEW.",
-            "BENEFICIAL_OWNER is an additive Rust handler in pg-gov-exec::commerce; TS does not propose it as an approval subject.",
+            "Every approval subject executes natively; there is no deferred approval path left to record as `RUST_501_EXPECTED`.",
+            "BENEFICIAL_OWNER is an additive Rust handler in pg-gov-exec::commerce beyond the historical registry.",
           ],
         },
         checks: [
           {
             id: "act11-s02-c01",
             kind: "PARITY",
-            label: "Verify 9 ported commerce subjects in pg-gov-exec::commerce on TS & Rust",
+            label: "Verify 9 commerce subjects in pg-gov-exec::commerce on `core-rs`",
             detail:
-              "Approve representative requests for MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST, BENEFICIAL_OWNER, COMMISSION_PROFILE, and VELOCITY_RULE on both TS and Rust stacks.",
+              "Approve representative requests for MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST, BENEFICIAL_OWNER, COMMISSION_PROFILE, and VELOCITY_RULE on the Rust stack.",
             expectedOutcome:
-              "All 9 commerce subjects execute cleanly on both stacks (with BENEFICIAL_OWNER additive on Rust) producing matching entity states and audit events.",
+              "All 9 commerce subjects execute cleanly on the Rust stack (with BENEFICIAL_OWNER additive on Rust) producing matching entity states and audit events.",
           },
           {
             id: "act11-s02-c02",
             kind: "PARITY",
-            label: "Verify 5 ported finance/ops subjects in pg-gov-exec::finance on TS & Rust",
+            label: "Verify 5 finance/ops subjects in pg-gov-exec::finance on `core-rs`",
             detail:
-              "Approve representative requests for ADJUSTMENT, AML_CASE, OPERATOR_CASE, GL_SHARD_REPAIR, and ROUTE_HEALTH_OVERRIDE on both TS and Rust stacks.",
+              "Approve representative requests for ADJUSTMENT, AML_CASE, OPERATOR_CASE, GL_SHARD_REPAIR, and ROUTE_HEALTH_OVERRIDE on the Rust stack.",
             expectedOutcome:
-              "All 5 finance subjects execute identically across TS and Rust, including ledger postings, job enqueueing, and idempotent re-execution.",
+              "All 5 finance subjects execute exactly as documented on `core-rs`, including ledger postings, job enqueueing, and idempotent re-execution.",
           },
           {
             id: "act11-s02-c03",
             kind: "PARITY",
-            label: "Verify 5 deferred Regulatory/Reporting subjects return 501 APPROVAL_SUBJECT_NOT_PORTED on Rust",
+            label: "Verify 6 compliance subjects in pg-gov-exec::compliance on `core-rs`",
             detail:
-              "Submit POST /v1/admin/approvals/:id/approve on Rust for REGULATORY_REPORT, FILING_ADAPTER, REPORTING_RULE_SCHEMA_BINDING, REPORTING_RULE, and REGULATORY_REPORT_SCHEMA (and verify TS executes all 5).",
+              "Submit POST /v1/admin/approvals/:id/approve on Rust for REGULATORY_REPORT, FILING_ADAPTER, REPORTING_RULE_SCHEMA_BINDING, REPORTING_RULE, REGULATORY_REPORT_SCHEMA and AML_RULE.",
             expectedOutcome:
-              "TS executes all 5 cleanly; Rust returns HTTP 501 APPROVAL_SUBJECT_NOT_PORTED with { subjectType } and rolls back cleanly leaving each approval PENDING_REVIEW.",
+              "All six compliance subjects execute natively with the documented state transitions and audit rows.",
           },
           {
             id: "act11-s02-c04",
             kind: "PARITY",
-            label: "Verify AML_RULE, STORAGE_LEGAL_HOLD & GATEWAY_VERSION return 501 APPROVAL_SUBJECT_NOT_PORTED on Rust",
+            label: "Verify STORAGE_LEGAL_HOLD, GATEWAY_VERSION and Evolution subjects on `core-rs`",
             detail:
-              "Submit POST /v1/admin/approvals/:id/approve on Rust for AML_RULE, STORAGE_LEGAL_HOLD, and GATEWAY_VERSION (and verify TS executes all 3).",
+              "Submit POST /v1/admin/approvals/:id/approve on Rust for STORAGE_LEGAL_HOLD, GATEWAY_VERSION, WORKER_CONTROL, FEATURE_FLAG, CONFIG_DEFINITION_OVERRIDE, PLATFORM_SETTING and CASHOUT_REQUEST.",
             expectedOutcome:
-              "TS executes all 3 cleanly; Rust returns HTTP 501 APPROVAL_SUBJECT_NOT_PORTED with zero partial state mutation.",
+              "Storage, gateway and Evolution handlers execute atomically with zero partial state mutation.",
           },
           {
             id: "act11-s02-c05",
             kind: "INVARIANT",
-            label: "Verify rollback safety: a 501 refusal never marks an approval APPROVED or EXECUTED",
+            label: "Verify unknown subjects fail closed with 409 NO_EXECUTABLE_SUBJECT",
             detail:
-              "Inspect approval_requests and audit_log after a Rust 501 APPROVAL_SUBJECT_NOT_PORTED response.",
+              "Submit an approval whose subject type has no dispatcher handler and inspect approval_requests plus audit_log.",
             expectedOutcome:
-              "The approval row remains PENDING_REVIEW with checker_user_id still NULL so it can be cleanly approved on TS or after the Rust subject lands.",
+              "`core-rs` returns 409 NO_EXECUTABLE_SUBJECT and leaves the approval PENDING_REVIEW with no entity mutation.",
           },
           {
             id: "act11-s02-c06",
             kind: "API",
-            label: "Run CLI route-inventory, golden, and parity-replay verification gates",
+            label: "Run CLI route-inventory, golden, and live-shadow smoke verification gates",
             detail:
-              "Execute cli-verify-route-inventory, cli-verify-golden, and cli-parity-replay to confirm contract alignment across governance routes.",
+              "Execute cli-verify-route-inventory, cli-verify-golden, and cli-live-shadow-smoke to confirm contract alignment across governance routes.",
             expectedOutcome:
               "All three verification gates pass with zero undocumented drift.",
           },
@@ -1164,15 +1164,14 @@ export const ACTS_09_12: StoryAct[] = [
         transcripts: [],
         safeguardCards: ["sg-approve-request"],
         dataActionIds: [
-          "cli-parity-replay",
+          "cli-live-shadow-smoke",
           "cli-verify-route-inventory",
           "cli-verify-golden",
           "cli-seed-synthetic-compact",
         ],
         rustParity: {
-          status: "RUST_501_DEFERRED",
-          note: "DEV-081: 14 of 22 executable approval subjects (9 commerce + 5 finance) are ported and exact; 8 subjects (REGULATORY_REPORT, FILING_ADAPTER, REPORTING_RULE_SCHEMA_BINDING, REPORTING_RULE, REGULATORY_REPORT_SCHEMA, AML_RULE, STORAGE_LEGAL_HOLD, GATEWAY_VERSION) deliberately return 501 APPROVAL_SUBJECT_NOT_PORTED.",
-          deviationIds: ["DEV-081"],
+          status: "EXACT",
+          note: "Every approval subject family (commerce, finance, compliance, storage, gateway and Evolution) dispatches to a native `pg-gov-exec` handler; unknown subjects return 409 NO_EXECUTABLE_SUBJECT.",
         },
       },
       {
@@ -1254,9 +1253,9 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act11-s03-c06",
             kind: "PARITY",
-            label: "Verify TS & Rust parity on emergency suspend, extend-emergency & emergencyDeadlines",
+            label: "Verify Rust contract conformance on emergency suspend, extend-emergency & emergencyDeadlines",
             detail:
-              "Compare emergency suspension, extension guards, and auto-lift audit/notice output across TS and Rust.",
+              "Compare emergency suspension, extension guards, and auto-lift audit/notice output against the documented contract.",
             expectedOutcome:
               "Both stacks enforce identical emergency asymmetry, 1–7d bounds, and +48h auto-lift behavior.",
           },
@@ -1355,7 +1354,7 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act11-s04-c06",
             kind: "PARITY",
-            label: "Verify Rust DEV-092 AuditShipperWorker singleton & DEV-078 RetentionWorker parity",
+            label: "Verify Rust DEV-092 AuditShipperWorker singleton & DEV-078 RetentionWorker conformance",
             detail:
               "Confirm Rust AuditShipperWorker, AuditChainAnchorWorker, and RetentionWorker interoperate cleanly against the same audit DB and anchor table.",
             expectedOutcome:
@@ -1388,7 +1387,7 @@ export const ACTS_09_12: StoryAct[] = [
     storyPrologue:
       "The final act enters the most sensitive perimeter of Libya's National Payment Gateway: the Confidential AML Zone. An overnight PeriodicScreeningWorker watchlist update flags a beneficial owner of a partner sub-merchant, while a 65,000.000 LYD single transfer trips an AML_HOLD escrow rule and triggers a Large Transaction Report (LTR). Compliance Analyst Noura and MLRO Dr. Fathi prove that Operations and Support are sealed out with hard 403s (zero tipping-off), manage encrypted case evidence, inspect all 7 provisional CBL baseline schemas in the Reporting Studio, test SSRF-pinned Filing Adapters, and run a full security incident postmortem.",
     storyEpilogue:
-      "Every confidential boundary holds with zero leakage to non-AML staff, AML_HOLD escrows never touch merchant wallets without MLRO four-eyes release, all 7 CBL baseline schemas (goAML XML, CBL XLSX, Incident DOCX) and their Rust 501 boundaries are explicitly accounted for, and RegulatoryReportWorker + DeadlineWorker enforce Central Bank filing SLAs down to the business day.",
+      "Every confidential boundary holds with zero leakage to non-AML staff, AML_HOLD escrows never touch merchant wallets without MLRO four-eyes release, all 7 CBL baseline schemas (goAML XML, CBL XLSX, Incident DOCX) and their native Rust authoring legs are explicitly verified, and RegulatoryReportWorker + DeadlineWorker enforce Central Bank filing SLAs down to the business day.",
     personas: [
       "Compliance Analyst (COMPLIANCE)",
       "MLRO (MLRO)",
@@ -1413,7 +1412,7 @@ export const ACTS_09_12: StoryAct[] = [
           whyItExists:
             "Tipping off a subject about an active sanctions match or STR filing is a criminal offense under AML/CFT law. Core-back therefore enforces a strict server-side confidentiality wall isolating /aml/* and /incidents from OPERATOR and SUPPORT roles, while automating periodic, watchlist-update, and beneficial-owner re-screening.",
           underTheHood:
-            "All /v1/admin/aml/* and /v1/admin/incidents/* routes require confidential AML/Compliance authorities enforced in core-back (never merely hidden in admin-front). On /aml/screenings, every match disposition requires sg-aml-disposition and a written rationale: FALSE_POSITIVE closes the hit with an audit record; TRUE_MATCH immediately transitions the merchant to SUSPENDED (reason AML_CONFIRMED_MATCH) and creates a confidential AML case. PeriodicScreeningWorker drives three distinct screening triggers: (1) 24h PERIODIC re-screening of active merchants/owners, (2) LIST_UPDATE sweeps whenever the watchlist fingerprint changes, and (3) OWNER_CHANGE immediate screening whenever beneficial ownership changes.",
+            "All /v1/admin/aml/* and /v1/admin/incidents/* routes require confidential AML/Compliance authorities enforced in core-rs (never merely hidden in admin-front). On /aml/screenings, every match disposition requires sg-aml-disposition and a written rationale: FALSE_POSITIVE closes the hit with an audit record; TRUE_MATCH immediately transitions the merchant to SUSPENDED (reason AML_CONFIRMED_MATCH) and creates a confidential AML case. PeriodicScreeningWorker drives three distinct screening triggers: (1) 24h PERIODIC re-screening of active merchants/owners, (2) LIST_UPDATE sweeps whenever the watchlist fingerprint changes, and (3) OWNER_CHANGE immediate screening whenever beneficial ownership changes.",
           keyInvariants: [
             "OPERATOR and SUPPORT users MUST receive HTTP 403 on all /v1/admin/aml/* and /v1/admin/incidents/* endpoints — both in UI and on direct API calls.",
             "AML-confidential data, screening rationales, and STR existence MUST NEVER appear in general logs, merchant notices, or Support screens (anti-tipping-off).",
@@ -1434,7 +1433,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Authenticate as OPERATOR and SUPPORT and request GET /v1/admin/aml/screenings, /aml/cases, /aml/rules, /aml/reports, /aml/reporting-schemas, and /incidents (both via browser routes and direct API calls).",
             expectedOutcome:
-              "Every single endpoint returns HTTP 403 Forbidden from core-back; admin-front hides all AML/Incidents navigation entries and refuses direct route navigation.",
+              "Every single endpoint returns HTTP 403 Forbidden from core-rs; admin-front hides all AML/Incidents navigation entries and refuses direct route navigation.",
           },
           {
             id: "act12-s01-c02",
@@ -1475,9 +1474,9 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act12-s01-c06",
             kind: "PARITY",
-            label: "Verify TS & Rust parity on AML 403 boundary, dispositions & PeriodicScreeningWorker",
+            label: "Verify Rust contract conformance on AML 403 boundary, dispositions & PeriodicScreeningWorker",
             detail:
-              "Run the 403 boundary checks, screening dispositions, and PeriodicScreeningWorker across TS and Rust.",
+              "Run the 403 boundary checks, screening dispositions, and PeriodicScreeningWorker against the documented contract.",
             expectedOutcome:
               "Both stacks enforce identical 403 confidentiality walls, AML_CONFIRMED_MATCH suspensions, and three-trigger re-screening.",
           },
@@ -1494,7 +1493,7 @@ export const ACTS_09_12: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase"],
         rustParity: {
           status: "EXACT",
-          note: "AML confidentiality 403 checks, screening disposition flows, AML_CONFIRMED_MATCH auto-suspension, and PeriodicScreeningWorker are ported and parity-matched.",
+          note: "AML confidentiality 403 checks, screening disposition flows, AML_CONFIRMED_MATCH auto-suspension, and PeriodicScreeningWorker are served by core-rs and conform to the documented contract.",
         },
       },
       {
@@ -1503,7 +1502,7 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 12.2 · AML Cases, AML_HOLD Escrow & AML Rules",
         title: "AML Cases, AML_HOLD Escrow, Encrypted Evidence & AML Rules",
         narrative:
-          "A 65,000.000 LYD payment trips a high-value rule and lands in the AML_HOLD escrow GL account rather than the merchant's wallet. Noura opens the case on /aml/cases (verifying every read is audited as AML_CASE_VIEWED), uploads encrypted supporting documents to the shared vault, and proposes a resolution (testing HOLD/RELEASE/REJECT/ESCALATE via sg-aml-propose-resolution → 202 AML_CASE for MLRO Fathi). Then she visits /aml/rules to exercise AmlParamsBuilder across all 7 rule types, submits a rule change via sg-aml-rule-change (202 AML_RULE — noting Rust 501), and tests Reporting Rules 'Promote to confirmed'.",
+          "A 65,000.000 LYD payment trips a high-value rule and lands in the AML_HOLD escrow GL account rather than the merchant's wallet. Noura opens the case on /aml/cases (verifying every read is audited as AML_CASE_VIEWED), uploads encrypted supporting documents to the shared vault, and proposes a resolution (testing HOLD/RELEASE/REJECT/ESCALATE via sg-aml-propose-resolution → 202 AML_CASE for MLRO Fathi). Then she visits /aml/rules to exercise AmlParamsBuilder across all 7 rule types, submits a rule change via sg-aml-rule-change (202 AML_RULE), and tests Reporting Rules 'Promote to confirmed'.",
         portal: "admin-front",
         routePath: "/aml/cases",
         persona: "Compliance Analyst (COMPLIANCE, Maker) + MLRO (MLRO, Checker)",
@@ -1513,17 +1512,17 @@ export const ACTS_09_12: StoryAct[] = [
           whyItExists:
             "When a captured payment triggers an AML hold, the funds must sit in segregated AML_HOLD escrow — never spendable by the merchant and never silently released by one analyst. Even viewing a confidential AML case must leave an audit trail (AML_CASE_VIEWED), and every AML rule change requires MLRO four-eyes approval.",
           underTheHood:
-            "Opening GET /v1/admin/aml/cases/:id writes an AML_CASE_VIEWED audit event. Evidence files uploaded via POST /v1/admin/aml/cases/:id/evidence are encrypted in shared object storage with AML retention locks. Captured payments under hold post to GL account AML_HOLD (AML_HOLD_AND_RELEASE stage HOLD); only after an analyst proposes a resolution (HOLD, RELEASE, REJECT, ESCALATE) with sg-aml-propose-resolution (202 AML_CASE) and the MLRO approves does money move (AML_HOLD → MERCHANT_WALLET on RELEASE, or AML_VOID on REJECT). On /aml/rules, AmlParamsBuilder configures all 7 AmlRuleTypes (SINGLE_AMOUNT, CUMULATIVE_WINDOW, STRUCTURING, RISK_TIER, COUNTERPARTY_COUNTRY, RAIL, MERCHANT_DIRECT_AMOUNT) and submits changes via sg-aml-rule-change → 202 AML_RULE (deferred 501 on Rust per DEV-081). The Reporting Rules tab lets MLRO promote provisional reporting rules via Promote to confirmed.",
+            "Opening GET /v1/admin/aml/cases/:id writes an AML_CASE_VIEWED audit event. Evidence files uploaded via POST /v1/admin/aml/cases/:id/evidence are encrypted in shared object storage with AML retention locks. Captured payments under hold post to GL account AML_HOLD (AML_HOLD_AND_RELEASE stage HOLD); only after an analyst proposes a resolution (HOLD, RELEASE, REJECT, ESCALATE) with sg-aml-propose-resolution (202 AML_CASE) and the MLRO approves does money move (AML_HOLD → MERCHANT_WALLET on RELEASE, or AML_VOID on REJECT). On /aml/rules, AmlParamsBuilder configures all 7 AmlRuleTypes (SINGLE_AMOUNT, CUMULATIVE_WINDOW, STRUCTURING, RISK_TIER, COUNTERPARTY_COUNTRY, RAIL, MERCHANT_DIRECT_AMOUNT) and submits changes via sg-aml-rule-change → 202 AML_RULE. The Reporting Rules tab lets MLRO promote provisional reporting rules via Promote to confirmed.",
           keyInvariants: [
             "Every read of GET /v1/admin/aml/cases/:id MUST write an AML_CASE_VIEWED audit record.",
             "Funds on an AML-held capture sit strictly in AML_HOLD escrow and NEVER credit MERCHANT_WALLET until MLRO approves RELEASE.",
-            "AML_CASE approval is ported in Rust (pg-gov-exec::finance); AML_RULE and REPORTING_RULE approvals return 501 APPROVAL_SUBJECT_NOT_PORTED on Rust (DEV-081).",
+            "AML_CASE, AML_RULE and REPORTING_RULE approvals all execute natively in `pg-gov-exec` with maker ≠ checker enforcement.",
             "A PROVISIONAL reporting rule can draft reports for review but can NEVER submit a live regulatory filing until promoted to CONFIRMED.",
           ],
           guideRefs: ["b09-05", "b09-06", "b09-04", "b09-08"],
           academyRefs: ["m7", "l-m7-3", "l-m7-4", "lab-compliance-desk"],
           watchOutFor: [
-            "Rust DEV-081: Approving AML_RULE or REPORTING_RULE on Rust intentionally returns 501 APPROVAL_SUBJECT_NOT_PORTED — mark RUST_501_EXPECTED and execute on TS.",
+            "AML_RULE and REPORTING_RULE execute natively in `pg-gov-exec::compliance`; the MLRO checker role is still enforced server-side.",
             "AmlParamsBuilder validates 4-decimal money strings, integer counts, and uppercase ISO country/rail chips; scope is stored but current engine evaluates effective rules platform-wide.",
           ],
         },
@@ -1576,11 +1575,11 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act12-s02-c06",
             kind: "PARITY",
-            label: "Verify Rust parity: AML_CASE ported vs AML_RULE / REPORTING_RULE 501 (DEV-081)",
+            label: "Verify Rust governance: AML_CASE, AML_RULE & REPORTING_RULE all execute natively",
             detail:
-              "Approve AML_CASE on Rust (expect exact execution) and attempt AML_RULE & REPORTING_RULE approvals on Rust (expect 501 APPROVAL_SUBJECT_NOT_PORTED).",
+              "Approve AML_CASE, AML_RULE and REPORTING_RULE on Rust and inspect the resulting entity states, audit rows and approval rows.",
             expectedOutcome:
-              "AML_CASE executes identically on TS and Rust; AML_RULE and REPORTING_RULE return 501 APPROVAL_SUBJECT_NOT_PORTED on Rust with clean rollback.",
+              "All three subjects execute exactly as documented on `core-rs`; the AML rule and reporting rule are activated atomically with audit rows and no partial state.",
           },
         ],
         apis: [
@@ -1597,9 +1596,8 @@ export const ACTS_09_12: StoryAct[] = [
         safeguardCards: ["sg-aml-propose-resolution", "sg-aml-rule-change"],
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-case-showcase"],
         rustParity: {
-          status: "RUST_501_DEFERRED",
-          note: "AML cases, evidence vault, AML_HOLD escrow, and AML_CASE approval execution match TS identically. AML_RULE and REPORTING_RULE approval executors return 501 APPROVAL_SUBJECT_NOT_PORTED on Rust (DEV-081).",
-          deviationIds: ["DEV-081"],
+          status: "EXACT",
+          note: "AML cases, evidence vault, AML_HOLD escrow, and AML_CASE / AML_RULE / REPORTING_RULE approval execution are native in `core-rs` (`pg-gov-exec::finance` and `::compliance`).",
         },
       },
       {
@@ -1608,7 +1606,7 @@ export const ACTS_09_12: StoryAct[] = [
         sceneTitle: "Scene 12.3 · CBL Regulatory Reporting Studio (All 7 Baselines)",
         title: "CBL Regulatory Reporting Studio — All 7 Baseline Schemas (XML/XLSX/DOCX)",
         narrative:
-          "Dr. Fathi opens /aml/reporting-studio to inspect the 7 provisional baseline regulatory contracts seeded for the Central Bank of Libya and the Libyan FIU (goAML): cbl-goaml-str-v1, cbl-goaml-ltr-v1, cbl-goaml-ltr-xlsx-v1, cbl-psp-m-v1, cbl-aml-q-v1, cbl-aml-a-v1, and cbl-incident-docx-v1. He walks through all 5 Studio Drawer tabs (Overview, Definition, Structure, Simulate, Bindings), exercises XSD compile/validate, XLSX template upload/analyze/mapping, sample context preview, and rule bindings — while logging exact Rust partial-501 boundaries (DEV-089, DEV-091, DEV-093).",
+          "Dr. Fathi opens /aml/reporting-studio to inspect the 7 provisional baseline regulatory contracts seeded for the Central Bank of Libya and the Libyan FIU (goAML): cbl-goaml-str-v1, cbl-goaml-ltr-v1, cbl-goaml-ltr-xlsx-v1, cbl-psp-m-v1, cbl-aml-q-v1, cbl-aml-a-v1, and cbl-incident-docx-v1. He walks through all 5 Studio Drawer tabs (Overview, Definition, Structure, Simulate, Bindings), exercises XSD compile/validate, XLSX template upload/analyze/mapping, sample context preview, and rule bindings on the native Rust stack.",
         portal: "admin-front",
         routePath: "/aml/reporting-studio",
         persona: "MLRO (MLRO) + Compliance Analyst (COMPLIANCE)",
@@ -1618,17 +1616,17 @@ export const ACTS_09_12: StoryAct[] = [
           whyItExists:
             "Regulatory schemas change whenever the Central Bank of Libya or FIU updates its goAML XSD or quarterly XLSX workbook. Housing versioned XML, XLSX, and DOCX schemas in Reporting Studio — with simulation, code-list translation, and four-eyes promotion from PROVISIONAL to CONFIRMED — lets compliance adapt without code deployments while guaranteeing provisional templates can never be accidentally filed.",
           underTheHood:
-            "ensureBaselineReportingSchemas lazily seeds 7 PROVISIONAL baseline schemas: cbl-goaml-str-v1 (XML), cbl-goaml-ltr-v1 (XML), cbl-goaml-ltr-xlsx-v1 (XLSX), cbl-psp-m-v1 (XLSX), cbl-aml-q-v1 (XLSX), cbl-aml-a-v1 (XLSX), and cbl-incident-docx-v1 (DOCX). The Studio Drawer exposes 5 tabs: Overview (lifecycle status, clone-as-new-version, promote via 202 REGULATORY_REPORT_SCHEMA), Definition (XSD/XLSX/DOCX source editor + upload/download), Structure (compiled AST, XML element mapper, code-list translator, XLSX workbook column mapping), Simulate (sample context + dry-run validation), and Bindings (default & per-rule schema bindings via 202 REPORTING_RULE_SCHEMA_BINDING). On Rust: read/registry endpoints work, pg_office::render_workbook uses rust_xlsxwriter (DEV-093), and worker baseline generation runs fixed writers (DEV-091), while XSD compile/authoring, stored-template legs, derived sample-context, and schema/binding approval executors return explicit 501s (DEV-089, DEV-081).",
+            "ensureBaselineReportingSchemas lazily seeds 7 PROVISIONAL baseline schemas: cbl-goaml-str-v1 (XML), cbl-goaml-ltr-v1 (XML), cbl-goaml-ltr-xlsx-v1 (XLSX), cbl-psp-m-v1 (XLSX), cbl-aml-q-v1 (XLSX), cbl-aml-a-v1 (XLSX), and cbl-incident-docx-v1 (DOCX). The Studio Drawer exposes 5 tabs: Overview (lifecycle status, clone-as-new-version, promote via 202 REGULATORY_REPORT_SCHEMA), Definition (XSD/XLSX/DOCX source editor + upload/download), Structure (compiled AST, XML element mapper, code-list translator, XLSX workbook column mapping), Simulate (sample context + dry-run validation), and Bindings (default & per-rule schema bindings via 202 REPORTING_RULE_SCHEMA_BINDING). On Rust: read/registry, XSD compile/validate/simulate, XLSX template upload/analyze/mapping, derived sample-context and DOCX authoring are native (`pg_compliance`, `pg_office`), and schema/binding approvals execute in `pg-gov-exec::compliance`.",
           keyInvariants: [
             "All 7 seeded baseline schemas start as PROVISIONAL and CANNOT be used for live filing (REPORT_SCHEMA_NOT_CONFIRMED) until reviewed and promoted under four-eyes approval.",
             "Draft edits enforce optimistic revision locking (409 conflict on stale revision); promoted/confirmed versions are immutable and must be cloned as a new version.",
-            "Rust never fakes authoring success: unported XSD compile, stored-template authoring, and derived sample-context endpoints return explicit 501 NOT_IMPLEMENTED_ROUTE (DEV-089).",
+            "XSD compile/validate, stored-template authoring, derived sample-context and DOCX authoring are native in `core-rs`; a malformed definition fails with a typed 4xx instead of corrupting state.",
           ],
           guideRefs: ["b09-07", "b09-08"],
           academyRefs: ["m7", "l-m7-4"],
           watchOutFor: [
             "No official FIU XSD or CBL Excel workbook is committed in the repo, so the 7 baselines intentionally remain PROVISIONAL until an organization uploads its official regulator contract.",
-            "On Rust stack, expect 501 on XSD compile/simulate, stored-template upload/analyze, derived sample-context, and REGULATORY_REPORT_SCHEMA / REPORTING_RULE_SCHEMA_BINDING approvals.",
+            "REGULATORY_REPORT_SCHEMA and REPORTING_RULE_SCHEMA_BINDING approvals execute natively; PROVISIONAL schemas still cannot be used for live filing.",
           ],
         },
         checks: [
@@ -1653,11 +1651,11 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act12-s03-c03",
             kind: "API",
-            label: "Test XSD compile & validate on TS (and verify explicit 501 on Rust)",
+            label: "Test XSD compile & validate on `core-rs`",
             detail:
-              "Clone cbl-goaml-str-v1 into a draft, run XSD compile and XML validation in the Studio Drawer on TS, and verify the same endpoint on Rust.",
+              "Clone cbl-goaml-str-v1 into a draft, run XSD compile and XML validation in the Studio Drawer against `core-rs`.",
             expectedOutcome:
-              "TS compiles the XSD AST and validates XML mappings cleanly; Rust returns explicit 501 NOT_IMPLEMENTED_ROUTE with { artifact, dependency } (DEV-089) without corrupting state.",
+              "`core-rs` compiles the XSD and returns the compiled AST; an invalid definition fails with a typed 4xx without corrupting state.",
           },
           {
             id: "act12-s03-c04",
@@ -1666,7 +1664,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Open cbl-psp-m-v1 or cbl-goaml-ltr-xlsx-v1, upload/analyze an XLSX template workbook, verify sheet/column mapping in Structure, and preview workbook output.",
             expectedOutcome:
-              "TS parses sheets/columns, maps decimal money fields cleanly, and previews the workbook; Rust stored-template authoring leg returns explicit 501 (DEV-089).",
+              "The native `core-rs` stored-template authoring leg analyzes the workbook and returns sheet/column mappings.",
           },
           {
             id: "act12-s03-c05",
@@ -1675,7 +1673,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Open cbl-incident-docx-v1, inspect required sections and table definitions in Structure, and run Simulate with sample context.",
             expectedOutcome:
-              "TS validates DocxNarrativeSchema sections and simulates a valid OOXML DOCX narrative package; Rust derived sample-context/DOCX authoring returns explicit 501 (DEV-089/DEV-091).",
+              "The native `core-rs` derived sample-context and DOCX authoring legs return the expected structure and preview.",
           },
           {
             id: "act12-s03-c06",
@@ -1684,7 +1682,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "In the Bindings tab, propose a rule-to-schema binding (202 REPORTING_RULE_SCHEMA_BINDING) and attempt schema promotion (202 REGULATORY_REPORT_SCHEMA) with sg-aml-report.",
             expectedOutcome:
-              "Both actions create 202 approval requests rather than mutating live bindings directly; TS approves them cleanly while Rust returns 501 APPROVAL_SUBJECT_NOT_PORTED (DEV-081).",
+              "Both actions create 202 approval requests rather than mutating live bindings directly; the checker executes them natively in `pg-gov-exec::compliance`.",
           },
         ],
         apis: [
@@ -1711,9 +1709,8 @@ export const ACTS_09_12: StoryAct[] = [
         safeguardCards: ["sg-aml-report"],
         dataActionIds: ["cli-seed-synthetic-compact", "cli-verify-route-inventory"],
         rustParity: {
-          status: "RUST_501_DEFERRED",
-          note: "DEV-089 / DEV-091 / DEV-093: Schema registry reads and worker baseline XML/XLSX rendering (rust_xlsxwriter) are ported, while XSD compile/simulate, stored-template authoring, derived sample-context, DOCX authoring, and schema/binding approval execution return explicit 501s.",
-          deviationIds: ["DEV-081", "DEV-089", "DEV-091", "DEV-093"],
+          status: "EXACT",
+          note: "Schema registry, XSD compile/validate/simulate, XLSX template analysis, derived sample-context, DOCX authoring and schema/binding approvals are native in `core-rs` (`pg_compliance`, `pg_office`, `pg-gov-exec::compliance`).",
         },
       },
       {
@@ -1732,7 +1729,7 @@ export const ACTS_09_12: StoryAct[] = [
           whyItExists:
             "Detecting suspicious activity or a major payment outage is legally incomplete until a hash-verified report is approved by the MLRO, transmitted over an authenticated SSRF-safe channel (or recorded manual portal submission), acknowledged with a regulator receipt, and — for high-severity/security incidents — closed with a mandatory postmortem.",
           underTheHood:
-            "On /aml/reports, editing a draft's narrative updates the payload SHA-256 and marks any prior generated output stale. POST /v1/admin/aml/reports/:id/generate-output renders XML, XLSX, or DOCX encrypted at rest (on Rust, the on-demand route returns 501 per DEV-089 while RegulatoryReportWorker renders baseline XML/XLSX via pg_compliance::baseline + rust_xlsxwriter per DEV-091/DEV-093). Outputs are hash-verified on download, and filing refuses missing, stale, invalid, or PROVISIONAL-schema outputs. /filing-adapters manages MANUAL (default) and SSRF-pinned HTTPS adapters whose auth secret is write-only encrypted (never returned in GET responses); changes require 202 FILING_ADAPTER approval. /incidents provides 6 drawer tabs (Overview, Timeline, Responders, Actions, Communications, Postmortem — mandatory before closing HIGH/CRITICAL or security incidents) plus POST /v1/admin/incidents/:id/report. RegulatoryReportWorker auto-drafts periodic PSP-M, AML-Q, AML-A reports and LTR drafts for transactions >= 50,000 LYD. DeadlineWorker enforces AML case SLAs and 3-business-day regulatory report filing deadlines.",
+            "On /aml/reports, editing a draft's narrative updates the payload SHA-256 and marks any prior generated output stale. POST /v1/admin/aml/reports/:id/generate-output renders XML, XLSX, or DOCX encrypted at rest on `core-rs` (`pg_compliance::baseline` + `rust_xlsxwriter`), and RegulatoryReportWorker renders the scheduled baseline XML/XLSX. Outputs are hash-verified on download, and filing refuses missing, stale, invalid, or PROVISIONAL-schema outputs. /filing-adapters manages MANUAL (default) and SSRF-pinned HTTPS adapters whose auth secret is write-only encrypted (never returned in GET responses); changes require 202 FILING_ADAPTER approval. /incidents provides 6 drawer tabs (Overview, Timeline, Responders, Actions, Communications, Postmortem — mandatory before closing HIGH/CRITICAL or security incidents) plus POST /v1/admin/incidents/:id/report. RegulatoryReportWorker auto-drafts periodic PSP-M, AML-Q, AML-A reports and LTR drafts for transactions >= 50,000 LYD. DeadlineWorker enforces AML case SLAs and 3-business-day regulatory report filing deadlines.",
           keyInvariants: [
             "Editing a report narrative after generating output marks the output STALE; filing refuses stale, missing, invalid, or PROVISIONAL-schema outputs.",
             "HTTP Filing Adapters enforce SSRF IP pinning (blocking loopback/private RFC1918 targets) and store auth secrets write-only encrypted (never echoed back).",
@@ -1742,8 +1739,8 @@ export const ACTS_09_12: StoryAct[] = [
           guideRefs: ["b09-07", "b09-08"],
           academyRefs: ["m7", "l-m7-4", "l-m7-5", "m9", "l-m9-1", "lab-runbook-drill"],
           watchOutFor: [
-            "Rust DEV-089/DEV-091: On-demand POST /aml/reports/:id/generate-output returns 501 on Rust, whereas RegulatoryReportWorker baseline XML/XLSX generation is wired.",
-            "Rust DEV-081: REGULATORY_REPORT and FILING_ADAPTER approval executions return 501 APPROVAL_SUBJECT_NOT_PORTED on Rust.",
+            "On-demand POST /aml/reports/:id/generate-output and the RegulatoryReportWorker baseline XML/XLSX generation are both native in `core-rs`.",
+            "REGULATORY_REPORT and FILING_ADAPTER approvals execute natively in `pg-gov-exec::compliance`; PROVISIONAL schemas still cannot be filed.",
           ],
         },
         checks: [
@@ -1754,7 +1751,7 @@ export const ACTS_09_12: StoryAct[] = [
             detail:
               "Open a draft STR/LTR/PSP-M report on /aml/reports, edit the narrative text (observing stale-output invalidation if an output existed), and click Generate Output (POST /v1/admin/aml/reports/:id/generate-output).",
             expectedOutcome:
-              "TS generates encrypted XML/XLSX/DOCX output bound to the payload SHA-256; Rust returns explicit 501 NOT_IMPLEMENTED_ROUTE on the on-demand route (DEV-089) while worker baseline generation remains wired (DEV-091).",
+              "`core-rs` generates the encrypted XML/XLSX/DOCX output on demand with a fresh SHA-256, and worker baseline generation remains wired.",
           },
           {
             id: "act12-s04-c02",
@@ -1804,11 +1801,11 @@ export const ACTS_09_12: StoryAct[] = [
           {
             id: "act12-s04-c07",
             kind: "PARITY",
-            label: "Record explicit Rust parity matrix for on-demand output (501), worker baseline (DEV-091) & approvals (DEV-081)",
+            label: "Verify native Rust on-demand output, worker baseline & filing approvals",
             detail:
-              "Verify Rust executes RegulatoryReportWorker baseline XML/XLSX generation (DEV-091/DEV-093), Incident Command CRUD, and DeadlineWorker SLAs while returning explicit 501s for on-demand generate-output and REGULATORY_REPORT/FILING_ADAPTER approvals.",
+              "Verify Rust executes the on-demand generate-output route, RegulatoryReportWorker baseline XML/XLSX generation, Incident Command CRUD, DeadlineWorker SLAs and REGULATORY_REPORT/FILING_ADAPTER approvals.",
             expectedOutcome:
-              "All ported legs match TS identically and all deferred legs fail closed with documented 501 codes and zero corrupt state.",
+              "Every leg conforms to the documented contract with hash-verified outputs, native approvals and zero corrupt state.",
           },
         ],
         apis: [
@@ -1841,9 +1838,8 @@ export const ACTS_09_12: StoryAct[] = [
           "cli-verify-route-inventory",
         ],
         rustParity: {
-          status: "RUST_501_DEFERRED",
-          note: "DEV-081 / DEV-089 / DEV-091 / DEV-093: Incident Command, Filing Adapter SSRF/secret storage, DeadlineWorker SLAs, and RegulatoryReportWorker baseline XML/XLSX rendering (rust_xlsxwriter) are ported. On-demand generate-output and REGULATORY_REPORT / FILING_ADAPTER approval executors return explicit 501s.",
-          deviationIds: ["DEV-081", "DEV-089", "DEV-091", "DEV-093"],
+          status: "EXACT",
+          note: "Incident Command, Filing Adapter SSRF/secret storage, DeadlineWorker SLAs, on-demand generate-output, RegulatoryReportWorker baseline rendering and REGULATORY_REPORT / FILING_ADAPTER approvals are native in `core-rs`.",
         },
       },
     ],

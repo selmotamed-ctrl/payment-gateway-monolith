@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import AppIcon from "@/components/AppIcon.vue";
 import PageHeader from "@/components/PageHeader.vue";
 import ToolWidget from "@/components/ToolWidget.vue";
+import EvolutionPolicyLab from "@/features/tools/EvolutionPolicyLab.vue";
 import { useI18n } from "@/lib/i18n";
 
 const route = useRoute();
@@ -16,6 +17,7 @@ const tools = computed(() => [
     { id: "ledger-explorer", icon: "book", title: L("tool.ledger"), note: "Read the two sides of every journal event." },
     { id: "visible-rails", icon: "alert", title: L("tool.rails"), note: "Find the first predicate that hides a rail." },
     { id: "attempt-states", icon: "refresh", title: L("tool.states"), note: "Walk the teaching transition table." },
+    { id: "evolution-policy", icon: "flask", title: "Policy and flag simulator", note: "Evaluate a flag, preview retries and compute an SLA over the Libya calendar." },
 ]);
 const selected = computed(() => String(route.params.tool ?? ""));
 const current = computed(() => tools.value.find((tool) => tool.id === selected.value));
@@ -44,7 +46,8 @@ const choose = (id: string): void => {
                 <span>{{ tool.title }}</span>
             </button>
         </div>
-        <ToolWidget v-if="current" :tool="current.id" />
+        <EvolutionPolicyLab v-if="selected === 'evolution-policy'" />
+        <ToolWidget v-else-if="current" :tool="current.id" />
         <section v-else class="empty-state">
             <AppIcon name="tools" :size="28" />
             <h2>Choose a simulator</h2>

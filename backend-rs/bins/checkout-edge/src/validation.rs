@@ -347,9 +347,19 @@ pub fn translate_client_event(value: &str) -> Option<&'static str> {
         .filter(|character| character.is_ascii_alphanumeric())
         .collect();
     match normalized.as_str() {
-        "completecallback" => Some("completeCallback"),
-        "errorcallback" | "cancelcallback" => Some("errorCallback"),
-        "widgetready" | "widgetclosed" | "widgetevent" => Some("widgetEvent"),
+        "completecallback"
+        | "fakerailspaymentsucceeded"
+        | "fakerailscomplete"
+        | "fakerailssucceeded" => Some("completeCallback"),
+        "errorcallback"
+        | "cancelcallback"
+        | "fakerailspaymentfailed"
+        | "fakerailsfailed"
+        | "fakerailscancelled"
+        | "fakerailscancel"
+        | "fakerailserror" => Some("errorCallback"),
+        "widgetready" | "widgetclosed" | "widgetevent" | "fakerailsready" | "fakerailsresized"
+        | "fakerailsstate" => Some("widgetEvent"),
         "returnhint" => Some("returnHint"),
         _ => None,
     }
@@ -593,6 +603,56 @@ pub fn parse_cancel(body: Option<&Value>) -> Result<Value, EdgeFailure> {
     }
     if let Some(reason) = reason {
         output.insert("reason".to_owned(), Value::String(reason));
+    }
+    Ok(Value::Object(output))
+}
+
+/// `captureSchema` (strict): optional attempt capability token and idempotency key.
+pub fn parse_capture(body: Option<&Value>) -> Result<Value, EdgeFailure> {
+    // The core accepts an absent body (an empty capture request); the edge mirrors that.
+    let empty = serde_json::Map::new();
+    let object = match body {
+        None | Some(Value::Null) => &empty,
+        Some(_) => strict_object(body, &["attemptToken", "idempotencyKey"]).map_err(failed)?,
+    };
+    let mut issues = Vec::new();
+    let attempt_token = match object.get("attemptToken") {
+        None => None,
+        Some(Value::String(value)) if value.chars().count() >= 8 => {
+            if value.chars().count() > 256 {
+                issues.push(Issue::new(
+                    "too_big",
+                    &["attemptToken"],
+                    "attempt token is too long",
+                ));
+                None
+            } else {
+                Some(value.clone())
+            }
+        }
+        Some(Value::String(_)) => {
+            issues.push(Issue::new(
+                "too_small",
+                &["attemptToken"],
+                "attempt token is too short",
+            ));
+            None
+        }
+        Some(other) => {
+            issues.push(invalid_type(&["attemptToken"], "string", other));
+            None
+        }
+    };
+    let idempotency_key = validate_idempotency(object, "idempotencyKey", false, &mut issues);
+    if !issues.is_empty() {
+        return Err(failed(issues));
+    }
+    let mut output = Map::new();
+    if let Some(token) = attempt_token {
+        output.insert("attemptToken".to_owned(), Value::String(token));
+    }
+    if let Some(key) = idempotency_key {
+        output.insert("idempotencyKey".to_owned(), Value::String(key));
     }
     Ok(Value::Object(output))
 }
@@ -1113,7 +1173,66 @@ mod tests {
             Some("errorCallback")
         );
         assert_eq!(translate_client_event("WIDGET_READY"), Some("widgetEvent"));
+        assert_eq!(
+            translate_client_event("fake-rails:ready"),
+            Some("widgetEvent")
+        );
+        assert_eq!(
+            translate_client_event("fake-rails:payment_succeeded"),
+            Some("completeCallback")
+        );
+        assert_eq!(
+            translate_client_event("fake-rails:failed"),
+            Some("errorCallback")
+        );
+        assert_eq!(
+            translate_client_event("fake-rails:cancel"),
+            Some("errorCallback")
+        );
+        assert_eq!(
+            translate_client_event("fake-rails:complete"),
+            Some("completeCallback")
+        );
+        assert_eq!(
+            translate_client_event("fake-rails:error"),
+            Some("errorCallback")
+        );
+        assert_eq!(
+            translate_client_event("fake-rails:cancel"),
+            Some("errorCallback")
+        );
+        let parsed = parse_client_event(Some(&json!({
+            "event": "fake-rails:complete",
+            "payload": { "reference": "REF-1", "amount": "10.0000", "status": "SUCCESS" },
+        })))
+        .expect("fake-rails complete");
+        assert_eq!(parsed["event"], json!("completeCallback"));
+        assert_eq!(parsed["payload"]["amount"], json!("10.0000"));
         assert_eq!(translate_client_event("NOT_AN_EVENT"), None);
+    }
+
+    #[test]
+    fn capture_accepts_an_optional_attempt_token_and_idempotency_key() {
+        let parsed = parse_capture(Some(&json!({
+            "attemptToken": "PG-REF-0001",
+            "idempotencyKey": "capture-idem-1",
+        })))
+        .expect("capture");
+        assert_eq!(parsed["attemptToken"], json!("PG-REF-0001"));
+        assert_eq!(parsed["idempotencyKey"], json!("capture-idem-1"));
+        assert!(parse_capture(None).is_ok());
+        assert!(parse_capture(Some(&json!({}))).is_ok());
+        let failure =
+            parse_capture(Some(&json!({"attemptToken": "short"}))).expect_err("short token");
+        assert_eq!(
+            failure.details.expect("details")[0]["path"],
+            json!(["attemptToken"])
+        );
+        let failure = parse_capture(Some(&json!({"amount": "10.0000"}))).expect_err("unknown key");
+        assert_eq!(
+            failure.details.expect("details")[0]["code"],
+            "unrecognized_keys"
+        );
     }
 
     #[test]

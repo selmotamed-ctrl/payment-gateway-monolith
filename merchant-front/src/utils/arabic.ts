@@ -71,7 +71,7 @@ export const normalizePhone = (input: string | null | undefined, style: "LOCAL_0
     if (!digits) {
         return "";
     }
-    const local = digits.replace(/^\+/, "").replace(/^218/, "0").replace(/^00918/, "0");
+    const local = digits.replace(/^\+/, "").replace(/^00218/, "0").replace(/^218/, "0");
     if (style === "INTL_218") {
         const localDigits = local.replace(/^0/, "");
         return localDigits ? `+218${localDigits}` : "";

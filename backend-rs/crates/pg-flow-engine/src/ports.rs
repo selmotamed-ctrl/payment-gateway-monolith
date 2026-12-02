@@ -613,6 +613,16 @@ pub trait FlowStore: Send + Sync {
         Ok(true)
     }
 
+    /// Check `error_maps.counts_toward_lockout` for a retryable OTP step. Defaults to `true`.
+    async fn otp_counts_toward_lockout(
+        &self,
+        _gateway_version_id: Option<&str>,
+        _canonical_error: Option<&str>,
+        _substatus: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        Ok(true)
+    }
+
     /// `claimAttemptForConfirm`: only one caller may move a claimable attempt to AUTHORIZING.
     ///
     /// `idempotency_key_hash` is the sha256 the checkout API computed; a database adapter stores it

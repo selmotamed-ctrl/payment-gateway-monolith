@@ -49,6 +49,30 @@ pub struct Principal {
     pub app_scope_ids: Vec<String>,
 }
 
+/// Route-policy implications of a held authority (plan F1.2). `merchant:write` covers only the
+/// documented read/link set; `payment:write`, `webhook:manage` and the report-engine authorities
+/// are never implied at the policy layer. The role-aware session implications of
+/// [`crate::authorities::effective_merchant_authorities`] still apply in the handlers.
+fn authority_satisfies(held: &str, needed: &str) -> bool {
+    if held == needed {
+        return true;
+    }
+    match held {
+        "merchant:write" => matches!(
+            needed,
+            "merchant:read"
+                | "payment:read"
+                | "link:write"
+                | "link:read"
+                | "event:read"
+                | "report:read"
+        ),
+        "payment:write" => matches!(needed, "payment:read" | "link:write" | "link:read"),
+        "link:write" => needed == "link:read",
+        _ => false,
+    }
+}
+
 impl Principal {
     /// Build the principal of a verified session.
     ///
@@ -220,9 +244,11 @@ impl Principal {
         }
         let wildcard = self.authorities.iter().any(|authority| authority == "*") && self.is_staff();
         if wildcard
-            || required
-                .iter()
-                .any(|authority| self.authorities.iter().any(|held| held == authority))
+            || required.iter().any(|authority| {
+                self.authorities
+                    .iter()
+                    .any(|held| authority_satisfies(held, authority))
+            })
         {
             Ok(())
         } else {
@@ -581,6 +607,30 @@ mod tests {
             ..merchant_user()
         };
         assert!(unscoped.require_application_scope(Some("app-9")).is_ok());
+    }
+
+    #[test]
+    fn merchant_write_policy_implications_are_the_documented_set() {
+        for needed in [
+            "merchant:read",
+            "payment:read",
+            "link:write",
+            "link:read",
+            "event:read",
+            "report:read",
+        ] {
+            assert!(authority_satisfies("merchant:write", needed), "{needed}");
+        }
+        for needed in [
+            "payment:write",
+            "webhook:manage",
+            "report_engine:run",
+            "user:manage",
+        ] {
+            assert!(!authority_satisfies("merchant:write", needed), "{needed}");
+        }
+        assert!(authority_satisfies("payment:write", "link:read"));
+        assert!(!authority_satisfies("merchant:read", "merchant:write"));
     }
 
     #[test]

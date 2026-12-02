@@ -126,6 +126,13 @@ export interface GuideMeta {
         edgeCases: number;
     };
     sourceSha256: string;
+    /** Arabic overlay coverage (`src/content/guide/ar/<articleId>.md`); absent in older builds. */
+    translations?: {
+        ar: {
+            articles: number;
+            overlaySha256: string;
+        };
+    };
 }
 
 export interface LedgerEventLine {
@@ -239,13 +246,102 @@ const loadJson = async <T>(path: string, loader?: () => Promise<{ default: T }>)
 export const loadBooks = (): Promise<Book[]> =>
     import("./generated/books.json").then((module) => module.default as Book[]);
 
+/**
+ * Arabic book titles, audiences and summaries. `books.json` is generated from the English design
+ * source and carries no Arabic fields, so the reader overlays them here. An unknown book keeps the
+ * English text instead of disappearing.
+ */
+const ARABIC_BOOKS: Record<string, Pick<Book, "title" | "audience" | "summary">> = {
+    "0": {
+        title: "ابدأ هنا",
+        audience: "للجميع، في اليوم الأول",
+        summary: "ما هذا النظام، وكيف تستخدم هذا الدليل، والقواعد العشر التي تحمي المال والناس.",
+    },
+    "1": {
+        title: "الأساسيات من الصفر",
+        audience: "كل من ليس لديه خلفية في المدفوعات أو المحاسبة أو الامتثال أو البرمجيات",
+        summary: "المعنى بلغة بسيطة لكل فكرة أساسية يبني عليها بقية الدليل.",
+    },
+    "2": {
+        title: "خريطة المنصة",
+        audience: "الجميع",
+        summary: "النظام كله في صفحة واحدة: من يستخدمه، وأي أجزاء توجد، ولماذا هي منفصلة، وحياة دفعة وحياة تاجر.",
+    },
+    "3": {
+        title: "العمل في المكتب الخلفي",
+        audience: "كل موظف",
+        summary: "تسجيل الدخول، وفهم دورك، وقراءة الشاشات بأمان، والعمل بطريقة تمنع الأخطاء.",
+    },
+    "4": {
+        title: "الحوكمة: أربع عيون",
+        audience: "كل موظف؛ وضروري لصانعي الطلبات والمدققين",
+        summary: "لماذا يجب أن يوافق شخصان، وأي تغييرات تحتاج موافقة، وكيف تكتب قراراً يصمد أمام التدقيق.",
+    },
+    "5": {
+        title: "التجار",
+        audience: "المشغّلون والامتثال والدعم",
+        summary: "كيف ينضم النشاط التجاري ويُفحص ويُضبط ويُدعم ويُوقف.",
+    },
+    "6": {
+        title: "البوابات والسكك والمحرك",
+        audience: "مسؤولو البوابات والأمن والمشغّلون الذين يحتاجون فهم الأعطال",
+        summary: "كيف يُوصل شريك الدفع دون كتابة كود، وكيف يبقى آمناً.",
+    },
+    "7": {
+        title: "المدفوعات أثناء التشغيل",
+        audience: "المشغّلون والدعم والمالية",
+        summary: "ما يحدث للدفعة من البداية إلى النهاية، وكيف تتعامل مع التي لا تنتهي.",
+    },
+    "8": {
+        title: "المال ودفتر الأستاذ",
+        audience: "المالية؛ وكل من يتعامل مع شاشات المال",
+        summary: "محاسبة القيد المزدوج من الصفر، وكل حساب، وكل قيد محلول، والتسوية والاستردادات والنزاعات.",
+    },
+    "9": {
+        title: "المخاطر ومكافحة غسل الأموال والامتثال",
+        audience: "الامتثال وMLRO؛ ووعي أساسي للجميع",
+        summary: "مكافحة غسل الأموال بلغة بسيطة، والحالات التي نعالجها، وما يجب ألا نقوله أبداً.",
+    },
+    "10": {
+        title: "حين تسوء الأمور",
+        audience: "المشغّلون والمالية ومسؤولو البوابات والأمن",
+        summary: "إجراءات هادئة خطوة بخطوة للانقطاعات والمدفوعات العالقة والانحراف والهجمات.",
+    },
+    "11": {
+        title: "الأمان للجميع",
+        audience: "كل موظف",
+        summary: "كيف يفكر المهاجمون، وما الذي يحمينا، وما يجب ألا تفعله أبداً.",
+    },
+    "12": {
+        title: "النشر والاستضافة",
+        audience: "مسؤولو الأمن والبوابات والمهندسون",
+        summary: "أين يعمل كل جزء، وكيف تُحمى الخوادم، وكيف تُصنع الإصدارات وتُتراجع.",
+    },
+    "13": {
+        title: "المرجع",
+        audience: "الجميع عند البحث عن شيء",
+        summary: "الحالات والرموز والأدوار والبوابات والمواقف والإجابات السريعة.",
+    },
+    "14": {
+        title: "تطور المنصة: الإعداد والرايات والعمليات",
+        audience: "مسؤولو الأمن والبوابات والمشغّلون",
+        summary: "الإعداد الديناميكي والرايات والسياسات والعمال ومزامنة بيئة الاختبار والرموز والأحداث والكشوف وحماية الهوية.",
+    },
+};
+
+export const localizeBooks = (books: Book[], arabic: boolean): Book[] => {
+    if (!arabic) return books;
+    return books.map((book) => {
+        const overlay = ARABIC_BOOKS[String(book.id)];
+        return overlay ? { ...book, ...overlay } : book;
+    });
+};
+
 export const loadArticles = async (lang: "en" | "ar" = "en"): Promise<Article[]> => {
     const requested = articleLoaders[`./generated/articles.${lang}.json`];
     const fallback = articleLoaders["./generated/articles.en.json"];
-    const articles = await loadJson(
-        `articles.${lang}.json`,
-        requested ?? (lang === "en" ? fallback : undefined),
-    );
+    // A missing locale file (an older build) falls back to English instead of throwing.
+    const articles = await loadJson(`articles.${lang}.json`, requested ?? fallback);
     if (lang !== "en" && (!Array.isArray(articles) || articles.length === 0)) {
         return loadJson("articles.en.json", fallback);
     }
@@ -254,6 +350,69 @@ export const loadArticles = async (lang: "en" | "ar" = "en"): Promise<Article[]>
 
 export const hasArabicArticles = (): boolean =>
     Boolean(articleLoaders["./generated/articles.ar.json"]);
+
+/**
+ * `articles.ar.json` always lists every article; an entry without an Arabic overlay carries the
+ * English title/body. A reader compares against the English entry to decide whether to render the
+ * article RTL (`lang="ar"`) or as an English fallback (`lang="en" dir="ltr"`).
+ */
+export const isArticleTranslated = (localized: Article, english: Article | undefined): boolean =>
+    !english || localized.body !== english.body || localized.title !== english.title;
+
+/** The language file the reader should request for the current UI language. */
+export const preferredArticleLanguage = (arabic: boolean): "en" | "ar" =>
+    arabic && hasArabicArticles() ? "ar" : "en";
+
+export interface GuideArticleSet {
+    /** Articles in the language the reader should display (Arabic entries fall back to English). */
+    articles: Article[];
+    /** The English set, used to decide whether a specific article is translated. */
+    english: Article[];
+    /** True when `articles.ar.json` exists and the Arabic set was loaded. */
+    arabicActive: boolean;
+    /** Ids whose Arabic title or body differs from English. */
+    translatedIds: Set<string>;
+}
+
+/**
+ * Load the article set for the reader. `articles.ar.json` lists every article: translated entries
+ * carry the Arabic title/body, and untranslated ones carry the English text. We merge by id so a
+ * locale file generated before a new article still yields every English article, and compute the
+ * translated ids with `isArticleTranslated` for the per-article "Arabic version pending" chip.
+ */
+export const loadGuideArticleSet = async (arabic: boolean): Promise<GuideArticleSet> => {
+    const english = await loadArticles("en");
+    if (!arabic || !hasArabicArticles()) {
+        return { articles: english, english, arabicActive: false, translatedIds: new Set() };
+    }
+    const localized = await loadArticles("ar");
+    const localizedById = new Map(localized.map((entry) => [entry.id, entry]));
+    const englishById = new Map(english.map((entry) => [entry.id, entry]));
+    const articles = english.map((entry) => localizedById.get(entry.id) ?? entry);
+    const translatedIds = new Set(
+        localized
+            .filter((entry) => isArticleTranslated(entry, englishById.get(entry.id)))
+            .map((entry) => entry.id),
+    );
+    return { articles, english, arabicActive: true, translatedIds };
+};
+
+export interface GuideTranslationCoverage {
+    translated: number;
+    total: number;
+}
+
+/** Arabic overlay coverage from `meta.translations`; `null` on builds that predate it. */
+export const loadTranslationCoverage = async (): Promise<GuideTranslationCoverage | null> => {
+    try {
+        const meta = await loadMeta();
+        const arabic = meta.translations?.ar;
+        if (!arabic) return null;
+        return { translated: arabic.articles, total: meta.counts.articles };
+    } catch {
+        return null;
+    }
+};
 
 export const loadGlossary = (): Promise<Term[]> =>
     import("./generated/glossary.en.json").then((module) => module.default as Term[]);

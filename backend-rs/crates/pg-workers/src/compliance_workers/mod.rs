@@ -43,6 +43,7 @@ use thiserror::Error;
 use crate::notices::NoticeAddressCipher;
 use crate::runtime::{Worker, WorkerError};
 
+pub mod aml_monitoring;
 pub mod audit_chain_anchor;
 pub mod commission_netting;
 pub mod common;
@@ -53,11 +54,18 @@ pub mod periodic_screening;
 pub mod regulatory_payloads;
 pub mod regulatory_report;
 
+pub use aml_monitoring::{
+    count_monitoring_cases, newest_case_sla, AmlFinding, AmlMonitoringConfig, AmlMonitoringWorker,
+    AmlRuleSpec, OPEN_CASE_STATUSES as AML_MONITORING_OPEN_STATUSES,
+    SLA_DOMAIN as AML_MONITORING_SLA_DOMAIN, TRIGGER_REASON as AML_MONITORING_TRIGGER_REASON,
+};
 pub use audit_chain_anchor::{
     anchor_message, compute_audit_row_hash, validate_anchor_table, AnchorMessageInput, AnchorRow,
     AnchorSigner, AuditChainAnchorConfig, AuditChainAnchorWorker, AuditChainSource, AuditSegment,
-    AuditSegmentVerification, PgAuditChainSource, VaultAnchorSigner, AUDIT_ANCHOR_NAMESPACE,
-    DEFAULT_ANCHOR_KEY_ID, DEFAULT_ANCHOR_TABLE, DEFAULT_SEGMENT_ROWS, GENESIS_HASH,
+    AuditSegmentVerification, BlobStoreWormPublisher, PgAuditChainSource, UnavailableWormPublisher,
+    VaultAnchorSigner, WormAnchorPublisher, WormPublishError, AUDIT_ANCHOR_NAMESPACE,
+    DEFAULT_ANCHOR_KEY_ID, DEFAULT_ANCHOR_TABLE, DEFAULT_SEGMENT_ROWS, DEFAULT_WORM_RETENTION_DAYS,
+    GENESIS_HASH, WORM_ANCHOR_DATABASE, WORM_ENABLED_ENV, WORM_RETENTION_DAYS_ENV,
 };
 pub use commission_netting::{
     commission_aged_case_key, compute_netting_amount, fixed4, netting_ref_id, netting_ref_prefix,
@@ -102,19 +110,20 @@ pub use regulatory_report::{
     VaultReportPayloadCipher, REPORT_DRAFT_ROLES,
 };
 
-/// The registration order of `productionRuntime.ts`.
-pub const COMPLIANCE_WORKER_ORDER: [&str; 6] = [
+/// The registration order of `productionRuntime.ts` plus the daily AML sweep.
+pub const COMPLIANCE_WORKER_ORDER: [&str; 7] = [
     periodic_screening::WORKER_NAME,
     kyb_expiry::WORKER_NAME,
     kyb_scan::WORKER_NAME,
     regulatory_report::WORKER_NAME,
     audit_chain_anchor::WORKER_NAME,
     commission_netting::WORKER_NAME,
+    aml_monitoring::WORKER_NAME,
 ];
 
 /// Every worker name this family can register.
 #[must_use]
-pub fn compliance_worker_names() -> &'static [&'static str; 6] {
+pub fn compliance_worker_names() -> &'static [&'static str; 7] {
     &COMPLIANCE_WORKER_ORDER
 }
 
@@ -149,6 +158,8 @@ pub struct ComplianceWorkersConfig {
     pub regulatory_report: Option<RegulatoryReportConfig>,
     pub audit_chain_anchor: Option<AuditChainAnchorConfig>,
     pub commission_netting: Option<CommissionNettingConfig>,
+    /// The daily AML transaction-monitoring sweep (`AUTO-24` companion).
+    pub aml_monitoring: Option<AmlMonitoringConfig>,
 }
 
 impl std::fmt::Debug for ComplianceWorkersConfig {
@@ -161,6 +172,7 @@ impl std::fmt::Debug for ComplianceWorkersConfig {
             .field("regulatory_report", &self.regulatory_report.is_some())
             .field("audit_chain_anchor", &self.audit_chain_anchor.is_some())
             .field("commission_netting", &self.commission_netting.is_some())
+            .field("aml_monitoring", &self.aml_monitoring.is_some())
             .finish()
     }
 }
@@ -187,6 +199,12 @@ pub struct CompliancePorts {
     pub report_generation: Option<Arc<dyn ReportOutputGenerator>>,
     /// Signs audit-chain anchors (`Vault.sign`, `AUDIT_ANCHOR_KEY_ID`).
     pub anchor_signer: Option<Arc<dyn AnchorSigner>>,
+    /// Publishes every new anchor to object storage as a WORM object (`E-SEC-08`). `None` keeps the
+    /// pre-WORM behaviour (database anchor only); `UnavailableWormPublisher` makes the tick fail so
+    /// an enabled-but-unreachable WORM target is visible.
+    pub worm_publisher: Option<Arc<dyn WormAnchorPublisher>>,
+    /// The runtime policy registry (`sla_policies`, `business_calendar`) shared with the workers.
+    pub policy_registry: Option<Arc<crate::policy_registry::PolicyRegistry>>,
     /// Persists the keyset cursors (`worker_cursors`). Defaults to the database table.
     pub cursor_store: Option<Arc<dyn WorkerCursorStore>>,
 }
@@ -206,6 +224,8 @@ impl std::fmt::Debug for CompliancePorts {
             )
             .field("report_generation", &self.report_generation.is_some())
             .field("anchor_signer", &self.anchor_signer.is_some())
+            .field("worm_publisher", &self.worm_publisher.is_some())
+            .field("policy_registry", &self.policy_registry.is_some())
             .field("cursor_store", &self.cursor_store.is_some())
             .finish()
     }
@@ -224,6 +244,8 @@ impl CompliancePorts {
             report_payload_cipher: None,
             report_generation: None,
             anchor_signer: None,
+            worm_publisher: None,
+            policy_registry: None,
             cursor_store: None,
         }
     }
@@ -268,21 +290,27 @@ pub fn create_compliance_workers(
         )));
     }
     if let Some(report) = config.regulatory_report {
-        workers.push(Arc::new(RegulatoryReportWorker::new(
-            ports.pool.clone(),
-            report,
-            ports.report_payload_cipher.clone(),
-            ports.report_generation.clone(),
-            ports.notice_cipher.clone(),
-        )));
+        workers.push(Arc::new(
+            RegulatoryReportWorker::new(
+                ports.pool.clone(),
+                report,
+                ports.report_payload_cipher.clone(),
+                ports.report_generation.clone(),
+                ports.notice_cipher.clone(),
+            )
+            .with_policy(ports.policy_registry.clone()),
+        ));
     }
     if let Some(anchor) = config.audit_chain_anchor {
-        workers.push(Arc::new(AuditChainAnchorWorker::new(
-            ports.pool.clone(),
-            ports.audit_pool.clone(),
-            ports.anchor_signer.clone(),
-            anchor,
-        )));
+        workers.push(Arc::new(
+            AuditChainAnchorWorker::new(
+                ports.pool.clone(),
+                ports.audit_pool.clone(),
+                ports.anchor_signer.clone(),
+                anchor,
+            )
+            .with_worm_publisher(ports.worm_publisher.clone()),
+        ));
     }
     if let Some(netting) = config.commission_netting {
         workers.push(Arc::new(CommissionNettingWorker::new(
@@ -290,6 +318,12 @@ pub fn create_compliance_workers(
             netting,
             ports.notice_cipher.clone(),
         )));
+    }
+    if let Some(aml) = config.aml_monitoring {
+        workers.push(Arc::new(
+            AmlMonitoringWorker::new(ports.pool.clone(), aml)
+                .with_policies(ports.policy_registry.clone()),
+        ));
     }
     workers
 }
@@ -315,10 +349,11 @@ mod tests {
                 "KybScanWorker",
                 "RegulatoryReportWorker",
                 "AuditChainAnchorWorker",
-                "CommissionNettingWorker"
+                "CommissionNettingWorker",
+                "AmlMonitoringWorker"
             ]
         );
-        assert_eq!(compliance_worker_names().len(), 6);
+        assert_eq!(compliance_worker_names().len(), 7);
     }
 
     #[tokio::test]
@@ -331,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_six_are_built_with_defaults_and_keep_the_order() {
+    async fn all_seven_are_built_with_defaults_and_keep_the_order() {
         let workers = create_compliance_workers(
             ComplianceWorkersConfig {
                 periodic_screening: Some(PeriodicScreeningConfig::default()),
@@ -340,6 +375,7 @@ mod tests {
                 regulatory_report: Some(RegulatoryReportConfig::default()),
                 audit_chain_anchor: Some(AuditChainAnchorConfig::default()),
                 commission_netting: Some(CommissionNettingConfig::default()),
+                aml_monitoring: Some(AmlMonitoringConfig::default()),
             },
             CompliancePorts::new(lazy_pool()),
         );
@@ -348,7 +384,22 @@ mod tests {
         assert!(workers.iter().all(|worker| !worker.interval().is_zero()));
         // Every worker is a cluster singleton except the scan worker, which claims its own batch.
         let singletons: Vec<bool> = workers.iter().map(|worker| worker.singleton()).collect();
-        assert_eq!(singletons, vec![true, true, false, true, true, true]);
+        assert_eq!(singletons, vec![true, true, false, true, true, true, true]);
+    }
+
+    #[tokio::test]
+    async fn the_worm_publisher_and_policy_registry_are_optional_ports() {
+        let ports = CompliancePorts::new(
+            sqlx::PgPool::connect_lazy("postgresql://postgres@127.0.0.1:1/unreachable")
+                .expect("lazy pool"),
+        );
+        assert!(ports.worm_publisher.is_none());
+        assert!(ports.policy_registry.is_none());
+        let debug = format!("{ports:?}");
+        assert!(debug.contains("worm_publisher: false"));
+        assert!(debug.contains("policy_registry: false"));
+        // The debug view never prints the pool.
+        assert!(!debug.contains("postgresql://"));
     }
 
     #[test]

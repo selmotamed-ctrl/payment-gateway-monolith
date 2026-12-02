@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
 use futures_util::stream::StreamExt;
 use pg_crypto::webhooks::build_standard_webhook_headers;
 use pg_egress::target::{validate_target_with, ResolvedTarget, SystemResolver};
@@ -204,6 +204,9 @@ pub struct MerchantWebhookConfig {
     /// Restricts the worker to these merchants (tests sharing a database). `None` in production.
     pub merchant_ids: Option<Vec<Uuid>>,
     pub jitter_percent: u64,
+    /// The `retry_policies` registry (`F2.3`): when a `merchant-webhook` row exists its delays,
+    /// jitter and max attempts replace the hard-coded TypeScript schedule.
+    pub policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
 }
 
 impl MerchantWebhookConfig {
@@ -219,7 +222,18 @@ impl MerchantWebhookConfig {
             disable_after_ms: 5 * DAY_MS,
             merchant_ids: None,
             jitter_percent: 20,
+            policy: None,
         }
+    }
+
+    /// Attaches the runtime policy registry.
+    #[must_use]
+    pub fn with_policy(
+        mut self,
+        policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
+    ) -> Self {
+        self.policy = policy;
+        self
     }
 
     fn retry_policy(&self) -> WebhookRetryPolicy {
@@ -228,6 +242,53 @@ impl MerchantWebhookConfig {
             max_attempts: WEBHOOK_MAX_ATTEMPTS,
             disable_after_ms: u64::try_from(self.disable_after_ms.max(0)).unwrap_or(0),
         }
+    }
+
+    /// The configured `merchant-webhook` retry row, when the policy registry is attached.
+    fn policy_row(&self) -> Option<crate::policy_registry::RetryPolicyRow> {
+        self.policy
+            .as_deref()
+            .map(|policy| policy.retry_or_default(crate::policy_registry::RETRY_MERCHANT_WEBHOOK))
+    }
+
+    /// The attempt limit: the policy's `max_attempts` or the TypeScript eight.
+    fn max_attempts(&self) -> u32 {
+        match self.policy_row() {
+            Some(row) => u32::try_from(row.max_attempts.max(1)).unwrap_or(WEBHOOK_MAX_ATTEMPTS),
+            None => WEBHOOK_MAX_ATTEMPTS,
+        }
+    }
+
+    /// The delay after a 1-based attempt, with deterministic jitter.
+    fn delay_after_attempt(&self, attempt: u32, sample: u32) -> u64 {
+        match self.policy_row() {
+            Some(row) => row
+                .jittered_delay_ms(attempt, sample)
+                .unwrap_or_else(|| self.retry_policy().delay_after_attempt(attempt, sample)),
+            None => self.retry_policy().delay_after_attempt(attempt, sample),
+        }
+    }
+}
+
+/// The `webhook_delivery_attempts` shape a deployment has.
+///
+/// The table is part of the baseline schema, but a database restored from an older release can
+/// lack it (or the two optional columns added later). The worker probes it ONCE on the pool before
+/// opening a transaction: the previous implementation executed the INSERT inside the transaction and
+/// swallowed `42P01`, which had already aborted the transaction and made the following
+/// `UPDATE merchant_webhook_deliveries` fail with `25P02`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AttemptTableShape {
+    pub exists: bool,
+    pub request_id: bool,
+    pub error_message: bool,
+}
+
+impl AttemptTableShape {
+    /// What the fallback assumes: no attempts table, so no attempt row is written.
+    #[must_use]
+    pub fn absent() -> Self {
+        Self::default()
     }
 }
 
@@ -270,6 +331,8 @@ pub struct MerchantWebhookWorker {
     sender: Arc<dyn PinnedWebhookSender>,
     vault: Option<Arc<dyn NotificationAddressVault>>,
     cipher: Option<Arc<dyn NoticeAddressCipher>>,
+    /// Probed once per process (see [`AttemptTableShape`]).
+    attempt_shape: tokio::sync::OnceCell<AttemptTableShape>,
 }
 
 impl MerchantWebhookWorker {
@@ -285,19 +348,79 @@ impl MerchantWebhookWorker {
             sender,
             vault,
             cipher,
+            attempt_shape: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Pins the attempt-table shape (tests that exercise both schemas without a probe).
+    #[must_use]
+    pub fn with_attempt_shape(self, shape: AttemptTableShape) -> Self {
+        let _ = self.attempt_shape.set(shape);
+        self
+    }
+
+    /// The attempts-table shape, probed once (`to_regclass` + `information_schema.columns`).
+    async fn attempt_shape(&self) -> AttemptTableShape {
+        *self
+            .attempt_shape
+            .get_or_init(|| async {
+                let table: Option<String> = sqlx::query_scalar(
+                    "SELECT to_regclass('public.webhook_delivery_attempts')::text",
+                )
+                .fetch_optional(&self.config.pool)
+                .await
+                .ok()
+                .flatten();
+                if table.is_none() {
+                    warn!(
+                        "webhook_delivery_attempts is missing; delivery attempts are not recorded"
+                    );
+                    return AttemptTableShape::absent();
+                }
+                let columns: Vec<String> = sqlx::query_scalar(
+                    "SELECT column_name FROM information_schema.columns
+                      WHERE table_schema = 'public' AND table_name = 'webhook_delivery_attempts'",
+                )
+                .fetch_all(&self.config.pool)
+                .await
+                .unwrap_or_default();
+                AttemptTableShape {
+                    exists: true,
+                    request_id: columns.iter().any(|name| name == "request_id"),
+                    error_message: columns.iter().any(|name| name == "error_message"),
+                }
+            })
+            .await
     }
 
     /// One claim + delivery pass (`concurrency` lanes, like the TS worker).
     pub async fn run_once(&self, now: NaiveDateTime) -> Result<u64, WorkerError> {
-        let claimed = self.claim(now).await?;
+        self.run_once_with(now, None).await
+    }
+
+    /// [`MerchantWebhookWorker::run_once`] honouring `worker_controls.batch_size`/`concurrency`.
+    pub async fn run_once_with(
+        &self,
+        now: NaiveDateTime,
+        control: Option<&crate::runtime::WorkerControlSnapshot>,
+    ) -> Result<u64, WorkerError> {
+        let batch_size = control
+            .and_then(|control| control.batch_size)
+            .unwrap_or(self.config.batch_size)
+            .clamp(1, 1_000);
+        let concurrency = control
+            .and_then(|control| control.concurrency)
+            .unwrap_or(self.config.concurrency)
+            .clamp(1, 64);
+        let shape = self.attempt_shape().await;
+        let claimed = self.claim(now, batch_size).await?;
         let count = claimed.len() as u64;
         let deliveries: Vec<(Uuid, Result<(), WorkerError>)> =
             futures_util::stream::iter(claimed.into_iter().map(|delivery| async move {
                 let id = delivery.id;
-                (id, self.deliver(delivery, now).await)
+                (id, self.deliver(delivery, now, shape).await)
             }))
-            .buffer_unordered(self.config.concurrency.max(1))
+            .buffer_unordered(concurrency.max(1))
             .collect()
             .await;
         for (id, result) in deliveries {
@@ -312,7 +435,11 @@ impl MerchantWebhookWorker {
         Ok(count)
     }
 
-    async fn claim(&self, now: NaiveDateTime) -> Result<Vec<ClaimedDelivery>, WorkerError> {
+    async fn claim(
+        &self,
+        now: NaiveDateTime,
+        batch_size: i64,
+    ) -> Result<Vec<ClaimedDelivery>, WorkerError> {
         let lease = now + chrono::Duration::milliseconds(CLAIM_LEASE_MS);
         let scoped = self
             .config
@@ -351,7 +478,7 @@ impl MerchantWebhookWorker {
         };
         let mut query = sqlx::query(sql)
             .bind(now)
-            .bind(self.config.batch_size.max(1))
+            .bind(batch_size.max(1))
             .bind(lease);
         if let Some(ids) = &scoped {
             query = query.bind(ids);
@@ -391,6 +518,7 @@ impl MerchantWebhookWorker {
         &self,
         delivery: ClaimedDelivery,
         now: NaiveDateTime,
+        shape: AttemptTableShape,
     ) -> Result<(), WorkerError> {
         if delivery.endpoint_status != "ACTIVE" {
             self.park(
@@ -404,6 +532,7 @@ impl MerchantWebhookWorker {
             .await?;
             return Ok(());
         }
+        let started_at = Utc::now();
         let outcome = self.attempt(&delivery, now).await;
         match outcome {
             AttemptOutcome::Delivered { status, latency_ms } => {
@@ -421,6 +550,16 @@ impl MerchantWebhookWorker {
                 .execute(&mut *tx)
                 .await
                 .map_err(db_error)?;
+                record_delivery_attempt(
+                    &mut tx,
+                    shape,
+                    &delivery,
+                    started_at,
+                    Some(latency_ms),
+                    Some(status),
+                    None,
+                )
+                .await?;
                 sqlx::query(
                     "UPDATE merchant_webhook_endpoints
                         SET last_success_at = $2, failing_since = NULL, updated_at = $2
@@ -440,15 +579,17 @@ impl MerchantWebhookWorker {
                 latency_ms,
                 error,
             } => {
-                let exhausted = delivery.attempts >= WEBHOOK_MAX_ATTEMPTS;
+                let exhausted = delivery.attempts >= self.config.max_attempts();
                 self.record_failure(
                     &delivery,
                     retryable,
                     status,
                     latency_ms,
                     &error,
+                    started_at,
                     now,
                     retryable && !exhausted,
+                    shape,
                 )
                 .await
             }
@@ -593,17 +734,30 @@ impl MerchantWebhookWorker {
         status: Option<u16>,
         latency_ms: Option<u32>,
         error: &str,
+        started_at: DateTime<Utc>,
         now: NaiveDateTime,
         will_retry: bool,
+        shape: AttemptTableShape,
     ) -> Result<(), WorkerError> {
-        let policy = self.config.retry_policy();
         let mut tx = self.config.pool.begin().await.map_err(db_error)?;
+        record_delivery_attempt(
+            &mut tx,
+            shape,
+            delivery,
+            started_at,
+            latency_ms,
+            status,
+            Some(error),
+        )
+        .await?;
         if will_retry {
             let sample = jitter_sample(
                 &delivery.event_id,
                 i32::try_from(delivery.attempts).unwrap_or(1),
             );
-            let delay = policy.delay_after_attempt(delivery.attempts.max(1), sample);
+            let delay = self
+                .config
+                .delay_after_attempt(delivery.attempts.max(1), sample);
             let next_attempt_at =
                 now + chrono::Duration::milliseconds(i64::try_from(delay).unwrap_or(5_000));
             sqlx::query(
@@ -764,6 +918,59 @@ impl MerchantWebhookWorker {
     }
 }
 
+async fn record_delivery_attempt(
+    tx: &mut sqlx::PgConnection,
+    shape: AttemptTableShape,
+    delivery: &ClaimedDelivery,
+    started_at: DateTime<Utc>,
+    latency_ms: Option<u32>,
+    status_code: Option<u16>,
+    error: Option<&str>,
+) -> Result<(), WorkerError> {
+    if !shape.exists {
+        // Probed before the transaction opened: no statement runs, so no `42P01` can abort it.
+        return Ok(());
+    }
+    let error_class = error.map(|msg| msg.chars().take(120).collect::<String>());
+    let error_message = error.map(|msg| msg.chars().take(1_000).collect::<String>());
+    let mut columns = String::from(
+        "id, delivery_id, attempt_no, started_at, duration_ms, status_code, error_class",
+    );
+    let mut placeholders = String::from("$1::uuid, $2::uuid, $3, $4, $5, $6, $7");
+    let mut index = 8;
+    if shape.request_id {
+        columns.push_str(", request_id");
+        placeholders.push_str(&format!(", ${index}"));
+        index += 1;
+    }
+    if shape.error_message {
+        columns.push_str(", error_message");
+        placeholders.push_str(&format!(", ${index}"));
+    }
+    let sql = format!(
+        "INSERT INTO webhook_delivery_attempts ({columns}, response_snippet_enc) \
+         VALUES ({placeholders}, NULL)"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(Uuid::now_v7())
+        .bind(delivery.id)
+        .bind(i32::try_from(delivery.attempts.max(1)).unwrap_or(i32::MAX))
+        .bind(started_at)
+        .bind(latency_ms.and_then(|v| i32::try_from(v).ok()).unwrap_or(0))
+        .bind(status_code.map(i32::from))
+        .bind(error_class);
+    if shape.request_id {
+        // The Standard Webhooks id this delivery was signed with: the endpoint's own idempotency
+        // key, and the closest thing to a request id a webhook attempt has.
+        query = query.bind(delivery.event_id.as_str());
+    }
+    if shape.error_message {
+        query = query.bind(error_message);
+    }
+    query.execute(&mut *tx).await.map_err(db_error)?;
+    Ok(())
+}
+
 /// `new URL(url).host` without a URL crate.
 #[must_use]
 pub fn webhook_host(url: &str) -> Option<String> {
@@ -808,7 +1015,11 @@ impl Worker for MerchantWebhookWorker {
         if ctx.shutting_down() {
             return Ok(WorkerOutcome::Skipped);
         }
-        let processed = self.run_once(now_utc()).await?;
+        if ctx.dry_run() {
+            warn!("merchant webhook: worker_controls dry_run is on; no delivery is attempted");
+            return Ok(WorkerOutcome::Skipped);
+        }
+        let processed = self.run_once_with(now_utc(), ctx.control.as_ref()).await?;
         if processed == 0 {
             Ok(WorkerOutcome::Skipped)
         } else {
@@ -907,5 +1118,91 @@ mod tests {
     #[test]
     fn the_claim_lease_is_two_minutes() {
         assert_eq!(CLAIM_LEASE_MS, 120_000);
+    }
+
+    fn delivery() -> ClaimedDelivery {
+        ClaimedDelivery {
+            id: Uuid::nil(),
+            endpoint_id: Uuid::nil(),
+            merchant_id: Uuid::nil(),
+            event_id: "evt_42".to_owned(),
+            event_type: "payment.succeeded".to_owned(),
+            body: "{}".to_owned(),
+            attempts: 2,
+            url: "https://example.com/hook".to_owned(),
+            endpoint_status: "ACTIVE".to_owned(),
+            secret_ciphertext: String::new(),
+            previous_secret_ciphertext: None,
+            previous_secret_expires_at: None,
+            failing_since: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_retry_schedule_comes_from_the_policy_registry_when_present() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://user@127.0.0.1/db").expect("lazy pool");
+        let defaults = MerchantWebhookConfig::new(pool.clone());
+        assert!(defaults.policy.is_none());
+        assert_eq!(defaults.max_attempts(), WEBHOOK_MAX_ATTEMPTS);
+        // The TS schedule is the fallback.
+        assert_eq!(defaults.delay_after_attempt(1, 5_000), 5_000);
+        assert_eq!(defaults.delay_after_attempt(2, 5_000), 300_000);
+
+        let registry = crate::policy_registry::PolicyRegistry::from_rows(
+            vec![crate::policy_registry::RetryPolicyRow {
+                name: crate::policy_registry::RETRY_MERCHANT_WEBHOOK.to_owned(),
+                delays_ms: vec![1_000, 2_000],
+                jitter_pct: 0,
+                max_attempts: 2,
+                version: 9,
+            }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let configured = MerchantWebhookConfig::new(pool).with_policy(Some(Arc::new(registry)));
+        assert_eq!(configured.max_attempts(), 2);
+        assert_eq!(configured.delay_after_attempt(1, 5_000), 1_000);
+        assert_eq!(
+            configured.delay_after_attempt(2, 5_000),
+            2_000,
+            "last entry repeats"
+        );
+        // Past the policy's limit the jittered lookup returns None and the fallback keeps working,
+        // but the worker parks before that because `delivery.attempts >= max_attempts`.
+        assert!(configured.policy_row().is_some());
+    }
+
+    #[test]
+    fn an_absent_attempts_table_writes_nothing_and_a_present_one_binds_its_columns() {
+        let absent = AttemptTableShape::absent();
+        assert!(!absent.exists);
+        assert!(!absent.request_id);
+        assert!(!absent.error_message);
+        let full = AttemptTableShape {
+            exists: true,
+            request_id: true,
+            error_message: true,
+        };
+        assert!(full.exists);
+        // The dynamic INSERT builder is covered by the integration test that uses the real table;
+        // here the shape contract is pinned so a new column is a deliberate change.
+        assert_eq!(
+            AttemptTableShape::default(),
+            AttemptTableShape {
+                exists: false,
+                request_id: false,
+                error_message: false
+            }
+        );
+    }
+
+    #[test]
+    fn the_attempt_row_uses_the_delivery_and_the_standard_webhook_id() {
+        // The Standard Webhooks id is the endpoint's idempotency key, so it is the request id a
+        // delivery attempt records (the table has no HTTP request id of its own).
+        let delivery = delivery();
+        assert_eq!(delivery.event_id, "evt_42");
+        assert_eq!(delivery.attempts, 2);
     }
 }

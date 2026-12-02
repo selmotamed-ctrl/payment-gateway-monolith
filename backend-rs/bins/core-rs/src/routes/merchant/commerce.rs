@@ -1112,6 +1112,98 @@ pub fn list_link_attempts<'a>(
 // Payments
 // ---------------------------------------------------------------------------------------------
 
+/// The merchant portal payment row: the attempt projection plus the aliases the table binds
+/// (`railCode`, `amount`, `commission`, `net`, `customerLabel`, `confirmedAt`). The canonical
+/// fields stay in the same object so API consumers that already use them keep working.
+fn payment_rows_json(
+    rows: &[sqlx::postgres::PgRow],
+    mut payments: Vec<Value>,
+) -> Result<Vec<Value>, ApiError> {
+    for (value, row) in payments.iter_mut().zip(rows.iter()) {
+        let Value::Object(map) = value else {
+            continue;
+        };
+        let rail_code: Option<String> = row.try_get("rail_code").unwrap_or(None);
+        let customer_fields: Value = row.try_get("customer_fields_masked").unwrap_or(Value::Null);
+        let aliases = [
+            ("railCode", rail_code.map_or(Value::Null, Value::String)),
+            (
+                "amount",
+                map.get("totalChargedAmount")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "commission",
+                map.get("platformCommissionAmount")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "net",
+                map.get("netMerchantAmount").cloned().unwrap_or(Value::Null),
+            ),
+            (
+                "customerLabel",
+                customer_label(&customer_fields).map_or(Value::Null, Value::String),
+            ),
+            (
+                "confirmedAt",
+                map.get("terminalAt").cloned().unwrap_or(Value::Null),
+            ),
+        ];
+        for (key, value) in aliases {
+            map.insert(key.to_owned(), value);
+        }
+    }
+    Ok(payments)
+}
+
+/// A display label for the payer from the already-masked rail fields (never raw PII).
+fn customer_label(fields: &Value) -> Option<String> {
+    let object = fields.as_object()?;
+    for key in [
+        "customerName",
+        "name",
+        "fullName",
+        "holderName",
+        "email",
+        "phone",
+        "msisdn",
+    ] {
+        if let Some(text) = object.get(key).and_then(Value::as_str).map(str::trim) {
+            if !text.is_empty() {
+                return Some(text.to_owned());
+            }
+        }
+    }
+    object
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.to_ascii_lowercase().as_str(),
+                "amount"
+                    | "total"
+                    | "totalchargedamount"
+                    | "requestedamount"
+                    | "fee"
+                    | "commission"
+                    | "net"
+                    | "netmerchantamount"
+                    | "currency"
+                    | "otp"
+                    | "otpcode"
+                    | "code"
+                    | "pin"
+                    | "password"
+            )
+        })
+        .filter_map(|(_, value)| Value::as_str(value))
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 /// `GET /internal/merchant/payments`.
 pub fn list_payments<'a>(
     state: &'a AppState,
@@ -1202,7 +1294,8 @@ pub fn list_payments<'a>(
             }
         };
         let sql = format!(
-            "SELECT {} FROM payment_attempts pa {} ORDER BY {} LIMIT ${} OFFSET ${}",
+            "SELECT {}, r.code AS rail_code, pa.customer_fields_masked AS customer_fields_masked \
+               FROM payment_attempts pa JOIN rails r ON r.id = pa.rail_id {} ORDER BY {} LIMIT ${} OFFSET ${}",
             super::ATTEMPT_COLUMNS,
             built.where_sql,
             built.order_by_sql,
@@ -1219,6 +1312,10 @@ pub fn list_payments<'a>(
                 Err(error) => return error_response(request, crate::auth::db_error(error)),
             };
         let payments = match rows_json(&rows, super::ATTEMPT_FIELDS) {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+        let payments = match payment_rows_json(&rows, payments) {
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
@@ -1877,5 +1974,26 @@ mod tests {
         assert_eq!(query_count("WHERE a = $1 AND b = $2"), 2);
         assert_eq!(query_count("WHERE a = $1 AND b = $11"), 11);
         assert_eq!(query_count("no placeholders"), 0);
+    }
+
+    #[test]
+    fn the_customer_label_prefers_a_name_then_any_masked_value() {
+        assert_eq!(
+            customer_label(&json!({ "customerName": "A. Customer", "phone": "****1234" }))
+                .as_deref(),
+            Some("A. Customer")
+        );
+        assert_eq!(
+            customer_label(&json!({ "email": "a***@example.com" })).as_deref(),
+            Some("a***@example.com")
+        );
+        // Unknown rails still get a stable label from the first masked value in the record.
+        assert_eq!(
+            customer_label(&json!({ "walletId": "wal_1", "otp": "***" })).as_deref(),
+            Some("wal_1")
+        );
+        assert_eq!(customer_label(&json!({})), None);
+        assert_eq!(customer_label(&Value::Null), None);
+        assert_eq!(customer_label(&json!({ "amount": "10.00" })), None);
     }
 }

@@ -3,251 +3,253 @@ id: edge.checkout
 title: Checkout Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-11-23
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-02
+verified_against: system-finalization-f1-f5
 code:
-  - backend-rs/crates/pg-config/src/**
-  - backend-rs/crates/pg-http/src/**
   - backend-rs/bins/checkout-edge/src/**
   - backend-rs/crates/pg-edge/src/**
   - backend-rs/crates/pg-upstream/src/**
+  - backend-rs/crates/pg-http/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#161-checkout-back-public-api-apiv1pay--apiv1inbound---forwards-to-core-back-internalcheckout
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#62-edge-to-core-mtls-upstream-load-balancer--health-failover-admin-back-merchant-back-checkout-back
 tests:
   - backend-rs/bins/checkout-edge/tests/**
-  - backend-rs/crates/pg-db/tests/**
-  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/checkout-edge/src/routes.rs
+  - backend-rs/bins/checkout-edge/src/validation.rs
 gaps:
-  - An established SSE stream still has no replay/resume; the realtime bridge reduces cross-node latency but does not make a broken stream resumable.
-  - Inbound webhooks are verified synchronously inside the request before the gateway ack; the design's fast queue-and-ack path is not implemented.
-  - The edge applies a 10-second inbound forwarding timeout; a slower core verification returns an edge timeout even though core may finish storing/processing.
-  - An established SSE stream has no resume or polling fallback; a core restart ends the browser stream.
-  - The return handler trusts core's redirected reference only for display and does not independently verify the attempt.
+  - Established SSE streams are not resumed at the edge; checkout forwards `Last-Event-ID` into the core ring buffer but a broken connection must reconnect.
+  - Inbound webhooks are still acknowledged after core verification by default; the `202 Accepted` fast path is gated by the inbound v2 feature flags and worker.
+  - The return handler trusts core's redirected reference only for display and never verifies the attempt itself.
   - The edge exposes no authenticated operational route; all pay/return/inbound routes are anonymous by design.
+  - The capture route is a checkout-channel core route; the staff settlement-fetch inquiry now lives on the admin channel (`/internal/admin/checkout/...`) and the payer edge never exposes it.
 ---
 
 # Checkout Edge BFF
 
 ## 1. Purpose and scope
 
-`checkout-back` is the public checkout and inbound-webhook edge. It serves anonymous payers and external payment gateways:
+`checkout-edge` is the public checkout and inbound-webhook edge. It serves anonymous payers and external payment gateways:
 
 - payer link resolution and attempt lifecycle under `/api/v1/pay/*`;
-- the checkout status SSE stream;
+- the checkout status SSE stream with `Last-Event-ID` pass-through;
 - browser return handling under `/api/v1/return/*`;
-- raw inbound gateway webhooks under `/api/v1/inbound/:gateway/:env/:pathToken`.
+- raw inbound gateway webhooks under `/api/v1/inbound/:gateway/:env/:pathToken`;
+- public Academy certificate verification under `/api/v1/verify/certificate/:publicId`;
+- Sandbox-only payer inspector/account routes.
 
 It owns edge schema validation, the zero-monetary-field assertion, raw webhook capture, header allowlisting, environment translation, client IP propagation, rate limiting, redirect construction and mTLS forwarding to `/internal/checkout/*`. It owns no database, no session, no money resolution and no gateway signature verification.
 
+The route table has **20 method+path entries**: the 19 rows of the generated inventory plus `POST /api/v1/pay/:linkKey/logs/:attemptId/capture` (F1). Internally they map to 19 route variants (GET/POST return share one variant). Every route is implemented; an unknown path is the stable `404 NOT_FOUND` envelope, never a 501.
+
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The checkout edge is deliberately read/execute-only. A payer can select a rail and submit form data, but can never create a link, change a link or supply an amount or currency. `core-back` resolves money from `payment_links` by `linkKey`.
+The checkout edge is deliberately read/execute-only. A payer can select a rail and submit form data, but can never create a link, change a link or supply an amount or currency. `core-rs` resolves money from `payment_links` by `linkKey`.
 
-Inbound webhooks are treated as untrusted. The design calls for capturing the raw bytes and headers, forwarding them unchanged to the core inbox, and returning the gateway's configured ack quickly. The core verifies the signature, IP allowlist and replay window. The design's blueprint says the inbox returns the ack in under 10 ms; the as-built core performs verification inline before acking.
-
-The return URL is an untrusted browser hint. Core inspects the attempt, triggers an inquiry where appropriate, and the edge redirects the browser to the checkout status page.
+Inbound webhooks are treated as untrusted. The design calls for capturing the raw bytes and headers, forwarding them unchanged to the core inbox, and returning the gateway's configured ack quickly. Core verifies the signature, IP allowlist and replay window. The return URL is an untrusted browser hint; core inspects the attempt and the edge redirects to the receipt page.
 
 ## 3. As-built architecture
 
-### 3.1 Process and mount order
+### 3.1 Process, mount order and pipeline
 
-`checkout-back/index.ts`:
+`checkout-edge` is an ntex binary (`serve`, `config validate`):
 
-- disables `x-powered-by`;
-- sets `trust proxy` to false;
-- emits no CORS headers unless `CORS_ALLOWED_ORIGINS` is set (same-origin by default; credentials disabled), plus hand-written security headers;
-- installs request logging;
-- serves unauthenticated `GET /health`;
-- mounts `/api/v1/inbound` with `inboundRouter` **before** the JSON body parser, so the inbound router can install its own raw parser;
-- then installs JSON and URL-encoded parsers (`MAX_JSON_BODY_BYTES`);
-- mounts `/api/v1` with the pay and return routers;
-- adds the shared 404 and error handlers.
+- binds `BIND_HOST:PORT` (default `0.0.0.0:4103`; deployment overrides to `127.0.0.1`);
+- plain HTTP; TLS and public ports are owned by Nginx;
+- `GET /health` returns `{status, service:"checkout-back", release, commit, uptime, implementation:"rust"}`;
+- security headers and exact-origin CORS (no credentials by default);
+- structured access logs with link keys, attempt tokens, `/logs/` ids, inbound path tokens and certificate ids redacted;
+- optional loopback Prometheus metrics.
 
-The listener binds to `BIND_HOST` (default `0.0.0.0`). The deploy engine writes `127.0.0.1`; Nginx is the public listener.
+Pipeline order, matching the retired TypeScript app:
 
-### 3.2 Middleware and guards
+1. security headers → CORS → request id → request log;
+2. `GET /health` (HEAD served by GET);
+3. inbound mount (`/api/v1/inbound`) before any JSON parser: method guard (GET/HEAD/POST, `405` with `Allow`) → per-client limiter → per-channel limiter → inflated raw body (1 MiB default; gzip/deflate/zstd/brotli) → parameter validation → core;
+4. pay limiter (120/60 s) for every path under `/api/v1/pay`, **before the body is parsed**;
+5. global JSON (1 MiB) and urlencoded parsers;
+6. the API router, then `404 NOT_FOUND`.
 
-| Layer | Behavior |
-| :--- | :--- |
-| `payLimiter` | 60-second window, `PAY_RATE_LIMIT_MAX` (default 120), on the pay router. |
-| `returnLimiter` | 60-second window, `PAY_RATE_LIMIT_MAX`, on the return router. |
-| `inboundLimiter` | 60-second window, `INBOUND_RATE_LIMIT_MAX` (default 600), on the inbound router. |
-| Raw parser | `express.raw({ type: () => true, limit: MAX_INBOUND_BODY_BYTES })`, applied after the inbound limiter; only GET/HEAD/POST are accepted; parser errors return 413/400. |
-| `assertNoMonetaryFields` | Recursively rejects forbidden monetary keys (amount, currency, total, fee, commission, price, net/gross/debit/credit amounts, and close variants) with `400 AMOUNT_NOT_ACCEPTED`. Applied to initiate, confirm, resend, cancel and client-event. |
-| Schema validation | Zod schemas for link keys, attempt ids, rail codes, sub-modes, form data, OTPs, evidence, idempotency keys and client events. |
-| Header allowlist | Inbound forwards only `content-type`, `user-agent`, `x-signature`, `x-gateway-signature`, `x-hub-signature-256`, `x-moomalat-signature`, `x-timestamp` and `x-nonce`. `content-length` is deliberately NOT forwarded (2026-11-08): `express.raw` inflates gzip/deflate/br/zstd bodies, so the inbound length no longer describes the bytes the edge writes to core; forwarding it let the surplus be parsed as the next request on the pooled keep-alive connection (request smuggling). The shared client now also drops caller-supplied framing/hop-by-hop headers and computes `content-length` from the real body. |
-| Environment translation | `sandbox`, `test`, `uat` map to core `SANDBOX`; `live`, `production` map to `LIVE`; anything else is rejected. |
+### 3.2 Payer routes and monetary guard
 
-There is no edge authentication. Anonymous payers and external gateways are the intended callers. The link key, attempt id/token, OTP and idempotency key are the edge-visible capabilities; core validates each against database state.
+The payer routes call the core directly (no generic forwarder). All of them are anonymous; the link key, attempt id/token, OTP and idempotency key are the only capabilities, and core validates each against database state.
 
-### 3.3 Forwarding behavior
+`monetary.rs` ports `assertNoMonetaryFields`: 19 forbidden names (`amount`, `amountMinor`, `currency`, `total`, `fee`, `commission`, `price`, `netAmount`, `grossAmount`, `debitAmount`, `creditAmount`, …), normalized by lowercasing and dropping non-alphanumerics, scanned at any depth (max 8, 2 000 nodes). A hit is `400 AMOUNT_NOT_ACCEPTED` with `details.field` as the dotted path.
 
-Payer routes call `callCore()` directly with a method, path, body and context. They do not use a generic forwarder. The context includes the request id, resolved client IP, user agent and no bearer token.
+The guard runs on `initiate`, `confirm`, `resend`, `cancel`, `capture` and `client-event`. The client-event path is special: a widget `postMessage` carries the gateway's own view in `payload` (`{reference, amount, status}`), which the payer never sets and core ignores (the client event re-inquires the gateway). The guard therefore removes the top-level `payload` object before scanning; top-level monetary keys are still refused. The F3 fix also cleared the `fake-rails:cancel` alias, which previously fell through as an invalid enum.
 
-`GET /pay/:linkKey` resolves public link data. `POST /initiate` validates the rail code, optional sub-mode, form data and idempotency key, then forwards. `GET /logs/:attemptId` returns public attempt state. `POST /confirm`, `/resend`, `/cancel` and `/client-event` validate their schemas and forward.
+The Sandbox inspector/account routes are the deliberate exception: they operate only on `sbx_` link keys and forward to the Sandbox plane, where a tester may set test-account balances and simulate actions. A non-`sbx_` key is `403`.
 
-`GET /pay/:linkKey/logs/:attemptId/status` calls `proxyCoreStream()` with a 10-minute timeout. The core endpoint itself polls PostgreSQL every 2 seconds, emits an SSE `status` event when the status changes, and ends on a terminal status or after the deadline. The edge retries a failed stream handshake on another core node but cannot resume an established stream.
+### 3.3 Validation and client events
 
-Inbound `ANY /inbound/:gateway/:env/:pathToken`:
+`validation.rs` ports the public schemas:
 
-1. Validates the gateway identifier, environment and path token shape.
-2. Reads the raw `Buffer` and the original `content-type`.
-3. Translates the environment.
-4. Calls `callCoreRaw()` with method, raw bytes, content type, allowlisted headers, request id, client IP and a 10-second timeout.
-5. Relays the core status code, content type and body.
+- link key 6–64 token characters; attempt id 6–64; attempt token 8–256; account id 1–128; certificate `publicId` 16–64;
+- rail code 1–64; OTP `^\d{4,8}$`; idempotency key 8–128 of `[A-Za-z0-9_.:-]`;
+- `formData` string ≤512 / number / boolean / null, keys ≤128; evidence keys ≤64;
+- strict objects reject unknown keys with `unrecognized_keys`;
+- failures are `400 VALIDATION_FAILED` with `{code, path, message}` and the dotted path.
 
-The edge does not parse the webhook body, compute a signature, or decide whether the event is genuine. Core stores the event, resolves the channel and attempt, performs synchronous verification, updates the event and then returns the channel ack status/body. If core returns an error, the edge relays it; no local ack is fabricated.
+Client-event aliases are normalized to `completeCallback`, `errorCallback`, `widgetEvent`, `returnHint`. Aliases include the camel/upper forms (`COMPLETE_CALLBACK`, `ERROR_CALLBACK`), widget forms (`WIDGET_READY`, `WIDGET_CLOSED`), kebab/colon forms and the Fake Rails bridge events:
 
-Browser return `GET|POST /return/:attemptToken`:
+```text
+fake-rails:complete, fake-rails:payment_succeeded, fake-rails:succeeded  -> completeCallback
+fake-rails:error, fake-rails:failed, fake-rails:cancel, fake-rails:cancelled -> errorCallback
+fake-rails:ready, fake-rails:resized, fake-rails:state -> widgetEvent
+returnHint -> returnHint
+```
 
-- validates the attempt token;
-- calls core with the query for GET or `{ hint: "browser_return" }` for POST;
-- builds `CHECKOUT_FRONT_BASE_URL` + `CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`;
-- redirects with 302.
+`capture` accepts an optional `attemptToken` and idempotency key and posts to the checkout core capture route. `initiate` returns 201; the other payer mutations return core's JSON.
 
-### 3.4 Route map
+### 3.4 Inbound webhooks
 
-| Method | Edge path | Core path |
-| :--- | :--- | :--- |
-| GET | `/api/v1/pay/:linkKey` | `GET /internal/checkout/pay/:linkKey` |
-| POST | `/api/v1/pay/:linkKey/initiate` | `POST /internal/checkout/pay/:linkKey/initiate` |
-| GET | `/api/v1/pay/:linkKey/logs/:attemptId` | `GET /internal/checkout/pay/:linkKey/logs/:attemptId` |
-| GET | `/api/v1/pay/:linkKey/logs/:attemptId/status` | SSE proxy of `GET /internal/checkout/pay/:linkKey/logs/:attemptId/status` |
-| POST | `/api/v1/pay/:linkKey/logs/:attemptId/confirm` | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/confirm` |
-| POST | `/api/v1/pay/:linkKey/logs/:attemptId/resend` | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/resend` |
-| POST | `/api/v1/pay/:linkKey/logs/:attemptId/cancel` | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/cancel` |
-| POST | `/api/v1/pay/:linkKey/logs/:attemptId/client-event` | `POST /internal/checkout/pay/:linkKey/logs/:attemptId/client-event` |
-| ANY | `/api/v1/inbound/:gateway/:env/:pathToken` | `ANY /internal/checkout/inbound/:gateway/:env/:pathToken` (raw bytes) |
-| GET, POST | `/api/v1/return/:attemptToken` | `GET, POST /internal/checkout/return/:attemptToken` |
-| GET | `/api/v1/verify/certificate/:publicId` | `GET /internal/checkout/academy/certificates/:publicId` |
+`inbound.rs` ports:
+
+- `FORWARDABLE_HEADERS` — exactly `content-type`, `user-agent`, `x-signature`, `x-gateway-signature`, `x-hub-signature-256`, `x-moomalat-signature`, `x-timestamp`, `x-nonce`. `content-length` is deliberately absent because the body is forwarded after inflation, so the original length would no longer describe the bytes written (request-smuggling fix).
+- Environment translation: `sandbox|test|uat` → `SANDBOX`; `live|production` → `LIVE`; anything else is `400 INBOUND_ENVIRONMENT_INVALID`.
+- Limiter keys: a coarse per-address ceiling (`INBOUND_RATE_LIMIT_MAX * 5`) and a per-channel key `client|channel-digest`, where the digest covers gateway/environment/token.
+- Public error vocabulary: `400/415/422 → INBOUND_REJECTED`, `401/403/404/410 → INBOUND_NOT_FOUND`, `409 → INBOUND_CONFLICT`, `413/429 → PAYLOAD_TOO_LARGE`/`RATE_LIMITED`, everything else `INBOUND_UNAVAILABLE`.
+
+The edge preserves the raw bytes (after content-encoding inflation) and only sends allowlisted headers plus identity headers. Core stores/verifies the event, resolves the channel and attempt, performs synchronous signature/replay/IP verification and returns the channel ack. When the `async_inbound_v2` feature flag is enabled (or the caller sends `x-pg-ack-mode: async`), core queues the raw bytes in `inbound_events_v2` and answers `202`; the edge relays that status.
+
+### 3.5 Return, certificate and SSE
+
+- `GET|POST /api/v1/return/:attemptToken`: validates the token, calls core (`GET` with the single-valued query, or `POST {hint:"browser_return"}`), then `302` to `CHECKOUT_FRONT_BASE_URL + CHECKOUT_FRONT_STATUS_PATH` with `attempt_token` and an optional `reference`. The redirect base/path come only from configuration.
+- `GET /api/v1/verify/certificate/:publicId`: rate-limited by the payer budget with a separate `certificate` bucket, calls core's checkout certificate route, returns `cache-control: no-store` and only the public projection.
+- `GET /api/v1/pay/:linkKey/logs/:attemptId/status`: opens the core SSE stream with a 10-minute deadline; acquires a per-IP slot (`MAX_STREAMS_PER_IP`, default 5); forwards an inbound `Last-Event-ID`; relays `text/event-stream`, `no-cache, no-transform`, `keep-alive` and `x-accel-buffering: no`. Core's `SseRingBuffer` replays up to 15 minutes / 256 frames for the attempt. An upstream 4xx/5xx handshake is buffered (bounded) and mapped to the normal error envelope.
 
 ## 4. Contracts and invariants
 
-- No payer schema accepts `amount`, `currency` or any normalized monetary field. The recursive assertion rejects nested occurrences before forwarding.
-- The payer can submit only the link key, rail code, sub-mode, form data, idempotency key, OTP and untrusted client event hints.
+- No payer schema accepts `amount`, `currency` or any normalized monetary field; the recursive assertion rejects nested occurrences before forwarding.
+- The payer can submit only link key, rail code, sub-mode, form data, idempotency key, OTP, capture token and untrusted client-event hints.
 - The edge never resolves money, fees or currency; core reads the authoritative link.
-- Inbound bodies are forwarded byte for byte. The edge must not normalize JSON or re-encode forms.
-- Only the allowlisted inbound headers cross the boundary. `authorization`, `cookie` and arbitrary `x-*` headers are dropped.
+- Inbound bodies are forwarded byte-for-byte after inflation; the edge must not re-encode JSON/forms.
+- Only allowlisted inbound headers cross the boundary; `authorization`, `cookie` and arbitrary `x-*` headers are dropped.
 - Core is the only place where gateway signatures, replay windows, IP allowlists and channel/environment bindings are verified.
-- Client event aliases (`COMPLETE_CALLBACK`, `ERROR_CALLBACK`, widget aliases) are normalized to `completeCallback`, `errorCallback`, `widgetEvent` and `returnHint`.
-- The return redirect destination comes only from configured `CHECKOUT_FRONT_BASE_URL` and `CHECKOUT_FRONT_STATUS_PATH`, not from client input.
-- SSE responses must disable buffering; Nginx sets `proxy_buffering off` for the status route.
-- The public certificate verifier accepts only an opaque Academy `publicId` (16–64 characters), is rate-limited by the payer budget with a separate `certificate` bucket, and returns `no-store`. It forwards no session, body or payer data, and core returns only holder name, track, badge, dates, status (`valid`/`expired`/`revoked`) and content version. The path segment is redacted in the request log.
+- The return redirect destination comes only from configured values, not from client input.
+- SSE responses disable buffering; Nginx sets `proxy_buffering off` for the status route.
+- The public certificate verifier accepts only an opaque `publicId`, forwards no session/body/payer data and never exposes a user UUID.
+- Sandbox inspector/account/simulate routes require a `sbx_` link key and use only the Sandbox pool.
 
-
-## 5. Data / API / config / deployment surface
+## 5. Configuration and deployment surface
 
 ### Environment
 
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
-| `NODE_ENV` | `development` | Runtime mode. |
-| `PORT` | `4103` | Backend listener port. |
-| `BIND_HOST` | `0.0.0.0` | Bind address; deploy overrides to `127.0.0.1`. |
-| `CORE_BACK_URL` | required | First core node, absolute HTTPS. |
-| `CORE_BACK_URLS` | optional | Core pool. |
+| `NODE_ENV` | `development` | `development`/`test`/`production`. |
+| `PORT` | `4103` | Listener port. |
+| `BIND_HOST` | `0.0.0.0` | Bind address; deploy overrides to loopback. |
+| `CORE_BACK_URL` / `CORE_BACK_URLS` | required | Live core node(s), absolute HTTPS. |
+| `SANDBOX_CORE_BACK_URL(S)` | optional | Sandbox core node(s); unset = `503`. |
 | `MTLS_CLIENT_CERT_PATH`, `MTLS_CLIENT_KEY_PATH`, `MTLS_CA_CERT_PATH` | required | Edge mTLS material. |
-| `CORE_REQUEST_TIMEOUT_MS` | `30000` | Default core timeout (inbound explicitly uses 10 seconds). |
-| `TRUSTED_PROXY_CIDRS` | loopback only (`127.0.0.0/8,::1/128`) | Trusted forwarded-IP peers. |
+| `CORE_REQUEST_TIMEOUT_MS` | `30000` | Per-attempt timeout (1 s–300 s). |
+| `CORE_TOTAL_DEADLINE_MS` | `300000` | Whole-call deadline. |
+| `CORE_MAX_RESPONSE_BYTES` | `67108864` | Buffered response / error-body cap. |
+| `TRUSTED_PROXY_CIDRS` | loopback | Trusted forwarded-IP peers. |
+| `CORS_ALLOWED_ORIGINS` | empty | Exact origin allow-list; no credentials. |
+| `MAX_STREAMS_PER_IP` | `5` | Concurrent status streams per address. |
 | `MAX_JSON_BODY_BYTES` | `1048576` | JSON limit. |
-| `MAX_INBOUND_BODY_BYTES` | `1048576` | Raw webhook limit (was 3 MiB). |
-| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` | Redirect base. |
-| `CHECKOUT_FRONT_STATUS_PATH` | `/pay/status` | Redirect path. |
-| `PAY_RATE_LIMIT_MAX`, `PAY_RATE_LIMIT_WINDOW_MS` | `120`, `60000` | Pay and return limiters. |
-| `INBOUND_RATE_LIMIT_MAX`, `INBOUND_RATE_LIMIT_WINDOW_MS` | `600`, `60000` | Inbound limiter. |
+| `MAX_INBOUND_BODY_BYTES` | `1048576` | Inflated webhook limit. |
+| `CHECKOUT_FRONT_BASE_URL` | `http://localhost:5103` | Return redirect base (http/https). |
+| `CHECKOUT_FRONT_STATUS_PATH` | `/pay/status` | Return redirect path. |
+| `PAY_RATE_LIMIT_MAX` / `_WINDOW_MS` | `120` / `60000` | Pay and return limiter. |
+| `INBOUND_RATE_LIMIT_MAX` / `_WINDOW_MS` | `600` / `60000` | Inbound limiter. |
 
-### Deployment surface
+### Deployment
 
-`deploy/lib/hostPlanner.ts` writes `BIND_HOST=127.0.0.1`, `CHECKOUT_FRONT_BASE_URL=https://<CHECKOUT_DOMAIN>` and `CHECKOUT_FRONT_STATUS_PATH=/pay/status`. The checkout Nginx vhost proxies `/api/` to `127.0.0.1:4103`, disables buffering for the SSE route, and applies `client_max_body_size` sized for the inbound raw limit. The edge `.env` contains no database or KMS secret.
+The deployment path (`pgctl local up`/service install) writes `BIND_HOST=127.0.0.1`, `CHECKOUT_FRONT_BASE_URL=https://<checkout domain>`, `CHECKOUT_FRONT_STATUS_PATH=/pay/status`, both core pools and mTLS paths; `pg-deploy-plan` renders the Nginx vhost and unit. The checkout vhost proxies `/api/` to the loopback port, disables buffering for the status route and sizes `client_max_body_size` for the inbound limit. The edge unit has no database or KMS secret.
 
 ## 6. Operational usage
 
 ```bash
-cd checkout-back
-bun install
-bun run start
-bun run dev
-bun test
-bun run typecheck
+cd backend-rs
+cargo run -p checkout-edge -- config validate
+cargo run -p checkout-edge -- serve
+cargo test -p checkout-edge
+cargo clippy -p checkout-edge --all-targets -- -D warnings
 ```
 
-- Public reachability is through `https://pay.<domain>/api`; port 4103 stays loopback-only.
-- To test a webhook locally, send the exact gateway bytes and signature headers to the inbound route. The edge preserves bytes and the allowlisted headers; the core verification result determines the processing outcome.
-- A gateway retry is expected after a non-2xx edge/core response. Dedupe is by `channel.id + SHA-256(rawBody)` in core; the edge does not dedupe.
-- For SSE problems, check Nginx buffering, the core 10-minute deadline and the 2-second poll interval. The edge does not send keepalive comments of its own.
+- Public reachability is `https://pay.<domain>/api`; port 4103 stays loopback-only.
+- To test a webhook locally, send the exact gateway bytes and signature headers to the inbound route; the edge preserves bytes and allowlisted headers.
+- A gateway retry is expected after a non-2xx response. Dedupe is core's `channel.id + SHA-256(rawBody)`/inbound claim; the edge does not dedupe.
+- For SSE problems, check Nginx buffering, the core 10-minute deadline and the ring-buffer window; the edge does not send its own keepalive comments.
 - For a redirect loop, verify `CHECKOUT_FRONT_BASE_URL` and `CHECKOUT_FRONT_STATUS_PATH`.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Public pay, return, SSE and inbound route surface.
-- Zero-monetary-field assertion with nested scanning.
-- Raw inbound capture with byte preservation and strict header allowlist.
-- Environment and client-event vocabulary translation.
-- Core pool, retries, LSN propagation and channel confinement.
-- Rate limits per route family.
-- Browser redirect to the configured checkout status page.
+- Public pay, capture, return, SSE, inbound and certificate routes.
+- Zero-monetary-field assertion with nested scanning and the client-event/gateway-payload exemption.
+- Raw inbound capture with byte preservation, inflation and strict header allowlist.
+- Environment and client-event vocabulary translation (including Fake Rails bridge events).
+- Core pool, retries, trace/identity headers and channel confinement.
+- Per-route rate limits and per-IP stream slots.
+- `Last-Event-ID` forwarding to the core ring buffer.
+- Sandbox-only inspector/account/simulate routes with `sbx_` gating.
+- Browser redirect to the configured receipt page.
 
 ### Partial
 
-- Inbound webhooks are processed synchronously. The design describes a queue-and-fast-ack inbox; the code stores the event, runs verification inline, updates the event and only then ack's.
-- SSE is a core-side database poller, not a transition-bus subscription.
-- The edge's stream retry covers handshake failure only.
+- Inbound webhooks are verified synchronously by default; the `202 Accepted` fast path requires the `async_inbound_v2` feature flag (or `x-pg-ack-mode: async`) and the v2 drain worker.
+- SSE replay exists in core; a broken edge stream still requires a client reconnect.
+- The edge's stream handshake retry covers establishment only.
 
 ### Missing / deferred
 
-- Asynchronous webhook verification with a fast ack.
-- Stream resume/replay, `Last-Event-ID` support or a polling fallback.
-- Edge-side operational or diagnostic routes.
+- Edge-side operational/diagnostic routes.
 - Signature pre-validation at the edge (intentionally left to core).
+- A local fallback ack (the edge never fabricates one).
 
-### Known bugs / risks
+### Known risks
 
-- The 10-second inbound timeout can return `504 CORE_TIMEOUT` while core continues writing the event and processing it. The gateway may retry; core dedupe should suppress duplicate effects, but the observable response is ambiguous.
-- Synchronous verification puts crypto, IP lookup and replay checks on the webhook request path, so a slow verification consumes the gateway's timeout budget and an inbound worker.
-- If the core ack status or body is misconfigured, the edge faithfully relays it; there is no fallback ack.
-- The return handler issues a 302 after core responds. A core error is surfaced as an error response, not a redirect with an error state.
-- `CHECKOUT_FRONT_BASE_URL` accepts HTTP or HTTPS in the edge schema. In production it should be HTTPS.
-- The default `BIND_HOST` is `0.0.0.0`; only the deploy engine's override to loopback prevents direct exposure.
+- The 10 s inbound call timeout can return `504 CORE_TIMEOUT` while core continues writing/processing; the gateway may retry and core dedupe should suppress duplicate effects.
+- Synchronous verification puts crypto/IP/replay work on the webhook request path; a slow verification consumes the gateway's timeout budget.
+- If the core ack status/body is misconfigured, the edge relays it; there is no fallback.
+- The return handler surfaces a core error as an error, not a redirect with an error state.
+- `CHECKOUT_FRONT_BASE_URL` accepts HTTP or HTTPS; production should use HTTPS.
+- Changing checkout configuration requires a redeploy because the values are read at boot.
 
 ## 8. Verification and tests
 
 ```bash
-cd checkout-back && bun run typecheck && bun test
+cd backend-rs
+cargo test -p checkout-edge
+cargo clippy -p checkout-edge --all-targets -- -D warnings
 ```
 
 Key suites:
 
-- `checkout-back/test/checkout-zero-trust.test.ts`: no amount/currency acceptance, field rejection and translation.
-- `checkout-back/test/core-internal-client.test.ts`: pool, retry, headers and LSN.
-- `checkout-back/test/mtls-client.test.ts`: channel confinement and error mapping.
-- `checkout-back/test/error-and-logger.test.ts`: error envelopes and request logging.
-- `checkout-back/test/env-isolation.test.ts`: no database/KMS material at the edge.
-- `checkout-back/test/exhaustive/05-api-matrix/checkout-zero-trust-matrix.test.ts`: route matrix.
+- `tests/checkout_zero_trust.rs` (19): amount/currency rejection at initiate/confirm/resend/cancel, nested `formData`, compliant forwarding, unknown fields, link resolution, SSE without buffering, raw webhook bytes, environment aliases, header allowlist, legacy client-event aliases, unknown routes, stable error envelope.
+- `tests/core_internal_client.rs` (23): pool URL rules, least-in-flight/round-robin, connection/timeout failover, no failover on 4xx, 502/503 replay for reads, non-idempotent POST rules, PUT/DELETE not replayed after send, connect-phase retry, idempotency-key replay, core 5xx never ejecting, half-open recovery, `CORE_UNAVAILABLE`, framing/content-length hygiene, path confinement and header validation. The `Last-Event-ID` pass-through is implemented in `service.rs` but not yet covered by an automated test.
+- `tests/security_regressions.rs` (15) and `tests/transport_edge_cases.rs` (20): inbound limits/encodings, header smuggling, redaction, timeout/cancel and streaming edge cases.
+- `tests/sandbox_checkout_forward.rs` (10): `sbx_` gating, Sandbox pool routing, create/patch/simulate payloads.
+- `tests/exhaustive_matrix.rs` (10): route/method matrix and status mapping.
+- `tests/certificate_and_return.rs` (7): public id validation/encoding/rate limit, GET/POST return and redirect.
+- `tests/routes_served.rs` (4) and `src/routes.rs` (10 in-file tests): route table, method matching, OPTIONS/HEAD and capture.
+- `src/validation.rs` (11) and `src/body.rs` (5): schemas, client-event aliases, inflation limits.
 
-The suites are local and do not require PostgreSQL/Redis. A live gateway webhook requires the core, a configured channel and the gateway signature fixture.
+The suites use a deterministic fake core and need no PostgreSQL/Redis; `scripts/codespaces-smoke.ts` and `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` cover the live stack when enabled.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, checkout boundary.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.1, checkout API surface.
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, pool behavior.
+- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, pool behaviour.
+- `design/14-rust-port/02_contracts_reference.md`, checkout contracts.
 
 ### Code paths
 
-- `checkout-back/index.ts`: mount order and raw inbound handling.
-- `checkout-back/api/public/pay.ts`: payer routes and stream proxy.
-- `checkout-back/api/public/inbound.ts`: raw capture, header allowlist and environment translation.
-- `checkout-back/api/public/return.ts`: browser return redirect.
-- `checkout-back/lib/zReady/index.ts`: monetary-field assertion and event vocabulary.
-- `checkout-back/lib/coreInternalClient.ts`: shared mTLS pool.
-- `checkout-back/lib/env/index.ts`: environment contract.
-- `core-back/api/internal/checkout.ts`: link, attempt, SSE and inbound implementation.
+- `backend-rs/bins/checkout-edge/src/main.rs`, `server.rs`, `lib.rs` — binary/listener.
+- `backend-rs/bins/checkout-edge/src/routes.rs` — 20-entry route table.
+- `backend-rs/bins/checkout-edge/src/service.rs` — pipeline, forwarding, streams, return/certificate.
+- `backend-rs/bins/checkout-edge/src/{validation,monetary,inbound,body}.rs` — schemas, monetary guard, inbound translation, inflation.
+- `backend-rs/bins/checkout-edge/src/{core,config,error,logging}.rs` — transport, environment, errors, redaction.
+- `backend-rs/crates/pg-upstream/**`, `backend-rs/crates/pg-edge/src/{sse,sse_v2}.rs`.
 
 ### Generated appendices
 
@@ -256,24 +258,5 @@ The suites are local and do not require PostgreSQL/Redis. A live gateway webhook
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Cross-node SSE bridge (2026-11-03)
-
-- `core-back` republishes every `attempt:transition` event on the Redis-backed `realtime:attempt` topic.
-- The checkout status stream subscribes to that topic and emits `event: status` immediately; the existing 2-second database poll remains as a fallback.
-- The merchant POS stream subscribes to `realtime:attempt` and `realtime:pos`, filtering by merchant id, so a screen on one host receives an update processed by a core node on the other host.
-
-## Security hardening (2026-11-05)
-
-- **Inbound.** The limiter runs before the raw body parser; buckets are per resolved IP plus channel and a coarse per-IP bucket (5x). Only GET/HEAD/POST; body limit `MAX_INBOUND_BODY_BYTES` default 1 MiB (was 3 MiB); body-parser errors return 413/400. Core errors map to public codes `INBOUND_REJECTED`, `INBOUND_NOT_FOUND`, `INBOUND_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RATE_LIMITED`, `INBOUND_UNAVAILABLE`; 401/403/404/410 collapse to 404.
-- **Pay routes.** Confirm accepts only `otp` (evidence ignored); BLOCK/HOLD responses carry no internal reasons.
-- **Window envs** `PAY_RATE_LIMIT_WINDOW_MS` and `INBOUND_RATE_LIMIT_WINDOW_MS` are wired. Redaction masks link keys, attempt tokens, `/logs/` ids and inbound path tokens in logs.
-
-## Gap resolutions (2026-11-05)
-
-- The checkout upstream client uses the same `CORE_FAILURE_THRESHOLD = 3` consecutive-failure threshold before a core node leaves rotation (GAP-021). Checkout sessions use the `payment-gateway-checkout` audience (GAP-020).
-
-## v38 sandbox checkout (2026-11-13)
-
-`sbx_*` link keys and `SANDBOX` inbound environments select `SANDBOX_CORE_BACK_URLS`; `pl_*` and LIVE inbound stay on the Live pool. The inspector routes list accounts, patch an account balance/status and reveal/simulate an attempt; all refuse a non-`sbx_` key with `403`. An unconfigured sandbox node is `503 SANDBOX_NODE_UNAVAILABLE`, never a silent Live fallback.
+- 2026-11-03: initial canonical part (TypeScript `checkout-back`).
+- 2026-12-02: rewritten for `checkout-edge` (Rust/ntex): 20-entry route table including capture, client-event monetary exemption and Fake Rails aliases, `Last-Event-ID` forwarding, raw/inflated inbound handling, real Rust tests and current gaps.

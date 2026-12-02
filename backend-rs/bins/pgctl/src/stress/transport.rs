@@ -997,10 +997,13 @@ impl FakeTransport {
             payments: VecDeque::new(),
         };
         transport.rules.push(FakeRule {
-            needle: "provision plan".to_owned(),
+            needle: "provision apply".to_owned(),
             status: 0,
-            stdout: "Deployment complete.\nservices: pg-core-back=unchanged, postgresql=unchanged, pgbouncer=unchanged, redis=unchanged\n"
-                .to_owned(),
+            stdout: concat!(
+                "{\"schema\":\"pgctl.provision-plan/v1\",\"hosts\":[]}\n",
+                "{\"hosts\":[{\"host\":\"db-1\",\"changed\":[],\"skipped\":[\"pgbouncer-ini\",\"apply-cluster\",\"redis-conf\",\"minio-bucket\"],\"facts\":[],\"restarts\":[],\"converged\":true}]}\n"
+            )
+            .to_owned(),
             stderr: String::new(),
         });
         transport.rules.push(FakeRule {

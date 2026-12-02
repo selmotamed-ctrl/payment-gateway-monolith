@@ -147,7 +147,7 @@
     "id": "q-025",
     "article": "b04-04",
     "question": "What is an emergency suspension?",
-    "answer": "One authorised person suspends a merchant at once. A different Compliance user or the MLRO must ratify it within 24 hours. It stays in force if nobody does."
+    "answer": "One authorised person suspends a merchant at once. A different Compliance user or the MLRO must ratify it within 24 hours. If nobody does, it stays for a 48-hour grace window, then the platform lifts it automatically."
   },
   {
     "id": "q-026",
@@ -309,7 +309,7 @@
     "id": "q-052",
     "article": "b10-07",
     "question": "I think my password leaked. What now?",
-    "answer": "Tell the Security Admin immediately; there is no self-service change-password screen yet, so ask for a reset from a clean device. Do not wait to be sure."
+    "answer": "Tell the Security Admin immediately, then change it from the account menu (**Change password**). The change signs out your other sessions. If you cannot sign in, ask for a reset from a clean device. Do not wait to be sure."
   },
   {
     "id": "q-053",
@@ -350,7 +350,7 @@
   {
     "id": "q-059",
     "article": "b12-12",
-    "question": "Can two core-back servers store uploaded files on their own local disks?",
+    "question": "Can two core-rs servers store uploaded files on their own local disks?",
     "answer": "No. Multi-node deployments must configure `OBJECT_STORAGE_NODE` so every core server and backup daemon reads and writes to the shared mTLS storage vault."
   },
   {
@@ -358,5 +358,83 @@
     "article": "b12-13",
     "question": "Why can't I download a newly uploaded KYB document right away?",
     "answer": "It is in `QUARANTINE_PENDING_AV` until the antivirus scan worker verifies it is clean and promotes it to `ACTIVE`."
+  },
+  {
+    "id": "q-061",
+    "article": "b08-06",
+    "question": "How do I create a statement source?",
+    "answer": "On the **Reconciliation** screen choose **Create statement source** and complete the checklist [[c:sg-create-statement-source|Create a statement source]]: gateway, source type, a clear unique name and code, a parser format tested on a real sample, currency, settlement lag, schedule and whether it should be Active. A wrong map misreads every file uploaded to that source."
+  },
+  {
+    "id": "q-062",
+    "article": "b14-01",
+    "question": "Is the Configuration Registry the same as Platform Settings?",
+    "answer": "Platform Settings is the screen where you read and edit values; the Configuration Registry v1 is the typed catalogue behind them. Each key has a schema, allowed scopes, a default, an owner, an approval subject and a reload mode."
+  },
+  {
+    "id": "q-063",
+    "article": "b14-01",
+    "question": "I saved a dynamic setting but nothing changed. Why?",
+    "answer": "Check three things: the scope and scope id resolve (use the Scope preview), the effective date has passed, and the definition's reload mode is live. A restart-mode key needs a service restart, and a non-platform scope without its id never resolves."
+  },
+  {
+    "id": "q-064",
+    "article": "b14-02",
+    "question": "A feature flag is on but one merchant still does not get it. Why?",
+    "answer": "Read the evaluation reason. Deny wins over allow, a missing or wrong plane excludes the merchant, a time window can be closed, and a percentage rollout uses a stable hash so a merchant outside the bucket stays off. A percentage with no merchant id evaluates off."
+  },
+  {
+    "id": "q-065",
+    "article": "b14-03",
+    "question": "Where do I add a public holiday?",
+    "answer": "Add it to the Business calendar in **Flags & Policies**, and also to the `calendar.holidays` platform setting while both sources exist. The SLA and deadline workers read the platform setting; the reporting calendar merges both. If they disagree, a report and a case deadline can differ by a day."
+  },
+  {
+    "id": "q-066",
+    "article": "b14-04",
+    "question": "Why can't I disable a worker?",
+    "answer": "It is money-critical. Disabling, pausing or dry-running `outbox-relay`, `ledger-checkpoint`, `ledger-invariants`, `expiry-sweeper`, `poll-worker` or `merchant-webhook` needs a maker-checker `WORKER_CONTROL` approval. Choose the approval switch, or fix the cause instead of stopping the worker."
+  },
+  {
+    "id": "q-067",
+    "article": "b14-04",
+    "question": "A worker is paused or its backlog is growing. What do I do?",
+    "answer": "Read the backlog, failure count and last error first. Raise batch size or concurrency before shortening the interval, use dry run to observe, and pause with a Pause until time rather than forever. Never stop a money-critical worker to see what happens."
+  },
+  {
+    "id": "q-068",
+    "article": "b14-05",
+    "question": "Does sandbox reference sync copy real merchants or money?",
+    "answer": "No. It copies only catalog and policy tables such as currencies, configuration definitions, flags, policies, jurisdictions and gateways. Users, merchants, wallets, ledger rows, attempts, links, tokens, credentials and audit logs are refused. The console plans and audits; `pgctl sandbox sync --execute` performs the copy."
+  },
+  {
+    "id": "q-069",
+    "article": "b14-06",
+    "question": "Which API token format should a merchant use?",
+    "answer": "v2, shaped `pg_live_<publicId>_<secret>` (or `pg_test_` in Sandbox). The public id is indexed and only a keyed HMAC of the secret is stored. v1 still works for older integrations, but v2 is recommended and is required for the `event:read`, `payment:write`, `webhook:manage` and `report:read` scopes."
+  },
+  {
+    "id": "q-070",
+    "article": "b14-07",
+    "question": "Should a merchant use the event feed or webhooks?",
+    "answer": "Use webhooks for real-time delivery with retries, and the event feed with a cursor to replay or backfill. The feed is a replay record, not a delivery guarantee; a parked webhook can be inspected and redelivered."
+  },
+  {
+    "id": "q-071",
+    "article": "b14-07",
+    "question": "How is a Standard Webhooks signature verified?",
+    "answer": "Read `webhook-id`, `webhook-timestamp` and `webhook-signature`, reject a timestamp older than five minutes, compute HMAC-SHA256 over `id.timestamp.body` with the `whsec_` secret, compare in constant time, and deduplicate by `webhook-id`. Parse the raw body only after verification."
+  },
+  {
+    "id": "q-072",
+    "article": "b14-08",
+    "question": "Which statement file formats can I upload?",
+    "answer": "CSV, JSON, MT940 and camt.053 are parsed on the server. XLSX is refused with `XLSX_PARSER_UNAVAILABLE` until a registered XLSX parser adapter exists. Choose the matching parser format on the statement source; a mismatch fails the file."
+  },
+  {
+    "id": "q-073",
+    "article": "b14-10",
+    "question": "Why can't I copy an encrypted value to another record?",
+    "answer": "Vault v2 binds the ciphertext to the table, column, row id and key version. A copied value fails authentication instead of decrypting. To move data, re-encrypt it in the target record; never copy ciphertext."
   }
 ]

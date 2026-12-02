@@ -216,16 +216,17 @@
     "id": "GATEWAY_ADMIN",
     "title": "Gateway administrator",
     "badge": "CERTIFIED_GATEWAY_ARCHITECT",
-    "hours": "10-13",
+    "hours": "15-18",
     "requires": [
       "FOUNDATION"
     ],
-    "description": "Gateways, rails, routes, engine, signatures, amounts, wizard, AI import, gates, runbooks.",
+    "description": "Gateways, rails, routes, engine, signatures, amounts, wizard, AI import, gates, runbooks, runtime configuration.",
     "moduleIds": [
       "m5",
       "m8",
       "m9",
-      "m10"
+      "m10",
+      "m11"
     ],
     "lessonIds": [
       "l-m5-1",
@@ -241,14 +242,23 @@
       "l-m9-2",
       "l-m10-3",
       "l-m10-4",
-      "l-m10-5"
+      "l-m10-5",
+      "l-m11-1",
+      "l-m11-2",
+      "l-m11-3",
+      "l-m11-4",
+      "l-m11-5",
+      "l-m11-6",
+      "l-m11-7"
     ],
     "labIds": [
       "lab-runbook-drill",
       "lab-build-a-rail",
       "lab-rails-visibility",
       "lab-gate-review",
-      "lab-backup-dr-desk"
+      "lab-backup-dr-desk",
+      "lab-evolution-config",
+      "lab-evolution-ops"
     ],
     "examId": "exam-gateway-admin"
   },
@@ -256,15 +266,16 @@
     "id": "SECURITY_ADMIN",
     "title": "Security administrator",
     "badge": "CERTIFIED_SECURITY_ADMIN",
-    "hours": "6-7",
+    "hours": "11-12",
     "requires": [
       "FOUNDATION"
     ],
-    "description": "Approvals of gateway changes, deployment, certificates and secrets, incidents.",
+    "description": "Approvals of gateway changes, deployment, certificates and secrets, runtime flags, worker controls, incidents.",
     "moduleIds": [
       "m8",
       "m9",
-      "m10"
+      "m10",
+      "m11"
     ],
     "lessonIds": [
       "l-m8-1",
@@ -274,12 +285,21 @@
       "l-m9-2",
       "l-m10-3",
       "l-m10-4",
-      "l-m10-5"
+      "l-m10-5",
+      "l-m11-1",
+      "l-m11-2",
+      "l-m11-3",
+      "l-m11-4",
+      "l-m11-5",
+      "l-m11-6",
+      "l-m11-7"
     ],
     "labIds": [
       "lab-runbook-drill",
       "lab-gate-review",
-      "lab-backup-dr-desk"
+      "lab-backup-dr-desk",
+      "lab-evolution-config",
+      "lab-evolution-ops"
     ],
     "examId": "exam-security-admin"
   }

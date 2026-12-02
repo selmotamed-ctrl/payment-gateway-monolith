@@ -104,15 +104,6 @@ impl StatusSource for PgPool {
     }
 }
 
-fn push_live_event_if_missing(
-    attempt_id: Uuid,
-    reference: &str,
-    status: &str,
-    substatus: Option<&str>,
-) {
-    let _ = record_sse_frame(attempt_id, reference, status, substatus);
-}
-
 /// True when a status closes the stream.
 #[must_use]
 pub(super) fn is_terminal(status: &str) -> bool {
@@ -120,6 +111,7 @@ pub(super) fn is_terminal(status: &str) -> bool {
 }
 
 /// One `event: status` frame, byte-for-byte the TS `JSON.stringify` field order.
+#[cfg(test)]
 #[must_use]
 pub(super) fn status_frame(
     attempt_id: Uuid,
@@ -141,9 +133,38 @@ pub(super) fn status_frame(
 
 /// Per-attempt 15-minute `Last-Event-ID` ring buffers (`E-F10`).
 static SSE_RINGS: OnceLock<Mutex<HashMap<Uuid, SseRingBuffer>>> = OnceLock::new();
+/// Last touch of every ring; drives the TTL sweep so `SSE_RINGS` cannot grow without bound.
+static SSE_RING_TOUCHED: OnceLock<Mutex<HashMap<Uuid, chrono::DateTime<Utc>>>> = OnceLock::new();
 
 fn sse_rings() -> &'static Mutex<HashMap<Uuid, SseRingBuffer>> {
     SSE_RINGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn sse_touched() -> &'static Mutex<HashMap<Uuid, chrono::DateTime<Utc>>> {
+    SSE_RING_TOUCHED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drop rings whose last frame is older than the 15-minute replay window. Called before every
+/// record/open so an idle process converges without a background timer.
+fn sweep_sse_rings(now: chrono::DateTime<Utc>) {
+    let Some(retention) = chrono::Duration::try_seconds(pg_edge::SSE_RING_RETENTION_SECONDS) else {
+        return;
+    };
+    let mut touched = sse_touched().lock();
+    touched.retain(|_, last| now - *last <= retention);
+    let live: std::collections::HashSet<Uuid> = touched.keys().copied().collect();
+    drop(touched);
+    sse_rings()
+        .lock()
+        .retain(|attempt_id, _| live.contains(attempt_id));
+}
+
+/// Remove one terminal attempt's ring after its terminal frame has been delivered. A reconnect
+/// receives a fresh initial frame (the attempt log is authoritative); retaining a terminal ring
+/// only leaks memory.
+fn evict_sse_ring(attempt_id: Uuid) {
+    sse_rings().lock().remove(&attempt_id);
+    sse_touched().lock().remove(&attempt_id);
 }
 
 fn record_sse_frame(
@@ -158,13 +179,15 @@ fn record_sse_frame(
         "status": status,
         "substatus": substatus,
     });
+    let now = Utc::now();
+    sweep_sse_rings(now);
     let json_text = serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_owned());
-    let buffered =
-        sse_rings()
-            .lock()
-            .entry(attempt_id)
-            .or_default()
-            .push("status", json_text, Utc::now());
+    let buffered = sse_rings()
+        .lock()
+        .entry(attempt_id)
+        .or_default()
+        .push("status", json_text, now);
+    sse_touched().lock().insert(attempt_id, now);
     Bytes::from(buffered.encode_sse_frame())
 }
 
@@ -177,6 +200,7 @@ pub(super) fn open_with_replay(
     initial_substatus: Option<String>,
     last_event_id: Option<&str>,
 ) -> StatusStream {
+    sweep_sse_rings(Utc::now());
     let replayed = sse_rings()
         .lock()
         .entry(attempt_id)
@@ -267,12 +291,13 @@ fn open_with_bus<S: StatusSource>(
 ) -> StatusStream {
     let (sender, receiver) = mpsc::channel(STREAM_BUFFER);
     if is_terminal(&initial_status) {
-        let _ = sender.try_send(status_frame(
+        let _ = sender.try_send(record_sse_frame(
             attempt_id,
             &reference,
             &initial_status,
             initial_substatus.as_deref(),
         ));
+        evict_sse_ring(attempt_id);
         return StatusStream { receiver };
     }
     // Subscribe before the task starts: no transition can slip between the state read and the
@@ -304,7 +329,7 @@ async fn drive<S: StatusSource>(
 ) {
     let attempt_key = attempt_id.to_string();
     if sender
-        .send(status_frame(
+        .send(record_sse_frame(
             attempt_id,
             &reference,
             &initial_status,
@@ -313,6 +338,10 @@ async fn drive<S: StatusSource>(
         .await
         .is_err()
     {
+        return;
+    }
+    if is_terminal(&initial_status) {
+        evict_sse_ring(attempt_id);
         return;
     }
     let deadline = Instant::now() + STREAM_DEADLINE;
@@ -336,25 +365,18 @@ async fn drive<S: StatusSource>(
                     continue;
                 }
                 last_status = event.transition.status.clone();
-                push_live_event_if_missing(
+                let frame = record_sse_frame(
                     attempt_id,
                     &reference,
                     &event.transition.status,
                     event.transition.substatus.as_deref(),
                 );
-                if sender
-                    .send(status_frame(
-                        attempt_id,
-                        &reference,
-                        &event.transition.status,
-                        event.transition.substatus.as_deref(),
-                    ))
-                    .await
-                    .is_err()
-                {
+                if sender.send(frame).await.is_err() {
+                    evict_sse_ring(attempt_id);
                     break;
                 }
                 if is_terminal(&event.transition.status) {
+                    evict_sse_ring(attempt_id);
                     break;
                 }
             }
@@ -367,25 +389,18 @@ async fn drive<S: StatusSource>(
                     continue;
                 }
                 last_status = snapshot.status.clone();
-                push_live_event_if_missing(
+                let frame = record_sse_frame(
                     attempt_id,
                     &reference,
                     &snapshot.status,
                     snapshot.substatus.as_deref(),
                 );
-                if sender
-                    .send(status_frame(
-                        attempt_id,
-                        &reference,
-                        &snapshot.status,
-                        snapshot.substatus.as_deref(),
-                    ))
-                    .await
-                    .is_err()
-                {
+                if sender.send(frame).await.is_err() {
+                    evict_sse_ring(attempt_id);
                     break;
                 }
                 if is_terminal(&snapshot.status) {
+                    evict_sse_ring(attempt_id);
                     break;
                 }
             }
@@ -446,11 +461,7 @@ mod tests {
     #[async_trait::async_trait]
     impl StatusSource for Arc<FakeSource> {
         async fn status(&self, _attempt_id: Uuid) -> Option<StatusSnapshot> {
-            self.statuses
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .pop_front()
-                .flatten()
+            self.statuses.lock().unwrap().pop_front().flatten()
         }
     }
 
@@ -464,6 +475,15 @@ mod tests {
 
     fn frame(status: &str, substatus: Option<&str>) -> String {
         String::from_utf8_lossy(&status_frame(attempt_id(), "PG-1", status, substatus)).into_owned()
+    }
+
+    fn strip_id(raw: &str) -> &str {
+        if let Some((first, rest)) = raw.split_once('\n') {
+            if first.starts_with("id: ") {
+                return rest;
+            }
+        }
+        raw
     }
 
     #[test]
@@ -520,10 +540,12 @@ mod tests {
             None,
             Duration::from_secs(60),
         );
-        assert_eq!(
-            next_frame(&mut stream).await.expect("frame"),
-            frame("SUCCEEDED", None)
+        let emitted = next_frame(&mut stream).await.expect("frame");
+        assert!(
+            emitted.starts_with("id: "),
+            "expected SSE id prefix: {emitted}"
         );
+        assert_eq!(strip_id(&emitted), frame("SUCCEEDED", None));
         assert!(next_frame(&mut stream).await.is_none());
     }
 
@@ -544,22 +566,18 @@ mod tests {
             None,
             Duration::from_millis(5),
         );
-        assert_eq!(
-            next_frame(&mut stream).await.expect("initial"),
-            frame("CREATED", None)
-        );
-        assert_eq!(
-            next_frame(&mut stream).await.expect("poll 1"),
-            frame("AWAITING_CUSTOMER", None)
-        );
-        assert_eq!(
-            next_frame(&mut stream).await.expect("poll 2"),
-            frame("AUTHORIZING", Some("OTP_SENT"))
-        );
-        assert_eq!(
-            next_frame(&mut stream).await.expect("terminal"),
-            frame("SUCCEEDED", None)
-        );
+        let f0 = next_frame(&mut stream).await.expect("initial");
+        assert!(f0.starts_with("id: "));
+        assert_eq!(strip_id(&f0), frame("CREATED", None));
+        let f1 = next_frame(&mut stream).await.expect("poll 1");
+        assert!(f1.starts_with("id: "));
+        assert_eq!(strip_id(&f1), frame("AWAITING_CUSTOMER", None));
+        let f2 = next_frame(&mut stream).await.expect("poll 2");
+        assert!(f2.starts_with("id: "));
+        assert_eq!(strip_id(&f2), frame("AUTHORIZING", Some("OTP_SENT")));
+        let f3 = next_frame(&mut stream).await.expect("terminal");
+        assert!(f3.starts_with("id: "));
+        assert_eq!(strip_id(&f3), frame("SUCCEEDED", None));
         assert!(
             next_frame(&mut stream).await.is_none(),
             "stream stayed open"
@@ -580,7 +598,7 @@ mod tests {
             Duration::from_secs(60),
         );
         assert_eq!(
-            next_frame(&mut stream).await.expect("initial"),
+            strip_id(&next_frame(&mut stream).await.expect("initial")),
             frame("CREATED", None)
         );
 
@@ -591,7 +609,7 @@ mod tests {
         ))
         .await;
         assert_eq!(
-            next_frame(&mut stream).await.expect("bus frame"),
+            strip_id(&next_frame(&mut stream).await.expect("bus frame")),
             frame("AUTHORIZING", None)
         );
 
@@ -601,7 +619,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            next_frame(&mut stream).await.expect("terminal bus frame"),
+            strip_id(&next_frame(&mut stream).await.expect("terminal bus frame")),
             frame("SUCCEEDED", Some("CAPTURED"))
         );
         assert!(
@@ -623,7 +641,7 @@ mod tests {
             Duration::from_secs(60),
         );
         assert_eq!(
-            next_frame(&mut stream).await.expect("initial"),
+            strip_id(&next_frame(&mut stream).await.expect("initial")),
             frame("CREATED", None)
         );
         bus.publish_attempt_transition(AttemptTransitionEvent::new(
@@ -654,12 +672,78 @@ mod tests {
             Duration::from_millis(5),
         );
         assert_eq!(
-            next_frame(&mut stream).await.expect("initial"),
+            strip_id(&next_frame(&mut stream).await.expect("initial")),
             frame("CREATED", None)
         );
         assert_eq!(
-            next_frame(&mut stream).await.expect("poll"),
+            strip_id(&next_frame(&mut stream).await.expect("poll")),
             frame("FAILED", None)
+        );
+        assert!(next_frame(&mut stream).await.is_none());
+    }
+
+    #[test]
+    fn every_recorded_frame_carries_a_monotonic_id_and_terminal_evicts_the_ring() {
+        let id = Uuid::now_v7();
+        let first = record_sse_frame(id, "PG-EVICT", "AWAITING_CUSTOMER", None);
+        let second = record_sse_frame(id, "PG-EVICT", "AUTHORIZING", Some("OTP_SENT"));
+        let first_text = String::from_utf8_lossy(&first);
+        let second_text = String::from_utf8_lossy(&second);
+        let first_id = first_text
+            .lines()
+            .find_map(|line| line.strip_prefix("id: "))
+            .expect("first id");
+        let second_id = second_text
+            .lines()
+            .find_map(|line| line.strip_prefix("id: "))
+            .expect("second id");
+        assert_eq!(first_id, "1");
+        assert_eq!(second_id, "2");
+        assert!(sse_rings().lock().contains_key(&id));
+        evict_sse_ring(id);
+        assert!(!sse_rings().lock().contains_key(&id));
+        assert!(!sse_touched().lock().contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn open_with_replay_replays_frames_since_last_event_id() {
+        let id = Uuid::now_v7();
+        let f1 = record_sse_frame(id, "PG-REPLAY", "CREATED", None);
+        let first_text = String::from_utf8_lossy(&f1);
+        let first_id = first_text
+            .lines()
+            .find_map(|line| line.strip_prefix("id: "))
+            .expect("first event id")
+            .to_owned();
+        let _f2 = record_sse_frame(id, "PG-REPLAY", "AUTHORIZING", Some("OTP_SENT"));
+        let _f3 = record_sse_frame(id, "PG-REPLAY", "SUCCEEDED", None);
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/unused")
+            .expect("lazy pool");
+        let mut stream = open_with_replay(
+            pool,
+            id,
+            "PG-REPLAY".to_owned(),
+            "SUCCEEDED".to_owned(),
+            None,
+            Some(&first_id),
+        );
+
+        let r2 = next_frame(&mut stream).await.expect("replayed frame 2");
+        assert_eq!(
+            strip_id(&r2),
+            String::from_utf8_lossy(&status_frame(
+                id,
+                "PG-REPLAY",
+                "AUTHORIZING",
+                Some("OTP_SENT")
+            ))
+        );
+        let r3 = next_frame(&mut stream).await.expect("replayed frame 3");
+        assert_eq!(
+            strip_id(&r3),
+            String::from_utf8_lossy(&status_frame(id, "PG-REPLAY", "SUCCEEDED", None))
         );
         assert!(next_frame(&mut stream).await.is_none());
     }

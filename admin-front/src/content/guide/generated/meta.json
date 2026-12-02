@@ -2,18 +2,24 @@
   "contentVersion": "1.0.0",
   "generatedAt": "1970-01-01T00:00:00.000Z",
   "counts": {
-    "books": 14,
-    "articles": 137,
-    "glossaryTerms": 154,
-    "safeguardCards": 25,
-    "safeguardChecklistItems": 111,
-    "situations": 32,
+    "books": 15,
+    "articles": 147,
+    "glossaryTerms": 166,
+    "safeguardCards": 27,
+    "safeguardChecklistItems": 123,
+    "situations": 36,
     "readingPaths": 8,
-    "quickAnswers": 60,
+    "quickAnswers": 73,
     "dataBlocks": 3,
-    "contextMapScreens": 32,
+    "contextMapScreens": 33,
     "errorCodes": 19,
     "edgeCases": 140
   },
-  "sourceSha256": "28e5ef49acb0a5e04aa44370fc911673fdd1eb4f22b94a57ae64134a4bb19b3d"
+  "sourceSha256": "e32183f415518033d32390dac5876b81555eac89916c5ff4afd6291b8de15f39",
+  "translations": {
+    "ar": {
+      "articles": 147,
+      "overlaySha256": "489a8fd7f13880fb0c57c8dd39bb3fbbda0dcb40d2b7a1c7f73fe5ac62d54c4b"
+    }
+  }
 }

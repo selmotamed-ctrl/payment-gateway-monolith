@@ -1,6 +1,7 @@
 import { dc } from "@/utils/dc";
 import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
+import { useRouter } from "vue-router";
 import {PgButton, PgAutocomplete, PgTextField, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader, PgSubHeader} from "@pg/ui";
@@ -55,7 +56,12 @@ export const webhookSecretOf = (payload: any): string | null => (typeof payload?
 
 const WebhooksPage = dc(() => {
     const { t } = useLocale();
-    const canManage = computed(() => hasOneOfAuthorities(["webhooks.manage"]));
+    const router = useRouter();
+    // `webhook:manage` is the core authority (singular) and `webhooks.manage`
+    // the portal projection; `merchant:write` implies both server-side.
+    const canManage = computed(() =>
+        hasOneOfAuthorities(["webhook:manage", "webhooks.manage", "application:manage", "merchant:write"]),
+    );
 
     const endpoints = ref<WebhookEndpoint[]>([]);
     const deliveries = ref<WebhookDelivery[]>([]);
@@ -76,6 +82,9 @@ const WebhooksPage = dc(() => {
     const attemptsLoading = ref(false);
     const attemptsDeliveryId = ref("");
     const attempts = ref<Array<{ id: string; attemptNo: number; startedAt: string; durationMs: number; statusCode: number | null; errorClass: string | null }>>([]);
+    const attemptsDelivery = computed(
+        () => deliveries.value.find((delivery) => delivery.id === attemptsDeliveryId.value) ?? null,
+    );
 
     const appName = (id: string) => applications.value.find((app) => app.id === id)?.name ?? id;
 
@@ -86,12 +95,18 @@ const WebhooksPage = dc(() => {
             const [list, types, apps] = await Promise.all([
                 api.get(urlsMap.webhookEndpoints),
                 api.get(urlsMap.webhookEventTypes),
-                api.get(urlsMap.applicationsList),
+                api.get(urlsMap.applicationsList, { params: { pageSize: 200 } }),
             ]);
-            endpoints.value = (list.data?.data ?? list.data)?.endpoints ?? [];
-            eventTypes.value = (types.data?.data ?? types.data)?.eventTypes ?? [];
+            const endpointPayload = list.data?.data ?? list.data ?? {};
+            endpoints.value = Array.isArray(endpointPayload.endpoints) ? endpointPayload.endpoints : [];
+            const typePayload = types.data?.data ?? types.data ?? {};
+            eventTypes.value = Array.isArray(typePayload.eventTypes) ? typePayload.eventTypes : [];
             const appPayload = apps.data?.data ?? apps.data ?? {};
-            applications.value = (appPayload.applications ?? appPayload.rows ?? appPayload.items ?? []).map((app: any) => ({ id: app.id, name: app.name }));
+            const appRows = appPayload.applications ?? appPayload.rows ?? appPayload.items ?? [];
+            applications.value = (Array.isArray(appRows) ? appRows : []).map((app: any) => ({
+                id: String(app.id),
+                name: app.name ?? String(app.id),
+            }));
         } catch (e) {
             error.value = extractApiErrorMessage(e);
             endpoints.value = [];
@@ -106,7 +121,8 @@ const WebhooksPage = dc(() => {
             const response = await api.get(urlsMap.webhookDeliveries, {
                 params: { status: deliveryFilter.value || undefined, limit: 50 },
             });
-            deliveries.value = (response.data?.data ?? response.data)?.deliveries ?? [];
+            const payload = response.data?.data ?? response.data ?? {};
+            deliveries.value = Array.isArray(payload.deliveries) ? payload.deliveries : [];
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
             deliveries.value = [];
@@ -127,7 +143,7 @@ const WebhooksPage = dc(() => {
 
     const openEdit = (row: WebhookEndpoint) => {
         editing.value = row;
-        form.value = { applicationId: row.applicationId, url: row.url, description: row.description ?? "", eventTypes: [...row.eventTypes] };
+        form.value = { applicationId: row.applicationId, url: row.url, description: row.description ?? "", eventTypes: [...(row.eventTypes ?? [])] };
         formError.value = "";
         formOpen.value = true;
     };
@@ -226,9 +242,9 @@ const WebhooksPage = dc(() => {
     };
 
     const endpointHeaders: TableHeader<WebhookEndpoint>[] = [
-        { key: "url", label: "Endpoint URL", Value: ({ row }: { row: WebhookEndpoint }) => <MonoRef value={row.url} truncate={48} /> },
+        { key: "url", label: "Endpoint URL", Value: ({ row }: { row: WebhookEndpoint }) => <MonoRef value={row.url ?? "—"} truncate={48} /> },
         { key: "applicationId", label: "Application", value: (row) => appName(row.applicationId) },
-        { key: "eventTypes", label: "Events", value: (row) => (row.eventTypes.length ? row.eventTypes.join(", ") : t("All events")) },
+        { key: "eventTypes", label: "Events", value: (row) => ((row.eventTypes ?? []).length ? row.eventTypes.join(", ") : t("All events")) },
         {
             key: "status",
             label: "Status",
@@ -264,21 +280,23 @@ const WebhooksPage = dc(() => {
         },
     ];
 
-    const deliveryTone = (status: WebhookDelivery["status"]) => (status === "DELIVERED" ? "success" : status === "PARKED" ? "danger" : "warning");
-    const deliveryLabel = (status: WebhookDelivery["status"]) => (status === "DELIVERED" ? t("Delivered") : status === "PARKED" ? t("Parked") : t("Pending"));
+    const deliveryTone = (status: WebhookDelivery["status"] | null | undefined) =>
+        status === "DELIVERED" ? "success" : status === "PARKED" ? "danger" : "warning";
+    const deliveryLabel = (status: WebhookDelivery["status"] | null | undefined) =>
+        status === "DELIVERED" ? t("Delivered") : status === "PARKED" ? t("Parked") : t("Pending");
 
     const deliveryHeaders: TableHeader<WebhookDelivery>[] = [
-        { key: "eventType", label: "Event", value: (row) => row.eventType },
-        { key: "eventId", label: "Event ID", Value: ({ row }: { row: WebhookDelivery }) => <MonoRef value={row.eventId} truncate={20} /> },
+        { key: "eventType", label: "Event", value: (row) => row.eventType ?? "—" },
+        { key: "eventId", label: "Event ID", Value: ({ row }: { row: WebhookDelivery }) => (row.eventId ? <MonoRef value={row.eventId} truncate={20} /> : <>—</>) },
         {
             key: "status",
             label: "Status",
-            Value: ({ row }: { row: WebhookDelivery }) => <StatusBadge status={row.status} label={deliveryLabel(row.status)} toneOverride={deliveryTone(row.status)} />,
+            Value: ({ row }: { row: WebhookDelivery }) => <StatusBadge status={row.status ?? "—"} label={deliveryLabel(row.status)} toneOverride={deliveryTone(row.status)} />,
         },
-        { key: "attempts", label: "Attempts", value: (row) => String(row.attempts) },
+        { key: "attempts", label: "Attempts", value: (row) => String(row.attempts ?? 0) },
         { key: "lastStatusCode", label: "Response", value: (row) => (row.lastStatusCode ? String(row.lastStatusCode) : (row.lastError ?? "—")) },
         { key: "nextAttemptAt", label: "Next Attempt", value: (row) => row.nextAttemptAt ?? "—" },
-        { key: "createdAt", label: "Created", value: (row) => row.createdAt },
+        { key: "createdAt", label: "Created", value: (row) => row.createdAt ?? "—" },
         {
             key: "actions",
             label: "Actions Column",
@@ -299,11 +317,16 @@ const WebhooksPage = dc(() => {
         <ScreenContainer>
             <PgStack gap="lg">
                 <PageHeader title={t("Webhooks")} subtitle={t("Receive signed notifications when payments, disputes and cash-outs change.")}>
-                    {canManage.value ? (
+                    <div class="d-flex flex-wrap ga-2">
+                        <PgButton variant="text" prependIcon="mdi-code-braces" onClick={() => void router.push({ name: "DeveloperEvents" })}>
+                            {t("Event reference")}
+                        </PgButton>
+                        {canManage.value ? (
                             <PgButton variant="tonal" onClick={openCreate} disabled={applications.value.length === 0}>
                                 {t("Add Endpoint")}
                             </PgButton>
                         ) : null}
+                    </div>
                 </PageHeader>
 
                 {shownSecret.value && (
@@ -394,14 +417,38 @@ const WebhooksPage = dc(() => {
                 size="lg"
                 submitLabel={t("Close")}
                 onSubmit={() => (attemptsOpen.value = false)}
+                v-slots={{
+                    footer: () => (
+                        <>
+                            {canManage.value && attemptsDelivery.value && attemptsDelivery.value.status !== "PENDING" ? (
+                                <PgButton
+                                    variant="tonal"
+                                    prependIcon="mdi-reload"
+                                    onClick={() => {
+                                        const delivery = attemptsDelivery.value;
+                                        if (!delivery) return;
+                                        void redeliver(delivery).then(() => {
+                                            attemptsOpen.value = false;
+                                        });
+                                    }}
+                                >
+                                    {t("Redeliver")}
+                                </PgButton>
+                            ) : null}
+                            <PgButton variant="outlined" onClick={() => (attemptsOpen.value = false)}>
+                                {t("Close")}
+                            </PgButton>
+                        </>
+                    ),
+                }}
             >
                 <DataTable
                     title={t("Delivery Attempts")}
                     data={attempts.value}
                     headers={[
-                        { key: "attemptNo", label: "Attempt", value: (r) => String(r.attemptNo) },
-                        { key: "startedAt", label: "Started", value: (r) => r.startedAt },
-                        { key: "durationMs", label: "Duration (ms)", value: (r) => `${r.durationMs} ms` },
+                        { key: "attemptNo", label: "Attempt", value: (r) => String(r.attemptNo ?? "—") },
+                        { key: "startedAt", label: "Started", value: (r) => r.startedAt ?? "—" },
+                        { key: "durationMs", label: "Duration (ms)", value: (r) => (r.durationMs != null ? `${r.durationMs} ms` : "—") },
                         { key: "statusCode", label: "HTTP Status", value: (r) => (r.statusCode != null ? String(r.statusCode) : "—") },
                         { key: "errorClass", label: "Error", value: (r) => r.errorClass ?? "—" },
                     ]}

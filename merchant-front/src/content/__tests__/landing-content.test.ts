@@ -124,7 +124,7 @@ describe("landing hero simulator", () => {
 });
 
 describe("landing developer snippet", () => {
-    // Mirrors core-back/api/internal/merchant.ts `linkCreateSchema` (z.object(...).strict()).
+    // Mirrors core-rs link creation request validation.
     const ALLOWED = [
         "title",
         "description",

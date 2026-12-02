@@ -46,6 +46,7 @@ const ORIGIN_POS_TERMINAL: &str = "core-back/api/internal/merchant.ts:3759";
 const ORIGIN_EVENT_TYPES: &str = "core-back/api/internal/merchant.ts:4218";
 const ORIGIN_WEBHOOK_ENDPOINTS: &str = "core-back/api/internal/merchant.ts:4227";
 const ORIGIN_WEBHOOK_DELIVERIES: &str = "core-back/api/internal/merchant.ts:4275";
+const ORIGIN_SANDBOX_ACCOUNT_SUMMARY: &str = "core-back/api/internal/merchant.ts:4230";
 
 /// `WEBHOOK_EVENT_TYPES` (`engine/webhooks/events.ts`).
 pub const WEBHOOK_EVENT_TYPES: [&str; 9] = [
@@ -77,6 +78,7 @@ pub fn routes() -> Vec<MountedRoute> {
     let pos = super::policy_authorities(&["pos:manage", "merchant:read", "merchant:write"]);
     let webhook_read =
         super::policy_authorities(&["merchant:read", "merchant:write", "application:manage"]);
+    let read = super::policy_authorities(&["merchant:read", "merchant:write"]);
     vec![
         MountedRoute {
             // Registered before `requireAuthentication` in TS (`merchant.ts:1354`).
@@ -273,6 +275,23 @@ pub fn routes() -> Vec<MountedRoute> {
             handler: Handler::Custom(webhook_deliveries),
             guard: PrincipalGuard::Merchant,
         },
+        MountedRoute {
+            // Merchant-scoped Fake Rails account totals for the Sandbox Studio. Mounted from the
+            // merchant module (it is a merchant read) but on the sandbox control path the emulator
+            // proxy already uses.
+            policy: Policy::new(
+                "GET",
+                "/internal/sandbox/fake-rails/accounts/summary",
+                Channel::Merchant,
+                Authn::Session,
+                ORIGIN_SANDBOX_ACCOUNT_SUMMARY,
+            )
+            .authorities(&read.iter().map(String::as_str).collect::<Vec<_>>())
+            .merchant_scope(ScopeRule::Required)
+            .body(BodyRule::None),
+            handler: Handler::Custom(sandbox_account_summary),
+            guard: PrincipalGuard::Merchant,
+        },
     ]
 }
 
@@ -431,8 +450,15 @@ pub fn onboarding_join_request<'a>(
             Ok(row) => row,
             Err(error) => return error_response(request, database_error(error)),
         };
+        let merchant_profile = match onboarding_merchant_profile(state, merchant_id).await {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
         let Some(row) = row else {
-            return json_ok(&json!({ "joinRequest": Value::Null }));
+            return json_ok(&json!({
+                "joinRequest": Value::Null,
+                "merchantProfile": merchant_profile,
+            }));
         };
         let join_request_id: Uuid = row.get("id");
         let documents = sqlx::query(
@@ -466,8 +492,91 @@ pub fn onboarding_join_request<'a>(
             );
             map.insert("kybDocuments".to_owned(), Value::Array(documents));
         }
-        json_ok(&json!({ "joinRequest": view }))
+        json_ok(&json!({ "joinRequest": view, "merchantProfile": merchant_profile }))
     })
+}
+
+/// The editable onboarding profile stored on `merchants` (what `PUT .../join-request` writes).
+/// Payout account identifiers are masked to their last four characters.
+async fn onboarding_merchant_profile(
+    state: &AppState,
+    merchant_id: Uuid,
+) -> Result<Value, ApiError> {
+    let row = sqlx::query(
+        "SELECT m.legal_name, m.trade_name, m.country::text AS country, m.business_category, \
+                m.registration_no, m.tax_id, m.contact_phone, m.contact_email, \
+                m.payout_bank_details_json, \
+                (SELECT jr.profile_json FROM join_requests jr \
+                  WHERE jr.merchant_id = m.id AND jr.status::text = 'DRAFT' \
+                  ORDER BY jr.created_at DESC, jr.id DESC LIMIT 1) AS profile_json \
+           FROM merchants m WHERE m.id = $1",
+    )
+    .bind(merchant_id)
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(database_error)?;
+    let Some(row) = row else {
+        return Ok(Value::Null);
+    };
+    let text = |column: &str| -> Value {
+        row.try_get::<Option<String>, _>(column)
+            .ok()
+            .flatten()
+            .map_or(Value::Null, |value| Value::String(value.trim().to_owned()))
+    };
+    let profile: Value = row
+        .try_get::<Option<Value>, _>("profile_json")
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+    let payout = row
+        .try_get::<Option<Value>, _>("payout_bank_details_json")
+        .ok()
+        .flatten()
+        .map(|details| masked_payout_details(&details))
+        .unwrap_or(Value::Null);
+    Ok(json!({
+        "legalName": text("legal_name"),
+        "tradeName": text("trade_name"),
+        "country": text("country"),
+        "businessCategory": text("business_category"),
+        "registrationNumber": text("registration_no"),
+        "taxId": text("tax_id"),
+        "contactPhone": text("contact_phone"),
+        "contactEmail": text("contact_email"),
+        // `merchants` has no address/website column; both live on the open DRAFT join request.
+        "address": profile.get("address").cloned().unwrap_or(Value::Null),
+        "website": profile.get("website").cloned().unwrap_or(Value::Null),
+        "payoutBankDetails": payout,
+    }))
+}
+
+pub(super) fn masked_payout_details(details: &Value) -> Value {
+    let Value::Object(source) = details else {
+        return Value::Null;
+    };
+    let mask = |value: &str| -> String {
+        let chars: Vec<char> = value.chars().filter(|c| !c.is_whitespace()).collect();
+        let keep = chars.len().min(4);
+        let tail: String = chars[chars.len() - keep..].iter().collect();
+        format!("{}{tail}", "•".repeat(chars.len() - keep))
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in source {
+        let Some(text) = value.as_str() else {
+            continue;
+        };
+        let masked = matches!(
+            key.as_str(),
+            "iban" | "accountNumber" | "account_number" | "account"
+        );
+        out.insert(
+            key.clone(),
+            Value::String(if masked { mask(text) } else { text.to_owned() }),
+        );
+    }
+    out.insert("masked".to_owned(), Value::Bool(true));
+    Value::Object(out)
 }
 
 const REVALIDATION_FIELDS: Fields = &[
@@ -707,8 +816,9 @@ pub fn list_cashouts<'a>(
         };
         let sql = format!(
             "SELECT c.id, c.created_at, c.updated_at, c.wallet_id, c.amount, \
-                    c.state::text AS state, c.adjustment_id \
-               FROM cashout_requests c {} ORDER BY {} LIMIT ${} OFFSET ${}",
+                    c.state::text AS state, c.adjustment_id, w.currency AS currency \
+               FROM cashout_requests c JOIN wallets w ON w.id = c.wallet_id \
+              {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
             built.binds.len() + 1,
@@ -730,8 +840,37 @@ pub fn list_cashouts<'a>(
                 Err(error) => return error_response(request, error),
             };
             let requested_at = cashout.get("createdAt").cloned().unwrap_or(Value::Null);
+            let state: String = row.try_get("state").unwrap_or_default();
+            let updated_at: Option<chrono::NaiveDateTime> =
+                row.try_get("updated_at").unwrap_or(None);
+            let updated_at = super::iso_timestamp(updated_at);
             if let Value::Object(map) = &mut cashout {
                 map.insert("requestedAt".to_owned(), requested_at);
+                map.insert(
+                    "currency".to_owned(),
+                    row.try_get::<Option<String>, _>("currency")
+                        .unwrap_or(None)
+                        .map_or(Value::Null, Value::String),
+                );
+                // The state machine has no per-transition timestamp columns; `updated_at` is the
+                // moment the row entered its current state, which is what the portal displays.
+                let processed = matches!(
+                    state.as_str(),
+                    "PROCESSING" | "COMPLETE" | "SUBTRACTED" | "REJECTED"
+                );
+                let completed = matches!(state.as_str(), "COMPLETE" | "SUBTRACTED");
+                map.insert(
+                    "processedAt".to_owned(),
+                    if processed {
+                        updated_at.clone()
+                    } else {
+                        Value::Null
+                    },
+                );
+                map.insert(
+                    "completedAt".to_owned(),
+                    if completed { updated_at } else { Value::Null },
+                );
             }
             cashouts.push(cashout);
         }
@@ -835,7 +974,8 @@ pub fn list_tokens<'a>(
         };
         let sql = format!(
             "SELECT t.id, t.name, t.last_four, t.scopes, t.expires_at, t.ip_whitelist_enabled, \
-                    t.revoked_at, t.last_used_at, t.created_at, t.token_version, t.public_id \
+                    t.revoked_at, t.last_used_at, t.created_at, t.token_version, t.public_id, \
+                    t.env::text AS env \
                FROM access_tokens t {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
@@ -892,6 +1032,11 @@ pub fn list_tokens<'a>(
             let token_version: i16 = row.try_get("token_version").unwrap_or(1);
             let public_id: Option<String> = row.try_get("public_id").unwrap_or(None);
             map.insert("tokenVersion".to_owned(), Value::from(token_version));
+            let env: Option<String> = row.try_get("env").unwrap_or(None);
+            map.insert(
+                "tokenPrefix".to_owned(),
+                Value::String(token_display_prefix(env.as_deref(), public_id.as_deref())),
+            );
             map.insert(
                 "publicId".to_owned(),
                 public_id.map_or(Value::Null, Value::String),
@@ -912,6 +1057,10 @@ pub fn list_tokens<'a>(
             map.insert(
                 "lastUsedAt".to_owned(),
                 super::iso_timestamp(row.try_get("last_used_at").unwrap_or(None)),
+            );
+            map.insert(
+                "createdAt".to_owned(),
+                super::iso_timestamp(row.try_get("created_at").unwrap_or(None)),
             );
             map.insert("allowedCidrs".to_owned(), Value::Array(allowed));
             tokens.push(Value::Object(map));
@@ -1010,7 +1159,10 @@ pub fn list_credential_sets<'a>(
         let sql = format!(
             "SELECT c.id, g.code AS gateway_code, c.env::text AS env, \
                     c.owner_type::text AS owner_type, c.settlement_target::text AS settlement_target, \
-                    c.status::text AS status, c.last_verified_at, c.expires_at, c.created_at \
+                    c.status::text AS status, c.last_verified_at, c.expires_at, c.created_at, \
+                    c.external_merchant_id, \
+                    (c.entries_ciphertext IS NOT NULL AND c.entries_ciphertext::text <> '{{}}') \
+                        AS has_secret \
                FROM credential_sets c JOIN gateways g ON g.id = c.gateway_id \
               {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
@@ -1053,9 +1205,40 @@ pub fn list_credential_sets<'a>(
                 Value::String(row.get("settlement_target")),
             );
             item.insert("status".to_owned(), Value::String(row.get("status")));
+            // `credential_sets` has no name column: the portal label is derived from the gateway and
+            // environment, and the external merchant id disambiguates multiple sets.
+            let gateway_code: String = row.get("gateway_code");
+            let env: String = row.get("env");
+            let external_merchant_id: Option<String> =
+                row.try_get("external_merchant_id").unwrap_or(None);
+            item.insert(
+                "label".to_owned(),
+                Value::String(match external_merchant_id.as_deref() {
+                    Some(external) if !external.is_empty() => {
+                        format!("{gateway_code} · {env} · {external}")
+                    }
+                    _ => format!("{gateway_code} · {env}"),
+                }),
+            );
+            item.insert(
+                "hasSecret".to_owned(),
+                Value::Bool(row.try_get::<bool, _>("has_secret").unwrap_or(false)),
+            );
+            // The check result is the credential status (`UNTESTED`/`ACTIVE`/`FAILED`); the portal
+            // renders it beside `lastCheckedAt`.
+            item.insert(
+                "checkResult".to_owned(),
+                Value::String(row.get::<String, _>("status")),
+            );
+            let last_verified_at: Option<chrono::NaiveDateTime> =
+                row.try_get("last_verified_at").unwrap_or(None);
+            item.insert(
+                "lastCheckedAt".to_owned(),
+                super::iso_timestamp(last_verified_at),
+            );
             item.insert(
                 "lastVerifiedAt".to_owned(),
-                super::iso_timestamp(row.try_get("last_verified_at").unwrap_or(None)),
+                super::iso_timestamp(last_verified_at),
             );
             item.insert(
                 "expiresAt".to_owned(),
@@ -1242,7 +1425,7 @@ pub fn list_users<'a>(
         };
         let sql = format!(
             "SELECT u.id, u.email, u.phone, u.role::text AS role, u.authorities_map, \
-                    u.status::text AS status, u.mfa_required, u.created_at \
+                    u.app_scope_ids, u.status::text AS status, u.mfa_required, u.created_at \
                FROM users u {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
@@ -1288,6 +1471,34 @@ pub fn list_users<'a>(
                 "mfaRequired".to_owned(),
                 Value::Bool(row.get("mfa_required")),
             );
+            let email: Option<String> = row.try_get("email").unwrap_or(None);
+            // `users` has no full-name column; the portal shows the e-mail local part as the name and
+            // `appScopeIds` comes from the stored application scope so editing a user cannot clear it.
+            let local_part = email
+                .as_deref()
+                .and_then(|value| value.split('@').next())
+                .unwrap_or_default()
+                .to_owned();
+            item.insert(
+                "name".to_owned(),
+                Value::String(if local_part.is_empty() {
+                    "Merchant user".to_owned()
+                } else {
+                    local_part.clone()
+                }),
+            );
+            item.insert("username".to_owned(), Value::String(local_part));
+            let app_scope_ids: Option<Value> = row.try_get("app_scope_ids").unwrap_or(None);
+            let app_scope_ids = match app_scope_ids {
+                Some(Value::Array(items)) => Value::Array(
+                    items
+                        .into_iter()
+                        .filter(|value| value.is_string())
+                        .collect(),
+                ),
+                _ => Value::Array(Vec::new()),
+            };
+            item.insert("appScopeIds".to_owned(), app_scope_ids);
             users.push(Value::Object(item));
         }
         let cursors = match cursor_rows(
@@ -1349,9 +1560,11 @@ async fn screens_by_terminal(
         return Ok(BTreeMap::new());
     }
     let rows = sqlx::query(
-        "SELECT pos_id, id AS s_id, created_at AS s_created_at, screen_code AS s_screen_code, \
-                realtime_room_id AS s_realtime_room_id, last_active_at AS s_last_active_at \
-           FROM pos_screens WHERE pos_id = ANY($1::uuid[]) ORDER BY created_at ASC, id ASC",
+        "SELECT s.pos_id, s.id AS s_id, s.created_at AS s_created_at, \
+                s.screen_code AS s_screen_code, s.realtime_room_id AS s_realtime_room_id, \
+                s.last_active_at AS s_last_active_at, t.name AS terminal_name \
+           FROM pos_screens s JOIN pos_terminals t ON t.id = s.pos_id \
+          WHERE s.pos_id = ANY($1::uuid[]) ORDER BY s.created_at ASC, s.id ASC",
     )
     .bind(terminal_ids)
     .fetch_all(&state.pools.main)
@@ -1360,7 +1573,32 @@ async fn screens_by_terminal(
     let mut map: BTreeMap<Uuid, Vec<Value>> = BTreeMap::new();
     for row in &rows {
         let pos_id: Uuid = row.get("pos_id");
-        let screen = row_json(row, POS_SCREEN_FIELDS)?;
+        let mut screen = row_json(row, POS_SCREEN_FIELDS)?;
+        let Value::Object(ref mut fields) = screen else {
+            continue;
+        };
+        let screen_code: String = row.get("s_screen_code");
+        let terminal_name: String = row.get("terminal_name");
+        // `pos_screens` stores no display name or role: derive a stable label from the terminal and
+        // the code suffix, and treat every screen as a cashier device.
+        let suffix: String = screen_code
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        fields.insert("code".to_owned(), Value::String(screen_code.clone()));
+        fields.insert(
+            "name".to_owned(),
+            Value::String(format!("{terminal_name} · {suffix}")),
+        );
+        fields.insert("role".to_owned(), Value::String("CASHIER".to_owned()));
+        let paired_at = fields.get("createdAt").cloned().unwrap_or(Value::Null);
+        fields.insert("pairedAt".to_owned(), paired_at);
+        let last_seen = fields.get("lastActiveAt").cloned().unwrap_or(Value::Null);
+        fields.insert("lastSeenAt".to_owned(), last_seen);
         map.entry(pos_id).or_default().push(screen);
     }
     Ok(map)
@@ -1420,7 +1658,9 @@ pub fn list_pos_terminals<'a>(
         };
         let sql = format!(
             "SELECT p.id, p.created_at, p.updated_at, p.application_id, p.name, p.location, \
-                    p.status::text AS status \
+                    p.status::text AS status, \
+                    (SELECT MAX(s.last_active_at) FROM pos_screens s WHERE s.pos_id = p.id) \
+                        AS last_seen_at \
                FROM pos_terminals p JOIN applications a ON a.id = p.application_id \
               {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
@@ -1454,7 +1694,10 @@ pub fn list_pos_terminals<'a>(
                 Ok(value) => value,
                 Err(error) => return error_response(request, error),
             };
+            let last_seen_at: Option<chrono::NaiveDateTime> =
+                row.try_get("last_seen_at").unwrap_or(None);
             if let Value::Object(map) = &mut terminal {
+                map.insert("lastSeenAt".to_owned(), super::iso_timestamp(last_seen_at));
                 map.insert(
                     "screens".to_owned(),
                     Value::Array(screens.remove(&id).unwrap_or_default()),
@@ -1527,7 +1770,9 @@ pub fn get_pos_terminal<'a>(
         };
         let row = sqlx::query(
             "SELECT p.id, p.created_at, p.updated_at, p.application_id, p.name, p.location, \
-                    p.status::text AS status \
+                    p.status::text AS status, \
+                    (SELECT MAX(s.last_active_at) FROM pos_screens s WHERE s.pos_id = p.id) \
+                        AS last_seen_at \
                FROM pos_terminals p JOIN applications a ON a.id = p.application_id \
               WHERE p.id = $1 AND a.merchant_id = $2",
         )
@@ -1552,7 +1797,10 @@ pub fn get_pos_terminal<'a>(
                     Ok(value) => value,
                     Err(error) => return error_response(request, error),
                 };
+                let last_seen_at: Option<chrono::NaiveDateTime> =
+                    row.try_get("last_seen_at").unwrap_or(None);
                 if let Value::Object(map) = &mut terminal {
+                    map.insert("lastSeenAt".to_owned(), super::iso_timestamp(last_seen_at));
                     map.insert("screens".to_owned(), Value::Array(screens));
                 }
                 json_ok(&json!({ "terminal": terminal }))
@@ -1571,13 +1819,13 @@ fn iso_naive(value: Option<NaiveDateTime>) -> Value {
     super::iso_timestamp(value)
 }
 
-struct EndpointRow {
-    id: Uuid,
-    application_id: Uuid,
-    view: Value,
+pub(crate) struct EndpointRow {
+    pub(crate) id: Uuid,
+    pub(crate) application_id: Uuid,
+    pub(crate) view: Value,
 }
 
-async fn list_endpoints(
+pub(crate) async fn list_endpoints(
     state: &AppState,
     merchant_id: Uuid,
     application_id: Option<Uuid>,
@@ -1979,9 +2227,148 @@ pub fn webhook_deliveries<'a>(
     })
 }
 
+/// `GET /internal/sandbox/fake-rails/accounts/summary` (merchant scoped).
+///
+/// The Fake Rails account list is paged (`pageSize` max 200), so the Studio used to paginate the
+/// first 200 rows client side and under-report totals. This walks every page for the caller's
+/// merchant and returns the same shape the staff summary uses.
+pub fn sandbox_account_summary<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    _payload: ntex::web::types::Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let result = (|| {
+            crate::routes::sandbox::support::ensure_plane(state)?;
+            let (principal_ref, merchant_id) = require_merchant_session(principal)?;
+            assert_merchant_authority(principal_ref, &["merchant:read", "merchant:write"])?;
+            Ok(merchant_id)
+        })();
+        let merchant_id = match result {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+        let client = crate::routes::sandbox::control::ControlClient::from_env();
+        let mut status: Map<String, Value> = Map::new();
+        let mut merchant_accounts = 0_i64;
+        let mut global_accounts = 0_i64;
+        let mut available = rust_decimal::Decimal::ZERO;
+        let mut held = rust_decimal::Decimal::ZERO;
+        let mut total = 0_i64;
+        let mut fetched = 0_i64;
+        let mut page = 1_i64;
+        loop {
+            let payload = match client
+                .accounts_page(&[
+                    ("merchantId", merchant_id.to_string()),
+                    ("page", page.to_string()),
+                    ("pageSize", "200".to_owned()),
+                ])
+                .await
+            {
+                Ok(payload) => payload,
+                Err(error) => return error_response(request, error),
+            };
+            let accounts = payload
+                .get("accounts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            total = payload
+                .get("total")
+                .and_then(Value::as_i64)
+                .unwrap_or(total);
+            for account in &accounts {
+                if let Some(value) = account.get("status").and_then(Value::as_str) {
+                    let count = status.get(value).and_then(Value::as_i64).unwrap_or(0);
+                    status.insert(value.to_owned(), Value::from(count + 1));
+                }
+                match account.get("merchant_id").and_then(Value::as_str) {
+                    Some(_) => merchant_accounts += 1,
+                    None => global_accounts += 1,
+                }
+                available += account
+                    .get("available_balance_lyd")
+                    .and_then(Value::as_str)
+                    .map(crate::routes::sandbox::support::parse_decimal)
+                    .unwrap_or_default();
+                held += account
+                    .get("reserved_balance_lyd")
+                    .and_then(Value::as_str)
+                    .map(crate::routes::sandbox::support::parse_decimal)
+                    .unwrap_or_default();
+            }
+            fetched += i64::try_from(accounts.len()).unwrap_or(i64::MAX);
+            // Stop when the emulator returned the last page (or an empty page) and always bound the
+            // loop so a broken `total` cannot spin forever.
+            if accounts.len() < 200 || fetched >= total || page >= 50 {
+                break;
+            }
+            page += 1;
+        }
+        json_ok(&json!({
+            "summary": {
+                "total": total,
+                "global": global_accounts,
+                "merchant": merchant_accounts,
+                "status": status,
+                "available": crate::routes::sandbox::support::money(Some(available)),
+                "held": crate::routes::sandbox::support::money(Some(held)),
+            }
+        }))
+    })
+}
+
+/// The non-secret display prefix of a stored token: the plane prefix (`pg_live_`/`pg_test_`) and,
+/// for a v2 token, its public id. Never derived from the secret part.
+fn token_display_prefix(env: Option<&str>, public_id: Option<&str>) -> String {
+    let plane = if env == Some("SANDBOX") {
+        pg_domain_auth::api_token::SANDBOX_TOKEN_PREFIX
+    } else {
+        pg_domain_auth::api_token::LIVE_TOKEN_PREFIX
+    };
+    match public_id {
+        Some(id) if !id.is_empty() => format!("{plane}{id}"),
+        _ => plane.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payout_details_are_masked_before_storage() {
+        let masked = masked_payout_details(&json!({
+            "iban": "LY1234567890",
+            "accountNumber": "0011223344",
+            "bankName": "Bank of Commerce",
+            "accountHolder": "Owner One",
+            "swift": "LYBA"
+        }));
+        // Account identifiers keep only the last four characters; descriptive fields stay readable.
+        assert_eq!(masked["masked"], json!(true));
+        assert_eq!(masked["bankName"], json!("Bank of Commerce"));
+        assert_eq!(masked["accountHolder"], json!("Owner One"));
+        assert_eq!(masked["swift"], json!("LYBA"));
+        assert_ne!(masked["iban"], json!("LY1234567890"));
+        assert!(masked["iban"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("7890")));
+        assert_ne!(masked["accountNumber"], json!("0011223344"));
+    }
+
+    #[test]
+    fn token_display_prefix_never_reveals_the_secret() {
+        assert_eq!(token_display_prefix(Some("LIVE"), None), "pg_live_");
+        assert_eq!(token_display_prefix(Some("SANDBOX"), None), "pg_test_");
+        assert_eq!(
+            token_display_prefix(Some("SANDBOX"), Some("AbC123")),
+            "pg_test_AbC123"
+        );
+        assert_eq!(token_display_prefix(None, Some("")), "pg_live_");
+    }
 
     #[test]
     fn screening_reason_codes_are_neutralised() {

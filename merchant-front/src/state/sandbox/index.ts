@@ -58,6 +58,7 @@ export const SANDBOX_ROUTE_ALIASES: Record<string, string> = {
     Team: "SandboxMirrorTeam",
     Webhooks: "SandboxMirrorWebhooks",
     DeveloperTokens: "SandboxMirrorTokens",
+    DeveloperEvents: "SandboxMirrorDeveloperEvents",
     Statements: "SandboxMirrorStatements",
     MerchantReports: "SandboxMirrorReports",
     MerchantReportsStudio: "SandboxMirrorReportsStudio",

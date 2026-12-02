@@ -73,6 +73,7 @@ pub struct RetentionSummary {
     pub disputes: u64,
     pub operator_cases: u64,
     pub attempt_groups: u64,
+    pub gateway_wire_logs: u64,
 }
 
 impl RetentionSummary {
@@ -90,6 +91,7 @@ impl RetentionSummary {
             + self.disputes
             + self.operator_cases
             + self.attempt_groups
+            + self.gateway_wire_logs
     }
 }
 
@@ -241,6 +243,7 @@ impl RetentionWorker {
         for table in StandaloneTable::ALL {
             self.purge_table(table, cutoff, &mut summary).await?;
         }
+        self.purge_gateway_wire_logs(cutoff, &mut summary).await?;
         self.purge_attempts(cutoff, &mut summary).await?;
         info!(
             dry_run = self.config.dry_run,
@@ -424,6 +427,61 @@ impl RetentionWorker {
             table = "audit_log",
             "retention worker: the batch bound of the tick is reached"
         );
+        Ok(())
+    }
+
+    async fn purge_gateway_wire_logs(
+        &self,
+        cutoff: NaiveDateTime,
+        summary: &mut RetentionSummary,
+    ) -> Result<(), WorkerError> {
+        let cutoff_tz = cutoff.and_utc();
+        for _ in 0..self.config.max_batches_per_table.max(1) {
+            if self.config.dry_run {
+                let total = sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*)::bigint FROM gateway_wire_logs WHERE created_at < $1",
+                )
+                .bind(cutoff_tz)
+                .fetch_one(&self.pool)
+                .await;
+                match total {
+                    Ok(count) => {
+                        summary.gateway_wire_logs += u64::try_from(count.max(0)).unwrap_or(0);
+                    }
+                    Err(error) if crate::db::sqlstate(&error).as_deref() == Some("42P01") => {}
+                    Err(error) => return Err(retention_error(error)),
+                }
+                return Ok(());
+            }
+            let deleted = sqlx::query(
+                "WITH target AS (
+                     SELECT id FROM gateway_wire_logs
+                      WHERE created_at < $1
+                      ORDER BY created_at ASC
+                      LIMIT $2
+                 )
+                 DELETE FROM gateway_wire_logs g
+                  USING target t
+                  WHERE g.id = t.id",
+            )
+            .bind(cutoff_tz)
+            .bind(self.config.batch_size.clamp(1, 10_000))
+            .execute(&self.pool)
+            .await;
+            match deleted {
+                Ok(done) => {
+                    let count = done.rows_affected();
+                    summary.gateway_wire_logs += count;
+                    if count < u64::try_from(self.config.batch_size).unwrap_or(1) {
+                        return Ok(());
+                    }
+                }
+                Err(error) if crate::db::sqlstate(&error).as_deref() == Some("42P01") => {
+                    return Ok(());
+                }
+                Err(error) => return Err(retention_error(error)),
+            }
+        }
         Ok(())
     }
 
@@ -783,6 +841,11 @@ impl Worker for RetentionWorker {
     async fn tick(&self, ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
         if ctx.shutting_down() {
             return Ok(WorkerOutcome::Deferred);
+        }
+        if ctx.dry_run() && !self.config.dry_run {
+            // Retention deletes regulatory evidence: a control dry run must not purge anything.
+            tracing::warn!("retention: worker_controls dry_run is on; nothing is purged");
+            return Ok(WorkerOutcome::Skipped);
         }
         let summary = self.tick_once().await?;
         if summary.total() == 0 {

@@ -80,21 +80,54 @@ pub use verify::{verification_checks, CheckKind, VerificationCheck};
 
 /// Credentials a service needs, resolved against the document.
 ///
-/// Most services have a static list ([`credentials_for`]). The backup daemon is the exception:
-/// its S3 key pair only exists when a non-`pg-native` engine has an endpoint and a bucket, so the
-/// list is document-dependent. Callers that install a unit must use this function instead of
-/// [`credentials_for`] or systemd would refuse to start a unit whose S3
-/// `LoadCredential=` files were never placed.
+/// Most services have a static list ([`credentials_for`]). Two lists are document-dependent and
+/// callers that install a unit must use this function instead of [`credentials_for`]:
+///
+/// - the backup daemon's S3 key pair, which exists whenever an endpoint and a bucket are
+///   configured (the default `pg-native` engine included), and
+/// - the core nodes' optional explicit key ring (`services.core.kms_keys_json`), delivered beside
+///   `KMS_MASTER_KEY` as `LoadCredential=KMS_KEYS_JSON:...`.
+///
+/// Without this, systemd would refuse to start a unit whose `LoadCredential=` file was never
+/// placed.
 #[must_use]
 pub fn credentials_for_config(
     config: &pg_deploy_config::PgctlConfig,
     service_name: &str,
 ) -> Vec<Credential> {
     if service_name.starts_with("pg-backup-daemon") {
-        backup_daemon::credentials(config, service_name)
-    } else {
-        systemd::credentials_for(service_name)
+        return backup_daemon::credentials(config, service_name);
     }
+    let mut credentials = systemd::credentials_for(service_name);
+    if service_name.starts_with("pg-core") {
+        if config
+            .services
+            .core
+            .kms_keys_json
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            credentials.push(Credential::new(
+                "KMS_KEYS_JSON",
+                service_name,
+                "kms_keys_json",
+            ));
+        }
+        if config
+            .services
+            .core
+            .session_signing_ed25519_seed
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            credentials.push(Credential::new(
+                "SESSION_SIGNING_ED25519_SEED",
+                service_name,
+                "session_signing_ed25519_seed",
+            ));
+        }
+    }
+    credentials
 }
 
 #[cfg(test)]
@@ -131,6 +164,66 @@ mod tests {
         config.database.host = Some("10.0.0.21".to_owned());
         config.database.tls = true;
         config
+    }
+
+    #[test]
+    fn configured_kms_keyring_adds_a_second_core_credential() {
+        let mut config = example();
+        let plain = credentials_for_config(&config, "pg-core-back");
+        assert!(plain
+            .iter()
+            .any(|credential| credential.id == "KMS_MASTER_KEY"));
+        assert!(!plain
+            .iter()
+            .any(|credential| credential.id == "KMS_KEYS_JSON"));
+
+        config.services.core.kms_keys_json = Some("secret:KMS_KEYS_JSON".to_owned());
+        config.services.core.session_signing_ed25519_seed =
+            Some("secret:SESSION_SIGNING_ED25519_SEED".to_owned());
+        let credentials = credentials_for_config(&config, "pg-core-back");
+        let master = credentials
+            .iter()
+            .find(|credential| credential.id == "KMS_MASTER_KEY")
+            .expect("KMS_MASTER_KEY credential");
+        let keyring = credentials
+            .iter()
+            .find(|credential| credential.id == "KMS_KEYS_JSON")
+            .expect("KMS_KEYS_JSON credential");
+        let seed = credentials
+            .iter()
+            .find(|credential| credential.id == "SESSION_SIGNING_ED25519_SEED")
+            .expect("session seed credential");
+        assert!(master.path.ends_with("/kms_master_key"), "{master:?}");
+        assert!(keyring.path.ends_with("/kms_keys_json"), "{keyring:?}");
+        assert!(
+            seed.path.ends_with("/session_signing_ed25519_seed"),
+            "{seed:?}"
+        );
+
+        let desired = plan(&config);
+        let service = desired.service("pg-core-back").expect("core service");
+        let unit = render_systemd_unit_with_options(
+            service,
+            &UnitOptions {
+                credentials: Some(credentials.as_slice()),
+                ..UnitOptions::default()
+            },
+        );
+        assert!(unit.contains("LoadCredential=KMS_MASTER_KEY:"), "{unit}");
+        assert!(unit.contains("LoadCredential=KMS_KEYS_JSON:"), "{unit}");
+        assert!(
+            unit.contains("LoadCredential=SESSION_SIGNING_ED25519_SEED:"),
+            "{unit}"
+        );
+        assert!(
+            !credentials_for_config(&config, "pg-admin-back")
+                .iter()
+                .any(|credential| matches!(
+                    credential.id.as_str(),
+                    "KMS_KEYS_JSON" | "SESSION_SIGNING_ED25519_SEED"
+                )),
+            "edges never receive the core key ring or session seed"
+        );
     }
 
     #[test]

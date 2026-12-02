@@ -353,16 +353,78 @@ pub struct OutboxRelayWorker {
     registry: Arc<OutboxRegistry>,
     config: OutboxRelayConfig,
     state: Mutex<RelayState>,
+    /// The `outbox-relay` retry policy's attempt limit (`F2.3`), loaded once by the binary.
+    policy_max_attempts: std::sync::atomic::AtomicI32,
+    /// The policy's jitter percent (0 restores the TS parking threshold).
+    policy_jitter_pct: std::sync::atomic::AtomicI32,
+    /// `worker_controls.batch_size` for this tick (`F2.3`).
+    control_batch_size: std::sync::atomic::AtomicI64,
 }
 
 impl OutboxRelayWorker {
     #[must_use]
     pub fn new(pool: PgPool, registry: Arc<OutboxRegistry>, config: OutboxRelayConfig) -> Self {
+        let max_attempts = config.max_attempts;
+        let batch_size = config.batch_size.max(1);
         Self {
             pool,
             registry,
             config,
             state: Mutex::new(RelayState::default()),
+            policy_max_attempts: std::sync::atomic::AtomicI32::new(max_attempts),
+            policy_jitter_pct: std::sync::atomic::AtomicI32::new(0),
+            control_batch_size: std::sync::atomic::AtomicI64::new(batch_size),
+        }
+    }
+
+    /// Applies the `retry_policies` row (`outbox-relay`): its `max_attempts` replaces the
+    /// environment default. The delays are recorded for diagnostics only: `outbox_events` has no
+    /// next-attempt column, so a failed event is retried on the next drain until the limit parks it.
+    #[must_use]
+    pub fn with_policy(self, policy: Option<&crate::policy_registry::PolicyRegistry>) -> Self {
+        if let Some(row) =
+            policy.and_then(|policy| policy.retry(crate::policy_registry::RETRY_OUTBOX_RELAY))
+        {
+            self.policy_max_attempts
+                .store(row.max_attempts.max(1), std::sync::atomic::Ordering::SeqCst);
+            self.policy_jitter_pct.store(
+                i32::from(row.jitter_pct.clamp(0, 100)),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+        self
+    }
+
+    /// The effective attempt limit (the policy row wins over the environment default).
+    #[must_use]
+    pub fn max_attempts(&self) -> i32 {
+        self.policy_max_attempts
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .max(1)
+    }
+
+    /// The effective jitter percent of the policy row.
+    #[must_use]
+    pub fn jitter_pct(&self) -> i32 {
+        self.policy_jitter_pct
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The effective batch size (`worker_controls` wins over the environment default).
+    #[must_use]
+    pub fn batch_size(&self) -> i64 {
+        self.control_batch_size
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .max(1)
+    }
+
+    /// Applies this tick's `worker_controls` batch size (the runtime calls it before `run_once`).
+    pub fn apply_control(&self, control: Option<&crate::runtime::WorkerControlSnapshot>) {
+        if let Some(batch_size) = control.and_then(|control| control.batch_size) {
+            self.control_batch_size.store(
+                batch_size.clamp(1, 1_000),
+                std::sync::atomic::Ordering::SeqCst,
+            );
         }
     }
 
@@ -379,7 +441,7 @@ impl OutboxRelayWorker {
         let previous = self.state.lock().delay_ms;
         let delay = next_poll_delay_ms(
             drained as i64,
-            self.config.batch_size,
+            self.batch_size(),
             previous,
             base,
             self.config.max_idle_interval_ms,
@@ -419,7 +481,7 @@ impl OutboxRelayWorker {
     async fn drain_in_transaction(&self) -> Result<DrainOutcome, WorkerError> {
         let mut tx = self.pool.begin().await.map_err(relay_error)?;
         let rows = sqlx::query_as::<_, OutboxRow>(RELAY_SELECT_SQL)
-            .bind(self.config.batch_size)
+            .bind(self.batch_size())
             .bind(self.config.topics.as_deref())
             .fetch_all(&mut *tx)
             .await
@@ -514,7 +576,7 @@ impl OutboxRelayWorker {
             )
             .bind(&ids)
             .bind(&errors)
-            .bind(self.config.max_attempts)
+            .bind(self.max_attempts())
             .fetch_all(&mut *tx)
             .await
             .map_err(relay_error)?;
@@ -669,7 +731,7 @@ impl OutboxRelayWorker {
                 "Outbox topic \"{topic}\" parked {} event(s) after {} failed deliveries (ids {shown}{suffix}). \
                  Last error: {}. Fix the consumer, then requeue the parked events.",
                 events.len(),
-                self.config.max_attempts,
+                self.max_attempts(),
                 events.last().map(|event| event.last_error.as_str()).unwrap_or("")
             );
             let notes: String = notes.chars().take(MAX_ERROR_LENGTH).collect();
@@ -881,6 +943,11 @@ impl Worker for OutboxRelayWorker {
     async fn tick(&self, ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
         if ctx.shutting_down() {
             return Ok(WorkerOutcome::Deferred);
+        }
+        self.apply_control(ctx.control.as_ref());
+        if ctx.dry_run() {
+            // Dry run: drain nothing and change nothing (parked rows are not requeued either).
+            return Ok(WorkerOutcome::Skipped);
         }
         let processed = self.run_once().await?;
         Ok(WorkerOutcome::Processed(processed))
@@ -1561,5 +1628,72 @@ mod tests {
     fn the_registry_projects_instead_of_acknowledging() {
         let registry = OutboxRegistry::new();
         assert!(registry.batch.contains_key("attempt.transitioned"));
+    }
+
+    #[tokio::test]
+    async fn the_relay_policy_and_control_override_the_environment_defaults() {
+        let pool = PgPool::connect_lazy("postgres://user@127.0.0.1/db").expect("lazy pool");
+        let relay = OutboxRelayWorker::new(
+            pool,
+            Arc::new(OutboxRegistry::new()),
+            OutboxRelayConfig {
+                batch_size: 100,
+                max_attempts: 10,
+                ..OutboxRelayConfig::default()
+            },
+        );
+        assert_eq!(relay.max_attempts(), 10);
+        assert_eq!(relay.batch_size(), 100);
+        assert_eq!(relay.jitter_pct(), 0);
+
+        let registry = crate::policy_registry::PolicyRegistry::from_rows(
+            vec![crate::policy_registry::RetryPolicyRow {
+                name: crate::policy_registry::RETRY_OUTBOX_RELAY.to_owned(),
+                delays_ms: vec![1_000, 5_000],
+                jitter_pct: 5,
+                max_attempts: 3,
+                version: 2,
+            }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let relay = relay.with_policy(Some(&registry));
+        assert_eq!(relay.max_attempts(), 3, "the policy attempt limit wins");
+        assert_eq!(relay.jitter_pct(), 5);
+
+        let control = crate::runtime::WorkerControlSnapshot {
+            name: "OutboxRelayWorker".to_owned(),
+            enabled: true,
+            interval_ms: None,
+            batch_size: Some(7),
+            concurrency: None,
+            dry_run: false,
+            paused: false,
+            version: 4,
+        };
+        relay.apply_control(Some(&control));
+        assert_eq!(relay.batch_size(), 7);
+        relay.apply_control(None);
+        assert_eq!(
+            relay.batch_size(),
+            7,
+            "an absent control keeps the last value"
+        );
+        // The policy with no matching row leaves the environment default untouched.
+        let relay = OutboxRelayWorker::new(
+            PgPool::connect_lazy("postgres://user@127.0.0.1/db").expect("lazy pool"),
+            Arc::new(OutboxRegistry::new()),
+            OutboxRelayConfig {
+                max_attempts: 6,
+                ..OutboxRelayConfig::default()
+            },
+        )
+        .with_policy(Some(&crate::policy_registry::PolicyRegistry::fallback()));
+        assert_eq!(
+            relay.max_attempts(),
+            4,
+            "the fallback registry carries the seeded outbox-relay row"
+        );
     }
 }

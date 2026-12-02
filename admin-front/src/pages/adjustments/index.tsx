@@ -16,12 +16,14 @@ import {buildFilterQuery, type FilterValues} from "@pg/ui";
 import { tableRegistry } from "@/tables/tableRegistry";
 import type { TableHeader } from "@pg/ui";
 import { api } from "@/state/api";
+import { hasOneOfAuthorities } from "@/state/user";
 import { useOpenQuery } from "@/composables/useOpenQuery";
 import { urlsMap } from "@/constants/urlsMap";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { useSafeguard } from "@/components/guide/useSafeguard";
+import { loadCards } from "@/content/guide";
 
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
@@ -116,6 +118,13 @@ const ADJUSTMENT_CHECKS = [
     { key: "SOURCE_LINKAGE_VERIFIED", label: "Payment or dispute linkage verified" },
 ] as const;
 
+const REVERSE_CHECKS = [
+    { key: "ORIGINAL_ENTRY_VERIFIED", label: "Executed journal entry verified" },
+    { key: "WALLET_BALANCE_REVIEWED", label: "Merchant wallet impact reviewed" },
+    { key: "REASON_DOCUMENTED", label: "Reversal reason documented" },
+    { key: "REVERSAL_AUTHORIZED", label: "Four-eyes reversal confirmed" },
+] as const;
+
 const OPEN_STATES = ["DRAFT", "PENDING_REVIEW", "APPROVED", "EXECUTING"];
 const EXECUTED_STATES = ["EXECUTED"];
 
@@ -136,6 +145,14 @@ const formatMoney = (value: string | null | undefined, currency = "LYD"): string
     if (!Number.isFinite(number)) return String(value);
     return `${number.toFixed(4)} ${currency}`;
 };
+
+/** Safeguard cards are optional content: only open the dialog when the card exists. */
+const hasSafeguardCard = async (id: string): Promise<boolean> => {
+    const cards = await loadCards().catch(() => []);
+    return cards.some((card) => card.id === id);
+};
+
+const REVERSIBLE_TYPES = ["MANUAL_CREDIT", "MANUAL_DEBIT", "CASHOUT_SUBTRACTION", "CHARGEBACK", "REFUND"];
 
 const emptyForm = () => ({
     type: "MANUAL_CREDIT",
@@ -177,6 +194,19 @@ const AdjustmentsPage = dc(() => {
     const actionLoading = ref(false);
     const createError = ref("");
     const proposalChecklist = ref<Record<string, boolean>>({});
+    const reverseOpen = ref(false);
+    const reverseReason = ref("");
+    const reverseError = ref("");
+    const reverseChecklist = ref<Record<string, boolean>>({});
+    const reverseSaving = ref(false);
+    const canWriteFinance = computed(() => hasOneOfAuthorities(["finance:write"]));
+    // Mirrors the core reversal guard: unsupported types (and CORRECTION outside a merchant wallet) return 409.
+    const canReverseSelected = computed(() => {
+        const row = selected.value;
+        if (!row || row.state !== "EXECUTED") return false;
+        if (row.type === "CORRECTION") return row.targetAccountType === "MERCHANT_WALLET";
+        return REVERSIBLE_TYPES.includes(row.type);
+    });
     const exportLoading = ref(false);
     const exportOpen = ref(false);
     const exportChecklist = ref<Record<string, boolean>>({});
@@ -426,6 +456,51 @@ const AdjustmentsPage = dc(() => {
 
     const proposalChecklistComplete = computed(() => !showChecklists || ADJUSTMENT_CHECKS.every((check) => proposalChecklist.value[check.key] === true));
     const proposeSafeguard = useSafeguard("sg-propose-adjustment");
+    const reverseChecklistComplete = computed(() => !showChecklists || REVERSE_CHECKS.every((check) => reverseChecklist.value[check.key] === true));
+    const reverseSafeguard = useSafeguard("sg-reverse-adjustment");
+
+    const openReverseModal = () => {
+        reverseReason.value = "";
+        reverseError.value = "";
+        reverseChecklist.value = {};
+        reverseOpen.value = true;
+    };
+
+    const submitReverse = async () => {
+        if (!selected.value || reverseSaving.value) return;
+        reverseError.value = "";
+        if (reverseReason.value.trim().length < 2) {
+            reverseError.value = t("Reversal reason is required");
+            return;
+        }
+        if (!reverseChecklistComplete.value) {
+            reverseError.value = t("Complete all reversal checklist items before submitting");
+            return;
+        }
+        // The Guide card may not be deployed yet: the inline checklist stays the fallback.
+        if (showChecklists && (await hasSafeguardCard("sg-reverse-adjustment")) && !(await reverseSafeguard.confirm())) return;
+        reverseSaving.value = true;
+        try {
+            const response = await api.post(urlsMap.adjustmentReverse(selected.value.id), {
+                reason: reverseReason.value.trim(),
+                checklist: REVERSE_CHECKS.filter((check) => reverseChecklist.value[check.key]).map((check) => check.key),
+            });
+            const payload = response.data?.data ?? response.data ?? {};
+            reverseOpen.value = false;
+            closeDetails();
+            showSnackBar({
+                type: "success",
+                message: payload.approvalRequestId
+                    ? `${t("Adjustment reversal proposed")} · ${String(payload.approvalRequestId).slice(0, 8)}`
+                    : t("Adjustment reversal proposed"),
+            });
+            refreshAll();
+        } catch (error) {
+            reverseError.value = extractApiErrorMessage(error);
+        } finally {
+            reverseSaving.value = false;
+        }
+    };
 
     const submit = async () => {
         createError.value = "";
@@ -728,6 +803,11 @@ const AdjustmentsPage = dc(() => {
                 v-slots={{
                     footer: () => (
                         <>
+                            {selected.value && canWriteFinance.value && canReverseSelected.value && (
+                                <PgButton color="warning" variant="tonal" prependIcon="mdi-restore" onClick={openReverseModal}>
+                                    {t("Reverse adjustment")}
+                                </PgButton>
+                            )}
                             {selected.value && <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyAdjustmentSummary()}>{t("Copy summary")}</PgButton>}
                             <PgButton variant="text" onClick={closeDetails}>{t("Close")}</PgButton>
                         </>
@@ -917,6 +997,38 @@ const AdjustmentsPage = dc(() => {
                         hideDetails
                     />
                 </FormField>
+            </FormModal>
+
+            <FormModal
+                modelValue={reverseOpen.value}
+                onUpdate:modelValue={(value: boolean) => (reverseOpen.value = value)}
+                title={t("Reverse executed adjustment")}
+                size="md"
+                loading={reverseSaving.value}
+                errorMessage={reverseError.value}
+                submitLabel={t("Propose reversal")}
+                onSubmit={() => void submitReverse()}
+            >
+                <PgAlert tone="warning">
+                    {t("This creates an offsetting adjustment draft and sends it to the four-eyes approval queue.")}
+                </PgAlert>
+                <FormField label={t("Reversal reason")} required sensitiveMakerChecker>
+                    <PgTextarea
+                        modelValue={reverseReason.value}
+                        onUpdate:modelValue={(value: string) => (reverseReason.value = value)}
+                        rows={3}
+                        hideDetails
+                    />
+                </FormField>
+                <FormChecklist
+                    checks={[...REVERSE_CHECKS]}
+                    modelValue={reverseChecklist.value}
+                    onUpdate:modelValue={(value: Record<string, boolean>) => (reverseChecklist.value = value)}
+                    show={showChecklists}
+                    title={t("Reversal checklist")}
+                    complete={reverseChecklistComplete.value}
+                    incompleteMessage={t("Complete all reversal checklist items before submitting")}
+                />
             </FormModal>
             {journalEntryId.value && <JournalEntryDrawer entryId={journalEntryId.value} onClose={() => (journalEntryId.value = null)} />}
         </ScreenContainer>

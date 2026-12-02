@@ -23,6 +23,7 @@ pub mod admin_report_engine;
 pub mod admin_system;
 pub mod admin_writes;
 pub mod auth;
+pub mod auth_v2;
 pub mod checkout;
 pub mod common;
 pub mod health;
@@ -160,6 +161,7 @@ pub fn mounted_routes() -> Vec<MountedRoute> {
         },
     ];
     routes.extend(merchant::routes());
+    routes.extend(auth_v2::routes());
     routes.extend(merchant_evolution::routes());
     routes.extend(checkout::routes());
     routes.extend(admin_commerce::routes());

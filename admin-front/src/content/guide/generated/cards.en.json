@@ -35,7 +35,7 @@
     "screen": "Adjustments",
     "risk": "HIGH",
     "irreversible": true,
-    "body": "**What this does**\nYou are proposing a money movement: a refund, a chargeback, a manual credit or debit, or a correction. A different Finance user must approve it.\n\n**Check first**\n- [ ] I found the original payment by its **reference**.\n- [ ] The amount does not exceed the original payment, and the currency is the same.\n- [ ] I chose the correct type and the correct account.\n- [ ] I decided deliberately whether the commission is reversed.\n- [ ] I checked whether a dispute already covers this payment, so money is not returned twice.\n- [ ] My reason says what I checked, what I found and why ([[a:b04-06|Writing a reason that survives an audit]]).\n\n**Never**\n- Never propose from a screenshot, phone call or chat alone.\n- Never split one adjustment into several to avoid review.\n\n**If you made a mistake**\nIf it is still pending, ask a Finance checker to reject it; there is no maker withdraw for an adjustment. If it was executed, propose an offsetting adjustment with a written reason; there is no **Reverse** button (the **Reverse commission** field only reverses commission). Never edit an executed adjustment.",
+    "body": "**What this does**\nYou are proposing a money movement: a refund, a chargeback, a manual credit or debit, or a correction. A different Finance user must approve it.\n\n**Check first**\n- [ ] I found the original payment by its **reference**.\n- [ ] The amount does not exceed the original payment, and the currency is the same.\n- [ ] I chose the correct type and the correct account.\n- [ ] I decided deliberately whether the commission is reversed.\n- [ ] I checked whether a dispute already covers this payment, so money is not returned twice.\n- [ ] My reason says what I checked, what I found and why ([[a:b04-06|Writing a reason that survives an audit]]).\n\n**Never**\n- Never propose from a screenshot, phone call or chat alone.\n- Never split one adjustment into several to avoid review.\n\n**If you made a mistake**\nIf it is still pending, withdraw it from the Approvals drawer (only the maker can) or ask a Finance checker to reject it. If it was executed and its type supports reversal, use **Reverse adjustment** with the checklist [[c:sg-reverse-adjustment|Reverse an executed adjustment]]. Otherwise propose an offsetting adjustment with a written reason. Never edit an executed adjustment.",
     "checklist": [
       "I found the original payment by its **reference**.",
       "The amount does not exceed the original payment, and the currency is the same.",
@@ -43,6 +43,22 @@
       "I decided deliberately whether the commission is reversed.",
       "I checked whether a dispute already covers this payment, so money is not returned twice.",
       "My reason says what I checked, what I found and why ([[a:b04-06|Writing a reason that survives an audit]])."
+    ]
+  },
+  {
+    "id": "sg-reverse-adjustment",
+    "title": "Reverse an executed adjustment",
+    "screen": "Adjustments",
+    "risk": "HIGH",
+    "irreversible": true,
+    "body": "**What this does**\nCreates an offsetting adjustment that undoes an executed adjustment on the books. It does not edit or delete the original, it does not call the partner, and it needs its own Finance checker.\n\n**Check first**\n- [ ] The original adjustment is `EXECUTED`; a pending or rejected one is withdrawn or corrected instead.\n- [ ] The type is supported for automatic reversal: `MANUAL_CREDIT`, `MANUAL_DEBIT`, `CASHOUT_SUBTRACTION`, `CHARGEBACK`, `REFUND`, or a `CORRECTION` on a merchant wallet.\n- [ ] I understand the offsetting entry: the same amount returns to the same GL account, and the commission-reversal setting is copied from the original.\n- [ ] No reversal already exists or is pending for this adjustment; the screen refuses a duplicate.\n- [ ] My reason names the original adjustment id and says what is wrong and what the reversal achieves.\n- [ ] If money must also move at the partner, I have a separate refund or dispute path; a reversal is ledger-only.\n\n**Never**\n- Never treat a ledger reversal as a partner refund or a chargeback response.\n- Never propose a second reversal to \"make sure\"; the duplicate guard is there for a reason.\n\n**If you made a mistake**\nA proposed reversal can be withdrawn by its maker before a checker acts, or rejected by the checker. After it is executed, reverse it again only with a new written reason; never edit the ledger.",
+    "checklist": [
+      "The original adjustment is `EXECUTED`; a pending or rejected one is withdrawn or corrected instead.",
+      "The type is supported for automatic reversal: `MANUAL_CREDIT`, `MANUAL_DEBIT`, `CASHOUT_SUBTRACTION`, `CHARGEBACK`, `REFUND`, or a `CORRECTION` on a merchant wallet.",
+      "I understand the offsetting entry: the same amount returns to the same GL account, and the commission-reversal setting is copied from the original.",
+      "No reversal already exists or is pending for this adjustment; the screen refuses a duplicate.",
+      "My reason names the original adjustment id and says what is wrong and what the reversal achieves.",
+      "If money must also move at the partner, I have a separate refund or dispute path; a reversal is ledger-only."
     ]
   },
   {
@@ -209,11 +225,11 @@
     "screen": "AmlScreenings",
     "risk": "HIGH",
     "irreversible": false,
-    "body": "**What this does**\nYou are deciding whether a possible name match is a false positive, a true match or needs escalation.\n\n**Check first**\n- [ ] I compared date of birth, nationality, ID and other attributes.\n- [ ] I wrote the evidence for my decision.\n- [ ] If I suppress future matches I set an expiry date and understand the current screening path does not consult it.\n- [ ] If it may be a sanctions match I will escalate, not decide alone.\n\n**Never**\n- Never mark a match false because the merchant is large or important.\n- Never rely on a suppression to stop future matches; the current path does not consult it.\n- Never discuss the result outside Compliance.\n\n**If you made a mistake**\nTell the MLRO immediately; a wrong disposition can be re-opened.",
+    "body": "**What this does**\nYou are deciding whether a possible name match is a false positive, a true match or needs escalation.\n\n**Check first**\n- [ ] I compared date of birth, nationality, ID and other attributes.\n- [ ] I wrote the evidence for my decision.\n- [ ] If I suppress future matches I set an expiry date; screening will skip this pair until that date.\n- [ ] If it may be a sanctions match I will escalate, not decide alone.\n\n**Never**\n- Never mark a match false because the merchant is large or important.\n- Never suppress without an expiry date; suppression is a dated decision, not a permanent silence.\n- Never discuss the result outside Compliance.\n\n**If you made a mistake**\nTell the MLRO immediately; a wrong disposition can be re-opened.",
     "checklist": [
       "I compared date of birth, nationality, ID and other attributes.",
       "I wrote the evidence for my decision.",
-      "If I suppress future matches I set an expiry date and understand the current screening path does not consult it.",
+      "If I suppress future matches I set an expiry date; screening will skip this pair until that date.",
       "If it may be a sanctions match I will escalate, not decide alone."
     ]
   },
@@ -302,6 +318,22 @@
       "The preview shows columns read correctly (amount, fee, date, time zone).",
       "This file has not been loaded before.",
       "I know what to do with mismatches ([[a:b08-06|Reconciliation]])."
+    ]
+  },
+  {
+    "id": "sg-create-statement-source",
+    "title": "Create a statement source",
+    "screen": "Reconciliation",
+    "risk": "HIGH",
+    "irreversible": false,
+    "body": "**What this does**\nCreates the definition the Reconciliation screen uses to read a partner's statement files: the gateway, the source type, the parser format and columns, the currency, the settlement lag and the schedule. A wrong source silently misreads every file uploaded to it.\n\n**Check first**\n- [ ] The gateway and the source type (`UPLOAD`, `SFTP` or `API`) match the partner's written instructions.\n- [ ] The name is clear and the optional code is unique; operators and reports quote the code.\n- [ ] A real sample shows the parser format and column mapping are right: reference, amount, fee, currency and date land in the correct fields.\n- [ ] The currency, the settlement lag in days and the schedule match the partner's contract.\n- [ ] The source is meant to be **Active**; an inactive source does not ingest statements.\n- [ ] The owner and the evidence (partner e-mail, contract or ticket) are recorded for the next person.\n\n**Never**\n- Never create a source from a guessed column map; a wrong map marks real payments as missing.\n- Never point a source at a gateway or currency that does not match the files it will receive.\n- Never edit a source to force one file to match; correct the file or the source and upload again.\n\n**If you made a mistake**\nDeactivate the source, tell Finance and create a corrected one. Existing runs keep their original file and results; never edit a run to hide the mistake.",
+    "checklist": [
+      "The gateway and the source type (`UPLOAD`, `SFTP` or `API`) match the partner's written instructions.",
+      "The name is clear and the optional code is unique; operators and reports quote the code.",
+      "A real sample shows the parser format and column mapping are right: reference, amount, fee, currency and date land in the correct fields.",
+      "The currency, the settlement lag in days and the schedule match the partner's contract.",
+      "The source is meant to be **Active**; an inactive source does not ingest statements.",
+      "The owner and the evidence (partner e-mail, contract or ticket) are recorded for the next person."
     ]
   },
   {

@@ -25,9 +25,9 @@ use crate::routes::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::state::AppState;
 
 use super::support::{
-    age_hours, build_list, count_list, export_envelope, fetch_list, jsonb, list_envelope,
-    query_string, require_confidential_aml, require_uuid_param, text, timestamp, ts_json,
-    uuid_json,
+    age_hours, build_list, count_list, export_envelope, fetch_list, int_json, jsonb, list_envelope,
+    query_string, require_confidential_aml, require_uuid_param, text, text_value, timestamp,
+    ts_json, uuid_json,
 };
 use pg_http::{Authn, BodyRule, Channel, Policy};
 
@@ -71,7 +71,7 @@ const DOMAIN_SUBJECTS: &[(&str, &[&str])] = &[
             "FILING_ADAPTER",
         ],
     ),
-    ("OPERATIONS", &["OPERATOR_CASE"]),
+    ("OPERATIONS", &["OPERATOR_CASE", "WORKER_CONTROL"]),
     (
         "GATEWAY",
         &[
@@ -82,7 +82,14 @@ const DOMAIN_SUBJECTS: &[(&str, &[&str])] = &[
         ],
     ),
     ("SECURITY", &["USER", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"]),
-    ("SETTINGS", &["PLATFORM_SETTING"]),
+    (
+        "SETTINGS",
+        &[
+            "PLATFORM_SETTING",
+            "FEATURE_FLAG",
+            "CONFIG_DEFINITION_OVERRIDE",
+        ],
+    ),
 ];
 
 /// Routes owned by this module.
@@ -155,6 +162,9 @@ pub fn normalize_subject_type(value: &str) -> String {
         "JOINREQUEST" => Some("JOIN_REQUEST"),
         "KYBDOCUMENT" => Some("KYB_DOCUMENT"),
         "OPERATORCASE" => Some("OPERATOR_CASE"),
+        "WORKERCONTROL" => Some("WORKER_CONTROL"),
+        "FEATUREFLAG" => Some("FEATURE_FLAG"),
+        "CONFIGDEFINITIONOVERRIDE" => Some("CONFIG_DEFINITION_OVERRIDE"),
         "GATEWAYVERSION" => Some("GATEWAY_VERSION"),
         "AMLCASE" => Some("AML_CASE"),
         "AMLRULE" => Some("AML_RULE"),
@@ -548,12 +558,6 @@ fn check_blocked_reason(
     if subject == "JOIN_REQUEST" && join_request_admin_maker {
         return Some("ADMIN_ASSISTED_MAKER_CANNOT_CHECK".to_owned());
     }
-    if subject == "MERCHANT" && role == "SUPPORT" {
-        return Some("MERCHANT_CHECKER_DOMAIN_FORBIDDEN".to_owned());
-    }
-    if subject == "ADJUSTMENT" && role != "FINANCE" {
-        return Some("ADJUSTMENT_CHECKER_DOMAIN_FORBIDDEN".to_owned());
-    }
     if subject == "ROUTE_HEALTH_OVERRIDE"
         && !principal.is_some_and(|principal| {
             principal
@@ -564,16 +568,30 @@ fn check_blocked_reason(
     {
         return Some("ROUTE_HEALTH_CHECKER_AUTHORITY_REQUIRED".to_owned());
     }
+    // Derive the advisory `canCheck` from the same domain-role table the dispatcher enforces, so
+    // the console never offers a checker action the execution path will 403.
+    if let Some(subject_type) = pg_domain_gov::ApprovalSubjectType::from_wire(&subject) {
+        if let Some(roles) = subject_type.domain_checker_roles() {
+            let role_upper = role.to_ascii_uppercase();
+            if !roles
+                .iter()
+                .any(|allowed| allowed.as_str() == role_upper.as_str())
+            {
+                let code = match subject.as_str() {
+                    "MERCHANT" => "MERCHANT_CHECKER_DOMAIN_FORBIDDEN",
+                    "ADJUSTMENT" => "ADJUSTMENT_CHECKER_DOMAIN_FORBIDDEN",
+                    other => return Some(format!("{other}_CHECKER_DOMAIN_FORBIDDEN")),
+                };
+                return Some(code.to_owned());
+            }
+        }
+    }
     None
 }
 
-async fn subject_context(
-    state: &AppState,
-    subject_type: &str,
-    subject_id: &str,
-) -> Result<Value, ApiError> {
-    let subject = normalize_subject_type(subject_type);
-    let sql = match subject.as_str() {
+/// The UUID-keyed subject contexts (`subject_id` is a UUID).
+fn uuid_context_sql(subject: &str) -> Option<&'static str> {
+    match subject {
         "MERCHANT" => Some(
             "SELECT jsonb_build_object('contextType','MERCHANT','id',id,'legalName',legal_name,
                     'tradeName',trade_name,'displayName',display_name,'status',status::text,
@@ -675,17 +693,150 @@ async fn subject_context(
                     'subjectType',ac.subject_type::text,'subjectId',ac.subject_id) AS data
              FROM aml_cases ac WHERE ac.id = $1",
         ),
+        "CASHOUT_REQUEST" => Some(
+            "SELECT jsonb_build_object('contextType','CASHOUT_REQUEST','id',c.id,
+                    'merchantId',c.merchant_id,'walletId',c.wallet_id,
+                    'amount',to_char(c.amount,'FM999999999999990.0000'),'state',c.state::text,
+                    'currency',w.currency,
+                    'merchant',jsonb_build_object('id',m.id,'tradeName',m.trade_name,'legalName',m.legal_name,
+                        'status',m.status::text)) AS data
+             FROM cashout_requests c
+             JOIN wallets w ON w.id = c.wallet_id
+             JOIN merchants m ON m.id = c.merchant_id
+             WHERE c.id = $1",
+        ),
         _ => None,
+    }
+}
+
+/// The `PLATFORM_SETTING` / `CONFIG_DEFINITION_OVERRIDE` context: the proposal plus the latest
+/// stored row (when the payload carries the key/scope).
+async fn setting_context(
+    state: &AppState,
+    context_type: &str,
+    subject_id: &str,
+    payload: &Value,
+) -> Result<Value, ApiError> {
+    let record = payload.as_object();
+    let field = |key: &str| {
+        record
+            .and_then(|map| map.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
     };
-    let Some(sql) = sql else {
-        return Ok(Value::Null);
+    let key = field("key").or_else(|| {
+        if subject_id.contains(':') {
+            None
+        } else {
+            Some(subject_id.trim().to_owned()).filter(|value| !value.is_empty())
+        }
+    });
+    let (subject_scope, subject_scope_id) = match subject_id.split_once(':') {
+        Some((scope, id)) => (
+            Some(scope.trim().to_owned()).filter(|value| !value.is_empty()),
+            Some(id.trim().to_owned()).filter(|value| !value.is_empty()),
+        ),
+        None => (None, None),
     };
-    let row = sqlx::query(sql)
-        .bind(super::support::uuid_bind(subject_id))
-        .fetch_optional(&state.pools.main)
-        .await
-        .map_err(super::support::database_error)?;
-    Ok(row.map_or(Value::Null, |row| jsonb(&row, "data")))
+    let scope_type = field("scopeType").or(subject_scope);
+    let scope_id = field("scopeId").or(subject_scope_id);
+    let mut context = json!({
+        "contextType": context_type,
+        "subjectId": subject_id,
+        "key": key.clone(),
+        "scopeType": scope_type.clone(),
+        "scopeId": scope_id.clone(),
+        "proposedValue": payload.get("value").cloned().unwrap_or(Value::Null),
+    });
+    let Some(key) = key else {
+        return Ok(context);
+    };
+    let row = sqlx::query(
+        "SELECT key, scope, scope_type, scope_id, value_json, version, effective_from, effective_to, source
+           FROM platform_settings
+          WHERE key = $1
+            AND ($2::text IS NULL OR scope_type = $2)
+            AND ($3::text IS NULL OR scope_id = $3)
+          ORDER BY version DESC LIMIT 1",
+    )
+    .bind(key.as_str())
+    .bind(scope_type.as_deref())
+    .bind(scope_id.as_deref())
+    .fetch_optional(&state.pools.main)
+    .await
+    .map_err(super::support::database_error)?;
+    if let Some(row) = row {
+        if let Some(object) = context.as_object_mut() {
+            object.insert("currentValue".to_owned(), jsonb(&row, "value_json"));
+            object.insert("version".to_owned(), int_json(&row, "version"));
+            object.insert("scope".to_owned(), text_value(&row, "scope"));
+            object.insert("source".to_owned(), text_value(&row, "source"));
+            object.insert("effectiveFrom".to_owned(), ts_json(&row, "effective_from"));
+        }
+    }
+    Ok(context)
+}
+
+async fn subject_context(
+    state: &AppState,
+    subject_type: &str,
+    subject_id: &str,
+    payload: &Value,
+) -> Result<Value, ApiError> {
+    let subject = normalize_subject_type(subject_type);
+    if let Some(sql) = uuid_context_sql(&subject) {
+        let Ok(id) = uuid::Uuid::parse_str(subject_id.trim()) else {
+            return Ok(Value::Null);
+        };
+        let row = sqlx::query(sql)
+            .bind(id)
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(super::support::database_error)?;
+        return Ok(row.map_or(Value::Null, |row| jsonb(&row, "data")));
+    }
+    match subject.as_str() {
+        "WORKER_CONTROL" => {
+            let row = sqlx::query(
+                "SELECT jsonb_build_object(
+                        'contextType','WORKER_CONTROL','name',name,'enabled',enabled,
+                        'intervalMs',interval_ms,'batchSize',batch_size,'concurrency',concurrency,
+                        'dryRun',dry_run,
+                        'pausedUntil',to_char(paused_until AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+                        'version',version) AS data
+                   FROM worker_controls WHERE name = $1",
+            )
+            .bind(subject_id.trim())
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(super::support::database_error)?;
+            Ok(row.map_or(Value::Null, |row| jsonb(&row, "data")))
+        }
+        "FEATURE_FLAG" => {
+            let row = sqlx::query(
+                "SELECT jsonb_build_object(
+                        'contextType','FEATURE_FLAG','key',key,'description',description,
+                        'enabled',enabled,'rules',rules_json,'version',version) AS data
+                   FROM feature_flags WHERE key = $1",
+            )
+            .bind(subject_id.trim())
+            .fetch_optional(&state.pools.main)
+            .await
+            .map_err(super::support::database_error)?;
+            Ok(row.map_or(Value::Null, |row| jsonb(&row, "data")))
+        }
+        "PLATFORM_SETTING" | "CONFIG_DEFINITION_OVERRIDE" => {
+            setting_context(state, &subject, subject_id, payload).await
+        }
+        "BACKUP_POLICY" => Ok(json!({
+            "contextType": "BACKUP_POLICY",
+            "subjectId": subject_id,
+            "policy": payload,
+        })),
+        _ => Ok(Value::Null),
+    }
 }
 
 pub(super) async fn detail(
@@ -717,7 +868,8 @@ pub(super) async fn detail(
         require_confidential_aml(principal)?;
     }
     let subject_id = text(&approval, "subject_id");
-    let context = subject_context(state, &subject_type, &subject_id).await?;
+    let payload = jsonb(&approval, "payload_diff_json");
+    let context = subject_context(state, &subject_type, &subject_id, &payload).await?;
     let join_request_admin_maker = if normalize_subject_type(&subject_type) == "JOIN_REQUEST" {
         sqlx::query(
             "SELECT onboarding_channel::text AS channel, submitted_by_user_id
@@ -833,5 +985,54 @@ fn result_response(request: &HttpRequest, result: Result<Value, ApiError>) -> Ht
     match result {
         Ok(value) => json_ok(&value),
         Err(error) => crate::http::error_response(request, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_uuid_subject_has_a_context_query_including_cashouts() {
+        for subject in [
+            "MERCHANT",
+            "JOIN_REQUEST",
+            "ADJUSTMENT",
+            "OPERATOR_CASE",
+            "WALLET",
+            "APPLICATION",
+            "POS_TERMINAL",
+            "GATEWAY_VERSION",
+            "COMMISSION_PROFILE",
+            "VELOCITY_RULE",
+            "USER",
+            "ROUTE_HEALTH_OVERRIDE",
+            "AML_CASE",
+            "CASHOUT_REQUEST",
+        ] {
+            assert!(
+                uuid_context_sql(subject).is_some(),
+                "{subject} has no subject context query"
+            );
+        }
+        assert!(uuid_context_sql("WORKER_CONTROL").is_none());
+        assert!(uuid_context_sql("FEATURE_FLAG").is_none());
+        assert!(uuid_context_sql("PLATFORM_SETTING").is_none());
+        assert!(uuid_context_sql("CONFIG_DEFINITION_OVERRIDE").is_none());
+        assert!(uuid_context_sql("BACKUP_POLICY").is_none());
+    }
+
+    #[test]
+    fn subject_aliases_normalize_for_the_new_contexts() {
+        for (wire, expected) in [
+            ("cashout-request", "CASHOUT_REQUEST"),
+            ("worker control", "WORKER_CONTROL"),
+            ("featureFlag", "FEATURE_FLAG"),
+            ("config-definition-override", "CONFIG_DEFINITION_OVERRIDE"),
+            ("platform_setting", "PLATFORM_SETTING"),
+            ("backup_policy", "BACKUP_POLICY"),
+        ] {
+            assert_eq!(normalize_subject_type(wire), expected);
+        }
     }
 }

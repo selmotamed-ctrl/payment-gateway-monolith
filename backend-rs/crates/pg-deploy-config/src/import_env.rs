@@ -199,6 +199,34 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("CORE_REMOTE_DIR", "services.core.remote_dir"),
     ("KMS_MASTER_KEY_HEX", "services.core.kms_master_key_hex"),
     ("KMS_MASTER_KEY_ID", "services.core.kms_master_key_id"),
+    (
+        "SESSION_SIGNING_V2_ENABLED",
+        "services.core.session_signing_v2_enabled",
+    ),
+    (
+        "SESSION_SIGNING_KEY_ID",
+        "services.core.session_signing_key_id",
+    ),
+    (
+        "SESSION_REFRESH_TOKENS_ENABLED",
+        "services.core.session_refresh_tokens_enabled",
+    ),
+    (
+        "SESSION_REFRESH_TTL_SECONDS",
+        "services.core.session_refresh_ttl_seconds",
+    ),
+    (
+        "VAULT_V2_WRITE_ENABLED",
+        "services.core.vault_v2_write_enabled",
+    ),
+    (
+        "VAULT_V2_ACTIVE_VERSIONS",
+        "services.core.vault_v2_active_versions",
+    ),
+    (
+        "VAULT_V2_BOUND_AAD_ENABLED",
+        "services.core.vault_v2_bound_aad_enabled",
+    ),
     ("STORAGE_SHARD_COUNT", "services.core.storage_shard_count"),
     (
         "READ_REPLICA_MAX_LAG_MS",
@@ -421,6 +449,11 @@ pub const ENV_KEY_MAP: &[(&str, &str)] = &[
     ("FAKE_RAILS_SUDO_PASSWORD", "hosts[].sudo_password"),
     // Secret keys: the value is extracted to a reference, the name is reported.
     ("KMS_MASTER_KEY", "secret:kms_master_key"),
+    ("KMS_KEYS_JSON", "secret:kms_keys_json"),
+    (
+        "SESSION_SIGNING_ED25519_SEED",
+        "secret:session_signing_ed25519_seed",
+    ),
     ("DB_PASSWORD", "database.owner_password"),
     ("DATABASE_URL", "database.url"),
     ("PG_DB_PASSWORD", "database.owner_password"),
@@ -727,7 +760,9 @@ pub fn is_secret_key(key: &str) -> bool {
     }
     const EXPLICIT: &[&str] = &[
         "KMS_MASTER_KEY",
+        "KMS_KEYS_JSON",
         "KMS_MASTER_KEY_HEX",
+        "SESSION_SIGNING_ED25519_SEED",
         "DB_PASSWORD",
         "DATABASE_URL",
         "PG_DB_PASSWORD",
@@ -861,6 +896,42 @@ fn take_bool(
     }
 }
 
+/// Parse a JSON object of `key -> positive integer` (for example `{"pii-enc":2}`).
+fn take_json_versions(
+    reader: &mut Reader<'_>,
+    key: &str,
+    problems: &mut Vec<ConfigProblem>,
+) -> Option<BTreeMap<String, u32>> {
+    let value = reader.raw(key)?;
+    let parsed = serde_json::from_str::<serde_json::Value>(&value)
+        .ok()
+        .and_then(|value| value.as_object().cloned());
+    let Some(entries) = parsed else {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_ENV_VALUE,
+            key,
+            "must be a JSON object such as {\"pii-enc\":2}",
+        ));
+        return None;
+    };
+    let mut versions = BTreeMap::new();
+    for (name, version) in entries {
+        match version.as_u64().and_then(|value| u32::try_from(value).ok()) {
+            Some(version) if version >= 1 => {
+                versions.insert(name, version);
+            }
+            _ => {
+                problems.push(ConfigProblem::error(
+                    codes::INVALID_ENV_VALUE,
+                    key,
+                    format!("'{name}' must map to a positive integer version"),
+                ));
+            }
+        }
+    }
+    Some(versions)
+}
+
 fn take_secret(reader: &mut Reader<'_>, key: &str, extracted: &mut Vec<String>) -> Option<String> {
     reader.raw(key)?;
     extracted.push(key.to_owned());
@@ -953,6 +1024,33 @@ fn import_core_runtime(
     }
     if let Some(value) = take_secret(reader, "KMS_MASTER_KEY_HEX", extracted) {
         config.services.core.kms_master_key_hex = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "KMS_KEYS_JSON", extracted) {
+        config.services.core.kms_keys_json = Some(value);
+    }
+    if let Some(value) = take_secret(reader, "SESSION_SIGNING_ED25519_SEED", extracted) {
+        config.services.core.session_signing_ed25519_seed = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "SESSION_SIGNING_V2_ENABLED", problems) {
+        config.services.core.session_signing_v2_enabled = value;
+    }
+    if let Some(value) = reader.raw("SESSION_SIGNING_KEY_ID") {
+        config.services.core.session_signing_key_id = Some(value);
+    }
+    if let Some(value) = take_bool(reader, "SESSION_REFRESH_TOKENS_ENABLED", problems) {
+        config.services.core.session_refresh_tokens_enabled = Some(value);
+    }
+    if let Some(value) = take_u32(reader, "SESSION_REFRESH_TTL_SECONDS", problems) {
+        config.services.core.session_refresh_ttl_seconds = value;
+    }
+    if let Some(value) = take_bool(reader, "VAULT_V2_WRITE_ENABLED", problems) {
+        config.services.core.vault_v2_write_enabled = value;
+    }
+    if let Some(value) = take_json_versions(reader, "VAULT_V2_ACTIVE_VERSIONS", problems) {
+        config.services.core.vault_v2_active_versions = value;
+    }
+    if let Some(value) = take_bool(reader, "VAULT_V2_BOUND_AAD_ENABLED", problems) {
+        config.services.core.vault_v2_bound_aad_enabled = value;
     }
     if let Some(value) = take_u16(reader, "STORAGE_SHARD_COUNT", problems) {
         config.services.core.storage_shard_count = value;
@@ -2438,6 +2536,49 @@ EMPTY=
     }
 
     #[test]
+    fn session_signing_and_vault_v2_keys_are_typed() {
+        let outcome = import_env_detailed(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("SESSION_SIGNING_V2_ENABLED", "true"),
+            ("SESSION_SIGNING_ED25519_SEED", "seed-material"),
+            ("SESSION_SIGNING_KEY_ID", "key-2026-q4"),
+            ("SESSION_REFRESH_TOKENS_ENABLED", "true"),
+            ("SESSION_REFRESH_TTL_SECONDS", "3600"),
+            ("VAULT_V2_WRITE_ENABLED", "true"),
+            ("VAULT_V2_ACTIVE_VERSIONS", r#"{"pii-enc":2,"aml":3}"#),
+            ("VAULT_V2_BOUND_AAD_ENABLED", "true"),
+        ]));
+        let core = &outcome.config.services.core;
+        assert!(core.session_signing_v2_enabled);
+        assert_eq!(
+            core.session_signing_ed25519_seed.as_deref(),
+            Some("secret:session_signing_ed25519_seed")
+        );
+        assert_eq!(core.session_signing_key_id.as_deref(), Some("key-2026-q4"));
+        assert_eq!(core.session_refresh_tokens_enabled, Some(true));
+        assert_eq!(core.session_refresh_ttl_seconds, 3600);
+        assert!(core.vault_v2_write_enabled);
+        assert_eq!(core.vault_v2_active_versions.get("pii-enc"), Some(&2));
+        assert_eq!(core.vault_v2_active_versions.get("aml"), Some(&3));
+        assert!(core.vault_v2_bound_aad_enabled);
+        assert!(outcome
+            .extracted_secrets
+            .iter()
+            .any(|key| key == "SESSION_SIGNING_ED25519_SEED"));
+
+        // Invalid forms are reported, not silently dropped.
+        let bad = import_env_detailed(&env(&[
+            ("DEPLOY_ENV", "development"),
+            ("SESSION_REFRESH_TTL_SECONDS", "0"),
+            ("VAULT_V2_ACTIVE_VERSIONS", "not-json"),
+        ]));
+        assert!(bad
+            .problems
+            .iter()
+            .any(|problem| problem.path == "VAULT_V2_ACTIVE_VERSIONS"));
+    }
+
+    #[test]
     fn the_repository_example_imports_cleanly() {
         let source = example_source();
         let parsed = parse_env_source(&source);
@@ -2655,6 +2796,14 @@ EMPTY=
             core.kms_master_key.as_deref(),
             Some("secret:kms_master_key")
         );
+        assert!(!core.session_signing_v2_enabled);
+        assert_eq!(core.session_signing_ed25519_seed, None);
+        assert_eq!(core.session_signing_key_id, None);
+        assert_eq!(core.session_refresh_tokens_enabled, None);
+        assert_eq!(core.session_refresh_ttl_seconds, 2_592_000);
+        assert!(!core.vault_v2_write_enabled);
+        assert!(core.vault_v2_active_versions.is_empty());
+        assert!(!core.vault_v2_bound_aad_enabled);
 
         let admin = &config.services.edges.admin;
         assert!(admin.ssl);

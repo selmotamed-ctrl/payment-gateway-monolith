@@ -59,9 +59,11 @@ use tracing::{info, warn};
 
 use pg_workers::checkpoint::{AutoRepairPolicy, CheckpointConfig, LedgerCheckpointWorker};
 use pg_workers::compliance_workers::{
-    create_compliance_workers, create_kyb_scanner, AnchorSigner, AuditChainAnchorConfig,
-    CommissionNettingConfig, CompliancePorts, ComplianceWorkersConfig, KybExpiryConfig,
-    KybScanConfig, PeriodicScreeningConfig, RegulatoryReportConfig, VaultReportPayloadCipher,
+    create_compliance_workers, create_kyb_scanner, AmlMonitoringConfig, AnchorSigner,
+    AuditChainAnchorConfig, BlobStoreWormPublisher, CommissionNettingConfig, CompliancePorts,
+    ComplianceWorkersConfig, KybExpiryConfig, KybScanConfig, PeriodicScreeningConfig,
+    RegulatoryReportConfig, UnavailableWormPublisher, VaultReportPayloadCipher,
+    WormAnchorPublisher,
 };
 use pg_workers::expiry::{ExpirySweeperConfig, ExpirySweeperWorker, InquiryPort};
 use pg_workers::inbox::{InboundEventHandler, InboundInboxWorker, InboxConfig};
@@ -85,6 +87,7 @@ use pg_workers::platform_workers::{
     ObjectStorageMaintenanceWorker, ObjectStorageWorkerConfig, PlatformWorkersConfig,
     RouteHealthProbe, RouteHealthProbeService, ScalerPolicy,
 };
+use pg_workers::policy_registry::PolicyRegistry;
 use pg_workers::poll::{PollConfig, PollWorker};
 use pg_workers::remaining_workers::{
     ConsistencyAuditConfig, ConsistencyAuditWorker, ExpiryHousekeepingConfig,
@@ -235,7 +238,6 @@ impl WorkerFlags {
 pub struct WorkerPlan {
     pub enabled: Vec<&'static str>,
 }
-
 impl WorkerPlan {
     #[must_use]
     pub fn is_enabled(&self, name: &str) -> bool {
@@ -243,13 +245,13 @@ impl WorkerPlan {
     }
 }
 
-/// Every worker name the TypeScript `productionRuntime` can register (17 base + 6 compliance +
-/// 5 lifecycle = 28), with the short aliases `WORKER_DISABLED` also accepts.
+/// Every worker name the TypeScript `productionRuntime` can register (17 base + 7 compliance +
+/// 5 lifecycle = 29 unique), with the short aliases `WORKER_DISABLED` also accepts.
 ///
 /// The list is the TS class name of each worker; a `WORKER_DISABLED` entry is matched
 /// case-insensitively against either spelling. Before this table only the 17 base workers could be
 /// disabled, so `WORKER_DISABLED=MerchantWebhookWorker` silently left the worker running.
-pub const WORKER_DISABLE_ALIASES: [(&str, &[&str]); 28] = [
+pub const WORKER_DISABLE_ALIASES: [(&str, &[&str]); 29] = [
     ("OutboxRelayWorker", &["OutboxRelayWorker", "OutboxRelay"]),
     (
         "AuditShipperWorker",
@@ -317,6 +319,10 @@ pub const WORKER_DISABLE_ALIASES: [(&str, &[&str]); 28] = [
     (
         "CommissionNettingWorker",
         &["CommissionNettingWorker", "CommissionNetting"],
+    ),
+    (
+        "AmlMonitoringWorker",
+        &["AmlMonitoringWorker", "AmlMonitoring"],
     ),
     (
         "OutboxNotificationWorker",
@@ -449,6 +455,17 @@ pub struct ComplianceSettings {
     pub audit_anchor_key_id: String,
     pub audit_anchor_segment_rows: i64,
     pub audit_anchor_max_segments_per_tick: u32,
+    /// `AUDIT_ANCHOR_WORM_ENABLED`: publish every new anchor to object storage as a WORM object.
+    pub audit_anchor_worm_enabled: bool,
+    /// `AUDIT_ANCHOR_WORM_RETENTION_DAYS` (default 2555 = seven years).
+    pub audit_anchor_worm_retention_days: u32,
+    /// The daily AML transaction-monitoring sweep (`WORKER_AML_MONITORING_*`).
+    pub aml_monitoring_enabled: bool,
+    pub aml_monitoring_interval_ms: u64,
+    pub aml_lookback_hours: i64,
+    pub aml_batch_size: i64,
+    pub aml_structuring_floor_ratio: Decimal,
+    pub aml_sla_hours: i64,
     pub kyb_expiry_interval_ms: u64,
     pub kyb_expiry_batch_size: i64,
     pub commission_netting_enabled: bool,
@@ -725,6 +742,25 @@ impl WorkerSettings {
                 count(env, "AUDIT_ANCHOR_MAX_SEGMENTS_PER_TICK", 40)?.clamp(1, 1_000),
             )
             .unwrap_or(40),
+            audit_anchor_worm_enabled: flag(env, "AUDIT_ANCHOR_WORM_ENABLED", false)?,
+            audit_anchor_worm_retention_days: u32::try_from(
+                count(env, "AUDIT_ANCHOR_WORM_RETENTION_DAYS", 2_555)?.clamp(1, 3_650),
+            )
+            .unwrap_or(2_555),
+            aml_monitoring_enabled: flag(env, "WORKER_AML_MONITORING_ENABLED", true)?,
+            aml_monitoring_interval_ms: millis(
+                env,
+                "WORKER_AML_MONITORING_INTERVAL_MS",
+                86_400_000,
+            )?,
+            aml_lookback_hours: count(env, "AML_MONITORING_LOOKBACK_HOURS", 24)?.clamp(1, 720),
+            aml_batch_size: count(env, "AML_MONITORING_BATCH_SIZE", 200)?.clamp(1, 5_000),
+            aml_structuring_floor_ratio: decimal(env, "AML_MONITORING_STRUCTURING_FLOOR_PCT", 80)?
+                .checked_div(Decimal::from(100))
+                .unwrap_or_else(|| Decimal::new(8, 1))
+                .max(Decimal::ZERO)
+                .min(Decimal::ONE),
+            aml_sla_hours: count(env, "AML_MONITORING_SLA_HOURS", 24)?.clamp(1, 720),
             kyb_expiry_interval_ms: millis(env, "WORKER_KYB_EXPIRY_INTERVAL_MS", 21_600_000)?,
             kyb_expiry_batch_size: count(env, "WORKER_KYB_EXPIRY_BATCH_SIZE", 200)?
                 .clamp(1, 10_000),
@@ -760,6 +796,7 @@ impl WorkerSettings {
             worker_id: env
                 .get_non_empty("NODE_ID")
                 .unwrap_or_else(|| format!("core-rs:{}", std::process::id())),
+            ..InboxConfig::default()
         };
         let ledger_invariant = LedgerInvariantConfig {
             interval_ms: millis(env, "WORKER_LEDGER_INVARIANT_INTERVAL_MS", 60_000)?,
@@ -1015,9 +1052,16 @@ impl WorkerPorts {
                     }
                 }
             });
+        let rewrapper: Option<Arc<dyn pg_workers::platform_workers::DekRewrapper>> =
+            keyring.as_ref().map(|kr| {
+                Arc::new(pg_workers::platform_workers::Pgos1DekRewrapper::new(
+                    Arc::clone(kr),
+                )) as Arc<dyn pg_workers::platform_workers::DekRewrapper>
+            });
         Self {
             object_blob_store: blob,
             object_keyring: keyring,
+            object_dek_rewrapper: rewrapper,
             ..Self::default()
         }
     }
@@ -1132,6 +1176,49 @@ impl ServiceProbe for RedisPingProbe {
             .await
             .map_err(|error| error.to_string())?;
         Ok(pong.eq_ignore_ascii_case("PONG"))
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// WORM publisher
+// ------------------------------------------------------------------------------------------------
+
+/// Builds the `E-SEC-08` WORM anchor publisher from the flag, the retention and the shared vault.
+///
+/// WORM is opt-in (`AUDIT_ANCHOR_WORM_ENABLED`, default off). When it is on and the object store is
+/// available every new anchor is also written as a WORM object; when it is on and the store is NOT
+/// available the [`UnavailableWormPublisher`] makes the anchor tick fail loudly instead of silently
+/// skipping the external anchor the operator asked for.
+fn build_worm_publisher(
+    enabled: bool,
+    retention_days: u32,
+    store: Option<&Arc<dyn BlobStore>>,
+) -> Option<Arc<dyn WormAnchorPublisher>> {
+    if !enabled {
+        return None;
+    }
+    let retention_days = retention_days.max(1);
+    match store {
+        Some(store) => {
+            info!(
+                retention_days,
+                "audit anchor WORM publication enabled (object storage)"
+            );
+            Some(Arc::new(BlobStoreWormPublisher::new(
+                store.clone(),
+                retention_days,
+            )))
+        }
+        None => {
+            warn!(
+                retention_days,
+                "AUDIT_ANCHOR_WORM_ENABLED is on but object storage is unavailable; anchor publication will fail"
+            );
+            Some(Arc::new(UnavailableWormPublisher::new(
+                "object storage is not configured",
+                retention_days,
+            )))
+        }
     }
 }
 
@@ -1267,6 +1354,43 @@ async fn start_inner(
 
     let pool = state.pools.main.clone();
     let plane = state.config.execution_plane.as_str().to_owned();
+    // `async_inbound_v2` (`rules_json`, `F2.3`): the partitioned queue is drained only when the flag
+    // evaluates on for this plane. The evaluator is the same one the admin flag list uses.
+    let async_inbound_v2 = match crate::routes::admin_evolution::feature_flag_enabled(
+        &pool,
+        "async_inbound_v2",
+        &plane,
+        None,
+    )
+    .await
+    {
+        Ok(enabled) => enabled,
+        Err(error) => {
+            warn!(%error, "async_inbound_v2 flag could not be evaluated; the v2 queue stays off");
+            false
+        }
+    };
+    if !async_inbound_v2 {
+        info!("inbound_events_v2 drain is off: the async_inbound_v2 feature flag is disabled");
+    }
+    // `F2.3`: the runtime policy tables (`retry_policies`, `sla_policies`, `jurisdictions`,
+    // `business_calendar`) are loaded once at start and shared by the workers that own those knobs.
+    // A load failure keeps the seeded defaults: a policy table must never stop a worker.
+    let policy = Arc::new(match PolicyRegistry::load(&pool).await {
+        Ok(registry) => {
+            info!(
+                source = ?registry.source(),
+                retry = registry.retry_names().len(),
+                sla = registry.sla_rows().len(),
+                "runtime policies loaded"
+            );
+            registry
+        }
+        Err(error) => {
+            warn!(%error, "runtime policies could not be loaded; using the seeded defaults");
+            PolicyRegistry::fallback()
+        }
+    });
     // AUTO-26 credential re-verification and the route-health half-open probe share one service,
     // bound to the checkout egress adapter (the same auth recipe/Vault/policy a real payment uses).
     // The route probe calls it with `persist = false`.
@@ -1329,29 +1453,37 @@ async fn start_inner(
         && settings.lifecycle.merchant_webhook_enabled
         && !is_disabled("MerchantWebhookWorker", &settings.disabled);
     if plan.is_enabled("OutboxRelayWorker") {
-        // The registry projects `attempt.transitioned` into the read model and fans the
-        // merchant-facing topics out to `merchant_webhook_deliveries` in the relay transaction
-        // (AUTO-34). `MerchantWebhookWorker` drains the deliveries. Without that worker the fan-out
-        // is not registered: otherwise the relay would enqueue deliveries nothing ever sends.
+        // The registry projects `merchant_events` and fans merchant-facing topics out to
+        // `merchant_webhook_deliveries` when `MerchantWebhookWorker` is active (AUTO-34).
+        // `rm_ledger_daily_balances` is NOT projected here: every posting path updates it inline in
+        // its own transaction (`pg_ledger::projection`), so an outbox consumer would double-count.
         let mut outbox_registry = OutboxRegistry::new();
-        if merchant_webhook_enabled {
-            for topic in [
-                "attempt.transitioned",
-                "link.expired",
-                "dispute.opened",
-                "dispute.closed",
-                "cashout.paid",
-                "cashout.failed",
-            ] {
-                outbox_registry =
-                    outbox_registry.with_fanout(topic, Arc::new(MerchantWebhookFanout::new()));
-            }
+        let fanout =
+            Arc::new(MerchantWebhookFanout::new().with_deliveries(merchant_webhook_enabled));
+        for topic in [
+            "attempt.transitioned",
+            "payment.authorized",
+            "payment.captured",
+            "payment.refunded",
+            "link.expired",
+            "link.created",
+            "link.cancelled",
+            "dispute.opened",
+            "dispute.closed",
+            "cashout.requested",
+            "cashout.paid",
+            "cashout.failed",
+        ] {
+            outbox_registry = outbox_registry.with_fanout(topic, fanout.clone());
         }
-        workers.push(Arc::new(OutboxRelayWorker::new(
-            pool.clone(),
-            Arc::new(outbox_registry),
-            settings.outbox.clone(),
-        )));
+        workers.push(Arc::new(
+            OutboxRelayWorker::new(
+                pool.clone(),
+                Arc::new(outbox_registry),
+                settings.outbox.clone(),
+            )
+            .with_policy(Some(policy.as_ref())),
+        ));
     }
     if plan.is_enabled("ExpirySweeper") {
         workers.push(Arc::new(ExpirySweeperWorker::new(
@@ -1370,7 +1502,11 @@ async fn start_inner(
     if plan.is_enabled("InboundInbox") {
         workers.push(Arc::new(InboundInboxWorker::new(
             pool.clone(),
-            settings.inbox.clone(),
+            settings
+                .inbox
+                .clone()
+                .with_policy(Some(policy.clone()))
+                .with_v2_enabled(async_inbound_v2),
             inbound_handler,
         )));
     }
@@ -1621,9 +1757,24 @@ async fn start_inner(
                     ..CommissionNettingConfig::default()
                 }
             }),
+            // `AUTO-24` companion: the daily AML transaction-monitoring sweep (`F3`).
+            aml_monitoring: (settings.compliance.aml_monitoring_enabled
+                && !is_disabled("AmlMonitoringWorker", &settings.disabled))
+            .then_some(AmlMonitoringConfig {
+                interval_ms: settings.compliance.aml_monitoring_interval_ms,
+                lookback_hours: settings.compliance.aml_lookback_hours,
+                batch_size: settings.compliance.aml_batch_size,
+                structuring_floor_ratio: settings.compliance.aml_structuring_floor_ratio,
+                sla_hours: settings.compliance.aml_sla_hours,
+            }),
         };
         let anchor_signer: Option<Arc<dyn AnchorSigner>> =
             Some(Arc::new(anchor::process_vault_signer()));
+        let worm_publisher = build_worm_publisher(
+            settings.compliance.audit_anchor_worm_enabled,
+            settings.compliance.audit_anchor_worm_retention_days,
+            ports.object_blob_store.as_ref(),
+        );
         let compliance_ports = CompliancePorts {
             pool: pool.clone(),
             audit_pool: state.pools.audit.clone(),
@@ -1638,6 +1789,8 @@ async fn start_inner(
                 pool.clone(),
             ))),
             anchor_signer,
+            worm_publisher,
+            policy_registry: Some(policy.clone()),
             cursor_store: None,
         };
         workers.extend(create_compliance_workers(config, compliance_ports));
@@ -1733,7 +1886,7 @@ async fn start_inner(
                     settings.lifecycle.emergency_reminder_hours.clone();
                 config.report_reminder_business_days =
                     settings.lifecycle.report_reminder_business_days;
-                config
+                config.with_policy(Some(policy.clone()))
             }),
             merchant_webhook: merchant_webhook_enabled.then(|| {
                 let mut config = MerchantWebhookConfig::new(pool.clone());
@@ -1747,7 +1900,7 @@ async fn start_inner(
                     .merchant_webhook_disable_after_days
                     .max(1)
                     .saturating_mul(86_400_000);
-                config
+                config.with_policy(Some(policy.clone()))
             }),
         };
         workers.extend(create_lifecycle_workers(config, ports));
@@ -1772,6 +1925,7 @@ async fn start_inner(
         // Filtered before registration, so the runtime never sees a disabled worker; the list is kept
         // empty on purpose (a disabled worker must not appear in `/health.workers`).
         disabled: Vec::new(),
+        control_pool: Some(pool.clone()),
     };
     let runtime = Builder::new_multi_thread()
         .worker_threads(settings.runtime_threads)
@@ -1910,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn the_registration_list_is_exactly_the_twenty_eight_workers() {
+    fn the_registration_list_is_exactly_the_twenty_nine_workers() {
         use std::collections::BTreeSet;
         let mut all: Vec<&str> = PRODUCTION_ORDER.to_vec();
         all.extend(pg_workers::compliance_workers::COMPLIANCE_WORKER_ORDER);
@@ -1918,17 +2072,21 @@ mod tests {
         let unique: BTreeSet<&str> = all.iter().copied().collect();
         assert_eq!(
             all.len(),
-            29,
-            "17 base + 6 compliance + 6 lifecycle entries"
+            30,
+            "17 base + 7 compliance + 6 lifecycle entries"
         );
         assert_eq!(
             unique.len(),
-            28,
+            29,
             "the audit shipper appears in two families"
         );
         assert!(
             unique.contains("AuditShipperWorker"),
             "the audit shipper is registered by the lifecycle family only"
+        );
+        assert!(
+            unique.contains("AmlMonitoringWorker"),
+            "the daily AML sweep is a registered, disable-able worker"
         );
         let alias_names: BTreeSet<&str> = WORKER_DISABLE_ALIASES
             .iter()
@@ -2014,16 +2172,16 @@ mod tests {
     }
 
     #[test]
-    fn all_twenty_eight_workers_are_disable_able() {
-        // 17 base + 6 compliance + 5 lifecycle.
-        assert_eq!(WORKER_DISABLE_ALIASES.len(), 28);
+    fn all_twenty_nine_workers_are_disable_able() {
+        // 17 base + 7 compliance + 5 lifecycle.
+        assert_eq!(WORKER_DISABLE_ALIASES.len(), 29);
         let mut names: Vec<&str> = WORKER_DISABLE_ALIASES
             .iter()
             .map(|(name, _)| *name)
             .collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 28, "no worker is listed twice");
+        assert_eq!(names.len(), 29, "no worker is listed twice");
         for name in PRODUCTION_ORDER {
             assert!(
                 WORKER_DISABLE_ALIASES
@@ -2039,6 +2197,7 @@ mod tests {
             "RegulatoryReportWorker",
             "AuditChainAnchorWorker",
             "CommissionNettingWorker",
+            "AmlMonitoringWorker",
             "OutboxNotificationWorker",
             "BackgroundJobWorker",
             "ExpiryNoticeWorker",
@@ -2085,6 +2244,66 @@ mod tests {
             platform_monitor: false,
         };
         assert!(plan_workers(&flags, &[]).enabled.is_empty());
+    }
+
+    #[test]
+    fn the_worm_and_aml_settings_are_read_from_the_environment() {
+        let defaults = WorkerSettings::from_env(&Env::default()).expect("defaults");
+        assert!(
+            !defaults.compliance.audit_anchor_worm_enabled,
+            "WORM publication is opt-in"
+        );
+        assert_eq!(defaults.compliance.audit_anchor_worm_retention_days, 2_555);
+        assert!(defaults.compliance.aml_monitoring_enabled);
+        assert_eq!(defaults.compliance.aml_monitoring_interval_ms, 86_400_000);
+        assert_eq!(defaults.compliance.aml_lookback_hours, 24);
+        assert_eq!(defaults.compliance.aml_batch_size, 200);
+        assert_eq!(defaults.compliance.aml_sla_hours, 24);
+        assert_eq!(
+            defaults.compliance.aml_structuring_floor_ratio,
+            Decimal::new(8, 1),
+            "80 % in the params/100 scale the worker parses"
+        );
+
+        let env = Env::default()
+            .with_value("AUDIT_ANCHOR_WORM_ENABLED", "true")
+            .with_value("AUDIT_ANCHOR_WORM_RETENTION_DAYS", "3650")
+            .with_value("WORKER_AML_MONITORING_ENABLED", "false")
+            .with_value("AML_MONITORING_LOOKBACK_HOURS", "48")
+            .with_value("AML_MONITORING_BATCH_SIZE", "1000")
+            .with_value("AML_MONITORING_STRUCTURING_FLOOR_PCT", "50")
+            .with_value("AML_MONITORING_SLA_HOURS", "12");
+        let settings = WorkerSettings::from_env(&env).expect("overrides");
+        assert!(settings.compliance.audit_anchor_worm_enabled);
+        assert_eq!(settings.compliance.audit_anchor_worm_retention_days, 3_650);
+        assert!(!settings.compliance.aml_monitoring_enabled);
+        assert_eq!(settings.compliance.aml_lookback_hours, 48);
+        assert_eq!(settings.compliance.aml_batch_size, 1_000);
+        assert_eq!(settings.compliance.aml_sla_hours, 12);
+        assert_eq!(
+            settings.compliance.aml_structuring_floor_ratio,
+            Decimal::new(5, 1)
+        );
+        // A percentage outside 0..=100 is clamped, never trusted.
+        let env = Env::default().with_value("AML_MONITORING_STRUCTURING_FLOOR_PCT", "500");
+        let settings = WorkerSettings::from_env(&env).expect("clamped");
+        assert_eq!(
+            settings.compliance.aml_structuring_floor_ratio,
+            Decimal::ONE
+        );
+    }
+
+    #[test]
+    fn the_worm_publisher_is_built_only_when_enabled() {
+        assert!(
+            build_worm_publisher(false, 30, None).is_none(),
+            "the default deployment publishes no WORM object"
+        );
+        let publisher = build_worm_publisher(true, 30, None).expect("unavailable publisher");
+        assert_eq!(publisher.retention_days(), 30);
+        // The retention floor is one day, so a misconfigured 0 cannot mean "no retention".
+        let publisher = build_worm_publisher(true, 0, None).expect("publisher");
+        assert_eq!(publisher.retention_days(), 1);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { dc } from "@/utils/dc";
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { hasOneOfAuthorities } from "@/state/user";
 import { useLocale } from "@/utils/vael-compat";
 import { useRouter } from "vue-router";
 import {PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
@@ -19,20 +20,48 @@ import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
+
+/**
+ * The merchant wallet DTO. `balance` / `pendingBalance` / `negativeBalance` /
+ * `negativeBalanceCeiling` / `lastTransactionAt` are the core fields; the older
+ * `availableBalance` shape is accepted while an edge is being upgraded.
+ */
 type Wallet = {
-    id: string;
-    name: string;
-    currency: string;
-    status: string;
-    balance: string;
-    pendingBalance: string;
-    negativeBalance: string;
-    negativeBalanceCeiling: string;
-    lastTransactionAt: string | null;
+    id?: string | null;
+    name?: string | null;
+    currency?: string | null;
+    status?: string | null;
+    balance?: string | null;
+    availableBalance?: string | null;
+    pendingBalance?: string | null;
+    negativeBalance?: string | null;
+    negativeBalanceCeiling?: string | null;
+    lastTransactionAt?: string | null;
 };
+
+const textOrDash = (value: unknown): string =>
+    typeof value === "string" && value.trim().length > 0 ? value : "—";
+
+const firstText = (...values: unknown[]): string | null => {
+    for (const value of values) {
+        if (typeof value === "string" && value.trim().length > 0) {
+            return value;
+        }
+    }
+    return null;
+};
+
+const walletName = (row: Wallet): string =>
+    typeof row.name === "string" && row.name.trim().length > 0
+        ? row.name
+        : typeof row.id === "string" && row.id.length > 0
+            ? row.id.slice(0, 8)
+            : "—";
 
 const WalletsPage = dc(() => {
     const { t } = useLocale();
+    const canCreate = computed(() => hasOneOfAuthorities(["wallet:create", "merchant:write"]));
+    const canReadStatements = computed(() => hasOneOfAuthorities(["statements.read"]));
     const router = useRouter();
     const rows = ref<Wallet[]>([]);
     const loading = ref(true);
@@ -95,37 +124,48 @@ const WalletsPage = dc(() => {
     };
 
     const headers: TableHeader<Wallet>[] = [
-        { key: "name", label: "Wallet Name", value: (row) => row.name },
-        { key: "currency", label: "Currency", value: (row) => row.currency },
+        { key: "name", label: "Wallet Name", value: (row) => walletName(row) },
+        { key: "currency", label: "Currency", value: (row) => textOrDash(row.currency) },
         {
             key: "balance",
             label: "Wallet Balance",
             Value: ({ row }: { row: Wallet }) => (
-                <MoneyDisplay amount={row.balance} currency={row.currency} size="sm" />
+                <MoneyDisplay
+                    amount={firstText(row.balance, row.availableBalance)}
+                    currency={row.currency ?? "LYD"}
+                    size="sm"
+                />
             ),
         },
         {
             key: "pendingBalance",
             label: "Pending",
             Value: ({ row }: { row: Wallet }) => (
-                <MoneyDisplay amount={row.pendingBalance} currency={row.currency} size="sm" />
+                <MoneyDisplay amount={row.pendingBalance} currency={row.currency ?? "LYD"} size="sm" />
             ),
         },
         {
             key: "negativeBalance",
             label: "Amount Due",
             Value: ({ row }: { row: Wallet }) => (
-                <MoneyDisplay amount={row.negativeBalance} currency={row.currency} size="sm" colorSign />
+                <MoneyDisplay amount={row.negativeBalance} currency={row.currency ?? "LYD"} size="sm" colorSign />
+            ),
+        },
+        {
+            key: "negativeBalanceCeiling",
+            label: "Amount Due Limit",
+            Value: ({ row }: { row: Wallet }) => (
+                <MoneyDisplay amount={row.negativeBalanceCeiling} currency={row.currency ?? "LYD"} size="sm" />
             ),
         },
         {
             key: "status",
             label: "Status",
             Value: ({ row }: { row: Wallet }) => (
-                <StatusBadge status={row.status} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
+                <StatusBadge status={textOrDash(row.status)} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
             ),
         },
-        { key: "lastTransactionAt", label: "Last Used", value: (row) => row.lastTransactionAt ?? "-" },
+        { key: "lastTransactionAt", label: "Last Used", value: (row) => textOrDash(row.lastTransactionAt) },
         {
             key: "actions",
             label: "Actions Column",
@@ -134,20 +174,27 @@ const WalletsPage = dc(() => {
                     primaryAction={{
                         label: t("Statements"),
                         icon: "mdi-file-document-outline",
-                        onClick: () => void router.push({ name: "Statements", query: { walletId: row.id } }),
+                        disabled: !canReadStatements.value || !row.id,
+                        onClick: () => {
+                            if (row.id) {
+                                void router.push({ name: "Statements", query: { walletId: row.id } });
+                            }
+                        },
                     }}
                     items={[
                         {
                             key: "refresh",
                             label: t("Refresh"),
                             icon: "mdi-refresh",
+                            disabled: !row.id,
                             onClick: async () => {
+                                if (!row.id) return;
                                 try {
                                     const response = await api.get(urlsMap.walletBalance(row.id));
                                     const payload = response.data?.data ?? response.data ?? {};
                                     showSnackBar({
                                         type: "primary",
-                                        message: `${payload.balance ?? row.balance} ${payload.currency ?? row.currency}`,
+                                        message: `${payload.balance ?? row.balance ?? "—"} ${payload.currency ?? row.currency ?? "LYD"}`,
                                     });
                                 } catch (e) {
                                     showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
@@ -164,6 +211,7 @@ const WalletsPage = dc(() => {
         <ScreenContainer>
             <PgStack gap="lg">
                 <PageHeader title={t("Wallets")} subtitle={t("Available, pending, and reserved balances by wallet.")}>
+                    {canCreate.value && (
                         <PgButton
                             variant="tonal"
                             onClick={() => {
@@ -175,6 +223,7 @@ const WalletsPage = dc(() => {
                         >
                             {t("Create")}
                         </PgButton>
+                    )}
                 </PageHeader>
 
                 {error.value ? (

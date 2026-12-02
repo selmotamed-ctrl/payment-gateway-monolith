@@ -3219,7 +3219,7 @@
         "options": [
           {
             "id": "a",
-            "label": "**Disposition** FALSE_POSITIVE with the compared attributes as the rationale; do not rely on suppression to stop a reopen",
+            "label": "**Disposition** FALSE_POSITIVE with the compared attributes as the rationale, and record an expiry on any suppression",
             "correct": true,
             "feedback": "Correct. Date of birth and nationality differ."
           },
@@ -4627,6 +4627,608 @@
         "answer": "4",
         "tolerance": "0",
         "feedback": "One full (Sunday) plus deltas on Monday, Tuesday and Wednesday 02:00. Each delta builds on the previous one. WAL then covers the time after Wednesday 02:00."
+      }
+    ]
+  },
+  {
+    "id": "lab-evolution-config",
+    "module": "m11",
+    "title": "Evolution Desk: configuration, flags and policies",
+    "minutes": 35,
+    "tracks": [
+      "GATEWAY_ADMIN",
+      "SECURITY_ADMIN"
+    ],
+    "refs": [
+      "b14-01",
+      "b14-02",
+      "b14-03",
+      "b14-04",
+      "b14-05"
+    ],
+    "briefing": "You are the on-call gateway administrator. Resolve configuration, roll out a flag, review policies and plan a sandbox sync without crossing a safety boundary.",
+    "passPercent": 80,
+    "tasks": [
+      {
+        "id": "e1",
+        "kind": "choice",
+        "title": "Which value is effective?",
+        "panels": [
+          {
+            "title": "Effective values",
+            "rows": [
+              [
+                "platform.collection_ttl_hours",
+                "24"
+              ],
+              [
+                "merchant Noon Mart",
+                "12"
+              ],
+              [
+                "application Checkout",
+                "6"
+              ],
+              [
+                "payment",
+                "application Checkout"
+              ]
+            ]
+          }
+        ],
+        "prompt": "Which value applies to this payment?",
+        "points": 10,
+        "options": [
+          {
+            "id": "a",
+            "label": "6 hours",
+            "correct": true,
+            "feedback": "APPLICATION is the most specific effective scope."
+          },
+          {
+            "id": "b",
+            "label": "12 hours",
+            "correct": false,
+            "feedback": "The merchant value is broader than the application value."
+          },
+          {
+            "id": "c",
+            "label": "24 hours",
+            "correct": false,
+            "feedback": "The platform default is the broadest value."
+          }
+        ]
+      },
+      {
+        "id": "e2",
+        "kind": "choice",
+        "title": "Flag evaluation",
+        "panels": [
+          {
+            "title": "Flag rules",
+            "rows": [
+              [
+                "enabled",
+                "true"
+              ],
+              [
+                "planes",
+                "LIVE"
+              ],
+              [
+                "allow_merchants",
+                "M-100"
+              ],
+              [
+                "deny_merchants",
+                "M-200"
+              ],
+              [
+                "rollout_percent",
+                "25"
+              ]
+            ]
+          }
+        ],
+        "prompt": "Merchant M-200 evaluates the flag. What is the result?",
+        "points": 10,
+        "options": [
+          {
+            "id": "a",
+            "label": "Off (`merchant_denied`)",
+            "correct": true,
+            "feedback": "The deny list is checked before the allow list and the percentage."
+          },
+          {
+            "id": "b",
+            "label": "On (`percentage_in`)",
+            "correct": false,
+            "feedback": "The deny rule wins first."
+          },
+          {
+            "id": "c",
+            "label": "On (`default_on`)",
+            "correct": false,
+            "feedback": "The default is reached only after every rule passes."
+          }
+        ]
+      },
+      {
+        "id": "e3",
+        "kind": "order",
+        "title": "Safe flag rollout",
+        "panels": [
+          {
+            "title": "Change",
+            "text": "Enable a new inbound queue for merchants, step by step."
+          }
+        ],
+        "prompt": "Put the rollout steps in order.",
+        "points": 15,
+        "items": [
+          {
+            "id": "s1",
+            "label": "Record the flag key and version and choose one canary merchant"
+          },
+          {
+            "id": "s2",
+            "label": "Enable for the canary only and observe errors and queue drain"
+          },
+          {
+            "id": "s3",
+            "label": "Widen to 5%, then 25%, then 50%, checking the same signals"
+          },
+          {
+            "id": "s4",
+            "label": "Widen to 100% or disable and record the decision"
+          }
+        ],
+        "correctOrder": [
+          "s1",
+          "s2",
+          "s3",
+          "s4"
+        ],
+        "feedback": "A flag rollout is a measured sequence, never a single jump to 100%."
+      },
+      {
+        "id": "e4",
+        "kind": "multi",
+        "title": "What may sandbox sync copy?",
+        "panels": [
+          {
+            "title": "Requested",
+            "text": "currencies, feature_flags, sla_policies, gateways, users, wallets"
+          }
+        ],
+        "prompt": "Select every table the planner allows.",
+        "points": 15,
+        "options": [
+          {
+            "id": "a",
+            "label": "currencies",
+            "correct": true,
+            "feedback": "Reference data."
+          },
+          {
+            "id": "b",
+            "label": "feature_flags",
+            "correct": true,
+            "feedback": "Reference data."
+          },
+          {
+            "id": "c",
+            "label": "sla_policies",
+            "correct": true,
+            "feedback": "Reference data."
+          },
+          {
+            "id": "d",
+            "label": "gateways",
+            "correct": true,
+            "feedback": "Reference data."
+          },
+          {
+            "id": "e",
+            "label": "users",
+            "correct": false,
+            "feedback": "Forbidden: PII.",
+            "critical": true
+          },
+          {
+            "id": "f",
+            "label": "wallets",
+            "correct": false,
+            "feedback": "Forbidden: money.",
+            "critical": true
+          }
+        ],
+        "criticalWrong": [
+          "e",
+          "f"
+        ]
+      },
+      {
+        "id": "e5",
+        "kind": "numeric",
+        "title": "Total retry budget",
+        "panels": [
+          {
+            "title": "merchant-webhook",
+            "rows": [
+              [
+                "delays_ms",
+                "5000, 30000, 120000, 600000, 3600000"
+              ],
+              [
+                "max_attempts",
+                "5"
+              ],
+              [
+                "jitter",
+                "10%"
+              ]
+            ]
+          }
+        ],
+        "prompt": "What is the sum of the five base delays, in milliseconds, before jitter?",
+        "points": 15,
+        "answer": "4355000",
+        "tolerance": "0",
+        "feedback": "5000 + 30000 + 120000 + 600000 + 3600000 = 4,355,000 ms (1 h 12 min 35 s)."
+      },
+      {
+        "id": "e6",
+        "kind": "checklist",
+        "title": "Before pausing a money-critical worker",
+        "panels": [
+          {
+            "title": "Change",
+            "text": "Pause `merchant-webhook` for a short maintenance window."
+          }
+        ],
+        "prompt": "Tick every step that must be true before the change.",
+        "points": 15,
+        "items": [
+          {
+            "id": "c1",
+            "label": "The request sets `proposeApproval: true` because the worker is money-critical",
+            "shouldTick": true,
+            "why": "Disabling, pausing or dry-running a money-critical worker needs maker-checker."
+          },
+          {
+            "id": "c2",
+            "label": "A reason and a bounded `pausedUntil` time are recorded",
+            "shouldTick": true,
+            "why": "The pause must be temporary and reviewable."
+          },
+          {
+            "id": "c3",
+            "label": "A different authorised checker approves the request",
+            "shouldTick": true,
+            "why": "The maker cannot approve their own change."
+          },
+          {
+            "id": "c4",
+            "label": "The webhook backlog is watched until it drains after the pause",
+            "shouldTick": true,
+            "why": "A pause stops new work; the backlog still has to be handled."
+          },
+          {
+            "id": "c5",
+            "label": "The pause is left without an end time",
+            "shouldTick": false,
+            "why": "An open-ended pause on a money-critical worker is an unreviewed outage.",
+            "critical": true
+          }
+        ],
+        "criticalWrong": [
+          "c5"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "lab-evolution-ops",
+    "module": "m11",
+    "title": "Runtime Ops: tokens, events, statements and the tenant boundary",
+    "minutes": 35,
+    "tracks": [
+      "GATEWAY_ADMIN",
+      "SECURITY_ADMIN"
+    ],
+    "refs": [
+      "b14-04",
+      "b14-05",
+      "b14-06",
+      "b14-07",
+      "b14-08",
+      "b14-09",
+      "b14-10"
+    ],
+    "briefing": "You are the on-call security administrator. Diagnose a backlog, protect a token, verify a webhook, import a statement and prove the tenant boundary.",
+    "passPercent": 80,
+    "tasks": [
+      {
+        "id": "o1",
+        "kind": "choice",
+        "title": "A worker change that needs a checker",
+        "panels": [
+          {
+            "title": "Worker",
+            "rows": [
+              [
+                "name",
+                "expiry-sweeper"
+              ],
+              [
+                "money critical",
+                "true"
+              ],
+              [
+                "requested",
+                "enabled: false"
+              ]
+            ]
+          }
+        ],
+        "prompt": "What does the API do with a request that omits `proposeApproval`?",
+        "points": 10,
+        "options": [
+          {
+            "id": "a",
+            "label": "Refuses with `WORKER_APPROVAL_REQUIRED`",
+            "correct": true,
+            "feedback": "A money-critical disable needs an approval first."
+          },
+          {
+            "id": "b",
+            "label": "Disables the worker and audits it",
+            "correct": false,
+            "feedback": "That would bypass the two-person rule."
+          },
+          {
+            "id": "c",
+            "label": "Deletes the worker control",
+            "correct": false,
+            "feedback": "Nothing is deleted."
+          }
+        ]
+      },
+      {
+        "id": "o2",
+        "kind": "choice",
+        "title": "The sandbox plan",
+        "panels": [
+          {
+            "title": "Requested tables",
+            "text": "currencies, users, journal_entries, invented_table"
+          }
+        ],
+        "prompt": "How does the planner classify them?",
+        "points": 10,
+        "options": [
+          {
+            "id": "a",
+            "label": "currencies allowed; users and journal_entries rejected; invented_table skipped",
+            "correct": true,
+            "feedback": "Safe, forbidden and unknown are three different answers."
+          },
+          {
+            "id": "b",
+            "label": "All four rejected",
+            "correct": false,
+            "feedback": "currencies is on the safe list."
+          },
+          {
+            "id": "c",
+            "label": "users copied but journal_entries rejected",
+            "correct": false,
+            "feedback": "users is absolutely forbidden."
+          }
+        ]
+      },
+      {
+        "id": "o3",
+        "kind": "order",
+        "title": "Diagnose a growing outbox",
+        "panels": [
+          {
+            "title": "Signals",
+            "rows": [
+              [
+                "outboxPending",
+                "4,000 and rising"
+              ],
+              [
+                "jobsFailed",
+                "0"
+              ],
+              [
+                "outbox-relay",
+                "running, ticks healthy, failures 0"
+              ]
+            ]
+          }
+        ],
+        "prompt": "Put the diagnosis steps in order.",
+        "points": 15,
+        "items": [
+          {
+            "id": "d1",
+            "label": "Read the operations metrics and separate backlog from failures"
+          },
+          {
+            "id": "d2",
+            "label": "Read the worker runtime row: running, ticks, failures, backlog"
+          },
+          {
+            "id": "d3",
+            "label": "Check the database and replica lag and the downstream dependency"
+          },
+          {
+            "id": "d4",
+            "label": "Tune one control (batch, then concurrency) with a checker if money-critical"
+          },
+          {
+            "id": "d5",
+            "label": "Watch the next ticks and confirm the backlog drains"
+          }
+        ],
+        "correctOrder": [
+          "d1",
+          "d2",
+          "d3",
+          "d4",
+          "d5"
+        ],
+        "feedback": "Measure before tuning; a rising backlog with zero failures is throughput, not an error."
+      },
+      {
+        "id": "o4",
+        "kind": "multi",
+        "title": "Properties of a v2 token",
+        "panels": [
+          {
+            "title": "Token",
+            "text": "pg_live_8fK2mQ1xR4tY6uP0_aBcDeFgHiJkLmNoPqRsTuVwX"
+          }
+        ],
+        "prompt": "Select every true statement.",
+        "points": 15,
+        "options": [
+          {
+            "id": "a",
+            "label": "The public id is looked up directly",
+            "correct": true,
+            "feedback": "O(1) lookup avoids scanning hashes."
+          },
+          {
+            "id": "b",
+            "label": "Only HMAC-SHA256(pepper, secret) is stored",
+            "correct": true,
+            "feedback": "The raw secret is shown once."
+          },
+          {
+            "id": "c",
+            "label": "The plane prefix must match the process",
+            "correct": true,
+            "feedback": "A pg_live_ token is refused by the sandbox core."
+          },
+          {
+            "id": "d",
+            "label": "API tokens may call portal-only routes",
+            "correct": false,
+            "feedback": "They are limited to the external API.",
+            "critical": true
+          },
+          {
+            "id": "e",
+            "label": "The raw secret is stored so support can read it back",
+            "correct": false,
+            "feedback": "Never; it is shown once.",
+            "critical": true
+          }
+        ],
+        "criticalWrong": [
+          "d",
+          "e"
+        ]
+      },
+      {
+        "id": "o5",
+        "kind": "choice",
+        "title": "Verify a webhook",
+        "panels": [
+          {
+            "title": "Headers",
+            "rows": [
+              [
+                "webhook-id",
+                "msg_4821"
+              ],
+              [
+                "webhook-timestamp",
+                "1767225600"
+              ],
+              [
+                "webhook-signature",
+                "v1,<base64>"
+              ]
+            ]
+          }
+        ],
+        "prompt": "Which verification is correct?",
+        "points": 15,
+        "options": [
+          {
+            "id": "a",
+            "label": "HMAC-SHA256 the raw body prefixed with `msg_4821.1767225600.` and compare in constant time",
+            "correct": true,
+            "feedback": "The signed content is id.timestamp.body."
+          },
+          {
+            "id": "b",
+            "label": "HMAC the parsed JSON object",
+            "correct": false,
+            "feedback": "Parsing and re-serialising changes the bytes."
+          },
+          {
+            "id": "c",
+            "label": "Compare the header with the merchant id",
+            "correct": false,
+            "feedback": "That proves nothing."
+          }
+        ]
+      },
+      {
+        "id": "o6",
+        "kind": "checklist",
+        "title": "After a sandbox sync",
+        "panels": [
+          {
+            "title": "Situation",
+            "text": "A sync copied currencies, gateways and policies from Live to Sandbox."
+          }
+        ],
+        "prompt": "Tick every step that must be done.",
+        "points": 15,
+        "items": [
+          {
+            "id": "k1",
+            "label": "Confirm the plan rejected users, wallets, ledger and token tables",
+            "shouldTick": true,
+            "why": "The forbidden list is the plane boundary."
+          },
+          {
+            "id": "k2",
+            "label": "Open the audit row and record the sync in the change log",
+            "shouldTick": true,
+            "why": "Every executed sync is audited."
+          },
+          {
+            "id": "k3",
+            "label": "Re-test the affected rails with sandbox credentials and Fake Rails",
+            "shouldTick": true,
+            "why": "Credentials are never copied and the reference changed."
+          },
+          {
+            "id": "k4",
+            "label": "Copy a production API token so the test is realistic",
+            "shouldTick": false,
+            "why": "Tokens are forbidden and production secrets must never enter sandbox.",
+            "critical": true
+          },
+          {
+            "id": "k5",
+            "label": "Re-apply any deliberate sandbox-only flag or gateway edit",
+            "shouldTick": true,
+            "why": "The Live reference overwrote the sandbox value."
+          }
+        ],
+        "criticalWrong": [
+          "k4"
+        ]
       }
     ]
   }

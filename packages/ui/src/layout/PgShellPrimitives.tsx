@@ -569,7 +569,9 @@ export const PgListItem = dc(
                 default: undefined,
             },
         },
-        inheritAttrs: true,
+        // The inner `a`/`button`/`div` receives the full attr set explicitly. Falling through to
+        // the host `li` would duplicate `role="menuitem"`, `data-*` and test hooks on two nodes.
+        inheritAttrs: false,
     },
 );
 export const VListItem = PgListItem;

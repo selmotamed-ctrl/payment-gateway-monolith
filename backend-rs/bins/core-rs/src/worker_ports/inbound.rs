@@ -10,8 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use pg_workers::inbox::{InboundError, InboundEventHandler, InboundEventRow, InboundOutcome};
-use sqlx::PgPool;
+use pg_workers::inbox::{
+    InboundError, InboundEventHandler, InboundEventRow, InboundEventV2Row, InboundOutcome,
+};
+use sqlx::{PgPool, Row};
 
 use crate::routes::checkout::inbound_writes::{
     retry_stored_inbound, StoredInboundEvent, StoredInboundResult,
@@ -67,11 +69,106 @@ impl InboundEventHandler for StoredInboundHandler {
             StoredInboundResult::Processed(result) => Ok(InboundOutcome {
                 processed: true,
                 result: Some(result),
+                signature_verified: Some(true),
             }),
             StoredInboundResult::Retryable(reason) => Err(InboundError::retryable(reason)),
             StoredInboundResult::Failed(reason) => Err(InboundError::terminal(reason)),
         }
     }
+
+    async fn handle_v2(&self, event: &InboundEventV2Row) -> Result<InboundOutcome, InboundError> {
+        let meta_channel_id = event
+            .headers_json
+            .get("_pg_channel_id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok());
+        let channel_id = match meta_channel_id {
+            Some(id) => id,
+            None => {
+                let row = sqlx::query(
+                    "SELECT cc.id
+                       FROM confirmation_channels cc
+                       JOIN gateways g ON g.id = cc.gateway_id
+                      WHERE g.code = $1
+                      ORDER BY cc.created_at DESC
+                      LIMIT 1",
+                )
+                .bind(event.gateway_code.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| InboundError::retryable(format!("channel lookup failed: {e}")))?
+                .ok_or_else(|| InboundError::terminal("INBOUND_CHANNEL_UNKNOWN"))?;
+                row.try_get("id")
+                    .map_err(|e| InboundError::terminal(format!("channel id read: {e}")))?
+            }
+        };
+        let environment = event
+            .headers_json
+            .get("_pg_environment")
+            .and_then(|v| v.as_str())
+            .unwrap_or("LIVE")
+            .to_owned();
+        let source_ip = event
+            .headers_json
+            .get("_pg_source_ip")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0.0.0.0")
+            .to_owned();
+        let mut headers: BTreeMap<String, String> = event
+            .headers_json
+            .as_object()
+            .map(|object| {
+                object
+                    .iter()
+                    .filter(|(k, _)| !k.starts_with("_pg_"))
+                    .filter_map(|(name, value)| {
+                        value
+                            .as_str()
+                            .map(|value| (name.to_ascii_lowercase(), value.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The evidence id of a queued event is the real partitioned row, not a random UUID: the
+        // verifier records it on `inbound_events` and an operator can trace it back to
+        // `inbound_events_v2` through the deterministic mapping below.
+        let evidence_id = v2_evidence_id(event.id);
+        headers.insert(
+            "x-pg-v2-event-id".to_owned(),
+            format!("{}:{}", event.id, event.created_at),
+        );
+        let stored = StoredInboundEvent {
+            event_id: evidence_id,
+            channel_id,
+            environment,
+            raw_body: event.raw_body.clone(),
+            headers,
+            source_ip,
+            attempt_id: None,
+        };
+        match retry_stored_inbound(&self.checkout, &self.pool, &stored).await {
+            StoredInboundResult::Processed(result) => {
+                // `retry_stored_inbound` only returns `Processed` after `verify_callback` accepted
+                // the signature and it recorded `verified = true`.
+                Ok(InboundOutcome::processed_verified(Some(result)))
+            }
+            StoredInboundResult::Retryable(reason) => {
+                // The handler did not reach a verified state; the queue keeps its stored flag.
+                Err(InboundError::retryable(reason))
+            }
+            StoredInboundResult::Failed(reason) => Err(InboundError::terminal(reason)),
+        }
+    }
+}
+
+/// The stable evidence UUID of one partitioned `inbound_events_v2` row (`id`).
+///
+/// The v2 queue has a `BIGINT` identity key; the verification evidence table is keyed by UUID, so
+/// the id is mapped deterministically instead of inventing a random one. The high 64 bits carry the
+/// marker `0x0000_0000_0002_0000` so a v2 evidence id can never collide with a UUIDv7 v1 event.
+#[must_use]
+pub fn v2_evidence_id(id: i64) -> uuid::Uuid {
+    uuid::Uuid::from_u128((0x0000_0000_0002_0000_u128 << 64) | u128::from(id.max(0) as u64))
 }
 
 #[cfg(test)]
@@ -105,5 +202,25 @@ mod tests {
         let headers = StoredInboundHandler::headers(&event);
         assert_eq!(headers.get("x-signature").map(String::as_str), Some("abc"));
         assert!(!headers.contains_key("content-length"));
+    }
+
+    #[test]
+    fn the_v2_evidence_id_is_stable_and_distinct_from_a_v1_event() {
+        let id = v2_evidence_id(42);
+        assert_eq!(id, v2_evidence_id(42), "the mapping is deterministic");
+        assert_ne!(id, v2_evidence_id(43));
+        assert_eq!(
+            id.to_string(),
+            "00000000-0002-0000-0000-00000000002a",
+            "the high marker plus the BIGINT row id"
+        );
+        // A v1 UUIDv7 has version 7 in the third group; the marker is 0002.
+        let v1 = uuid::Uuid::now_v7();
+        assert_ne!(v1, v2_evidence_id(42));
+        assert_eq!(
+            v2_evidence_id(-1),
+            v2_evidence_id(0),
+            "negative ids clamp to zero"
+        );
     }
 }

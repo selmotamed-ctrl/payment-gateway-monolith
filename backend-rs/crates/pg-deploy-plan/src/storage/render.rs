@@ -210,15 +210,38 @@ pub fn postgres_bootstrap_sql(
     }
     if let Some(name) = secret_name(&settings.app_password) {
         sql.push_str(&format!(
-            "-- runtime group (DML only; created by the append-only migration too)\nSELECT 'CREATE ROLE {} NOLOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {})\\gexec\n",
+            "-- E-DB-05 runtime roles. They are NOLOGIN groups: a service assumes one with\n\
+             -- `SET ROLE` (server-side) after authenticating as its own login role. BYPASSRLS is\n\
+             -- a role attribute that is NOT inherited through membership, so granting\n\
+             -- `pgw_core_rt` to a login would not by itself bypass RLS; only an explicit\n\
+             -- `SET ROLE pgw_core_rt` changes the current user and therefore the RLS outcome.\n\
+             -- `pgw_app_login` itself stays NOBYPASSRLS; it is granted only the RLS-scoped\n\
+             -- merchant role, which is the one place a tenant-scoped transaction needs it.\n\
+             -- runtime group (DML only; created by the append-only migration too)\n\
+             SELECT 'CREATE ROLE {} NOLOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {})\\gexec\n\
+             SELECT 'CREATE ROLE pgw_core_rt NOLOGIN BYPASSRLS' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pgw_core_rt')\\gexec\n\
+             SELECT 'CREATE ROLE pgw_merchant_rt NOLOGIN NOBYPASSRLS' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pgw_merchant_rt')\\gexec\n\
+             SELECT 'CREATE ROLE pgw_worker_rt NOLOGIN BYPASSRLS' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pgw_worker_rt')\\gexec\n\
+             SELECT 'CREATE ROLE pgw_report_ro NOLOGIN NOBYPASSRLS' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pgw_report_ro')\\gexec\n\
+             -- converge attributes even when the role already existed (an earlier bootstrap or the\n\
+             -- evolution migration may have created it with different attributes)\n\
+             ALTER ROLE pgw_core_rt NOLOGIN BYPASSRLS;\n\
+             ALTER ROLE pgw_merchant_rt NOLOGIN NOBYPASSRLS;\n\
+             ALTER ROLE pgw_worker_rt NOLOGIN BYPASSRLS;\n\
+             ALTER ROLE pgw_report_ro NOLOGIN NOBYPASSRLS;\n",
             sql_ident(&roles.app_group),
             sql_literal(&roles.app_group)
         ));
         sql.push_str(&create_login_role_sql(&roles.app, &name));
         sql.push_str(&format!(
-            "ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE;\nGRANT {} TO {};\nALTER ROLE {} SET statement_timeout = '30s';\nALTER ROLE {} SET idle_in_transaction_session_timeout = '60s';\n",
+            "ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;\n\
+             GRANT {} TO {};\n\
+             GRANT pgw_merchant_rt TO {};\n\
+             ALTER ROLE {} SET statement_timeout = '30s';\n\
+             ALTER ROLE {} SET idle_in_transaction_session_timeout = '60s';\n",
             sql_ident(&roles.app),
             sql_ident(&roles.app_group),
+            sql_ident(&roles.app),
             sql_ident(&roles.app),
             sql_ident(&roles.app),
             sql_ident(&roles.app)
@@ -420,6 +443,12 @@ pub fn pgbouncer_ini(
 /// PgBouncer auth file: SCRAM verifiers generated from the secret store at apply time.
 ///
 /// A plaintext userlist is never written. PgBouncer accepts `"user" "SCRAM-SHA-256$..."`.
+///
+/// Only login roles belong here: the owner (migrations/session alias) and the application login
+/// (runtime transaction alias). The least-privilege runtime roles (`pgw_core_rt`,
+/// `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) are `NOLOGIN` group roles reached through
+/// `SET LOCAL ROLE` from an authenticated login, so they must **not** appear in the userlist even
+/// though the migration grants them; adding one would create a password entry no service needs.
 #[must_use]
 pub fn pgbouncer_userlist(settings: &PostgresSettings) -> (String, Vec<String>) {
     let mut lines =
@@ -1187,6 +1216,25 @@ mod tests {
     }
 
     #[test]
+    fn pgbouncer_userlist_authenticates_only_login_roles() {
+        let (text, secrets) = pgbouncer_userlist(&pg());
+        assert!(text.contains("\"gw_core_user\""), "{text}");
+        assert!(text.contains("\"pgw_app_login\""), "{text}");
+        for role in [
+            "pgw_core_rt",
+            "pgw_merchant_rt",
+            "pgw_worker_rt",
+            "pgw_report_ro",
+        ] {
+            assert!(
+                !text.contains(&format!("\"{role}\"")),
+                "{role} is NOLOGIN and must not authenticate through PgBouncer"
+            );
+        }
+        assert_eq!(secrets.len(), 2);
+    }
+
+    #[test]
     fn bootstrap_sql_has_no_password_literals() {
         let (sql, secrets) =
             postgres_bootstrap_sql(&pg(), &[("replica_1".to_owned(), "db-2".to_owned())]);
@@ -1197,6 +1245,19 @@ mod tests {
         assert!(sql.contains("CREATE DATABASE"));
         assert!(sql.contains("pg_create_physical_replication_slot"));
         assert_eq!(secrets.len(), 3);
+        // The worker role matches the evolution migration (BYPASSRLS) and every role attribute is
+        // converged with ALTER ROLE even when the role already existed.
+        assert!(sql.contains("CREATE ROLE pgw_worker_rt NOLOGIN BYPASSRLS"));
+        assert!(sql.contains("ALTER ROLE pgw_worker_rt NOLOGIN BYPASSRLS;"));
+        assert!(sql.contains("ALTER ROLE pgw_core_rt NOLOGIN BYPASSRLS;"));
+        assert!(sql.contains("ALTER ROLE pgw_merchant_rt NOLOGIN NOBYPASSRLS;"));
+        assert!(sql.contains("ALTER ROLE pgw_report_ro NOLOGIN NOBYPASSRLS;"));
+        // Only the RLS-scoped merchant role is granted to the app login: there is no protected
+        // SET ROLE path for the staff/worker/report roles.
+        assert!(sql.contains("GRANT pgw_merchant_rt TO \"pgw_app_login\";"));
+        assert!(!sql.contains("GRANT pgw_core_rt"), "{sql}");
+        assert!(!sql.contains("GRANT pgw_worker_rt"), "{sql}");
+        assert!(!sql.contains("GRANT pgw_report_ro"), "{sql}");
     }
 
     #[test]

@@ -243,6 +243,9 @@ pub struct StepExecutorOptions {
     /// the pinned address is never used for a second DNS answer.
     pub egress_policy: Option<pg_egress::EgressPolicy>,
     pub resolver: Option<Arc<dyn pg_egress::Resolver + Send + Sync>>,
+    /// Sandbox execution plane: every outbound HTTP step must target a scoped Fake Rails host
+    /// (`fake_rails_hosts` ∩ the gateway version allowlist). Live bank URLs are refused.
+    pub sandbox_plane_pinned: bool,
 }
 
 impl Default for StepExecutorOptions {
@@ -259,6 +262,7 @@ impl Default for StepExecutorOptions {
             default_timeout_ms: DEFAULT_TIMEOUT_MS,
             egress_policy: None,
             resolver: None,
+            sandbox_plane_pinned: false,
         }
     }
 }
@@ -929,6 +933,13 @@ impl StepExecutor {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
         let fake_rails = self.is_fake_rails_host(&host);
+        if self.options.sandbox_plane_pinned && !fake_rails {
+            return Err(EngineError::new(
+                400,
+                codes::SANDBOX_TARGET_NOT_FAKE_RAILS,
+                "Sandbox execution plane may only call scoped Fake Rails hosts",
+            ));
+        }
         if fake_rails {
             let merchant_id = context
                 .attempt

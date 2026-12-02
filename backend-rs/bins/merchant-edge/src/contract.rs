@@ -147,6 +147,10 @@ pub fn core_user_create_schema() -> Schema {
             "authoritiesMap",
             Field::with_default(core_authority_list(), json!([])),
         ),
+        (
+            "appScopeIds",
+            Field::optional(Schema::array(core_id()).max(100)),
+        ),
     ])
 }
 
@@ -158,6 +162,10 @@ pub fn core_user_patch_schema() -> Schema {
         ("authoritiesMap", Field::optional(core_authority_list())),
         ("role", Field::optional(Schema::Enum(USER_ROLES))),
         ("status", Field::optional(Schema::Enum(USER_STATUSES))),
+        (
+            "appScopeIds",
+            Field::optional(Schema::array(core_id()).max(100)),
+        ),
     ])
 }
 
@@ -168,6 +176,10 @@ pub fn core_user_patch_by_id_schema() -> Schema {
         ("authoritiesMap", Field::optional(core_authority_list())),
         ("role", Field::optional(Schema::Enum(USER_ROLES))),
         ("status", Field::optional(Schema::Enum(USER_STATUSES))),
+        (
+            "appScopeIds",
+            Field::optional(Schema::array(core_id()).max(100)),
+        ),
     ])
 }
 
@@ -285,11 +297,16 @@ pub fn core_join_request_schema() -> Schema {
             "website",
             Field::optional(Schema::string().pattern(Pattern::Website)),
         ),
+        ("payoutBankDetails", Field::optional(core_json_record())),
         ("locale", Field::optional(Schema::Enum(&["ar", "en"]))),
     ])
 }
 
 /// `coreBeneficialOwnerSchema`.
+///
+/// `identityNumber` and its UI alias `nationalId` are both optional at the edge: the core refuses a
+/// request with neither, and `nationalId` is accepted so the current portal form works. `isPep` /
+/// `isController` map to the stored `pep_declared` / `role` columns.
 #[must_use]
 pub fn core_beneficial_owner_schema() -> Schema {
     Schema::object(vec![
@@ -299,11 +316,15 @@ pub fn core_beneficial_owner_schema() -> Schema {
         ),
         (
             "identityType",
-            Field::required(Schema::Enum(&["NATIONAL_ID", "PASSPORT"])),
+            Field::optional(Schema::Enum(&["NATIONAL_ID", "PASSPORT"])),
         ),
         (
             "identityNumber",
-            Field::required(Schema::string().min(4).max(32)),
+            Field::optional(Schema::string().min(4).max(32)),
+        ),
+        (
+            "nationalId",
+            Field::optional(Schema::string().min(4).max(32)),
         ),
         (
             "nationality",
@@ -318,6 +339,8 @@ pub fn core_beneficial_owner_schema() -> Schema {
             Field::optional(Schema::string().pattern(Pattern::OwnershipPercent)),
         ),
         ("position", Field::optional(Schema::string().min(2).max(80))),
+        ("isPep", Field::optional(Schema::Bool)),
+        ("isController", Field::optional(Schema::Bool)),
     ])
 }
 
@@ -803,6 +826,7 @@ pub fn to_core_user_create(body: &Value) -> Value {
         "authoritiesMap",
         normalize_authorities(body.get("authoritiesMap")),
     );
+    insert(&mut out, "appScopeIds", non_null(body.get("appScopeIds")));
     Value::Object(out)
 }
 
@@ -819,6 +843,7 @@ pub fn to_core_user_patch(body: &Value) -> Value {
     );
     insert(&mut out, "role", body.get("role").cloned());
     insert(&mut out, "status", body.get("status").cloned());
+    insert(&mut out, "appScopeIds", non_null(body.get("appScopeIds")));
     Value::Object(out)
 }
 
@@ -834,6 +859,7 @@ pub fn to_core_user_patch_by_id(body: &Value) -> Value {
     );
     insert(&mut out, "role", body.get("role").cloned());
     insert(&mut out, "status", body.get("status").cloned());
+    insert(&mut out, "appScopeIds", non_null(body.get("appScopeIds")));
     Value::Object(out)
 }
 
@@ -1297,6 +1323,24 @@ mod tests {
     fn evidence_limit_matches_the_typescript_constant() {
         assert_eq!(MAX_EVIDENCE_FILE_BYTES, 712_704);
         const { assert!(MAX_EVIDENCE_FILE_BYTES <= CORE_JSON_BODY_LIMIT_BYTES) };
+    }
+
+    #[test]
+    fn beneficial_owner_aliases_validate_against_the_core_schema() {
+        // The portal sends `nationalId`; the core stores it as the identity number. `isPep` /
+        // `isController` map to stored columns, so all three must pass the core projection.
+        let mapped = json!({
+            "fullName": "Owner One",
+            "nationalId": "1234567",
+            "isPep": true,
+            "isController": false
+        });
+        project(&mapped, core_beneficial_owner_schema());
+        // The canonical `identityNumber` still validates.
+        project(
+            &json!({ "fullName": "Owner One", "identityType": "PASSPORT", "identityNumber": "P123456" }),
+            core_beneficial_owner_schema(),
+        );
     }
 
     #[test]

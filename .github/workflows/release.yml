@@ -38,6 +38,9 @@ env:
   # Pinned tool versions. nextest/deny match design/14-rust-port/03_target_architecture.md.
   CARGO_NEXTEST_VERSION: "0.9.152"
   CARGO_DENY_VERSION: "0.22.2"
+  # Pinned so the SBOM/verify steps are reproducible; `tests/unit/system-finalization.test.ts`
+  # asserts the `x.y.z` shape and the install step checks the exact version after installation.
+  BUN_VERSION: "1.4.0"
 
 jobs:
   prepare:

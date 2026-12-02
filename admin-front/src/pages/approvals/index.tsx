@@ -18,6 +18,7 @@ import {buildFilterQuery, type FilterValues} from "@pg/ui";
 import { tableRegistry } from "@/tables/tableRegistry";
 import type { TableHeader } from "@pg/ui";
 import { api } from "@/state/api";
+import { user } from "@/state/user";
 import { useOpenQuery } from "@/composables/useOpenQuery";
 import { areChecklistsVisible, areHelpPanelsVisible } from "@/constants/env";
 import { urlsMap } from "@/constants/urlsMap";
@@ -75,6 +76,23 @@ const HISTORY_STATES = ["APPROVED", "EXECUTED", "REJECTED", "EXPIRED"];
 const subjectTypeLabel = (value: string): string => humanizeKey(value);
 
 const kindLabel = (value: string): string => value.replaceAll("_", " ");
+
+/** The approval `payloadDiff` as a plain record (never an array or a scalar). */
+const payloadRecord = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** A compact, single-line rendering of a JSON value for a description row. */
+const compactJson = (value: unknown): string | null => {
+    if (value === null || value === undefined) return null;
+    if (typeof value === "string") return value;
+    if (typeof value === "number" || typeof value === "boolean") return String(value);
+    try {
+        const text = JSON.stringify(value);
+        return text.length > 240 ? `${text.slice(0, 237)}...` : text;
+    } catch {
+        return null;
+    }
+};
 
 const formatDateTime = (value: string | null | undefined): string => {
     if (!value) return "—";
@@ -355,6 +373,33 @@ const ApprovalsPage = dc(() => {
                 return { name: "SystemObjectStorage", query: { open: row.subjectId } };
             case "ROUTE_HEALTH_OVERRIDE":
                 return { name: "GatewayRoutes", query: { health: row.subjectId } };
+            case "WORKER_CONTROL":
+                return { name: "JobsOutbox", query: { tab: "workers", worker: row.subjectId } };
+            case "FEATURE_FLAG":
+                return { name: "AdminPlatformSettings", query: { tab: "flags-policies", flag: row.subjectId } };
+            case "CONFIG_DEFINITION_OVERRIDE":
+                return { name: "AdminPlatformSettings", query: { tab: "config-v1", key: row.subjectId } };
+            case "PLATFORM_SETTING": {
+                const payload = payloadRecord(row.payloadDiff);
+                const key = typeof payload.key === "string" && payload.key ? payload.key : row.subjectId;
+                return { name: "AdminPlatformSettings", query: { open: key } };
+            }
+            case "BACKUP_POLICY":
+                return { name: "SystemBackups" };
+            case "CASHOUT_REQUEST":
+                return { name: "CashOuts", query: { open: row.subjectId } };
+            case "ADJUSTMENT":
+                return { name: "Adjustments", query: { open: row.subjectId } };
+            case "USER":
+                return { name: "AdminUserDetail", params: { id: row.subjectId } };
+            case "AML_CASE":
+                return { name: "AmlCases", query: { open: row.subjectId } };
+            case "AML_RULE":
+                return { name: "AmlRules", query: { open: row.subjectId } };
+            case "REPORTING_RULE":
+                return { name: "AmlReportingStudio", query: { open: row.subjectId } };
+            case "GATEWAY_VERSION":
+                return { name: "Gateways" };
             default:
                 return null;
         }
@@ -453,6 +498,12 @@ const ApprovalsPage = dc(() => {
 
     const canApprove = computed(() => selected.value?.canApprove === true);
     const canReject = computed(() => selected.value?.canCheck === true);
+    const canWithdraw = computed(
+        () =>
+            selected.value?.state === "PENDING_REVIEW" &&
+            Boolean(user.value?.userInfo?.id) &&
+            selected.value?.makerUserId === user.value?.userInfo?.id,
+    );
     const blockMessage = computed(() => {
         const reason = selected.value?.checkBlockedReason;
         if (!reason) return null;
@@ -503,6 +554,26 @@ const ApprovalsPage = dc(() => {
                         : t("Approved")
                     : t("Rejected"),
             });
+            refreshAll();
+        } catch (error) {
+            showSnackBar({ type: "error", message: extractApiErrorMessage(error) });
+        } finally {
+            actionLoading.value = false;
+        }
+    };
+
+    const withdrawRequest = async () => {
+        if (!selected.value || !canWithdraw.value) return;
+        const reason = decisionReason.value.trim();
+        if (reason.length > 0 && reason.length < 2) {
+            showSnackBar({ type: "warning", message: t("Withdrawal reason must be at least 2 characters") });
+            return;
+        }
+        actionLoading.value = true;
+        try {
+            await api.post(urlsMap.approvalWithdraw(selected.value.id), reason ? { reason } : {});
+            closeDetails();
+            showSnackBar({ type: "success", message: t("Approval request withdrawn") });
             refreshAll();
         } catch (error) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(error) });
@@ -597,38 +668,155 @@ const ApprovalsPage = dc(() => {
         ];
     });
 
-    const contextRows = computed(() => {
-        const context = selected.value?.subjectContext;
-        if (!context) return [];
+    /**
+     * Per-subject rows read from the approval payload (`payload_diff_json`) — the values the
+     * checker is about to apply, labelled "Proposed: …" so they never read as current state.
+     */
+    const proposedRows = (subjectType: string, payload: Record<string, unknown>): Array<{ label: string; value: string }> => {
         const rows: Array<{ label: string; value: string }> = [];
         const push = (label: string, value: unknown) => {
+            const text = compactJson(value);
+            if (text === null || text === "") return;
+            rows.push({ label: label === "Proposed change" ? t(label) : `${t("Proposed")}: ${t(label)}`, value: text });
+        };
+        const yesNo = (value: unknown) => (typeof value === "boolean" ? (value ? t("Yes") : t("No")) : value);
+        const when = (value: unknown) => (typeof value === "string" && value ? formatDateTime(value) : value);
+        const changeKind = (): unknown => {
+            if (typeof payload.kind === "string" && payload.kind) return payload.kind;
+            const action = typeof payload.action === "string" ? payload.action : "";
+            return ["EXPIRE", "DEACTIVATE", "CREATE"].includes(action) ? action : null;
+        };
+        switch (subjectType) {
+            case "WORKER_CONTROL":
+                push("Worker name", payload.name);
+                push("Enabled", yesNo(payload.enabled));
+                push("Interval (ms)", payload.intervalMs);
+                push("Batch size", payload.batchSize);
+                push("Concurrency", payload.concurrency);
+                push("Dry run", yesNo(payload.dryRun));
+                push("Paused until", when(payload.pausedUntil));
+                break;
+            case "FEATURE_FLAG":
+                push("Feature flag", payload.key);
+                push("Description", payload.description);
+                push("Enabled", yesNo(payload.enabled));
+                push("Rules", payload.rules ?? payload.rulesJson);
+                break;
+            case "CONFIG_DEFINITION_OVERRIDE":
+                push("Config key", payload.key);
+                push("Scope type", payload.scopeType);
+                push("Scope ID", payload.scopeId);
+                push("Value", payload.value);
+                push("Effective from", when(payload.effectiveFrom));
+                push("Effective to", when(payload.effectiveTo));
+                break;
+            case "PLATFORM_SETTING":
+                push("Setting key", payload.key);
+                push("Scope type", payload.scopeType);
+                push("Scope ID", payload.scopeId);
+                push("Value", payload.value ?? payload.valueJson);
+                push("Effective from", when(payload.effectiveFrom));
+                push("Effective to", when(payload.effectiveTo));
+                push("Reason", payload.reason);
+                break;
+            case "BACKUP_POLICY":
+                push("Full backup schedule", payload.fullCron);
+                push("Delta backup schedule", payload.deltaCron);
+                push("Restore drill schedule", payload.drillCron);
+                push("Full retention (days)", payload.fullRetentionDays);
+                push("WAL retention (days)", payload.walRetentionDays);
+                push("Alert lag (seconds)", payload.alertLagSeconds);
+                break;
+            case "CASHOUT_REQUEST":
+                push("Decision", payload.decision ?? payload.nextState ?? payload.nextStatus);
+                push("Amount", payload.amount);
+                push("Currency", payload.currency);
+                push("Reason", payload.reason);
+                break;
+            case "ADJUSTMENT":
+                push("Adjustment type", payload.type);
+                push("Amount", payload.amount);
+                push("Reason", payload.reason);
+                break;
+            case "COMMISSION_PROFILE":
+                push("Proposed change", changeKind());
+                push("Rail code", payload.railCode);
+                push("Calculation", payload.calcType);
+                push("Flat fee", payload.flatFee);
+                push("Percentage", payload.percentageRate);
+                push("Minimum fee", payload.minFee);
+                push("Maximum fee", payload.maxFee);
+                push("Tiers", payload.tiers ?? payload.tiersJson);
+                push("Fee bearer", payload.feeBearerDefault);
+                push("Rounding mode", payload.roundingMode);
+                push("Merchant ID", payload.merchantId);
+                push("Application ID", payload.applicationId);
+                push("Effective from", when(payload.effectiveFrom));
+                push("Effective to", when(payload.effectiveTo));
+                push("Reason", payload.reason);
+                break;
+            case "VELOCITY_RULE": {
+                const kind = changeKind();
+                push("Proposed change", kind);
+                push("Scope type", payload.scopeType);
+                push("Scope value", payload.scopeValue);
+                push("Window seconds", payload.windowSeconds);
+                push("Max count", payload.maxCount);
+                push("Max amount", payload.maxAmount);
+                // `action` is the change kind on DEACTIVATE payloads and the rule action on CREATE.
+                if (kind !== payload.action) push("Velocity action", payload.action);
+                push("Effective from", when(payload.effectiveFrom));
+                push("Reason", payload.reason);
+                break;
+            }
+            default:
+                break;
+        }
+        return rows;
+    };
+
+    const contextRows = computed(() => {
+        const detail = selected.value;
+        if (!detail) return [];
+        const proposed = proposedRows(detail.subjectType, payloadRecord(detail.payloadDiff));
+        const context = detail.subjectContext;
+        if (!context) return proposed;
+        const rows: Array<{ label: string; value: string }> = [];
+        const seen = new Set<string>();
+        const push = (label: string, value: unknown) => {
             if (value === null || value === undefined || value === "") return;
+            if (seen.has(label)) return;
+            seen.add(label);
             rows.push({ label, value: String(value) });
         };
+        const asRecord = (value: unknown): Record<string, unknown> | null =>
+            value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+        const yesNo = (value: unknown) => (typeof value === "boolean" ? (value ? t("Yes") : t("No")) : value);
+        const when = (value: unknown) => (typeof value === "string" && value ? formatDateTime(value) : value);
+        const merchant = asRecord(context.merchant);
         push(t("Type"), t(subjectTypeLabel(String(context.contextType ?? selected.value?.subjectType ?? ""))));
         push(t("Reference"), context.id ?? selected.value?.subjectId);
-        push(t("Merchant"), context.merchant?.tradeName ?? context.merchant?.legalName ?? context.tradeName ?? context.legalName ?? context.displayName);
+        push(t("Merchant"), merchant?.tradeName ?? merchant?.legalName ?? context.tradeName ?? context.legalName ?? context.displayName ?? context.merchantId);
         push(t("Status"), context.status);
         push(t("KYB"), context.kybStatus);
         push(t("Risk"), context.riskTier);
         push(t("Channel"), context.onboardingChannel);
-        push(t("Submitted"), context.submittedAt ? formatDateTime(String(context.submittedAt)) : null);
-        push(t("SLA due"), context.slaDueAt ? formatDateTime(String(context.slaDueAt)) : null);
+        push(t("Submitted"), when(context.submittedAt));
+        push(t("SLA due"), when(context.slaDueAt));
         push(t("Adjustment type"), context.type);
         push(t("Amount"), context.amount);
-        push(t("Adjustment state"), context.state);
         push(t("Operator priority"), context.priority);
         push(t("Operator kind"), context.kind);
         push(t("AML severity"), context.severity);
         push(t("Trigger"), context.triggerReason);
-        push(t("Version"), context.versionNumber);
+        push(t("Version"), context.versionNumber ?? context.version);
         push(t("Effective state"), context.healthState);
         push(t("Computed state"), context.healthComputedState);
         push(t("Override state"), context.healthOverrideState);
-        push(t("Override expires"), context.healthOverrideExpiresAt ? formatDateTime(String(context.healthOverrideExpiresAt)) : null);
-        push(t("Gateway"), context.gateway && typeof context.gateway === "object" ? `${(context.gateway as Record<string, unknown>).code ?? ""} ${(context.gateway as Record<string, unknown>).name ?? ""}`.trim() : null);
+        push(t("Override expires"), when(context.healthOverrideExpiresAt));
+        const gateway = asRecord(context.gateway);
+        push(t("Gateway"), gateway ? `${gateway.code ?? ""} ${gateway.name ?? ""}`.trim() : null);
         push(t("Role"), context.role);
-        push(t("Setting key"), context.key);
         push(t("Report type"), context.reportType);
         push(t("Rail code"), context.railCode);
         push(t("Calculation"), context.calcType);
@@ -641,10 +829,57 @@ const ApprovalsPage = dc(() => {
         push(t("Max count"), context.maxCount);
         push(t("Max amount"), context.maxAmount);
         push(t("Action"), context.action);
-        push(t("Active"), context.active === undefined ? null : context.active ? t("Yes") : t("No"));
-        push(t("Effective from"), context.effectiveFrom ? formatDateTime(String(context.effectiveFrom)) : null);
-        push(t("Effective to"), context.effectiveTo ? formatDateTime(String(context.effectiveTo)) : null);
-        return rows;
+        push(t("Active"), yesNo(context.active));
+        push(t("Effective from"), when(context.effectiveFrom));
+        push(t("Effective to"), when(context.effectiveTo));
+        // Per-type `subjectContext` fields the backend returns for string-keyed subjects.
+        const cashout = asRecord(context.cashout);
+        switch (detail.subjectType) {
+            case "WORKER_CONTROL":
+                push(t("Worker name"), context.workerName ?? asRecord(context.worker)?.name ?? context.name);
+                push(t("Enabled"), yesNo(context.enabled));
+                push(t("Paused until"), when(context.pausedUntil));
+                push(t("Interval (ms)"), context.intervalMs);
+                push(t("Batch size"), context.batchSize);
+                push(t("Concurrency"), context.concurrency);
+                push(t("Dry run"), yesNo(context.dryRun));
+                break;
+            case "FEATURE_FLAG":
+                push(t("Feature flag"), context.flagKey ?? asRecord(context.featureFlag)?.key ?? context.key);
+                push(t("Enabled"), yesNo(context.enabled));
+                push(t("Description"), context.description);
+                break;
+            case "CONFIG_DEFINITION_OVERRIDE":
+                push(t("Config key"), context.configKey ?? asRecord(context.configDefinition)?.key ?? context.key);
+                push(t("Scope ID"), context.scopeId);
+                break;
+            case "PLATFORM_SETTING":
+                push(t("Setting key"), context.settingKey ?? asRecord(context.platformSetting)?.key ?? context.key);
+                push(t("Scope type"), context.scopeType ?? context.scope);
+                push(t("Scope ID"), context.scopeId);
+                break;
+            case "BACKUP_POLICY":
+                push(t("Full backup schedule"), context.fullCron);
+                push(t("Delta backup schedule"), context.deltaCron);
+                push(t("Restore drill schedule"), context.drillCron);
+                push(t("Full retention (days)"), context.fullRetentionDays);
+                push(t("WAL retention (days)"), context.walRetentionDays);
+                push(t("Alert lag (seconds)"), context.alertLagSeconds);
+                break;
+            case "CASHOUT_REQUEST":
+                push(t("Amount"), context.amount ?? cashout?.amount);
+                push(t("Currency"), context.currency ?? cashout?.currency);
+                push(t("Cash-out state"), context.state ?? context.status ?? cashout?.state);
+                push(t("Wallet"), context.walletId ?? asRecord(context.wallet)?.id ?? cashout?.walletId);
+                break;
+            case "ADJUSTMENT":
+                push(t("Adjustment state"), context.state);
+                push(t("Adjustment type"), context.type);
+                break;
+            default:
+                break;
+        }
+        return [...rows, ...proposed];
     });
 
     const headers = computed<TableHeader<ApprovalRow>[]>(() => [
@@ -1130,6 +1365,16 @@ const ApprovalsPage = dc(() => {
                                             >
                                                 {t("Reject")}
                                             </PgButton>
+                                            {canWithdraw.value && (
+                                                <PgButton
+                                                    color="warning"
+                                                    variant="tonal"
+                                                    loading={actionLoading.value}
+                                                    onClick={() => void withdrawRequest()}
+                                                >
+                                                    {t("Withdraw")}
+                                                </PgButton>
+                                            )}
                                             <PgButton variant="tonal" prependIcon="mdi-content-copy" onClick={() => void copyApprovalSummary()}>{t("Copy summary")}</PgButton>
                                             <PgButton variant="text" onClick={closeDetails}>{t("Close")}</PgButton>
                                         </ThemedView>

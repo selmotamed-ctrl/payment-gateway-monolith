@@ -22,7 +22,7 @@ export const SandboxBanner = defineComponent({
                         <>
                             <StatusBadge status="SANDBOX" toneOverride="warning" />
                             <RouterLink
-                                to="/dashboard?live=1"
+                                to="/portal/dashboard?live=1"
                                 style={{ color: "inherit", fontSize: "12px", fontWeight: 700, textDecoration: "underline" }}
                             >
                                 Exit sandbox

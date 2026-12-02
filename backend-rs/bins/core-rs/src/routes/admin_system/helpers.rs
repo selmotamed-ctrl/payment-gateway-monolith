@@ -385,7 +385,7 @@ pub fn approval_domain(subject_type: &str) -> &'static str {
                 "FILING_ADAPTER",
             ],
         ),
-        ("OPERATIONS", &["OPERATOR_CASE"]),
+        ("OPERATIONS", &["OPERATOR_CASE", "WORKER_CONTROL"]),
         (
             "GATEWAY",
             &[
@@ -396,7 +396,14 @@ pub fn approval_domain(subject_type: &str) -> &'static str {
             ],
         ),
         ("SECURITY", &["USER", "BACKUP_POLICY", "STORAGE_LEGAL_HOLD"]),
-        ("SETTINGS", &["PLATFORM_SETTING"]),
+        (
+            "SETTINGS",
+            &[
+                "PLATFORM_SETTING",
+                "FEATURE_FLAG",
+                "CONFIG_DEFINITION_OVERRIDE",
+            ],
+        ),
     ];
     for (domain, types) in DOMAINS {
         if types.contains(&normalized.as_str()) {
@@ -426,6 +433,9 @@ pub fn normalize_approval_subject_type(value: &str) -> String {
         "JOINREQUEST" => "JOIN_REQUEST",
         "KYBDOCUMENT" => "KYB_DOCUMENT",
         "OPERATORCASE" => "OPERATOR_CASE",
+        "WORKERCONTROL" => "WORKER_CONTROL",
+        "FEATUREFLAG" => "FEATURE_FLAG",
+        "CONFIGDEFINITIONOVERRIDE" => "CONFIG_DEFINITION_OVERRIDE",
         "GATEWAYVERSION" => "GATEWAY_VERSION",
         "AMLCASE" => "AML_CASE",
         "AMLRULE" => "AML_RULE",

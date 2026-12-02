@@ -717,7 +717,11 @@ fn random_path(base: &str) -> String {
 #[test]
 fn mounted_routes_and_authorities_match_typescript() {
     let routes = super::routes();
-    assert_eq!(routes.len(), 23, "P4-T04 chunk mounts 23 GET routes");
+    assert_eq!(
+        routes.len(),
+        24,
+        "P4-T04 chunk mounts 23 GET routes + F3 gateway wire logs"
+    );
     for route in &routes {
         assert_eq!(route.policy.method, "GET");
         assert_eq!(route.policy.channel, pg_http::Channel::Admin);

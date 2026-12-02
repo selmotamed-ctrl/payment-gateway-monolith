@@ -810,6 +810,17 @@ fn pool(state: &AppState) -> PgPool {
 
 fn vault(state: &AppState) -> Result<Vault<pg_crypto::vault::EnvironmentKeyResolver>, ApiError> {
     let mut env = BTreeMap::new();
+    // Vault v2 write/read settings are process configuration, not secrets; they must be visible to
+    // this resolver or operations encrypted with v2 would be downgraded to v1.
+    for key in [
+        pg_crypto::VAULT_V2_WRITE_ENABLED_ENV,
+        pg_crypto::VAULT_V2_ACTIVE_VERSIONS_ENV,
+        pg_crypto::VAULT_V2_BOUND_AAD_ENABLED_ENV,
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            env.insert(key.to_owned(), value);
+        }
+    }
     if let Some(key) = state.config.master_key.clone() {
         env.insert("KMS_MASTER_KEY".to_owned(), key);
     }
@@ -3971,34 +3982,59 @@ async fn join_assign_inner(
     principal: Option<&Principal>,
     payload: Payload,
 ) -> Result<HttpResponse, ApiError> {
-    let _ = principal;
     let id = require_uuid(request, 1)?;
     let body = body_map(payload, request).await?;
-    reject_unknown_keys(&body, &["reviewerId"])?;
+    reject_unknown_keys(&body, &["reviewerId", "dueAt", "note"])?;
     let reviewer = required_text(&body, "reviewerId", 1, 64)?;
     let reviewer_id = Uuid::parse_str(&reviewer)
         .map_err(|_| ApiError::new(400, "INVALID_BODY", "Invalid request data"))?;
+    let due_at = optional_instant(&body, "dueAt")?;
+    let note = optional_text(&body, "note", 0, 1000)?;
+    let actor = actor(request, principal)?;
     let pool = pool(state);
-    fetch_join(&pool, id).await?.ok_or_else(|| {
+    let join = fetch_join(&pool, id).await?.ok_or_else(|| {
         ApiError::new(
             404,
             "JOIN_REQUEST_NOT_FOUND",
             "The join request does not exist",
         )
     })?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
     let row = sqlx::query(
-        "UPDATE join_requests SET assigned_reviewer_id = $2, status = 'IN_REVIEW', updated_at = now()
-         WHERE id = $1 RETURNING id, status::text AS status, assigned_reviewer_id",
+        "UPDATE join_requests
+            SET assigned_reviewer_id = $2, status = 'IN_REVIEW',
+                sla_due_at = COALESCE($3, sla_due_at), updated_at = now()
+          WHERE id = $1
+          RETURNING id, status::text AS status, assigned_reviewer_id, sla_due_at",
     )
     .bind(id)
     .bind(reviewer_id)
-    .fetch_one(&pool)
+    .bind(due_at.map(naive))
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
+    audit(
+        &mut tx,
+        state,
+        &actor,
+        "JOIN_REQUEST_ASSIGNED",
+        "JOIN_REQUEST",
+        &id.to_string(),
+        json!({ "status": join.status }),
+        json!({
+            "status": "IN_REVIEW",
+            "assignedReviewerId": reviewer_id.to_string(),
+            "slaDueAt": ts(due_at),
+            "note": note,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(db_error)?;
     Ok(common::json_ok(&json!({
         "id": uuid_of(&row, "id")?.to_string(),
         "status": text_of(&row, "status")?,
         "assignedReviewerId": opt_uuid(&row, "assigned_reviewer_id")?.map(|value| value.to_string()),
+        "slaDueAt": ts(opt_naive(&row, "sla_due_at")?.map(naive_utc)),
     })))
 }
 
@@ -4011,7 +4047,7 @@ async fn join_request_info_inner(
 ) -> Result<HttpResponse, ApiError> {
     let id = require_uuid(request, 1)?;
     let body = body_map(payload, request).await?;
-    reject_unknown_keys(&body, &["items"])?;
+    reject_unknown_keys(&body, &["items", "dueAt"])?;
     let Some(items) = body.get("items").and_then(Value::as_array) else {
         return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
     };
@@ -4025,6 +4061,7 @@ async fn join_request_info_inner(
         let message = required_text(item, "message", 0, 500)?;
         mapped.push(json!({ "field": field, "message": message }));
     }
+    let due_at = optional_instant(&body, "dueAt")?;
     let actor = actor(request, principal)?;
     let pool = pool(state);
     let join = fetch_join(&pool, id).await?.ok_or_else(|| {
@@ -4042,13 +4079,15 @@ async fn join_request_info_inner(
     let paused_at = join.sla_paused_at.unwrap_or(now);
     let row = sqlx::query(
         "UPDATE join_requests SET status = 'INFO_REQUESTED', info_request_json = $2::jsonb,
-            sla_paused_at = $3, sla_remaining_seconds = $4, updated_at = now()
-         WHERE id = $1 RETURNING id, status::text AS status, sla_paused_at",
+            sla_paused_at = $3, sla_remaining_seconds = $4,
+            sla_due_at = COALESCE($5, sla_due_at), updated_at = now()
+         WHERE id = $1 RETURNING id, status::text AS status, sla_paused_at, sla_due_at",
     )
     .bind(id)
     .bind(Value::Array(mapped))
     .bind(naive(paused_at))
     .bind(i32::try_from(remaining).unwrap_or(i32::MAX))
+    .bind(due_at.map(naive))
     .fetch_one(&pool)
     .await
     .map_err(db_error)?;
@@ -4061,7 +4100,11 @@ async fn join_request_info_inner(
         "JOIN_REQUEST",
         &id.to_string(),
         json!({ "status": join.status }),
-        json!({ "status": "INFO_REQUESTED", "items": items.len() }),
+        json!({
+            "status": "INFO_REQUESTED",
+            "items": items.len(),
+            "dueAt": ts(due_at),
+        }),
     )
     .await?;
     tx.commit().await.map_err(db_error)?;
@@ -4069,6 +4112,7 @@ async fn join_request_info_inner(
         "id": uuid_of(&row, "id")?.to_string(),
         "status": text_of(&row, "status")?,
         "slaPausedAt": ts(opt_naive(&row, "sla_paused_at")?.map(naive_utc)),
+        "slaDueAt": ts(opt_naive(&row, "sla_due_at")?.map(naive_utc)),
     })))
 }
 
@@ -4201,7 +4245,15 @@ async fn join_decide_inner(
     let body = body_map(payload, request).await?;
     reject_unknown_keys(
         &body,
-        &["decision", "reasonCode", "notes", "proposedRiskTier"],
+        &[
+            "decision",
+            "reasonCode",
+            "notes",
+            "proposedRiskTier",
+            "checklist",
+            "baseVersion",
+            "checkerUserId",
+        ],
     )?;
     let decision = enum_field(&body, "decision", &["APPROVED", "REJECTED"], true)?
         .unwrap_or_else(|| "REJECTED".to_owned());
@@ -4213,6 +4265,24 @@ async fn join_decide_inner(
         &["LOW", "STANDARD", "HIGH"],
         false,
     )?;
+    let checklist: Vec<String> = string_array(&body, "checklist", 10)?
+        .into_iter()
+        .filter(|entry| JOIN_REQUEST_CHECKLIST_KEYS.contains(&entry.as_str()))
+        .collect();
+    let base_version = match body.get("baseVersion") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(
+            number
+                .as_i64()
+                .filter(|value| *value >= 1)
+                .and_then(|value| i32::try_from(value).ok())
+                .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "Invalid request data"))?,
+        ),
+        Some(_) => {
+            return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+        }
+    };
+    let checker_user_id = optional_text(&body, "checkerUserId", 0, 64)?;
     if decision == "REJECTED"
         && (reason_code.as_deref().unwrap_or_default().is_empty()
             || notes.as_deref().unwrap_or_default().trim().is_empty())
@@ -4224,6 +4294,16 @@ async fn join_decide_inner(
         ));
     }
     let actor = actor(request, principal)?;
+    if let Some(checker) = &checker_user_id {
+        if checker != &actor.id.to_string() {
+            return Err(ApiError::new(
+                403,
+                "JOIN_REQUEST_CHECKER_MISMATCH",
+                "checkerUserId must match the authenticated checker",
+            )
+            .with_details(json!({ "checkerUserId": checker })));
+        }
+    }
     let pool = pool(state);
     let join = fetch_join(&pool, id).await?.ok_or_else(|| {
         ApiError::new(
@@ -4329,6 +4409,9 @@ async fn join_decide_inner(
                 "reasonCode": reason_code.clone(),
                 "notes": notes.clone(),
                 "proposedRiskTier": proposed_risk_tier.clone(),
+                "checklist": checklist.clone(),
+                "baseVersion": base_version,
+                "checkerUserId": checker_user_id.clone(),
                 "fourEyesReasons": four_eyes.reasons.iter().map(|value| json!(value)).collect::<Vec<_>>(),
             }),
             None,
@@ -4362,6 +4445,9 @@ async fn join_decide_inner(
                 "status": "PENDING_CHECKER",
                 "decision": decision,
                 "approvalRequestId": approval_id.to_string(),
+                "baseVersion": base_version,
+                "checkerUserId": checker_user_id,
+                "checklist": checklist,
             }),
             Some(approval_id),
         )

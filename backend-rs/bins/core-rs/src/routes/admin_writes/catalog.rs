@@ -1511,17 +1511,17 @@ async fn clone_gateway_version_inner(
         "INSERT INTO gateway_settings (id, created_at, updated_at, gateway_version_id, amount_scale,
                                        amount_precision, amount_rounding, amount_format,
                                        reference_format, session_ttl_seconds, otp_ttl_seconds,
-                                       otp_resend_cooldown_seconds, max_otp_attempts,
-                                       supports_status_check, status_check_min_age_seconds,
-                                       supports_idempotency_key, supports_cancel,
-                                       rate_limit_per_second, concurrency_cap, timeout_ms,
-                                       max_response_bytes, gateway_timezone)
+                                       otp_resend_cooldown_seconds, otp_resend_max_attempts,
+                                       max_otp_attempts, supports_status_check,
+                                       status_check_min_age_seconds, supports_idempotency_key,
+                                       supports_cancel, rate_limit_per_second, concurrency_cap,
+                                       timeout_ms, max_response_bytes, gateway_timezone)
          SELECT gen_random_uuid(), now(), now(), $1, amount_scale, amount_precision, amount_rounding,
                 amount_format, reference_format, session_ttl_seconds, otp_ttl_seconds,
-                otp_resend_cooldown_seconds, max_otp_attempts, supports_status_check,
-                status_check_min_age_seconds, supports_idempotency_key, supports_cancel,
-                rate_limit_per_second, concurrency_cap, timeout_ms, max_response_bytes,
-                gateway_timezone
+                otp_resend_cooldown_seconds, otp_resend_max_attempts, max_otp_attempts,
+                supports_status_check, status_check_min_age_seconds, supports_idempotency_key,
+                supports_cancel, rate_limit_per_second, concurrency_cap, timeout_ms,
+                max_response_bytes, gateway_timezone
            FROM gateway_settings WHERE gateway_version_id = $2",
     )
     .bind(new_id)
@@ -2395,6 +2395,7 @@ async fn put_settings_inner(
             "sessionTtlSeconds",
             "otpTtlSeconds",
             "otpResendCooldownSeconds",
+            "otpResendMaxAttempts",
             "maxOtpAttempts",
             "supportsStatusCheck",
             "statusCheckMinAgeSeconds",
@@ -2430,6 +2431,7 @@ async fn put_settings_inner(
     let session_ttl = int_value(map, "sessionTtlSeconds", 30, 86_400)?;
     let otp_ttl = int_value(map, "otpTtlSeconds", 30, 3_600)?;
     let resend_cooldown = int_value(map, "otpResendCooldownSeconds", 0, 3_600)?;
+    let resend_max_attempts = int_or(map, "otpResendMaxAttempts", 1, 20, 3)?;
     let max_otp_attempts = int_or(map, "maxOtpAttempts", 1, 10, 3)?;
     let supports_status_check = req_bool(map, "supportsStatusCheck", false)?;
     let status_check_min_age = opt_int(map, "statusCheckMinAgeSeconds", 0, 86_400)?;
@@ -2447,13 +2449,13 @@ async fn put_settings_inner(
         "INSERT INTO gateway_settings (id, created_at, updated_at, gateway_version_id, amount_scale,
                                        amount_precision, amount_rounding, amount_format,
                                        reference_format, session_ttl_seconds, otp_ttl_seconds,
-                                       otp_resend_cooldown_seconds, max_otp_attempts,
-                                       supports_status_check, status_check_min_age_seconds,
-                                       supports_idempotency_key, supports_cancel,
-                                       rate_limit_per_second, concurrency_cap, timeout_ms,
-                                       max_response_bytes, gateway_timezone)
+                                       otp_resend_cooldown_seconds, otp_resend_max_attempts,
+                                       max_otp_attempts, supports_status_check,
+                                       status_check_min_age_seconds, supports_idempotency_key,
+                                       supports_cancel, rate_limit_per_second, concurrency_cap,
+                                       timeout_ms, max_response_bytes, gateway_timezone)
          VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                 $15, $16, $17, $18, $19, $20)
+                 $15, $16, $17, $18, $19, $20, $21)
          ON CONFLICT (gateway_version_id) DO UPDATE SET
              amount_scale = EXCLUDED.amount_scale,
              amount_precision = EXCLUDED.amount_precision,
@@ -2463,6 +2465,7 @@ async fn put_settings_inner(
              session_ttl_seconds = EXCLUDED.session_ttl_seconds,
              otp_ttl_seconds = EXCLUDED.otp_ttl_seconds,
              otp_resend_cooldown_seconds = EXCLUDED.otp_resend_cooldown_seconds,
+             otp_resend_max_attempts = EXCLUDED.otp_resend_max_attempts,
              max_otp_attempts = EXCLUDED.max_otp_attempts,
              supports_status_check = EXCLUDED.supports_status_check,
              status_check_min_age_seconds = EXCLUDED.status_check_min_age_seconds,
@@ -2486,6 +2489,7 @@ async fn put_settings_inner(
     .bind(i32::try_from(session_ttl).unwrap_or(30))
     .bind(i32::try_from(otp_ttl).unwrap_or(30))
     .bind(i32::try_from(resend_cooldown).unwrap_or(0))
+    .bind(i32::try_from(resend_max_attempts).unwrap_or(3))
     .bind(i32::try_from(max_otp_attempts).unwrap_or(3))
     .bind(supports_status_check)
     .bind(status_check_min_age.map(|value| i32::try_from(value).unwrap_or(0)))
@@ -2502,6 +2506,7 @@ async fn put_settings_inner(
     Ok(common::json_ok(&json!({
         "id": row.try_get::<Uuid, _>("id").map_err(|_| ApiError::server_error())?.to_string(),
         "amountScale": row.try_get::<i32, _>("amount_scale").map_err(|_| ApiError::server_error())?,
+        "otpResendMaxAttempts": resend_max_attempts,
     })))
 }
 
@@ -3530,6 +3535,7 @@ fn dry_run_executor_options() -> StepExecutorOptions {
         default_timeout_ms: 5_000,
         egress_policy: None,
         resolver: None,
+        sandbox_plane_pinned: false,
     }
 }
 
@@ -5031,6 +5037,10 @@ async fn create_rail_inner(
             "refundWindowDays",
             "instructionsAr",
             "instructionsEn",
+            "gatewayId",
+            "active",
+            "feeBearer",
+            "labels",
         ],
         &[],
     )?;
@@ -5076,12 +5086,67 @@ async fn create_rail_inner(
     let refund_window_days = opt_int(map, "refundWindowDays", 0, 3_650)?;
     let instructions_ar = opt_str(map, "instructionsAr", 0, 2_000)?;
     let instructions_en = opt_str(map, "instructionsEn", 0, 2_000)?;
+    let gateway_id = opt_str(map, "gatewayId", 1, 64)?;
+    if let Some(gateway) = &gateway_id {
+        Uuid::parse_str(gateway)
+            .map_err(|_| invalid(&["gatewayId"], "invalid_format", "Invalid UUID"))?;
+    }
+    let active = opt_bool(map, "active")?.unwrap_or(true);
+    let fee_bearer = opt_enum(map, "feeBearer", &["PAYER", "MERCHANT", "PLATFORM"])?;
+    let labels = match map.get("labels") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(entries)) => {
+            if entries.len() > 16 {
+                return Err(invalid(&["labels"], "too_big", "Too many labels"));
+            }
+            let mut labels = Map::new();
+            for (key, value) in entries {
+                let Some(value) = value.as_str() else {
+                    return Err(invalid(
+                        &["labels", key],
+                        "invalid_type",
+                        "Label values must be strings",
+                    ));
+                };
+                if js_len(key) > 40 || js_len(value) > 160 {
+                    return Err(invalid(&["labels", key], "too_big", "A label is too long"));
+                }
+                labels.insert(key.clone(), Value::String(value.to_owned()));
+            }
+            Some(labels)
+        }
+        Some(_) => {
+            return Err(invalid(
+                &["labels"],
+                "invalid_type",
+                "Invalid input: expected object",
+            ))
+        }
+    };
+    // `rails` has no gateway/fee-bearer/label columns; they live in `metadata` and route linking
+    // stays in `rail_routes`.
+    let mut metadata = Map::new();
+    if let Some(gateway) = &gateway_id {
+        metadata.insert("gatewayId".to_owned(), Value::String(gateway.clone()));
+    }
+    if let Some(fee_bearer) = &fee_bearer {
+        metadata.insert("feeBearer".to_owned(), Value::String(fee_bearer.clone()));
+    }
+    if let Some(labels) = labels {
+        metadata.insert("labels".to_owned(), Value::Object(labels));
+    }
+    let metadata = if metadata.is_empty() {
+        None
+    } else {
+        Some(Value::Object(metadata))
+    };
     let row = sqlx::query(
         "INSERT INTO rails (id, created_at, updated_at, code, name_ar, name_en, collection_mode,
                             sub_modes, currency, min_amount, max_amount, display_order,
-                            capabilities, refund_window_days, instructions_ar, instructions_en)
+                            capabilities, refund_window_days, instructions_ar, instructions_en,
+                            blocked, metadata)
          VALUES ($1, now(), now(), $2, $3, $4, $5::\"CollectionMode\", $6, $7, $8, $9, $10,
-                 $11, $12, $13, $14)
+                 $11, $12, $13, $14, $15, $16)
          RETURNING id, code",
     )
     .bind(pg_types::new_v7())
@@ -5098,6 +5163,8 @@ async fn create_rail_inner(
     .bind(refund_window_days.map(|value| i32::try_from(value).unwrap_or(0)))
     .bind(instructions_ar.as_deref())
     .bind(instructions_en.as_deref())
+    .bind(!active)
+    .bind(metadata)
     .fetch_one(&state.pools.main)
     .await
     .map_err(db)?;
@@ -5694,6 +5761,9 @@ async fn create_route_inner(
             "maxAmount",
             "dailyCapAmount",
             "scope",
+            "environment",
+            "active",
+            "limitCurrency",
         ],
         &[],
     )?;
@@ -5720,14 +5790,38 @@ async fn create_route_inner(
     };
     let max_amount = opt_amount(map, "maxAmount")?;
     let daily_cap_amount = opt_amount(map, "dailyCapAmount")?;
-    let scope = opt_record(map, "scope", 64)?.unwrap_or_default();
+    let mut scope = opt_record(map, "scope", 64)?.unwrap_or_default();
+    // Neither environment nor the limit currency has a dedicated column; keep both in the route's
+    // scope document so the console can display them without a migration.
+    if let Some(environment) = opt_enum(map, "environment", &["sandbox", "test", "uat", "live"])? {
+        scope.insert("environment".to_owned(), Value::String(environment));
+    }
+    if let Some(currency) = opt_str(map, "limitCurrency", 3, 3)? {
+        if !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Err(invalid(
+                &["limitCurrency"],
+                "invalid_string",
+                "Currency must be a three-letter ISO code",
+            ));
+        }
+        scope.insert(
+            "limitCurrency".to_owned(),
+            Value::String(currency.to_uppercase()),
+        );
+    }
+    let status = if opt_bool(map, "active")?.unwrap_or(true) {
+        "ACTIVE"
+    } else {
+        // `RouteStatus` has no BLOCKED member; PAUSED is the reversible non-routing state.
+        "PAUSED"
+    };
     let row = sqlx::query(
         "INSERT INTO rail_routes (id, created_at, updated_at, rail_id, gateway_id,
                                   credential_policy, priority, routing_strategy, weight, cost_model,
                                   mismatch_policy, min_amount, max_amount, daily_cap_amount, status,
                                   health_state, scope)
          VALUES ($1, now(), now(), $2::uuid, $3::uuid, $4::\"CredentialPolicy\", $5, $6::\"RoutingStrategy\",
-                 $7, $8, $9, $10, $11, $12, 'ACTIVE', 'HEALTHY', $13)
+                 $7, $8, $9, $10, $11, $12, $13::\"RouteStatus\", 'HEALTHY', $14)
          RETURNING id, status::text AS status",
     )
     .bind(pg_types::new_v7())
@@ -5742,6 +5836,7 @@ async fn create_route_inner(
     .bind(min_amount)
     .bind(max_amount)
     .bind(daily_cap_amount)
+    .bind(status)
     .bind(Value::Object(scope))
     .fetch_one(&state.pools.main)
     .await
@@ -6715,6 +6810,7 @@ fn credential_executor_options() -> StepExecutorOptions {
         default_timeout_ms: 15_000,
         egress_policy: None,
         resolver: None,
+        sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
     }
 }
 
@@ -7779,6 +7875,7 @@ async fn create_commission_profile_inner(
             "feeBearerDefault",
             "roundingMode",
             "effectiveFrom",
+            "proposeApproval",
             "checklist",
         ],
         &[],
@@ -7836,6 +7933,49 @@ async fn create_commission_profile_inner(
             "AUTHORITY_CONFIRMED",
         ],
     );
+    if opt_bool(map, "proposeApproval")?.unwrap_or(false) {
+        let actor = AuditActor::from_request(principal, request)?;
+        let id = pg_types::new_v7();
+        let now = Utc::now();
+        let mut connection = state.pools.main.acquire().await.map_err(db)?;
+        let approval_id = create_approval_on(
+            &mut connection,
+            actor.id,
+            "COMMISSION_PROFILE",
+            &id.to_string(),
+            json!({
+                "kind": "CREATE",
+                "merchantId": merchant_id.clone(),
+                "applicationId": application_id.clone(),
+                "railCode": rail_code.clone(),
+                "calcType": calc_type.clone(),
+                "flatFee": flat_fee.to_string(),
+                "percentageRate": percentage_rate.to_string(),
+                "tiersJson": tiers.clone(),
+                "minFee": min_fee.to_string(),
+                "maxFee": max_fee.map(|value| value.to_string()),
+                "feeBearerDefault": fee_bearer.clone(),
+                "roundingMode": rounding_mode.clone(),
+                "effectiveFrom": effective_from.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "checklist": checklist.clone(),
+            }),
+            None,
+            "STANDARD",
+            None,
+            Some(now + Duration::days(7)),
+            "PENDING_REVIEW",
+        )
+        .await?;
+        return Ok(common::json_response(
+            StatusCode::ACCEPTED,
+            &json!({
+                "pendingApproval": true,
+                "status": "PENDING_REVIEW",
+                "approvalRequestId": approval_id.to_string(),
+                "id": id.to_string(),
+            }),
+        ));
+    }
     let id = pg_types::new_v7();
     let row = sqlx::query(
         "INSERT INTO commission_profiles (id, created_at, updated_at, merchant_id, application_id,
@@ -8013,6 +8153,7 @@ async fn create_velocity_rule_inner(
             "maxCount",
             "maxAmount",
             "action",
+            "proposeApproval",
             "checklist",
         ],
         &[],
@@ -8044,6 +8185,43 @@ async fn create_velocity_rule_inner(
             "AUTHORITY_CONFIRMED",
         ],
     );
+    if opt_bool(map, "proposeApproval")?.unwrap_or(false) {
+        let actor = AuditActor::from_request(principal, request)?;
+        let id = pg_types::new_v7();
+        let now = Utc::now();
+        let mut connection = state.pools.main.acquire().await.map_err(db)?;
+        let approval_id = create_approval_on(
+            &mut connection,
+            actor.id,
+            "VELOCITY_RULE",
+            &id.to_string(),
+            json!({
+                "kind": "CREATE",
+                "ruleAction": action.clone(),
+                "scopeType": scope_type.clone(),
+                "scopeValue": scope_value.clone(),
+                "windowSeconds": window_seconds,
+                "maxCount": max_count,
+                "maxAmount": max_amount.map(|value| value.to_string()),
+                "checklist": checklist.clone(),
+            }),
+            None,
+            "STANDARD",
+            None,
+            Some(now + Duration::days(7)),
+            "PENDING_REVIEW",
+        )
+        .await?;
+        return Ok(common::json_response(
+            StatusCode::ACCEPTED,
+            &json!({
+                "pendingApproval": true,
+                "status": "PENDING_REVIEW",
+                "approvalRequestId": approval_id.to_string(),
+                "id": id.to_string(),
+            }),
+        ));
+    }
     let id = pg_types::new_v7();
     let row = sqlx::query(
         "INSERT INTO velocity_rules (id, created_at, updated_at, scope_type, scope_value,

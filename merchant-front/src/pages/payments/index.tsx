@@ -13,20 +13,50 @@ import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import {StatusBadge, type BadgeTone} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
+
+/**
+ * The merchant attempt DTO (`merchantAttemptListSelect`). Core returns
+ * `railCode` / `amount` / `commission` / `net` / `customerLabel` / `confirmedAt`;
+ * the older column names stay accepted so a partially upgraded edge cannot
+ * render `undefined` in the table.
+ */
 type Payment = {
-    id: string;
-    reference: string;
-    railCode: string;
-    status: string;
-    amount: string;
-    currency: string;
-    commission: string;
-    net: string;
-    applicationId: string;
-    customerLabel: string | null;
-    createdAt: string;
-    confirmedAt: string | null;
+    id?: string | null;
+    reference?: string | null;
+    railCode?: string | null;
+    railId?: string | null;
+    status?: string | null;
+    amount?: string | null;
+    totalChargedAmount?: string | null;
+    requestedAmount?: string | null;
+    currency?: string | null;
+    commission?: string | null;
+    platformCommissionAmount?: string | null;
+    net?: string | null;
+    netMerchantAmount?: string | null;
+    applicationId?: string | null;
+    customerLabel?: string | null;
+    createdAt?: string | null;
+    confirmedAt?: string | null;
 };
+
+const textOrDash = (value: unknown): string =>
+    typeof value === "string" && value.trim().length > 0 ? value : "—";
+
+const firstText = (...values: unknown[]): string | null => {
+    for (const value of values) {
+        if (typeof value === "string" && value.trim().length > 0) {
+            return value;
+        }
+    }
+    return null;
+};
+
+const PaymentReference = ({ row }: { row: Payment }) =>
+    row.reference ? <MonoRef value={row.reference} truncate={18} /> : <>—</>;
+
+const ApplicationReference = ({ row }: { row: Payment }) =>
+    row.applicationId ? <MonoRef value={row.applicationId} truncate={14} /> : <>—</>;
 
 const PaymentsPage = dc(() => {
     const { t } = useLocale();
@@ -76,44 +106,58 @@ const PaymentsPage = dc(() => {
         {
             key: "reference",
             label: "Reference",
-            Value: ({ row }: { row: Payment }) => <MonoRef value={row.reference} truncate={18} />,
+            Value: PaymentReference,
         },
-        { key: "railCode", label: "Rail Code", value: (row) => row.railCode },
+        { key: "railCode", label: "Rail Code", value: (row) => textOrDash(firstText(row.railCode, row.railId)) },
         {
             key: "status",
             label: "Status",
             Value: ({ row }: { row: Payment }) => (
-                <StatusBadge status={row.status} toneOverride={statusTone(row.status)} />
+                <StatusBadge status={textOrDash(row.status)} toneOverride={statusTone(row.status ?? "")} />
             ),
         },
         {
             key: "amount",
             label: "Amount",
             Value: ({ row }: { row: Payment }) => (
-                <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" />
+                <MoneyDisplay
+                    amount={firstText(row.amount, row.totalChargedAmount, row.requestedAmount)}
+                    currency={row.currency ?? "LYD"}
+                    size="sm"
+                />
             ),
         },
         {
             key: "commission",
             label: "Commission",
             Value: ({ row }: { row: Payment }) => (
-                <MoneyDisplay amount={row.commission} currency={row.currency} size="sm" />
+                <MoneyDisplay
+                    amount={firstText(row.commission, row.platformCommissionAmount)}
+                    currency={row.currency ?? "LYD"}
+                    size="sm"
+                />
             ),
         },
         {
             key: "net",
             label: "Net",
             Value: ({ row }: { row: Payment }) => (
-                <MoneyDisplay amount={row.net} currency={row.currency} size="sm" colorSign />
+                <MoneyDisplay
+                    amount={firstText(row.net, row.netMerchantAmount)}
+                    currency={row.currency ?? "LYD"}
+                    size="sm"
+                    colorSign
+                />
             ),
         },
+        { key: "customerLabel", label: "Customer", value: (row) => textOrDash(row.customerLabel) },
         {
             key: "applicationId",
             label: "Application",
-            Value: ({ row }: { row: Payment }) => <MonoRef value={row.applicationId} truncate={14} />,
+            Value: ApplicationReference,
         },
-        { key: "createdAt", label: "Created At", value: (row) => row.createdAt },
-        { key: "confirmedAt", label: "Payment Complete", value: (row) => row.confirmedAt ?? "-" },
+        { key: "createdAt", label: "Created At", value: (row) => textOrDash(row.createdAt) },
+        { key: "confirmedAt", label: "Payment Complete", value: (row) => textOrDash(row.confirmedAt) },
     ];
 
     return () => (

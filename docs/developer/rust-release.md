@@ -61,7 +61,7 @@ Given tag `v2026.11.30` on commit `abc1234def56` (`release_id = 2026.11.30-abc12
 | `pg-release-<release_id>.tar.zst` | Deterministic archive: `bin/core-rs`, `bin/admin-edge`, `bin/merchant-edge`, `bin/checkout-edge`, `bin/fake-rails-rs`, `bin/backup-daemon-rs`, `bin/object-storage-daemon-rs`, `bin/pgctl`, `bin/wal-fetch`, `manifest.json`, `sbom.json`. |
 | `pg-release-<release_id>.tar.zst.sha256` | Single-line SHA-256 sidecar written by `pgctl release build` (consumed by `pgctl deploy`). |
 | `pg-release-<release_id>.tar.zst.minisig` | minisign signature of the archive. |
-| `manifest.json` | Version, commit, target, schema bounds, and SHA-256/size/mode of every file in the archive. |
+| `manifest.json` | Version, commit, target, schema bounds, and SHA-256/size/mode of every file in the archive. The current workspace schema is **v48** (`pg_db::REQUIRED_SCHEMA_VERSION`); a deploy refuses a database outside `[schema_min, schema_max]`. |
 | `sbom-<release_id>.inventory.json` | Deterministic dependency inventory from `cargo metadata --locked`: every package, version, checksum, licence, source, `Cargo.lock` SHA-256 and workspace members. |
 | `SHA256SUMS` | SHA-256 of the archive, its `.sha256`, `manifest.json` and the inventory. |
 | `SHA256SUMS.minisig` | minisign signature of `SHA256SUMS`. |
@@ -141,7 +141,8 @@ minisign -Vm pg-release/pg-release-2026.11.30-<commit>.tar.zst \
    creates the GitHub release with the files above.
 4. On each host, download the release, run `scripts/release/verify.sh`, unpack to
    `/opt/pg/releases/<release_id>/`, and only then switch `/opt/pg/current` and restart the services
-   (the deploy steps are `pgctl deploy` / the TS engine, not this workflow).
+   (the deployed release is switched by `pgctl deploy --config pgctl.toml --archive <archive> --execute`
+   on the target host; this workflow builds and signs it).
 5. For an existing tag (for example after fixing workflow-only infrastructure), use
    **Actions → Release → Run workflow**, enter the tag, and leave `publish` on. To build and verify
    without publishing, set `publish: false`.

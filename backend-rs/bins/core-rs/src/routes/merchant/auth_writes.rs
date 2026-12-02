@@ -66,7 +66,7 @@ use pg_domain_auth::mfa::{
     MFA_LOCK_COOLDOWN_SECONDS, MFA_MAX_ATTEMPTS, MFA_MAX_ISSUES_PER_WINDOW, MFA_TTL_SECONDS,
 };
 use pg_domain_auth::throttle::assert_not_throttled;
-use pg_domain_auth::{sign_session, Channel, Principal, SessionClaims};
+use pg_domain_auth::{Channel, Principal, SessionClaims};
 use pg_http::limits::MAX_JSON_BODY_BYTES_DEFAULT;
 use pg_http::{
     ApiError, Authn, BodyRule, Channel as HttpChannel, Policy, RateClass as HttpRateClass,
@@ -1704,7 +1704,15 @@ pub(crate) fn vault() -> &'static Vault<EnvironmentKeyResolver> {
     VAULT.get_or_init(|| {
         let env = pg_config::Env::load_default().unwrap_or_else(|_| pg_config::Env::process());
         let mut map = BTreeMap::new();
-        for key in ["KMS_KEYS_JSON", "KMS_MASTER_KEY"] {
+        for key in [
+            "KMS_KEYS_JSON",
+            "KMS_MASTER_KEY",
+            // Vault v2 (E-SEC-03): without these the resolver stays on v1 writes while the rest
+            // of the process may write v2, which breaks dual-read for the MFA/notification paths.
+            pg_crypto::vault::VAULT_V2_WRITE_ENABLED_ENV,
+            pg_crypto::vault::VAULT_V2_ACTIVE_VERSIONS_ENV,
+            pg_crypto::vault::VAULT_V2_BOUND_AAD_ENABLED_ENV,
+        ] {
             if let Some(secret) = env.get_secret(key) {
                 map.insert(key.to_owned(), secret.expose().to_owned());
             }
@@ -1716,6 +1724,35 @@ pub(crate) fn vault() -> &'static Vault<EnvironmentKeyResolver> {
 fn seal_secret(plaintext: &str, key_id: &str) -> Result<String, ApiError> {
     vault()
         .encrypt_secret(plaintext, key_id)
+        .map_err(|_| ApiError::server_error())
+}
+
+/// Seal one notification column with row-bound AAD when the deployment opted in
+/// (`VAULT_V2_BOUND_AAD_ENABLED`), otherwise with the historical unbound write.
+///
+/// Enabling the flag requires every reader of `notifications.address_ciphertext` and
+/// `notifications.payload_json.codeCiphertext` to decrypt with
+/// `VaultAadContext::new("notifications", <column>, <notification id>)`; the outbox worker currently
+/// reads with `decrypt_secret` (unbound), which is why the flag defaults to false.
+fn seal_notification_secret(
+    plaintext: &str,
+    key_id: &str,
+    notification_id: Uuid,
+    column: &str,
+) -> Result<String, ApiError> {
+    let vault = vault();
+    if !vault.bound_aad_enabled() {
+        return vault
+            .encrypt_secret(plaintext, key_id)
+            .map_err(|_| ApiError::server_error());
+    }
+    let row_id = notification_id.to_string();
+    vault
+        .encrypt_secret_bound(
+            plaintext,
+            key_id,
+            pg_crypto::VaultAadContext::new("notifications", column, &row_id),
+        )
         .map_err(|_| ApiError::server_error())
 }
 
@@ -1755,6 +1792,7 @@ pub(crate) struct AuthUser {
     pub(crate) is_maker: bool,
     pub(crate) is_checker: bool,
     pub(crate) mfa_required: bool,
+    pub(crate) sessions_invalid_before: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The session columns, optionally qualified with a table alias.
@@ -1768,7 +1806,7 @@ fn user_columns(alias: &str) -> String {
         "{prefix}id, {prefix}email, {prefix}phone, {prefix}status::text AS status, \
          {prefix}role::text AS role, {prefix}merchant_id, {prefix}password_hash, \
          {prefix}authorities_map, {prefix}app_scope_ids, {prefix}is_maker, {prefix}is_checker, \
-         {prefix}mfa_required"
+         {prefix}mfa_required, {prefix}sessions_invalid_before"
     )
 }
 
@@ -1809,6 +1847,9 @@ fn user_from_row(row: &sqlx::postgres::PgRow) -> Result<AuthUser, ApiError> {
             .map_err(crate::routes::common::database_error)?,
         mfa_required: row
             .try_get("mfa_required")
+            .map_err(crate::routes::common::database_error)?,
+        sessions_invalid_before: row
+            .try_get("sessions_invalid_before")
             .map_err(crate::routes::common::database_error)?,
     })
 }
@@ -2169,9 +2210,23 @@ async fn issue_mfa_challenge(
     .await
     .map_err(crate::routes::common::database_error)?;
 
-    let sealed_code = seal_secret(&code, MFA_CODE_VAULT_KEY_ID)?;
     for (channel, address, masked) in &input.deliveries {
-        let sealed_address = seal_secret(address, MFA_ADDRESS_VAULT_KEY_ID)?;
+        // The notification row id is generated first so the ciphertext can be bound to it when
+        // `VAULT_V2_BOUND_AAD_ENABLED` is on (E-SEC-03). With the flag off this is byte-identical
+        // to the historical v1 write.
+        let notification_id = pg_types::new_v7();
+        let sealed_code = seal_notification_secret(
+            &code,
+            MFA_CODE_VAULT_KEY_ID,
+            notification_id,
+            "payload_json.codeCiphertext",
+        )?;
+        let sealed_address = seal_notification_secret(
+            address,
+            MFA_ADDRESS_VAULT_KEY_ID,
+            notification_id,
+            "address_ciphertext",
+        )?;
         sqlx::query(
             "INSERT INTO notifications
                (id, created_at, updated_at, event_id, recipient_user_id, template_code, channel, lang,
@@ -2179,7 +2234,7 @@ async fn issue_mfa_challenge(
              VALUES ($1, $2, $2, $3, $4, $5, $6::\"NotificationChannel\", 'EN'::\"NotificationLang\",
                      $7::jsonb, $8, $9, 'QUEUED'::\"NotificationStatus\", 0)",
         )
-        .bind(pg_types::new_v7())
+        .bind(notification_id)
         .bind(now.naive_utc())
         .bind(format!(
             "auth:{purpose}:{challenge_id}:{}",
@@ -2630,7 +2685,7 @@ pub(crate) async fn reset_password_with_code(
     Ok(user.id)
 }
 
-async fn queue_password_changed_notice(
+pub(crate) async fn queue_password_changed_notice(
     connection: &mut PgConnection,
     pool: &PgPool,
     user: &AuthUser,
@@ -2662,7 +2717,13 @@ async fn queue_password_changed_notice(
         if address.is_empty() {
             continue;
         }
-        let sealed = seal_secret(&address, NOTIFICATION_ADDRESS_VAULT_KEY_ID)?;
+        let notification_id = pg_types::new_v7();
+        let sealed = seal_notification_secret(
+            &address,
+            NOTIFICATION_ADDRESS_VAULT_KEY_ID,
+            notification_id,
+            "address_ciphertext",
+        )?;
         let event_id = format!(
             "notice:password-changed:{}:{}:{channel_str}",
             user.id,
@@ -2677,7 +2738,7 @@ async fn queue_password_changed_notice(
                      'EN'::\"NotificationLang\", $7::jsonb, $8, $9, 'QUEUED'::\"NotificationStatus\", 0)
              ON CONFLICT (event_id) DO NOTHING",
         )
-        .bind(pg_types::new_v7())
+        .bind(notification_id)
         .bind(now.naive_utc())
         .bind(event_id.chars().take(191).collect::<String>())
         .bind(user.id)
@@ -2739,14 +2800,6 @@ pub(crate) fn app_scope_ids_from_value(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-fn master_key(state: &AppState) -> Result<&str, ApiError> {
-    state
-        .config
-        .master_key
-        .as_deref()
-        .ok_or_else(ApiError::server_error)
-}
-
 fn sign_channel_session(
     state: &AppState,
     user: &AuthUser,
@@ -2763,7 +2816,11 @@ fn sign_channel_session(
     let claims = claims
         .with_channel(channel)
         .map_err(|_| ApiError::server_error())?;
-    sign_session(&claims, master_key(state)?).map_err(|_| ApiError::server_error())
+    // E-SEC-01: EdDSA when this process has published its key, HS256 on the flag-off posture.
+    state
+        .auth
+        .sign_session(&claims)
+        .map_err(|_| ApiError::server_error())
 }
 
 /// `buildSession` for the merchant channel.
@@ -2956,8 +3013,82 @@ pub(crate) fn build_admin_session(
     }))
 }
 
-/* ------------------------------------------------------------------ audit */
+/* ----------------------------------------------------------- refresh tokens */
 
+/// Issue a merchant session and, when refresh rotation is enabled, its first refresh token
+/// (`E-SEC-02`).
+///
+/// The signing key is published before the first token is minted so an EdDSA session never exists
+/// without a verifiable public JWK.
+pub(crate) async fn issue_merchant_session(
+    state: &AppState,
+    user: &AuthUser,
+    mfa_completed: bool,
+) -> Result<Value, ApiError> {
+    state.auth.initialize_session_signing().await?;
+    let session = build_merchant_session(state, user, mfa_completed)?;
+    attach_refresh_token(state, user, session, mfa_completed).await
+}
+
+/// Staff counterpart of [`issue_merchant_session`].
+///
+/// The admin login handler currently calls [`build_admin_session`] directly; changing those two
+/// call sites (`admin_writes/users.rs`) to this helper is the only step needed for the admin login
+/// response to return a refresh token. Until then the admin portal bootstraps a family through
+/// `POST /internal/admin/auth/refresh` with its session bearer token.
+pub(crate) async fn issue_admin_session(
+    state: &AppState,
+    user: &AuthUser,
+    mfa_completed: bool,
+) -> Result<Value, ApiError> {
+    state.auth.initialize_session_signing().await?;
+    let session = build_admin_session(state, user, mfa_completed)?;
+    attach_refresh_token(state, user, session, mfa_completed).await
+}
+
+/// Start a refresh-token family and append its opaque token to a session response.
+///
+/// Only the SHA-256 digest is stored (`refresh_token_families.active_token_id`), so a database
+/// reader never holds a usable refresh credential. `device_hash` stays `NULL` because the session
+/// JWT does not carry a device fingerprint yet; [`pg_domain_auth::RefreshFamilyState`] enforces the
+/// binding as soon as one is recorded.
+pub(crate) async fn attach_refresh_token(
+    state: &AppState,
+    user: &AuthUser,
+    mut session: Value,
+    mfa_completed: bool,
+) -> Result<Value, ApiError> {
+    if !state.auth.refresh_tokens_enabled() {
+        return Ok(session);
+    }
+    let ttl = state.auth.refresh_ttl_seconds();
+    let now = Utc::now();
+    let family_id = pg_types::new_v7();
+    let token = pg_domain_auth::generate_refresh_token(&family_id.to_string());
+    let token_hash = pg_domain_auth::hash_refresh_token(&token);
+    sqlx::query(
+        "INSERT INTO refresh_token_families
+           (id, user_id, active_token_id, retired_token_ids, device_hash, revoked,
+            expires_at, created_at, updated_at, mfa_completed)
+         VALUES ($1, $2, $3, '[]'::jsonb, NULL, FALSE, $4, $5, $5, $6)",
+    )
+    .bind(family_id)
+    .bind(user.id)
+    .bind(token_hash)
+    .bind((now + Duration::seconds(ttl)).naive_utc())
+    .bind(now.naive_utc())
+    .bind(mfa_completed)
+    .execute(&state.pools.main)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    if let Value::Object(map) = &mut session {
+        map.insert("refreshToken".to_owned(), Value::String(token));
+        map.insert("refreshTokenExpiresInSeconds".to_owned(), json!(ttl));
+    }
+    Ok(session)
+}
+
+/* ------------------------------------------------------------------ audit */
 /// A one-statement audit write outside a transaction (`writeAudit(client, ...)`).
 pub(crate) async fn audit_standalone(
     state: &AppState,
@@ -3561,7 +3692,7 @@ async fn login(
         .await?;
         return Ok(issued.to_json());
     }
-    build_merchant_session(state, &user, false)
+    issue_merchant_session(state, &user, false).await
 }
 
 /// The `findFirst` of both login handlers.
@@ -4111,7 +4242,7 @@ async fn google_exchange(state: &AppState, body: Option<Value>) -> Result<Value,
             "Verify your email address before signing in",
         ));
     }
-    build_merchant_session(state, &user, true)
+    issue_merchant_session(state, &user, true).await
 }
 
 fn email_verify_handler<'a>(
@@ -4386,7 +4517,7 @@ async fn mfa_verify(
         .filter(|user| user.status == "ACTIVE")
         .filter(|user| user.merchant_id.is_some() && user.role.starts_with("MERCHANT_"))
         .ok_or_else(|| ApiError::new(403, "ACCOUNT_NOT_ACTIVE", "The account is not active"))?;
-    build_merchant_session(state, &user, true)
+    issue_merchant_session(state, &user, true).await
 }
 
 fn mfa_resend_handler<'a>(
@@ -4585,8 +4716,19 @@ pub(crate) async fn issue_staff_invitation(
     .execute(&mut *connection)
     .await
     .map_err(crate::routes::common::database_error)?;
-    let sealed_token = seal_secret(&token, STAFF_INVITATION_VAULT_KEY_ID)?;
-    let sealed_address = seal_secret(email, NOTIFICATION_ADDRESS_VAULT_KEY_ID)?;
+    let notification_id = pg_types::new_v7();
+    let sealed_token = seal_notification_secret(
+        &token,
+        STAFF_INVITATION_VAULT_KEY_ID,
+        notification_id,
+        "payload_json.tokenCiphertext",
+    )?;
+    let sealed_address = seal_notification_secret(
+        email,
+        NOTIFICATION_ADDRESS_VAULT_KEY_ID,
+        notification_id,
+        "address_ciphertext",
+    )?;
     let event_id = format!(
         "staff-invitation:{user_id}:{}",
         hex_lower(&random_bytes()[..8])
@@ -4598,7 +4740,7 @@ pub(crate) async fn issue_staff_invitation(
          VALUES ($1, $2, $2, $3, $4, 'STAFF_INVITATION', 'EMAIL'::\"NotificationChannel\",
                  'EN'::\"NotificationLang\", $5::jsonb, $6, $7, 'QUEUED'::\"NotificationStatus\", 0)",
     )
-    .bind(pg_types::new_v7())
+    .bind(notification_id)
     .bind(now.naive_utc())
     .bind(&event_id)
     .bind(user_id)

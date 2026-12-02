@@ -41,18 +41,20 @@ pub use gateway_health::{
     DEFAULT_SAMPLE_BUCKET_SECONDS, POLICY_CACHE_MS, ROUTE_HEALTH_POLICY_KEY,
 };
 pub use ledger::{
-    apply_shard_width, decide_shard_width, ensure_account_shards, invariant_drift_notes, js_number,
-    ApplyShardWidthInput, ApplyShardWidthResult, LedgerInvariantConfig, LedgerInvariantWorker,
-    LedgerShardScalerConfig, LedgerShardScalerWorker, ScalerAction, ScalerDecision, ScalerInput,
-    ScalerPolicy, ScalerState, DEFAULT_ALPHA, DEFAULT_CONSECUTIVE, DEFAULT_COOLDOWN_MS,
-    DEFAULT_INVARIANT_INTERVAL_MS, DEFAULT_MAX_STEP, DEFAULT_MAX_WIDTH, DEFAULT_SCALER_INTERVAL_MS,
-    DEFAULT_SHARD_VERIFY_BATCH, DEFAULT_UP_LINES_PER_SEC, INVARIANT_CASE_SUBJECT,
+    aggregate_daily_balance_deltas, apply_entry_to_daily_balances, apply_shard_width,
+    decide_shard_width, ensure_account_shards, invariant_drift_notes, js_number,
+    ApplyShardWidthInput, ApplyShardWidthResult, DailyBalanceDelta, LedgerInvariantConfig,
+    LedgerInvariantWorker, LedgerShardScalerConfig, LedgerShardScalerWorker, ScalerAction,
+    ScalerDecision, ScalerInput, ScalerPolicy, ScalerState, DEFAULT_ALPHA, DEFAULT_CONSECUTIVE,
+    DEFAULT_COOLDOWN_MS, DEFAULT_INVARIANT_INTERVAL_MS, DEFAULT_MAX_STEP, DEFAULT_MAX_WIDTH,
+    DEFAULT_SCALER_INTERVAL_MS, DEFAULT_SHARD_VERIFY_BATCH, DEFAULT_UP_LINES_PER_SEC,
+    INVARIANT_CASE_SUBJECT,
 };
 pub use object_storage::{
     base64_standard, classify_scan, contains_active_content, infected_signature,
     parse_storage_status, DekRewrapper, HolderType, ObjectStorageMaintenanceWorker,
-    ObjectStorageWorkerConfig, RewrappedDek, ScanVerdict, ACTIVE_CONTENT_SIGNATURE, EICAR_MARKER,
-    MAX_BATCH,
+    ObjectStorageWorkerConfig, Pgos1DekRewrapper, RewrappedDek, ScanVerdict,
+    ACTIVE_CONTENT_SIGNATURE, EICAR_MARKER, MAX_BATCH,
 };
 
 /// The stable worker names, in the order the runtime registers them.

@@ -74,6 +74,19 @@ const overview = {
   localCatalog: { backups: [], drills: [] },
 };
 
+const confirmSafeguardIfShown = async (page: import("@playwright/test").Page) => {
+  const dialog = page.getByRole("dialog").filter({ hasText: "Safety check before you continue" });
+  try {
+    await dialog.waitFor({ state: "visible", timeout: 1500 });
+  } catch {
+    return;
+  }
+  for (const checkbox of await dialog.getByRole("checkbox").all()) {
+    await checkbox.check();
+  }
+  await dialog.getByRole("button", { name: "Continue" }).click();
+};
+
 test.beforeEach(async ({ page }) => {
   await seedSession(page, ADMIN_KEY, adminSession);
 });
@@ -124,6 +137,7 @@ test("triggers a backup with the selected target and kind", async ({ page }) => 
     await dialog.getByRole("checkbox", { name: label }).check();
   }
   await dialog.getByRole("button", { name: /run backup/i }).click();
+  await confirmSafeguardIfShown(page);
   // "every target, full" is the heaviest combination: the page asks for a second confirmation before it sends anything.
   await expect(page.getByText(/can load production databases/i)).toBeVisible();
   await page.getByRole("alertdialog").getByRole("button", { name: /run backup now/i }).click();

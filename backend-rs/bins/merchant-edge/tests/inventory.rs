@@ -56,6 +56,22 @@ const EVOLUTION_ROUTE_ADDITIONS: &[(&str, &str)] = &[
     ("GET", "/api/v1/external/events"),
     ("GET", "/api/v1/external/events/schema"),
     ("GET", "/api/v1/external/openapi.json"),
+    ("POST", "/api/v1/external/payments/:reference/refund"),
+    ("GET", "/api/v1/external/webhooks/endpoints"),
+    ("POST", "/api/v1/external/webhooks/endpoints"),
+    ("PATCH", "/api/v1/external/webhooks/endpoints/:id"),
+    ("DELETE", "/api/v1/external/webhooks/endpoints/:id"),
+    ("POST", "/api/v1/external/webhooks/deliveries/:id/redeliver"),
+    ("GET", "/api/v1/external/reports/catalog"),
+    ("POST", "/api/v1/external/reports/:code/execute"),
+    (
+        "GET",
+        "/api/v1/external/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+    ),
+    // Security workstream: refresh-token rotation for the merchant portal.
+    ("POST", "/api/v1/merchant/auth/refresh"),
+    // Merchant UI workstream: cashier cancel of the screen's pending attempt.
+    ("POST", "/api/v1/merchant/pos/screens/:screenCode/cancel"),
 ];
 
 #[test]
@@ -102,7 +118,7 @@ fn the_table_only_adds_the_documented_sandbox_wildcard() {
 #[test]
 fn the_inventory_has_the_documented_merchant_route_count() {
     // 105 API routes + `/health`. The `/sandbox` catch-all is not enumerable by the AST tool.
-    // + 7 Evolution routes added post-TS-retirement.
+    // + 18 Evolution/system-finalization routes added post-TS-retirement.
     assert_eq!(inventory().len(), 106);
     assert_eq!(ROUTES.len(), 107 + EVOLUTION_ROUTE_ADDITIONS.len());
 }

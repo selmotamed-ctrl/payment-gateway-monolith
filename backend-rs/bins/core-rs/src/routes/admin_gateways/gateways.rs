@@ -522,3 +522,92 @@ async fn gateway_versions(state: &AppState, request: &HttpRequest) -> Result<Val
     }
     Ok(object(vec![("versions", Value::Array(versions))]))
 }
+
+get_json!(wire_logs, gateway_wire_logs);
+async fn gateway_wire_logs(state: &AppState, request: &HttpRequest) -> Result<Value, ApiError> {
+    let id = uuid_param(request, "id", 1)?;
+    let q = super::super::admin_commerce::common::parse_query(request.query_string());
+    let limit = q
+        .get("limit")
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let cursor_ts = q
+        .get("cursor")
+        .and_then(Value::as_str)
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+    let rows = sqlx::query(
+        "SELECT id, attempt_id, gateway_id, route_id, phase, method, url,
+                request_headers_json, response_status, response_body_redacted,
+                latency_ms, error_code, created_at
+           FROM gateway_wire_logs
+          WHERE gateway_id = $1
+            AND ($2::timestamptz IS NULL OR created_at < $2)
+          ORDER BY created_at DESC
+          LIMIT $3",
+    )
+    .bind(id)
+    .bind(cursor_ts)
+    .bind(limit)
+    .fetch_all(&state.pools.main)
+    .await
+    .map_err(common::database_error)?;
+    let next_cursor = (rows.len() as i64 == limit)
+        .then(|| {
+            rows.last().map(|r| {
+                r.get::<chrono::DateTime<chrono::Utc>, _>("created_at")
+                    .to_rfc3339()
+            })
+        })
+        .flatten();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let created: chrono::DateTime<chrono::Utc> = row.get("created_at");
+        items.push(object(vec![
+            ("id", Value::String(col_uuid(row, "id")?)),
+            (
+                "attemptId",
+                col_opt_uuid(row, "attempt_id")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "gatewayId",
+                col_opt_uuid(row, "gateway_id")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "routeId",
+                col_opt_uuid(row, "route_id")?.map_or(Value::Null, Value::String),
+            ),
+            ("phase", Value::String(col_text(row, "phase")?)),
+            ("method", Value::String(col_text(row, "method")?)),
+            ("url", Value::String(col_text(row, "url")?)),
+            (
+                "requestHeadersJson",
+                row.get::<Value, _>("request_headers_json"),
+            ),
+            (
+                "responseStatus",
+                row.get::<Option<i32>, _>("response_status")
+                    .map_or(Value::Null, Value::from),
+            ),
+            (
+                "responseBodyRedacted",
+                col_opt_text(row, "response_body_redacted")?.map_or(Value::Null, Value::String),
+            ),
+            (
+                "latencyMs",
+                row.get::<Option<i32>, _>("latency_ms")
+                    .map_or(Value::Null, Value::from),
+            ),
+            (
+                "errorCode",
+                col_opt_text(row, "error_code")?.map_or(Value::Null, Value::String),
+            ),
+            ("createdAt", Value::String(created.to_rfc3339())),
+        ]));
+    }
+    Ok(object(vec![
+        ("items", Value::Array(items)),
+        ("nextCursor", next_cursor.map_or(Value::Null, Value::String)),
+    ]))
+}

@@ -135,6 +135,60 @@ pub fn external_api_openapi_v31() -> Value {
                     "summary": "Published JSON Schemas for merchant event payloads",
                     "responses": { "200": { "description": "Event payload schema catalogue" } }
                 }
+            },
+            "/api/v1/external/payments/{reference}/refund": {
+                "post": {
+                    "summary": "Request a refund for a settled payment",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "200": { "description": "Refund adjustment queued for approval" } }
+                }
+            },
+            "/api/v1/external/webhooks/endpoints": {
+                "get": {
+                    "summary": "List webhook endpoints",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "200": { "description": "Webhook endpoints" } }
+                },
+                "post": {
+                    "summary": "Create a webhook endpoint",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "201": { "description": "Created webhook endpoint with signing secret" } }
+                }
+            },
+            "/api/v1/external/webhooks/endpoints/{id}": {
+                "delete": {
+                    "summary": "Disable/delete a webhook endpoint",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "200": { "description": "Webhook endpoint disabled" } }
+                }
+            },
+            "/api/v1/external/webhooks/deliveries/{id}/redeliver": {
+                "post": {
+                    "summary": "Queue redelivery for a webhook delivery",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "202": { "description": "Webhook delivery queued" } }
+                }
+            },
+            "/api/v1/external/reports/catalog": {
+                "get": {
+                    "summary": "List published reports accessible to the merchant",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "200": { "description": "Report catalog" } }
+                }
+            },
+            "/api/v1/external/reports/{code}/execute": {
+                "post": {
+                    "summary": "Execute a published report",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "200": { "description": "Executed report bundle" } }
+                }
+            },
+            "/api/v1/external/reports/bundles/{bundleId}/assets/{assetKey}/signed-url": {
+                "get": {
+                    "summary": "Sign a temporary download URL for a report asset",
+                    "security": [{ "ApiTokenV2": [] }],
+                    "responses": { "200": { "description": "Signed asset download URL" } }
+                }
             }
         }
     })

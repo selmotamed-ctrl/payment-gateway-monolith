@@ -111,11 +111,11 @@ pub const EXPIRY_SELECT_SQL: &str =
         settled_amount, gateway_fee_amount
    FROM payment_attempts
   WHERE expires_at IS NOT NULL
-    AND expires_at <= $1
+    AND COALESCE(grace_expires_at, expires_at) <= $1
     AND terminal_at IS NULL
     AND status IN ('CREATED', 'INITIATING', 'AWAITING_CUSTOMER', 'AUTHORIZING', 'VERIFYING')
     AND (substatus IS NULL OR substatus <> $2)
-  ORDER BY expires_at ASC
+  ORDER BY COALESCE(grace_expires_at, expires_at) ASC
   LIMIT $3
   FOR UPDATE SKIP LOCKED";
 
@@ -753,7 +753,7 @@ mod tests {
         assert!(EXPIRY_SELECT_SQL.contains("FOR UPDATE SKIP LOCKED"));
         assert!(EXPIRY_SELECT_SQL.contains("substatus <> $2"));
         assert!(EXPIRY_SELECT_SQL.contains("terminal_at IS NULL"));
-        assert!(EXPIRY_SELECT_SQL.contains("expires_at <= $1"));
+        assert!(EXPIRY_SELECT_SQL.contains("COALESCE(grace_expires_at, expires_at) <= $1"));
         for status in EXPIRABLE_STATUSES {
             assert!(EXPIRY_SELECT_SQL.contains(status));
         }

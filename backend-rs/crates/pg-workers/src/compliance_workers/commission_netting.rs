@@ -1433,6 +1433,10 @@ async fn post_netting(
     .execute(&mut *conn)
     .await
     .map_err(|error| WorkerError::Failed(format!("commission netting: {error}")))?;
+    // Same-transaction read-model projection (`E-DB-13`), exactly as the poster does.
+    pg_ledger::apply_entry_to_daily_balances(conn, entry_id)
+        .await
+        .map_err(|error| WorkerError::Failed(format!("commission netting projection: {error}")))?;
     Ok(PostOutcome {
         created: true,
         entry_id: Some(entry_id),

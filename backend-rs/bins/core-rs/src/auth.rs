@@ -29,8 +29,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use ntex::http::HeaderMap;
@@ -38,8 +38,11 @@ use ntex::web::HttpRequest;
 use ntex_tls::PeerCertDer;
 use pg_db::{AccessTokenRow, DbError};
 use pg_domain_auth::{
-    hash_access_token, is_api_token, parse_authorities, plane_mismatch_error, token_matches_plane,
-    verify_session, ApiToken, ApiTokenV2, AuthError, ExecutionPlane, Principal, SessionClaims,
+    check_session_liveness_for_claims, hash_access_token, is_api_token, parse_authorities,
+    plane_mismatch_error, session_algorithm, sign_session_eddsa, token_matches_plane,
+    verify_session, ApiToken, ApiTokenV2, AuthError, Ed25519SessionKeyPair, ExecutionPlane,
+    JsonWebKeySet, OkpJwk, Principal, SessionClaims, SessionKeyManager, SessionLifecyclePolicy,
+    SessionSigningSettings, SessionVerifier, SessionVerifyMode, VerifiedSession,
 };
 use pg_http::ApiError;
 use pg_redis::auth_state::{
@@ -47,6 +50,7 @@ use pg_redis::auth_state::{
 };
 use pg_redis::revocation::{decide, RevocationEntry};
 use redis::aio::ConnectionManager;
+use sqlx::Row as _;
 
 /// Result of authenticating one request.
 pub type AuthResult = Result<Principal, ApiError>;
@@ -184,6 +188,111 @@ impl RevocationStore {
     }
 }
 
+/// Process-wide session signing and verification runtime (`E-SEC-01`).
+///
+/// The Ed25519 private key exists only here; `session_signing_keys` holds the public JWK. The
+/// verifier cache is rebuilt from the database on boot, on an unknown `kid` and on demand, so a
+/// key rotated on another node is picked up without a restart while old keys stay published for the
+/// overlap window.
+struct SessionRuntime {
+    /// `None` keeps the HS256-only posture (the flag is off or the key failed to load).
+    manager: Option<SessionKeyManager>,
+    /// Set after the public JWK was written to `session_signing_keys` by this process.
+    registered: OnceLock<()>,
+    verifier: StdRwLock<Option<SessionVerifier>>,
+    jwks: StdRwLock<JsonWebKeySet>,
+    last_refresh: StdMutex<Option<Instant>>,
+    refresh_enabled: bool,
+    refresh_ttl_seconds: i64,
+}
+
+impl std::fmt::Debug for SessionRuntime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionRuntime")
+            .field("signing", &self.manager.is_some())
+            .field("registered", &self.registered.get().is_some())
+            .field("jwks_keys", &self.cached_jwks().keys.len())
+            .field("refresh_enabled", &self.refresh_enabled)
+            .finish()
+    }
+}
+
+impl SessionRuntime {
+    fn from_environment() -> Self {
+        // `.env`, process environment and systemd credentials, exactly like `pg_config::Env`
+        // (the process environment alone would miss a deploy's `.env` file).
+        let env = pg_config::Env::load_default().unwrap_or_else(|_| pg_config::Env::process());
+        let mut values = std::collections::BTreeMap::new();
+        for key in [
+            pg_domain_auth::SESSION_SIGNING_V2_ENABLED_ENV,
+            pg_domain_auth::SESSION_SIGNING_ED25519_SEED_ENV,
+            pg_domain_auth::SESSION_SIGNING_KEY_ID_ENV,
+            pg_domain_auth::SESSION_REFRESH_TOKENS_ENABLED_ENV,
+            pg_domain_auth::SESSION_REFRESH_TTL_SECONDS_ENV,
+        ] {
+            if let Some(value) = env.get(key) {
+                values.insert(key.to_owned(), value);
+            }
+        }
+        let settings = SessionSigningSettings::from_map(&values);
+        let manager = match settings.load_keypair() {
+            Ok(keypair) => keypair.map(SessionKeyManager::new),
+            Err(error) => {
+                // A misconfigured v2 switch never silently degrades to an ephemeral key: the
+                // process keeps HS256 (dual-accept keeps working) and the error is loud.
+                tracing::error!(
+                    code = error.code,
+                    "session signing v2 is enabled but its key could not be loaded; \
+                     sessions stay on HS256 until SESSION_SIGNING_ED25519_SEED is fixed"
+                );
+                None
+            }
+        };
+        Self {
+            manager,
+            registered: OnceLock::new(),
+            verifier: StdRwLock::new(None),
+            jwks: StdRwLock::new(JsonWebKeySet::default()),
+            last_refresh: StdMutex::new(None),
+            refresh_enabled: settings.refresh_tokens_enabled(),
+            refresh_ttl_seconds: settings.refresh_ttl_seconds(),
+        }
+    }
+
+    fn cached_jwks(&self) -> JsonWebKeySet {
+        self.jwks
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn has_verifier(&self) -> bool {
+        self.verifier
+            .read()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
+    }
+
+    fn refresh_allowed(&self) -> bool {
+        let last = *self
+            .last_refresh
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        last.is_none_or(|at| at.elapsed() >= JWKS_REFRESH_COOLDOWN)
+    }
+
+    fn mark_refreshed(&self) {
+        *self
+            .last_refresh
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(Instant::now());
+    }
+}
+
+/// Minimum spacing between database JWKS reloads triggered by an unknown `kid`.
+const JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+
 /// The authenticator of one process.
 #[derive(Clone)]
 pub struct AuthService {
@@ -192,6 +301,7 @@ pub struct AuthService {
     plane: ExecutionPlane,
     auth_state: Arc<dyn AuthStateStore>,
     revocations: RevocationStore,
+    session: Arc<SessionRuntime>,
 }
 
 impl std::fmt::Debug for AuthService {
@@ -199,6 +309,7 @@ impl std::fmt::Debug for AuthService {
         formatter
             .debug_struct("AuthService")
             .field("plane", &self.plane)
+            .field("session", &self.session)
             .finish_non_exhaustive()
     }
 }
@@ -217,13 +328,7 @@ impl AuthService {
         redis: Option<ConnectionManager>,
     ) -> Self {
         let auth_state = auth_state_for(redis);
-        Self {
-            revocations: RevocationStore::with_auth_state(pool.clone(), auth_state.clone()),
-            pool,
-            master_key,
-            plane,
-            auth_state,
-        }
+        Self::assemble(pool, master_key, plane, auth_state)
     }
 
     /// Build the authenticator over an explicit store (tests and a future composition root that
@@ -235,18 +340,195 @@ impl AuthService {
         plane: ExecutionPlane,
         auth_state: Arc<dyn AuthStateStore>,
     ) -> Self {
+        Self::assemble(pool, master_key, plane, auth_state)
+    }
+
+    fn assemble(
+        pool: sqlx::PgPool,
+        master_key: String,
+        plane: ExecutionPlane,
+        auth_state: Arc<dyn AuthStateStore>,
+    ) -> Self {
+        let session = Arc::new(SessionRuntime::from_environment());
+        // Boot registration: publish the public JWK without waiting for the first login. The
+        // process may be built from a synchronous embedder (tests), so spawning is best effort;
+        // `initialize_session_signing` performs the same idempotent write on the login paths.
+        if session.manager.is_some() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let pool = pool.clone();
+                let session = session.clone();
+                let hs256_master_key = master_key.clone();
+                handle.spawn(async move {
+                    if let Err(error) = register_session_signing_key(
+                        &pool,
+                        session
+                            .manager
+                            .as_ref()
+                            .expect("the task is only spawned with a keypair")
+                            .keypair(),
+                    )
+                    .await
+                    {
+                        tracing::error!(
+                            error = %crate::security::pan::redact_text(&error.to_string()),
+                            "session signing key registration failed at boot"
+                        );
+                        return;
+                    }
+                    let _ = session.registered.set(());
+                    if let Err(error) = load_jwks(&pool, &session, &hs256_master_key).await {
+                        tracing::warn!(
+                            error = %crate::security::pan::redact_text(&error.to_string()),
+                            "initial session JWKS load failed; it is retried on the first session"
+                        );
+                    }
+                });
+            }
+        }
         Self {
             revocations: RevocationStore::with_auth_state(pool.clone(), auth_state.clone()),
             pool,
             master_key,
             plane,
             auth_state,
+            session,
         }
     }
 
     #[must_use]
     pub fn plane(&self) -> ExecutionPlane {
         self.plane
+    }
+
+    /// True when this process signs with Ed25519 (`SESSION_SIGNING_V2_ENABLED` and a valid seed).
+    ///
+    /// Kept as a diagnostics hook for `/health`/admin status endpoints.
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn session_signing_v2_enabled(&self) -> bool {
+        self.session.manager.is_some()
+    }
+
+    /// True when refresh-token families are issued on this deployment.
+    #[must_use]
+    pub fn refresh_tokens_enabled(&self) -> bool {
+        self.session.refresh_enabled
+    }
+
+    /// Refresh-token lifetime in seconds (`SESSION_REFRESH_TTL_SECONDS`).
+    #[must_use]
+    pub fn refresh_ttl_seconds(&self) -> i64 {
+        self.session.refresh_ttl_seconds
+    }
+
+    /// Register this process's public JWK (idempotent) and load the active JWKS.
+    ///
+    /// Login handlers call this before minting a session so an EdDSA token is never issued before
+    /// its verifying key is published. A deployment that enables v2 should also call it once from
+    /// its composition root so rotation happens even with zero logins.
+    pub async fn initialize_session_signing(&self) -> Result<(), ApiError> {
+        let Some(manager) = &self.session.manager else {
+            // HS256 posture: nothing to publish. Verification still loads a JWKS lazily if an
+            // EdDSA token from a previous deployment or another node arrives.
+            return Ok(());
+        };
+        register_session_signing_key(&self.pool, manager.keypair())
+            .await
+            .map_err(db_error)?;
+        let _ = self.session.registered.set(());
+        load_jwks(&self.pool, &self.session, &self.master_key)
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// The public JWKS this process publishes (own key first, then every active key).
+    ///
+    /// The `GET /internal/auth/jwks.json` route is owned by `merchant_evolution.rs`; switching it
+    /// to this method replaces its per-request database query with the cached document.
+    #[allow(dead_code)]
+    pub async fn jwks_document(&self) -> JsonWebKeySet {
+        let verifier_missing = self
+            .session
+            .verifier
+            .read()
+            .map(|guard| guard.is_none())
+            .unwrap_or(true);
+        if verifier_missing && self.session.refresh_allowed() {
+            if let Err(error) = load_jwks(&self.pool, &self.session, &self.master_key).await {
+                tracing::warn!(
+                    error = %crate::security::pan::redact_text(&error.to_string()),
+                    "session JWKS could not be loaded for the JWKS document"
+                );
+            }
+        }
+        self.session.cached_jwks()
+    }
+
+    /// Sign a session: EdDSA once this process has published its key, HS256 otherwise.
+    ///
+    /// The HS256 fallback is deliberate during the first milliseconds of a boot and on the
+    /// documented flag-off posture; [`SessionVerifier`] in dual-accept mode reads both.
+    pub fn sign_session(&self, claims: &SessionClaims) -> Result<String, AuthError> {
+        if let (Some(manager), true) = (
+            &self.session.manager,
+            self.session.registered.get().is_some(),
+        ) {
+            let prepared = claims.prepared(Utc::now())?;
+            return sign_session_eddsa(&prepared, manager.keypair());
+        }
+        pg_domain_auth::sign_session(claims, &self.master_key)
+    }
+
+    /// Cached verifier chain (signature only; revocation and the user row come later).
+    fn verify_session_cached(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<VerifiedSession, AuthError> {
+        {
+            let guard = self
+                .session
+                .verifier
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if let Some(verifier) = guard.as_ref() {
+                return verifier.verify(token, None, now, None);
+            }
+        }
+        // No JWKS has ever been loaded: HS256 is the only readable format.
+        if session_algorithm(token)? != "HS256" {
+            return Err(AuthError::session_invalid());
+        }
+        verify_session(token, &self.master_key, None, now)
+    }
+
+    /// Verify a session, refreshing the JWKS once when an `EdDSA` token names an unknown key.
+    async fn verify_session_token(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<VerifiedSession, AuthError> {
+        let algorithm = session_algorithm(token)?;
+        if !self.session.has_verifier() {
+            let _ = load_jwks(&self.pool, &self.session, &self.master_key).await;
+        }
+        match self.verify_session_cached(token, now) {
+            Ok(verified) => Ok(verified),
+            Err(error) if algorithm == "EdDSA" && self.session.refresh_allowed() => {
+                if load_jwks(&self.pool, &self.session, &self.master_key)
+                    .await
+                    .is_err()
+                {
+                    return Err(error);
+                }
+                match self.verify_session_cached(token, now) {
+                    Ok(verified) => Ok(verified),
+                    Err(_) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The shared throttle/revocation state (`getAuthStateStore()`).
@@ -264,6 +546,10 @@ impl AuthService {
     /// [`Principal`] (the MFA re-check of S-SEC-04). The token already passed
     /// [`AuthService::authenticate`]; this is a signature/claims read, not a new authority.
     ///
+    /// The JWKS is refreshed by the authentication pass of the same request, so this synchronous
+    /// read always sees the keys needed for the token it just verified (or fails closed when the
+    /// DB and the cache are both unavailable).
+    ///
     /// # Errors
     /// `401 SESSION_INVALID` when the token is not a valid session (API tokens never reach this
     /// helper: the route guard skips them explicitly).
@@ -272,7 +558,7 @@ impl AuthService {
         token: &str,
         now: DateTime<Utc>,
     ) -> Result<pg_domain_auth::VerifiedSession, ApiError> {
-        verify_session(token, &self.master_key, None, now)
+        self.verify_session_cached(token, now)
             .map_err(|_| api_error(AuthError::session_invalid()))
     }
 
@@ -440,7 +726,10 @@ impl AuthService {
 
     /// `resolveSessionPrincipal`.
     async fn resolve_session(&self, token: &str, now: DateTime<Utc>) -> AuthResult {
-        let verified = verify_session(token, &self.master_key, None, now)
+        // Dual-accept: EdDSA once a JWKS exists, HS256 for rolling-cutover tokens (E-SEC-01).
+        let verified = self
+            .verify_session_token(token, now)
+            .await
             .map_err(|_| api_error(AuthError::session_invalid()))?;
         if self.revocations.is_revoked(verified.jti(), now).await {
             return Err(api_error(AuthError::session_revoked(
@@ -468,6 +757,19 @@ impl AuthService {
                 )));
             }
         }
+        // E-SEC-02 absolute lifetime and revocation, derived from the claims. The JWT carries no
+        // server-side activity clock, so the idle timeout is only enforced when a caller supplies
+        // one (the refresh flow does); the 12-hour ceiling always applies.
+        if let Some(channel) = claims.channel() {
+            check_session_liveness_for_claims(
+                now,
+                claims,
+                user.sessions_invalid_before,
+                None,
+                SessionLifecyclePolicy::for_channel(channel),
+            )
+            .map_err(api_error)?;
+        }
         let authorities = parse_authorities(&user.authorities_map);
         if authorities.is_empty() {
             return Err(api_error(AuthError::session_authorities_empty()));
@@ -481,6 +783,100 @@ impl AuthService {
             string_array(&user.app_scope_ids),
         ))
     }
+}
+
+/// Write this process's public JWK to `session_signing_keys` (idempotent, keeps prior rows active
+/// for the rotation overlap window).
+///
+/// # Errors
+/// A database failure, so the caller can refuse to mint a token whose key was not published.
+pub async fn register_session_signing_key(
+    pool: &sqlx::PgPool,
+    keypair: &Ed25519SessionKeyPair,
+) -> Result<(), DbError> {
+    let jwk = serde_json::to_value(keypair.to_jwk()).map_err(|_| DbError::InvalidFilter {
+        field: "session_signing_keys.public_jwk".to_owned(),
+    })?;
+    sqlx::query(
+        "INSERT INTO session_signing_keys (kid, algorithm, public_jwk, active, expires_at, created_at)
+         VALUES ($1, 'EdDSA', $2, TRUE, NULL, now())
+         ON CONFLICT (kid) DO UPDATE
+            SET algorithm = EXCLUDED.algorithm,
+                public_jwk = EXCLUDED.public_jwk,
+                active = TRUE",
+    )
+    .bind(keypair.kid())
+    .bind(jwk)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Load every unexpired active public JWK (the same rows the `get_jwks` route serves).
+pub async fn active_session_jwks(pool: &sqlx::PgPool) -> Result<JsonWebKeySet, DbError> {
+    let rows = sqlx::query(
+        "SELECT kid, public_jwk
+           FROM session_signing_keys
+          WHERE active = TRUE AND (expires_at IS NULL OR expires_at > now())
+          ORDER BY created_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in rows {
+        let kid: String = row.try_get("kid")?;
+        let value: serde_json::Value = row.try_get("public_jwk")?;
+        match serde_json::from_value::<OkpJwk>(value) {
+            Ok(jwk) if jwk.kid == kid => keys.push(jwk),
+            Ok(_) => tracing::warn!(
+                kid = %kid,
+                "session_signing_keys row public_jwk names a different kid; skipped"
+            ),
+            Err(_) => tracing::warn!(
+                kid = %kid,
+                "session_signing_keys row public_jwk is not an OKP JWK; skipped"
+            ),
+        }
+    }
+    Ok(JsonWebKeySet { keys })
+}
+
+/// Reload the JWKS cache and rebuild the verifier chain.
+///
+/// Always includes this process's own public key when a keypair exists, even if the database read
+/// is stale or fails. Returns the database error so a caller that must fail closed can; the
+/// request path treats a failed reload as "keep the previous cache".
+async fn load_jwks(
+    pool: &sqlx::PgPool,
+    session: &SessionRuntime,
+    hs256_master_key: &str,
+) -> Result<(), DbError> {
+    session.mark_refreshed();
+    let mut jwks = active_session_jwks(pool).await?;
+    if let Some(manager) = &session.manager {
+        manager.merge_public_jwks(jwks);
+        jwks = manager.jwks();
+    }
+    let verifier = if session.manager.is_some() || !jwks.is_empty() {
+        // Dual accept is the rollout contract: existing HS256 sessions stay usable and EdDSA is
+        // accepted as soon as any published key exists (E-SEC-01).
+        Some(SessionVerifier::new(
+            SessionVerifyMode::DualAccept,
+            Some(hs256_master_key.to_owned()),
+            jwks.clone(),
+        ))
+    } else {
+        None
+    };
+    *session
+        .jwks
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner()) = jwks;
+    *session
+        .verifier
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner()) = verifier;
+    Ok(())
 }
 
 fn token_plane(token: &str) -> ExecutionPlane {

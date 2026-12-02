@@ -136,7 +136,7 @@ describe("resolveGuideScreenForPath", () => {
 
     test("the committed context map gives Transactions its own screen", () => {
         const map = JSON.parse(readFileSync(CONTEXT_MAP_PATH, "utf8")) as ContextMap;
-        expect(map.screens).toHaveLength(32);
+        expect(map.screens).toHaveLength(33);
         const transactions = map.screens.find((entry) => entry.screenId === "Transactions");
         expect(transactions?.routeNames).toEqual(["Transactions"]);
         const operatorCases = map.screens.find((entry) => entry.screenId === "OperatorCases");

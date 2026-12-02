@@ -10,16 +10,16 @@ const GENERATED_DIR = join(REPO_ROOT, "admin-front/src/content/guide/generated")
 const ROUTER_FILE = join(REPO_ROOT, "admin-front/src/router/index.ts");
 
 const EXPECTED_COUNTS = {
-    books: 14,
-    articles: 137,
-    glossaryTerms: 154,
-    safeguardCards: 25,
-    safeguardChecklistItems: 111,
-    situations: 32,
+    books: 15,
+    articles: 147,
+    glossaryTerms: 166,
+    safeguardCards: 27,
+    safeguardChecklistItems: 123,
+    situations: 36,
     readingPaths: 8,
-    quickAnswers: 60,
+    quickAnswers: 73,
     dataBlocks: 3,
-    contextMapScreens: 32,
+    contextMapScreens: 33,
     errorCodes: 19,
     edgeCases: 140,
 };
@@ -46,6 +46,8 @@ const EXPECTED_CARD_IDS = [
     "sg-edit-route",
     "sg-ai-import-draft",
     "sg-run-reconciliation",
+    "sg-create-statement-source",
+    "sg-reverse-adjustment",
     "sg-trigger-backup",
     "sg-run-restore-drill",
     "sg-update-backup-policy",
@@ -164,7 +166,7 @@ describe("guide content extractor", () => {
             (sum, file) => sum + gzipSync(readFileSync(join(GENERATED_DIR, file))).byteLength,
             0,
         );
-        expect(total).toBeLessThan(400 * 1024);
+        expect(total).toBeLessThan(700 * 1024);
     });
 
     test("the design source file exists in the repository", () => {

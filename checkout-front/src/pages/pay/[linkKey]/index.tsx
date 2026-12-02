@@ -39,12 +39,74 @@ import {
     saveAttemptId,
 } from "@/utils/security/idempotency";
 import { isTerminalStatus, startStatusPolling } from "@/utils/security/statusPolling";
+import { showSnackBar } from "@/utils/snackBar";
 import { buildRailFormSchema, normalizeFormValues } from "@/utils/zReady";
 import { adaptedLocale } from "@/plugins/localization";
 
-import {DescriptionList, EmptyState, MoneyDisplay, MonoRef, StatusBadge, SurfaceCard, type DescriptionItem} from "@pg/ui";
+import {DescriptionList, MoneyDisplay, MonoRef, StatusBadge, SurfaceCard, type DescriptionItem} from "@pg/ui";
 type Phase = "SUMMARY" | "FORM" | "ACTION" | "CONFIRMING" | "RECEIPT" | "ERROR";
 
+/**
+ * The payer edge rejects every monetary field (any depth) in a client-event
+ * payload: money always comes from the payment link, never the browser. Widget
+ * SDKs (Fake Rails included) often echo `amount`/`currency` back, so the values
+ * are dropped here instead of failing the whole hint with `400 AMOUNT_NOT_ACCEPTED`.
+ */
+const FORBIDDEN_MONETARY_KEYS: ReadonlySet<string> = new Set([
+    "amount",
+    "amountminor",
+    "amountmajor",
+    "amountlyd",
+    "amountminorunits",
+    "currency",
+    "currencycode",
+    "total",
+    "totalamount",
+    "fee",
+    "fees",
+    "commission",
+    "commissionamount",
+    "exchangerate",
+    "price",
+    "netamount",
+    "grossamount",
+    "debitamount",
+    "creditamount",
+]);
+
+const normalizeFieldName = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+const stripMonetaryFields = (value: unknown, depth = 0): unknown => {
+    if (depth > 8 || value === null || typeof value !== "object") {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return value.map((entry) => stripMonetaryFields(entry, depth + 1));
+    }
+    const output: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        if (FORBIDDEN_MONETARY_KEYS.has(normalizeFieldName(key))) {
+            continue;
+        }
+        output[key] = stripMonetaryFields(entry, depth + 1);
+    }
+    return output;
+};
+
+const CANCEL_EVENTS: ReadonlySet<string> = new Set([
+    "cancel",
+    "cancelled",
+    "cancelcallback",
+    "fakerailscancel",
+    "fakerailscancelled",
+]);
+
+const actionExpiry = (action: ClientAction | null): string | null => {
+    if (!action) {
+        return null;
+    }
+    return "expires_at" in action && typeof action.expires_at === "string" ? action.expires_at : null;
+};
 
 const PayPage = dc(() => {
     const { t } = useLocale();
@@ -53,6 +115,7 @@ const PayPage = dc(() => {
     const summary = ref<PayLinkSummary | null>(null);
     const loading = ref(true);
     const loadError = ref<string | null>(null);
+    const loadErrorStatus = ref<number | null>(null);
 
     const phase = ref<Phase>("SUMMARY");
     const selectedRail = ref<RailDescriptor | null>(null);
@@ -67,10 +130,28 @@ const PayPage = dc(() => {
     const reference = ref<string | null>(null);
     const helpOpen = ref(false);
 
+    const resendAttemptsRemaining = ref<number | null>(null);
+    const resendAvailableInSeconds = ref<number | null>(null);
+    const resendNonce = ref(0);
+    const resending = ref(false);
+    const proofUploading = ref(false);
+    const cancelledByPayer = ref(false);
+    // A persisted redirect action must not send the payer away again on reload.
+    const resumedAction = ref(false);
+    const updatesDegraded = ref(false);
+
     let stream: EventSource | null = null;
+    let manualController: AbortController | null = null;
+    // Invalidates callbacks from an older stream after a reset/attempt switch.
+    let streamEpoch = 0;
     let countdownTimer: number | null = null;
     let expiresAt: number | null = null;
     const remainingSeconds = ref<number | null>(null);
+    let lastExpiryIso: string | null = null;
+    // Populated by the `id:` frame field. The browser's own EventSource
+    // reconnect sends this as `Last-Event-ID`; it is kept for diagnostics and
+    // for any manual reconnect.
+    let lastEventId: string | null = null;
 
     let poller: { stop: () => void } | null = null;
     // One confirm key per distinct OTP intent; reused on retry of the same OTP.
@@ -84,6 +165,23 @@ const PayPage = dc(() => {
 
     const linkKey = computed(() => String(route.params.linkKey ?? ""));
     const currentLocale = computed<"ar" | "en">(() => (adaptedLocale.current.value === "ar" ? "ar" : "en"));
+    const complianceHold = computed(() => attempt.value?.substatus === "AML_HOLD");
+
+    const resetResendState = () => {
+        resendAttemptsRemaining.value = null;
+        resendAvailableInSeconds.value = null;
+        resending.value = false;
+    };
+
+    const clearCountdown = () => {
+        if (countdownTimer !== null) {
+            window.clearInterval(countdownTimer);
+            countdownTimer = null;
+        }
+        expiresAt = null;
+        lastExpiryIso = null;
+        remainingSeconds.value = null;
+    };
 
     const resumeAttempt = async () => {
         const savedId = loadAttemptId(linkKey.value);
@@ -95,26 +193,34 @@ const PayPage = dc(() => {
             const snapshot = (response.data?.data ?? response.data) as AttemptSnapshot;
             if (!snapshot?.attemptId) {
                 clearAttemptId(linkKey.value);
+                clearIdempotencyKey("initiate", linkKey.value);
                 return;
             }
+            actionError.value = null;
+            resumedAction.value = true;
             reference.value = snapshot.reference ?? null;
             phase.value = "ACTION";
             applySnapshot(snapshot);
             if (!isTerminalStatus(snapshot.status)) {
                 openStream(snapshot.attemptId);
-                const ca = snapshot.clientAction;
-                if (ca && "expires_at" in ca) {
-                    startCountdown(ca.expires_at);
-                }
             }
-        } catch {
-            clearAttemptId(linkKey.value);
+        } catch (e) {
+            const extracted = extractApiError(e);
+            // Only a deleted/unknown attempt invalidates the saved id. A network
+            // blip or a 5xx must not silently throw the payer's attempt away.
+            if (extracted?.status === 404) {
+                clearAttemptId(linkKey.value);
+                clearIdempotencyKey("initiate", linkKey.value);
+                return;
+            }
+            actionError.value = safeError(e);
         }
     };
 
     const loadSummary = async () => {
         loading.value = true;
         loadError.value = null;
+        loadErrorStatus.value = null;
         try {
             const response = await api.get(urlsMap.payLink(linkKey.value));
             const payload = response.data?.data ?? response.data ?? {};
@@ -126,6 +232,7 @@ const PayPage = dc(() => {
             phase.value = "FORM";
             await resumeAttempt();
         } catch (e) {
+            loadErrorStatus.value = extractApiError(e)?.status ?? null;
             loadError.value = safeError(e);
             phase.value = "ERROR";
         } finally {
@@ -136,6 +243,9 @@ const PayPage = dc(() => {
     void loadSummary();
 
     watch(linkKey, () => {
+        resetAttemptState();
+        summary.value = null;
+        selectedRail.value = null;
         void loadSummary();
     });
 
@@ -180,7 +290,9 @@ const PayPage = dc(() => {
             return false;
         }
         const normalized = normalizeFormValues(rail.fields ?? [], formValues.value);
-        const schema = buildRailFormSchema(rail.fields ?? []);
+        // The server regex is authoritative; the seeded NeomPay wallet format is
+        // only a fallback for that rail, never a rule for every wallet rail.
+        const schema = buildRailFormSchema(rail.fields ?? [], { railCode: rail.code });
         const result = schema.safeParse(normalized);
         if (result.success) {
             formValues.value = normalized;
@@ -198,34 +310,14 @@ const PayPage = dc(() => {
         return false;
     };
 
-    const openStream = (attemptId: string) => {
-        closeStream();
-        if (typeof EventSource === "undefined") {
-            startPolling(attemptId);
-            return;
-        }
-        stream = new EventSource(urlsMap.payStatusStream(linkKey.value, attemptId));
-        const handleFrame = (event: MessageEvent) => {
-            try {
-                const payload = JSON.parse(event.data);
-                const snapshot = (payload.attempt ?? payload) as AttemptSnapshot;
-                applySnapshot(snapshot);
-            } catch {
-                actionError.value = t("Something went wrong");
-            }
-        };
-        // core emits the progress as a named `status` event, not the default
-        // `message` event; handle both so the payer sees intermediate states.
-        stream.addEventListener("status", handleFrame as EventListener);
-        stream.onmessage = handleFrame;
-        stream.onerror = () => {
-            // Stream failed or closed: fall back to polling the logs endpoint (backoff, stops on terminal state).
-            stream?.close();
-            stream = null;
-            if (!isTerminalStatus(attemptStatus.value)) {
-                startPolling(attemptId);
-            }
-        };
+    const closeStream = () => {
+        streamEpoch += 1;
+        stream?.close();
+        stream = null;
+        manualController?.abort();
+        manualController = null;
+        poller?.stop();
+        poller = null;
     };
 
     const startPolling = (attemptId: string) => {
@@ -239,14 +331,185 @@ const PayPage = dc(() => {
         });
     };
 
+    const applyEventPayload = (raw: string) => {
+        try {
+            const payload = JSON.parse(raw);
+            const snapshot = (payload.attempt ?? payload) as AttemptSnapshot;
+            applySnapshot(snapshot);
+        } catch {
+            actionError.value = t("Something went wrong");
+        }
+    };
+
+    /**
+     * A manual SSE resume for browsers that closed the EventSource permanently.
+     * EventSource cannot set request headers, so the replay needs a `fetch` that
+     * sends the recorded `Last-Event-ID` (the edge forwards it to core).
+     */
+    const openManualStream = async (attemptId: string, lastId: string): Promise<boolean> => {
+        if (typeof fetch === "undefined" || !lastId) {
+            return false;
+        }
+        const controller = new AbortController();
+        manualController = controller;
+        try {
+            const response = await fetch(urlsMap.payStatusStream(linkKey.value, attemptId), {
+                headers: { Accept: "text/event-stream", "Last-Event-ID": lastId },
+                cache: "no-store",
+                signal: controller.signal,
+            });
+            if (!response.ok || !response.body) {
+                controller.abort();
+                manualController = null;
+                return false;
+            }
+            updatesDegraded.value = false;
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            const consumeFrame = (frame: string) => {
+                let eventName = "message";
+                const dataLines: string[] = [];
+                for (const rawLine of frame.split(/\r?\n/)) {
+                    if (rawLine.startsWith("id:")) {
+                        const id = rawLine.slice(3).trim();
+                        if (id) {
+                            lastEventId = id;
+                        }
+                    } else if (rawLine.startsWith("event:")) {
+                        eventName = rawLine.slice(6).trim();
+                    } else if (rawLine.startsWith("data:")) {
+                        dataLines.push(rawLine.slice(5).replace(/^ /, ""));
+                    }
+                }
+                if (dataLines.length && (eventName === "status" || eventName === "message")) {
+                    applyEventPayload(dataLines.join("\n"));
+                }
+            };
+            const pump = async () => {
+                let buffer = "";
+                for (;;) {
+                    const { value, done } = await reader.read();
+                    if (done) {
+                        break;
+                    }
+                    buffer += decoder.decode(value, { stream: true });
+                    const separator = /\r?\n\r?\n/;
+                    let match: RegExpExecArray | null = separator.exec(buffer);
+                    while (match) {
+                        consumeFrame(buffer.slice(0, match.index));
+                        buffer = buffer.slice(match.index + match[0].length);
+                        match = separator.exec(buffer);
+                    }
+                }
+            };
+            void pump()
+                .catch(() => undefined)
+                .finally(() => {
+                    if (controller.signal.aborted) {
+                        return;
+                    }
+                    manualController = null;
+                    if (!isTerminalStatus(attemptStatus.value)) {
+                        updatesDegraded.value = true;
+                        startPolling(attemptId);
+                    }
+                });
+            return true;
+        } catch {
+            if (manualController === controller) {
+                manualController = null;
+            }
+            return false;
+        }
+    };
+
+    const openStream = (attemptId: string) => {
+        closeStream();
+        const epoch = ++streamEpoch;
+        updatesDegraded.value = false;
+        lastEventId = null;
+        if (typeof EventSource === "undefined") {
+            startPolling(attemptId);
+            return;
+        }
+        stream = new EventSource(urlsMap.payStatusStream(linkKey.value, attemptId));
+        const handleFrame = (event: MessageEvent) => {
+            if (epoch !== streamEpoch) {
+                return;
+            }
+            if (typeof event.lastEventId === "string" && event.lastEventId) {
+                lastEventId = event.lastEventId;
+            }
+            updatesDegraded.value = false;
+            applyEventPayload(event.data);
+        };
+        // core emits the progress as a named `status` event, not the default
+        // `message` event; handle both so the payer sees intermediate states.
+        stream.addEventListener("status", handleFrame as EventListener);
+        stream.onmessage = handleFrame;
+        stream.onopen = () => {
+            if (epoch === streamEpoch) {
+                updatesDegraded.value = false;
+            }
+        };
+        stream.onerror = () => {
+            if (!stream || epoch !== streamEpoch) {
+                return;
+            }
+            if (stream.readyState === EventSource.CLOSED) {
+                // No automatic retry is possible (non-2xx, wrong content type).
+                // Try one manual resume with the recorded `Last-Event-ID`, then
+                // fall back to polling the logs endpoint.
+                stream = null;
+                if (!isTerminalStatus(attemptStatus.value)) {
+                    updatesDegraded.value = true;
+                    void openManualStream(attemptId, lastEventId ?? "").then((resumed) => {
+                        if (epoch !== streamEpoch) {
+                            return;
+                        }
+                        if (!resumed) {
+                            startPolling(attemptId);
+                        }
+                    });
+                }
+                return;
+            }
+            // CONNECTING: the browser retries on its own and replays the stream
+            // with the `Last-Event-ID` it recorded. Keep the payer informed, but
+            // do not close the stream (closing disables that resume path).
+            updatesDegraded.value = true;
+        };
+    };
+
     const applySnapshot = (snapshot: AttemptSnapshot) => {
-        attempt.value = snapshot;
+        const previousAttemptId = attempt.value?.attemptId ?? null;
+        const sameAttempt = previousAttemptId !== null && previousAttemptId === snapshot.attemptId;
+        const previous = sameAttempt ? attempt.value : null;
+        // Status frames are sparse: keep the fields only the logs endpoint returns
+        // (OTP attempts used, public outputs) for the same attempt.
+        attempt.value = {
+            ...snapshot,
+            otpAttempts: snapshot.otpAttempts ?? previous?.otpAttempts,
+            publicOutputs: snapshot.publicOutputs ?? previous?.publicOutputs,
+        };
         attemptStatus.value = snapshot.status;
         if (snapshot.clientAction) {
             clientAction.value = snapshot.clientAction;
+        } else if (!sameAttempt) {
+            // A different (or first) attempt with no action must not inherit the
+            // previous attempt's OTP/redirect/QR screen.
+            clientAction.value = null;
         }
         if (snapshot.reference) {
             reference.value = snapshot.reference;
+        }
+        const expiry = actionExpiry(snapshot.clientAction ?? null) ?? (sameAttempt ? actionExpiry(clientAction.value) : null);
+        if (expiry) {
+            if (expiry !== lastExpiryIso) {
+                startCountdown(expiry);
+            }
+        } else if (snapshot.clientAction || !sameAttempt) {
+            clearCountdown();
         }
         if (isTerminalStatus(snapshot.status)) {
             clearAttemptId(linkKey.value);
@@ -254,29 +517,28 @@ const PayPage = dc(() => {
         }
         if (snapshot.status === "SUCCEEDED") {
             phase.value = "RECEIPT";
+            clearCountdown();
             closeStream();
             return;
         }
         if (["FAILED", "EXPIRED", "CANCELLED", "BLOCKED"].includes(snapshot.status)) {
             phase.value = "ERROR";
+            clearCountdown();
             closeStream();
             return;
-        }
-        if (["VERIFYING", "UNKNOWN", "AUTHORIZING"].includes(snapshot.status)) {
-            phase.value = "CONFIRMING";
         }
         // A captured payment under an AML hold is not settled until compliance
         // releases it; do not keep asking the payer to confirm.
         if (snapshot.substatus === "AML_HOLD" && !isTerminalStatus(snapshot.status)) {
             phase.value = "CONFIRMING";
+            return;
         }
-    };
-
-    const closeStream = () => {
-        stream?.close();
-        stream = null;
-        poller?.stop();
-        poller = null;
+        if (["VERIFYING", "UNKNOWN", "AUTHORIZING"].includes(snapshot.status)) {
+            phase.value = "CONFIRMING";
+        }
+        if (snapshot.status === "AWAITING_CUSTOMER") {
+            phase.value = "ACTION";
+        }
     };
 
     const startCountdown = (isoDate?: string | null) => {
@@ -285,9 +547,12 @@ const PayPage = dc(() => {
             countdownTimer = null;
         }
         if (!isoDate) {
+            expiresAt = null;
+            lastExpiryIso = null;
             remainingSeconds.value = null;
             return;
         }
+        lastExpiryIso = isoDate;
         expiresAt = new Date(isoDate).getTime();
         const tick = () => {
             if (expiresAt === null) {
@@ -297,6 +562,34 @@ const PayPage = dc(() => {
         };
         tick();
         countdownTimer = window.setInterval(tick, 1000);
+    };
+
+    const resetAttemptState = (options: { cancelActive?: boolean } = {}) => {
+        const active = attempt.value;
+        if (options.cancelActive && active && !isTerminalStatus(attemptStatus.value)) {
+            // A rail switch is a new intent; abandon the old attempt without
+            // letting its cancel failure block the payer.
+            void api.post(urlsMap.payCancel(linkKey.value, active.attemptId), {}).catch(() => undefined);
+        }
+        closeStream();
+        clearCountdown();
+        confirmIntent = null;
+        attempt.value = null;
+        clientAction.value = null;
+        attemptStatus.value = "CREATED";
+        reference.value = null;
+        actionError.value = null;
+        formErrors.value = {};
+        submitting.value = false;
+        resetResendState();
+        proofUploading.value = false;
+        cancelledByPayer.value = false;
+        resumedAction.value = false;
+        updatesDegraded.value = false;
+        lastEventId = null;
+        clearAttemptId(linkKey.value);
+        clearIdempotencyKey("initiate", linkKey.value);
+        phase.value = "FORM";
     };
 
     const initiate = async () => {
@@ -326,11 +619,15 @@ const PayPage = dc(() => {
                 status: payload.status,
                 clientAction: payload.clientAction,
             };
-            phase.value = "ACTION";
-            openStream(payload.attemptId);
+            resumedAction.value = false;
+            cancelledByPayer.value = false;
+            resetResendState();
+            clearCountdown();
             if (payload.clientAction && "expires_at" in payload.clientAction) {
                 startCountdown(payload.clientAction.expires_at);
             }
+            phase.value = "ACTION";
+            openStream(payload.attemptId);
         } catch (e) {
             const status = extractApiError(e)?.status ?? 0;
             // A definitive client error means this intent is dead: the next click is a new intent.
@@ -360,6 +657,7 @@ const PayPage = dc(() => {
                 })(),
             });
             const payload = (response.data?.data ?? response.data ?? {}) as AttemptSnapshot;
+            resumedAction.value = false;
             applySnapshot(payload);
             if (["VERIFYING", "UNKNOWN"].includes(payload.status)) {
                 phase.value = "CONFIRMING";
@@ -372,29 +670,50 @@ const PayPage = dc(() => {
     };
 
     const resendOtp = async () => {
-        if (!attempt.value) {
+        if (!attempt.value || resending.value) {
             return;
         }
+        resending.value = true;
+        actionError.value = null;
         try {
-            await api.post(urlsMap.payResend(linkKey.value, attempt.value.attemptId), {});
-            showNotice(t("Resend Code"));
+            const response = await api.post(urlsMap.payResend(linkKey.value, attempt.value.attemptId), {});
+            const payload = (response.data?.data ?? response.data ?? {}) as {
+                resendAttemptsRemaining?: number;
+                resendAvailableInSeconds?: number;
+            };
+            if (typeof payload.resendAttemptsRemaining === "number") {
+                resendAttemptsRemaining.value = Math.max(0, payload.resendAttemptsRemaining);
+            }
+            if (typeof payload.resendAvailableInSeconds === "number") {
+                resendAvailableInSeconds.value = Math.max(0, payload.resendAvailableInSeconds);
+            }
+            resendNonce.value += 1;
+            showNotice("Code sent");
         } catch (e) {
             actionError.value = safeError(e);
+        } finally {
+            resending.value = false;
         }
     };
 
-    const cancelAttempt = async () => {
-        if (!attempt.value) {
+    const cancelAttempt = async (options: { byPayer?: boolean } = {}) => {
+        const current = attempt.value;
+        if (!current) {
             return;
         }
         try {
-            await api.post(urlsMap.payCancel(linkKey.value, attempt.value.attemptId), {});
+            await api.post(urlsMap.payCancel(linkKey.value, current.attemptId), {});
+            actionError.value = null;
             closeStream();
+            clearCountdown();
             // A cancelled attempt is terminal: the next click is a new intent.
             clearIdempotencyKey("initiate", linkKey.value);
             clearAttemptId(linkKey.value);
             attempt.value = null;
             clientAction.value = null;
+            attemptStatus.value = "CANCELLED";
+            cancelledByPayer.value = options.byPayer !== false;
+            resetResendState();
             phase.value = "ERROR";
         } catch (e) {
             actionError.value = safeError(e);
@@ -408,39 +727,59 @@ const PayPage = dc(() => {
         ready: "widgetEvent",
         widget_ready: "widgetEvent",
         widget_ready_event: "widgetEvent",
+        fakerailsready: "widgetEvent",
+        fakerailsresized: "widgetEvent",
+        fakerailsstate: "widgetEvent",
         closed: "widgetEvent",
         widget_closed: "widgetEvent",
         complete: "completeCallback",
         completed: "completeCallback",
         complete_callback: "completeCallback",
+        fakerailspaymentsucceeded: "completeCallback",
+        fakerailscomplete: "completeCallback",
+        fakerailssucceeded: "completeCallback",
         error: "errorCallback",
         error_callback: "errorCallback",
         cancel: "errorCallback",
         cancelled: "errorCallback",
         cancel_callback: "errorCallback",
+        fakerailspaymentfailed: "errorCallback",
+        fakerailsfailed: "errorCallback",
+        fakerailscancelled: "errorCallback",
+        fakerailscancel: "errorCallback",
+        fakerailserror: "errorCallback",
         return: "returnHint",
         return_hint: "returnHint",
     };
 
     const sendClientEvent = async (event: string, data: Record<string, unknown>) => {
-        if (!attempt.value) {
+        if (!attempt.value || isTerminalStatus(attemptStatus.value)) {
             return;
         }
-        const normalized = event.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
-        const canonical = CLIENT_EVENT_ALIASES[normalized] ?? event;
+        const normalize = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+        const normalized = normalize(event);
+        const aliasKey = Object.keys(CLIENT_EVENT_ALIASES).find((key) => normalize(key) === normalized);
+        const canonical = aliasKey ? CLIENT_EVENT_ALIASES[aliasKey] : event;
+        const cancelRequested = CANCEL_EVENTS.has(normalized);
+        const payload = stripMonetaryFields(data) as Record<string, unknown>;
         try {
             await api.post(urlsMap.payClientEvent(linkKey.value, attempt.value.attemptId), {
                 event: canonical,
-                payload: data,
+                payload,
             });
         } catch (e) {
             actionError.value = safeError(e);
         }
+        if (cancelRequested) {
+            // The provider's lightbox was closed/cancelled: reflect it on the
+            // attempt instead of leaving it AWAITING_CUSTOMER until expiry.
+            await cancelAttempt({ byPayer: true });
+        }
     };
 
-    const showNotice = (message: string) => {
+    const showNotice = (key: string) => {
         actionError.value = null;
-        void message;
+        showSnackBar({ type: "success", message: t(key) });
     };
 
     const sandboxEnabled = computed(
@@ -477,7 +816,7 @@ const PayPage = dc(() => {
         showNotice("Sandbox test account applied");
     };
 
-    const refreshAttemptFromInspector = () => {
+    const refreshAttempt = () => {
         const current = attempt.value;
         if (!current) return;
         void api
@@ -486,21 +825,90 @@ const PayPage = dc(() => {
                 const snapshot = (response.data?.data ?? response.data) as AttemptSnapshot;
                 applySnapshot(snapshot);
             })
-            .catch(() => undefined);
+            .catch((e) => {
+                actionError.value = safeError(e);
+            });
+    };
+
+    const uploadProof = async (file: File | null) => {
+        const current = attempt.value;
+        if (!file || !current) {
+            return;
+        }
+        proofUploading.value = true;
+        actionError.value = null;
+        try {
+            const body = new FormData();
+            body.append("file", file);
+            // The core endpoint is part of the proof-upload contract; it is only
+            // called when the rail advertises `proof_upload_allowed`.
+            await api.post(
+                `v1/pay/${encodeURIComponent(linkKey.value)}/logs/${encodeURIComponent(current.attemptId)}/proof`,
+                body,
+            );
+            showNotice("Proof uploaded");
+        } catch (e) {
+            actionError.value = safeError(e);
+        } finally {
+            proofUploading.value = false;
+        }
     };
 
     onBeforeUnmount(() => {
         closeStream();
-        if (countdownTimer !== null) {
-            window.clearInterval(countdownTimer);
-            countdownTimer = null;
-        }
+        clearCountdown();
     });
+
+    const loadErrorTitle = computed(() =>
+        loadErrorStatus.value === 404 || loadErrorStatus.value === 410
+            ? t("This Payment Link Is No Longer Available")
+            : t("We could not load this payment"),
+    );
+
+    const renderWaiting = () => (
+        <div
+            style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "12px",
+                alignItems: "center",
+                minWidth: 0,
+                textAlign: "center",
+            }}
+        >
+            <PgSpinner indeterminate size={36} color="primary" />
+            <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>
+                {t("Waiting for the payment provider")}
+            </ThemedText>
+            <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)" }}>
+                {t("This page will update automatically when the provider returns the next step.")}
+            </ThemedText>
+            {actionError.value && (
+                <PgAlert tone="danger" density="compact">
+                    {actionError.value}
+                </PgAlert>
+            )}
+            {renderReference()}
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
+                <PgButton variant="tonal" onClick={refreshAttempt}>
+                    {t("Check status now")}
+                </PgButton>
+                {attempt.value && !isTerminalStatus(attemptStatus.value) && (
+                    <PgButton variant="text" onClick={() => void cancelAttempt()}>
+                        {t("Cancel")}
+                    </PgButton>
+                )}
+            </div>
+        </div>
+    );
 
     const renderAction = () => {
         const action = clientAction.value;
         if (!action) {
-            return <EmptyState title={t("No Data Found")} icon="mdi-inbox-outline" />;
+            // A reloaded attempt may not have a persisted client action (older
+            // rows, sandbox/seed attempts). Show a live waiting state instead of
+            // the empty "No Data Found" block.
+            return renderWaiting();
         }
         switch (action.kind) {
             case "SHOW_OTP_FORM":
@@ -508,6 +916,11 @@ const PayPage = dc(() => {
                     <OtpFormRenderer
                         action={action}
                         submitting={submitting.value}
+                        resending={resending.value}
+                        attemptsUsed={attempt.value?.otpAttempts ?? 0}
+                        resendAttemptsRemaining={resendAttemptsRemaining.value}
+                        resendAvailableInSeconds={resendAvailableInSeconds.value}
+                        resendNonce={resendNonce.value}
                         error={actionError.value}
                         onSubmit={(otp: string) => void confirmOtp(otp)}
                         onResend={() => void resendOtp()}
@@ -519,6 +932,7 @@ const PayPage = dc(() => {
                         action={action}
                         allowlistedHosts={summary.value?.allowlistedRedirectHosts ?? []}
                         error={actionError.value}
+                        autoRedirect={!resumedAction.value}
                     />
                 );
             case "RENDER_EMBEDDED":
@@ -526,6 +940,10 @@ const PayPage = dc(() => {
                     <EmbeddedWidgetRenderer
                         action={action}
                         error={actionError.value}
+                        amount={summary.value?.totalAmount ?? null}
+                        currency={currency.value}
+                        reference={reference.value}
+                        language={currentLocale.value}
                         onReady={() => void sendClientEvent("ready", {})}
                         onCallback={(payload) => void sendClientEvent(payload.event, payload.data)}
                         onError={(message) => (actionError.value = message)}
@@ -538,11 +956,13 @@ const PayPage = dc(() => {
                     <PushOrTransferRenderer
                         action={action}
                         error={actionError.value}
+                        proofUploading={proofUploading.value}
+                        onProof={(file) => void uploadProof(file)}
                         onCancel={() => void cancelAttempt()}
                     />
                 );
             default:
-                return <EmptyState title={t("No Data Found")} icon="mdi-inbox-outline" />;
+                return renderWaiting();
         }
     };
 
@@ -636,11 +1056,14 @@ const PayPage = dc(() => {
                                 type="defaultSemiBold"
                                 style={{ fontSize: "17px", color: "var(--pg-ink-primary)" }}
                             >
-                                {t("This Payment Link Is No Longer Available")}
+                                {loadErrorTitle.value}
                             </ThemedText>
-                            <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
-                                {t("Cannot process this payment")}
-                            </ThemedText>
+                            <PgAlert tone="danger" density="compact">
+                                {loadError.value}
+                            </PgAlert>
+                            <PgButton variant="tonal" onClick={() => void loadSummary()}>
+                                {t("Try again")}
+                            </PgButton>
                         </div>
                     </SurfaceCard>
                 ) : (
@@ -696,6 +1119,12 @@ const PayPage = dc(() => {
                             </div>
                         </SurfaceCard>
 
+                        {updatesDegraded.value && (phase.value === "ACTION" || phase.value === "CONFIRMING") && (
+                            <PgAlert tone="info" density="compact">
+                                {t("Live updates paused. Checking the payment status periodically.")}
+                            </PgAlert>
+                        )}
+
                         {phase.value === "FORM" && (
                             <SurfaceCard>
                                 <div style={{ display: "flex", flexDirection: "column", gap: "16px", minWidth: 0 }}>
@@ -703,14 +1132,12 @@ const PayPage = dc(() => {
                                         rails={summary.value?.visibleRails ?? []}
                                         selectedCode={selectedRail.value?.code ?? null}
                                         onSelect={(rail) => {
-                                            if (selectedRail.value?.code !== rail.code) {
-                                                // A different rail is a different payment
-                                                // intent; do not replay the old attempt.
-                                                clearIdempotencyKey("initiate", linkKey.value);
-                                                clearAttemptId(linkKey.value);
-                                                attempt.value = null;
-                                                clientAction.value = null;
+                                            if (selectedRail.value?.code === rail.code) {
+                                                return;
                                             }
+                                            // A different rail is a different payment
+                                            // intent; abandon the old attempt and start clean.
+                                            resetAttemptState({ cancelActive: true });
                                             selectedRail.value = rail;
                                             formValues.value = {};
                                             formErrors.value = {};
@@ -786,11 +1213,20 @@ const PayPage = dc(() => {
                                 >
                                     <PgSpinner indeterminate size={48} color="primary" width={4} />
                                     <ThemedText type="defaultSemiBold" style={{ fontSize: "17px" }}>
-                                        {t("Confirming your payment")}
+                                        {complianceHold.value
+                                            ? t("Under compliance review")
+                                            : t("Confirming your payment")}
                                     </ThemedText>
                                     <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
-                                        {t("You will be redirected")}
+                                        {complianceHold.value
+                                            ? t("Your payment was captured and is being reviewed by our compliance team.")
+                                            : t("Waiting for provider confirmation")}
                                     </ThemedText>
+                                    {actionError.value && (
+                                        <PgAlert tone="danger" density="compact">
+                                            {actionError.value}
+                                        </PgAlert>
+                                    )}
                                     <div
                                         style={{
                                             display: "flex",
@@ -857,11 +1293,25 @@ const PayPage = dc(() => {
                                     }}
                                 >
                                     <ThemedText type="defaultSemiBold" style={{ fontSize: "18px" }}>
-                                        {t("Payment Failed")}
+                                        {cancelledByPayer.value || attemptStatus.value === "CANCELLED"
+                                            ? t("Payment Cancelled")
+                                            : attemptStatus.value === "EXPIRED"
+                                                ? t("Payment Expired")
+                                                : t("Payment Failed")}
                                     </ThemedText>
-                                    <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
-                                        {t("Cannot process this payment")}
-                                    </ThemedText>
+                                    {actionError.value ? (
+                                        <PgAlert tone="danger" density="compact">
+                                            {actionError.value}
+                                        </PgAlert>
+                                    ) : (
+                                        <ThemedText style={{ fontSize: "13px", color: "var(--pg-ink-muted)", textAlign: "center" }}>
+                                            {cancelledByPayer.value || attemptStatus.value === "CANCELLED"
+                                                ? t("You cancelled this payment. You can try another method.")
+                                                : attemptStatus.value === "EXPIRED"
+                                                    ? t("Payment Attempt Expired")
+                                                    : t("Cannot process this payment")}
+                                        </ThemedText>
+                                    )}
                                     <div
                                         style={{
                                             display: "flex",
@@ -875,7 +1325,7 @@ const PayPage = dc(() => {
                                         </span>
                                         <StatusBadge status={attemptStatus.value} />
                                     </div>
-                                    <PgButton variant="tonal" onClick={() => (phase.value = "FORM")}>
+                                    <PgButton variant="tonal" onClick={() => resetAttemptState()}>
                                         {t("Try Another Method")}
                                     </PgButton>
                                 </div>
@@ -891,7 +1341,7 @@ const PayPage = dc(() => {
                                 phase={phase.value}
                                 onAutoFillAccount={autoFillSandboxAccount}
                                 onAutoConfirmOtp={(otp: string) => void confirmOtp(otp)}
-                                onRefreshAttempt={refreshAttemptFromInspector}
+                                onRefreshAttempt={refreshAttempt}
                             />
                         )}
                     </>

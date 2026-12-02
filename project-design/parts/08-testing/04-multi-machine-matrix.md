@@ -3,161 +3,157 @@ id: testing.multi-machine-matrix
 title: Multi-Machine Topology and Stress Matrix
 status: partial
 confidence: high
-last_verified: 2026-11-04
-verified_against: f7ecd82+working-tree
+last_verified: 2026-12-02
+verified_against: f1-f5-finalization
 code:
-  - backend-rs/bins/pgctl/src/lab/**
-  - backend-rs/tools/lab/**
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-plan/tests/**
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/src/lab
+  - backend-rs/bins/pgctl/src/lab.rs
+  - backend-rs/bins/pgctl/src/commands_lab.rs
+  - backend-rs/tools/lab/vm
+  - backend-rs/crates/pg-deploy-plan/src
+  - backend-rs/crates/pg-deploy-config/src
 design_sources:
-  - design/90-archive/superseded-testing/two_machine_multi_topology_deployment_and_stress_test_plan.md#3-the-8-production-deployment-topology-matrices-t1-through-t8
-  - design/90-archive/superseded-testing/two_machine_multi_topology_deployment_and_stress_test_plan.md#4-the-11-gate-per-topology-verification-stress-chaos-suite
+  - design/05-testing/multi_machine_topology_and_stress_test_plan.md
+  - design/14-rust-port/07_deploy_engine_v2.md
+  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
 tests:
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-plan/tests/**
-  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/tests
+  - backend-rs/crates/pg-deploy-plan/tests
+  - backend-rs/crates/pg-deploy-config/tests
+  - backend-rs/tools/lab/vm
 gaps:
-  - No live run of the redesigned harness has been executed; the only live evidence is the archived 2026-11-03 T1 run (deploy OK, gate 1 passed, gate 2 failed with admin 403), which predates the redesign.
-  - Gate 2/9/10 admin calls use a locally signed session JWT; the 2026-11-03 T1 run got HTTP 403 from admin-back, so the admin-auth path for the lab must be confirmed (session store and admin LAN guard) before those gates can pass.
-  - Chaos fault `primary-pitr` (primary wipe + PITR restore) is not implemented and is reported as SKIP; gate 10 now polls restore-drill completion (see below).
-  - The deploy engine plans SSH user/key/sudo per tier, not per host, so every machine in a lab must share one SSH user, key and sudo mode.
-  - Multiple REDIS_NODES are provisioned independently (no replication) and core uses only the first, so derived topologies place exactly one Redis node; `redis-stop` is a full cache outage.
-  - The scale gate removes stopped checkout nodes from the client target set (direct node targeting); it does not exercise Nginx upstream failover.
-  - Remote psql calls still pass PGPASSWORD in the remote command line (visible in the remote process list during the call).
-  - Archived-plan scenarios still not implemented - checkout webhook + browser-confirm race (ledger posts once), injected worker queues (300 expired / 400 inbound / 500 outbox) with exactly-once assertions, 50 concurrent SSE clients and POS pairing, keyset pagination timing, replica catch-up time after resume, delta backup + drill PASSED, network faults (iptables/tc netem) and replica-lag injection.
+  - No live `pgctl lab` run is recorded in this tree; the harness is unit-tested with scripted transports, and the KVM VM harness has no recorded boot/run beyond its own smoke checks.
+  - The KVM harness needs `/dev/kvm`, about 20 GiB RAM and 50 GiB disk for the default profile; it is manual and not part of CI.
+  - The current gate set covers provisioning/storage/backup/TLS, not the archived checkout open-loop TPS, search latency, scale-in/out, SSE or worker-queue gates.
+  - Redis is provisioned as a single node; `pgctl lab` cannot derive Redis replication.
+  - Chaos is limited to `core-restart`, `core-kill`, `redis-stop` and `pg-stop`; there is no network fault injection or replica-lag gate.
+  - A topology is only as good as the deploy it runs; `pgctl lab run` performs a real deploy, and the KVM wrapper gates it behind `LAB_ALLOW_MATRIX_RUN=1` while destructive scenarios need `PGCTL_LAB_ALLOW_DESTRUCTIVE=1`.
 ---
 
 # Multi-Machine Topology and Stress Matrix
 
 ## 1. Purpose and scope
 
-This part owns the executable multi-machine lab harness under `deploy/test-matrix/`: the JSON lab config and its JSON Schema/Zod validator, intensity presets, topology derivation from declared machines and roles, deploy-config rendering, SSH bootstrap, teardown, the 12 gates, the open-loop stress workload and the certification report.
+This part owns the executable multi-machine lab under `backend-rs/bins/pgctl/src/lab` and the KVM VM harness under `backend-rs/tools/lab/vm`: the lab document, topology derivation, intensity presets, secrets, bootstrap, deploy orchestration, gates and reports.
 
-It replaces the hard-coded two-machine (HOST_A/HOST_B, T1–T8) lab. The previous lab is still expressible: `deploy/test-matrix/machines.two-host-lab.example.json` derives the same eight shapes and exposes them under the aliases `T1`–`T8`.
-
-It does not own the production deploy engine (`07-deploy`), the storage adapters (`01-core-back/06-storage-engine.md`) or the ledger invariant (`01-core-back/03-ledger.md`).
+It replaces the retired TypeScript matrix harness. It does not own the production deploy engine (`07-deploy`), the storage adapters (`01-core-back/06-storage-engine.md`) or the ledger invariant (`01-core-back/03-ledger.md`).
 
 ## 2. Design intent
 
-The design source `design/05-testing/multi_machine_topology_and_stress_test_plan.md` referenced earlier does not exist in the repository (dangling reference removed from the frontmatter on 2026-11-05); the archived plan under `design/90-archive/superseded-testing/` is the lineage. Key decisions:
-
-- Machines (any N ≥ 1) and their roles are data. Topologies are generated by placement rules per family, not listed per host.
-- Test intensity is data: a preset (`smoke`, `standard`, `soak`, `chaos`, `certification`) plus deep-merged overrides. Every workload size and SLO threshold comes from the resolved intensity.
-- No secret is stored in the JSON or the repository. The sudo password is referenced by env-var name; lab-internal secrets are generated per lab at runtime.
+- Machines (any N >= 1) and their roles are data. Topologies are generated by placement rules per family, not listed per host.
+- Test intensity is data: a preset plus deep-merged overrides. Every workload size and SLO threshold comes from the resolved intensity.
+- No secret is stored in the lab document or the repository. Passwords are environment-variable names; lab-internal secrets are generated per lab at runtime.
 - A gate passes only on measured evidence. Not-applicable or not-implemented checks are `SKIP` and never count as a pass.
+
+`design/05-testing/multi_machine_topology_and_stress_test_plan.md` is the lineage. The Rust port keeps the config/topology/intensity shape and the two-machine `T1`-`T8` aliases, and adds per-machine SSH credentials, an explicit `host-loss` scenario and per-role TLS/object-storage gates.
 
 ## 3. As-built architecture
 
-### 3.1 Lab config (`labConfig.ts`, `machines.schema.json`)
+### 3.1 Lab document (`lab/model.rs`)
 
-`labConfigSchema` (Zod 4, strict objects) validates:
+The document is JSON or TOML, schema version `1`, and is consumed by `pgctl lab` (`--config` or `PGCTL_LAB_FILE`). It contains:
 
 | Key | Content |
 | :--- | :--- |
-| `version` | `1` |
-| `lab` | `name`, optional `lanCidrs` (default: each machine's `privateIp/32` + loopback), `markerFile` (default `/etc/pg-lab-matrix`) |
-| `ssh` | shared `user`, `port`, `keyPath`, `generateKeyIfMissing`, `sudo` = `{mode:"nopasswd"}` or `{mode:"password", passwordEnv:"LAB_SUDO_PASS"}` |
-| `machines[]` | `id`, IPv4 `address`, optional IPv4 `privateIp`, `sshPort`, `roles` ⊆ {controller, app, edge, db, cache, logs, backup, object-store, vault}, `labels`, `capacity.maxNodesPerTier` (default 3) |
-| `services` | `objectStore` (MinIO machine/port/bucket/image/provision, optional `accessKeyEnv`/`secretKeyEnv`), `vault` (machine, basePath) |
-| `topologies` | `families`, `include`, `exclude` (ids or aliases), `maxPerFamily`, `shardCount` |
+| `lab` | `name`, optional `lanCidrs`, absolute `markerFile` (default `/etc/pg-lab-matrix`) |
+| `ssh` | shared `user`, `port`, `keyPath`, optional per-machine overrides; `sudo` = `nopasswd` or `{mode:"password", passwordEnv:"LAB_SUDO_PASS"}` |
+| `machines[]` | `id`, IPv4 `address`, optional `privateIp`, `sshPort`, `roles`, `labels`, `capacity.maxNodesPerTier`, optional per-machine SSH |
+| `services` | `objectStore` (machine/port/bucket/image, credential env names), optional `vault` |
+| `topologies` | `families`, `include`, `exclude`, `maxPerFamily`, `shardCount` |
+| `scenarios` | `deploy`, `no-op-redeploy`, `storage-only`, `backup-restore`, `object-storage-parity`, `rolling-restart`, `pin`, `chaos`, `host-loss` |
 | `intensity` | `preset` + `overrides` |
 
-Semantic rules (superRefine): unique machine ids, addresses and private IPs; at most one `controller`; at least one `app`, `db`, `cache`, `logs`, `backup`; service machines exist and carry the matching role; `objectStore` is required; an existing (non-provisioned) store needs credential env refs. Before schema validation `findLiteralSecrets()` rejects any key that looks like a secret (`password`, `secret`, `token`, …) unless it ends in `Env`, with a hint naming the `...Env` replacement. Errors are aggregated and printed as `json.path: message`.
+Roles are `controller`, `core` (alias `app`), `edge`, `storage` (alias `db`), `cache`, `logs`, `backup`, `object` (alias `object-store`), `vault` and `fake-rails`. Validation enforces unique ids/addresses/private IPs, at most one controller, the roles each topology needs, and absolute marker/vault paths. Before schema validation, `find_literal_secrets()` rejects any key that looks like a secret (`password`, `secret`, `token`, ...) unless it ends in `Env`, with a hint naming the replacement. Problems are aggregated and printed as `path: message`.
 
-`machines.schema.json` is generated from the Zod schema by `bun run test-matrix:schema`; a unit test fails when it drifts. `configHash()` is the sha256 of the parsed, key-sorted config (formatting-insensitive) and is written into every report.
+### 3.2 Intensity (`lab/plan.rs`)
 
-### 3.2 Intensity (`intensity.ts`)
+| Preset | Duration | Target TPS | Concurrency | Gates |
+| :--- | ---: | ---: | ---: | :--- |
+| `smoke` | 10 s | 20 | 10 | core gates, 1 attempt |
+| `standard` | 60 s | 200 | 100 | every gate |
+| `stress` | 300 s | 500 | 200 | chaos armed (core restart, Redis stop, PG stop) |
+| `chaos` | 300 s | 200 | 100 | chaos enabled, longer recovery budget |
 
-Knobs: `durationSec`, `rampUpSec`, `targetTps`, `concurrency`, `requestTimeoutMs`, `hotLink{attempts,concurrency,useCount}`, `data{seedProfile,seedYearsSpan}`, `searchQueries`, `readSamples`, `gates` (`"all"` or ids), `continueOnGateFailure`, `attempts`, `chaos{enabled,allowDestructive,faults[{type,everySec,downSec}]}`, `slo{minTps,maxP95Ms,maxP99Ms,maxErrorRate,searchP95Ms,chaosMaxErrorRate,recoverySec,backupTimeoutSec,queueDrainSec}`.
+Fields: `durationSec`, `rampUpSec`, `targetTps`, `concurrency`, `requestTimeoutMs`, `readSamples`, `backupTimeoutSec`, `queueDrainSec`, `recoverySec`, `attempts`, `chaos {enabled, allowDestructive, downSec, faults[]}`, `slo`. Overrides are deep-merged, arrays replace, and the overridden paths are recorded. `PGCTL_LAB_INTENSITY` replaces the preset.
 
-`resolveIntensity()` deep-merges overrides onto the preset (arrays replace), re-validates, records the overridden paths, and rejects `primary-pitr` without `allowDestructive` and `hotLink.useCount > attempts`. The CLI `--intensity=` replaces the preset and keeps the overrides. The `certification` preset carries the archived strict targets (500 TPS, p95 < 35 ms, search p95 < 25 ms) that were previously behind `LAB_STRICT_PERF=true`.
+### 3.3 Topology derivation (`lab/plan.rs`)
 
-### 3.3 Topology derivation (`topologyDerivation.ts`)
+| Family | Placement |
+| :--- | :--- |
+| `single-host` | Every tier on one machine |
+| `split` | Compute on one machine, storage on another |
+| `replicated` | PostgreSQL primary plus streaming replicas |
+| `dmz` | Public edge in the DMZ, private core/storage |
+| `mesh` | Every app machine carries every compute tier (capacity-clamped) |
+| `scale` | Mesh deployed rolling; the scale gate stops half the core/checkout nodes |
+| `chaos` | Mesh with the chaos scenario enabled |
 
-| Family | Variants | Placement |
+Ports are allocated per machine (core 4000+, admin 4101+10k, merchant 4102+10k, checkout 4103+10k, Fake Rails 4400, backup 4090, PostgreSQL 5432+ in primary/replica/audit/log order, Redis 6379). Families that produce nothing are reported with a reason. With exactly two machines, `T1`-`T8` aliases map to `single-host@A`, `split@A/B`, `replicated@A`, `replicated@B`, `dmz@B`, `mesh`, `scale`, `chaos`.
+
+### 3.4 Secrets, rendering and bootstrap
+
+- Lab secrets (KMS key, backup key, PostgreSQL/replication/Redis/audit/log passwords, Fake Rails credentials, MinIO credentials) are CSPRNG-generated once per lab into a 0600 file; they never appear in the lab document, plan, report or logs.
+- The plan projects a `deploy.env` for the real Rust deploy engine with secrets replaced by `***`; the real values are passed to the provisioner executor over stdin.
+- Bootstrap verifies key-based `BatchMode` SSH and sudo, pins host keys, creates peer keys for db/backup/vault machines with `from="<private IPs>"`, starts MinIO with a 0600 env file, and refuses teardown on a host without the marker file.
+- Teardown only drops lab PostgreSQL clusters and never touches unmarked hosts.
+
+### 3.5 Gates (`lab/gates.rs`)
+
+| # | Gate | Measured verdicts |
 | :--- | :--- | :--- |
-| `single-host` | one per machine with app+db+cache+logs+backup | 2 core, 1 admin, 1 merchant, 2 checkout, primary + local replica, Redis, audit/log, WAL-G |
-| `split` | each (app machine, other db machine) pair | all compute on the app machine; primary/Redis/audit/log off it; Barman preferred |
-| `replicated` | one per db machine as primary (needs ≥ 2 db) | local + every cross-host replica; Redis/logs off the primary; backup engine alternates WAL-G/Barman |
-| `dmz` | one per `edge` machine | merchant/checkout/Fake Rails on the edge; core, admin, storage and backup on private machines |
-| `mesh` | one (needs ≥ 2 machines) | every compute tier on every app machine (capacity-clamped) |
-| `scale` | one | mesh + `rolling_update`; half the core/checkout nodes are scalable |
-| `chaos` | one | mesh with WAL-G on the primary when possible; chaos gate enabled |
+| 1 | `health` | Core/edge/daemon health, implementation/release identity, mTLS refusal without a certificate |
+| 2 | `pgbouncer` | Pooler unit active, login through the pooler, query round trip |
+| 3 | `redis` | `PING`, unit state, key space |
+| 4 | `migrations` | `schema_versions` matches the expected version; audit/log migrations |
+| 5 | `ledger-invariant` | Double-entry drift is `0.0000`; `gl_account_shards` equals `journal_lines` by full outer join |
+| 6 | `object-storage` | Vault health, object counts, control-plane/vault parity |
+| 7 | `role-tls` | PostgreSQL/PgBouncer/core TLS: certificate, CN/role and refusal cases |
+| 8 | `backup-restore` | Full backup completes within budget, restore drill accepted, drift/balance/audit checks |
 
-Ports are allocated per machine (core 4000+, admin 4101+10k, merchant 4102+10k, checkout 4103+10k, Fake Rails 4400, backup 4090, PostgreSQL 5432+ in primary/replica/audit/log order, Redis 6379), so co-located instances never collide. WAL-G is only ever placed on the primary's machine. Families that produce nothing are reported with a reason. With exactly two machines, `T1`–`T8` aliases map to `single-host@A`, `split@A/B`, `replicated@A`, `replicated@B`, `dmz@B`, `mesh`, `scale`, `chaos`. Unknown include/exclude keys are an error listing the derived ids.
+A failed gate stops the topology unless the run is configured to continue; unrun gates are `NOT_RUN`.
 
-### 3.4 Rendering and secrets (`topologies.ts`, `labSecrets.ts`, `generateTopologyConfigs.ts`)
+### 3.6 Runner and report
 
-`renderTopologyEnv()` produces a deploy env for the real engine: the shared SSH user/key/sudo for every tier, node specs `nodeId@address:sshPort:privateIp:port`, `PG_AUDIT_DATA_DIR` when WAL-G and the audit DB are on different machines, `SYNTHETIC_SEED_PROFILE`/`SYNTHETIC_YEARS_SPAN` from the intensity, and `PAY_RATE_LIMIT_MAX` sized from `targetTps`. Lab secrets (KMS key, backup key, PG/replication/Redis/audit/log passwords, Fake Rails credentials, MinIO credentials) are CSPRNG-generated once per lab into `configs/lab-secrets.<lab>.json` (0600, git-ignored). Deploy envs are written to `configs/<lab>/deploy.<slug>.env` (0600) and re-validated with `loadDeployConfig` before any deploy.
+`pgctl lab <validate|plan|bootstrap|run|teardown>` with `--config`, `PGCTL_LAB_TOPOLOGIES`, `PGCTL_LAB_SCENARIOS` and `PGCTL_LAB_INTENSITY`. `run` performs a real deploy, executes the selected scenarios and gates per topology, and writes a redacted `report.json` + `report.md` under `backend-rs/tools/lab/reports/<run-id>/` with the lab hash, resolved intensity, git commit, machines, skipped families and pass/fail/skip/not-run counts. Destructive scenarios additionally need `PGCTL_LAB_ALLOW_DESTRUCTIVE=1`; the KVM wrapper requires `LAB_ALLOW_MATRIX_RUN=1` for any real run.
 
-### 3.5 Bootstrap, remote and teardown (`hosts.ts`, `remote.ts`, `teardown.ts`)
+### 3.7 KVM harness (`tools/lab/vm`)
 
-- Bootstrap verifies key-based `BatchMode` SSH and sudo on every machine and stops with the exact `ssh-copy-id` command when a machine is not authorized. It never prompts, never uses a password helper and never disables host-key checking.
-- Peer keys (`~/.ssh/id_ed25519_pg_peer`) are created on db/backup/vault machines and authorized on the other peers with `from="<declared private IPs>"`.
-- MinIO runs with credentials from a 0600 `--env-file`, not command-line arguments.
-- `LabRemote` resolves hosts only among declared machines and adds `runAsync()` so fault/scale actions do not block the load generator.
-- Teardown requires the marker file on every host before any destructive step and reports refused hosts; it only drops PostgreSQL 18 clusters.
-
-### 3.6 Gates (`gates.ts`)
-
-| # | Id | Measured verdicts |
-| :--- | :--- | :--- |
-| 1 | `provisioning` | PM2/backup-daemon state, core and edge mTLS probes, no-cert and wrong-channel rejection; DMZ: positive core reachability + every private storage port BLOCKED from the edge |
-| 2 | `storage-routing` | `readSamples` reads served by replicas (or primary when none); RYOW with a paused replica must be served by the primary |
-| 3 | `seeder-invariants` | seeded attempts > 0, Fake Rails `/health` HTTP 200, ledger invariant |
-| 4 | `checkout-stress` | hot link: decisions, never oversold, exactly `useCount` wins; sustained open-loop load: achieved TPS ≥ `minTps`, p95/p99, error rate, every checkout node served traffic; ledger invariant |
-| 5 | `realtime-sse` | SSE stream open + cross-node transition received |
-| 6 | `workers` | stale non-terminal expired attempts; inbound/outbox drain within `queueDrainSec` (SKIP when the queue was empty) |
-| 7 | `audit-chain` | UPDATE/DELETE rejected; `verify_audit_chain()` valid and covers every row |
-| 8 | `log-db-outage` | only the log cluster is stopped; checkouts within error budget; step logs flushed after recovery; attempts grew by ≥ successes |
-| 9 | `search` | p95 over `searchQueries`; SUPPORT search must succeed and not expose AML groups |
-| 10 | `backup` | overview reachable, WAL archiving healthy, full backup completes within `backupTimeoutSec`, drill accepted |
-| 11 | `scale` | scale-in at 1/3 and scale-out at 2/3 of a sustained run; error budget; restarted nodes serve traffic |
-| 12 | `chaos` | scheduled faults (`core-restart`, `core-kill`, `replica-stop`, `redis-stop`, `log-db-stop`) under load; each injected and restored; error rate ≤ `chaosMaxErrorRate`; recovery within `recoverySec`; ledger invariant |
-
-Velocity/AML rules are suspended only for the throughput gates and the exact set is restored afterwards. A provisioning failure stops the topology; other failures stop it only when `continueOnGateFailure=false`; unrun gates are `NOT_RUN`.
-
-### 3.7 Runner and report (`cli.ts`, `report.ts`)
-
-`cli.ts <validate|plan|bootstrap|run|teardown|schema>`; `--config` (default `$LAB_MATRIX_CONFIG` or `test-matrix/machines.local.json`), `--topologies`, `--intensity`, `--attempts`, `--dry-run`, `--skip-bootstrap`, `--skip-teardown`, `--keep-data`. `run` writes and validates configs, bootstraps, and per topology: teardown → vault dir → `deploy.ts --fresh` (plus `--update` for `rolling_update`) → gates → diagnostics on failure → retry up to `attempts`. Reports go to `test-matrix/reports/<runId>/report.{md,json}` with run id, config path + sha256, resolved intensity + sha256, git commit, machines, skipped families, per-topology attempt and passed/failed/skipped/not-run counts. Output is redacted for every secret-looking key and every known secret value.
+The repo also ships a three-guest KVM lab: `pg-lab-store` (PostgreSQL 18, PgBouncer, Redis, audit/log), `pg-lab-core` (core-rs, sandbox core, three edges, Fake Rails, object storage) and `pg-lab-backup` (backup daemon, second object-storage node/vault) on an isolated `10.77.0.0/24`. Socket mode (default) needs no root and forwards only named ports on `127.0.0.11-13`; bridge mode uses `pg-lab0`. `up.sh --smoke` boots the guests, verifies SSH/L2/egress, snapshots them and `render-configs.sh` writes the lab JSON and `pgctl` TOML consumed by `pgctl lab`. The default profile needs 12 vCPU, 20 GiB RAM and ~52 GiB virtual disk (a `small` profile exists). Nothing under `.state/` or `.cache/` is committed.
 
 ## 4. Contracts and invariants
 
-1. The lab JSON never contains a secret; literal secret keys are rejected.
+1. The lab document never contains a secret; literal secret keys are rejected.
 2. Lab hosts are disposable only when they carry the marker file; teardown refuses unmarked hosts.
-3. A topology is CERTIFIED only when it deployed, no gate FAILED or NOT_RUN, and at least one gate PASSED.
-4. Every money-writing gate asserts zero double-entry drift (compared as an exact decimal string) and `gl_account_shards == journal_lines` (full outer join, so accounts missing on either side count).
+3. A topology is certified only when it deployed, no gate failed or was not run, and at least one gate passed.
+4. Every money-writing gate asserts zero double-entry drift (exact decimal string) and shard parity.
 5. Every report records the config hash and the resolved intensity.
+6. The harness never touches a production deployment; the lab document must declare disposable hosts.
 
 ## 5. Verification
 
 ```bash
-cd deploy
-bun run typecheck
-bun test ./test/testMatrix.test.ts
-bun run test-matrix:validate --config=test-matrix/machines.example.json
-LAB_SUDO_PASS=... bun run test-matrix:plan --config=test-matrix/machines.two-host-lab.example.json
-LAB_SUDO_PASS=... bun run test-matrix --config=... --topologies=T1 --intensity=smoke
+cd backend-rs
+cargo test -p pgctl lab
+cargo run -p pgctl -- --config tools/lab/lab.json lab validate
+cargo run -p pgctl -- --config tools/lab/lab.json lab plan
+# Real run (requires lab hosts and credentials; destructive scenarios add PGCTL_LAB_ALLOW_DESTRUCTIVE=1)
+cargo run -p pgctl -- --config ../tools/lab/vm/.state/config/lab.socket.json lab run
+# KVM wrapper gates a real run with LAB_ALLOW_MATRIX_RUN=1
+(cd ../tools/lab/vm && LAB_ALLOW_MATRIX_RUN=1 ./matrix.sh run)
 ```
 
-Verified 2026-11-04: `cd deploy && bun run typecheck` passes; `bun test` 232 pass / 0 fail (31 in `test/testMatrix.test.ts`); `validate` and `plan` succeed for both example configs. No live lab run was executed.
+The `pgctl` unit tests cover document validation, secret rejection, topology derivation, intensity overrides, gate assertions, redaction and report rendering against scripted transports. No live `pgctl lab` run is recorded in this tree.
 
 ## 6. Known gaps
 
-- Live execution of the redesigned harness is pending lab availability.
-- Admin-authenticated gates (2, 9, 10) depend on resolving the 403 seen in the last live run.
-- `primary-pitr` chaos and restore-drill completion are SKIP until implemented.
-- Per-host SSH users and Redis replication need deploy-engine support before the harness can derive them.
-- Several archived-plan scenarios (webhook/confirm race, injected worker queues, 50-client SSE/POS pairing, pagination timing, network faults) are listed in the frontmatter gaps and are not yet gates.
+- No live certification run.
+- No checkout/open-loop TPS, search latency, scale-in/out, SSE or worker-queue gates (the archived TS matrix had some of these; the Rust port kept the storage/backup/TLS core instead).
+- Single-node Redis and no replica-lag/network-fault injection.
+- The KVM harness is manual and host-resource dependent.
+- The deployment under test is the real `pgctl` engine; a lab failure can therefore be a deploy-engine defect or a host/environment issue, and triage needs the report plus service logs.
 
 ## 7. Change history
 
-- 2026-11-03: two-machine T1–T8 lab (`testing.two-machine-matrix`).
-- 2026-11-04: replaced by the JSON-configured multi-machine harness (`testing.multi-machine-matrix`); hard-coded lab credentials removed.
-
-## Gate 10 and the backup engine (2026-11-06)
-
-`gateBackup` triggers a full backup, polls it, triggers a restore drill and polls `/system/backups/overview` until `latestDrill.id` equals the drill id and its status is `PASSED` or `FAILED` (same timeout as the backup), then asserts `status === "PASSED"`, `Number(doubleEntryDrift) === 0`, `balanceMismatches === 0` and `auditBrokenLinks === 0`; the former hard-coded SKIP is gone. The WAL check reads the overview's `walArchiveHealthy` (added by core). `LAB_BACKUP_MODE=pg-native` selects the engine. The dedicated-backup-host and host-loss scenarios are now exercised for pg-native by `deploy/backup-daemon/test/lab/two-host.lab.test.ts` (see `deploy.backup` section 3.7): all 8 steps passed on one LAN pair. That lab is separate from this matrix harness and is not part of CI.
+- 2026-11-03: two-machine T1-T8 lab (`testing.two-machine-matrix`).
+- 2026-11-04: JSON-configured multi-machine harness.
+- 2026-12-02: rewritten for the Rust `pgctl lab` port and the KVM harness; removed the retired matrix paths and the archived 12-gate table; recorded the 8 current gates and the missing performance gates.

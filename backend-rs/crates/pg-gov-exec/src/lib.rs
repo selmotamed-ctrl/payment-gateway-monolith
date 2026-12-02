@@ -9,6 +9,9 @@
 //!
 //! - [`commerce`] — MERCHANT, WALLET, APPLICATION, POS_TERMINAL, USER, JOIN_REQUEST,
 //!   BENEFICIAL_OWNER, COMMISSION_PROFILE, VELOCITY_RULE.
+//! - [`catalog_create`] — the `CREATE` branch of COMMISSION_PROFILE and VELOCITY_RULE approvals.
+//! - [`evolution`] — WORKER_CONTROL, FEATURE_FLAG, CONFIG_DEFINITION_OVERRIDE, PLATFORM_SETTING
+//!   and CASHOUT_REQUEST.
 //! - [`finance`] — ADJUSTMENT (and the three-phase refund API), AML_CASE, OPERATOR_CASE,
 //!   GL_SHARD_REPAIR, ROUTE_HEALTH_OVERRIDE.
 //! - [`compliance`] — AML_RULE, REPORTING_RULE, REPORTING_RULE_SCHEMA_BINDING, REGULATORY_REPORT,
@@ -31,6 +34,7 @@
 // change the public API the route adapter matches on).
 #![allow(clippy::result_large_err)]
 
+pub mod catalog_create;
 pub mod commerce;
 pub mod common;
 pub mod compliance;

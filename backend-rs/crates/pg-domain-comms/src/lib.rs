@@ -37,7 +37,9 @@ pub use template::{
     NotificationLocale, NotificationTemplate, RenderedTemplate,
 };
 pub use template_store::{
-    resolve_template, validate_template_override, StoredTemplateOverride, TemplateValidationError,
+    builtin_template, is_auth_code_owned, resolve_template, select_delivery_template,
+    validate_operator_row, validate_template_override, OperatorTemplateRow, SelectedTemplate,
+    StoredTemplateOverride, TemplateSource, TemplateValidationError,
 };
 pub use tipping_off::{
     assert_no_tipping_off, contains_aml_marker, contains_aml_variable, evaluate,

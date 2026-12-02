@@ -60,6 +60,49 @@ fn every_mounted_route_is_in_the_typescript_inventory() {
         ("GET", "/internal/merchant/external/events"),
         ("GET", "/internal/merchant/external/events/schema"),
         ("GET", "/internal/merchant/external/openapi.json"),
+        // System finalization (F1–F3, 2026-12-02): Rust-only routes with no TypeScript origin.
+        (
+            "POST",
+            "/internal/merchant/external/payments/:reference/refund",
+        ),
+        ("GET", "/internal/merchant/external/webhooks/endpoints"),
+        ("POST", "/internal/merchant/external/webhooks/endpoints"),
+        (
+            "PATCH",
+            "/internal/merchant/external/webhooks/endpoints/:id",
+        ),
+        (
+            "DELETE",
+            "/internal/merchant/external/webhooks/endpoints/:id",
+        ),
+        (
+            "POST",
+            "/internal/merchant/external/webhooks/deliveries/:id/redeliver",
+        ),
+        ("GET", "/internal/merchant/external/reports/catalog"),
+        ("POST", "/internal/merchant/external/reports/:code/execute"),
+        (
+            "GET",
+            "/internal/merchant/external/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+        ),
+        ("POST", "/internal/admin/approvals/:id/withdraw"),
+        ("GET", "/internal/admin/gateways/:id/wire-logs"),
+        ("POST", "/internal/admin/adjustments/:id/reverse"),
+        ("POST", "/internal/admin/auth/change-password"),
+        // System finalization B4 (merchant backend, 2026-12-02).
+        ("POST", "/internal/merchant/pos/screens/:screenCode/cancel"),
+        ("GET", "/internal/sandbox/fake-rails/accounts/summary"),
+        // System finalization sessions/checkout (2026-12-02).
+        ("POST", "/internal/merchant/auth/refresh"),
+        ("POST", "/internal/admin/auth/refresh"),
+        (
+            "POST",
+            "/internal/checkout/pay/:linkKey/logs/:attemptId/capture",
+        ),
+        (
+            "POST",
+            "/internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch",
+        ),
     ];
 
     let mut unknown = Vec::new();

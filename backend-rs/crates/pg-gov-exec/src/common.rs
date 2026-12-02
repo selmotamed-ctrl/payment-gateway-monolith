@@ -10,8 +10,8 @@
 //! Deliberate differences from the TypeScript (see `backend-rs/DEVIATIONS.md`):
 //!
 //! - a subject type with no dispatcher branch answers `409 NO_EXECUTABLE_SUBJECT` exactly like the
-//!   TypeScript (this includes `PLATFORM_SETTING`, which has a domain checker rule but no executor in
-//!   either implementation);
+//!   TypeScript (`PLATFORM_SETTING`, which had no executor in the TypeScript, is now executed by
+//!   [`crate::evolution`]: a new immutable `platform_settings` version plus its audit row);
 //! - `BENEFICIAL_OWNER` is an additive handler (the TypeScript never proposes it as an approval);
 //! - one clock (`ExecutionInput::now`) and one audit context (`ExecutionInput::audit`) are supplied
 //!   by the caller instead of `new Date()` and the request metadata the TS reads from the platform
@@ -428,9 +428,11 @@ pub async fn execute_approval_subject(
         | "FILING_ADAPTER" => crate::compliance::execute(connection, input, &normalized).await,
         "STORAGE_LEGAL_HOLD" => crate::storage::execute(connection, input, &normalized).await,
         "GATEWAY_VERSION" => crate::gateway::execute(connection, input, &normalized).await,
-        "WORKER_CONTROL" | "FEATURE_FLAG" | "CONFIG_DEFINITION_OVERRIDE" | "CASHOUT_REQUEST" => {
-            crate::evolution::execute(connection, input, &normalized).await
-        }
+        "WORKER_CONTROL"
+        | "FEATURE_FLAG"
+        | "CONFIG_DEFINITION_OVERRIDE"
+        | "PLATFORM_SETTING"
+        | "CASHOUT_REQUEST" => crate::evolution::execute(connection, input, &normalized).await,
         other => Err(GovExecError::new(
             409,
             "NO_EXECUTABLE_SUBJECT",

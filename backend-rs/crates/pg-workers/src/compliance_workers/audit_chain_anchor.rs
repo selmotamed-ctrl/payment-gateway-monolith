@@ -22,6 +22,17 @@
 //! configured (the core binary passes `audit_pool`); without one it stays idle. The optional
 //! `full_chain_check` runs `pg_db::audit::first_broken_chain_row` once when no anchor exists, as a
 //! defence-in-depth pre-check for a fresh database.
+//!
+//! External WORM anchor (E-SEC-08, `AUDIT_ANCHOR_WORM_ENABLED`): when a [`WormAnchorPublisher`] is
+//! configured ([`AuditChainAnchorWorker::with_worm_publisher`]), every newly stored anchor is also
+//! rendered as a `pg_crypto::audit_anchor::WormObjectLockPayload` (COMPLIANCE lock mode, retain-until
+//! = now + retention days) and written to object storage. The record's `anchor_hmac_hex` is the
+//! anchor's own Vault HMAC signature, so no key material leaves the signer. Limit: the
+//! object-storage daemon does not implement S3 Object Lock, so retention is advisory metadata (a
+//! `.retention.json` sidecar) plus a no-overwrite rule enforced by [`BlobStoreWormPublisher`]; a
+//! different object already at the key is refused and raised as `audit.anchor_worm_conflict`. A
+//! failed publish raises `audit.anchor_worm_publish_failed` and fails the tick (never silently
+//! skipped). Without a publisher the worker behaves exactly as before.
 
 #![forbid(unsafe_code)]
 
@@ -41,6 +52,183 @@ use crate::cases::{
 use crate::runtime::{Worker, WorkerContext, WorkerError, WorkerOutcome};
 
 use super::common::sanitize_error_message;
+
+/// `AUDIT_ANCHOR_WORM_ENABLED`.
+pub const WORM_ENABLED_ENV: &str = "AUDIT_ANCHOR_WORM_ENABLED";
+/// `AUDIT_ANCHOR_WORM_RETENTION_DAYS`.
+pub const WORM_RETENTION_DAYS_ENV: &str = "AUDIT_ANCHOR_WORM_RETENTION_DAYS";
+/// Default WORM retention: seven years.
+pub const DEFAULT_WORM_RETENTION_DAYS: u32 = 2_555;
+/// The logical database name recorded in the WORM anchor.
+pub const WORM_ANCHOR_DATABASE: &str = "audit";
+
+/// Publishes an anchor to an external write-once target (E-SEC-08).
+#[async_trait]
+pub trait WormAnchorPublisher: Send + Sync {
+    /// Retention window applied to every published anchor.
+    fn retention_days(&self) -> u32;
+
+    /// Write the payload once. Re-publishing identical bytes is a no-op; a different object at the
+    /// same key must be refused with [`WormPublishError::Conflict`].
+    async fn publish(
+        &self,
+        payload: &pg_crypto::WormObjectLockPayload,
+    ) -> Result<(), WormPublishError>;
+}
+
+/// Why a WORM publish failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WormPublishError {
+    /// A different object already exists at the anchor key (never overwritten).
+    Conflict(String),
+    /// The target could not be written (or is not configured).
+    Unavailable(String),
+}
+
+impl std::fmt::Display for WormPublishError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict(key) => write!(
+                f,
+                "a different WORM anchor object already exists at {key}; it was not overwritten"
+            ),
+            Self::Unavailable(reason) => write!(f, "WORM anchor target unavailable: {reason}"),
+        }
+    }
+}
+
+/// [`WormAnchorPublisher`] over the shared object-storage [`pg_objstore::BlobStore`] (COLD bucket).
+///
+/// Writes the anchor JSON at `payload.object_key` and a `<key>.retention.json` sidecar carrying
+/// `retainUntil`, `lockMode` and the SHA-256 of the body. The daemon has no Object Lock, so the
+/// immutability guarantee is the no-overwrite rule below plus the advisory retention metadata.
+pub struct BlobStoreWormPublisher {
+    store: Arc<dyn pg_objstore::BlobStore>,
+    retention_days: u32,
+}
+
+impl BlobStoreWormPublisher {
+    #[must_use]
+    pub fn new(store: Arc<dyn pg_objstore::BlobStore>, retention_days: u32) -> Self {
+        Self {
+            store,
+            retention_days: retention_days.max(1),
+        }
+    }
+
+    async fn write_once(&self, key: &str, body: &[u8]) -> Result<(), WormPublishError> {
+        let bucket = pg_objstore::BucketTier::Cold;
+        let (exists, _) = self
+            .store
+            .stat(bucket, key)
+            .await
+            .map_err(|error| WormPublishError::Unavailable(error.to_string()))?;
+        if exists {
+            let current = self
+                .store
+                .read_bytes(bucket, key)
+                .await
+                .map_err(|error| WormPublishError::Unavailable(error.to_string()))?;
+            if pg_crypto::sha256(&current) == pg_crypto::sha256(body) {
+                return Ok(());
+            }
+            return Err(WormPublishError::Conflict(key.to_owned()));
+        }
+        self.store
+            .put(bucket, key, body)
+            .await
+            .map(|_| ())
+            .map_err(|error| WormPublishError::Unavailable(error.to_string()))
+    }
+}
+
+#[async_trait]
+impl WormAnchorPublisher for BlobStoreWormPublisher {
+    fn retention_days(&self) -> u32 {
+        self.retention_days
+    }
+
+    async fn publish(
+        &self,
+        payload: &pg_crypto::WormObjectLockPayload,
+    ) -> Result<(), WormPublishError> {
+        self.write_once(&payload.object_key, &payload.body_json)
+            .await?;
+        let sidecar = worm_retention_sidecar(payload);
+        self.write_once(&format!("{}.retention.json", payload.object_key), &sidecar)
+            .await
+    }
+}
+
+/// A publisher that always fails: used when WORM is enabled but no object storage is reachable,
+/// so the worker reports the failure instead of silently skipping the external anchor.
+pub struct UnavailableWormPublisher {
+    reason: String,
+    retention_days: u32,
+}
+
+impl UnavailableWormPublisher {
+    #[must_use]
+    pub fn new(reason: impl Into<String>, retention_days: u32) -> Self {
+        Self {
+            reason: reason.into(),
+            retention_days: retention_days.max(1),
+        }
+    }
+}
+
+#[async_trait]
+impl WormAnchorPublisher for UnavailableWormPublisher {
+    fn retention_days(&self) -> u32 {
+        self.retention_days
+    }
+
+    async fn publish(
+        &self,
+        _payload: &pg_crypto::WormObjectLockPayload,
+    ) -> Result<(), WormPublishError> {
+        Err(WormPublishError::Unavailable(self.reason.clone()))
+    }
+}
+
+/// The `.retention.json` sidecar bytes (stable key order).
+#[must_use]
+pub fn worm_retention_sidecar(payload: &pg_crypto::WormObjectLockPayload) -> Vec<u8> {
+    serde_json::to_vec_pretty(&json!({
+        "objectKey": payload.object_key,
+        "retainUntil": payload.retain_until_iso,
+        "lockMode": payload.lock_mode,
+        "contentSha256": payload.content_sha256_hex,
+        "contentMd5": payload.content_md5_b64,
+        "enforcement": "advisory-no-overwrite",
+    }))
+    .unwrap_or_default()
+}
+
+/// Build the WORM payload for one stored anchor. `signature` is the anchor's Vault HMAC (hex), so
+/// the record carries the same proof as the database row without exposing key bytes.
+pub fn build_worm_anchor_payload(
+    seq_from: i64,
+    seq_to: i64,
+    head_hash_hex: &str,
+    signature: &str,
+    published_at: DateTime<Utc>,
+    retention_days: u32,
+) -> Result<pg_crypto::WormObjectLockPayload, WorkerError> {
+    let record = pg_crypto::AuditChainAnchorRecord {
+        anchor_date: published_at.format("%Y-%m-%d").to_string(),
+        database: WORM_ANCHOR_DATABASE.to_owned(),
+        seq_from,
+        seq_to,
+        head_hash_hex: head_hash_hex.to_owned(),
+        anchor_hmac_hex: signature.to_owned(),
+        published_at,
+    };
+    let retain_until = published_at + chrono::Duration::days(i64::from(retention_days.max(1)));
+    record
+        .to_worm_object_payload(retain_until)
+        .map_err(|error| WorkerError::Failed(format!("audit anchor WORM payload: {error}")))
+}
 
 /// The TypeScript worker name.
 pub const WORKER_NAME: &str = "AuditChainAnchorWorker";
@@ -355,9 +543,17 @@ pub struct AuditChainAnchorWorker {
     signer: Option<Arc<dyn AnchorSigner>>,
     config: AuditChainAnchorConfig,
     table: String,
+    worm: Option<Arc<dyn WormAnchorPublisher>>,
 }
 
 impl AuditChainAnchorWorker {
+    /// Also publish every new anchor to an external WORM target (E-SEC-08).
+    #[must_use]
+    pub fn with_worm_publisher(mut self, publisher: Option<Arc<dyn WormAnchorPublisher>>) -> Self {
+        self.worm = publisher;
+        self
+    }
+
     pub fn new(
         pool: PgPool,
         audit_pool: Option<PgPool>,
@@ -373,6 +569,7 @@ impl AuditChainAnchorWorker {
             signer,
             config,
             table,
+            worm: None,
         }
     }
 
@@ -391,6 +588,7 @@ impl AuditChainAnchorWorker {
             signer,
             config,
             table,
+            worm: None,
         })
     }
 
@@ -663,7 +861,34 @@ impl AuditChainAnchorWorker {
         .await?;
         tx.commit()
             .await
-            .map_err(|error| WorkerError::Failed(format!("audit anchor: {error}")))
+            .map_err(|error| WorkerError::Failed(format!("audit anchor: {error}")))?;
+        if let Some(publisher) = self.worm.as_ref() {
+            let seq_from = previous.map_or(1, |anchor| anchor.last_seq_no.saturating_add(1));
+            let payload = build_worm_anchor_payload(
+                seq_from,
+                last_seq_no,
+                last_row_hash,
+                &signature,
+                now.and_utc(),
+                publisher.retention_days(),
+            )?;
+            if let Err(error) = publisher.publish(&payload).await {
+                let subject = match error {
+                    WormPublishError::Conflict(_) => "audit.anchor_worm_conflict",
+                    WormPublishError::Unavailable(_) => "audit.anchor_worm_publish_failed",
+                };
+                let notes = format!(
+                    "The audit anchor at sequence {last_seq_no} was stored but could not be \
+                     published to the external WORM target: {error}"
+                );
+                self.raise(subject, &notes, now).await?;
+                return Err(WorkerError::Failed(format!(
+                    "AuditChainAnchorWorker: WORM publish failed: {}",
+                    sanitize_error_message(&error.to_string())
+                )));
+            }
+        }
+        Ok(())
     }
 
     async fn raise(
@@ -806,6 +1031,56 @@ mod tests {
         ] {
             assert!(validate_anchor_table(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn the_worm_payload_carries_the_anchor_signature_and_retention() {
+        let at = DateTime::parse_from_rfc3339("2026-12-02T00:00:00Z")
+            .expect("ts")
+            .with_timezone(&Utc);
+        let payload = build_worm_anchor_payload(11, 20, "ab", "sig-hex", at, 10).expect("payload");
+        assert_eq!(
+            payload.object_key,
+            "audit-anchors/audit/2026-12-02/11-20.json"
+        );
+        assert_eq!(payload.lock_mode, "COMPLIANCE");
+        assert!(payload.retain_until_iso.starts_with("2026-12-12"));
+        let body: serde_json::Value = serde_json::from_slice(&payload.body_json).expect("json");
+        assert_eq!(body["anchor_hmac_hex"], "sig-hex");
+        let sidecar: serde_json::Value =
+            serde_json::from_slice(&worm_retention_sidecar(&payload)).expect("sidecar");
+        assert_eq!(sidecar["contentSha256"], payload.content_sha256_hex);
+    }
+
+    #[tokio::test]
+    async fn the_blob_store_publisher_never_overwrites_a_different_object() {
+        let dir = std::env::temp_dir().join(format!("worm-anchor-{}", Uuid::now_v7()));
+        let store = pg_objstore::FsBlobStore::new(&dir).await.expect("store");
+        let publisher = BlobStoreWormPublisher::new(Arc::new(store), 30);
+        let at = Utc::now();
+        let first = build_worm_anchor_payload(1, 5, "aa", "s1", at, 30).expect("payload");
+        publisher.publish(&first).await.expect("first publish");
+        publisher
+            .publish(&first)
+            .await
+            .expect("identical re-publish");
+        let mut forged = first.clone();
+        forged.body_json = b"{}".to_vec();
+        assert!(matches!(
+            publisher.publish(&forged).await,
+            Err(WormPublishError::Conflict(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_publisher_fails_instead_of_skipping() {
+        let publisher = UnavailableWormPublisher::new("no object storage", 1);
+        let payload = build_worm_anchor_payload(1, 1, "aa", "s", Utc::now(), 1).expect("payload");
+        assert!(matches!(
+            publisher.publish(&payload).await,
+            Err(WormPublishError::Unavailable(_))
+        ));
     }
 
     #[test]

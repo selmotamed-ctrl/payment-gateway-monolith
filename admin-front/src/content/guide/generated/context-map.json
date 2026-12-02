@@ -293,14 +293,15 @@
         "Adjustments"
       ],
       "pageDir": "pages/adjustments",
-      "summary": "Refunds, chargebacks, manual credits and debits and corrections. Most types need two people; the chargeback intake reserve is the exception. An executed adjustment is never edited; it is offset by a new one.",
+      "summary": "Refunds, chargebacks, manual credits and debits and corrections. Most types need two people; the chargeback intake reserve is the exception. An executed adjustment is never edited; a supported one is reversed by an offsetting adjustment that needs its own checker.",
       "articles": [
         "b08-08",
         "b08-13",
         "b04-05"
       ],
       "cards": [
-        "sg-propose-adjustment"
+        "sg-propose-adjustment",
+        "sg-reverse-adjustment"
       ],
       "situations": [
         "s-negative-balance",
@@ -333,18 +334,21 @@
         "Reconciliation"
       ],
       "pageDir": "pages/reconciliation",
-      "summary": "Match a partner's statement file against our books. Problem lines open cases. Never edit a file to make it match.",
+      "summary": "Match a partner's statement file against our books. Create or edit a statement source only with the source checklist. Problem lines open cases. Never edit a file to make it match.",
       "articles": [
         "b08-06",
         "b08-10",
-        "b10-05"
+        "b10-05",
+        "b14-08"
       ],
       "cards": [
-        "sg-run-reconciliation"
+        "sg-run-reconciliation",
+        "sg-create-statement-source"
       ],
       "situations": [
         "s-statement-lines",
-        "s-ledger-drift"
+        "s-ledger-drift",
+        "s-statement-source"
       ]
     },
     {
@@ -593,11 +597,13 @@
       "pageDir": "pages/sandbox",
       "summary": "The isolated Sandbox execution plane: inspect the separate core node and database, reset one merchant's sandbox workspace, and control the Fake Rails test customers, their balances and the synthetic clearing pools. Nothing on this screen reads or writes Live money.",
       "articles": [
-        "b01-08"
+        "b01-08",
+        "b14-05"
       ],
       "cards": [],
       "situations": [
-        "s-sandbox-live"
+        "s-sandbox-live",
+        "s-sandbox-stale"
       ]
     },
     {
@@ -645,6 +651,24 @@
       "situations": []
     },
     {
+      "screenId": "SettingsPlatform",
+      "routeNames": [
+        "AdminPlatformSettings"
+      ],
+      "pageDir": "pages/settings/platform",
+      "summary": "The live settings workspace: Platform settings, Dynamic Configuration, Flags & Policies, Communication and Notification templates. Every save creates a new version and a change note; high-risk keys can be proposed for a second checker.",
+      "articles": [
+        "b14-01",
+        "b14-02",
+        "b14-03",
+        "b12-07"
+      ],
+      "cards": [],
+      "situations": [
+        "s-config-not-effective"
+      ]
+    },
+    {
       "screenId": "General",
       "routeNames": [
         "Users",
@@ -653,7 +677,6 @@
         "AdminUsers",
         "AdminUserDetail",
         "AuditLog",
-        "AdminPlatformSettings",
         "JobsOutbox"
       ],
       "pageDir": "(any other page)",
@@ -664,12 +687,15 @@
         "b03-06",
         "b03-07",
         "b03-08",
-        "b03-14"
+        "b03-14",
+        "b14-04",
+        "b14-05"
       ],
       "cards": [],
       "situations": [
         "s-approval-refused",
-        "s-sandbox-live"
+        "s-sandbox-live",
+        "s-worker-backlog"
       ]
     }
   ]

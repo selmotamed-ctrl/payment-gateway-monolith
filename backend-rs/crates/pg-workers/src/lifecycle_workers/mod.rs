@@ -93,8 +93,8 @@ pub use expiry_notice::{
     CredentialVerdict, CredentialVerifier, ExpiryNoticeConfig, ExpiryNoticeWorker,
 };
 pub use merchant_webhook::{
-    MerchantWebhookConfig, MerchantWebhookWorker, PinnedTarget, PinnedWebhookRequest,
-    PinnedWebhookResult, PinnedWebhookSender,
+    AttemptTableShape, MerchantWebhookConfig, MerchantWebhookWorker, PinnedTarget,
+    PinnedWebhookRequest, PinnedWebhookResult, PinnedWebhookSender,
 };
 pub use notification::{
     build_communication_configuration, load_communication_configuration, mask_email, mask_phone,

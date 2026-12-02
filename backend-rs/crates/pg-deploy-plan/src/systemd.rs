@@ -85,7 +85,7 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
         push("tls-server-cert", "core-back.crt");
         push("tls-server-key", "core-back.key");
         push("tls-crl", "crl.pem");
-        push("kms-master-key", "kms_master_key");
+        push("KMS_MASTER_KEY", "kms_master_key");
     } else if service_name.starts_with("pg-admin-back") {
         push("tls-ca", "internal-ca.crt");
         push("tls-client-cert", "admin-back-client.crt");
@@ -103,8 +103,11 @@ pub fn credentials_for(service_name: &str) -> Vec<Credential> {
         push("tls-crl", "crl.pem");
     } else if service_name.starts_with("pg-fake-rails-back") {
         push("tls-ca", "internal-ca.crt");
-        push("jwt-secret", "fake_rails_jwt_secret");
-        push("seeder-token", "fake_rails_seeder_token");
+        // The credential id is the environment key the service reads through `pg_config::Env`
+        // (`$CREDENTIALS_DIRECTORY/<key>`); a display label such as `jwt-secret` would leave the
+        // daemon with no secret and it would refuse to boot.
+        push("FAKE_RAILS_JWT_SECRET", "fake_rails_jwt_secret");
+        push("FAKE_RAILS_SEEDER_TOKEN", "fake_rails_seeder_token");
     } else if service_name.starts_with("pg-backup-daemon") {
         push("tls-ca", "internal-ca.crt");
         push("tls-server-cert", "backup-daemon.crt");
@@ -515,6 +518,50 @@ pub fn render_systemd_unit_with_options(
     }
 }
 
+/// Environment variables that point a service at its `LoadCredential=` files.
+///
+/// systemd only places the files in `%d`; the process still has to be told which file is the CA,
+/// the leaf, the key or the CRL. The ids here must match [`credentials_for`] exactly (the
+/// `pg-config` credential directory reads `<KEY>` and the TLS loaders read `*_PATH`). Only
+/// credentials actually loaded are exported, so a caller that supplies a reduced list does not
+/// point the service at a file systemd never placed.
+fn credential_environment_lines(service_name: &str, credentials: &[Credential]) -> String {
+    let has = |id: &str| credentials.iter().any(|credential| credential.id == id);
+    let mut lines = String::new();
+    if service_name.starts_with("pg-core") {
+        if has("tls-ca") {
+            lines.push_str("Environment=MTLS_CA_CERT_PATH=%d/tls-ca\n");
+        }
+        if has("tls-server-cert") {
+            lines.push_str("Environment=MTLS_SERVER_CERT_PATH=%d/tls-server-cert\n");
+        }
+        if has("tls-server-key") {
+            lines.push_str("Environment=MTLS_SERVER_KEY_PATH=%d/tls-server-key\n");
+        }
+        if has("tls-crl") {
+            lines.push_str("Environment=MTLS_CRL_PATH=%d/tls-crl\n");
+            lines.push_str("Environment=MTLS_RELOAD_SECONDS=60\n");
+        }
+    } else if service_name.starts_with("pg-admin-back")
+        || service_name.starts_with("pg-merchant-back")
+        || service_name.starts_with("pg-checkout-back")
+    {
+        if has("tls-ca") {
+            lines.push_str("Environment=MTLS_CA_CERT_PATH=%d/tls-ca\n");
+        }
+        if has("tls-client-cert") {
+            lines.push_str("Environment=MTLS_CLIENT_CERT_PATH=%d/tls-client-cert\n");
+        }
+        if has("tls-client-key") {
+            lines.push_str("Environment=MTLS_CLIENT_KEY_PATH=%d/tls-client-key\n");
+        }
+        if has("tls-crl") {
+            lines.push_str("Environment=MTLS_CRL_PATH=%d/tls-crl\n");
+        }
+    }
+    lines
+}
+
 fn render_rust_unit(
     service: &PlannedService,
     runtime: &Runtime,
@@ -528,15 +575,7 @@ fn render_rust_unit(
             credential.id, credential.path
         ));
     }
-    let mut environment_lines = String::new();
-    if credentials
-        .iter()
-        .any(|credential| credential.id == "tls-crl")
-    {
-        // `%d` is systemd's credentials directory for this unit.
-        environment_lines.push_str("Environment=MTLS_CRL_PATH=%d/tls-crl\n");
-        environment_lines.push_str("Environment=MTLS_RELOAD_SECONDS=60\n");
-    }
+    let mut environment_lines = credential_environment_lines(&service.name, credentials);
     let current_env_file = if runtime.handoff {
         format!("EnvironmentFile=-/etc/pg/{}/current.env\n", service.name)
     } else {
@@ -683,6 +722,43 @@ mod tests {
         assert!(unit.contains("KillSignal=SIGTERM"));
         assert!(!unit.contains('{'), "no placeholder may survive: {unit}");
         assert!(unit.ends_with('\n'));
+    }
+
+    #[test]
+    fn the_core_and_edge_units_point_the_tls_loaders_at_their_credentials() {
+        let core = render_systemd_unit(&service("pg-core-back", 4000, "pg-core-back"));
+        assert!(core.contains(
+            "LoadCredential=KMS_MASTER_KEY:/etc/pg/credentials/pg-core-back/kms_master_key"
+        ));
+        assert!(core.contains("Environment=MTLS_CA_CERT_PATH=%d/tls-ca"));
+        assert!(core.contains("Environment=MTLS_SERVER_CERT_PATH=%d/tls-server-cert"));
+        assert!(core.contains("Environment=MTLS_SERVER_KEY_PATH=%d/tls-server-key"));
+        assert!(core.contains("Environment=MTLS_CRL_PATH=%d/tls-crl"));
+        assert!(core.contains("Environment=MTLS_RELOAD_SECONDS=60"));
+
+        let edge = render_systemd_unit(&service("pg-admin-back", 4101, "pg-admin-back"));
+        assert!(edge.contains("Environment=MTLS_CLIENT_CERT_PATH=%d/tls-client-cert"));
+        assert!(edge.contains("Environment=MTLS_CLIENT_KEY_PATH=%d/tls-client-key"));
+        assert!(edge.contains("Environment=MTLS_CA_CERT_PATH=%d/tls-ca"));
+        assert!(!edge.contains("MTLS_SERVER_CERT_PATH"), "{edge}");
+    }
+
+    #[test]
+    fn fake_rails_credentials_are_the_environment_keys_the_service_reads() {
+        let ids: Vec<String> = credentials_for("pg-fake-rails-back")
+            .into_iter()
+            .map(|credential| credential.id)
+            .collect();
+        assert!(
+            ids.iter().any(|id| id == "FAKE_RAILS_JWT_SECRET"),
+            "{ids:?}"
+        );
+        assert!(
+            ids.iter().any(|id| id == "FAKE_RAILS_SEEDER_TOKEN"),
+            "{ids:?}"
+        );
+        assert!(!ids.iter().any(|id| id == "jwt-secret"), "{ids:?}");
+        assert!(!ids.iter().any(|id| id == "seeder-token"), "{ids:?}");
     }
 
     #[test]

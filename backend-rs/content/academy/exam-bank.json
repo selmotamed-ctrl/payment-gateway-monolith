@@ -1,6 +1,6 @@
 {
   "contentVersion": "1.0.0",
-  "contentHash": "b7ae5a8204d84a2a8f1a13958412ae1c187e24243ba132aa4cf4917238debe0b",
+  "contentHash": "03fb90dbe908ca044e57dd5943acd51e5f215e591c08a12b99274166c51e6b8f",
   "blueprints": [
     {
       "id": "exam-foundation",
@@ -163,9 +163,9 @@
     {
       "id": "exam-gateway-admin",
       "track": "GATEWAY_ADMIN",
-      "questionCount": 28,
+      "questionCount": 34,
       "passPercent": 80,
-      "timeLimitMinutes": 75,
+      "timeLimitMinutes": 90,
       "composition": [
         {
           "module": "m5",
@@ -182,17 +182,21 @@
         {
           "module": "m10",
           "count": 2
+        },
+        {
+          "module": "m11",
+          "count": 6
         }
       ],
-      "criticalPick": 6,
+      "criticalPick": 7,
       "cooldownMinutes": 30
     },
     {
       "id": "exam-security-admin",
       "track": "SECURITY_ADMIN",
-      "questionCount": 24,
+      "questionCount": 30,
       "passPercent": 80,
-      "timeLimitMinutes": 65,
+      "timeLimitMinutes": 80,
       "composition": [
         {
           "module": "m3",
@@ -209,9 +213,13 @@
         {
           "module": "m10",
           "count": 9
+        },
+        {
+          "module": "m11",
+          "count": 6
         }
       ],
-      "criticalPick": 5,
+      "criticalPick": 6,
       "cooldownMinutes": 30
     }
   ],
@@ -1784,25 +1792,25 @@
       "refs": [
         "b05-02"
       ],
-      "stem": "An applicant has been inactive and the review SLA has passed while the request is INFO_REQUESTED. The join request",
+      "stem": "An applicant has not answered an information request and the original review SLA date has passed while the request is INFO_REQUESTED. The join request",
       "options": [
         {
           "id": "o1",
-          "text": "expires.",
+          "text": "stays open while the SLA is paused (`sla_paused_at` is set); the remaining time resumes when the applicant answers.",
           "correct": true
         },
         {
           "id": "o2",
-          "text": "is approved.",
+          "text": "expires on the original due date because the clock kept running.",
           "correct": false
         },
         {
           "id": "o3",
-          "text": "is rejected.",
+          "text": "is approved automatically.",
           "correct": false
         }
       ],
-      "why": "The current expiry worker does not honor the pause; an overdue request expires."
+      "why": "Requesting information stores `sla_paused_at` and `sla_remaining_seconds`; the expiry worker requires `sla_paused_at IS NULL`, so a paused request is not expired by the original deadline."
     },
     {
       "id": "q-m4-013",
@@ -2556,25 +2564,25 @@
       "refs": [
         "b07-06"
       ],
-      "stem": "The platform records a default 24-hour grace value for late confirmations. Which statement is true?",
+      "stem": "The platform records a default 24-hour grace window (`grace_expires_at`) on attempts for late confirmations. Which statement is true?",
       "options": [
         {
           "id": "o1",
-          "text": "It is recorded on the attempt, but the current engine does not enforce it as a listening window; a late confirmation is handled when it arrives.",
+          "text": "The expiry worker enforces `COALESCE(grace_expires_at, expires_at)` before expiring stalled attempts; if a late confirmation arrives afterwards, the link slot decides whether it posts or moves to `SUSPENSE`.",
           "correct": true
         },
         {
           "id": "o2",
-          "text": "The attempt keeps listening for exactly 24 hours.",
+          "text": "The attempt keeps waiting actively forever without expiry.",
           "correct": false
         },
         {
           "id": "o3",
-          "text": "The grace value is 5 minutes.",
+          "text": "The grace window is 5 minutes.",
           "correct": false
         }
       ],
-      "why": "The grace value is informational; the slot decides whether a late success is posted or sent to SUSPENSE."
+      "why": "`pg-workers::expiry` respects `grace_expires_at` (`COALESCE(grace_expires_at, expires_at) <= now`) before expiring attempts, while link slot state governs any post-expiry webhook."
     },
     {
       "id": "q-m5-018",
@@ -4214,25 +4222,25 @@
       "refs": [
         "b09-03"
       ],
-      "stem": "You mark a possible match FALSE_POSITIVE and record a suppression. What is true?",
+      "stem": "You mark a possible match FALSE_POSITIVE and record an active suppression (`suppress_future = true`). What is true?",
       "options": [
         {
           "id": "o1",
-          "text": "The current screening path does not consult the stored suppression; the pair can reopen.",
+          "text": "The screening engine filters out active `FALSE_POSITIVE` suppressions (`suppress_future = true` and unexpired `suppress_until`), so that pair will not re-alert until the suppression expires or is rescinded.",
           "correct": true
         },
         {
           "id": "o2",
-          "text": "The match will never reopen.",
+          "text": "The match immediately triggers auto-suspension anyway.",
           "correct": false
         },
         {
           "id": "o3",
-          "text": "The suppression hides the match from every future screening.",
+          "text": "The suppression deletes the screening history row permanently.",
           "correct": false
         }
       ],
-      "why": "The Guide and the current path agree: suppression is stored but not consulted. Write the rationale and keep watching."
+      "why": "`pg-guard::merchant_screening` checks active `FALSE_POSITIVE` suppressions (`suppress_future = true` and `suppress_until IS NULL OR suppress_until >= today`) before creating new match records or re-alerting."
     },
     {
       "id": "q-m7-108",
@@ -5176,10 +5184,10 @@
       "refs": [
         "b06-03"
       ],
-      "stem": "How many engine phases run at runtime?",
+      "stem": "How many payment phases (not counting the CREDENTIAL_CHECK test call) does the engine have an executor for?",
       "options": [],
-      "answer": "7",
-      "why": "Seven: PRE_INITIATE, INITIATE, SUBMIT, VERIFY, CANCEL, REFUND, VOID. CAPTURE and SETTLEMENT_FETCH are spec values without an executor."
+      "answer": "9",
+      "why": "Nine: PRE_INITIATE, INITIATE, SUBMIT, VERIFY, CANCEL, REFUND, VOID, CAPTURE and SETTLEMENT_FETCH. CREDENTIAL_CHECK is the tenth phase but it is a harmless probe, not a payment phase."
     },
     {
       "id": "q-m8-007",
@@ -6975,7 +6983,7 @@
       "refs": [
         "b12-04"
       ],
-      "stem": "deploy.env should",
+      "stem": "The legacy `deploy.env` file (and any plaintext secrets file written by `pgctl config import --secrets-out`) should",
       "options": [
         {
           "id": "o1",
@@ -6993,7 +7001,7 @@
           "correct": false
         }
       ],
-      "why": "It contains secrets."
+      "why": "It contains secrets; move them into the encrypted `pgctl secrets` store and delete the plaintext file."
     },
     {
       "id": "q-m10-107",
@@ -7008,25 +7016,25 @@
       "refs": [
         "b12-05"
       ],
-      "stem": "In the 14-step deployment, the end-to-end check fails. The tool",
+      "stem": "After `pgctl deploy`, the post-deploy watch window breaches its error limit and the deployment's `auto_rollback` setting is off. What happens?",
       "options": [
         {
           "id": "o1",
-          "text": "stops with an error, leaves the new release current and keeps the previous release on disk for a manual rollback.",
+          "text": "`pgctl watch` reports the breach and keeps the new release current; an operator decides and runs `pgctl rollback` by hand (previous releases stay on disk).",
           "correct": true
         },
         {
           "id": "o2",
-          "text": "returns to the previous release automatically.",
+          "text": "The previous release is restored automatically anyway.",
           "correct": false
         },
         {
           "id": "o3",
-          "text": "deletes the previous release.",
+          "text": "The previous release is deleted.",
           "correct": false
         }
       ],
-      "why": "There is no automatic rollback. Going back is a manual action by an operator."
+      "why": "Without `auto_rollback` a breach only alerts. Going back is a manual action by an operator, and database migrations are never rolled back automatically."
     },
     {
       "id": "q-m10-108",
@@ -7041,11 +7049,11 @@
       "refs": [
         "b12-05"
       ],
-      "stem": "Before database changes, a deployment",
+      "stem": "Before deploying a release that changes the database schema, the operator",
       "options": [
         {
           "id": "o1",
-          "text": "takes a compressed backup.",
+          "text": "takes a fresh backup, because migrations are never rolled back automatically.",
           "correct": true
         },
         {
@@ -7055,11 +7063,11 @@
         },
         {
           "id": "o3",
-          "text": "does nothing.",
+          "text": "does nothing, because `pgctl rollback` also reverses migrations.",
           "correct": false
         }
       ],
-      "why": "Backups are kept protected."
+      "why": "The N-1 rule: `pgctl rollback` switches binaries back but never reverses a migration, so a backup is the safety net."
     },
     {
       "id": "q-m10-109",
@@ -7391,6 +7399,600 @@
         }
       ],
       "why": "There are no GUC backdoors, and an object cannot be purged until active locks reach zero, `legal_hold` is false, and `retain_until` has expired."
+    },
+    {
+      "id": "q-m11-101",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-01"
+      ],
+      "stem": "A key has a platform value, a merchant value and an application value, all effective. A payment on that application reads the key. Which value is used?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "The application value, because it is the most specific scope.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The merchant value, because the application belongs to the merchant.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The platform value, because it is the default.",
+          "correct": false
+        }
+      ],
+      "why": "Scoped resolution walks APPLICATION, MERCHANT, RAIL, GATEWAY, JURISDICTION, PLATFORM and returns the first effective version."
+    },
+    {
+      "id": "q-m11-102",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-01"
+      ],
+      "stem": "An operator saves a configuration change with `proposeApproval: true`. What happens?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "A `CONFIG_DEFINITION_OVERRIDE` approval request is created; a checker must approve before the value is written.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The value is written immediately and a note is sent to the checker.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The value is written only after the next service restart.",
+          "correct": false
+        }
+      ],
+      "why": "`proposeApproval` routes the change through maker-checker instead of writing it directly."
+    },
+    {
+      "id": "q-m11-103",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-02"
+      ],
+      "stem": "A flag is enabled and the plane matches, but the merchant is on the deny list and also inside the rollout bucket. What is the evaluation?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "Off with reason `merchant_denied`, because deny is checked before the percentage.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "On with reason `percentage_in`.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "On with reason `default_on`.",
+          "correct": false
+        }
+      ],
+      "why": "Evaluation order is disabled, window, plane, merchant denied, merchant allowed, percentage, default on."
+    },
+    {
+      "id": "q-m11-104",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 3,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-02"
+      ],
+      "stem": "Why does a 10% flag rollout not mean a random 10% of requests?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "The bucket is a stable FNV-1a hash of the merchant id modulo 100, so the same merchant always gets the same answer.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The flag caches the first ten requests of each day.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The database assigns a random number to each request.",
+          "correct": false
+        }
+      ],
+      "why": "Deterministic bucketing gives a stable cohort and makes a rollout reproducible; it is not random per request."
+    },
+    {
+      "id": "q-m11-105",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-02"
+      ],
+      "stem": "A flag has a 25% rollout and a background worker evaluates it without a merchant id. What happens?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "The flag is off (`percentage_missing_merchant`).",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The flag is on, because 25% of calls pass.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The worker crashes.",
+          "correct": false
+        }
+      ],
+      "why": "A percentage cannot be bucketed without a merchant id; the safe result is off."
+    },
+    {
+      "id": "q-m11-106",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-03"
+      ],
+      "stem": "An `OPERATOR_CASE` `HIGH` SLA uses business hours in Libya. A case opens on Thursday afternoon. Which days are skipped before the SLA continues?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "Friday and Saturday, plus any date overridden as a holiday.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "Saturday and Sunday only.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "No days; business hours are calendar hours.",
+          "correct": false
+        }
+      ],
+      "why": "The Libya profile works Sunday to Thursday; Friday, Saturday and holiday overrides are not business days."
+    },
+    {
+      "id": "q-m11-107",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-03"
+      ],
+      "stem": "What is the purpose of the jitter percentage in a retry policy?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "It spreads retries so many senders do not hit the partner at the same instant.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "It increases the number of attempts.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "It encrypts the retry payload.",
+          "correct": false
+        }
+      ],
+      "why": "Jitter protects the partner and the queue from a thundering herd; it does not change the attempt count or the base delays."
+    },
+    {
+      "id": "q-m11-108",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": true,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-04"
+      ],
+      "stem": "An operator tries to disable `expiry-sweeper` without an approval. What is the correct outcome?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "The API refuses with `WORKER_APPROVAL_REQUIRED`; the change needs a `WORKER_CONTROL` maker-checker approval.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The worker is disabled immediately because the operator has `settings:write`.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The worker is deleted and recreated on the next boot.",
+          "correct": false
+        }
+      ],
+      "why": "`expiry-sweeper` is money-critical; disabling, pausing or dry-running it requires an approval and a different authorised checker."
+    },
+    {
+      "id": "q-m11-109",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-04"
+      ],
+      "stem": "Which worker setting stops work temporarily and then resumes automatically?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "`pausedUntil` with a future timestamp.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "`enabled: false`.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "`dryRun: true`.",
+          "correct": false
+        }
+      ],
+      "why": "`pausedUntil` is a bounded pause; `enabled: false` stays off until changed, and dry run computes without writing."
+    },
+    {
+      "id": "q-m11-110",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": true,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-05"
+      ],
+      "stem": "A sandbox sync request includes `users` and `wallets`. What does the planner do?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "Rejects both and copies only the allowed reference tables.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "Copies them because the caller is a security administrator.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "Copies users but not wallets.",
+          "correct": false
+        }
+      ],
+      "why": "The forbidden list is absolute: PII, credentials, tokens, merchants, wallets, ledger and audit tables never cross from Live to Sandbox."
+    },
+    {
+      "id": "q-m11-111",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-05"
+      ],
+      "stem": "What is required to execute a sandbox reference sync?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "A reviewed plan plus `--execute` with the Live and Sandbox database URLs; the run is audited.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "Only `settings:write`; no plan or URL is needed.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "A full copy of the Live database.",
+          "correct": false
+        }
+      ],
+      "why": "Dry run is the default, `--execute` writes the plan, and every executed run writes a `sandbox_sync_audits` row."
+    },
+    {
+      "id": "q-m11-112",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": true,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-06"
+      ],
+      "stem": "What does the database store for a v2 API token?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "The public id and `HMAC-SHA256(pepper, secret)`; the raw secret is shown once and never stored.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The raw token in a reversible encrypted column.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "Only the first eight characters of the secret.",
+          "correct": false
+        }
+      ],
+      "why": "v2 uses an O(1) public-id lookup and a keyed HMAC with constant-time comparison, so a database reader cannot replay the token."
+    },
+    {
+      "id": "q-m11-113",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": true,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-07"
+      ],
+      "stem": "How do you verify a Standard Webhooks delivery?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "HMAC-SHA256 the raw body with the endpoint secret over `<id>.<timestamp>.<body>`, compare in constant time, reject a stale timestamp and deduplicate the id.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "Parse the JSON and hash the object keys in sorted order.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "Compare the `webhook-signature` header with the merchant id.",
+          "correct": false
+        }
+      ],
+      "why": "The signature covers the exact bytes of id.timestamp.body; parsing or re-serialising changes them."
+    },
+    {
+      "id": "q-m11-114",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-08"
+      ],
+      "stem": "What happens when an MT940 or camt.053 file is imported?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "A reconciliation run and draft matches are created; no money is posted and no payment becomes successful from the import alone.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The matching payments are marked `SUCCEEDED` and posted to the ledger.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The file is stored as an audit log only and ignored by reconciliation.",
+          "correct": false
+        }
+      ],
+      "why": "A statement is reconciliation evidence; a person reviews the matches and unmatched lines before any adjustment."
+    },
+    {
+      "id": "q-m11-115",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-09"
+      ],
+      "stem": "How should a service verify an Ed25519 session signature during key rotation?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "Select the public key by `kid` from `GET /internal/auth/jwks.json`, verify locally and accept the previous key during the overlap.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "Hard-code the current public key in the service.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "Ask the core to decrypt the token with its private key.",
+          "correct": false
+        }
+      ],
+      "why": "JWKS publishes the active public keys with `kid`; the private key stays in the core, and a rotation overlap keeps old sessions valid."
+    },
+    {
+      "id": "q-m11-116",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-10"
+      ],
+      "stem": "A Vault v2 ciphertext is copied from one row to another row in the same column. What happens on decrypt?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "Authentication fails, because the associated data includes the table, column, row id, key id and key version.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "It decrypts normally because the key is the same.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "It decrypts but returns the old row id.",
+          "correct": false
+        }
+      ],
+      "why": "AAD binds the ciphertext to its row, column, table and key version, preventing substitution."
+    },
+    {
+      "id": "q-m11-117",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": true,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-10"
+      ],
+      "stem": "A merchant query runs under `pgw_merchant_rt` but the transaction never sets `app.tenant_id`. What is the safe result?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "The tenant policy fails closed: no rows or a policy error.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The query returns all tenants' rows because RLS is only a UI filter.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The query uses the first merchant in the table.",
+          "correct": false
+        }
+      ],
+      "why": "`pgw_tenant_isolation` is bound to `app.tenant_id`; an unbound transaction cannot read another tenant's rows."
+    },
+    {
+      "id": "q-m11-118",
+      "module": "m11",
+      "type": "single",
+      "difficulty": 2,
+      "critical": false,
+      "tracks": [
+        "GATEWAY_ADMIN",
+        "SECURITY_ADMIN"
+      ],
+      "refs": [
+        "b14-07"
+      ],
+      "stem": "A merchant polls the external event feed and keeps the `cursor` returned with a page. What does the next call with that cursor return?",
+      "options": [
+        {
+          "id": "o1",
+          "text": "The next page of older events, because the feed is keyset-paginated newest first.",
+          "correct": true
+        },
+        {
+          "id": "o2",
+          "text": "The events that happened after the page was generated.",
+          "correct": false
+        },
+        {
+          "id": "o3",
+          "text": "The same page again, because the cursor is an offset.",
+          "correct": false
+        }
+      ],
+      "why": "The cursor is the last event id on the page (`id < cursor`), so it walks backwards through the replay history; it is not an offset and it does not push live events."
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 A multi-rail payment gateway and payment-links platform written in Rust (`ntex` + `sqlx`) with Vue 3.6 Vapor portals. One private core service (`core-rs`) owns PostgreSQL 18, the encryption keys, the double-entry ledger and outbound gateway execution. Three mutually-authenticated edge BFFs (`admin-edge`, `merchant-edge`, `checkout-edge`) serve the admin, merchant and payer surfaces, and four Vue portals exercise them.
 
-The only supported runtime database is PostgreSQL 18. Money is handled with `rust_decimal::Decimal` and `NUMERIC(18,4)`, never floating point. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another service's certificates.
+The only supported runtime database is PostgreSQL 18. Money is handled with `rust_decimal::Decimal` and `NUMERIC(18,4)`, never floating point. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another service's certificates. The current database schema is **v48** (`backend-rs/db/migrations`, applied with `core-rs migrate deploy`).
 
 ## Design entrypoint
 
@@ -60,7 +60,7 @@ core-rs
   -> AUDIT_DATABASE_URL (optional dedicated append-only audit DB)
   -> LOG_DATABASE_URL (optional dedicated step/access log DB)
   -> external gateways (HTTPS, host allowlist, SSRF guard)
-  -> pg-backup-daemon (:4090) over mTLS -> WAL-G or pgBackRest -> S3 and optional secondary vault
+  -> pg-backup-daemon (:4090) over mTLS -> pg-native (default), WAL-G or Barman -> S3 and optional secondary vault
 
 Admin portal :5101, Merchant portal :5102, Checkout portal :5103, Fake Rails portal :5104
 Fake Rails backend :4104 (optional)
@@ -70,15 +70,15 @@ Default ports are schema defaults; every deployment can override them. `core-rs`
 
 ## Prerequisites
 
+- Rust toolchain (`backend-rs/rust-toolchain.toml`) and C build essentials (`pkg-config`, `libssl-dev`/`openssl`, `zstd`).
 - Bun installed and on `PATH`.
-- Node.js `^20.19.0` or `>=22.12.0` for the Vue/Vite toolchain and PM2.
+- Node.js `^20.19.0` or `>=22.12.0` for the Vue/Vite toolchain.
 - PostgreSQL 18 (the only supported runtime database).
 - Redis (optional for runtime, required by the live cache/velocity test suites and benchmarks).
-- OpenSSL (the local mTLS certificate generator invokes it).
-- PM2 for the all-in-one local stack.
+- OpenSSL (`pgctl pki` can generate local/operator mTLS certificates).
 - Playwright Chromium for the UI suites (`bunx playwright install chromium`).
 - JDK 21 and Android SDK 36 + build-tools 36 for `companion-app` APK builds.
-- Linux or macOS. `scripts/deploy-localhost.sh` is written for an Arch Linux workstation; the multi-host deploy engine supports Debian-style `apt` and Arch-style `pacman` hosts.
+- Linux or macOS. `scripts/deploy-localhost.sh` is written for an Arch Linux workstation; `pgctl` supports Debian-style `apt` and Arch-style `pacman` hosts.
 
 The repository has no root package manifest. Install dependencies per workspace with `bun install`.
 
@@ -121,80 +121,66 @@ It generates every secret and the mTLS certificates into git-ignored folders (`.
 ### 2. Core service only
 
 ```bash
-cd core-back
-bun install
-bun run generate-mtls-certs
+cd backend-rs
+cargo run -p pgctl -- pki dev --dir ../.local/certs
 
 export DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith
 export KMS_MASTER_KEY="$(openssl rand -base64 32)"   # use a strong random value, at least 32 chars
 
-bun run migrate-generate
-bun run migrate-deploy
-bun run db-seed
-bun run start
+cargo run -p core-rs -- migrate deploy
+cargo run -p core-rs -- seed base
+cargo run -p core-rs -- serve
 ```
 
 Probe the private listener with a client certificate:
 
 ```bash
-curl --cert certs/admin-back-client.crt \
-     --key certs/admin-back-client.key \
-     --cacert certs/internal-ca.crt \
+curl --cert .local/certs/admin-back-client.crt \
+     --key .local/certs/admin-back-client.key \
+     --cacert .local/certs/internal-ca.crt \
      https://127.0.0.1:4000/health
 ```
 
-Use `POSTGRES_TEST_DATABASE_URL` or a test-specific `DATABASE_URL` for tests; `core-back` tests default to `postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test`. The local deploy script uses PostgreSQL `5432`, while the test harness defaults to `55432`. They are separate setups.
+Use `PG_TEST_DATABASE_URL` or `DATABASE_URL` for tests; database-backed suites default to `postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test`. The local deploy script uses PostgreSQL `5432`, while the test harness defaults to `55432`. They are separate setups.
 
 ### 3. Edge services and portals
 
-Each edge backend needs a core URL, its own mTLS client certificate, key and the internal CA. The frontends need their matching edge API base URL. See the workspace READMEs:
+Each edge service (`admin-edge`, `merchant-edge`, `checkout-edge` in `backend-rs/bins/`) needs a core URL, its own mTLS client certificate, key and the internal CA. The frontends need their matching edge API base URL. See [`backend-rs/README.md`](backend-rs/README.md) and the portal READMEs:
 
-- [`admin-back/README.md`](admin-back/README.md)
-- [`merchant-back/README.md`](merchant-back/README.md)
-- [`checkout-back/README.md`](checkout-back/README.md)
 - [`admin-front/README.md`](admin-front/README.md)
 - [`merchant-front/README.md`](merchant-front/README.md)
 - [`checkout-front/README.md`](checkout-front/README.md)
 
-The deploy engine injects the admin UI flags (`ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`, `ADMIN_SHOW_HELP_PANELS`) as build constants and runtime config.
+The deploy engine injects the admin UI flags (`ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`, `ADMIN_SHOW_HELP_PANELS`) as runtime config.
 
 ## Command matrix
 
-| Workspace | Install | Start / develop | Test | Typecheck / build |
+| Workspace | Install / Prepare | Start / develop | Test | Typecheck / build |
 | :--- | :--- | :--- | :--- | :--- |
-| `core-back` | `bun install` | `bun run start`, `bun run dev` | `bun test` | `bun run typecheck`, `bun run lint` |
-| `admin-back` | `bun install` | `bun run start`, `bun run dev` | `bun test` | `bun run typecheck` |
-| `merchant-back` | `bun install` | `bun run start`, `bun run dev` | `bun test` | `bun run typecheck` |
-| `checkout-back` | `bun install` | `bun run start`, `bun run dev` | `bun test` | `bun run typecheck` |
-| `fake-rails-back` | `bun install` | `bun run start`, `bun run dev` | `bun test` | `bun run typecheck` |
-| `admin-front` | `bun install` | `bun run dev`, `bun run preview` | `bun run test:unit` | `bun run build`, `bun run type-check` |
-| `merchant-front` | `bun install` | `bun run dev`, `bun run preview` | `bun run test:unit` | `bun run build`, `bun run type-check` |
+| `backend-rs` | `cargo fetch` | `cargo run -p core-rs -- serve` | `cargo test --workspace` | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --release --workspace` |
+| `admin-front` | `bun install` | `bun run dev`, `bun run preview` | `bun test` | `bun run build`, `bun run type-check` |
+| `merchant-front` | `bun install` | `bun run dev`, `bun run preview` | `bun test` | `bun run build`, `bun run type-check` |
 | `checkout-front` | `bun install` | `bun run dev`, `bun run preview` | n/a | `bun run build`, `bun run type-check` |
 | `fake-rails-front` | `bun install` | `bun run dev`, `bun run preview` | n/a | `bun run build`, `bun run type-check` |
 | `companion-app` | `bun install` | `bun run dev` | `bun test` | `bun run typecheck`, `bun run build`, `bun run apk` |
+| `uat-studio` | `bun install` | `bun run dev` | `bun test` | `bun run build` |
 | `tests` | `bun install` | n/a | `bun run test`, `bun run test:unit`, `bun run test:live` | n/a |
-| `deploy` | `bun install` | `bun run deploy` | `bun test` | `bun run typecheck` |
-| `deploy/backup-daemon` | `bun install` | `bun run start` | `bun test` | `bun run typecheck` |
 
-Core lifecycle scripts:
+Core lifecycle commands (`cd backend-rs`):
 
 ```bash
-cd core-back
-
-bun run migrate             # prisma migrate deploy
-bun run migrate-dev         # create, patch and apply a development migration
-bun run migrate-deploy      # apply committed migrations
-bun run migrate-reset       # drop/recreate the database and apply migrations
-bun run migrate-generate    # regenerate the Prisma client
-bun run db-seed             # platform settings, GL accounts, blueprints, templates, guides
-bun run seed-fake-rails     # point seeded gateways at Fake Rails
-bun run seed-synthetic-history
-ADMIN_PASSWORD='<strong password>' bun run create-admin --email admin@example.com --phone +218911234567
-bun run create-dev-users
-bun run generate-mtls-certs
+cargo run -p core-rs -- migrate deploy     # apply committed migrations
+cargo run -p core-rs -- migrate lint       # validate SQL migrations
+cargo run -p core-rs -- routes check       # verify mounted routes vs routes-policy.json
+cargo run -p core-rs -- seed base          # platform settings, GL accounts, blueprints, templates, guides
+cargo run -p core-rs -- seed fake-rails    # point seeded gateways at Fake Rails
+cargo run -p core-rs -- seed synthetic     # synthetic history
+cargo run -p core-rs -- admin create --email admin@example.com --phone +218911234567
+cargo run -p core-rs -- admin dev-users
+cargo run -p pgctl -- pki dev --dir ../.local/certs
 ```
 
-`create-admin` activates a seeded administrator (the baseline seed intentionally leaves passwords unset). The password is read from `ADMIN_PASSWORD`; `--password` on the command line is rejected. MFA is on by default and requires a delivery phone (`--phone` or `ADMIN_PHONE`); pass `--no-mfa` (or `ADMIN_MFA=false`) only when SMS delivery is not configured. `create-dev-users` refuses production unless `--allow-production` or `DEV_USERS_ALLOW_PRODUCTION=true` is supplied.
+`admin create` activates a seeded administrator (the baseline seed intentionally leaves passwords unset) using `ADMIN_PASSWORD` from the environment; `--password` on the command line is rejected. `admin dev-users` refuses production unless `--allow-production` or `DEV_USERS_ALLOW_PRODUCTION=true` is supplied. `seed synthetic` is the synthetic history seeder (it also refuses a non-empty database without its own key).
 
 ## Testing and benchmarks
 
@@ -203,16 +189,18 @@ Run the smallest relevant suite first. Database-backed suites require PostgreSQL
 ```bash
 # Full workspace gate
 bun scripts/project-design/build.ts --check
+bun scripts/project-design/check.ts
 git diff --check
-(cd core-back && bun run typecheck && bun test)
-(cd deploy && bun run typecheck && bun test)
-(cd deploy/backup-daemon && bun run typecheck && bun test)
-(cd admin-back && bun run typecheck && bun test)
-(cd merchant-back && bun run typecheck && bun test)
-(cd checkout-back && bun run typecheck && bun test)
+(cd backend-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace)
+(cd backend-rs && cargo run -p core-rs -- migrate lint && cargo run -p core-rs -- routes check)
+(cd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256)
+bun run ui:audit && bun run ui:icons:check && bun run ui:typecheck && bun run ui:test
 (cd admin-front && bun run build)
 (cd merchant-front && bun run build)
 (cd checkout-front && bun run build)
+(cd fake-rails-front && bun run build)
+(cd companion-app && bun run content:check && bun run typecheck && bun test && bun run build)
+(cd uat-studio && bun test && bun run build)
 
 # Exhaustive runner (DB suites forced to one worker; skipped suites are reported)
 ./scripts/run-exhaustive-suite.sh
@@ -234,32 +222,39 @@ The exhaustive runner does not provision PostgreSQL, Redis, browsers or a live s
 
 ## Deploy summary
 
-Production and multi-host deployment use the engine in `deploy/`:
+Production and multi-host deployment use `pgctl` in `backend-rs/bins/pgctl/` (modeled cleanly via `pgctl.toml`):
 
 ```bash
-cp deploy/deploy.env.example deploy/deploy.env
-chmod 600 deploy/deploy.env
-$EDITOR deploy/deploy.env
+cp backend-rs/pgctl.dev.toml.example pgctl.toml
+chmod 600 pgctl.toml
+$EDITOR pgctl.toml
 
-./deploy/deploy.sh --dry-run
-./deploy/deploy.sh --fresh       # first deploy; bootstraps OS, packages, firewall
-./deploy/deploy.sh --update      # subsequent deploys; no OS or firewall changes
+cd backend-rs
+cargo run -p pgctl -- config validate --file ../pgctl.toml
+cargo run -p pgctl -- plan --file ../pgctl.toml
+cargo run -p pgctl -- provision plan --file ../pgctl.toml --target postgres
+cargo run -p pgctl -- provision apply --file ../pgctl.toml --target postgres --execute
+cargo run -p pgctl -- deploy --config ../pgctl.toml --archive pg-release-<release_id>.tar.zst --execute
+cargo run -p pgctl -- sandbox sync --tables currencies,gateways --execute \
+  --live-url "$DATABASE_URL" --sandbox-url "$SANDBOX_DATABASE_URL"
 ```
 
-Useful flags: `--env=<path>`, `--only=core,checkout`, `--enforce-firewall`, `--skip-build`, `--skip-verify`, `--rotate-certs`, `--keep=<n>`, `--rolling-batch=<n>`, `--nodes=<id,...>` and `--dry-run`.
+`pgctl sandbox sync` is an upsert (never a `TRUNCATE … CASCADE`); it refuses PII/ledger tables,
+requires the target database to be stamped `SANDBOX`, writes a `sandbox_sync_audits` row and bumps
+`system_execution_plane.live_sync_revision` in the same transaction.
 
-The engine validates the configuration with Zod before the first SSH connection, plans hosts, builds SPAs, provisions or reuses the internal PKI, applies firewall rules, provisions PostgreSQL 18 primary/replicas/PgBouncer, Redis, audit and log databases, optionally runs WAL-G/Barman and `pg-backup-daemon`, deploys core and then the edge tiers, verifies mTLS health, prunes old releases and optionally seeds.
+`pgctl` validates `pgctl.toml` against the typed schema before the first SSH connection, plans hosts, provisions or reuses the internal PKI, applies firewall rules, provisions PostgreSQL 18 primary/replicas/PgBouncer, Redis, audit and log databases, configures `backup-daemon-rs` (pg-native local repository, optional S3 mirror/WAL-G/Barman with the shared `wal-fetch` contract) and `object-storage-daemon-rs`, deploys `core-rs` and edge tiers via `SO_REUSEPORT` zero-downtime handoff, and verifies mTLS health.
 
-The full operator manual is [`deploy/DEPLOYMENT_GUIDE.md`](deploy/DEPLOYMENT_GUIDE.md). The backup control plane is documented in [`project-design/parts/01-core-back/09-backup-control.md`](project-design/parts/01-core-back/09-backup-control.md) and [`project-design/parts/07-deploy/06-backup-daemon.md`](project-design/parts/07-deploy/06-backup-daemon.md).
+See [`docs/developer/rust-release.md`](docs/developer/rust-release.md), [`project-design/parts/07-deploy/00-topology-and-config.md`](project-design/parts/07-deploy/00-topology-and-config.md), [`project-design/parts/01-core-back/09-backup-control.md`](project-design/parts/01-core-back/09-backup-control.md) and [`project-design/parts/07-deploy/06-backup-daemon.md`](project-design/parts/07-deploy/06-backup-daemon.md).
 
 ## Security invariants
 
-- PostgreSQL 18 is the only runtime database (`@prisma/adapter-pg` + `pg`). Do not reintroduce MySQL or MariaDB.
-- Money uses `Decimal`/`decimal.js`; never floating point.
+- PostgreSQL 18 is the only runtime database (`sqlx` + `core-rs migrate`). Do not reintroduce MySQL or MariaDB.
+- Money uses `rust_decimal::Decimal` and `NUMERIC(18,4)`; never floating point.
 - Sensitive actions use maker-checker; maker != checker is enforced server-side and by the database.
-- Authorities are enforced by `core-back`; edge and UI checks are advisory.
+- Authorities are enforced by `core-rs`; edge and UI checks are advisory.
 - Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY`, another host's client key or database drivers.
-- `core-back` is private and requires TLS 1.3 client certificates. Each internal namespace is bound to one edge certificate common name.
+- `core-rs` is private and requires TLS 1.3 client certificates. Each internal namespace is bound to one edge certificate common name.
 - Ledger, outbox and audit writes for critical paths are atomic.
 - Secrets, ciphertext, AML-confidential data and master keys must never be logged.
 - Outbound gateway calls are HTTPS-only with a host allowlist, DNS/SSRF guard, redirect blocking and response caps. The Fake Rails exception is exact-host and requires three simultaneous conditions.
@@ -282,9 +277,9 @@ Never hand-edit generated files: `project-design/PROJECT_DESIGN.md`, `project-de
 
 ## Further reading
 
-- [`core-back/README.md`](core-back/README.md) — complete core service manual, runtime, storage, backup control, environment reference and troubleshooting.
+- [`backend-rs/README.md`](backend-rs/README.md) — Rust workspace architecture, `core-rs`, edge BFFs, daemons and `pgctl`.
 - [`tests/README.md`](tests/README.md) — test layers, PostgreSQL/Redis provisioning, skip behavior and live-stack instructions.
-- [`deploy/DEPLOYMENT_GUIDE.md`](deploy/DEPLOYMENT_GUIDE.md) — multi-host deployment, PKI, firewall, backups and recovery.
+- [`docs/developer/rust-release.md`](docs/developer/rust-release.md) — reproducible release packaging, minisign signing and `pgctl` deployment.
 - [`project-design/parts/00-platform/01-service-topology.md`](project-design/parts/00-platform/01-service-topology.md) — canonical topology and trust boundaries.
 - [`project-design/parts/00-platform/02-security-and-mtls.md`](project-design/parts/00-platform/02-security-and-mtls.md) — security controls and known limitations.
 

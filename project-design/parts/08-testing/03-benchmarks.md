@@ -3,51 +3,62 @@ id: testing.benchmarks
 title: Benchmarks and Performance Gates
 status: partial
 confidence: high
-last_verified: 2026-11-03
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-02
+verified_against: f1-f5-finalization
 code:
   - scripts/run-benchmarks.sh
-  - backend-rs/crates/pg-db/tests/**
-  - backend-rs/crates/pg-ledger/tests/**
-  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/BENCHMARKS.md
+  - backend-rs/tools/allocator-bench
+  - backend-rs/crates/pg-db/tests
+  - backend-rs/crates/pg-ledger/tests
+  - backend-rs/bins/core-rs/tests
+  - backend-rs/bins/pgctl/src/stress
 design_sources:
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#7-testing-and-benchmarks
-  - design/05-testing/master_exhaustive_test_plan_for_opencode.md#10-suite-09-postgresql-18-storage-engine-replicas-auditlog-databases-backups-restore-drills-900-tests
+  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
+  - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
-  - backend-rs/crates/pg-db/tests/**
-  - backend-rs/crates/pg-ledger/tests/**
-  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/tools/allocator-bench
+  - backend-rs/crates/pg-db/tests
+  - backend-rs/crates/pg-ledger/tests
+  - backend-rs/bins/core-rs/tests
+  - backend-rs/bins/backup-daemon-rs/tests
 gaps:
-  - No sustained TPS or throughput benchmark exists.
-  - No live replica failover or LSN-lag benchmark exists.
-  - No deep-search latency or trigram benchmark exists.
-  - No restore-duration or backup-throughput benchmark exists.
-  - No synthetic-seeder volume or runtime benchmark exists.
-  - Performance tests skip without PostgreSQL/Redis and do not fail CI on skip.
+  - No throughput benchmark for the Rust ledger; the only ledger numbers in `BENCHMARKS.md` are the TypeScript baseline (about 1,030 postings/s at 8 posters on the reference host).
+  - The Rust targets S1 (>= 4,500 postings/s on one core node) and S2 (<= 1.0 ms application CPU per posting) are not measured.
+  - `scripts/run-benchmarks.sh` runs correctness integration suites, not timed benchmarks; it has no stored baseline and no regression comparison.
+  - BL-3 (checkout initiate/confirm), BL-4/5 (edge/hot reads), BL-6 (memory), BL-7 (SSE) and BL-9 (deploy outage) are not measured on Rust; `pgctl stress` exercises deploy convergence, not request throughput.
+  - No live replica failover, LSN-lag, deep-search or restore-duration benchmark exists.
+  - Performance tests that remain in the tree have no absolute thresholds, so a 5-10x regression can pass.
 ---
 
 # Benchmarks and Performance Gates
 
 ## 1. Purpose and scope
 
-This part documents the performance measurements that actually exist, the thresholds they enforce, the runner they use, and the missing benchmarks needed to support the platform's scaling and restore claims.
+This part documents the performance evidence that actually exists after the Rust port: the storage/ledger integration suites run by `scripts/run-benchmarks.sh`, the allocator micro-benchmark, the deploy stress harness, and the gap against the design's capacity targets.
 
-It covers storage write-path, storage primitives, outbox, shard reads, audit-chain, Redis velocity and the backup/restore test surface. It does not cover correctness suites (`testing.suites`) or fixtures (`testing.fixtures`).
+It does not cover correctness suites (`testing.suites`), fixtures (`testing.fixtures`) or the multi-machine lab (`testing.multi-machine-matrix`).
 
-## 2. Design intent (extracted and synthesized from ./design)
+## 2. Design intent
 
-The storage design targets:
+`design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` targets:
 
 - 50 million to 500 million+ financial records.
 - 1,000+ sustained transactions per second.
 - Sub-5 ms read latency.
 - Horizontal scaling from one to N nodes per tier.
 - LSN-aware replica reads with primary fallback.
-- 16-way GL shard locking without hot-row deadlocks.
+- Multi-shard GL locking without hot-row deadlocks.
 - A SHA-256 audit chain and a non-blocking log sink.
-- Backup/restore drills that verify double-entry zero drift, shard parity and audit-chain integrity.
+- Backup/restore drills that verify zero drift, shard parity and audit-chain integrity.
 
-The exhaustive plan's Suite 09 asks for about 900 tests covering unit-of-work atomicity, shard concurrency, LSN routing, Redis velocity, audit/log databases, backup control and a scratch restore drill. The plan requires tests that need a replica or daemon to skip explicitly, not pass silently.
+`design/14-rust-port/08_verification_benchmarks_and_cutover.md` adds the Rust acceptance targets:
+
+| ID | Target |
+| :--- | :--- |
+| S1 | >= 4,500 ledger postings/s on one core node (then DB-bound) |
+| S2 | <= 1.0 ms application CPU per posting |
 
 ## 3. As-built architecture
 
@@ -55,118 +66,95 @@ The exhaustive plan's Suite 09 asks for about 900 tests covering unit-of-work at
 
 `scripts/run-benchmarks.sh`:
 
-- Requires `DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL` or `STORAGE_TEST_DATABASE_URL`; exits 2 otherwise.
+- Requires `DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL` or `STORAGE_TEST_DATABASE_URL`; exits 2 otherwise. The Rust live suites themselves prefer `PG_TEST_DATABASE_URL` and fall back to `DATABASE_URL`.
+- Defaults `REQUIRE_DB_TESTS=1`.
 - Optionally honours `BENCHMARK_FILTER`.
-- Runs `bun test test/storage-engine/performance` (or filtered).
-- Runs `bun test test/storage-engine` as a full regression.
-- Runs `bun test test/backup-admin`.
-- Does **not** run the backup daemon, the frontend, the seeder, search or the fake rails tier.
-- Does **not** accept a Redis URL argument; Redis is read from `STORAGE_TEST_REDIS_URL` (default 56379).
+- Runs, with `cargo test --release`:
+  - `pg-db --test live_pg` (pools, migrations, list/query, replica routing, leader election, schema gate);
+  - `pg-ledger --test live_pg` (posting, shard sequences, locks, checkpoint/parity, repair);
+  - `core-rs --test migrate_pg --test seed_base_db --test admin_ledger`.
+- Does not run the backup daemon, object storage, seeder volumes, search or the frontends.
+- Does not store a baseline, compare runs or fail on a timing regression.
 
-The script prints p50/p95 where the tests do and summarizes the result. It does not compare against a stored baseline, fail on regression beyond the hard-coded bounds, or persist a report.
+The name is historical: after the TypeScript retirement it is a release-mode integration run, not a benchmark. The only timed harness in the tree is the allocator project (§3.4); the deploy stress harness (§3.5) measures outage windows.
 
-### 3.2 Write-path benchmark
+### 3.2 Ledger/storage correctness under release mode
 
-`core-back/test/storage-engine/performance/write-path-benchmark.test.ts` runs only with a reachable PostgreSQL:
+The three suites above are the closest thing to a performance gate. They verify the properties that must survive optimisation:
 
-| Test | Assertion | Reported value |
-| :--- | :--- | :--- |
-| 300 transactional audit writes with `audit_outbox` | Under 10 s | `[benchmark] 300 writeAudit (audit_log + audit_outbox)` |
-| Shard balance reads for a 16-shard account, 120 posts, 50 samples | p95 under 25 ms | `[benchmark] shard balance read p95 (two accounts)` |
+- Balanced double-entry postings, gapless per-shard sequences, idempotent replay and shard parity.
+- Wallet shard-0 locking, cash-out advisory locks and bounded reads.
+- Checkpoint capture, gap/parity detection, CAS repair and the system equation.
+- Migrations, SQL-only objects and the seed baseline.
 
-It uses real `writeAudit`, `createLedgerPoster` and `loadShardBalanceRows`. It cleans audit rows and ledger data in `finally`.
+They do not measure latency or throughput. The 2026-12-02 full run (5,301 Rust tests) is the correctness evidence.
 
-### 3.3 Storage primitive performance
+### 3.3 Historical TypeScript baseline
 
-`core-back/test/storage-engine/performance/storage-performance.test.ts` has a pure section that runs without a database:
+`backend-rs/BENCHMARKS.md` records the pre-retirement load harness (`test/load/ledger-load.ts`, no longer in the tree) on the reference WSL2 host:
 
-| Test | Assertion | Reported value |
-| :--- | :--- | :--- |
-| `compareLsn` 1,000,000 operations | Median under 1,000 ms | `[perf] compareLsn 1M median` |
-| `uuidv7` 100,000 ids | Median under 2,000 ms | `[perf] uuidv7 100k median` |
-| `stableJson` 10,000 rows | Median under 2,000 ms | `[perf] stableJson 10k median` |
-| Memory cache sliding-window evaluation 10,000 times | Median under 2,000 ms | `[perf] memory velocity 10k median` |
-| Read-store routing selection 100,000 times with 3 fake replicas | Median under 1,000 ms | `[perf] read routing 100k median` |
+| Posters | Median posts/s | p50 | p95 | p99 | Errors | Invariants |
+| ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| 1 | 363 | 2.5 ms | 4.6 ms | 6.4 ms | 0 | D1-D5 PASS |
+| 8 | 1,030 | 6.1 ms | 18.1 ms | 28.2 ms | 0 | D1-D5 PASS |
+| 16 | 1,067 | 10.5 ms | 41.9 ms | 71.7 ms | 0 | D1-D5 PASS |
+| 32 | 632 | 27.0 ms | 170.2 ms | 310.8 ms | 0 | D1-D5 PASS |
+| 64 | 745 | 34.3 ms | 326.6 ms | 608.5 ms | 0 | D1-D5 PASS |
+| 128 | 581 | 83.2 ms | 796.7 ms | 1,524.8 ms | 1 per run | D1-D5 PASS |
 
-The read-routing test uses empty client objects. It measures selection arithmetic, not a database read or replica network hop.
+The measured CPU cost was about 4.0 ms per posting across the process tree. These numbers are a reference point only; no Rust equivalent (`pgctl bench ledger` was planned in the Rust design) exists, so S1/S2 remain unclaimed.
 
-### 3.4 PostgreSQL storage performance
+### 3.4 Allocator micro-benchmark
 
-With a reachable database, the same file measures:
+`backend-rs/tools/allocator-bench` is a standalone Cargo project (not a workspace member) that compares the system allocator, mimalloc and jemalloc on the allocation shapes the port performs: `serde_json` parse/serialise, typed round trips, short-lived strings/vectors and 4 KiB buffer churn, plus peak RSS for a retained set.
 
-| Test | Assertion | Reported value |
-| :--- | :--- | :--- |
-| 500 sequential unit-of-work transactions with outbox and audit | Under 10 s | `[perf] UoW 500 sequential` |
-| 50 concurrent unit-of-work transactions | p95 under 500 ms | `[perf] UoW 50 concurrent p95` |
-| Outbox drain of 1,000 events | Under 5 s | `[perf] outbox drain 1000` |
-| 16 shard rows load plus EXPLAIN | Median under 50 ms and no sequential scan | `[perf] shard 16-row query median` |
-| 1,000-row audit hash-chain append plus verification | Under 5 s | `[perf] audit 1000 append+verify` |
+Results recorded in `BENCHMARKS.md`:
 
-The outbox test inserts 1,000 rows in four raw batches and runs `OutboxRelayWorker.drain()`. The shard test runs `EXPLAIN` and requires an index scan or bitmap scan. The audit test uses the dedicated audit sandbox driver.
+- mimalloc is 1.02-1.65x faster on the JSON/serde path in both the standalone and criterion harnesses (largest gains on parse and value round trip).
+- Peak RSS for 20,000 retained events: ~34.4 MiB system vs ~28.4 MiB mimalloc (about 17% lower).
+- jemalloc could not be built on the host (`make` absent) and remains an open comparison.
 
-### 3.5 Redis performance
+Decision: mimalloc is the allocator for the Rust port. The library crates stay allocator-agnostic.
 
-With a reachable Redis:
+### 3.5 Deploy stress and lab intensity
 
-| Test | Assertion | Reported value |
-| :--- | :--- | :--- |
-| 1,000 sliding-window evaluations via `RedisCacheAdapter` | Under 3 s | `[perf] redis velocity 1k` |
+- `pgctl stress` runs deploy convergence scenarios under DB load, portal traffic, faults and configuration tampering. It measures outage windows and service identity, not request TPS.
+- `pgctl lab` resolves an intensity preset (`smoke`, `standard`, `stress`, `chaos`) with `target_tps`, `concurrency`, `durationSec`, `readSamples`, `backupTimeoutSec` and SLO thresholds, but its current gates are health/pgbouncer/redis/migrations/ledger/object-storage/TLS/backup-restore. No checkout/open-loop TPS gate is implemented.
+- Both are manual and credential-gated; no live run is recorded in this tree.
 
-### 3.6 Replica and backup tests that are not benchmarks
+### 3.6 What is not measured
 
-`core-back/test/storage-engine/read-store.test.ts` has a broad correctness suite for:
+- **Rust ledger throughput/CPU per posting.** S1/S2 unmeasured.
+- **Checkout initiate/confirm open-loop TPS, conflicts and oversell.** No gate.
+- **Edge proxy overhead and hot reads.** No `oha`-style client or load generator.
+- **Memory growth during load.** No RSS/PSS sampling.
+- **SSE streams at 1k/5k.** No stream load test.
+- **Merchant webhook delivery throughput.** No receiver/load test.
+- **Deep search latency/relevance.** No trigram/index benchmark.
+- **Live replica failover, LSN wait and lag percentiles.**
+- **Restore duration, WAL replay and backup throughput.**
+- **Synthetic seeder volume/runtime.**
+- **Frontend bundle/first-render/search-index budgets.**
 
-- Primary reads.
-- Healthy replica selection and lag reporting.
-- Round-robin across replicas.
-- Lag-threshold rejection and primary fallback.
-- `{ atLeastLsn }` selection.
-- Watermark waiting with a timeout.
-- Mid-flight replica error, unhealthy marking and fallback.
-- Empty replica pool.
-- Watermark parsing and two-failure degradation.
+### 3.7 Strategy to add the missing benchmarks
 
-These are fake-replica unit tests. They do not measure real replication lag or failover time.
+1. **Ledger load harness.** Port the historical `ledger-load` to a Rust binary (or `pgctl bench ledger`) that drives the production posting path at 1/8/32/128 posters, proves D1-D5 after every level, prints p50/p95/p99 and CPU/posting, and stores a JSON report with the host fingerprint. Acceptance: S1/S2 measured on the reference host and a documented hardware baseline.
+2. **Checkout/edge open loop.** A lab gate that mixes checkout initiate/confirm, inbound callbacks and list reads for 10-30 minutes at increasing concurrency; record achieved TPS, error rate, oversell checks, connection-pool saturation and PostgreSQL WAL/CPU.
+3. **Volume dataset.** Seed at least 10 million attempts/journal lines and measure the hot list, dashboard, search and reconciliation queries at 10M and 100M rows.
+4. **Replica benchmark.** Real streaming replica: lag, `atLeastLsn` wait, fallback rate and failover duration under write load.
+5. **Restore drill timing.** Time a scratch restore from each backup target, including WAL replay, then run invariant, shard parity and audit-chain checks.
+6. **Search and seeder.** Measure index build/size and Arabic/English query latency; measure seeder generation/sync per profile.
+7. **Frontend budgets.** Bundle-size, first-contentful-paint, search-index build and large-table render budgets enforced in CI.
 
-`deploy/backup-daemon/test/restoreDrillRunner.test.ts` (10 declarations) verifies drill orchestration and report logic. It does not measure restore duration, WAL replay time or backup throughput.
-
-### 3.7 What is not measured
-
-The following design claims have no benchmark or load test:
-
-- **1,000+ sustained TPS.** No multi-process or multi-connection throughput harness.
-- **50M-500M row performance.** Tests use small synthetic batches (hundreds to thousands).
-- **Sub-5 ms read latency.** No p50/p95 measurement of real list, dashboard or search queries at volume.
-- **Replica reads.** Only `pickHealthyReplica` arithmetic and fake clients are measured; no live streaming replica.
-- **Deep search.** No trigram index, plug-in fan-out, Arabic normalisation or relevance-latency benchmark.
-- **Restore drills.** No timed scratch restore, no WAL replay measurement, no backup upload/download throughput.
-- **Backup daemon.** No benchmark of pgBackRest/WAL-G/Barman invocation, compression, encryption or retention pruning.
-- **Synthetic seeder.** No measurement of 3.5-year history generation, batch size, memory, or bulk-sync runtime.
-- **Fake rails.** No throughput or webhook-delivery benchmark.
-- **Frontends.** No bundle-size, first-render, search-index build or table-render benchmark beyond Playwright geometry.
-- **Concurrency soak.** No long-running mixed workload, connection-pool exhaustion, lock-wait percentile or deadlock-rate test.
-
-### 3.8 Strategy to add the missing benchmarks
-
-Add benchmarks in this order so each one answers a real capacity question rather than inflating the suite:
-
-1. **Throughput harness.** Create a dedicated load script (not a `bun test` file) that drives mixed checkout writes, webhook intake, list reads and ledger posts for 10-30 minutes at increasing concurrency. Record p50/p95/p99 latency, achieved TPS, error rate, connection-pool saturation and PostgreSQL CPU/WAL. Acceptance: a repeatable profile with a 1,000 TPS target and a documented hardware baseline.
-2. **Volume dataset.** Seed a staging database with at least 10 million attempts and journal lines, then measure the hot list, dashboard, search and reconciliation queries. Acceptance: p95 read latency and query plans recorded at 10M and 100M rows.
-3. **Replica benchmark.** Provision one or more real streaming replicas. Measure replication lag, `{ atLeastLsn }` wait time, fallback rate and failover duration under write load. Acceptance: a live-replica report; fake handles no longer count as replica evidence.
-4. **Deep search.** Build the trigram indexes and all search plugins, then measure build time, index size, p50/p95 query time and top-k relevance for English and Arabic queries at 1M/10M merchants and attempts. Acceptance: a relevance fixture and latency thresholds.
-5. **Restore drill.** Time a scratch restore from each backup target, including WAL replay, then run ledger invariant, shard parity and audit hash-chain verification. Acceptance: a signed report with duration, replayed LSN, row counts and pass/fail.
-6. **Seeder and fake rails.** Measure seeder generation and fake-rails bulk sync at COMPACT, STANDARD and profile volumes; measure webhook queue drain and duplicate delivery. Acceptance: a per-profile runtime and memory report.
-7. **Frontend budgets.** Add bundle-size, first-contentful-paint, search-index build and large-table render budgets to the UI suite. Acceptance: CI-enforced budgets, not only geometry checks.
-
-Each benchmark must print a machine-readable report (JSON) in addition to console output, and CI must store it as an artifact. A skipped or missing database must fail a release-candidate gate, not silently pass.
+Every benchmark should emit a machine-readable JSON report and store it as a CI artifact. A missing database or Redis must fail a release-candidate gate, not silently pass.
 
 ## 4. Contracts and invariants
 
 1. **A benchmark requires a real database.** The runner refuses to start without a database URL.
-2. **Redis performance is optional.** It skips when Redis is absent, and the skip is printed by Bun's runner.
-3. **Thresholds are generous regression guards, not capacity claims.** Passing them does not prove the design's TPS or scale targets.
+2. **Redis performance is optional.** Redis suites skip when absent; the skip is printed.
+3. **Thresholds are regression guards, not capacity claims.** The tree currently has no thresholds.
 4. **Reported values must be compared across runs on the same hardware.** No baseline file exists.
-5. **Benchmarks must clean up.** Each DB test removes its ledger/outbox/audit rows or uses a sandbox schema.
+5. **Benchmarks must clean up.** Live tests use disposable databases or their own schemas.
 6. **A skipped benchmark is not a passing benchmark.** CI must report it.
 
 ## 5. Data / API / config / deployment surface
@@ -177,101 +165,87 @@ Each benchmark must print a machine-readable report (JSON) in addition to consol
 | Database URL inputs | `DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATABASE_URL` |
 | Redis URL input | `STORAGE_TEST_REDIS_URL` |
 | Filter | `BENCHMARK_FILTER` |
-| Performance directory | `core-back/test/storage-engine/performance` |
-| Regression directories | `core-back/test/storage-engine`, `core-back/test/backup-admin` |
-| Backup daemon tests | `deploy/backup-daemon/test` (not run by the benchmark script) |
+| Release test suites | `pg-db --test live_pg`, `pg-ledger --test live_pg`, `core-rs --test migrate_pg --test seed_base_db --test admin_ledger` |
+| Allocator project | `backend-rs/tools/allocator-bench` |
+| Deploy stress | `backend-rs/bins/pgctl/src/stress` |
+| Lab intensity | `backend-rs/bins/pgctl/src/lab/plan.rs` |
+| Historical baseline | `backend-rs/BENCHMARKS.md` |
 
-The expected local services are PostgreSQL 18 on 55432 and Redis on 56379, matching the storage helpers.
+The expected local services are PostgreSQL 18 on `55432` and Redis on `56379`.
 
 ## 6. Operational usage
 
 ```bash
 # Required database
 export DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test
-
-# Optional Redis
 export STORAGE_TEST_REDIS_URL=redis://127.0.0.1:56379
 
-# All storage benchmarks and regression targets
+# Release-mode storage/ledger integration suites
 ./scripts/run-benchmarks.sh
 
-# Only one benchmark family
-BENCHMARK_FILTER=write-path ./scripts/run-benchmarks.sh
+# Filter one suite
+BENCHMARK_FILTER=shard ./scripts/run-benchmarks.sh
 
-# Run the backup daemon tests separately
-cd deploy/backup-daemon && bun test
+# Allocator micro-benchmark
+cd backend-rs/tools/allocator-bench
+cargo run --release -- smoke
+cargo bench --no-default-features --features mimalloc -- --warm-up-time 1 --measurement-time 5 --sample-size 50
+
+# Deploy stress (manual, real host)
+cd backend-rs && cargo run -p pgctl -- stress list
 ```
 
-Run on an idle machine, record the printed values, and compare with the previous run. Do not run benchmarks concurrently with the DB test suites; they contend for the same database and the same worker budget.
+Run on an idle machine, record the printed values and compare with the previous run on the same hardware. Do not run benchmarks concurrently with DB test suites.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- A dedicated storage benchmark runner with DB URL guards.
-- Write-path audit and shard-read thresholds.
-- Pure primitive microbenchmarks.
-- UoW sequential/concurrent, outbox drain, shard query-plan and audit-chain measurements.
-- Redis velocity measurement.
-- Replica-routing correctness tests with fake replicas.
-- Backup/restore drill logic tests.
+- Release-mode storage/ledger/seed/admin integration suites with `REQUIRE_DB_TESTS=1`.
+- Allocator micro-benchmark and the mimalloc decision.
+- Deploy stress scenarios (unit-tested harness; manual live run).
+- Lab intensity presets with TPS/SLO fields.
 
 ### Partial
 
-- The benchmark set covers storage only.
-- Replica routing is measured only as selection arithmetic.
-- Backup tests assert logic, not duration or throughput.
-- The runner does not execute the backup daemon, deploy, seeder or search.
-- Thresholds are absolute, not baseline-relative.
+- The "benchmark" runner is a correctness suite.
+- Lab intensity exists but the TPS gates are not implemented.
+- The historical TypeScript baseline is the only ledger throughput evidence.
 
 ### Missing / deferred
 
-- Sustained TPS/throughput harness with mixed read/write traffic.
-- Large-volume dataset benchmark (millions of ledger rows, partitioned journals, trigram search).
-- Live replica failover, LSN wait and lag percentile benchmark.
-- Deep-search p50/p95 and relevance benchmark across all plugin groups.
-- Timed scratch restore drill with WAL replay, invariant, shard parity and audit-chain checks.
-- Backup daemon throughput, compression, encryption, retention and pruning benchmark.
-- Synthetic-seeder volume/runtime benchmark.
-- Fake-rails webhook throughput and queue-drain benchmark.
-- Frontend bundle, first-render and search-index build benchmarks.
+- Rust ledger throughput/CPU harness (S1/S2).
+- Checkout/edge open-loop TPS, memory, SSE and webhook throughput.
+- Replica, deep-search, restore-duration, seeder-volume and frontend budgets.
 
 ### Known bugs / risks
 
-- **False capacity claim:** the design's 1,000+ TPS and sub-5 ms read targets are not tested.
-- **False green:** DB/Redis benchmarks skip when services are absent; the runner still exits successfully.
+- **False capacity claim:** 1,000+ TPS and sub-5 ms reads are not measured on Rust.
+- **False green:** the runner exits successfully even when Redis tests skip.
 - **Regression blindness:** no stored baselines or statistical comparison.
-- **Environment sensitivity:** thresholds are generous enough that a 5-10x regression on a fast machine may still pass.
+- **Misleading name:** `scripts/run-benchmarks.sh` no longer runs timed benchmarks.
 
 ## 8. Verification and tests
 
-Existing benchmark files are the verification. They are not run by this documentation task.
-
-- `write-path-benchmark.test.ts` — 2 tests, both DB-gated.
-- `storage-performance.test.ts` — 5 pure tests, 6 DB tests and 1 Redis test, with explicit skip placeholders.
-- `read-store.test.ts` — correctness, not timing.
-- `uow.test.ts` — correctness plus two local timing assertions without a hard threshold.
-- `restoreDrillRunner.test.ts` — drill logic.
-
-A run must state whether PostgreSQL and Redis were available. Without both, the result is a partial benchmark, not a capacity statement.
+The verification is the 2026-12-02 release-mode suite plus the allocator project. They were not re-run by this documentation task. A run must state whether PostgreSQL and Redis were available; without both, the result is a partial benchmark, not a capacity statement.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 7.
-- `design/05-testing/master_exhaustive_test_plan_for_opencode.md` Suite 09.
-- `design/05-testing/master_exhaustive_test_plan_for_opencode.md` Suite 11 for seeder/deploy volume.
+- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (BL-1..BL-9, S1/S2).
+- `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths
 
 - `scripts/run-benchmarks.sh`
-- `core-back/test/storage-engine/performance/write-path-benchmark.test.ts`
-- `core-back/test/storage-engine/performance/storage-performance.test.ts`
-- `core-back/test/storage-engine/read-store.test.ts`
-- `core-back/test/storage-engine/uow.test.ts`
-- `core-back/test/storage-engine/helpers/db.ts`
-- `deploy/backup-daemon/test/restoreDrillRunner.test.ts`
+- `backend-rs/BENCHMARKS.md`
+- `backend-rs/tools/allocator-bench/**`
+- `backend-rs/crates/pg-db/tests/live_pg.rs`
+- `backend-rs/crates/pg-ledger/tests/live_pg.rs`
+- `backend-rs/bins/core-rs/tests/{migrate_pg,seed_base_db,admin_ledger}.rs`
+- `backend-rs/bins/pgctl/src/stress/**`
 
 ### Generated appendices
 
@@ -279,4 +253,5 @@ A run must state whether PostgreSQL and Redis were available. Without both, the 
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part. Verified against `5a24f6f+working-tree`.
+- 2026-11-03: initial canonical part with the TypeScript storage benchmark matrix.
+- 2026-12-02: rewritten for the Rust tree; the release-mode integration runner, allocator decision, historical baseline and unmeasured Rust targets are now explicit.

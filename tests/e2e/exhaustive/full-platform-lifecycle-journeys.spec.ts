@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 /**
  * Suite 10.1 — cross-service lifecycle journeys.
  *
- * These journeys need the whole stack running on localhost (core-back over
- * mTLS, the three edge backends, both portals, Fake Rails and PostgreSQL 18). They are
+ * These journeys need the whole stack running on localhost (core-rs over
+ * mTLS, the three Rust edge BFFs, both portals, Fake Rails and PostgreSQL 18). They are
  * enabled with `E2E_LIVE=1` after `scripts/run-exhaustive-suite.sh --deploy`.
  */
 const LIVE = process.env.E2E_LIVE === "1";
@@ -38,10 +38,10 @@ test.describe("cross-service lifecycle journeys", () => {
 
   test("every backend health endpoint answers", async ({ request }) => {
     const endpoints: Array<[string, string]> = [
-      ["admin-back", `${URLS.adminBack}/health`],
-      ["merchant-back", `${URLS.merchantBack}/health`],
-      ["checkout-back", `${URLS.checkoutBack}/health`],
-      ["fake-rails-back", `${URLS.fakeRailsBack}/health`],
+      ["admin-edge", `${URLS.adminBack}/health`],
+      ["merchant-edge", `${URLS.merchantBack}/health`],
+      ["checkout-edge", `${URLS.checkoutBack}/health`],
+      ["fake-rails-rs", `${URLS.fakeRailsBack}/health`],
     ];
     for (const [name, url] of endpoints) {
       const response = await request.get(url, { failOnStatusCode: false });

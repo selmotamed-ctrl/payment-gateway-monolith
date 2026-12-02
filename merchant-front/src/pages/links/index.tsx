@@ -2,7 +2,7 @@ import { buildCheckoutUrl } from "@/utils/security/checkoutUrl";
 import { dc } from "@/utils/dc";
 import { ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgButton, PgTextField, PgStack} from "@pg/ui";
+import {PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
 import QRCode from "qrcode";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -24,17 +24,23 @@ import {MoneyDisplay} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
 type PaymentLink = {
     id: string;
-    linkKey: string;
-    description: string;
+    key?: string;
+    linkKey?: string;
+    title?: string;
+    description: string | null;
     amount: string;
     currency: string;
+    feeBearer?: string;
+    infiniteUse?: boolean;
+    maxUses?: number | null;
     useCount: number;
-    confirmedCount: number;
-    activeLockedCount: number;
-    status: string;
+    confirmedCount?: number;
+    activeLockedCount?: number;
+    state?: string;
+    status?: string;
     expiresAt: string | null;
-    redirectUrl: string | null;
-    railWhitelist: string[] | null;
+    allowedRails?: string[] | null;
+    railWhitelist?: string[] | null;
     applicationId: string;
     createdAt: string;
 };
@@ -51,22 +57,27 @@ type Attempt = {
     updatedAt: string;
 };
 
+const FEE_BEARERS = ["PAYER_SURCHARGE", "MERCHANT_ABSORBS", "SPLIT"] as const;
+
 const LinksPage = dc(() => {
     const { t } = useLocale();
     const rows = ref<PaymentLink[]>([]);
+    const applications = ref<Array<{ id: string; name: string }>>([]);
     const loading = ref(true);
     const error = ref<string | null>(null);
     const search = ref<string | null>(null);
 
     const createOpen = ref(false);
     const form = ref({
+        title: "",
         description: "",
+        applicationId: "",
         amount: "",
         currency: "LYD",
-        useCount: 1,
+        feeBearer: "PAYER_SURCHARGE",
+        maxUses: 1,
         expiresAt: "",
-        redirectUrl: "",
-        railWhitelist: "",
+        allowedRails: "",
     });
     const actionLoading = ref(false);
     const formError = ref("");
@@ -83,11 +94,17 @@ const LinksPage = dc(() => {
         loading.value = true;
         error.value = null;
         try {
-            const response = await api.get(urlsMap.linksList, {
-                params: { search: search.value || undefined },
-            });
+            const [response, appsResponse] = await Promise.all([
+                api.get(urlsMap.linksList, {
+                    params: { search: search.value || undefined },
+                }),
+                api.get(urlsMap.applicationsList).catch(() => null),
+            ]);
             const payload = response.data?.data ?? response.data ?? {};
             rows.value = payload.links ?? payload.rows ?? payload.items ?? [];
+            const appsPayload = appsResponse?.data?.data ?? appsResponse?.data ?? {};
+            const appsList = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
+            applications.value = appsList.map((a: any) => ({ id: a.id, name: a.name }));
         } catch (e) {
             error.value = extractApiErrorMessage(e);
             rows.value = [];
@@ -98,24 +115,33 @@ const LinksPage = dc(() => {
 
     void load();
 
-    const checkoutUrl = (link: PaymentLink) =>
-        buildCheckoutUrl(link.linkKey, import.meta.env.VITE_CHECKOUT_BASE_URL, location.origin);
+    // The checkout URL is keyed by the public link key only. The list DTO always returns `key`;
+    // falling back to the internal UUID would produce a checkout URL that cannot resolve.
+    const linkKeyOf = (row: PaymentLink) => row.key ?? row.linkKey ?? "";
+
+    const checkoutUrl = (link: PaymentLink) => {
+        const key = linkKeyOf(link);
+        return key ? buildCheckoutUrl(key, import.meta.env.VITE_CHECKOUT_BASE_URL, location.origin) : "";
+    };
 
     const createLink = async () => {
         actionLoading.value = true;
         formError.value = "";
         try {
+            const allowedRails = form.value.allowedRails
+                .split(",")
+                .map((entry) => entry.trim())
+                .filter((entry) => !!entry);
             await api.post(urlsMap.linksList, {
-                description: form.value.description,
-                amount: form.value.amount,
+                title: form.value.title.trim(),
+                ...(form.value.description.trim() ? { description: form.value.description.trim() } : {}),
+                ...(form.value.applicationId ? { applicationId: form.value.applicationId } : {}),
+                amount: form.value.amount.trim(),
                 currency: form.value.currency.toUpperCase(),
-                useCount: Number(form.value.useCount),
-                expiresAt: form.value.expiresAt || undefined,
-                redirectUrl: form.value.redirectUrl || undefined,
-                railWhitelist: form.value.railWhitelist
-                    .split(",")
-                    .map((entry) => entry.trim())
-                    .filter((entry) => !!entry),
+                feeBearer: form.value.feeBearer,
+                maxUses: Number(form.value.maxUses) || 1,
+                ...(form.value.expiresAt.trim() ? { expiresAt: form.value.expiresAt.trim() } : {}),
+                ...(allowedRails.length ? { allowedRails } : {}),
             });
             createOpen.value = false;
             showSnackBar({ type: "success", message: t("Created") });
@@ -130,11 +156,16 @@ const LinksPage = dc(() => {
     };
 
     const showQr = async (link: PaymentLink) => {
+        const url = checkoutUrl(link);
+        if (!url) {
+            showSnackBar({ type: "error", message: t("This link has no public key yet.") });
+            return;
+        }
         qrLink.value = link;
         qrDataUrl.value = null;
         qrOpen.value = true;
         try {
-            qrDataUrl.value = await QRCode.toDataURL(checkoutUrl(link), {
+            qrDataUrl.value = await QRCode.toDataURL(url, {
                 width: 320,
                 margin: 2,
                 errorCorrectionLevel: "M",
@@ -169,13 +200,18 @@ const LinksPage = dc(() => {
         }
     };
 
+    const linkCode = (row: PaymentLink) => linkKeyOf(row) || "—";
+    const linkState = (row: PaymentLink) => row.state ?? row.status ?? "PENDING";
+    const canCancelLink = (row: PaymentLink) =>
+        !["CANCELLED", "EXPIRED", "COMPLETED"].includes(linkState(row));
+
     const headers: TableHeader<PaymentLink>[] = [
         {
             key: "linkKey",
             label: "Link Key",
-            Value: ({ row }: { row: PaymentLink }) => <MonoRef value={row.linkKey} truncate={18} />,
+            Value: ({ row }: { row: PaymentLink }) => <MonoRef value={linkCode(row)} truncate={18} />,
         },
-        { key: "description", label: "Description", value: (row) => row.description },
+        { key: "title", label: "Title", value: (row) => row.title ?? row.description ?? "-" },
         {
             key: "amount",
             label: "Amount",
@@ -183,19 +219,32 @@ const LinksPage = dc(() => {
                 <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" />
             ),
         },
-        { key: "useCount", label: "Use Count", value: (row) => `${row.confirmedCount}/${row.useCount}` },
+        {
+            key: "useCount",
+            label: "Use Count",
+            value: (row) => {
+                const limit = row.maxUses ?? (row.infiniteUse ? "∞" : "—");
+                return `${row.confirmedCount ?? row.useCount}/${limit}`;
+            },
+        },
         {
             key: "status",
             label: "Status",
             Value: ({ row }: { row: PaymentLink }) => (
-                <StatusBadge status={row.status} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
+                <StatusBadge
+                    status={linkState(row)}
+                    toneOverride={linkState(row) === "ACTIVE" || linkState(row) === "PENDING" ? "success" : "warning"}
+                />
             ),
         },
         { key: "expiresAt", label: "Expiry", value: (row) => row.expiresAt ?? "-" },
         {
-            key: "railWhitelist",
-            label: "Rail Whitelist",
-            value: (row) => (row.railWhitelist?.length ? row.railWhitelist.join(", ") : t("All")),
+            key: "allowedRails",
+            label: "Allowed Rails",
+            value: (row) => {
+                const rails = row.allowedRails ?? row.railWhitelist;
+                return rails?.length ? rails.join(", ") : t("All");
+            },
         },
         { key: "createdAt", label: "Created At", value: (row) => row.createdAt },
         {
@@ -206,8 +255,14 @@ const LinksPage = dc(() => {
                     primaryAction={{
                         label: t("Copy"),
                         icon: "mdi-content-copy",
+                        disabled: !linkKeyOf(row),
                         onClick: () => {
-                            copyToClipboard(checkoutUrl(row));
+                            const url = checkoutUrl(row);
+                            if (!url) {
+                                showSnackBar({ type: "error", message: t("This link has no public key yet.") });
+                                return;
+                            }
+                            copyToClipboard(url);
                             showSnackBar({ type: "success", message: t("Copied") });
                         },
                     }}
@@ -216,6 +271,7 @@ const LinksPage = dc(() => {
                             key: "qr",
                             label: t("Generate QR"),
                             icon: "mdi-qrcode",
+                            disabled: !linkKeyOf(row),
                             onClick: () => void showQr(row),
                         },
                         {
@@ -229,7 +285,7 @@ const LinksPage = dc(() => {
                             label: t("Cancel"),
                             icon: "mdi-cancel",
                             danger: true,
-                            disabled: row.status !== "ACTIVE",
+                            disabled: !canCancelLink(row),
                             dividerBefore: true,
                             onClick: () => void cancelLink(row),
                         },
@@ -271,13 +327,15 @@ const LinksPage = dc(() => {
                             variant="tonal"
                             onClick={() => {
                                 form.value = {
+                                    title: "",
                                     description: "",
+                                    applicationId: applications.value[0]?.id ?? "",
                                     amount: "",
                                     currency: "LYD",
-                                    useCount: 1,
+                                    feeBearer: "PAYER_SURCHARGE",
+                                    maxUses: 1,
                                     expiresAt: "",
-                                    redirectUrl: "",
-                                    railWhitelist: "",
+                                    allowedRails: "",
                                 };
                                 formError.value = "";
                                 createOpen.value = true;
@@ -315,10 +373,26 @@ const LinksPage = dc(() => {
                 onSubmit={() => void createLink()}
             >
                 <SectionFields title={t("Payment Link")}>
-                    <FormField label={t("Description")} required>
+                    <FormField label={t("Title")} required>
+                        <PgTextField
+                            modelValue={form.value.title}
+                            onUpdate:modelValue={(v: string) => (form.value.title = v)}
+                            hideDetails
+                        />
+                    </FormField>
+                    <FormField label={t("Description")}>
                         <PgTextField
                             modelValue={form.value.description}
                             onUpdate:modelValue={(v: string) => (form.value.description = v)}
+                            hideDetails
+                        />
+                    </FormField>
+                    <FormField label={t("Application")}>
+                        <PgAutocomplete
+                            items={applications.value.map((app) => ({ title: app.name, value: app.id }))}
+                            modelValue={form.value.applicationId || null}
+                            onUpdate:modelValue={(v: string | null) => (form.value.applicationId = v ?? "")}
+                            clearable
                             hideDetails
                         />
                     </FormField>
@@ -336,11 +410,19 @@ const LinksPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
-                    <FormField label={t("Use Count")} style={{ minWidth: "140px" }}>
+                    <FormField label={t("Fee Bearer")} style={{ minWidth: "180px" }}>
+                        <PgAutocomplete
+                            items={[...FEE_BEARERS]}
+                            modelValue={form.value.feeBearer}
+                            onUpdate:modelValue={(v: string) => (form.value.feeBearer = v)}
+                            hideDetails
+                        />
+                    </FormField>
+                    <FormField label={t("Max Uses")} style={{ minWidth: "140px" }}>
                         <PgTextField
                             type="number"
-                            modelValue={form.value.useCount}
-                            onUpdate:modelValue={(v: any) => (form.value.useCount = Number(v))}
+                            modelValue={form.value.maxUses}
+                            onUpdate:modelValue={(v: any) => (form.value.maxUses = Number(v))}
                             hideDetails
                         />
                     </FormField>
@@ -353,17 +435,10 @@ const LinksPage = dc(() => {
                     </FormField>
                 </SectionFields>
                 <SectionFields title={t("Settings")}>
-                    <FormField label={t("Redirect URL")}>
+                    <FormField label={t("Allowed Rails")} hint={t("Comma separated, empty means all rails.")}>
                         <PgTextField
-                            modelValue={form.value.redirectUrl}
-                            onUpdate:modelValue={(v: string) => (form.value.redirectUrl = v)}
-                            hideDetails
-                        />
-                    </FormField>
-                    <FormField label={t("Rail Whitelist")} hint={t("Comma separated, empty means all rails.")}>
-                        <PgTextField
-                            modelValue={form.value.railWhitelist}
-                            onUpdate:modelValue={(v: string) => (form.value.railWhitelist = v)}
+                            modelValue={form.value.allowedRails}
+                            onUpdate:modelValue={(v: string) => (form.value.allowedRails = v)}
                             hideDetails
                         />
                     </FormField>

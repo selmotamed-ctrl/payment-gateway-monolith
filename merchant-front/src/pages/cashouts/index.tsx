@@ -1,5 +1,6 @@
 import { dc } from "@/utils/dc";
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { hasOneOfAuthorities, merchantRole } from "@/state/user";
 import { useLocale } from "@/utils/vael-compat";
 import {PgAutocomplete, PgButton, PgTextField, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
@@ -20,17 +21,37 @@ import {FormField} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
 import {MoneyDisplay} from "@pg/ui";
 import {MonoRef} from "@pg/ui";
+/** The merchant cash-out DTO (`cashout_requests`): amount/currency/state plus the lifecycle timestamps. */
 type Cashout = {
-    id: string;
-    state: string;
-    amount: string;
-    currency: string;
-    walletId: string;
-    requestedAt: string;
-    processedAt: string | null;
-    completedAt: string | null;
-    subtractedAt: string | null;
+    id?: string | null;
+    state?: string | null;
+    status?: string | null;
+    amount?: string | null;
+    currency?: string | null;
+    walletId?: string | null;
+    createdAt?: string | null;
+    requestedAt?: string | null;
+    updatedAt?: string | null;
+    processedAt?: string | null;
+    completedAt?: string | null;
+    subtractedAt?: string | null;
 };
+
+const textOrDash = (value: unknown): string =>
+    typeof value === "string" && value.trim().length > 0 ? value : "—";
+
+const firstText = (...values: unknown[]): string | null => {
+    for (const value of values) {
+        if (typeof value === "string" && value.trim().length > 0) {
+            return value;
+        }
+    }
+    return null;
+};
+
+const cashoutState = (row: Cashout): string => row.state ?? row.status ?? "";
+const cashoutCurrency = (row: Cashout): string =>
+    typeof row.currency === "string" && row.currency.trim().length > 0 ? row.currency : "LYD";
 
 const fallbackRandomId = (): string => {
     const webCrypto = globalThis.crypto;
@@ -55,6 +76,12 @@ const randomIntentKey = (): string => fallbackRandomId();
 
 const CashoutsPage = dc(() => {
     const { t } = useLocale();
+    // `cashout:request` is privileged: core implies it from `merchant:write` only for MERCHANT_ADMIN.
+    const canRequest = computed(
+        () =>
+            hasOneOfAuthorities(["cashout:request"]) ||
+            (merchantRole() === "MERCHANT_ADMIN" && hasOneOfAuthorities(["merchant:write"])),
+    );
     const rows = ref<Cashout[]>([]);
     const loading = ref(true);
     const error = ref<string | null>(null);
@@ -168,31 +195,33 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
             key: "state",
             label: "Cash-Out State",
             Value: ({ row }: { row: Cashout }) => (
-                <StatusBadge status={row.state} toneOverride={stateTone(row.state)} />
+                <StatusBadge status={textOrDash(cashoutState(row))} toneOverride={stateTone(cashoutState(row))} />
             ),
         },
         {
             key: "amount",
             label: "Amount",
             Value: ({ row }: { row: Cashout }) => (
-                <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" />
+                <MoneyDisplay amount={row.amount} currency={cashoutCurrency(row)} size="sm" />
             ),
         },
         {
             key: "walletId",
             label: "Wallet",
-            Value: ({ row }: { row: Cashout }) => <MonoRef value={row.walletId} truncate={14} />,
+            Value: ({ row }: { row: Cashout }) =>
+                row.walletId ? <MonoRef value={row.walletId} truncate={14} /> : <>—</>,
         },
-        { key: "requestedAt", label: "Submitted At", value: (row) => row.requestedAt },
-        { key: "processedAt", label: "Processing", value: (row) => row.processedAt ?? "-" },
-        { key: "completedAt", label: "Complete", value: (row) => row.completedAt ?? "-" },
-        { key: "subtractedAt", label: "Subtracted", value: (row) => row.subtractedAt ?? "-" },
+        { key: "requestedAt", label: "Submitted At", value: (row) => textOrDash(firstText(row.requestedAt, row.createdAt)) },
+        { key: "processedAt", label: "Processing", value: (row) => textOrDash(row.processedAt) },
+        { key: "completedAt", label: "Complete", value: (row) => textOrDash(firstText(row.completedAt, row.subtractedAt)) },
+        { key: "subtractedAt", label: "Subtracted", value: (row) => textOrDash(row.subtractedAt) },
     ];
 
     return () => (
         <ScreenContainer>
             <PgStack gap="lg">
                 <PageHeader title={t("Cash-Outs")} subtitle={t("Settlement withdrawals and payout status.")}>
+                    {canRequest.value && (
                         <PgButton
                             variant="tonal"
                             onClick={() => {
@@ -210,6 +239,7 @@ ${t("IBAN (optional)")}: ${iban.value}` : ""}`,
                         >
                             {t("Request Cash-Out")}
                         </PgButton>
+                    )}
                 </PageHeader>
 
                 {error.value ? (

@@ -379,8 +379,8 @@ export const GLOSSARY_TERMS: GlossaryTerm[] = [
         "definitionAr": "دفتر المحاسبة داخل قاعدة البيانات (gl_accounts وjournal_entries وjournal_lines). كل مرة يتحرك فيها المال لا نعدّل رقماً في محفظة، بل نكتب قيداً محاسبيًا غير قابل للتغيير يتساوى فيه إجمالي المدين DEBIT وإجمالي الدائن CREDIT حتى أربع خانات عشرية (0.0000 LYD).",
         "analogyEn": "A physics conservation law for money: money cannot appear out of thin air or vanish into thin air; every dinar credited to a Merchant Wallet must come from a specific Clearing or Treasury account.",
         "analogyAr": "قانون حفظ المال في الفيزياء: لا يظهر المال من الهواء ولا يختفي؛ كل دينار يُضاف إلى محفظة تاجر يجب أن يأتي من حساب مقاصة أو خزينة محدد.",
-        "fatalErrorEn": "If the **Ledger Invariant Check** ever shows a drift other than `0.0000 LYD`, all automated merchant cash-outs halt immediately (`Runbook RB-04`) until Finance resolves the discrepancy.",
-        "fatalErrorAr": "إذا أظهر فحص ثبات الدفتر انحرافاً غير 0.0000 LYD، تتوقف كل عمليات السحب الآلية للتجار فوراً (Runbook RB-04) حتى تحل المالية الفرق.",
+        "fatalErrorEn": "If the **Ledger Invariant Check** ever shows a drift other than `0.0000 LYD`, open the P1 case and pause merchant cash-outs deliberately (`Runbook RB-04`) until Finance resolves the discrepancy. The platform does not stop payouts by itself.",
+        "fatalErrorAr": "إذا أظهر فحص ثبات الدفتر انحرافاً غير 0.0000 LYD، افتح حالة P1 وأوقف سحب التجار يدوياً (Runbook RB-04) حتى تحل المالية الفرق. المنصة لا توقف المدفوعات تلقائياً.",
         "tags": [
             "double-entry",
             "ledger",
@@ -1382,8 +1382,8 @@ export const CONFIRMATION_CHANNEL_DEFINITIONS: ConfirmationChannelDefinition[] =
         "titleEn": "Daily bank statement",
         "titleAr": "كشف بنكي يومي",
         "trustLevel": "SERVER_TRUSTED",
-        "meaningEn": "A daily CSV/XLSX/JSON settlement file proves what actually settled.",
-        "meaningAr": "ملف تسوية يومي CSV أو XLSX أو JSON يثبت ما تمت تسويته فعلاً.",
+        "meaningEn": "A daily CSV, MT940, camt.053 or JSON settlement file proves what actually settled. XLSX needs a registered parser adapter.",
+        "meaningAr": "ملف تسوية يومي CSV أو MT940 أو camt.053 أو JSON يثبت ما تمت تسويته فعلاً. ملفات XLSX تحتاج محوّل تحليل مسجّلاً.",
         "tags": [
             "statement",
             "daily",
@@ -1531,14 +1531,14 @@ export const RUNBOOK_DEFINITIONS: RunbookDefinition[] = [
         "triggerEn": "The Ledger Invariant Monitor shows any drift other than 0.0000 LYD.",
         "triggerAr": "يعرض مراقب ثبات الدفتر أي انحراف غير 0.0000 LYD.",
         "stepsEn": [
-            "Halt automated merchant cash-out payouts immediately.",
+            "Pause merchant cash-out payouts deliberately; the platform opens a P1 case but does not stop payouts by itself.",
             "Freeze the affected accounts and preserve all evidence.",
             "Recompute journal entries and identify the unbalanced line.",
             "Escalate to Finance and Security; do not edit historical ledger lines.",
             "Resume payouts only after Finance reconciles the drift to 0.0000 LYD."
         ],
         "stepsAr": [
-            "أوقف مدفوعات السحب الآلية للتجار فوراً.",
+            "أوقف مدفوعات السحب الآلية للتجار يدوياً؛ المنصة تفتح حالة P1 لكنها لا توقف المدفوعات تلقائياً.",
             "جمّد الحسابات المتأثرة واحفظ كل الأدلة.",
             "أعد حساب القيود وحدد السطر غير المتوازن.",
             "صعّد إلى المالية والأمان؛ لا تعدّل سطور الدفتر التاريخية.",
@@ -3114,8 +3114,8 @@ export const EDGE_CASE_DEFINITIONS: EdgeCaseDefinition[] = [
         "id": "EC-127",
         "titleEn": "Emergency ratification timeout",
         "titleAr": "انتهاء مهلة التصديق الطارئ",
-        "descriptionEn": "An unratified emergency suspension raises a P2 alert and the merchant stays SUSPENDED (fail-safe).",
-        "descriptionAr": "التعليق الطارئ غير المصدق يطلق تنبيه P2 ويبقى التاجر SUSPENDED (فشل آمن).",
+        "descriptionEn": "An unratified emergency suspension opens a P1 case and stays in force for a 48-hour grace window; after that the platform lifts it automatically and restores the previous status. A rejection is different: it keeps the suspension and needs a reinstatement approval.",
+        "descriptionAr": "التعليق الطارئ غير المصدق يفتح حالة P1 ويبقى نافذاً لمهلة سماح 48 ساعة، ثم ترفعه المنصة تلقائياً وتعيد الحالة السابقة. الرفض مختلف: يبقي التعليق ويتطلب موافقة إعادة تفعيل.",
         "tags": [
             "ec-127",
             "emergency",

@@ -234,6 +234,7 @@ export type AttemptSnapshot = {
     substatus?: string | null;
     clientAction?: ClientAction | null;
     publicOutputs?: Record<string, unknown>;
+    otpAttempts?: number;
     createdAt?: string;
     updatedAt?: string;
 };

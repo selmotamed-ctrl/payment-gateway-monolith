@@ -1,129 +1,90 @@
 ---
 id: core.engine
 title: Core Engine
-status: partial
+status: implemented
 confidence: high
-last_verified: 2026-12-01
-verified_against: ts-retirement+evolution
+last_verified: 2026-12-02
+verified_against: final-audit-2026-12-02
 code:
-  - backend-rs/crates/pg-domain-gov/src/**
-  - backend-rs/crates/pg-flow-engine/src/**
   - backend-rs/crates/pg-domain-flow/src/**
+  - backend-rs/crates/pg-flow-engine/src/**
   - backend-rs/crates/pg-egress/src/**
-  - backend-rs/crates/pg-crypto/src/**
   - backend-rs/crates/pg-spec-importer/src/**
-  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/crates/pg-crypto/src/**
+  - backend-rs/bins/core-rs/src/routes/checkout/**
+  - backend-rs/bins/core-rs/src/mock_gateway.rs
+  - backend-rs/crates/pg-gov-exec/src/gateway.rs
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#8-engine-contract-apiconsumer-registry-recursiveset-transforms--crypto-engine
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#82-the-six-method-universal-engine-contract-dynamicrailengine
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#84-the-closed-transform-library-transformpipe--pure-operations
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#9-the-13-state-attempt-lifecycle-machine-and-atomic-slot-reservation-invariant
-  - design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md#6-engine-contract-client-actions-auth-registry-transforms--crypto-engine
   - design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md#5-the-flow-engine
-  - design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md#9-confirmation-and-verification
-  - design/90-archive/delivery-logs/opencode_technical_delivery_design.md#15-smart-ai-assisted-provider-onboarding-bring-your-own-ai
   - design/08-ai-onboarding/smart_ai_rail_and_voucher_onboarding_plan.md
 tests:
-  - backend-rs/bins/core-rs/tests/**
-  - backend-rs/crates/pg-spec-importer/tests/**
-  - backend-rs/crates/pg-guard/tests/**
+  - backend-rs/crates/pg-flow-engine/tests/rails.rs
+  - backend-rs/crates/pg-flow-engine/tests/step_executor.rs
+  - backend-rs/crates/pg-flow-engine/tests/adapters_db.rs
+  - backend-rs/crates/pg-flow-engine/tests/adapters_egress.rs
+  - backend-rs/crates/pg-flow-engine/tests/spec_materialize.rs
+  - backend-rs/crates/pg-flow-engine/tests/golden_transforms.rs
+  - backend-rs/bins/core-rs/tests/evolution_e2e.rs
 gaps:
-  - "`CAPTURE`, `SETTLEMENT_FETCH`, and `CANCEL` phases are declared on `FlowPhase` with `RailEngine::capture`, `fetch_settlement`, and `cancel_at_gateway` methods (`E-F07`); Spec v1.1 (`trusted_success_statuses`, `client_action_mapping`, `ack_mode`) is supported in `pg-spec-importer` and `pg-domain-flow` (`E-F09`)."
-  - NativeAdapterRegistry is a primitive; the production PlatformRuntime does not register or invoke native adapters.
-  - preInitiate is implemented on the engine but the checkout route relies on initiate to run the PRE_INITIATE stack.
-  - "Partial refunds reverse proportional 4-dp platform commission (`proportional_refund_commission`) and emit `PARTIAL_REFUND` audit labels (`E-F13`)."
-  - Trusted success requires an environment fact; a sync response that does not map environment becomes UNKNOWN.
-  - The credential-check probe is generic HTTP when a version has no CREDENTIAL_CHECK flow.
+  - The in-process mock gateway and its six endpoints exist, but a production `NATIVE_ADAPTER` registration path is not wired; the live engine always drives declarative HTTP flows.
+  - Trusted success requires an `environment` fact; a declarative sync response that does not map it stays `UNKNOWN`.
+  - Without a `CREDENTIAL_CHECK` flow, the credential probe is a base-URL/auth-recipe check, not a payment-capability proof.
+  - A partial refund is verified by the governance finalizer, which closes the attempt to `REFUNDED` when the executed refunds reach the settled/charged amount; the engine itself compares one refund with the charged amount.
+  - The pure route resolver orders by weight; the full checkout resolver implements `EFFECTIVE_COST`, `STRICT_PRIORITY` and `WEIGHTED`.
 ---
 
 # Core Engine
 
 ## 1. Purpose and scope
 
-This part describes the universal payment rail engine inside `core-back`: how a gateway is represented declaratively, how an attempt moves through the state machine, how steps are executed and secured, how authentication and signatures are applied, how the visible rails are resolved, how gateway configuration is validated/imported, and how the engine is composed at runtime.
+This part describes the universal rail engine of `core-rs`: the declarative gateway model, the attempt state machine, the phase/step executor, outbound authentication and SSRF policy, the closed transform and compute vocabularies, visible-rail selection, the spec importer, go-live gates and the mock gateway.
 
-It covers the engine and its supporting primitives. The ledger posting internals are owned by `01-core-back/03-ledger.md`; the workers are owned by `05-workers.md`; storage is owned by `06-storage-engine.md`. Where the engine calls those subsystems, this part describes the boundary and the exact call.
+It covers the engine and its supporting primitives. Ledger posting is owned by `03-ledger.md`, workers by `05-workers.md`, storage by `06-storage-engine.md`. Where the engine calls those subsystems, this part describes the boundary.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The engine is a voucher-inspired, zero-code provider engine applied to payments. An operator describes:
+An operator describes a gateway declaratively:
 
-1. How to authenticate (`GatewayAuth`, credential sets, `ApiConsumer`).
-2. What the customer must enter (`RailField`).
-3. Which HTTP calls pre-validate, initiate, confirm, inquire, cancel, refund and void (`Flow`, `FlowStep`, `StepParameter`, `StepOutput`).
-4. How the result arrives (`ConfirmationChannel`).
-5. How gateway status/error codes map to canonical statuses (`StatusRule`, `ErrorMap`).
-6. How money settles (`CredentialSet` ownership and `LedgerPoster`).
+1. authentication (`GatewayAuth`, credential sets);
+2. customer fields (`RailField`);
+3. HTTP steps for pre-initiate, initiate, submit, verify, cancel, refund, void, capture and settlement fetch (`Flow`, `FlowStep`, parameters/outputs);
+4. how the result arrives (`ConfirmationChannel`);
+5. status/error mapping (`StatusRule`, `ErrorMap`);
+6. how money settles (`CredentialSet` ownership and the ledger).
 
-The historical design names ten declarative phases: `CREDENTIAL_CHECK`, `PRE_INITIATE`, `INITIATE`, `SUBMIT`, `VERIFY`, `CANCEL`, `REFUND`, `VOID`, `CAPTURE`, `SETTLEMENT_FETCH`. The actual runtime executes seven of them plus a separate credential-check path.
+The design's invariants:
 
-The design contract is a six-method universal engine:
-
-| Method | Intent |
-| :--- | :--- |
-| `preInitiate` | Optional read-only eligibility/quote check before initiation |
-| `initiate` | Validate the customer form, execute the initiation stack, return a declarative client action |
-| `confirm` | Execute the SUBMIT stack, enforce the point of no return, verify trusted success, post the ledger atomically |
-| `verifyCallback` | Verify a webhook/IP/inquiry hint, dedupe, correlate and trigger inquiry when required |
-| `inquire` | Ask the gateway for authoritative status; resolve `UNKNOWN`, expiry and operator checks |
-| `refund` | Execute REFUND or VOID through the gateway, then book the adjustment |
-
-The design's core invariants are:
-
-- Browser callbacks and return URLs are never trusted.
-- A timeout/reset/5xx/extraction failure on a `MOVES_MONEY` step becomes `UNKNOWN`, never a blind retry.
-- Trusted success requires status, reference, amount within tolerance, currency and environment.
-- The slot reservation is held through `UNKNOWN` and released only on terminal non-success.
-- Gateway configuration is immutable per version and pinned on the attempt.
-- The transform library is closed and pure; there is no `eval` or `Function`.
-- Secrets are host-pinned and redacted.
-- The engine never posts money by itself; the ledger poster is the only posting path.
+- browser callbacks and return URLs are never trusted;
+- timeout/reset/5xx/extraction failure on a `MOVES_MONEY` step becomes `UNKNOWN`, never a blind retry;
+- trusted success requires status, reference, amount within tolerance, currency and environment;
+- a slot is held through `UNKNOWN` and released only on terminal non-success;
+- gateway configuration is immutable per version and pinned on the attempt;
+- the transform library is closed and pure; no scripting;
+- secrets are host-pinned and redacted;
+- the engine never posts money; the ledger poster is the only posting path.
 
 ## 3. As-built architecture
 
-### 3.1 Runtime composition
+### 3.1 Crate split and composition
 
-`core-back/engine/runtime/index.ts` exposes a lazy singleton `PlatformRuntime`:
+The engine is split so the pure rules are testable without a database:
 
-- `getPlatformRuntime(db)` creates it once.
-- `getPlatformRuntimeAsync(db)` de-duplicates concurrent construction.
-- `setPlatformStorage(storage)` updates the storage reference.
-- `resetPlatformRuntime()` closes the consumer registry and clears the singleton.
+| Crate | Role |
+| :--- | :--- |
+| `pg-domain-flow` | Pure state machine (`PaymentStatus`, `ALLOWED_TRANSITIONS`, `finalize_guard`), `FlowPhase`, `ClientAction`, slot rules, visible-route selection, guards |
+| `pg-flow-engine` | `RailEngine`, `StepExecutor`, transforms, compute registry, finalize seam, flow/materialization helpers, ports and adapters |
+| `pg-egress` | `ApiConsumer` auth, body preparation, target validation/DNS pinning, token cache, outbound executor, webhook signing |
+| `pg-spec-importer` | Integration spec decoder, semantic validator, simulator, transcript, materializer |
+| `pg-crypto` | `Vault` v1, `VaultV2`, canonicalisation/signing, PAN redaction and PII blind indexes |
+| `pg-domain-ledger` | Ledger scenario/template builders used by the engine's finalize seam |
 
-`createPlatformRuntime(db, { storage })` in `engine/runtime/platform.ts` constructs:
+`routes/checkout/service.rs` builds the long-lived ports once: `PgFlowStore`, `PgSlotStore`, `PgFlowProvider`, `PgEgressAdapter`, `PgLedgerAdapter`, `PgFinalizeUnit`, `PgVaultAdapter`, `PgTransitionSink`, `PgCaseSink`, `PgReportingEvaluator` and `PgRefundInquiryScheduler`. `CheckoutPorts::engine(attempt)` binds the egress/auth ports to the attempt's pinned gateway version and credential set and returns a per-attempt `RailEngine`. The worker runtime builds the same engine for inquiry, callback and refund follow-up.
 
-| Component | Implementation | Role |
-| :--- | :--- | :--- |
-| `vault` | `new Vault()` | AES-256-GCM secrets, redaction |
-| `crypto` | `new CryptoEngine()` | canonicalization/signing |
-| `repositories` | `new PrismaRepositories(db)` | repository ports |
-| `consumerRegistry` | `new ConsumerRegistry(...)` | outbound consumer cache |
-| `stepExecutor` | `new StepExecutor(...)` | declarative steps |
-| `ledgerPoster` | `createLedgerPoster(db)` | double-entry posting |
-| `attempts` | `PrismaAttemptRepository` | attempt projection/update |
-| `slots` | `PrismaSlotReservationStore` | link slot reservation |
-| `flowProvider` | `PrismaFlowProvider` | declarative flow projection |
-| `callbackVerifier` | `PrismaCallbackVerifier` | webhook verification |
-| `contextCipher` | `VaultContextCipher(vault)` | encrypted attempt context |
-| `reportingEvaluator` | `ReportingRuleEvaluator` | reporting rules on success |
-| `credentialCheck` | `CredentialCheckService` | CREDENTIAL_CHECK/probe |
-| `engine` | `DynamicRailEngine` | universal contract |
-| `screening` | `CachedScreeningProvider(InternalWatchlistProvider)` | merchant screening |
-| `guardPipeline` | `AttemptGuardPipeline` | velocity/AML/slot guard |
-
-When a storage engine is present, the runtime uses `storage.uow.run` for transactions and records the commit LSN per attempt in an in-process map. When it is absent (tests/tools), it falls back to `db.$transaction` and reports `"0/0"` as the LSN.
-
-The runtime is constructed with `transactionRunner`, `credentialResolver`, `operatorCaseSink`, `reportingEvaluator`, `invalidationBus`, `logSink` and an attempt repository. The consumer registry is keyed by `(gatewayId, env, credentialSetId, gatewayVersionId?)`; the version is part of the key so two pinned versions with different auth recipes do not share a consumer.
-
-### 3.2 Attempt projection and state machine
-
-`PrismaAttemptRepository` projects a `payment_attempts` row into `DynamicAttempt`, deriving:
-
-- `ownershipMode`: `INTERNAL` when the pinned gateway kind is `INTERNAL`; `MERCHANT_DIRECT` when the settlement target is `MERCHANT_DIRECT`; otherwise `PLATFORM_CLEARING`.
-- `gatewayId`: from the pinned gateway version relation (the attempt table has no `gateway_id` column).
-- `mismatchTolerance`: from the pinned route's `mismatch_policy.tolerance_amount`.
-- `feeAccrual`: from the pinned route's `cost_model.accrue_fee_at_confirm`.
-- Amounts as 4-decimal strings.
+### 3.2 Attempt state machine
 
 The 14 statuses are:
 
@@ -135,289 +96,169 @@ PARTIALLY_REFUNDED, REFUNDED, DISPUTED
 
 `ALLOWED_TRANSITIONS` is explicit. Noteworthy edges:
 
-- `CREATED` can go to `INITIATING`, `AWAITING_CUSTOMER`, `VERIFYING`, `BLOCKED`, `CANCELLED`, `EXPIRED`, `FAILED`.
-- `INITIATING` can go to `AWAITING_CUSTOMER`, `VERIFYING`, `FAILED`, `BLOCKED`, `CANCELLED`, `EXPIRED`, `UNKNOWN`.
-- `AWAITING_CUSTOMER` can go to `AUTHORIZING`, `AWAITING_CUSTOMER` (retryable OTP), `VERIFYING`, `FAILED`, `CANCELLED`, `EXPIRED`, `BLOCKED`, `UNKNOWN`.
-- `AUTHORIZING` and `VERIFYING` can go to `VERIFYING`, `SUCCEEDED`, `FAILED`, `UNKNOWN`, `AWAITING_CUSTOMER`.
-- `UNKNOWN` can go to `VERIFYING`, `SUCCEEDED`, `FAILED`, `UNKNOWN`.
-- `SUCCEEDED` can go to `PARTIALLY_REFUNDED`, `REFUNDED`, `DISPUTED`.
-- `FAILED` and `EXPIRED` can go to `SUCCEEDED` for a late success.
-- **Status writes are compare-and-set (2026-11-12).** `transition()` passes the status it read as `expectedStatus`; the repository then writes with `updateMany({ where: { id, status } })` and raises `AttemptStateConflictError` (`ATTEMPT_STATE_CONFLICT`, 409) when no row matched. `initiate`, `confirm`, `inquire` and the callback trust-failure path catch it and answer with the PERSISTED state. Before, the write was unconditional: an `inquire` or a callback that had read `VERIFYING` could write `FAILED`/`UNKNOWN` over a `SUCCEEDED` that another request had just committed with its journal, leaving a posted payment that looked failed.
-- **Late success can be claimed (2026-11-12).** `claimFinalize` required `terminal_at IS NULL` for every status, so the `FAILED`/`EXPIRED -> SUCCEEDED` edge above could never be claimed: a verified "paid" callback for an attempt that had already expired was refused 409 and dropped. For `FAILED` and `EXPIRED` the claim now matches on the status alone. An attempt that staff voided after an AML hold (`FAILED` with substatus `AML_VOID`) is refused by `finalizeSuccess` with `ATTEMPT_TERMINAL`: its money was already returned, so it must not be booked again.
-- `CANCELLED` and `BLOCKED` are terminal.
-- `DISPUTED` can go to `PARTIALLY_REFUNDED` or `REFUNDED`.
+- `CREATED → INITIATING | AWAITING_CUSTOMER | VERIFYING | BLOCKED | CANCELLED | EXPIRED | FAILED`
+- `INITIATING → AWAITING_CUSTOMER | VERIFYING | FAILED | BLOCKED | CANCELLED | EXPIRED | UNKNOWN`
+- `AWAITING_CUSTOMER → AUTHORIZING | AWAITING_CUSTOMER (retryable OTP) | VERIFYING | FAILED | CANCELLED | EXPIRED | BLOCKED | UNKNOWN`
+- `AUTHORIZING/VERIFYING → VERIFYING | SUCCEEDED | FAILED | UNKNOWN | AWAITING_CUSTOMER`
+- `UNKNOWN → VERIFYING | SUCCEEDED | FAILED | UNKNOWN`
+- `SUCCEEDED → PARTIALLY_REFUNDED | REFUNDED | DISPUTED`
+- `FAILED/EXPIRED → UNKNOWN | SUCCEEDED` (late success)
 
-Every transition calls `attempts.updateAttempt`, then publishes `attempt:transition` to the invalidation bus. Terminal transitions also enqueue an `attempt.transitioned` outbox event. A terminal attempt sets `terminalAt` and clears `nextCheckAt`.
+Every write is compare-and-set against the status the engine observed; a lost race is `409 ATTEMPT_STATE_CONFLICT`, and the public entry points return the persisted state. `finalize_guard` classifies `SUCCEEDED`, `PARTIALLY_REFUNDED`, `REFUNDED` and `DISPUTED` as idempotent, `CANCELLED`/`BLOCKED` as refused, and `FAILED`/`EXPIRED` as recoverable. A terminal transition publishes `attempt.transitioned` through `PgTransitionSink` and enqueues the outbox event; terminal attempts get `terminal_at` and lose `next_check_at`.
 
-### 3.3 DynamicRailEngine methods
+### 3.3 Engine methods
 
-`preInitiate(attempt, formData)`:
-- Loads the current attempt.
-- Applies the optional normalizer, without validation (`validate=false`).
-- Executes the `PRE_INITIATE` stack and persists state/outputs.
-- Returns the result. It does not transition to a terminal state.
+`RailEngine` (crate `pg-flow-engine`) exposes:
 
-`initiate(attempt, formData, { slotReserved })`:
-- Loads the current attempt.
-- Normalizes and validates the form.
-- If a `PRE_INITIATE` flow exists, executes it; a FAILED/BLOCKED result transitions and releases a caller-owned slot.
-- Reserves the slot if the caller did not already reserve it.
-- Transitions to `INITIATING`.
-- Executes the `INITIATE` stack, persists outputs.
-- `UNKNOWN` -> transition `UNKNOWN`.
-- `FAILED`/`BLOCKED` -> transition and release the slot.
-- Otherwise -> transition `AWAITING_CUSTOMER` with public outputs.
-- Wipes PAN fields in a `finally` block.
+| Method | Behaviour |
+| :--- | :--- |
+| `initiate` / `initiate_with_candidates` | Normalises/validates the form, runs `PRE_INITIATE`, reserves the slot (unless the caller did), transitions to `INITIATING`, runs `INITIATE`, persists outputs, returns `AWAITING_CUSTOMER` or a terminal status |
+| `advance_step` / `advance_step_with_input` | Runs one step of a phase and persists the cursor/sealed context/public outputs after every step, so a crash resumes at the next step |
+| `confirm` | Atomic claim (`claim_authorizing`) allows one SUBMIT; payer input is only `otp`; runs `SUBMIT`; `UNKNOWN`, retryable OTP, `FAILED`, `VERIFYING` and trusted success are handled explicitly |
+| `inquire` | Runs `VERIFY`; `FAILED`/`EXPIRED` are late-success candidates and are not forced back to `VERIFYING`; a conflicting trusted signal freezes as `UNKNOWN` (`CONFLICTING_TRUSTED_SIGNALS`) and opens a P1 case |
+| `verify_callback` | Verifies the channel, dedupes, checks the callback environment, optionally inquires, verifies trusted facts or finalises |
+| `refund` | Chooses `VOID` when there is no settled amount, otherwise `REFUND`; `UNKNOWN`/`FAILED` schedule reconciliation; posts no journal (the governance finalizer books it) |
+| `cancel` | Atomic local cancel and slot release (`cancelAttemptAtomically`) |
+| `cancel_at_gateway` | Runs the `CANCEL` flow phase (when defined), then the atomic local cancel |
+| `capture` | Runs the `CAPTURE` phase for authorize-then-capture rails; a success finalises |
+| `fetch_settlement` | Runs the read-only `SETTLEMENT_FETCH` phase and returns its public outputs |
+| `resend_otp` | Re-runs `INITIATE` with `{resend:true}` without a new attempt or slot reservation |
+| `after_finalize` | Publishes the transition, seals `trustedSuccessObserved`, opens the P2 late-success case and evaluates reporting rules |
 
-`confirm(attempt, evidence, { claim })`:
-- Loads the current attempt; an already-`SUCCEEDED` attempt returns its persisted state.
-- If a `claim` function is provided, calls it. Only the winner continues; a loser returns the persisted state without contacting the gateway. The winner sets `AUTHORIZING`, `pointOfNoReturn=true`, publishes the transition and executes.
-- Without a claim, an `UNKNOWN` attempt with `pointOfNoReturn` throws `409 POINT_OF_NO_RETURN`; otherwise it transitions to `AUTHORIZING` with `pointOfNoReturn=true`.
-- Executes the `SUBMIT` stack. The only customer input forwarded is the OTP; payer `evidence` is ignored (see section 11).
-- `UNKNOWN` -> transition `UNKNOWN`.
-- `AWAITING_CUSTOMER` with a `RETRYABLE_OTP` error -> increments `otpAttempts`; at the max it transitions `FAILED` and releases the slot, otherwise it returns to `AWAITING_CUSTOMER`.
-- `FAILED` -> transition `FAILED`, release the slot.
-- `VERIFYING` -> transition `VERIFYING`.
-- A `SUBMIT` phase with zero steps runs `inquire()` (the `VERIFY` steps) instead of counting as success; without `VERIFY` steps the attempt stays `AWAITING_CUSTOMER`.
-- Otherwise verifies the five trusted-success facts against the SUBMIT step response only (the payer's evidence is never merged in), and either transitions `UNKNOWN` with `TRUSTED_SUCCESS_FACTS_FAILED` or finalizes success.
+`FlowPhase` has ten values: `PRE_INITIATE`, `INITIATE`, `SUBMIT`, `VERIFY`, `CANCEL`, `REFUND`, `VOID`, `CAPTURE`, `SETTLEMENT_FETCH`, `CREDENTIAL_CHECK`. The first nine are runtime phases; `CREDENTIAL_CHECK` is the separate probe path.
 
-`verifyCallback(channel, rawRequest)`:
-- Requires a callback verifier; otherwise `501 CALLBACK_VERIFIER_MISSING`.
-- Verifies the channel; an unverified/missing attempt throws `401 CALLBACK_VERIFICATION_FAILED`.
-- Loads the attempt.
-- Builds a dedupe key from the channel plus an explicit `dedupeKey`/`dedupe_key`, or `channel:attemptId`. If a callback inbox is configured, an already-seen key returns the persisted state.
-- Checks the callback environment against the attempt environment; mismatch -> `409 CALLBACK_ENVIRONMENT_MISMATCH`.
-- If `mustInquire`, runs `inquire` and returns its result.
-- Otherwise verifies trusted success and either transitions `UNKNOWN` or finalizes success.
+### 3.4 Finalize seam
 
-`inquire(attempt)`:
-- Already `SUCCEEDED` -> return persisted state.
-- `FAILED`/`EXPIRED` are late-success candidates and do not get forced back to `VERIFYING`; other non-`UNKNOWN`/`VERIFYING` states transition to `VERIFYING`.
-- Executes the `VERIFY` stack.
-- `UNKNOWN` -> transition `UNKNOWN`.
-- `FAILED` -> if the stored context observed a trusted success, freeze as `UNKNOWN` with `CONFLICTING_TRUSTED_SIGNALS` and open a P1 `CONFLICT` operator case; otherwise transition `FAILED` and release the slot.
-- `VERIFYING`/`AWAITING_CUSTOMER` -> transition and return.
-- Otherwise verify trusted success and either `UNKNOWN` or finalize success.
+`pg_flow_engine::finalize` owns the one-transaction success sequence:
 
-`refund(attempt, amount, adjustmentId)`:
-- Validates a positive amount not exceeding `totalChargedAmount`.
-- Chooses `VOID` when `settledAmount` is undefined, otherwise `REFUND`.
-- Executes the phase.
-- `UNKNOWN`/`FAILED` leave the attempt unchanged and schedule reconciliation; the adjustment stays `EXECUTING` on its own row.
-- On success, transitions the attempt to `REFUNDED` or `PARTIALLY_REFUNDED`. It posts no journal: the refund is booked once by the governance finalizer (`finalizeRefundAdjustment`) from the approved adjustment, inside the transaction that marks the adjustment `EXECUTED`.
-- The engine compares ONE refund with the charged amount, so several partial refunds that add up to the whole payment left the attempt `PARTIALLY_REFUNDED`. Since 2026-11-12 the governance finalizer closes it: after marking the adjustment `EXECUTED`, when the `EXECUTED` refunds of the attempt reach `settled_amount` (or the charged amount) it moves the attempt to `REFUNDED` with `terminal_at`.
-- It writes no adjustment state: `payment_attempts` has no such column, and the refund's state lives on `adjustments.state`. (Fixed 2026-11-10: the engine used to write `adjustmentState` through the attempt repository, which Prisma rejected, so every approved refund threw before reaching the gateway. It also posted its own proportional commission split on the same `(ADJUSTMENT, adjustmentId)` key, which landed first and silently overrode the approved `reverseCommission` choice and target account.)
+1. `claim_finalize` (`FINALIZING` substatus) — exactly one writer;
+2. `commit_slot` — advance counters or route an excess settlement to `SUSPENSE` with a refund draft and P1 case;
+3. `post_confirmation` — the ledger confirmation, or the AML-held escrow;
+4. the `SUCCEEDED` / `SUSPENSE_SETTLEMENT` status write.
 
-The engine has a `FlowPhase` union of `PRE_INITIATE`, `INITIATE`, `SUBMIT`, `VERIFY`, `CANCEL`, `REFUND`, `VOID`. It has no public `cancel` method, and `CANCEL` is not executed anywhere in the current callers.
+Everything after the transaction (transition publish, context seal, late-success case, reporting evaluation) is `RailEngine::after_finalize`. The helper never begins, commits or rolls back a transaction; a caller-owned transaction means an error rolls back the whole unit.
 
-### 3.4 Phase execution
+Commission is taken from the pinned `platformCommissionAmount`; there is no default rate (`COMMISSION_NOT_RESOLVED`). A merchant-direct confirmation with zero commission posts no journal and still settles.
 
-`executeSteps(phase, attempt, input, steps)`:
+### 3.5 Trusted success
 
-1. Decrypts the attempt context into `state`.
-2. Merges stored customer fields with the input.
-3. Resolves credentials through `credentialResolver`.
-4. Iterates steps in order.
-5. Builds a `StepExecutionContext` with attempt, customer fields, credentials, state, previous response, URLs and the transform context.
-6. Calls `StepExecutor.execute`.
-7. Records step logs.
-8. Merges `STATE` and `PUBLIC` outputs.
-9. Captures `SETTLED_AMOUNT`, `PROVIDER_FEE`, `PROVIDER_REF` and `NETWORK_REF`.
-10. Stops on `BLOCKED`, `UNKNOWN`, `FAILED`, `AWAITING_CUSTOMER` or `VERIFYING`.
-11. Handles a `BRANCH` result by jumping to the `thenStepId`/`elseStepId` within the same stack.
-12. Returns `SUCCEEDED` when the stack completes (or `AWAITING_CUSTOMER` for an empty non-SUBMIT phase; an empty SUBMIT phase is treated as success).
-
-`persistOutputs` encrypts the state with `contextCipher`, stores `publicOutputs`, provider/network references and the settled amount. The context cipher is `VaultContextCipher(vault)`; without it the previous ciphertext is retained.
-
-`phaseStatus` is phase-agnostic: any non-empty stack that completes returns `SUCCEEDED`. The caller interprets the result per phase. This means a PRE_INITIATE flow is expected to signal a business failure through an explicit step status, not through an HTTP 200 with an empty stack.
-
-### 3.5 Trusted success and finalization
-
-`verifyTrustedSuccessFacts(evidence, attempt)` reads the evidence object it is given (the `evidence.trustedFacts` unwrapping was removed) and requires:
+`verify_trusted_success_facts` requires all five:
 
 | Fact | Check |
 | :--- | :--- |
-| `status` | One of `SUCCESS`, `SUCCEEDED`, `PAID`, `CAPTURED`, `CONFIRMED`, `APPROVED` (case-insensitive) |
-| `reference` | Present and equal to `gatewayReference` or `reference` |
-| `amount` | Present and equal to `totalChargedAmount`, or within the pinned route tolerance |
-| `currency` | Present and equal to the attempt currency (case-insensitive) |
-| `environment` | Present and equal to the attempt `env` |
+| `status` | one of `SUCCESS`, `SUCCEEDED`, `PAID`, `CAPTURED`, `CONFIRMED`, `APPROVED` |
+| `reference` | equal to `gatewayReference` or `reference` |
+| `amount` | equal to `totalChargedAmount`, or within the pinned route tolerance |
+| `currency` | equal to the attempt currency |
+| `environment` | equal to the attempt environment |
 
-All five must be true. A missing environment fact makes the result untrusted. The callback verifier derives the environment from the attempt, so webhook evidence is safe; a declarative sync response must map an environment value for confirmation to succeed. Success facts may come only from the SUBMIT step response, a verified webhook or an inquiry.
+Facts come only from the SUBMIT step response, a verified webhook or an inquiry. Payer `evidence` is never merged. A missing environment makes the result untrusted. A verified late success on `FAILED`/`EXPIRED` is accepted and opens a P2 `LATE_SUCCESS` case; an `AML_VOID` attempt is refused (`ATTEMPT_TERMINAL`) because its money was already returned.
 
-`finalizeSuccess` runs inside the runtime transaction when available:
+### 3.6 Step executor
 
-1. Calls `slots.commitSlot(attempt, transaction)`.
-2. If the slot outcome is `SUSPENSE`, updates the attempt to `SUCCEEDED` with `substatus=SUSPENSE_SETTLEMENT` and the suspense journal entry id.
-3. Otherwise posts the payment confirmation through `ledgerPoster.postPaymentConfirmation` with ownership mode, fee bearer, fee accrual, requested amount, surcharge, commission, merchant amount and gateway/provider fee.
-4. Updates the attempt to `SUCCEEDED` with the ledger entry id.
-5. Publishes the success transition.
-6. Sets `trustedSuccessObserved` in the context.
-7. Opens a `LATE_SUCCESS` P2 case if the previous status was `FAILED` or `EXPIRED`.
-8. Evaluates reporting rules.
+Six step types:
 
-The commission is always taken from the pinned `platformCommissionAmount` (or the context); there is no default rate. A missing commission throws `COMMISSION_NOT_RESOLVED`.
-
-The slot store implements the single-use invariant with a conditional `UPDATE` on `payment_links`. A settlement that cannot commit a slot is posted to `SUSPENSE` through the ledger, an automatic refund adjustment is drafted, a P1 operator case is opened, and the merchant is not credited. The engine returns `settlement: "SUSPENSE"` with `substatus` so callers cannot mistake it for a normal success.
-
-### 3.6 StepExecutor
-
-`StepExecutor` supports six step types:
-
-| Type | Behavior |
+| Type | Behaviour |
 | :--- | :--- |
-| `HTTP` | Builds and sends an HTTP request, maps status rules, extracts outputs, retries only safe non-money steps |
-| `COMPUTE` | Resolves a named compute operation from the registry, applies transforms, extracts outputs |
-| `RENDER` | Builds a declarative `ClientAction` payload, applies transforms |
-| `WAIT` | Waits for a duration/event with timeout |
-| `ASSERT` | Evaluates assertions and fails the step on a mismatch |
-| `BRANCH` | Evaluates a condition and returns a `then`/`else` branch |
+| `HTTP` | Builds and sends the request, maps status rules, extracts outputs, retries only safe non-money steps |
+| `COMPUTE` | Resolves a built-in compute operation, applies transforms |
+| `RENDER` | Builds a declarative `ClientAction` payload |
+| `WAIT` | Waits with a bounded timeout (max 24 h) |
+| `ASSERT` | Evaluates assertions and fails on mismatch |
+| `BRANCH` | Returns a `then`/`else` branch inside the stack |
 
 Parameter places: `HEADERS`, `QUERY`, `PATH`, `BODY`, `FORM`, `MULTIPART`, `XML`.
-
 Parameter sources: `GATEWAY_META`, `ROUTE_META`, `CREDENTIAL`, `ATTEMPT`, `CUSTOMER_FIELD`, `STATE`, `PREVIOUS_RESPONSE`, `URLS`, `CLIENT_CONTEXT`, `CONSTANT`, `NOW`, `RANDOM`, `COMPUTED`, `CRYPTO_SIGNATURE`.
-
 Output stores: `STATE`, `PUBLIC`, `SETTLED_AMOUNT`, `PROVIDER_FEE`, `PROVIDER_REF`, `NETWORK_REF`.
 
-HTTP behavior:
+HTTP behaviour:
 
-- Method default `POST`; content types JSON, form-urlencoded, multipart, XML, or JSON-by-default. The StepExecutor selects the body builder by **MIME substring** (`json`, `x-www-form-urlencoded`, `multipart`, `xml`); `PrismaFlowProvider` therefore maps the persisted `ContentType` enum (`APPLICATION_JSON`, `APPLICATION_FORM_URLENCODED`, `MULTIPART_FORM_DATA`, `APPLICATION_XML`, `TEXT_XML`, `TEXT_PLAIN`) to its MIME string through `toMimeContentType()` (2026-11-26; before, form and multipart steps built no body at all).
-- `ApiConsumer.send` passes a `FormData` body through untouched and deletes any preset `Content-Type` so `fetch` can add the multipart boundary; it was previously object-spread (`{}`) and JSON-stringified.
-- URL templates support `{name}`/`{{name}}` base URL placeholders; path parameters are encoded and cannot contain `/`, `\`, CR, LF or NUL.
-- Headers reject CR/LF/NUL.
-- Query arrays support indices, brackets and repeat formats.
-- XML placeholders are escaped; destination-aware encoding is used.
-- Idempotency config can inject a rendered key as a header or a body field.
-- `CRYPTO_SIGNATURE` parameters resolve a crypto profile and sign the canonical payload.
-- Retry: `MOVES_MONEY` always has one attempt; safe steps retry on retryable status/errors according to `max_attempts`.
-- A `MOVES_MONEY` step without a matched status rule and a failed/5xx response becomes `UNKNOWN`.
-- A missing required output on a money step becomes `UNKNOWN`.
-- Response reader: 2 MiB cap, JSON depth 64, XML DTD/entity block.
-- Redirects are blocked (`manual` and a 3xx error).
-- DNS guard: all resolved addresses must be public; `localhost`, `.localhost`, `.local` rejected.
-- Final URL is re-validated for HTTPS, host allowlist, no userinfo/fragment, no traversal/encoded separators.
+- content type is selected by MIME (`json`, `x-www-form-urlencoded`, `multipart`, `xml`); the persisted enum is mapped to MIME before the body builder runs;
+- a `FormData`/multipart body is passed through untouched and the boundary header is left to the client;
+- URL templates support `{name}`/`{{name}}`, path parameters are encoded and may not contain `/`, `\`, CR, LF or NUL;
+- headers reject CR/LF/NUL;
+- query arrays support indices, brackets and repeats;
+- XML placeholders are escaped;
+- idempotency can inject a rendered key as a header or body field;
+- `CRYPTO_SIGNATURE` resolves a crypto profile and signs the canonical payload;
+- a `MOVES_MONEY` step never retries; safe steps retry on retryable status/errors up to `max_attempts`;
+- an unmatched 2xx is `SUCCEEDED`; an unmatched non-2xx on a money step is `UNKNOWN`, otherwise `FAILED`;
+- a missing required output on a money step is `UNKNOWN`;
+- response cap 2 MiB, JSON depth 64, XML DTD/entity blocked, redirects not followed;
 - PAN field names are wiped from customer fields and state after the step.
 
-`COMPUTE` uses the production registry:
+The production compute registry has three operations: `MOAMALAT_LIGHTBOX_PAYLOAD`, `NEOMPAY_QR_PAYLOAD`, `LOCAL_SETTLEMENT_RECONCILE`. A missing operation is `UNKNOWN_COMPUTE_OPERATION`. A `RENDER` returns one of five client actions: `SHOW_OTP_FORM`, `HTTP_REDIRECT`, `RENDER_EMBEDDED`, `SHOW_QR_OR_CODE`, `SHOW_PUSH_OR_TRANSFER`.
 
-- `MOAMALAT_LIGHTBOX_PAYLOAD`.
-- `NEOMPAY_QR_PAYLOAD`.
-- `LOCAL_SETTLEMENT_RECONCILE`.
+### 3.7 Outbound auth, egress and SSRF
 
-A missing compute operation throws `UNKNOWN_COMPUTE_OPERATION`. A `RENDER` step maps one of the five client actions: `SHOW_OTP_FORM`, `HTTP_REDIRECT`, `RENDER_EMBEDDED`, `SHOW_QR_OR_CODE`, `SHOW_PUSH_OR_TRANSFER`.
+`ApiConsumerAuth` has ten methods: `NONE`, `API_KEY` (header/query/body), `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE` (HMAC-SHA256/512), `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS`.
 
-Status mapping uses declarative `status_rules` first; a matched rule wins even on a money step. An unmatched 2xx is `SUCCEEDED`; an unmatched non-2xx on a money step is `UNKNOWN`, otherwise `FAILED`.
+`pg-egress` enforces one validated destination per call:
 
-### 3.7 ApiConsumer and ConsumerRegistry
+1. URL syntax, length, no control characters, no backslash, no encoded separators, no `.`/`..` segments;
+2. HTTPS only (explicit development opt-in may allow HTTP);
+3. no credentials, no fragment, port 443 or an explicit allow-list;
+4. a configured host allow-list must contain the host; an empty allow-list fails closed unless `ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST=true`;
+5. no local names or private/loopback/link-local literals;
+6. the host resolves **once**, every address must be public, and the first address is pinned for the connection;
+7. no proxy, no redirects, connect/read/total timeouts, a 2 MiB response cap and bounded JSON/XML.
 
-`ApiConsumer` supports ten auth methods: `NONE`, `API_KEY`, `PERMANENT_TOKEN`, `TOKEN_ENDPOINT`, `REFRESH_TOKEN`, `USERNAME_PASSWORD`, `BASIC`, `REQUEST_SIGNATURE`, `OAUTH2_CLIENT_CREDENTIALS`, `MUTUAL_TLS`.
+Token auth is single-flight with a cache; a rotated refresh token is persisted through the caller's callback before the refresh resolves; a 401/403 on a safe pre-money step triggers one refresh and one retry, never on a money step. Mutual TLS uses credential-provided cert/key/CA. Secrets never appear in `Debug` or errors.
 
-Behaviors:
+### 3.8 Crypto and transform library
 
-- Auth can be applied as header, query or body (API key).
-- `REQUEST_SIGNATURE` signs `${timestamp}.${payload}` with HMAC-SHA256/512 and sets timestamp/signature headers, plus `X-API-KEY` when present.
-- Token refresh is single-flight: concurrent callers share one `refreshPromise`.
-- A rotated refresh token is persisted through the configured callback **before** the refresh promise resolves.
-- Refresh scheduling uses a chained `setTimeout` with ±10% jitter and a 30-second accelerated retry on failure.
-- A 401/403 on a safe pre-money step triggers one refresh and one retry. A money/point-of-no-return step never retries.
-- Transport timeouts use an `AbortController`; a timeout on a money step is `moneyUncertain`.
-- Redirects are blocked; response size/depth/XML limits match `StepExecutor`.
-- Host allowlist and DNS/IP SSRF checks match the engine; the Fake Rails exception is the same three-condition allowlist.
-- Mutual TLS uses credential-provided cert/key/ca via a fetch `tls` extension.
-- `responseError` marks 5xx as retryable, but the money-step boundary prevents retry.
+`pg-crypto` provides AES-256-GCM Vault v1 (`keyId:iv:tag:ciphertext`, key id as AAD, HKDF per key or `KMS_KEYS_JSON`), Vault v2 (row/column-bound AAD, versioned keys, envelope-encrypted DEKs, dual-read and rewrap), the canonicalisation/signing algorithms (`HMAC_SHA256/512`, `RSA_SHA256`, `SHA256`) and the redaction/blind-index helpers used by the engine and logging.
 
-`ConsumerRegistry`:
+The transform library is closed at **39 operations** (from `scale` and `MUL_INT` through `rsa_sha256_sign`). Validation enforces arity, integer positions, rounding modes, decimal divisors, timezones, phone styles, key encodings and non-empty secret references. `validate_for_store` forbids `to_number` on `SETTLED_AMOUNT`/`PROVIDER_FEE` so money never passes through a float. The spec importer's `SPEC_TRANSFORM_OPERATIONS` is the same list and a golden test asserts equality.
 
-- `consumersMap` maps a cache key to `Promise<ApiConsumer>`.
-- The promise is stored synchronously before the DB config load, so concurrent callers share one initialization.
-- The key is `${gatewayId}:${env}:${credentialSetId}[:${gatewayVersionId}]`.
-- A failed initialization removes the promise from the map.
-- It subscribes to `credential:*` invalidation and stops consumers for the matching credential set.
-- `invalidateGateway` stops all consumers for a gateway.
-- `close` stops all and unsubscribes.
+### 3.9 Visible rails and routing
 
-### 3.8 Crypto and vault
+The pure `pg-domain-flow::visible_rails` owns the status/health/canary slice:
 
-`CryptoEngine` canonicalization modes:
+- a route must be `ACTIVE`;
+- `OPEN_BREAKER` is excluded; `DEGRADED` is admitted only to its canary cohort (`FNV-1a` over the UTF-16 canary key, default 5%);
+- degraded routes are ordered first (so canary traffic keeps probing), then healthy routes by weight (descending, then route id);
+- `min_healthy` (Rust-only) may admit degraded routes when fewer than N healthy routes survive and reports `degraded_shortfall`;
+- exclusion reasons are `ROUTE_NOT_ACTIVE`, `ROUTE_NOT_HEALTHY`, `ROUTE_DEGRADED_CANARY_EXCLUDED`.
 
-- `MOAMALAT_SECURE_HASH`
-- `DPAY_WEBHOOK_VERIFY`
-- `PLUTU_CALLBACK_HASH`
-- `MYPAY_RAW_BODY`
-- `SORTED_KEY_VALUE_AMP`
-- `TIMESTAMP_DOT_RAW_BODY`
-- `SORTED_VALUES_HASH`
-- `TEMPLATE_STRING`
-- `JSON_CANONICAL`
-- `RAW_BODY`
-
-Algorithms: `HMAC_SHA256`, `HMAC_SHA512`, `RSA_SHA256`, `SHA256`. Key encodings: `UTF8`, `HEX`, `BASE64`. Output encodings: `HEX_LOWER`, `HEX_UPPER`, `BASE64`.
-
-`Vault`:
-
-- AES-256-GCM with a 12-byte IV and a 16-byte tag.
-- Key id as AAD.
-- Payload format `keyId:iv:authTag:ciphertext`, all base64 segments.
-- Strict base64 decoding and length checks.
-- HKDF-SHA256 per-key derivation from a master key, or direct `KMS_KEYS_JSON` keys, or a custom `VaultKms`.
-- `redactPayload` handles objects, arrays, cycles, Buffers, sensitive field names, literal secrets and Luhn-valid PANs.
-- `timingSafeStringEqual` hashes both sides to fixed length before `timingSafeEqual`.
-
-### 3.9 Transform library (39 operations)
-
-The closed union has exactly 39 operations:
-
-```text
-scale, MUL_INT, DIV_DECIMAL, round, format_decimal, to_int, to_number,
-to_string, concat, template, lowercase, uppercase, trim, pad_left,
-pad_right, substring, mask, prepend, arabic_digits_to_ascii,
-phone_normalize, sort_keys, values_only, join_pairs, format_date,
-epoch_seconds, epoch_millis, uuid, numeric_random, base64_encode,
-hex_lower, hex_upper, url_encode, json_encode, xml_escape, sha256,
-sha512, hmac_sha256, hmac_sha512, rsa_sha256_sign
-```
-
-`validate` enforces arity, integer positions, rounding modes, decimal divisors, timezones, phone styles, key encodings and secret-reference non-emptiness. `validateForStore` additionally forbids `to_number` on `SETTLED_AMOUNT` and `PROVIDER_FEE`, because those stores are money and must not pass through a float. The spec importer's `SPEC_TRANSFORM_OPERATIONS` is the same list and a test asserts equality.
-
-`TransformPipeline.apply` is sequential and type-aware. It uses `Decimal`/bigint-style decimal helpers for numeric operations, not native floats, and can resolve secrets through a `TransformSecretResolver`.
-
-### 3.10 Visible rails
-
-`VisibleRailsResolver.resolve` implements:
+The full checkout resolver (`routes/checkout/visible_rails.rs`) implements the complete formula:
 
 ```text
 visible =
   application rail whitelist ∩ link rail whitelist
   ∩ rail not blocked
   ∩ rail currency = link currency
-  ∩ a live/active commission profile
-  ∩ at least one route with a verified credential set
-  ∩ route ACTIVE and HEALTHY
+  ∩ a live commission profile (merchant+application+rail → merchant+rail → platform+rail → platform+default)
+  ∩ at least one route with a verified credential set (PLATFORM / MERCHANT_REQUIRED / MERCHANT_OR_PLATFORM)
+  ∩ route ACTIVE and effective health (override expiry applied)
   ∩ amount within min/max
-  ∩ daily cap not exceeded
+  ∩ daily cap not exceeded (business day in the gateway timezone, default Africa/Tripoli)
   ∩ outside maintenance windows
-  ∩ in merchant/application/risk-tier/channel scope
+  ∩ merchant/application/risk-tier/channel scope
 ```
 
-The application and link whitelists are intersected when both exist; a single list is used when only one exists; `null` means no restriction. Commission profiles are resolved by hierarchy: merchant+application+rail, merchant+rail, platform+rail, platform+`default`. The newest effective profile wins.
+Routes are ranked by `EFFECTIVE_COST` (default; effective cost then priority), `STRICT_PRIORITY` (priority desc) or `WEIGHTED` (weight desc), with a deterministic tie-break. Exclusion reasons are returned to checkout.
 
-Credential resolution respects the route policy:
+### 3.10 Spec importer and materialisation
 
-- `PLATFORM`: only a platform-owned verified set.
-- `MERCHANT_REQUIRED`: only a verified merchant-owned set for the application's merchant.
-- `MERCHANT_OR_PLATFORM`: platform or the merchant's own set.
+`pg-spec-importer` implements four verification layers:
 
-A platform set wins when both are available.
+1. **Schema/version:** `IntegrationSpec` decoder for spec `1.0` and `1.1` (spec 1.1 adds `trusted_success_statuses`, `client_action_mapping`, `ack_mode`), with diagnostics that keep the path/code/message an external AI can fix.
+2. **Semantic/security guard:** closed vocabularies, URL templates, credential references, unsafe combinations, mobile/inquiry requirements, channel verification strength and PAN handling.
+3. **Offline simulation:** the real step executor runs the spec's `test_vectors` against synthetic secrets and an in-memory transport; no gateway is contacted.
+4. **Collision check:** gateway/rail code and version count.
 
-Route ranking uses `EFFECTIVE_COST` (default; effective cost then priority), `STRICT_PRIORITY` (priority descending) or `WEIGHTED` (weight descending). Ties fall back to gateway id, credential-set id and route id. The daily cap is `processed + amount <= cap`; the processed volume comes from succeeded attempts in the gateway timezone business day.
+`build_repair_prompt` turns the diagnostics into an AI repair prompt; `build_transcript_kit` emits the Markdown/schema kit with the closed vocabularies. `materialize_spec` re-runs verification in core (double-check rule) and in one transaction creates/reuses the gateway, a `DRAFT` `GatewayVersion` with a SHA-256 snapshot, environments, auth, settings, crypto profiles, rails/fields, flows/steps/parameters/outputs, status rules, error maps, confirmation channels, a route and an optional credential set. It encrypts supplied secrets and never marks the version live.
 
-Exclusion reasons are returned to the caller, so the daily cap is observable at checkout.
+### 3.11 Go-live gates and credential checks
 
-### 3.11 Native adapters and Mock Gateway
+`pg-gov-exec::gateway` evaluates the **twelve gates** against persisted evidence: `MAKER_CHECKER_APPROVAL`, `SANDBOX_SCENARIO_SUITE`, `AMOUNT_PIPELINE_CONTRACT`, `REFERENCE_FORMAT_CONTRACT`, `CRYPTO_SIGNATURE_CONTRACT`, `CHANNEL_VERIFICATION_STRENGTH`, `ROLLBACK_VERSION`, `ROUTE_LIMITS_AND_PREVIEWS`, `EVIDENCE_LEVEL`, `PCI_SCOPE_REVIEW`, `CANARY_TRAFFIC_PLAN`, `ALERTS_AND_RUNBOOKS`. Gate 2 requires all 15 mock scenarios. Activation and the previous-version `SUPERSEDED` write commit with the gate decision in the checker's transaction.
 
-`NativeAdapterRegistry` stores adapters by code and supports register/unregister/get/require/has/list/clear. A `NativeAdapter` has the same six methods as the engine.
+`CredentialCheckService` (admin route `POST /credential-sets/:id/verify`) resolves the pinned/live version, runs a declared `CREDENTIAL_CHECK` flow when present, otherwise probes the base URL with the auth recipe, and records `VERIFIED`/`FAILING` plus `last_verified_at`. It is also called by the gateway health worker (persist = false) and lazily on first use where configured.
 
-`MockGatewayServer` is the only production-code class that implements `NativeAdapter`. It supports 15 scenarios:
+### 3.12 Mock gateway and sandbox pinning
+
+`bins/core-rs/src/mock_gateway.rs` is the in-process mock and the sandbox suite runner. It implements the six engine methods plus a loopback HTTP server with six endpoints, deterministic references (`MOCK-` + SHA-256 prefix), latency/error injection, request-signature verification and the 15 scenarios:
 
 ```text
 HAPPY_PATH, WRONG_OTP_RETRY_SUCCESS, EXPIRED_OTP, INSUFFICIENT_FUNDS,
@@ -427,270 +268,156 @@ LATE_WEBHOOK_AFTER_EXPIRY, AMOUNT_MISMATCH, THREE_DECIMAL_ROUNDING,
 CROSS_ENVIRONMENT_WEBHOOK
 ```
 
-It returns deterministic client actions (`SHOW_OTP_FORM`), scenarios for wrong OTP, timeout/5xx uncertainty, malformed responses, amount mismatch, duplicate/out-of-order/late webhooks and cross-environment webhooks. It can also start a small HTTP server for manual testing.
+The mock is used by the admin dry-run/suite routes and tests, not by the live engine path. A production `NATIVE_ADAPTER` registration is not wired.
 
-The production `PlatformRuntime` does **not** register native adapters and does not consult `NativeAdapterRegistry`. The mock is used by the admin sandbox suite and by tests, not by the live `DynamicRailEngine` path. The native-adapter escape hatch is therefore a primitive, not a wired production route.
+Sandbox plane pinning (F3): a `StepExecutor` created for `EXECUTION_PLANE=SANDBOX` must target a host in `FAKE_RAILS_ALLOWED_HOSTS` ∩ the version allow-list, or the step fails with `SANDBOX_TARGET_NOT_FAKE_RAILS`. A Sandbox flow can never call a real gateway.
 
-### 3.12 Spec importer and Smart AI onboarding
+### 3.13 Attempt projection and pinning
 
-`engine/specImporter/**` implements a four-layer importer:
+The `PgFlowStore` projects `payment_attempts` into an `Attempt`, deriving:
 
-1. **Schema & version:** `IntegrationSpecSchema` (Zod) and `SPEC_VERSION = "1.0"`.
-2. **Semantic & security guard:** `validateSpecSemantics` checks closed sets, URL templates, credential references, unsafe combinations, mobile/inquiry requirements, channel verification strength, PAN handling and similar rules.
-3. **Offline vector simulation:** `simulateSpec` drives the real `StepExecutor` against the spec's `test_vectors` with synthetic secrets and an in-memory transport. No gateway host is contacted.
-4. **Collision check:** a callback checks whether the gateway/rail code exists and how many versions exist.
+- `ownership_mode`: `INTERNAL` for a first-party gateway, `MERCHANT_DIRECT` for a merchant-direct settlement, otherwise `PLATFORM_CLEARING`;
+- `gatewayId` from the pinned gateway version;
+- mismatch tolerance from the pinned route;
+- fee accrual from the pinned route;
+- amounts as 4-decimal `Decimal` strings.
 
-The failure report includes diagnostics with `path`, `code`, `message` and an `aiFixHint`, plus `buildRepairPrompt` for an external AI. The transcript builder (`buildTranscriptKit`) emits a Markdown/schema kit the admin hands to an external AI; it exposes the closed vocabularies so the AI cannot invent operations.
-
-`materializeSpec` re-runs the full verification inside core (the Double-Check Rule), then in one transaction:
-
-- Creates or reuses a gateway.
-- Creates a new `GatewayVersion` in `DRAFT` with a SHA-256 snapshot hash.
-- Writes environments, auth, settings, crypto profiles, rail/fields, flows/steps/parameters/outputs, status rules, error maps, confirmation channels, a route and an optional credential set.
-- Encrypts supplied secrets with the vault; missing secret values do not fail the import.
-- Returns ids and counts.
-
-It never marks the version live. The admin route then runs a live credential check and leaves the draft for secret binding and go-live approval.
-
-### 3.13 Go-live gates and credential check
-
-`GoLiveGateValidator` evaluates the twelve gates against persisted evidence (sandbox suite, contract tests, channel strength, rollback version, route/commission/statement preview, PCI scope, canary plan, alerts). `activateGatewayVersionInTransaction` refuses activation unless the gates pass and shares the transaction with the state change.
-
-`CredentialCheckService`:
-
-- Resolves the credential set and the pinned (or live) gateway version.
-- If the version defines `CREDENTIAL_CHECK` steps, executes them through the `StepExecutor` with real credentials.
-- Otherwise probes the environment base URL through `ApiConsumer`, exercising the auth recipe.
-- Records `VERIFIED`/`FAILING` and `lastVerifiedAt` on the credential set.
-- Is called by the merchant/admin verify routes and lazily on the first `INITIATING` attempt through the engine's `credentialResolver`.
-
-The probe is generic when no check flow exists: a base-URL request with the auth recipe. It does not prove a payment capability.
+An attempt uses its pinned version, route, credential set and commission profile, never the latest live rows. The attempt's wallet was snapshotted in schema 45 so a later wallet change cannot change the currency of a refund/chargeback.
 
 ## 4. Contracts and invariants
 
-1. **Six-method contract.** `preInitiate`, `initiate`, `confirm`, `verifyCallback`, `inquire`, `refund`.
-2. **Pinned configuration.** An attempt uses its pinned version, route, credential set and commission profile, not the latest live rows.
-3. **Single-winner confirm.** The atomic claim is owned by the caller; the engine only executes SUBMIT for the winner.
-4. **Point of no return.** A money-moving `UNKNOWN` attempt with `pointOfNoReturn` cannot be resubmitted.
-5. **Five trusted facts.** Status, reference, amount within tolerance, currency and environment.
-6. **Money steps never retry.** Enforced in both `StepExecutor` and `ApiConsumer`.
-7. **Slot invariant.** A single-use link never commits more than its `use_count`; excess settlements go to `SUSPENSE`.
-8. **Atomic success.** Slot commit + ledger posting + SUCCEEDED status share one transaction.
-9. **No default commission.** A missing pinned commission is an error, not a rate.
-10. **Closed transform library.** 39 pure operations, validated before use; no scripting.
-11. **Closed auth/step vocabularies.** The spec importer accepts only names the runtime supports.
-12. **Secrets are host-pinned and redacted.** The engine never logs a decrypted secret.
+1. **Pinned configuration.** The engine reads the attempt's pinned rows.
+2. **Single-winner confirm.** The atomic claim is the only way to run SUBMIT.
+3. **Point of no return.** `UNKNOWN`/`VERIFYING` with the flag cannot be resubmitted.
+4. **Five trusted facts.** Status, reference, amount within tolerance, currency, environment.
+5. **Money steps never retry.** Enforced by the step executor and the egress executor.
+6. **Slot invariant.** A single-use link never commits more than its `use_count`; excess goes to `SUSPENSE`.
+7. **Atomic success.** Slot commit + ledger posting + `SUCCEEDED` share one transaction.
+8. **No default commission.** A missing pinned commission is an error.
+9. **Closed vocabularies.** 10 phases, 6 step types, 10 auth methods, 39 transforms, 3 compute operations, 5 client actions, 14 statuses.
+10. **One validated destination per call.** DNS is resolved once and pinned; private hosts are refused unless the scoped Fake Rails policy applies.
+11. **Secrets are host-pinned and redacted.** No decrypted secret is logged.
 
 ## 5. Data / API / config / deployment surface
 
 ### 5.1 Engine data model
 
-- `gateways`, `gateway_versions`, `gateway_environments`, `gateway_auth`, `gateway_settings`.
-- `credential_sets` with encrypted entries.
-- `rails`, `rail_fields`, `rail_routes`.
-- `flows`, `flow_steps`, `step_parameters`, `step_outputs`, `status_rules`, `error_maps`.
-- `crypto_profiles`, `confirmation_channels`, `widget_definitions`, `redirect_definitions`, `poll_policies`.
-- `payment_attempts`, `attempt_step_logs`, `inbound_events`.
-- `commission_profiles`, `velocity_rules`, `operator_cases`, `journal_entries`, `journal_lines`.
+`gateways`, `gateway_versions`, `gateway_version_evidence`, `gateway_environments`, `gateway_auth`, `gateway_settings`, `credential_sets`; `rails`, `rail_fields`, `rail_routes`; `flows`, `flow_steps`, `step_parameters`, `step_outputs`, `status_rules`, `error_maps`, `crypto_profiles`, `confirmation_channels`, `widget_definitions`, `redirect_definitions`, `poll_policies`; `payment_attempts`, `payment_attempt_details`, `attempt_step_logs`, `inbound_events`, `inbound_events_v2`; `commission_profiles`, `velocity_rules`, `operator_cases`, `journal_entries`, `journal_lines`.
 
-### 5.2 Engine/env keys
+### 5.2 Engine routes
 
-- `KMS_MASTER_KEY`, optional `KMS_KEYS_JSON` for the vault.
-- `CORE_REQUEST_TIMEOUT_MS` on the edge, per-step `timeout_ms` in the flow.
-- `WORKER_*` for inquiry/poll/expiry workers.
-- `FAKE_RAILS_ENABLED`, `ALLOW_FAKE_RAILS_HOSTS`, `FAKE_RAILS_ALLOWED_HOSTS` for the optional tier.
-- `NOTIFICATION_WEBHOOK_URL` for notification steps outside the engine.
-
-### 5.3 Engine routes
-
-- Admin spec/transcript: `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, `POST /gateways/spec-import`.
-- Admin dry-run/suite: `POST /gateway-versions/:vid/dry-run`, `POST /gateway-versions/:vid/run-suite`.
-- Admin credential check: `POST /credential-sets/:id/verify`.
-- Merchant credential check: `POST /credential-sets/:id/verify`.
-- Checkout execution: `POST /pay/:linkKey/initiate`, `POST .../confirm`, `POST .../client-event`, `GET/POST /return/:attemptToken`.
+- Admin: `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, `POST /gateways/spec-import`; `POST /gateway-versions/:vid/{dry-run,run-suite,submit-approval}`; `POST /credential-sets/:id/verify`; `GET /gateways/:id/wire-logs`; `PATCH /gateways/:id`.
+- Merchant: `POST /credential-sets/:id/verify`.
+- Checkout: `POST /pay/:linkKey/initiate`, `…/confirm`, `…/resend`, `…/cancel`, `…/capture`, `…/settlement-fetch`, `…/client-event`, `GET|POST /return/:attemptToken`, `POST /inbound/...`.
 - Admin inquiry: `POST /attempts/:id/inquire`.
-- Worker-driven inquiry: `ExpirySweeperWorker`, `PollWorker`.
+- Worker inquiry: `ExpirySweeper`, `Poll`, `REFUND_INQUIRY`.
 
-### 5.4 Compute operations
+### 5.3 Environment
 
-| Name | Used by |
-| :--- | :--- |
-| `MOAMALAT_LIGHTBOX_PAYLOAD` | Moamalat embedded lightbox blueprint |
-| `NEOMPAY_QR_PAYLOAD` | NeomPay internal QR blueprint |
-| `LOCAL_SETTLEMENT_RECONCILE` | no-inquiry rails reconciled from local state |
-
-A declarative flow that names any other compute operation fails with `UNKNOWN_COMPUTE_OPERATION`.
-
-### 5.5 Client actions
-
-The engine recognizes five declarative actions from `RENDER`/public outputs:
-
-- `SHOW_OTP_FORM`
-- `HTTP_REDIRECT`
-- `RENDER_EMBEDDED`
-- `SHOW_QR_OR_CODE`
-- `SHOW_PUSH_OR_TRANSFER`
-
-`clientActionFrom` accepts either `{type,payload}` in `public.clientAction` or flat `actionType`/`type` keys in public outputs.
+`KMS_MASTER_KEY`, optional `KMS_KEYS_JSON`, `VAULT_V2_*`; per-step timeouts; `WORKER_*` for inquiry/poll/expiry; `FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOWED_HOSTS`, `ALLOW_FAKE_RAILS_HOSTS`, `FAKE_RAILS_ALLOW_INSECURE_HTTP`; `ALLOW_PRIVATE_OUTBOUND_HOSTS`, `ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST`; `EXECUTION_PLANE` for sandbox pinning.
 
 ## 6. Operational usage
 
 ### 6.1 Add a declarative gateway
 
-1. Build the spec/transcript or edit through the admin builder.
-2. Run `POST /gateways/spec-verify` and inspect the four layers.
-3. Import with `POST /gateways/spec-import` in `CREATE_NEW` or `NEW_VERSION`.
-4. Bind remaining secrets in the admin portal; run `POST /credential-sets/:id/verify`.
-5. Run the sandbox suite and go-live gates.
-6. Submit the version for approval; a different checker approves it.
-7. Activate the route; attempts pin the new version.
+1. Build the spec/transcript (admin AI import or the builder).
+2. `POST /gateways/spec-verify` and inspect all four layers.
+3. `POST /gateways/spec-import` in `CREATE_NEW` or `NEW_VERSION`.
+4. Bind secrets; `POST /credential-sets/:id/verify`.
+5. Run the sandbox suite; collect the twelve go-live evidence items.
+6. Submit the version for approval; a different checker activates it.
+7. Route attempts pin the new version.
 
 ### 6.2 Diagnose an attempt
 
 - `GET /internal/admin/attempts/:id` for status/substatus/context.
 - `POST /internal/admin/attempts/:id/inquire` to resolve `UNKNOWN`.
-- Inspect `attempt_step_logs` for the phase/step outcome (redacted).
+- `GET /internal/admin/gateways/:id/wire-logs` for the redacted gateway exchange.
+- Inspect `attempt_step_logs` for the phase/step outcome.
 - Check `operator_cases` for `CONFLICT`, `LATE_SUCCESS`, `SUSPENSE_SETTLEMENT` or `UNMATCHED_STATEMENT`.
-- Check the ledger entry and the journal lines for the money outcome.
+- Check the journal entry and lines for the money outcome.
 
 ### 6.3 Re-run a sandbox scenario
 
-`POST /gateway-versions/:vid/run-suite` runs the 15 mock scenarios and persists evidence for the go-live gate. The mock is deterministic and does not contact a gateway.
+`POST /gateway-versions/:vid/run-suite` runs the 15 deterministic scenarios and persists evidence for gate 2. The mock never contacts a partner.
 
-### 6.4 Add a native adapter
+### 6.4 Sandbox payment
 
-1. Implement `NativeAdapter` with the six methods.
-2. Register it in a `NativeAdapterRegistry` in the composition root.
-3. Add a gateway kind/registration lookup in the engine.
-
-Step 3 is not present today; registering an adapter alone does not make the live engine use it.
+`EXECUTION_PLANE=SANDBOX` + scoped Fake Rails hosts; every outbound step is pinned to the emulator, and a non-Fake-Rails target is refused before the request.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Six-method `DynamicRailEngine` with a 14-status transition graph.
-- Seven runtime phases plus the separate `CREDENTIAL_CHECK` flow.
-- Attempt pinning, slot reservation/release/commit, SUSPENSE settlement.
-- Trusted-success facts, retryable OTP, late success, conflicting signals, UNKNOWN resolution.
-- `StepExecutor` with HTTP/COMPUTE/RENDER/WAIT/ASSERT/BRANCH, parameter sources/places/output stores, idempotency, crypto signatures, SSRF guards and response caps.
-- `ApiConsumer` with ten auth methods, single-flight refresh, rotated-token persistence, jitter and money-safe retries.
-- Crypto canonicalization/signing and AES-GCM vault/redaction.
-- Closed 39-operation transform library with monetary-store validation.
-- Visible-rails resolution, ranking, daily caps and exclusion reasons.
-- 15-scenario mock gateway and go-live gate validator.
-- Four-layer spec importer, transcript builder and DRAFT materializer.
-- Credential check flow/probe and lazy first-use verification.
+- 14-status compare-and-set state machine with late success and the finalize guard.
+- Ten-phase vocabulary; runtime initiate/advance/confirm/inquire/callback/refund/cancel/capture/settlement-fetch/resend.
+- Single-transaction finalize seam, slot commit/SUSPENSE and AML-held escrow.
+- Trusted-success facts, retryable OTP, conflicting signals, UNKNOWN resolution and inquiry.
+- Six step types, all parameter places/sources/output stores, idempotency and crypto signatures.
+- Ten auth methods, token refresh, SSRF/DNS pinning, redirect/size/XML limits.
+- 39 transforms and 3 compute operations with monetary-store validation.
+- Vault v1/v2, canonicalisation/signing and redaction.
+- Full visible-rails formula, all three routing strategies, daily caps, maintenance windows and canary health.
+- Four-layer spec importer, transcript/repair prompt, DRAFT materialisation.
+- Twelve go-live gates, credential checks and the 15-scenario mock.
+- Sandbox-plane pinning to Fake Rails.
 
 ### Partial
 
-- **Phase coverage.** `CANCEL` is in the union and flow mapping but has no engine method or caller. `CAPTURE` and `SETTLEMENT_FETCH` are in the database/spec enum but not in the runtime union or flow mapping.
-- **Native adapters.** The registry and mock exist, but production composition does not consult native adapters.
-- **Pre-initiate.** The method exists; the checkout route does not call it directly, relying on `initiate` to run the PRE_INITIATE stack.
-- **Refund scenarios.** Any successful refund posts `FULL_REFUND` (or `INTERNAL_REFUND`) even when the amount is partial; the resulting status correctly becomes `PARTIALLY_REFUNDED`, but the ledger scenario is not partial-specific.
-- **Trusted success.** A sync response must explicitly map `environment`; otherwise an otherwise successful payment is held as `UNKNOWN`.
-- **Credential probe.** Without a `CREDENTIAL_CHECK` flow, the check is a generic base-URL probe, not a payment-capability proof.
-- **Mock coverage.** The 15 scenarios are unit-level; the 20-gateway blueprint suite is not a live partner contract.
+- **Native adapters.** The mock adapter and types exist; production does not register one.
+- **Credential probe.** A base-URL/auth-recipe probe when the version has no `CREDENTIAL_CHECK` flow proves connectivity/auth, not payment capability.
+- **Refund totality.** The engine prices one refund; the governance finalizer closes cumulative partial refunds.
+- **Environment fact.** A sync flow must explicitly map `environment`.
 
 ### Missing / deferred
 
-- CAPTURE and SETTLEMENT_FETCH runtime executors and routes.
-- A production native-adapter registration/invocation path.
-- A true gateway CANCEL flow execution on the checkout cancel route.
-- A partial-refund ledger scenario distinct from `FULL_REFUND`.
-- A generic OTP resend flow (the API route is a cooldown-only stub).
-- Arbitrary scripting (intentionally prohibited).
-- A universal live test harness for every partner gateway.
+- A production native-adapter registry/invocation path.
+- A universal live partner certification harness (the 20-blueprint matrix is a repository test).
+- Server-side PDF rendering for reports (separate part).
 
-### Known bugs / risks
+### Known risks
 
-- **Code gap:** `FlowPhase` includes `CANCEL`; `PrismaFlowProvider` maps it; no engine method or caller executes it.
-- **Code gap:** a `MOVES_MONEY` step with a 2xx but missing required output is `UNKNOWN` (correct), but the caller must resolve it through inquiry; no automatic resolution is guaranteed.
-- **Code gap:** partial refunds use the full-refund scenario; verify the ledger template handles partial amounts and commission split correctly before relying on it.
-- **Code gap:** `evidence.environment` is required for trusted success; declarative flows must output it.
-- **Risk:** the in-process commit-LSN map is per core node; a confirm response with `x-pg-min-lsn` followed by a read on another node may not observe the commit.
-- **Risk:** `NativeAdapterRegistry` and `MockGatewayServer` can give a false sense that native adapters are live; they are not wired into `PlatformRuntime`.
-- **Documentation gap:** historical claims of a "10-phase runtime" and 36 transforms are wrong; the actual counts are seven runtime phases plus a separate credential check, and 39 transforms.
+- A `MOVES_MONEY` step with a 2xx but a missing required output is `UNKNOWN`; resolution depends on inquiry/poll/operator.
+- The commit-LSN map is per core process; an `x-pg-min-lsn` read on another node may not observe it.
+- Private-host relaxations are deployment-wide; the Fake Rails policy should be scoped to the Sandbox plane and allow-list.
 
 ## 8. Verification and tests
 
-- `core-back/test/engine/step-executor.test.ts` covers step types, HTTP, compute, render, retry boundaries, idempotency, assertions, branches and mock scenarios.
-- `core-back/test/engine/api-consumer.test.ts` and `api-consumer-primitives.test.ts` cover auth methods, refresh, SSRF, recursive set/select and URL compilation.
-- `core-back/test/engine/transform-pipeline.test.ts` covers the 39-operation library and monetary-store restrictions.
-- `core-back/test/engine/crypto.test.ts` covers canonicalization, signing, vault and redaction.
-- `core-back/test/engine/attempt-state-machine.test.ts` covers allowed/forbidden transitions.
-- `core-back/test/engine/pre-initiate.test.ts` covers the pre-initiate path.
-- `core-back/test/engine/visible-rails.test.ts` and the exhaustive visible-rails formula matrix cover resolution/ranking/caps.
-- `core-back/test/engine/suspense-settlement.test.ts` covers the slot/suspense/rollback contract.
-- `core-back/test/engine/go-live-gates.test.ts` and `gateway-rollback-go-live.test.ts` cover go-live evidence and activation.
-- `core-back/test/spec-importer.test.ts` and `spec-materializer.test.ts` cover the four layers, repair prompt and atomic materialization.
-- `core-back/test/phase3-dynamic-engine-and-blueprints.test.ts` covers the blueprint flows.
-- `core-back/test/exhaustive/04-rail-engine/all-20-gateways-24-scenarios.test.ts` is the broad blueprint matrix; it is a repository test, not a live partner certification.
+- `crates/pg-flow-engine/tests/rails.rs` — state transitions, gates, finalize, visible routes and engine scenarios.
+- `step_executor.rs` — step types, HTTP/compute/render, retry boundaries, idempotency, assertions, branches.
+- `adapters_egress.rs` / `adapters_db.rs` — egress/auth/SSRF and the PostgreSQL adapters.
+- `golden_transforms.rs` / `transforms.rs` — 39 operations and monetary-store rejection.
+- `spec_materialize.rs` — four layers, repair prompt and atomic DRAFT materialisation.
+- `bins/core-rs/tests/evolution_e2e.rs` — capture/settlement/cancel and Evolution surfaces.
+- `crates/pg-gov-exec/src/gateway.rs` tests pin the twelve gate ids and failure reasons.
 
-No build or test was run for this documentation change. Tests that require PostgreSQL/Redis or partner sandboxes are environment-dependent.
-
-## Accuracy remediation: multipart and form bodies (2026-11-26)
-
-Found by driving a real Edfali (OTP-pull, `multipart/form-data`) payment through the Sandbox plane against Fake Rails. Three independent defects made the gateway receive an **empty** request and the engine end the confirm in `UNKNOWN` / `TRUSTED_SUCCESS_FACTS_FAILED`:
-
-1. `PrismaFlowProvider` forwarded the enum name (`MULTIPART_FORM_DATA`) as `content_type`; `StepExecutor` tests for `multipart`, `x-www-form-urlencoded`, `json` and `xml` (lower case MIME), so the multipart/form/XML builders never ran.
-2. `ApiConsumer.send` copied any object body with `{ ...body }`, which turns a `FormData` into `{}`.
-3. `ApiConsumer.serializeBody` JSON-stringified whatever was not a string/`URLSearchParams`/`ArrayBuffer`.
-
-Fixes: `toMimeContentType()` in `engine/runtime/flowProvider.ts`; `FormData` excluded from the spread and returned as-is (with the `Content-Type` header removed) in `ApiConsumer`. Pinned by `core-back/test/engine/multipart-and-content-type.test.ts`, which now also exercises `PrismaFlowProvider.getSteps` (the actual call site). Fake Rails was changed alongside so the loop closes (reference keys `invoice_no`/`merchantRef`; `env` echoed in success **and inquiry** bodies; the core sends the attempt environment on the Fake-Rails-only `x-pg-environment` header, see `fake-rails.integration`).
+Verified 2026-12-02: full workspace suite 5,301 passed / 3 skipped / 0 failed; sandbox payment journeys in the live-shadow harness.
 
 ## 9. Source references
 
 ### Old design sections
 
-- `design/01-platform-architecture/payment_gateway_final_design-v5.md` §8 engine contract/registry/transforms/crypto, §8.2 six methods, §8.4 transform library, §9 state machine and slot invariant, §14 go-live gates.
-- `design/90-archive/superseded-architecture/payment-gateway-refined-design-v4.1.md` §6 engine contract and §7 state machine.
-- `design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md` §5 flow engine, §9 confirmation/verification.
-- `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §15 Smart AI onboarding.
+- `design/01-platform-architecture/payment_gateway_final_design-v5.md` §8 engine contract, §8.2 six methods, §8.4 transforms, §9 state machine/slot, §14 go-live gates.
+- `design/90-archive/superseded-architecture/Dynamic-Payment-Gateway-Management-Design-v2.md` §5 flow engine, §9 confirmation.
 - `design/08-ai-onboarding/smart_ai_rail_and_voucher_onboarding_plan.md`.
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` for the emulator intent.
+- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` (emulator intent only; implementation is `fake-rails-rs`).
 
 ### Code paths
 
-- `core-back/engine/runtime/index.ts`, `platform.ts`, `flowProvider.ts`, `attemptRepository.ts`, `slotStore.ts`.
-- `core-back/engine/flow/DynamicRailEngine.ts`, `StepExecutor.ts`, `VisibleRailsResolver.ts`, `VisibleRailsCatalog.ts`, `NativeAdapterRegistry.ts`, `GoLiveGateValidator.ts`.
-- `core-back/engine/apiConsumer/ApiConsumer.ts`, `ConsumerRegistry.ts`, `compileUrl.ts`, `recursiveSet.ts`, `recursiveSelect.ts`.
-- `core-back/engine/crypto/Vault.ts`, `CryptoEngine.ts`.
-- `core-back/engine/transforms/TransformPipeline.ts`.
-- `core-back/engine/specImporter/**`.
-- `core-back/engine/mockGateway/MockGatewayServer.ts`.
-- `core-back/engine/runtime/computeRegistry.ts`.
+- `backend-rs/crates/pg-domain-flow/src/{status,transition,phase,slots,visible_rails,guards}.rs`
+- `backend-rs/crates/pg-flow-engine/src/{engine,finalize,step,transform,compute,schema,ports}.rs` and `src/adapters/**`
+- `backend-rs/crates/pg-egress/src/**`
+- `backend-rs/crates/pg-spec-importer/src/**`
+- `backend-rs/crates/pg-crypto/src/**`
+- `backend-rs/bins/core-rs/src/routes/checkout/**`, `src/mock_gateway.rs`
+- `backend-rs/crates/pg-gov-exec/src/gateway.rs`
 
 ### Generated appendices
 
 - `project-design/appendices/api-route-matrix.md`
 - `project-design/appendices/env-and-config-matrix.md`
-- `project-design/appendices/stale-claims-register.md` (SC-002, SC-003, SC-006)
 
 ## 10. Change history
 
-- 2026-11-03: Initial canonical core engine part written against `5a24f6f+working-tree`; records the seven runtime phases plus separate credential check, 39 transforms, and the reserved/unwired phases and native adapters.
-
-## 11. Security hardening (2026-11-05)
-
-- **Confirm input.** `POST /pay/:linkKey/logs/:attemptId/confirm` accepts only `otp` as customer input. Payer `evidence` is accepted by the schema for wire compatibility but ignored. The `evidence.trustedFacts` path was removed; success facts come only from the SUBMIT step response, a verified webhook or an inquiry. A SUBMIT phase with no steps runs `inquire()` (VERIFY steps) rather than counting as success.
-- **Webhook verification.** Unkeyed `SHA256` is not a valid inbound verification algorithm; only `HMAC_SHA256`, `HMAC_SHA512` and `RSA_SHA256` verify. A payload without a status derives `UNKNOWN`, not `SUCCESS`. When `timestampToleranceSec > 0` a signed timestamp is required: a header timestamp counts only under `TIMESTAMP_DOT_RAW_BODY`, otherwise the result is `INBOUND_TIMESTAMP_MISSING`. `timestampToleranceSec = 0` is the explicit opt-out; the seed blueprints for the generic `input.code`, `mpgs` and `mypay` channels set it to 0 because they carry no timestamp field. A production channel configured the same way needs tolerance 0 or a signed timestamp field. `mustInquire` defaults to true only when it is null/undefined (the database column default is still false).
-- **Inbound events.** Deduplication applies only to verified rows. Unverified rows get a unique pending key and capped body storage (64 KB); the canonical `dedupeKey` is claimed only after verification (a P2002 race maps to `DUPLICATE`). Signature and timestamp headers are stored. `x-real-client-ip` is trusted only because the mTLS edge sets it; `edgeReportedClientIp` validates it as an IP and otherwise falls back to `request.ip`.
-- **Outbound URL compile.** An empty `allowed_hosts` list fails closed (`HOST_ALLOWLIST_EMPTY`) unless `ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST=true` (default false). Private, loopback and link-local literals are blocked at compile time unless `allowPrivateHosts` is set. Consumer layers keep their own DNS/literal guards and the Fake Rails exception.
-- **Tests.** `core-back/test/security-regressions/{c1-forged-success,h8-webhook,m10-ssrf}`.
-- **A pending charge is never resubmitted (2026-11-12).** The confirm claim (`claimAttemptForConfirm`, `api/internal/checkout.ts`) refuses an attempt that is `UNKNOWN` **or `VERIFYING`** with `point_of_no_return = true`. Only `UNKNOWN` was excluded before, so a second confirm with a NEW idempotency key on an attempt whose charge was pending at the gateway re-claimed it and ran the SUBMIT stack a second time (a possible double charge). Such an attempt is resolved by inquiry, callback or the poll worker only.
-- **Re-finalize guard (GAP-016, RESOLVED 2026-11-05).** `finalizeGuardFor(status)` classifies an attempt: `SUCCEEDED`, `PARTIALLY_REFUNDED`, `REFUNDED` and `DISPUTED` are `IDEMPOTENT` (already settled), `CANCELLED` and `BLOCKED` are `REFUSE`, everything else (including `FAILED` and `EXPIRED`, so a late success is still recovered) is `ALLOW`. `verifyCallback` applies it before the trusted-facts check: a duplicate of the trusted success on a settled attempt is a no-op that returns the current state, a contradicting (failure/untrusted) signal on a settled attempt throws `409 ATTEMPT_TERMINAL`, and a callback for a cancelled/blocked attempt throws `409 ATTEMPT_TERMINAL`. `finalizeSuccess` re-reads the attempt status first so a stale in-memory attempt cannot settle twice (idempotent settled attempts return `COMMITTED`, or `SUSPENSE` for `SUSPENSE_SETTLEMENT`, with the stored ledger entry id).
-- **AML hold escrow after capture (GAP-015, RESOLVED 2026-11-05).** The guard pipeline no longer books escrow when it decides `HOLD` (no money has been captured yet, so `Dr GATEWAY_CLEARING` / `Cr AML_HOLD` would fabricate a balance); the decision reason is now `AML_HOLD_PENDING_CAPTURE` and `hold_journal_entry_id` is no longer written on the case. When a verified gateway capture of an AML-held attempt reaches `finalizeSuccess`, `escrowHeldCapture` books the escrow (`AML_HOLD_AND_RELEASE` scenario, idempotent per `PAYMENT_ATTEMPT`/attempt id, in the transaction runner when present) and returns the new `SlotCommitResult.outcome` `HELD`: the attempt is NOT settled, the slot is NOT committed, and the result keeps the `AML_HOLD` substatus. Because the money can only be captured by the rail, the checkout initiate route does NOT stop a `HOLD` attempt before `engine.initiate`; the attempt continues through the normal rail flow and a held attempt remains confirmable (`claimAttemptForConfirm` no longer excludes the `AML_HOLD` substatus). Cancel and expiry still refuse to touch a held attempt. The checker's release (see `core.governance`) settles it and is refused until the escrow exists. A duplicate finalize is refused atomically (`claimFinalize` conditional update), so two concurrent verified callbacks cannot settle/commit the slot twice. Residual: a merchant-direct (`MERCHANT_DIRECT`) held attempt holds no platform cash, so nothing is booked (`AML_HOLD_NO_ESCROW`) and release/void have no escrow to move.
-
-## v38 strict plane status (2026-11-13)
-
-OD-10 and `resolveEnvironment(merchantStatus)` are removed. Checkout and merchant link creation resolve the environment from the process plane; Live requires an ACTIVE merchant, application and wallet. Sandbox uses the same strict status rules, but its merchant envelope is created ACTIVE, so a pending Live merchant can train without a Live approval. `AttemptGuardPipeline` no longer reads the OD-10 setting and applies the same status posture on both planes.
-
-- **Link currency integrity (2026-11-24).** A new payment link is rejected with `LINK_WALLET_CURRENCY_MISMATCH` when its currency differs from the settlement wallet currency. Existing links are not rewritten; the attempt still resolves the wallet by merchant+currency, so a historical mismatch is a residual.
-
-- **Attempt wallet snapshot (2026-11-24).** Each attempt records the link wallet and its GL account; refunds/chargebacks use that snapshot. New links reject a wallet/currency mismatch.
-
-## Accuracy remediation: OTP rendering and read-only inquiry (2026-11-25)
-
-- The checkout merges the gateway-specific OTP fields (`max_attempts`, `otp_length`, `resend_cooldown_seconds`, `expires_at`) from the fallback action when the declarative flow renders only `actionType`. A seeded OTP flow no longer shows hardcoded 3/60 limits instead of the gateway setting.
-- `StepExecutor` refuses a `MOVES_MONEY` step when the execution phase is `VERIFY` with `VERIFY_MONEY_STEP_FORBIDDEN`; the spec validator rejects such flows with the same code. Inquiry remains a status check even for a stored pre-validator flow.
+- 2026-11-03: Initial canonical core engine part written against the TypeScript tree.
+- 2026-12-02: Rewritten for the Rust crates: ten phases including capture/settlement-fetch/cancel, compare-and-set transitions, one-transaction finalize seam, pg-egress SSRF/token model, 39 transforms, full visible-rails formula, spec importer v1.0/1.1, twelve gates and sandbox pinning. Resolved the stale "no CAPTURE/CANCEL executor" claims.

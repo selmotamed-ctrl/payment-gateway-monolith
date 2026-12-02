@@ -244,6 +244,23 @@ impl DeliveryResult {
 pub trait NotificationAddressVault: Send + Sync {
     fn seal(&self, address: &str, associated_data: &str) -> Result<String, WorkerError>;
     fn open(&self, ciphertext: &str) -> Option<String>;
+
+    /// Opens a row-bound Vault v2 ciphertext (`VAULT_V2_BOUND_AAD_ENABLED`).
+    ///
+    /// The default ignores the row context and calls [`Self::open`], which is correct for a vault
+    /// without row-bound AAD. [`ProcessVault`] overrides it: when the flag is on it decrypts with
+    /// `VaultAadContext::new(table, column, row_id)` (the same context the writer used) and only
+    /// falls back to the unbound read for ciphertext written before the flag was enabled.
+    fn open_bound(
+        &self,
+        table: &str,
+        column: &str,
+        row_id: &str,
+        ciphertext: &str,
+    ) -> Option<String> {
+        let _ = (table, column, row_id);
+        self.open(ciphertext)
+    }
 }
 
 /// The production Vault, built from `KMS_KEYS_JSON` / `KMS_MASTER_KEY`.
@@ -271,6 +288,46 @@ impl ProcessVault {
         }
     }
 
+    /// Builds a vault from an explicit key map (tests and embedders).
+    ///
+    /// The map is the same one [`EnvironmentKeyResolver`] takes (`KMS_KEYS_JSON`, `KMS_MASTER_KEY`
+    /// and the `VAULT_V2_*` switches); `from_process_env` is the production path.
+    #[must_use]
+    pub fn from_map(values: std::collections::BTreeMap<String, String>) -> Self {
+        Self {
+            vault: Vault::new(EnvironmentKeyResolver::from_map(values)),
+        }
+    }
+
+    /// The bound-AAD switch (`VAULT_V2_BOUND_AAD_ENABLED`).
+    #[must_use]
+    pub fn bound_aad_enabled(&self) -> bool {
+        self.vault.bound_aad_enabled()
+    }
+
+    /// Seals with the row context when `VAULT_V2_BOUND_AAD_ENABLED` is on, unbound otherwise.
+    ///
+    /// Mirror of the writer (`seal_notification_secret` in the auth routes): the column string is
+    /// `address_ciphertext` or `payload_json.<field>Ciphertext`, and the row id is the notification
+    /// id, so the delivery reader can supply exactly the same context.
+    #[must_use]
+    pub fn seal_bound(
+        &self,
+        plaintext: &str,
+        key_id: &str,
+        table: &str,
+        column: &str,
+        row_id: &str,
+    ) -> Option<String> {
+        if !self.vault.bound_aad_enabled() {
+            return self.encrypt(plaintext, key_id);
+        }
+        let context = pg_crypto::vault_v2::VaultAadContext::new(table, column, row_id);
+        self.vault
+            .encrypt_secret_bound(plaintext, key_id, context)
+            .ok()
+    }
+
     #[must_use]
     pub fn encrypt(&self, plaintext: &str, key_id: &str) -> Option<String> {
         self.vault.encrypt_secret(plaintext, key_id).ok()
@@ -280,6 +337,30 @@ impl ProcessVault {
     #[must_use]
     pub fn decrypt(&self, payload: &str) -> Option<String> {
         self.vault.decrypt_secret(payload).ok()
+    }
+
+    /// Opens a row-bound ciphertext (`VAULT_V2_BOUND_AAD_ENABLED`).
+    ///
+    /// A bound ciphertext from another row (or another column) fails authentication; an unbound
+    /// ciphertext written before the flag is still readable through the unbound fallback.
+    #[must_use]
+    pub fn decrypt_bound(
+        &self,
+        payload: &str,
+        table: &str,
+        column: &str,
+        row_id: &str,
+    ) -> Option<String> {
+        if !self.vault.bound_aad_enabled() {
+            return self.decrypt(payload);
+        }
+        let context = pg_crypto::vault_v2::VaultAadContext::new(table, column, row_id);
+        match self.vault.decrypt_secret_bound(payload, context) {
+            Ok(plaintext) => Some(plaintext),
+            // Legacy unbound v2/v1 rows: readable, but a bound ciphertext never takes this path
+            // because its AAD no longer matches after a row swap.
+            Err(_) => self.decrypt(payload),
+        }
     }
 }
 
@@ -292,6 +373,16 @@ impl NotificationAddressVault for ProcessVault {
 
     fn open(&self, ciphertext: &str) -> Option<String> {
         self.vault.decrypt_secret(ciphertext).ok()
+    }
+
+    fn open_bound(
+        &self,
+        table: &str,
+        column: &str,
+        row_id: &str,
+        ciphertext: &str,
+    ) -> Option<String> {
+        self.decrypt_bound(ciphertext, table, column, row_id)
     }
 }
 
@@ -879,6 +970,78 @@ fn template_error(error: sqlx::Error) -> WorkerError {
     WorkerError::Failed(format!("notification template: {error}"))
 }
 
+/// `NOTIFICATION_TEMPLATE_STORE_ENABLED` (default `false`): route template lookups through the
+/// `pg_domain_comms::template_store` selection (built-ins + validated operator rows).
+pub const TEMPLATE_STORE_ENABLED_ENV: &str = "NOTIFICATION_TEMPLATE_STORE_ENABLED";
+
+/// The delivery template lookup.
+///
+/// With `NOTIFICATION_TEMPLATE_STORE_ENABLED` unset/false this is exactly
+/// [`find_notification_template`]. When enabled, the `notification_templates` row is treated as an
+/// operator override and passed through `pg_domain_comms::select_delivery_template`:
+/// authentication templates stay code-owned, an operator row refused by the tipping-off /
+/// validation guard falls back to the code-owned built-in (or fails the delivery when none
+/// exists), and a missing row falls back to the built-in.
+pub async fn resolve_notification_template(
+    pool: &PgPool,
+    code: &str,
+    channel: NotificationChannelKind,
+    lang: NotificationLanguage,
+) -> Result<Option<NotificationTemplateRow>, WorkerError> {
+    let row = find_notification_template(pool, code, channel, lang).await?;
+    if !environment_bool(TEMPLATE_STORE_ENABLED_ENV, false) {
+        return Ok(row);
+    }
+    select_template_from_store(code, channel, lang, row)
+}
+
+/// The pure half of [`resolve_notification_template`] when the template store is enabled.
+pub fn select_template_from_store(
+    code: &str,
+    channel: NotificationChannelKind,
+    lang: NotificationLanguage,
+    row: Option<NotificationTemplateRow>,
+) -> Result<Option<NotificationTemplateRow>, WorkerError> {
+    let store_channel = match channel {
+        NotificationChannelKind::Email => pg_domain_comms::NotificationChannel::Email,
+        NotificationChannelKind::Sms => pg_domain_comms::NotificationChannel::Sms,
+        NotificationChannelKind::InApp => pg_domain_comms::NotificationChannel::InApp,
+    };
+    let operator = row.map(|row| pg_domain_comms::OperatorTemplateRow {
+        code: row.code,
+        channel: store_channel,
+        locale: lang.locale(),
+        subject: row.subject_template,
+        body: row.body_template,
+        confidentiality: row.confidentiality_class,
+    });
+    let selected = pg_domain_comms::select_delivery_template(
+        code,
+        store_channel,
+        lang.locale(),
+        operator.as_ref(),
+    )
+    .map_err(|refusal| {
+        WorkerError::Failed(format!("notification template {code} refused: {refusal}"))
+    })?;
+    Ok(selected.map(|selected| {
+        if selected.operator_refusal.is_some() {
+            warn!(
+                template = code,
+                "operator notification template refused by validation; using the built-in"
+            );
+        }
+        NotificationTemplateRow {
+            code: selected.code,
+            channel,
+            lang,
+            subject_template: selected.subject,
+            body_template: selected.body,
+            confidentiality_class: selected.confidentiality,
+        }
+    }))
+}
+
 /// `ConfidentialityClass` from its wire text; an unknown class is treated as `INTERNAL`.
 #[must_use]
 pub fn parse_confidentiality(raw: &str) -> ConfidentialityClass {
@@ -1336,7 +1499,10 @@ pub async fn resolve_notification_address(
     if let Some(vault) = vault {
         let sealed = notification.address_ciphertext.trim();
         if !sealed.is_empty() {
-            if let Some(address) = vault.open(sealed) {
+            let row_id = notification.id.to_string();
+            if let Some(address) =
+                vault.open_bound("notifications", "address_ciphertext", &row_id, sealed)
+            {
                 let address = address.trim();
                 if !address.is_empty() {
                     return Some(address.to_owned());
@@ -1776,6 +1942,40 @@ mod tests {
     }
 
     #[test]
+    fn template_store_selection_keeps_auth_built_ins_and_refuses_leaky_operator_rows() {
+        // A clean operator row is delivered unchanged.
+        let clean = select_template_from_store(
+            "PAYMENT_SETTLED",
+            NotificationChannelKind::Email,
+            NotificationLanguage::En,
+            Some(template()),
+        )
+        .expect("ok")
+        .expect("row");
+        assert_eq!(clean.body_template, template().body_template);
+        // An auth code with no row falls back to the code-owned built-in.
+        let builtin = select_template_from_store(
+            "LOGIN_MFA",
+            NotificationChannelKind::Sms,
+            NotificationLanguage::Ar,
+            None,
+        )
+        .expect("ok")
+        .expect("built-in");
+        assert!(builtin.confidentiality_class.is_internal());
+        // A leaky operator row without a built-in fails the delivery.
+        let mut leaky = template();
+        leaky.body_template = "Held for sanctions screening".to_owned();
+        assert!(select_template_from_store(
+            "PAYMENT_SETTLED",
+            NotificationChannelKind::Email,
+            NotificationLanguage::En,
+            Some(leaky),
+        )
+        .is_err());
+    }
+
+    #[test]
     fn rendering_rejects_aml_variables_outside_internal_templates() {
         let mut bad = template();
         bad.body_template = "Your AML case {{aml_case_id}} was updated".to_owned();
@@ -2000,5 +2200,109 @@ mod tests {
             .contains("\"confidentialityClass\":\"MERCHANT\""));
         assert_eq!(request.timeout_ms, 5_000);
         assert_eq!(request.headers().len(), 3);
+    }
+
+    #[test]
+    fn a_row_bound_notification_secret_only_opens_on_its_own_row() {
+        use pg_crypto::vault::VAULT_V2_BOUND_AAD_ENABLED_ENV;
+        let key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="; // 32 bytes of 0x07
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "KMS_KEYS_JSON".to_owned(),
+            format!(r#"{{"notification-address":"{key}"}}"#),
+        );
+        map.insert(VAULT_V2_BOUND_AAD_ENABLED_ENV.to_owned(), "true".to_owned());
+        let vault = ProcessVault::from_map(map);
+        assert!(vault.bound_aad_enabled());
+
+        let id = Uuid::now_v7().to_string();
+        let other = Uuid::now_v7().to_string();
+        let sealed = vault
+            .seal_bound(
+                "payer@example.com",
+                "notification-address",
+                "notifications",
+                "address_ciphertext",
+                &id,
+            )
+            .expect("sealed");
+        assert!(sealed.starts_with("v2:notification-address:"), "{sealed}");
+
+        // The right row and column open.
+        assert_eq!(
+            vault
+                .decrypt_bound(&sealed, "notifications", "address_ciphertext", &id)
+                .as_deref(),
+            Some("payer@example.com")
+        );
+        // A swapped row id and a swapped column are refused: the AAD no longer matches.
+        assert_eq!(
+            vault.decrypt_bound(&sealed, "notifications", "address_ciphertext", &other),
+            None
+        );
+        assert_eq!(
+            vault.decrypt_bound(&sealed, "notifications", "payload_json.codeCiphertext", &id),
+            None
+        );
+        // The trait path used by the delivery worker behaves the same way.
+        let trait_vault: &dyn NotificationAddressVault = &vault;
+        assert_eq!(
+            trait_vault.open_bound("notifications", "address_ciphertext", &id, &sealed),
+            Some("payer@example.com".to_owned())
+        );
+        assert_eq!(
+            trait_vault.open_bound("notifications", "address_ciphertext", &other, &sealed),
+            None
+        );
+    }
+
+    #[test]
+    fn with_bound_aad_off_the_reader_stays_unbound_and_still_opens_old_rows() {
+        use pg_crypto::vault::VAULT_V2_BOUND_AAD_ENABLED_ENV;
+        let key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "KMS_KEYS_JSON".to_owned(),
+            format!(r#"{{"notification-address":"{key}"}}"#),
+        );
+        let unbound_vault = ProcessVault::from_map(map.clone());
+        assert!(!unbound_vault.bound_aad_enabled());
+        let id = Uuid::now_v7().to_string();
+        let legacy = unbound_vault
+            .seal_bound(
+                "legacy@example.com",
+                "notification-address",
+                "notifications",
+                "address_ciphertext",
+                &id,
+            )
+            .expect("sealed");
+        assert_ne!(legacy, "", "a value is always produced");
+
+        // Turn the flag on: the legacy unbound row is still readable through the fallback ...
+        map.insert(VAULT_V2_BOUND_AAD_ENABLED_ENV.to_owned(), "true".to_owned());
+        let bound_vault = ProcessVault::from_map(map);
+        assert!(bound_vault.bound_aad_enabled());
+        assert_eq!(
+            bound_vault
+                .decrypt_bound(&legacy, "notifications", "address_ciphertext", &id)
+                .as_deref(),
+            Some("legacy@example.com")
+        );
+        // ... but a row-bound ciphertext is never recovered without its own row id.
+        let sealed = bound_vault
+            .seal_bound(
+                "fresh@example.com",
+                "notification-address",
+                "notifications",
+                "address_ciphertext",
+                &id,
+            )
+            .expect("sealed");
+        let other = Uuid::now_v7().to_string();
+        assert_eq!(
+            bound_vault.decrypt_bound(&sealed, "notifications", "address_ciphertext", &other),
+            None
+        );
     }
 }

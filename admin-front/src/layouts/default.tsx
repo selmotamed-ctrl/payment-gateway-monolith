@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { RouterLink, RouterView } from "vue-router/experimental/vapor";
 import { SandboxBanner } from "@/features/sandbox/SandboxBanner";
-import {PgAlert, PgAppBar, PgAvatar, PgButton, PgDivider, PgIcon, PgList, PgListItem, PgListSubheader, PgMain, PgMenu, PgNavigationDrawer, PgProgressBar} from "@pg/ui";
+import {PgAlert, PgAppBar, PgAvatar, PgButton, PgDivider, PgIcon, PgList, PgListItem, PgListSubheader, PgMain, PgMenu, PgNavigationDrawer, PgProgressBar, FormModal, FormField, PgTextField} from "@pg/ui";
+import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { useLocale } from "@/utils/vael-compat";
 import { useDisplay } from "@/utils/vuetify-compat";
 import LogoSvg from "@/assets/images/logo.svg";
@@ -43,6 +44,49 @@ const DefaultLayout = dc(() => {
     const searchShortcutLabel = isMacPlatform ? "⌘ K" : "Ctrl K";
     const searchShortcutAria = isMacPlatform ? "⌘K" : "Ctrl+K";
     const guideSearchShortcutLabel = isMacPlatform ? "⌘ ⇧ K" : "Ctrl Shift K";
+    const passwordModalOpen = ref(false);
+    const passwordForm = ref({ currentPassword: "", newPassword: "", confirmPassword: "" });
+    const passwordSaving = ref(false);
+    const passwordError = ref("");
+
+    const openPasswordModal = () => {
+        passwordForm.value = { currentPassword: "", newPassword: "", confirmPassword: "" };
+        passwordError.value = "";
+        passwordModalOpen.value = true;
+    };
+
+    const submitPasswordChange = async () => {
+        passwordError.value = "";
+        if (!passwordForm.value.currentPassword) {
+            passwordError.value = t("Current password is required");
+            return;
+        }
+        if (passwordForm.value.newPassword.length < 12) {
+            passwordError.value = t("New password must be at least 12 characters");
+            return;
+        }
+        if (passwordForm.value.newPassword !== passwordForm.value.confirmPassword) {
+            passwordError.value = t("Passwords do not match");
+            return;
+        }
+        passwordSaving.value = true;
+        try {
+            const resp = await api.post(urlsMap.authChangePassword, {
+                currentPassword: passwordForm.value.currentPassword,
+                newPassword: passwordForm.value.newPassword,
+            });
+            const payload = (resp.data?.data ?? resp.data ?? {}) as { loginRequired?: boolean };
+            passwordModalOpen.value = false;
+            showSnackBar({ type: "success", message: t("Password updated") });
+            if (payload.loginRequired) {
+                await logout();
+            }
+        } catch (err) {
+            passwordError.value = extractApiErrorMessage(err);
+        } finally {
+            passwordSaving.value = false;
+        }
+    };
     const guideSearchShortcutAria = isMacPlatform ? "Meta+Shift+K" : "Control+Shift+K";
     const collapsedSections = ref<number[]>([]);
 
@@ -350,6 +394,12 @@ const DefaultLayout = dc(() => {
                                 />
                                 <PgDivider />
                                 <PgListItem
+                                    title={t("Change password")}
+                                    prependIcon="mdi-key-variant"
+                                    {...{ role: "menuitem" }}
+                                    onClick={openPasswordModal}
+                                />
+                                <PgListItem
                                     title={t("Logout")}
                                     prependIcon="mdi-logout"
                                     {...{ role: "menuitem" }}
@@ -536,6 +586,42 @@ const DefaultLayout = dc(() => {
 
             <ContextHelpDrawer />
             <SafeguardDialog />
+
+            <FormModal
+                modelValue={passwordModalOpen.value}
+                onUpdate:modelValue={(value: boolean) => (passwordModalOpen.value = value)}
+                title={t("Change password")}
+                size="sm"
+                loading={passwordSaving.value}
+                errorMessage={passwordError.value}
+                submitLabel={t("Update password")}
+                onSubmit={() => void submitPasswordChange()}
+            >
+                <FormField label={t("Current password")} required>
+                    <PgTextField
+                        type="password"
+                        modelValue={passwordForm.value.currentPassword}
+                        onUpdate:modelValue={(v: string) => (passwordForm.value.currentPassword = v)}
+                        hideDetails
+                    />
+                </FormField>
+                <FormField label={t("New password")} hint={t("Minimum 12 characters")} required>
+                    <PgTextField
+                        type="password"
+                        modelValue={passwordForm.value.newPassword}
+                        onUpdate:modelValue={(v: string) => (passwordForm.value.newPassword = v)}
+                        hideDetails
+                    />
+                </FormField>
+                <FormField label={t("Confirm new password")} required>
+                    <PgTextField
+                        type="password"
+                        modelValue={passwordForm.value.confirmPassword}
+                        onUpdate:modelValue={(v: string) => (passwordForm.value.confirmPassword = v)}
+                        hideDetails
+                    />
+                </FormField>
+            </FormModal>
         </>
     );
 });

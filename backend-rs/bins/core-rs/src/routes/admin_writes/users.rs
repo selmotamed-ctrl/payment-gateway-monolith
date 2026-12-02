@@ -52,14 +52,14 @@ use crate::http;
 use crate::routes::common::json_response;
 use crate::routes::merchant::auth_writes::{
     actor_for_user, assert_login_allowed, assert_mfa_allowed, assert_scope_not_throttled,
-    audit_standalone, build_admin_session, find_login_user, has_real_email, hash_password,
-    is_email, is_invite_id, iso_naive, issue_login_challenge, issue_staff_invitation,
-    load_user_by_id, mark_email_verified, normalize_email, optional_bool, optional_string,
-    parse_email_only, parse_login, parse_mfa_resend, parse_mfa_verify, parse_password_reset,
-    read_body, record_login_failure, record_login_success, record_mfa_failure,
-    record_scope_failure, reject_unknown, request_password_reset, required_string,
-    reset_password_with_code, status_is_merchant, string_array, string_len, verify_mfa_challenge,
-    verify_password_or_dummy, AuthChannel, AuthUser, Issues,
+    audit_standalone, find_login_user, has_real_email, hash_password, is_email, is_invite_id,
+    iso_naive, issue_admin_session, issue_login_challenge, issue_staff_invitation, load_user_by_id,
+    mark_email_verified, normalize_email, optional_bool, optional_string, parse_email_only,
+    parse_login, parse_mfa_resend, parse_mfa_verify, parse_password_reset, read_body,
+    record_login_failure, record_login_success, record_mfa_failure, record_scope_failure,
+    reject_unknown, request_password_reset, required_string, reset_password_with_code,
+    status_is_merchant, string_array, string_len, verify_mfa_challenge, verify_password_or_dummy,
+    AuthChannel, AuthUser, Issues,
 };
 use crate::routes::write_support::{create_approval_on, write_audit_on};
 use crate::routes::{CustomHandler, Handler, HandlerFuture, MountedRoute, PrincipalGuard};
@@ -166,6 +166,16 @@ pub fn routes() -> Vec<MountedRoute> {
             None,
             "core-back/api/internal/admin.ts:1196",
             logout_handler,
+        ),
+        mounted(
+            "POST",
+            "/internal/admin/auth/change-password",
+            Authn::Session,
+            PrincipalGuard::Staff,
+            HttpRateClass::Auth,
+            None,
+            "core-back/api/internal/admin.ts:1199",
+            change_password_handler,
         ),
         mounted(
             "POST",
@@ -446,6 +456,82 @@ struct UserCreateBody {
     is_maker: bool,
     is_checker: bool,
     checklist: Vec<String>,
+    /// Display name and UI locale of the invitee. `users` has no profile columns yet, so both
+    /// are validated and recorded on the `INTERNAL_USER_INVITED` audit row only.
+    full_name: Option<String>,
+    locale: Option<String>,
+}
+
+/// `locale`: the two UI locales the admin console ships.
+const USER_LOCALES: [&str; 2] = ["ar", "en"];
+
+fn optional_locale(map: &Map<String, Value>, issues: &mut Issues) -> Option<String> {
+    match map.get("locale") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if USER_LOCALES.contains(&value.as_str()) => Some(value.clone()),
+        _ => {
+            issues.at(
+                &["locale"],
+                "invalid_value",
+                "Invalid option: expected one of \"ar\"|\"en\"",
+            );
+            None
+        }
+    }
+}
+
+/// `baseVersion`: a positive 32-bit integer (the `version` the admin user projection returns).
+fn optional_base_version(map: &Map<String, Value>, issues: &mut Issues) -> Option<i32> {
+    match map.get("baseVersion") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => match number.as_i64().and_then(|v| i32::try_from(v).ok()) {
+            Some(value) if value >= 1 => Some(value),
+            _ => {
+                issues.at(
+                    &["baseVersion"],
+                    "too_small",
+                    "baseVersion must be a positive integer",
+                );
+                None
+            }
+        },
+        Some(_) => {
+            issues.at(
+                &["baseVersion"],
+                "invalid_type",
+                "Invalid input: expected number",
+            );
+            None
+        }
+    }
+}
+
+/// The optimistic-concurrency version of a staff user (see `pg_gov_exec::commerce`).
+pub(crate) fn staff_user_version(user: &AuthUser) -> i32 {
+    pg_gov_exec::commerce::user_state_version(
+        &user.role,
+        &user.status,
+        &user.authorities_map,
+        user.is_maker,
+        user.is_checker,
+    )
+}
+
+/// `409 USER_VERSION_CONFLICT` when the form was opened on an older version of the user.
+fn assert_staff_user_version(user: &AuthUser, base_version: Option<i32>) -> Result<(), ApiError> {
+    let Some(expected) = base_version else {
+        return Ok(());
+    };
+    let current = staff_user_version(user);
+    if expected != current {
+        return Err(ApiError::new(
+            409,
+            "USER_VERSION_CONFLICT",
+            "The user changed after this form was opened",
+        )
+        .with_details(json!({ "baseVersion": expected, "currentVersion": current })));
+    }
+    Ok(())
 }
 
 fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
@@ -456,6 +542,8 @@ fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
     let mut is_maker = false;
     let mut is_checker = false;
     let mut checklist = Vec::new();
+    let mut full_name = None;
+    let mut locale = None;
     if let Some(map) = body_object(body, &mut issues) {
         reject_unknown(
             map,
@@ -466,9 +554,15 @@ fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
                 "isMaker",
                 "isChecker",
                 "checklist",
+                "fullName",
+                "locale",
             ],
             &mut issues,
         );
+        full_name = optional_string(map, "fullName", &mut issues)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| string_len(value, "fullName", Some(2), Some(120), &mut issues));
+        locale = optional_locale(map, &mut issues);
         email = required_string(map, "email", &mut issues).filter(|value| {
             if is_email(value) {
                 true
@@ -506,6 +600,8 @@ fn parse_user_create(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
             is_maker,
             is_checker,
             checklist,
+            full_name,
+            locale,
         }),
         _ => Err(ApiError::new(400, "INVALID_BODY", "Invalid request data")),
     }
@@ -548,6 +644,10 @@ struct UserPatchBody {
     is_maker: Option<bool>,
     is_checker: Option<bool>,
     checklist: Vec<String>,
+    /// The maker's reason, stored as `approval_requests.maker_reason`.
+    reason: Option<String>,
+    /// The `version` the form was opened on (optimistic concurrency, `409` on mismatch).
+    base_version: Option<i32>,
     /// The ordered `payloadDiffJson` for an approval (`{...body}` in TS).
     payload: Map<String, Value>,
 }
@@ -566,9 +666,18 @@ fn parse_user_patch(
     let mut is_checker = None;
     let mut checklist = Vec::new();
     let mut checklist_present = false;
+    let mut reason = None;
+    let mut base_version = None;
     if let Some(map) = body_object(body, &mut issues) {
         checklist_present = map.contains_key("checklist");
-        let mut allowed = vec!["authoritiesMap", "role", "status", "checklist"];
+        let mut allowed = vec![
+            "authoritiesMap",
+            "role",
+            "status",
+            "checklist",
+            "reason",
+            "baseVersion",
+        ];
         if with_id {
             allowed.push("id");
         }
@@ -612,6 +721,10 @@ fn parse_user_patch(
         }
         checklist = enum_array(map, "checklist", &USER_PATCH_CHECKLIST, 10, &mut issues)
             .unwrap_or_default();
+        reason = optional_string(map, "reason", &mut issues)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| string_len(value, "reason", Some(3), Some(500), &mut issues));
+        base_version = optional_base_version(map, &mut issues);
     }
     issues.finish()?;
 
@@ -660,6 +773,8 @@ fn parse_user_patch(
         is_maker,
         is_checker,
         checklist,
+        reason,
+        base_version,
         payload,
     })
 }
@@ -839,7 +954,7 @@ async fn login(
         .await?;
         return Ok(issued.to_json());
     }
-    build_admin_session(state, &user, false)
+    issue_admin_session(state, &user, false).await
 }
 
 fn mfa_handler<'a>(
@@ -900,7 +1015,7 @@ async fn mfa(
             user.status == "ACTIVE" && user.merchant_id.is_none() && !status_is_merchant(&user.role)
         })
         .ok_or_else(|| ApiError::new(403, "ACCOUNT_NOT_ACTIVE", "The account is not active"))?;
-    build_admin_session(state, &user, true)
+    issue_admin_session(state, &user, true).await
 }
 
 fn mfa_resend_handler<'a>(
@@ -1128,6 +1243,117 @@ fn logout_handler<'a>(
             Err(error) => http::error_response(request, error),
         }
     })
+}
+
+fn change_password_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let Some(principal) = principal else {
+            return http::error_response(
+                request,
+                ApiError::new(
+                    401,
+                    "AUTH_REQUIRED",
+                    "A bearer token is required for this endpoint",
+                ),
+            );
+        };
+        let body = match read_body(request, payload).await {
+            Ok(body) => body,
+            Err(error) => return http::error_response(request, error),
+        };
+        match change_password(state, request, principal, body).await {
+            Ok(value) => json_response(ntex::http::StatusCode::OK, &value),
+            Err(error) => http::error_response(request, error),
+        }
+    })
+}
+
+async fn change_password(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: &Principal,
+    body: Option<Value>,
+) -> Result<Value, ApiError> {
+    let mut issues = Issues::default();
+    let mut current_password = None;
+    let mut new_password = None;
+    if let Some(map) = body_object(body.as_ref(), &mut issues) {
+        reject_unknown(map, &["currentPassword", "newPassword"], &mut issues);
+        current_password = required_string(map, "currentPassword", &mut issues)
+            .filter(|value| string_len(value, "currentPassword", Some(1), Some(128), &mut issues));
+        new_password = required_string(map, "newPassword", &mut issues)
+            .filter(|value| string_len(value, "newPassword", Some(12), Some(128), &mut issues));
+    }
+    issues.finish()?;
+    let current_password = current_password.unwrap_or_default();
+    let new_password = new_password.unwrap_or_default();
+    if current_password == new_password {
+        return Err(ApiError::new(
+            400,
+            "PASSWORD_UNCHANGED",
+            "New password must differ from current password",
+        ));
+    }
+
+    let actor = crate::routes::write_support::AuditActor::from_request(Some(principal), request)?;
+    let user = load_user_by_id(&state.pools.main, actor.id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(401, "AUTH_REQUIRED", "Authenticated user no longer exists")
+        })?;
+    if !verify_password_or_dummy(&current_password, user.password_hash.as_deref()) {
+        return Err(ApiError::new(
+            401,
+            "INVALID_CREDENTIALS",
+            "Current password is incorrect",
+        ));
+    }
+    let now = Utc::now();
+    let new_hash = hash_password(&new_password)?;
+    let mut conn = state
+        .pools
+        .main
+        .acquire()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    sqlx::query(
+        "UPDATE users SET password_hash = $2, sessions_invalid_before = $3, updated_at = $4
+          WHERE id = $1::uuid",
+    )
+    .bind(user.id)
+    .bind(&new_hash)
+    .bind(now)
+    .bind(now.naive_utc())
+    .execute(&mut *conn)
+    .await
+    .map_err(crate::routes::common::database_error)?;
+    let _ = crate::routes::merchant::auth_writes::queue_password_changed_notice(
+        &mut conn,
+        &state.pools.main,
+        &user,
+        AuthChannel::Admin,
+        now,
+    )
+    .await;
+    drop(conn);
+
+    audit_standalone(
+        state,
+        &actor,
+        "ADMIN_PASSWORD_CHANGED",
+        "USER",
+        &user.id.to_string(),
+        json!({}),
+        json!({ "sessionsInvalidated": true }),
+    )
+    .await?;
+
+    Ok(json!({ "changed": true, "loginRequired": true }))
 }
 
 fn accept_invitation_handler<'a>(
@@ -1379,7 +1605,13 @@ async fn create_user(
             }),
             None,
             "STANDARD",
-            None,
+            Some(pg_gov_exec::commerce::user_state_version(
+                &body.role,
+                "INVITED",
+                &json!(body.authorities_map),
+                false,
+                false,
+            )),
             Some(now + Duration::days(7)),
             "PENDING_REVIEW",
         )
@@ -1401,6 +1633,8 @@ async fn create_user(
         json!({
             "email": email,
             "role": body.role,
+            "fullName": body.full_name,
+            "locale": body.locale,
             "checklist": body.checklist,
         }),
     )
@@ -1411,6 +1645,8 @@ async fn create_user(
         "email": email,
         "role": body.role,
         "status": "INVITED",
+        "fullName": body.full_name,
+        "locale": body.locale,
         "invitationSent": true,
     });
     if let Some(approval_id) = approval_id {
@@ -1546,6 +1782,7 @@ async fn patch_user(
         .clone()
         .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "Invalid request data"))?;
     let user = load_managed_staff_user(state, principal, &raw_id).await?;
+    assert_staff_user_version(&user, body.base_version)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
     if let Some(authorities) = &body.authorities_map {
         assert_grantable_authorities(&principal.authorities, authorities)?;
@@ -1571,9 +1808,9 @@ async fn patch_user(
             "USER",
             &user.id.to_string(),
             Value::Object(body.payload.clone()),
-            None,
+            body.reason.as_deref(),
             "STANDARD",
-            None,
+            Some(staff_user_version(&user)),
             Some(now + Duration::days(7)),
             "PENDING_REVIEW",
         )
@@ -1596,7 +1833,7 @@ async fn patch_user(
             "USER",
             &user.id.to_string(),
             json!({ "status": user.status }),
-            json!({ "status": updated.0, "checklist": body.checklist }),
+            json!({ "status": updated.0, "reason": body.reason, "checklist": body.checklist }),
         )
         .await?;
     }
@@ -1647,6 +1884,7 @@ async fn patch_user_by_id(
         );
     }
     let user = load_managed_staff_user(state, principal, &raw_id).await?;
+    assert_staff_user_version(&user, body.base_version)?;
     let (actor_id, actor_role) = approval_actor(principal)?;
     if let Some(authorities) = &body.authorities_map {
         assert_grantable_authorities(&principal.authorities, authorities)?;
@@ -1675,9 +1913,9 @@ async fn patch_user_by_id(
             "USER",
             &user.id.to_string(),
             Value::Object(body.payload.clone()),
-            None,
+            body.reason.as_deref(),
             "STANDARD",
-            None,
+            Some(staff_user_version(&user)),
             Some(now + Duration::days(7)),
             "PENDING_REVIEW",
         )
@@ -1700,7 +1938,7 @@ async fn patch_user_by_id(
             "USER",
             &user.id.to_string(),
             json!({ "status": user.status }),
-            json!({ "status": updated.0, "checklist": body.checklist }),
+            json!({ "status": updated.0, "reason": body.reason, "checklist": body.checklist }),
         )
         .await?;
     }
@@ -1886,6 +2124,65 @@ mod tests {
     }
 
     #[test]
+    fn profile_reason_and_base_version_are_validated() {
+        let body = parse_user_create(Some(&json!({
+            "email": "staff@example.com",
+            "role": "COMPLIANCE",
+            "fullName": "  Staff Member ",
+            "locale": "ar",
+        })))
+        .expect("valid");
+        assert_eq!(body.full_name.as_deref(), Some("Staff Member"));
+        assert_eq!(body.locale.as_deref(), Some("ar"));
+        assert!(parse_user_create(Some(&json!({
+            "email": "staff@example.com",
+            "role": "COMPLIANCE",
+            "locale": "fr",
+        })))
+        .is_err());
+
+        let patch = parse_user_patch(
+            Some(&json!({"role": "OPERATOR", "reason": "rotation", "baseVersion": 7})),
+            false,
+            false,
+        )
+        .expect("valid");
+        assert_eq!(patch.reason.as_deref(), Some("rotation"));
+        assert_eq!(patch.base_version, Some(7));
+        // Neither travels inside the executed payload.
+        assert!(patch.payload.get("reason").is_none());
+        assert!(patch.payload.get("baseVersion").is_none());
+        assert!(parse_user_patch(Some(&json!({"baseVersion": 0})), false, false).is_err());
+        assert!(parse_user_patch(Some(&json!({"baseVersion": "3"})), false, false).is_err());
+        assert!(parse_user_patch(Some(&json!({"reason": "x"})), false, false).is_err());
+
+        let user = AuthUser {
+            id: Uuid::nil(),
+            email: "staff@example.com".to_owned(),
+            phone: None,
+            status: "ACTIVE".to_owned(),
+            role: "OPERATOR".to_owned(),
+            merchant_id: None,
+            password_hash: None,
+            authorities_map: json!(["merchant:read"]),
+            app_scope_ids: None,
+            is_maker: false,
+            is_checker: true,
+            mfa_required: true,
+            sessions_invalid_before: None,
+        };
+        let current = staff_user_version(&user);
+        assert!(assert_staff_user_version(&user, None).is_ok());
+        assert!(assert_staff_user_version(&user, Some(current)).is_ok());
+        assert_eq!(
+            assert_staff_user_version(&user, Some(current.wrapping_add(1)))
+                .expect_err("stale")
+                .status,
+            409
+        );
+    }
+
+    #[test]
     fn patch_payloads_differ_between_the_two_routes() {
         let whole = parse_user_patch(
             Some(&json!({
@@ -1977,6 +2274,7 @@ mod tests {
             is_maker: true,
             is_checker: false,
             mfa_required: true,
+            sessions_invalid_before: None,
         };
         let info = admin_user_info(&user, &authorities_from_map(&user.authorities_map));
         assert_eq!(info["name"], "alice");
@@ -2012,6 +2310,7 @@ mod tests {
             is_maker: false,
             is_checker: false,
             mfa_required: true,
+            sessions_invalid_before: None,
         };
         assert_eq!(
             assert_staff_invitation_completed(&user)

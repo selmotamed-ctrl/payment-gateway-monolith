@@ -35,6 +35,9 @@ pub struct BusinessCalendar {
     pub holidays: BTreeSet<NaiveDate>,
     /// JavaScript weekday numbers that are business days.
     pub business_weekdays: Vec<u32>,
+    /// Weekend dates an operator explicitly declared working days (`business_calendar`
+    /// `WorkdayOverride`); they win over the weekday mask.
+    pub workday_overrides: BTreeSet<NaiveDate>,
 }
 
 impl Default for BusinessCalendar {
@@ -43,6 +46,7 @@ impl Default for BusinessCalendar {
             time_zone: DEFAULT_TIME_ZONE.to_owned(),
             holidays: BTreeSet::new(),
             business_weekdays: LIBYAN_BUSINESS_WEEKDAYS.to_vec(),
+            workday_overrides: BTreeSet::new(),
         }
     }
 }
@@ -60,6 +64,12 @@ impl BusinessCalendar {
         self
     }
 
+    #[must_use]
+    pub fn with_workday_overrides(mut self, dates: BTreeSet<NaiveDate>) -> Self {
+        self.workday_overrides = dates;
+        self
+    }
+
     /// Rejects an invalid IANA zone.
     pub fn validate(&self) -> Result<(), CronError> {
         time_zone_offset_minutes(&self.time_zone).map(|_| ())
@@ -68,6 +78,9 @@ impl BusinessCalendar {
     /// `isBusinessDay`: a business weekday that is not a holiday.
     #[must_use]
     pub fn is_business_day(&self, date: NaiveDate, weekday: u32) -> bool {
+        if self.workday_overrides.contains(&date) {
+            return true;
+        }
         self.business_weekdays.contains(&weekday) && !self.holidays.contains(&date)
     }
 }

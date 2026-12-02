@@ -108,6 +108,14 @@ pub struct FourEyesPolicyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CashoutApprovalConfig {
+    pub requires_approval: bool,
+    /// Decimal string compared against the requested amount; absent means "always require".
+    pub approval_threshold: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CollectionTtlCeilings {
     pub default_hours: u32,
     pub max_hours: u32,
@@ -236,6 +244,20 @@ impl ConfigRegistry {
             owner_team: "governance".to_owned(),
             label_en: "Join Request Four-Eyes Policy".to_owned(),
             label_ar: "سياسة المراجعة الثنائية لطلبات الانضمام".to_owned(),
+        });
+        reg.register(ConfigDefinition {
+            key: "payouts.cashout_approval".to_owned(),
+            definition_version: 1,
+            schema_json: serde_json::to_value(schema_for!(CashoutApprovalConfig))
+                .unwrap_or(Value::Null),
+            scopes: vec![ConfigScope::Platform],
+            default_json: serde_json::json!({ "requiresApproval": false, "approvalThreshold": "0" }),
+            sensitivity: ConfigSensitivity::Internal,
+            requires_approval: Some("PLATFORM_SETTING".to_owned()),
+            reload_mode: ConfigReloadMode::Live,
+            owner_team: "finance".to_owned(),
+            label_en: "Cash-out Maker-Checker Policy".to_owned(),
+            label_ar: "سياسة الاعتماد المزدوج للسحب النقدي".to_owned(),
         });
         reg.register(ConfigDefinition {
             key: "collection.ttl_ceilings".to_owned(), // OD-7

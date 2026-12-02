@@ -1,45 +1,50 @@
 ---
 id: core.backup
 title: Backup Control
-status: partial
+status: implemented
 confidence: high
-last_verified: 2026-11-23
-verified_against: 747d9bc+working-tree
+last_verified: 2026-12-02
+verified_against: final-audit-2026-12-02
 code:
-  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
-  - backend-rs/crates/pg-db/src/**
-  - backend-rs/crates/pg-ledger/src/**
+  - backend-rs/bins/core-rs/src/routes/admin_extras/backups.rs
+  - backend-rs/bins/core-rs/src/routes/admin_extras/backup_client.rs
+  - backend-rs/bins/core-rs/src/routes/admin_extras/writes.rs
+  - backend-rs/bins/core-rs/src/routes/admin_operations/approval_actions.rs
   - backend-rs/bins/backup-daemon-rs/src/**
+  - backend-rs/bins/wal-fetch/src/**
   - backend-rs/bins/pgctl/src/**
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/crates/pg-deploy-plan/src/backup_daemon.rs
+  - backend-rs/bins/admin-edge/src/dispatch.rs
   - admin-front/src/pages/system/backups/index.tsx
 tests:
   - backend-rs/bins/backup-daemon-rs/tests/**
-  - backend-rs/bins/core-rs/src/routes/admin_system/system.rs
+  - backend-rs/bins/core-rs/src/routes/admin_extras/tests.rs
+  - backend-rs/bins/core-rs/src/routes/admin_operations/approval_actions.rs
   - tests/e2e/admin/backups.spec.ts
 gaps:
-  - Secondary mirroring for the WAL-G/Barman engines covers WAL-G targets only; pg-native mirrors every artifact, WAL file and the catalog to every configured tier.
-  - Redis has no dedicated schedule; it is captured only when `target=all` runs.
-  - Cron schedules are evaluated in UTC, not the Tripoli local time stated by older docs.
+  - WAL-G and Barman have unit-level command builders and no live restore proof in this tree; pg-native has live PostgreSQL 18 PITR tests and a live single-host drill, but the WAL-G/Barman engines remain unexercised.
+  - The two-host object-storage parity and host-loss drill is a manual lab; the automated drill test uses an in-memory repository for the object-storage leg.
+  - Redis has no dedicated schedule; it is captured only when `target=all` runs, and a delta still takes a full Redis snapshot.
+  - Cron schedules are evaluated in UTC, not Tripoli local time.
   - Trigger and drill are not maker-checker protected; only policy updates are.
+  - `BACKUP_ARTIFACTS` is a reserved namespace; the daemon keeps its own encrypted artifact repository rather than uploading through the core SDK.
 ---
 
 # Backup Control
 
 ## 1. Purpose and scope
 
-Backup control is the administrator-facing plane for PostgreSQL point-in-time recovery, the dedicated audit database, and optional Redis snapshots. It spans three layers:
+Backup control is the administrator-facing plane for PostgreSQL point-in-time recovery, the dedicated audit database, the log database and optional Redis snapshots. It spans three layers:
 
-- `core-back` internal APIs and `BackupControlClient`;
-- the standalone `pg-backup-daemon` in `deploy/backup-daemon`, which wraps WAL-G or Barman and owns the schedule, catalog and restore drill;
-- the admin BFF and the admin portal backup page.
+- `core-rs` internal read/write routes and the backup control client;
+- the standalone `backup-daemon-rs` binary, which owns the engines, repository tiers, schedule, catalog and restore drill;
+- the admin edge and the admin portal backup page.
 
-This part owns:
+It owns:
 
-- the backup daemon contract (`/health`, `/v1/overview`, `/v1/backups/trigger`, `/v1/policy`, `/v1/runs`, `/v1/drills/run`, `/v1/drills`);
+- the backup daemon contract (`/health`, `/v1/overview`, `/v1/backups/trigger`, `/v1/policy`, `/v1/runs`, `/v1/drills/run`, `/v1/drills`, `PUT /v1/wal/:target/:file`);
 - target selection (`all`, `postgres_core`, `audit_db`, `redis`);
-- full and delta backup execution;
+- full, delta, logical and WAL-archive backup execution;
 - the in-process full/delta/drill scheduler and UTC cron parser;
 - the JSON catalog of runs, drills and policy;
 - the maker-checker policy update workflow;
@@ -47,7 +52,7 @@ This part owns:
 - catalog synchronization into `backup_catalog_runs` and `backup_restore_drills`;
 - the admin UI overview, trigger, drill and policy forms.
 
-It does not own the core database schema, storage-engine read path, or the deployment certificate PKI. Those are documented in `core.data`, `core.storage` and `07-deploy`.
+It does not own the core database schema, the ledger itself, or the deployment certificate PKI. Those are documented in `core.data`, `core.ledger` and `07-deploy`.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -57,35 +62,33 @@ The historical storage blueprint defines an admin-managed backup orchestrator:
 - the daemon is reached over mTLS from core, and core is the only service allowed to call it;
 - administrators can trigger full/delta backups, run restore drills and change the schedule/retention policy;
 - policy changes require maker-checker approval;
-- backups cover the core database, the dedicated audit database and Redis;
-- the daemon writes to a primary S3/MinIO/R2 bucket and optionally mirrors to a secondary SSH/S3 vault;
+- backups cover the core database, the dedicated audit database, the log database and Redis;
+- the daemon writes to a primary S3/MinIO/R2 bucket and optionally mirrors to a secondary SSH vault;
 - a restore drill restores the latest base backup plus WAL to a scratch PostgreSQL instance, then verifies double-entry zero drift, sharded balance parity and audit hash-chain integrity;
 - the drill report is signed and stored;
 - the scheduler runs weekly full, weekday delta and weekly drill jobs.
 
-The design's false or outdated claims are corrected here:
+The implementation goes beyond or corrects the design:
 
-- the scheduler does not run at Tripoli 03:00; it evaluates five-field cron expressions in UTC;
-- there is no hourly Redis BGSAVE schedule; Redis is snapshotted only when a triggered or scheduled `target=all` backup includes it;
-- the audit shipper does not delete rows (this is a storage-engine behavior, but it affects backup scope);
-- the backup certificates are generated and distributed but are not proven ready-to-run for the `pgbackup` daemon user; ownership is not fixed;
-- the daemon policy retention fields are not the values WAL-G/Barman actually apply;
-- Barman mode does not mirror to the secondary target and its health still uses WAL-G commands;
-- the restore drill has a role mismatch for the audit database.
+- the deployment default engine is `pg-native` (`pg_basebackup` + `pg_receivewal` + `pg_combinebackup`), a 3-2-1 artifact repository (local → S3 → SSH) and signed manifests; WAL-G and Barman remain explicit options selected by `BACKUP_ENGINE_MODE`;
+- `pg-native` streams WAL to `PUT /v1/wal/:target/:file` and restores with its own `wal-fetch` subcommand;
+- the scheduler evaluates five-field cron expressions in UTC, not Tripoli local time;
+- Redis has no hourly BGSAVE schedule;
+- the drill also proves object-storage parity when the shared vault is backed up.
 
 ## 3. As-built architecture
 
 ### 3.1 Core internal API
 
-`core-back/api/internal/backups.ts` mounts under `/internal/admin/system/backups` and requires internal mTLS identity plus authorities:
+Reads live in `routes/admin_extras/backups.rs`; writes in `routes/admin_extras/writes.rs`. All routes require an internal mTLS principal and authorities:
 
 | Route | Authorities | Behavior |
 | :--- | :--- | :--- |
-| `GET /overview` | `security:read` and `gateway:read` | Reads local catalog runs/drills, optionally fetches the daemon overview, syncs the daemon catalog into local tables, returns a merged payload |
-| `POST /trigger` | `security:write` | Validates `{ target, kind }`, requires a configured daemon, calls the daemon, inserts a local `QUEUED` run |
-| `POST /drill` | `security:write` | Requires a configured daemon, calls the daemon, inserts a local `QUEUED` drill with target time now minus 5 minutes |
-| `PUT /policy` | `security:write` | Creates or executes a maker-checker approval, then updates the daemon policy |
-| `GET /catalog` | `security:read` and `gateway:read` | Returns only the local `backup_catalog_runs` and `backup_restore_drills` |
+| `GET /internal/admin/system/backups/overview` | `security:read` and `gateway:read` | Reads local catalog runs/drills, optionally fetches the daemon overview, syncs the daemon catalog into local tables, returns a merged payload with `walArchiveHealthy` |
+| `GET /internal/admin/system/backups/catalog` | `security:read` and `gateway:read` | Returns only the local `backup_catalog_runs` and `backup_restore_drills`; never calls the daemon |
+| `POST /internal/admin/system/backups/trigger` | `security:write` | Validates `{ target, kind }`, requires a configured daemon, calls the daemon, inserts a local `QUEUED` run, audits and forwards a well-formed `Idempotency-Key` |
+| `POST /internal/admin/system/backups/drill` | `security:write` | Requires a configured daemon, calls the daemon, inserts a local `QUEUED` drill, forwards a well-formed `Idempotency-Key` |
+| `PUT /internal/admin/system/backups/policy` | `security:write` | Creates or executes a maker-checker approval, then updates the daemon policy |
 
 The policy schema is strict: three five-field cron expressions, `fullRetentionDays`, `walRetentionDays`, `alertLagSeconds` and an optional `approvalRequestId`. Defaults exposed when the daemon is absent are:
 
@@ -112,16 +115,16 @@ The trigger schema defaults `target` to `all` and `kind` to `full`.
 
 It returns HTTP 202 with `checkerRequired: true` and the approval id.
 
-With `approvalRequestId`, core calls `executeBackupPolicyApproval` (`core-back/api/internal/backups.ts`). The same function backs `POST /approvals/:id/approve` for a `BACKUP_POLICY` approval, so the two entry points cannot differ:
+With `approvalRequestId`, the route delegates to `execute_backup_policy_approval` in `routes/admin_operations/approval_actions.rs`. The same function backs `POST /approvals/:id/approve` for a `BACKUP_POLICY` approval, so the two entry points cannot differ:
 
-1. the caller must hold checker authority (`approval:check`); `security:write` alone is refused with `403 APPROVAL_CHECKER_AUTHORITY_REQUIRED`;
+1. the caller must hold the domain checker role (`BACKUP_POLICY_CHECKER_ROLE_REQUIRED`); `security:write` alone is refused;
 2. it loads the approval and requires `subjectType = "BACKUP_POLICY"` (`404 APPROVAL_NOT_FOUND` otherwise);
-3. it rejects `approval.makerUserId === actor.userId` with `409 APPROVAL_MAKER_EQUALS_CHECKER`;
-4. it requires state `PENDING_REVIEW` or `DRAFT` (`409 APPROVAL_NOT_PENDING`; an `APPROVED`, `EXECUTED` or `REJECTED` request can never be applied again) and an unexpired request (`409 APPROVAL_EXPIRED`);
+3. it rejects `makerUserId === actor.userId` with `409 APPROVAL_MAKER_EQUALS_CHECKER`;
+4. it requires state `PENDING_REVIEW` or `DRAFT` (`409 APPROVAL_NOT_PENDING`) and an unexpired request (`409 APPROVAL_EXPIRED`);
 5. it requires the daemon to be configured (`503`);
-6. it CLAIMS the approval with a conditional `updateMany` (pending -> `APPROVED`, `checkerUserId` set) BEFORE calling the daemon, so two checkers racing apply the policy exactly once (the loser gets `409 APPROVAL_NOT_PENDING`);
-7. it applies `approval.payloadDiffJson` to the daemon (not the current request body) with `updatedBy` set to the checker; if the daemon call fails the claim is released (back to `PENDING_REVIEW`, `checkerUserId` cleared) so the request can be retried;
-8. in one transaction it marks the approval `EXECUTED`, records `checkerUserId`, increments `baseVersion` and writes a `BACKUP_POLICY_UPDATED` audit row (`entityId` = the approval id) with before/after JSON and a stable-JSON checksum prefix.
+6. it CLAIMS the approval with a conditional update (pending → `APPROVED`, `checkerUserId` set) BEFORE calling the daemon, so two checkers racing apply the policy exactly once;
+7. it applies `approval.payloadDiffJson` (not the current request body) to the daemon; if the daemon call fails the claim is released so the request can be retried;
+8. in one transaction it marks the approval `EXECUTED`, records `checkerUserId`, increments `baseVersion` and writes a `BACKUP_POLICY_UPDATED` audit row with before/after JSON and a stable-JSON checksum prefix.
 
 Residual: if the process dies after the daemon accepted the policy but before step 8, the approval stays `APPROVED` with the checker recorded and the policy is already live; the daemon call is idempotent, but there is no automatic resume of that state.
 
@@ -129,34 +132,30 @@ There is no maker-checker on `POST /trigger` or `POST /drill`; both are direct `
 
 ### 3.3 Catalog synchronization
 
-`GET /overview` adds `walArchiveHealthy` (the daemon is healthy AND `wal.archiveLagSeconds` is within the policy `alertLagSeconds`; false when the daemon is unconfigured or unreachable), which certification gate 10 reads. It reads local runs and drills first, then checks whether the daemon is configured. If configured, it calls `GET /v1/overview`; on success it calls `syncDaemonCatalog`:
+`GET /overview` adds `walArchiveHealthy` (daemon healthy AND `wal.archiveLagSeconds` within the policy `alertLagSeconds`; false when the daemon is unconfigured or unreachable), which certification gate 10 reads. It reads local runs and drills first, then:
 
-- every daemon backup run is upserted into `backup_catalog_runs` by id;
-- every daemon drill is upserted into `backup_restore_drills` by id;
-- `sizeBytes` is converted to `BigInt`;
-- `storageTargets` and drill checks are stored as JSON;
-- errors are swallowed per write with `Promise.allSettled`, so a partial sync does not fail the overview.
+- if `BACKUP_DAEMON_URL` is set, calls `GET /v1/overview`;
+- on success, upserts every daemon backup run into `backup_catalog_runs` by id and every drill into `backup_restore_drills`;
+- converts `sizeBytes` to bigint and stores `storageTargets`/checks as JSON;
+- swallows per-row write errors so a partial sync does not fail the overview;
+- returns the daemon view plus `localCatalog: { backups, drills }`.
 
-The response includes both the daemon view and `localCatalog: { backups, drills }`. If the daemon is unreachable, the response returns local rows and `daemonReachable: false` with `daemonError`.
-
-`GET /catalog` never calls the daemon. The admin BFF does not proxy it, so the portal cannot use it directly.
+If the daemon is unreachable the response returns local rows with `daemonReachable: false` and `daemonError`. `GET /catalog` never calls the daemon.
 
 ### 3.4 Backup control client
 
-`core-back/lib/storageEngine/backupControlClient.ts`:
+`routes/admin_extras/backup_client.rs`:
 
-- reads `BACKUP_DAEMON_URL`, `BACKUP_DAEMON_TIMEOUT_MS`, and optional CA/client cert/key paths;
-- uses `http.Agent` for plain HTTP and `https.Agent` with `minVersion: "TLSv1.3"`, CA and client certificate for HTTPS;
-- serializes JSON manually, sets content length, parses JSON responses and maps daemon error envelopes to `BackupDaemonError` with code/status/details;
-- maps unreachable errors to 502 and timeouts to 504;
-- throws `BackupDaemonNotConfiguredError` (503) when no URL is configured;
-- exposes a singleton and `resetBackupControlClient()` for tests.
+- reads `BACKUP_DAEMON_URL` and `BACKUP_DAEMON_TIMEOUT_MS` (default 15 s, capped at 120 s);
+- uses TLS 1.3 with `BACKUP_DAEMON_CA_CERT_PATH` / `BACKUP_DAEMON_CLIENT_CERT_PATH` / `BACKUP_DAEMON_CLIENT_KEY_PATH` for an `https:` endpoint;
+- accepts `application/json`, caps the response body at 8 MiB;
+- maps daemon error envelopes to the typed error message and an unreachable/timeout error to the overview's `daemonError`.
 
-The client has no retries, backoff or circuit breaker. A transient daemon failure is surfaced to the operator.
+The read client has no retries, backoff or circuit breaker. The write half (trigger/drill/policy) is implemented locally in `admin_extras/writes.rs` and `approval_actions.rs`.
 
 ### 3.5 Daemon HTTP API
 
-`deploy/backup-daemon/src/server.ts` serves an mTLS HTTP API (plain HTTP only with `BACKUP_ALLOW_INSECURE_HTTP=true`):
+`backup-daemon-rs` serves an mTLS HTTP API (plain HTTP only with `BACKUP_ALLOW_INSECURE_HTTP=true`):
 
 | Method | Path | Behavior |
 | :--- | :--- | :--- |
@@ -167,100 +166,126 @@ The client has no retries, backoff or circuit breaker. A transient daemon failur
 | `GET` | `/v1/runs?limit=` | Recent catalog runs |
 | `POST` | `/v1/drills/run` | Queues a restore drill, returns 202 |
 | `GET` | `/v1/drills?limit=` | Recent drill reports |
+| `PUT` | `/v1/wal/:target/:file` | WAL segment ingest from the primary's `archive_command` |
 
 The server:
 
-- caps request bodies at 256 KiB;
-- validates with Zod and returns structured `{ error: { code, message, details } }` envelopes;
+- caps request bodies (256 KiB control, WAL push cap `BACKUP_WAL_PUSH_MAX_BYTES`, default 64 MiB);
+- validates with typed schemas and returns structured `{ error: { code, message, details } }` envelopes;
 - adds a request id and `cache-control: no-store`;
 - redacts configured secret values and credential-shaped keys from responses and logs;
 - tracks background tasks for graceful shutdown;
-- assigns unique ids and refuses conflicts with existing catalog ids.
+- assigns unique ids and refuses conflicts with existing catalog ids;
+- authorizes WAL clients separately: the `wal-archive-client` certificate CN may only use `PUT /v1/wal/...`.
 
-### 3.6 Engines: WAL-G and Barman
+### 3.6 Engines and repository tiers
 
-`deploy/backup-daemon/src/backupEngine.ts` defines `BACKUP_TARGETS = ["all", "postgres_core", "audit_db", "redis"]`, `BACKUP_KINDS = ["full", "delta"]`, and `RECOVERY_TARGETS = ["postgres_core", "audit_db"]`.
+`engine.rs` defines `BACKUP_TARGETS = ["all", "postgres_core", "audit_db", "redis"]`, `BACKUP_KINDS = ["full", "delta"]`, `RECOVERY_TARGETS = ["postgres_core", "audit_db"]` and `ENGINE_MODES = ["pg-native", "wal-g", "barman"]`.
 
-WAL-G mode:
+**pg-native** (default):
 
-- base backup: `wal-g backup-push <data-dir>`;
-- delta: `wal-g backup-push --delta <data-dir>`;
-- verify: `wal-g st ls <prefix>`;
-- mirror: `rclone copy` for S3/rclone destinations, otherwise `rsync -a` to the secondary target; neither deletes extraneous files unless `BACKUP_SECONDARY_MIRROR_DELETE=true` (then `rclone sync` / `rsync --delete`);
-- list: `wal-g backup-list --json`;
-- prune: `wal-g delete retain FULL <BACKUP_RETENTION_FULL_COUNT> --confirm`;
-- recover: `wal-g backup-fetch <dir> LATEST` plus a generated `recovery_target_time` and `recovery_target_action = 'promote'` config;
-- Redis: `redis-cli -u <url> BGSAVE`, `redis-cli --rdb <tmp>`, then `rclone copyto <tmp> <core-prefix>/redis/dump.rdb`.
+- full: `pg_basebackup` with `--wal-method=stream`, manifest and tablespace check;
+- delta: `pg_basebackup --incremental` against the previous manifest, combined on restore with `pg_combinebackup`;
+- continuous WAL: `pg_receivewal` to a spool, pushed to `PUT /v1/wal/:target/:file`; the `archive_command` uses the daemon or `wal-fetch`;
+- logical dumps (`pg_dump --format=custom`) give a cluster-free restore path and are the only audit backup when audit shares the primary cluster;
+- verify: `pg_verifybackup --no-parse-wal`;
+- manifests are signed, encrypted with `BACKUP_ENCRYPTION_KEY_HEX`, and every artifact is mirrored to the configured tiers.
 
-Barman mode:
+**WAL-G**:
 
-- `barman check <server>` for core and audit;
-- `barman backup <server>` or `barman backup --incremental <server>`;
-- `barman-cloud-backup` to the primary S3 target;
-- `barman list-backup <server>` for listing;
-- `barman recover --target-time ... <server> <backup> <dir>` for recovery;
-- no daemon-side prune; the comment says Barman applies its own `retention_policy`.
+- `wal-g backup-push [--delta]`, `wal-g st ls`, `wal-g backup-list --json`, `wal-g delete retain FULL <count> --confirm`, `wal-g backup-fetch` + generated `recovery_target_time`/promote config;
+- off-site mirror with `rclone copy|sync` or `rsync -a` (delete only with `BACKUP_SECONDARY_MIRROR_DELETE=true`);
+- Redis: `redis-cli BGSAVE`, `redis-cli --rdb`, then upload.
 
-`backupDataDir` refuses the audit target when `PG_AUDIT_DATA_DIR` is absent, so `target=all` fails rather than silently backing up the core data directory under the audit prefix.
+**Barman**:
 
-### 3.7 Scheduler
+- `barman check/backup/backup --incremental`, `barman-cloud-backup` to the primary S3 target, `barman list-backup`, `barman recover --target-time`;
+- no daemon-side prune; Barman applies its own `retention_policy`;
+- no secondary mirror (only WAL-G mirrors).
 
-`deploy/backup-daemon/src/scheduler.ts` implements an in-process scheduler:
+`backupDataDir`/the engine refuse the audit target when `PG_AUDIT_DATA_DIR` is absent, so `target=all` fails rather than silently backing up the core data directory under the audit prefix. Redis writes only to the core prefix.
+
+### 3.7 3-2-1 artifact repository
+
+`artifacts.rs` addresses every artifact by a relative forward-slash key (`backups/postgres_core/<id>.tar.zst.enc`, `wal/postgres_core/<segment>.zst.enc`, `logical/<db>/<id>.dump.enc`):
+
+- tier 1 — local content repository under `BACKUP_LOCAL_REPO_DIR` (default in pg-native mode);
+- tier 2 — S3/MinIO `s3_store.rs` with SigV4, credentials read from systemd `LoadCredential` files and exported by the launcher;
+- tier 3 — off-site SSH/rclone vault `ssh_vault.rs`.
+
+Restores try tiers in order; a bit-rotted local copy does not stop a restore a good copy could serve. The S3 bucket may embed a path prefix.
+
+### 3.8 WAL archive and restore contract
+
+For pg-native, the deploy plan sets:
+
+- `archive_command` to the daemon/WAL ingest path, authenticated by the dedicated `wal-archive-client` certificate;
+- `restore_command = '<program> wal-fetch <postgres_core|audit_db> %f %p'`, where `<program>` is the daemon binary by default.
+
+The daemon `wal-fetch` subcommand decrypts `wal/<target>/<file>.zst.enc` into `%p` and prints the SHA-256. The standalone `wal-fetch` binary is a different tool: it reads plaintext WAL from a directory or an `s3://` prefix (`wal-fetch <target> <file> <dest>`), used when `WAL_FETCH_TARGET` names a plaintext/S3 archive. The argument lists are not interchangeable.
+
+WAL ingest is idempotent per segment name, and health counts lag only while a completed segment waits or the archiver is failing, so an idle database does not raise a false alert. `BACKUP_STREAM_ALERT_BYTES` (default 256 MiB) alerts when the receive stream falls behind.
+
+### 3.9 Scheduler
+
+`scheduler.rs` implements an in-process scheduler:
 
 - `SCHEDULED_JOBS = ["full", "delta", "drill"]`;
 - policy changes are re-read every tick, so `PUT /v1/policy` takes effect without restart;
-- the next run is computed with `nextCronRun` from `cron.ts`;
+- `nextCronRun` is computed in UTC (`cron.rs` uses `DateTime<Utc>`; no timezone or DST configuration);
 - a tick skips a due job if another backup/drill is still running and logs a warning;
-- full/delta run `engine.triggerBackup("all", kind)`;
-- after a successful full run, the scheduler calls `engine.prune("all", "full")`;
-- drill runs `RestoreDrillRunner.run({ requestedBy: "scheduler" })` and adds the report to the catalog;
-- failed jobs produce `FAILED` catalog entries; a failed drill gets a signed failed report.
+- full/delta run `triggerBackup("all", kind)`;
+- after a successful full run the scheduler prunes full backups (WAL-G; pg-native uses the live policy);
+- after a successful backup it syncs the shared object-storage vault;
+- drill runs the restore drill and adds the report to the catalog;
+- a failed job produces a `FAILED` catalog entry; a failed drill gets a signed failed report.
 
-Defaults: full Sunday 02:00, delta Monday–Saturday 02:00, drill Sunday 04:00, tick every 30 seconds. All cron evaluation is UTC (`cron.ts` uses `getUTC*` and `setUTC*`), with no timezone or DST configuration.
+Defaults: full Sunday 02:00, delta Monday–Saturday 02:00, drill Sunday 04:00, tick every 30 seconds.
 
-When `SCHEDULER_ENABLED=false`, the deploy provisioner writes a `/etc/cron.d/pg-backup` file with the same three jobs, invoking the trigger script or the legacy restore-drill script. The production default is the in-process scheduler with an explanatory cron file. The system-cron fallback uses the host time zone, so it is not equivalent to the UTC scheduler.
+When `SCHEDULER_ENABLED=false`, the deploy plan writes a `/etc/cron.d/pg-backup` file with the same three jobs. Host cron uses the host time zone, so it is not equivalent to the UTC scheduler.
 
-### 3.8 Catalog
+### 3.10 Catalog
 
-`deploy/backup-daemon/src/catalogStore.ts` is a JSON catalog at `BACKUP_CATALOG_PATH`:
+`catalog.rs` is a JSON catalog at `BACKUP_CATALOG_PATH`:
 
 - `BackupCatalog = { runs, drills, policy }`;
 - atomic write-through temp file plus rename;
-- load-time Zod validation with a warning and fallback when the file is corrupt;
-- in-memory operation continues when persistence fails, with `isPersistent()` and `getPersistenceError()`;
+- load-time validation with a warning and fallback when the file is corrupt;
+- in-memory operation continues when persistence fails, with `isPersistent()`/`getPersistenceError()`;
 - default policy `fullRetentionDays: 56`, `walRetentionDays: 14`, `alertLagSeconds: 300`;
 - in-memory cap of 500 runs and 100 drills, independent of the policy retention fields.
 
 The catalog is daemon-local. Core synchronizes it into PostgreSQL only when `/overview` is fetched successfully. There is no reverse synchronization from core to the daemon.
 
-### 3.9 Restore drill
+### 3.11 Restore drill
 
-`deploy/backup-daemon/src/restoreDrillRunner.ts`:
+`drill.rs`:
 
-1. computes `targetTime = now - 5 minutes`;
+1. computes `targetTime` (explicit `targetTime` or now − 5 minutes);
 2. stops and removes both scratch directories (`BACKUP_SCRATCH_DIR`, `BACKUP_SCRATCH_AUDIT_DIR`);
-3. recovers the core and audit clusters through `engine.recover`;
-4. if the restore did not produce a `PG_VERSION`, runs `initdb -U PG_PRIMARY_USER --auth=trust` (core and audit);
-5. appends recovery settings and creates `recovery.signal`;
-6. starts both scratch clusters on `127.0.0.1` at their configured ports;
+3. recovers the core and audit clusters through `engine.recover` (pg-native chain/`pg_combinebackup`, WAL-G fetch, or Barman), falling back to the newest logical dump;
+4. runs `initdb` when the restore produced no `PG_VERSION`;
+5. appends recovery settings, forces `archive_mode = off`/`archive_command = ''` and creates `recovery.signal`;
+6. starts both scratch clusters on loopback at their configured ports;
 7. verifies double-entry drift is zero;
 8. counts journal lines;
-9. verifies sharded balance parity against `gl_accounts`/`gl_account_shards`;
+9. verifies per-shard parity (sequence gapless, balance, checkpoint prefix) against `gl_accounts`/`gl_account_shards`/`gl_shard_checkpoints`;
 10. verifies the audit hash chain;
-11. stops and removes the scratch directories in `finally`;
-12. returns a report with checks, counts, drift, replayed LSN, error and an HMAC-SHA256 signature over stable JSON using `BACKUP_ENCRYPTION_KEY_HEX`.
+11. when object storage is backed up, compares the restored ACTIVE set with `object-storage/active-manifest.json` (missing/extra/changed fail) and decrypts up to `OBJECT_STORAGE_DRILL_SAMPLE` blobs with the escrowed KEK keyring;
+12. stops and removes the scratch directories in `finally`;
+13. returns a report with checks, counts, drift, replayed LSN, error and an HMAC-SHA256 signature over stable JSON using `BACKUP_ENCRYPTION_KEY_HEX`.
 
-The scratch clusters use `--auth=trust` and listen only on loopback. The drill does not restore Redis and does not validate Redis contents.
+The scratch clusters use `--auth=trust` and listen only on loopback; the forced safety settings prevent a promoted scratch cluster from writing timeline-2 WAL into the production archive. The drill does not restore Redis.
 
-### 3.10 Admin BFF and UI
+### 3.12 Admin edge and UI
 
-`admin-back/api/protected/backups.ts` proxies overview/catalog/trigger/drill/policy under `/api/v1/admin/system/backups` with the same authority split as core (`GET /catalog` needs `security:read` or `gateway:read` and stays available while the daemon is in maintenance). A well-formed `Idempotency-Key` on trigger/drill is relayed to core.
+`admin-edge` proxies overview/catalog/trigger/drill/policy under `/api/v1/admin/system/backups` with the same authority split as core, forwards a well-formed `Idempotency-Key`, and applies a backup-job rate limiter.
 
 `admin-front/src/pages/system/backups/index.tsx`:
 
-- loads the overview on mount and polls it on the page's refresh cycle;
+- loads the overview on mount and polls it;
 - shows daemon reachability, engine mode, WAL health, target health, schedule, policy, recent backups and latest drill;
-- displays double-entry, parity and audit-chain checks from the drill report;
+- displays double-entry, parity, audit-chain and object-storage checks from the drill report;
 - opens a trigger dialog with target and kind;
 - runs a drill with a confirmation dialog;
 - opens a policy dialog and submits `PUT /policy`; because the first call returns `PENDING_REVIEW`, the page surfaces the approval id rather than pretending the policy changed;
@@ -268,13 +293,14 @@ The scratch clusters use `--auth=trust` and listen only on loopback. The drill d
 
 ## 4. Contracts and invariants
 
-- Only core may call the daemon in a deployment; the listener is private and requires mTLS by default.
+- Only core may call the control API in a deployment; the listener is private and requires mTLS by default.
 - The daemon must be configured before trigger/drill/policy; without `BACKUP_DAEMON_URL` the result is 503, never a silent no-op.
 - `target` is one of `all`, `postgres_core`, `audit_db`, `redis`; `kind` is `full` or `delta`.
-- `target=all` includes core, audit and Redis when configured. If `PG_AUDIT_DATA_DIR` is missing the whole trigger fails; the core data directory is never used for the audit prefix.
-- Policy changes require a different maker and checker; the approved payload, not the current request body, is applied.
-- The in-process scheduler uses five-field cron expressions evaluated in UTC. The fallback `/etc/cron.d` file is interpreted by host cron in its local time zone. A full scheduled backup prunes full backups in WAL-G mode; delta does not prune.
-- Restore drills target now minus five minutes, are destructive only to scratch directories, run loopback-only and are cleaned up before the report returns.
+- `target=all` includes core, audit and Redis when configured. If the audit target needs a data directory and it is missing, the whole trigger fails; the core data directory is never used for the audit prefix.
+- Policy changes require a different maker and checker and a domain checker role; the approved payload, not the current request body, is applied.
+- The in-process scheduler uses five-field cron expressions evaluated in UTC. The fallback `/etc/cron.d` file is interpreted by host cron in its local time zone.
+- A full scheduled backup prunes in WAL-G mode; delta does not prune. pg-native prunes by the live policy.
+- Restore drills target an explicit time or now − five minutes, are destructive only to scratch directories, run loopback-only and are cleaned up before the report returns.
 - Drill reports are signed and stored; core copies the signature when it syncs.
 - Catalog writes are atomic at the file level; a failed write is surfaced but does not stop the daemon.
 - The daemon must never return or log encryption keys, S3 credentials, database passwords or private key material.
@@ -286,42 +312,43 @@ The scratch clusters use `--auth=trust` and listen only on loopback. The drill d
 - `BackupCatalogRun` — id, target, kind, engine, status, timestamps, duration, size, start/end LSN, storage targets JSON, error.
 - `BackupRestoreDrill` — id, status, timestamps, target time, replayed LSN, double-entry drift, balance mismatches, audit broken links, journal line count, checks JSON, signature, error.
 - `ApprovalRequest` — backs the policy maker-checker workflow with `subjectType = "BACKUP_POLICY"`.
-- Core routes: `GET /internal/admin/system/backups/overview`, `POST /trigger`, `POST /drill`, `PUT /policy`, `GET /catalog`.
-- Admin BFF routes: `GET /api/v1/admin/system/backups/overview`, `GET /catalog`, `POST /trigger`, `POST /drill`, `PUT /policy`.
 
 ### Daemon environment (selected)
 
 | Key | Purpose | Default |
 | :--- | :--- | :--- |
 | `BACKUP_ENGINE_MODE` / `BACKUP_COMPRESSION` / `BACKUP_ENCRYPTION_KEY_HEX` | Engine, compression, encryption/signing key | mode required, `zstd`, key required |
-| `BACKUP_PRIMARY_S3_*` / `BACKUP_CORE_S3_PREFIX` / `BACKUP_AUDIT_S3_PREFIX` | Primary bucket and per-database prefixes | endpoint/bucket required, prefixes derived |
+| `BACKUP_PRIMARY_S3_*` / `BACKUP_CORE_S3_PREFIX` / `BACKUP_AUDIT_S3_PREFIX` | Primary bucket and per-database prefixes | endpoint/bucket required; prefixes are WAL-G/Barman only |
 | `BACKUP_SECONDARY_SSH_TARGET` | Optional secondary vault | empty |
 | `BACKUP_FULL_CRON` / `BACKUP_DELTA_CRON` / `BACKUP_DRILL_CRON` | UTC schedules | `0 2 * * 0`, `0 2 * * 1-6`, `0 4 * * 0` |
 | `BACKUP_RETENTION_FULL_COUNT` / `BACKUP_RETENTION_WAL_DAYS` | WAL-G full count / Barman window and displayed policy | `8` / `14` |
 | `BACKUP_ALERT_LAG_SECONDS` / `SCHEDULER_ENABLED` / `SCHEDULER_TICK_MS` | Alert threshold and scheduler | `300`, `true`, `30000` |
-| `BACKUP_DAEMON_PORT` / `BIND_HOST` / `CERT_PATH` / `KEY_PATH` / `CA_CERT_PATH` / `BACKUP_ALLOW_INSECURE_HTTP` | Listener and mTLS | `4090`, `127.0.0.1`, unset, `false` |
-| `PG_PRIMARY_*` / `PG_AUDIT_DB_NAME` / `PG_AUDIT_DATA_DIR` / `PG_REPLICA_NODES` | Database connections and audit target | local defaults, unset, empty |
+| `BACKUP_DAEMON_PORT` / `BACKUP_DAEMON_BIND_HOST` / `BACKUP_DAEMON_CERT_PATH` / `BACKUP_DAEMON_KEY_PATH` / `BACKUP_DAEMON_CA_CERT_PATH` / `BACKUP_ALLOW_INSECURE_HTTP` | Listener and mTLS | `4090`, `127.0.0.1`, unset, `false` |
+| `BACKUP_METRICS_BIND` | Optional loopback Prometheus listener | empty |
+| `PG_PRIMARY_*` / `PG_AUDIT_DB_NAME` / `PG_AUDIT_DATA_DIR` / `PG_LOG_DB_NAME` / `PG_REPLICA_NODES` | Database connections, audit/log targets, replica nodes for lag | local defaults, unset |
 | `PG_DATA_DIR` / `PG_BIN_DIR` / `WALG_BIN` / `BARMAN_BIN` / `BARMAN_CLOUD_BIN` | Data and binaries | PostgreSQL 18 defaults, standard names |
 | `BARMAN_SERVER` / `BARMAN_AUDIT_SERVER` / `BACKUP_CATALOG_PATH` | Barman names and catalog | core DB name / audit DB name, `/var/lib/pg-backup/catalog.json` |
 | `BACKUP_SCRATCH_DIR` / `SCRATCH_PORT` / `AUDIT_DIR` / `AUDIT_PORT` / `BACKUP_COMMAND_TIMEOUT_MS` | Drill scratch and command ceiling | `/var/lib/pg-backup/scratch`, 55432/55433, 30 minutes |
+| `BACKUP_WAL_PUSH_MAX_BYTES` / `BACKUP_STREAM_ALERT_BYTES` / `BACKUP_WAL_CLIENT_CNS` | WAL push size, stream lag alert, allowed CNs | 64 MiB / 256 MiB / `wal-archive-client` |
+| `BACKUP_LOCAL_REPO_DIR` / `BACKUP_SECONDARY_MIRROR_DELETE` | Tier 1 repository and mirror delete opt-in | pg-native default / `false` |
 | `REDIS_URL` / `REDIS_CLI_BIN` | Optional Redis snapshot | unset / `redis-cli` |
 
 ### Deploy surface
 
-`deploy/provisioners/backupEngineProvisioner.ts` writes `/etc/pg-backup/backup.env`, `/etc/pg-backup/wal-g.env`, the `pgbackup` systemd unit, `/etc/cron.d/pg-backup`, the trigger and restore-drill scripts, Barman configuration/PGPASSFILE in Barman mode, archive_command/restore_command settings and the journal partition cron.
+`pg-deploy-plan::backup_daemon` renders `/etc/pg-backup/backup.env`, the WAL-G/Barman environment, the `pgbackup` unit (with `LoadCredential` for S3 keys and the master key), the launcher that exports the S3 pair from `$CREDENTIALS_DIRECTORY`, `archive_command`/`restore_command`, `/etc/cron.d/pg-backup`, and the trigger/restore-drill scripts. It also emits `METRICS_BIND` when set.
 
-`deploy/deploy.ts` syncs the daemon source to `/opt/pg-backup-daemon`, chowns the install directory and the certificate directory to the daemon user (`pgbackup`, or `postgres` for wal-g co-located with the primary), uploads storage certificates to `BACKUP_DAEMON_CERT_DIR`, enables the unit and waits for it to stay active. `deploy/lib/hostPlanner.ts` (`backupCoreEnv`) injects `BACKUP_DAEMON_URL`, the client cert paths and `BACKUP_DAEMON_TIMEOUT_MS` into core whenever `BACKUP_ENABLED`, independent of `pgStorageConfigured`.
+`pgctl` uploads the daemon binary, the credentials, the CA/client certificates and the certificate owner; `hostPlanner` injects `BACKUP_DAEMON_URL`, client cert paths and `BACKUP_DAEMON_TIMEOUT_MS` into core whenever `BACKUP_ENABLED`, independent of the storage configuration. When the daemon runs on another host, `OBJECT_STORAGE_NODE`/shared storage validation applies.
 
 ## 6. Operational usage
 
 - Set `BACKUP_DAEMON_URL` and client CA/cert/key paths in core. Use HTTPS in production; plain HTTP is local only.
-- Ensure the daemon has a primary S3 bucket and an encryption key. A typo fails at boot, not during a restore.
+- Ensure the daemon has a repository and an encryption key. A typo fails at boot, not during a restore.
 - For a manual backup, call the admin page or `POST /trigger`; poll `/overview` or `/runs` for completion.
 - For `target=all`, the audit database is backed up logically when it shares the primary cluster, or physically when `PG_AUDIT_DATA_DIR`/`PG_AUDIT_HOST` mark a dedicated cluster; confirm it is reachable.
-- For a policy change, submit without an approval id, then have a different `security:write` user submit with the returned id.
-- Watch `archiveLagSeconds` against `BACKUP_ALERT_LAG_SECONDS`. A non-zero lag with a healthy bucket usually means archive_command, credentials or the archive process is failing.
-- Inspect `backup_catalog_runs` and `backup_restore_drills` for the local copy and the daemon catalog for the in-process view. A failed drill's three checks identify double-entry, parity or audit-chain failure.
-- After a real restore, verify schema version 45, the ledger invariant, shard parity and audit chain.
+- For a policy change, submit without an approval id, then have a different authorised checker submit with the returned id.
+- Watch `archiveLagSeconds` against `BACKUP_ALERT_LAG_SECONDS`. A non-zero lag with a healthy bucket usually means `archive_command`, credentials or the archive process is failing.
+- Inspect `backup_catalog_runs` and `backup_restore_drills` for the local copy and the daemon catalog for the in-process view. A failed drill's checks identify double-entry, parity, audit-chain or object-storage failure.
+- After a real restore, verify schema version 48, the ledger invariant, shard parity and the audit chain.
 - Do not rely on policy `fullRetentionDays` for WAL-G pruning; WAL-G uses `BACKUP_RETENTION_FULL_COUNT` and Barman uses its server-side policy.
 
 ## 7. Status and deviations
@@ -330,44 +357,35 @@ The scratch clusters use `--auth=trust` and listen only on loopback. The drill d
 
 - Core backup internal routes and authority checks.
 - mTLS backup control client with typed errors and timeouts.
-- Daemon `/health`, overview, trigger, policy, runs and drills routes.
-- WAL-G base/delta backup, verify, list, mirror, prune and recover command builders.
-- Barman check/backup/list/recover paths; Redis BGSAVE/RDB/upload when configured.
+- Daemon `/health`, overview, trigger, policy, runs, drills and WAL ingest.
+- pg-native full/incremental/logical/WAL pipeline with signed manifests and a 3-2-1 repository.
+- WAL-G base/delta/verify/list/mirror/prune/recover builders and Barman check/backup/list/recover paths.
+- Redis BGSAVE/RDB/upload when configured.
 - In-process UTC cron scheduler with policy hot-reload and skip-on-overlap.
 - JSON catalog with atomic writes, validation, in-memory fallback and caps.
-- Policy maker-checker through `ApprovalRequest`, with maker ≠ checker enforcement.
-- Restore drill with double-entry, parity and audit-chain checks, signed reports and scratch cleanup.
+- Policy maker-checker through `ApprovalRequest`, with maker ≠ checker and a domain checker role.
+- Restore drill with double-entry, per-shard parity, audit-chain and object-storage checks, signed reports and scratch cleanup.
 - Catalog synchronization from daemon overview into core tables.
-- Admin BFF proxy and admin backup page with trigger/drill/policy flows.
-- Unit tests for the daemon, core client/routes and the Playwright backup page.
+- Admin edge proxy and admin backup page with trigger/drill/policy flows.
+- Unit and live-PostgreSQL PITR tests for pg-native; live single-host drill evidence.
 
 ### Partial
 
 - Target-aware backups: `all` works, but Redis is coupled to `all` and has no independent schedule.
-- Secondary vault: WAL-G core/audit backups mirror; Barman and Redis do not.
-- Retention: the policy is stored and displayed, but effective WAL-G/Barman behavior is driven by other settings.
-- Health: WAL health uses archive/replay queries and can be degraded by an empty archive; Barman mode still uses WAL-G commands.
-- Drill: core and audit are tested with fake command runners; no live end-to-end restore is in the default suite.
+- Secondary vault: WAL-G core/audit backups mirror; pg-native mirrors every artifact; Barman and Redis do not.
+- Retention: the policy is stored and displayed; effective WAL-G/Barman behaviour is driven by other settings.
+- Health: WAL health uses SQL archive/replay queries and can be degraded by an empty archive; Barman health uses `barman check` and the daemon's own S3 client (never WAL-G).
+- Drill: core and audit are unit-tested with fake command runners; pg-native has live PITR tests, but no live WAL-G/Barman restore.
+- Object storage: the drill comparison is covered by an automated test with an in-memory repository; a live two-host parity drill is manual.
 - Policy: only policy updates are maker-checker protected; trigger and drill are single-actor actions.
 
 ### Missing / deferred
 
-- Secondary mirroring for Barman/Redis (WAL-G/Barman engines only): Barman returns only `primary-s3`; Redis writes only to the core prefix. The pg-native engine mirrors everything.
-- Redis schedule: no `redis` cron; scheduled full/delta jobs use `target=all`, and a `delta` Redis run still performs a full BGSAVE/RDB copy.
-- UTC cron: the in-process scheduler has no timezone field and evaluates UTC; the system-cron fallback uses host local time, so the historical Tripoli schedule is not honored consistently.
+- Live WAL-G/Barman restore proofs and live two-host object-storage parity.
+- Redis schedule: no `redis` cron; a `delta` Redis run still performs a full snapshot.
+- UTC cron: the in-process scheduler has no timezone field; the system-cron fallback uses host local time.
 - Destructive-action controls: trigger/drill are not maker-checker protected.
-
-### Resolved 2026-11-06
-
-- Daemon certificate ownership: the deploy chowns `BACKUP_DAEMON_CERT_DIR` to the daemon user and the unit waits for readiness (see `deploy.backup`).
-- Barman audit slot: `barmanStreamingSql()` creates `barman_audit` for a dedicated audit cluster (or on the core cluster when audit shares it).
-- WAL archive lag: the status query no longer passes a file name to `pg_wal_lsn_diff`; lag bytes come from segment numbers.
-- Retention: WAL-G prune uses `ceil(fullRetentionDays/7)` from the live policy; pg-native prunes by the live policy.
-- Barman health no longer calls WAL-G.
-- Catalog exposure: `admin-back` proxies `GET /catalog`.
-- Audit drill role mapping: the daemon's drill now queries the audit database as `PG_AUDIT_USER` (primary role when unset), in shared and dedicated topologies.
-- Archive lag no longer grows on an idle database (counted only while a completed segment waits or the archiver fails).
-- Drill target: the daemon accepts an explicit `targetTime` (the default is still now minus 5 minutes).
+- `BACKUP_ARTIFACTS` remains a reserved namespace; the daemon does not upload its artifacts through the core object-storage SDK.
 
 ### Known bugs / risks
 
@@ -375,12 +393,6 @@ The scratch clusters use `--auth=trust` and listen only on loopback. The drill d
 
 ## 10. Change history
 
-- 2026-11-06 — Backup engine reliability implementation: `walArchiveHealthy` on the overview, `Idempotency-Key` forwarding with `deduplicated` handling, `/catalog` edge route; gaps resolved as listed above. See `deploy.backup`.
-
-- 2026-11-03 — Initial canonical extraction. Records the core API, daemon API, WAL-G/Barman engines, UTC scheduler, JSON catalog, policy maker-checker, restore drill, catalog sync and target-aware behavior, plus the certificate ownership, audit role, Barman slot, WAL lag, retention, secondary mirroring, Redis schedule, UTC cron and Barman health gaps. See `project-design/TRACKER.md`.
-
-## 11. Security hardening (2026-11-05)
-
-- Off-site mirroring no longer deletes by default; set `BACKUP_SECONDARY_MIRROR_DELETE=true` to opt in.
-- Admin edge backup trigger/drill calls relay a well-formed `Idempotency-Key` header to core and on to the daemon, which deduplicates retries (the edge does not require the header); policy cron is validated at the edge (see the admin edge part).
-- The backup daemon authorizes its mTLS clients by certificate CN/SAN; see the backup daemon part.
+- 2026-11-03 — Initial canonical extraction.
+- 2026-11-06 — Backup engine reliability implementation: `walArchiveHealthy`, `Idempotency-Key` forwarding, `/catalog` edge route.
+- 2026-12-02 — Rewritten for `backup-daemon-rs`: pg-native default, 3-2-1 artifact repository with S3 credentials via `LoadCredential`, WAL ingest and `wal-fetch` contract, per-shard and object-storage drill checks, admin routes moved to `admin_extras`/`admin_operations`. Retired the `deploy/backup-daemon` TypeScript paths.

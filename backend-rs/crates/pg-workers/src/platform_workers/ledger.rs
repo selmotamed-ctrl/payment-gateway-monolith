@@ -865,6 +865,13 @@ impl Worker for LedgerShardScalerWorker {
         if ctx.shutting_down() {
             return Ok(WorkerOutcome::Deferred);
         }
+        if ctx.dry_run() && !self.config.dry_run {
+            // A `worker_controls.dry_run` on a scaler that would widen accounts: observe only.
+            tracing::warn!(
+                "ledger shard scaler: worker_controls dry_run is on; no shard is widened"
+            );
+            return Ok(WorkerOutcome::Skipped);
+        }
         let count = self.tick_once().await?;
         if count == 0 {
             Ok(WorkerOutcome::Skipped)
@@ -923,59 +930,19 @@ pub fn aggregate_daily_balance_deltas(
         .collect()
 }
 
-/// Apply one journal entry's lines into `rm_ledger_daily_balances` (`E-DB-13`, transactional
-/// read-model updater triggered from `ledger.entry_posted`).
+/// Apply one freshly posted journal entry's lines into `rm_ledger_daily_balances` (`E-DB-13`).
+///
+/// Thin wrapper over [`pg_ledger::apply_entry_to_daily_balances`]; must run in the transaction that
+/// inserted the lines, exactly once per entry (the poster already does this for its own entries).
 pub async fn apply_entry_to_daily_balances(
     conn: &mut PgConnection,
     entry_id: Uuid,
 ) -> Result<usize, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT je.created_at::date AS balance_date,
-                jl.gl_account_id,
-                jl.currency,
-                jl.direction::text AS direction,
-                jl.amount
-           FROM journal_lines jl
-           JOIN journal_entries je ON je.id = jl.entry_id
-          WHERE jl.entry_id = $1::uuid",
-    )
-    .bind(entry_id)
-    .fetch_all(&mut *conn)
-    .await?;
-
-    let mut raw = Vec::with_capacity(rows.len());
-    for row in rows {
-        let date: chrono::NaiveDate = row.get("balance_date");
-        let gl_account_id: Uuid = row.get("gl_account_id");
-        let currency: String = row.get("currency");
-        let direction: String = row.get("direction");
-        let amount: Decimal = row.get("amount");
-        raw.push((date, gl_account_id, currency, direction == "DEBIT", amount));
+    match pg_ledger::apply_entry_to_daily_balances(conn, entry_id).await {
+        Ok(rows) => Ok(usize::try_from(rows).unwrap_or(usize::MAX)),
+        Err(pg_ledger::LedgerError::Db(error)) => Err(error),
+        Err(other) => Err(sqlx::Error::Protocol(other.to_string())),
     }
-    let deltas = aggregate_daily_balance_deltas(&raw);
-    for d in &deltas {
-        sqlx::query(
-            "INSERT INTO rm_ledger_daily_balances
-                (balance_date, gl_account_id, currency, debit_total, credit_total, net_balance, line_count)
-             VALUES ($1, $2::uuid, $3, $4, $5, $6, $7)
-             ON CONFLICT (balance_date, gl_account_id, currency) DO UPDATE
-               SET debit_total  = rm_ledger_daily_balances.debit_total  + EXCLUDED.debit_total,
-                   credit_total = rm_ledger_daily_balances.credit_total + EXCLUDED.credit_total,
-                   net_balance  = rm_ledger_daily_balances.net_balance  + EXCLUDED.net_balance,
-                   line_count   = rm_ledger_daily_balances.line_count   + EXCLUDED.line_count,
-                   updated_at   = now()",
-        )
-        .bind(d.balance_date)
-        .bind(d.gl_account_id)
-        .bind(&d.currency)
-        .bind(d.debit_total)
-        .bind(d.credit_total)
-        .bind(d.net_balance)
-        .bind(d.line_count)
-        .execute(&mut *conn)
-        .await?;
-    }
-    Ok(deltas.len())
 }
 
 #[cfg(test)]

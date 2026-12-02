@@ -61,14 +61,23 @@ configure later can stay unseeded and appear in the UI as **Using default**.
 
 ## 4. Add the reader in core
 
-Read the latest effective value via `core-rs` / `pg-config`:
+Read the latest effective value through `sqlx`:
 
-```ts
-const row = await db.platformSetting.findFirst({
-  where: { key: "my_feature.policy", scope: "PLATFORM" },
-  orderBy: { version: "desc" },
-  select: { valueJson: true },
-});
+```rust
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+
+async fn read_setting_json(pool: &PgPool, key: &str) -> Result<Option<Value>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT value_json FROM platform_settings \
+         WHERE key = $1 AND scope = 'PLATFORM' \
+         ORDER BY version DESC LIMIT 1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.and_then(|row| row.try_get::<Option<sqlx::types::Json<Value>>, _>("value_json").ok().flatten()).map(|value| value.0))
+}
 ```
 
 Rules:
@@ -76,12 +85,13 @@ Rules:
 - Parse defensively. A missing row, a malformed value or an unknown field must
   fall back to a safe default, never crash a payment or a worker.
 - Never trust the UI validation alone.
-- If the value is cached, invalidate the cache after a settings save. See
-  `invalidateRouteHealthPolicyCache()` and
-  `invalidateMerchantReportPolicyCache()`.
+- If the value is cached, make the cache short-lived or key it by the effective
+  `(key, scope, version)` row. There is no process-wide invalidation callback in
+  the Rust binaries: a settings save bumps the version, and the next read must
+  observe it. Never cache a setting forever.
 - If a worker or payment path reads it, document the reader and the timing in
   the catalog (see step 5).
-- Add a unit test for the parser/defaults.
+- Add a unit test for the parser/defaults (`cargo test -p core-rs <module>`).
 
 ## 5. Register the catalog metadata
 
@@ -161,9 +171,9 @@ At minimum:
 Run:
 
 ```bash
-cd core-back && bun run typecheck && bun test <targeted tests>
-cd admin-back && bun run typecheck && bun test
-cd admin-front && bun run type-check && bun run test:unit && bun run build
+cd backend-rs && cargo test -p core-rs platform_settings
+cd backend-rs && cargo test -p admin-edge
+cd admin-front && bun run type-check && bun test && bun run build
 cd tests && bun run test:unit
 ```
 

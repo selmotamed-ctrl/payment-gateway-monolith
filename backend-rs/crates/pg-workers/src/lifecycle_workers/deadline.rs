@@ -161,6 +161,9 @@ pub struct DeadlineConfig {
     pub time_zone: String,
     /// `None` runs every rule.
     pub rules: Option<Vec<DeadlineRule>>,
+    /// The `sla_policies`/`business_calendar` registry (`F2.3`). When attached its values replace the
+    /// environment defaults and the Libyan calendar for every business-day calculation.
+    pub policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
 }
 
 impl DeadlineConfig {
@@ -184,7 +187,18 @@ impl DeadlineConfig {
             report_reminder_business_days: 3,
             time_zone: crate::cron::DEFAULT_TIME_ZONE.to_owned(),
             rules: None,
+            policy: None,
         }
+    }
+
+    /// Attaches the policy registry.
+    #[must_use]
+    pub fn with_policy(
+        mut self,
+        policy: Option<Arc<crate::policy_registry::PolicyRegistry>>,
+    ) -> Self {
+        self.policy = policy;
+        self
     }
 
     fn catchup_ms(&self) -> i64 {
@@ -192,8 +206,16 @@ impl DeadlineConfig {
     }
 
     fn calendar(&self) -> BusinessCalendar {
-        BusinessCalendar::default().with_time_zone(self.time_zone.clone())
+        match self.policy.as_deref() {
+            Some(policy) => policy.business_calendar(&jurisdiction_of(policy)),
+            None => BusinessCalendar::default().with_time_zone(self.time_zone.clone()),
+        }
     }
+}
+
+/// The jurisdiction the deadline rules use: the first active profile, Libya by default.
+fn jurisdiction_of(policy: &crate::policy_registry::PolicyRegistry) -> String {
+    policy.default_jurisdiction().code.clone()
 }
 
 /// The summary of one tick (`DeadlineSummary`).
@@ -233,6 +255,41 @@ impl DeadlineWorker {
 
     fn cipher(&self) -> Option<&dyn NoticeAddressCipher> {
         self.cipher.as_deref()
+    }
+
+    /// The SLA hours of a domain/severity: the `sla_policies` row, or the configured default.
+    fn sla_hours(&self, domain: &str, severity: &str) -> i64 {
+        match self.config.policy.as_deref() {
+            Some(policy) => policy.sla_hours(domain, severity, self.config.case_sla_hours.max(1)),
+            None => self.config.case_sla_hours.max(1),
+        }
+    }
+
+    /// The dispute ruling SLA in days (`DISPUTE`/`RULING` hours ÷ 24, at least the configured days
+    /// when no row exists).
+    fn dispute_ruling_days(&self) -> i64 {
+        match self.config.policy.as_deref() {
+            Some(policy) => policy
+                .sla("DISPUTE", "RULING")
+                .map_or(self.config.dispute_ruling_sla_days, |row| {
+                    i64::from(row.hours).max(0) / 24
+                })
+                .max(0),
+            None => self.config.dispute_ruling_sla_days,
+        }
+    }
+
+    /// The cash-out SLA in business hours (`CASHOUT`/`STANDARD`), falling back to the configured
+    /// value.
+    fn cashout_sla_hours(&self) -> f64 {
+        match self.config.policy.as_deref() {
+            Some(policy) => policy
+                .sla("CASHOUT", "STANDARD")
+                .map_or(self.config.cashout_sla_business_hours, |row| {
+                    f64::from(row.hours.max(0))
+                }),
+            None => self.config.cashout_sla_business_hours,
+        }
     }
 
     /// One tick; a failing rule is recorded and the tick still runs the others.
@@ -571,7 +628,7 @@ impl DeadlineWorker {
                     attempt_id: None,
                     reconciliation_item_id: None,
                     notes: &notes,
-                    sla_hours: self.config.case_sla_hours.max(1),
+                    sla_hours: self.sla_hours("AML_CASE", "HIGH"),
                     now,
                     dedupe_on_attempt: false,
                     title: None,
@@ -856,7 +913,7 @@ impl DeadlineWorker {
                     attempt_id: None,
                     reconciliation_item_id: None,
                     notes: &notes,
-                    sla_hours: self.config.case_sla_hours.max(1),
+                    sla_hours: self.sla_hours("DISPUTE", "STANDARD"),
                     now,
                     dedupe_on_attempt: false,
                     title: None,
@@ -906,11 +963,7 @@ impl DeadlineWorker {
             processed += 1;
         }
 
-        let sla_ms = self
-            .config
-            .dispute_ruling_sla_days
-            .max(0)
-            .saturating_mul(DAY_MS);
+        let sla_ms = self.dispute_ruling_days().max(0).saturating_mul(DAY_MS);
         let overdue = sqlx::query(
             "SELECT d.id AS id, d.external_dispute_ref AS reference, d.updated_at
                FROM disputes d
@@ -936,7 +989,7 @@ impl DeadlineWorker {
             }
             let notes = format!(
                 "Dispute {reference} has had its evidence with the provider for more than {} days without a ruling. Ask the provider for the outcome.",
-                self.config.dispute_ruling_sla_days
+                self.dispute_ruling_days()
             );
             let finance_case = raise_keyed_case(
                 &mut tx,
@@ -947,7 +1000,7 @@ impl DeadlineWorker {
                     attempt_id: None,
                     reconciliation_item_id: None,
                     notes: &notes,
-                    sla_hours: self.config.case_sla_hours.max(1),
+                    sla_hours: self.sla_hours("DISPUTE", "STANDARD"),
                     now,
                     dedupe_on_attempt: false,
                     title: None,
@@ -976,7 +1029,7 @@ impl DeadlineWorker {
                     &id.to_string(),
                     json!({}),
                     json!({
-                        "rulingSlaDays": self.config.dispute_ruling_sla_days,
+                        "rulingSlaDays": self.dispute_ruling_days(),
                         "financeCaseId": finance_case.id,
                     }),
                 ),
@@ -1026,7 +1079,7 @@ impl DeadlineWorker {
             };
             let reached = reached_cashout_stages(
                 hours,
-                self.config.cashout_sla_business_hours,
+                self.cashout_sla_hours(),
                 self.config.cashout_reminder_ratio,
             );
             if reached.is_empty() {
@@ -1047,9 +1100,7 @@ impl DeadlineWorker {
             let reference = id.to_string();
             if top == "REMIND_75" {
                 let finance = staff_by_role(&mut tx, &["FINANCE"], &[], 20).await?;
-                let minutes = ((self.config.cashout_sla_business_hours - hours) * 60.0)
-                    .round()
-                    .max(1.0) as i64;
+                let minutes = ((self.cashout_sla_hours() - hours) * 60.0).round().max(1.0) as i64;
                 notify_staff(
                     &mut tx,
                     &sla_reminder_notice(),
@@ -1070,7 +1121,7 @@ impl DeadlineWorker {
                     "Cash-out {reference} ({amount}) has been open for {:.1} business hours, {} its {} hour operator SLA. Pay it, reject it, or document the hold.",
                     hours,
                     if level == 1 { "past" } else { "twice" },
-                    self.config.cashout_sla_business_hours
+                    self.cashout_sla_hours()
                 );
                 let escalation = raise_keyed_case(
                     &mut tx,
@@ -1081,7 +1132,7 @@ impl DeadlineWorker {
                         attempt_id: None,
                         reconciliation_item_id: None,
                         notes: &notes,
-                        sla_hours: self.config.case_sla_hours.max(1),
+                        sla_hours: self.sla_hours("CASHOUT", "HIGH"),
                         now,
                         dedupe_on_attempt: false,
                         title: None,
@@ -1119,7 +1170,7 @@ impl DeadlineWorker {
                         json!({
                             "stage": top,
                             "businessHours": round_two(hours),
-                            "slaBusinessHours": self.config.cashout_sla_business_hours,
+                            "slaBusinessHours": self.cashout_sla_hours(),
                             "caseId": escalation.id,
                         }),
                     ),
@@ -1299,7 +1350,7 @@ impl DeadlineWorker {
                         attempt_id: None,
                         reconciliation_item_id: None,
                         notes: &notes,
-                        sla_hours: self.config.case_sla_hours.clamp(1, 4),
+                        sla_hours: self.sla_hours("INCIDENT", "CRITICAL").clamp(1, 4),
                         now,
                         dedupe_on_attempt: false,
                         title: None,
@@ -1446,7 +1497,7 @@ impl DeadlineWorker {
                     attempt_id: None,
                     reconciliation_item_id: None,
                     notes: &notes,
-                    sla_hours: self.config.case_sla_hours.clamp(1, 4),
+                    sla_hours: self.sla_hours("INCIDENT", "CRITICAL").clamp(1, 4),
                     now,
                     dedupe_on_attempt: false,
                     title: None,
@@ -1529,7 +1580,7 @@ impl DeadlineWorker {
                 attempt_id: None,
                 reconciliation_item_id: None,
                 notes: &notes,
-                sla_hours: self.config.case_sla_hours.clamp(1, 4),
+                sla_hours: self.sla_hours("INCIDENT", "CRITICAL").clamp(1, 4),
                 now,
                 dedupe_on_attempt: false,
                 title: None,
@@ -1704,7 +1755,7 @@ impl DeadlineWorker {
                     attempt_id: None,
                     reconciliation_item_id: None,
                     notes: &notes,
-                    sla_hours: self.config.case_sla_hours.max(1),
+                    sla_hours: self.sla_hours("REPORT", "HIGH"),
                     now,
                     dedupe_on_attempt: false,
                     title: None,
@@ -1914,5 +1965,92 @@ mod tests {
         summary.counts.insert("reports", 1);
         assert_eq!(summary.processed(), 3);
         assert!(summary.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_sla_values_come_from_the_policy_registry_when_attached() {
+        let pool = sqlx::PgPool::connect_lazy("postgresql://user@127.0.0.1:1/unreachable")
+            .expect("lazy pool");
+        let base = DeadlineConfig::new(pool.clone());
+        let worker = DeadlineWorker::new(base.clone(), None, BTreeMap::new());
+        assert_eq!(worker.sla_hours("AML_CASE", "HIGH"), 24);
+        assert_eq!(worker.dispute_ruling_days(), 30);
+        assert!((worker.cashout_sla_hours() - 24.0).abs() < 1e-9);
+
+        let registry = crate::policy_registry::PolicyRegistry::from_rows(
+            Vec::new(),
+            vec![
+                crate::policy_registry::SlaPolicyRow {
+                    domain: "AML_CASE".to_owned(),
+                    severity_or_priority: "HIGH".to_owned(),
+                    hours: 6,
+                    business_hours: false,
+                },
+                crate::policy_registry::SlaPolicyRow {
+                    domain: "DISPUTE".to_owned(),
+                    severity_or_priority: "RULING".to_owned(),
+                    hours: 72,
+                    business_hours: false,
+                },
+                crate::policy_registry::SlaPolicyRow {
+                    domain: "CASHOUT".to_owned(),
+                    severity_or_priority: "STANDARD".to_owned(),
+                    hours: 8,
+                    business_hours: true,
+                },
+            ],
+            vec![crate::policy_registry::JurisdictionRow::libya_default()],
+            Vec::new(),
+        );
+        let worker = DeadlineWorker::new(
+            base.with_policy(Some(Arc::new(registry))),
+            None,
+            BTreeMap::new(),
+        );
+        assert_eq!(worker.sla_hours("AML_CASE", "HIGH"), 6);
+        assert_eq!(
+            worker.sla_hours("OPERATOR_CASE", "HIGH"),
+            24,
+            "an unmatched domain keeps the configured default"
+        );
+        assert_eq!(worker.dispute_ruling_days(), 3);
+        assert!((worker.cashout_sla_hours() - 8.0).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn the_deadline_calendar_uses_the_jurisdiction_profile() {
+        let pool = sqlx::PgPool::connect_lazy("postgresql://user@127.0.0.1:1/unreachable")
+            .expect("lazy pool");
+        let saturday = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).expect("date");
+        let config = DeadlineConfig::new(pool).with_policy(Some(Arc::new(
+            crate::policy_registry::PolicyRegistry::from_rows(
+                Vec::new(),
+                Vec::new(),
+                vec![crate::policy_registry::JurisdictionRow::libya_default()],
+                vec![(
+                    "LY".to_owned(),
+                    saturday,
+                    crate::policy_registry::CalendarDayKind::WorkdayOverride,
+                )],
+            ),
+        )));
+        let worker = DeadlineWorker::new(config, None, BTreeMap::new());
+        // The registry turned Saturday into a working day; the built-in calendar would not.
+        assert!(worker.config.calendar().is_business_day(
+            saturday,
+            chrono::Datelike::weekday(&saturday).num_days_from_sunday()
+        ));
+        let plain = DeadlineWorker::new(
+            DeadlineConfig::new(
+                sqlx::PgPool::connect_lazy("postgresql://user@127.0.0.1:1/unreachable")
+                    .expect("lazy pool"),
+            ),
+            None,
+            BTreeMap::new(),
+        );
+        assert!(!plain.config.calendar().is_business_day(
+            saturday,
+            chrono::Datelike::weekday(&saturday).num_days_from_sunday()
+        ));
     }
 }

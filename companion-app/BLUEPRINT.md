@@ -42,7 +42,7 @@ bun run content:check   # fail if public/content is stale or invalid
 
 The extractors are `../admin-front/scripts/extract-*-content.ts`, invoked with output paths
 redirected into `companion-app/.cache`. The companion build never writes into `admin-front`
-or `core-back`.
+or `backend-rs/content/academy`.
 
 ## Build
 

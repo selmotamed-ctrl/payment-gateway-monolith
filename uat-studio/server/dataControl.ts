@@ -112,6 +112,8 @@ interface CliRecipe {
   description: string;
   defaultEnv?: Record<string, string>;
   allowSyntheticEnv?: boolean;
+  /** Appends `--tables` / `--execute` from the `tables` and `mode` params (pgctl sandbox sync). */
+  sandboxSyncArgs?: boolean;
 }
 
 const ALLOWLISTED_CLI_RECIPES: CliRecipe[] = [
@@ -194,11 +196,26 @@ const ALLOWLISTED_CLI_RECIPES: CliRecipe[] = [
   },
   // Verification & invariant gates
   {
-    idAliases: ["cli-parity-replay", "gate-parity-replay"],
-    matchSubstrings: ["live", "parity/replay", "tools/live/run.ts"],
+    idAliases: ["cli-live-shadow-smoke", "gate-live-shadow-smoke"],
+    matchSubstrings: ["tools/live/run.ts"],
     cmd: ["bun", "backend-rs/tools/live/run.ts"],
     cwdRelative: ".",
-    description: "Run live Rust/ntex stack HTTP journey verification harness",
+    description: "Run the Rust live-shadow smoke runner against release binaries",
+  },
+  {
+    idAliases: ["cli-evolution-e2e", "gate-evolution-e2e"],
+    matchSubstrings: ["--test evolution_e2e"],
+    cmd: ["cargo", "test", "-p", "core-rs", "--test", "evolution_e2e"],
+    cwdRelative: "backend-rs",
+    description: "Run the DB-gated core-rs Evolution v2 end-to-end suite",
+  },
+  {
+    idAliases: ["cli-pgctl-sandbox-sync", "pgctl-sandbox-sync"],
+    matchSubstrings: ["pgctl -- sandbox sync"],
+    cmd: ["cargo", "run", "-p", "pgctl", "--", "sandbox", "sync"],
+    cwdRelative: "backend-rs",
+    description: "Plan or execute the LIVE → SANDBOX reference-data sync via pgctl",
+    sandboxSyncArgs: true,
   },
   {
     idAliases: ["cli-verify-transcripts", "gate-verify-transcripts"],
@@ -318,8 +335,20 @@ function resolveCliRecipe(action: DataLabAction): CliRecipe | null {
   return null;
 }
 
-function buildCliArgv(recipe: CliRecipe, _params: Record<string, string>): string[] {
-  return [...recipe.cmd];
+const SAFE_TABLE_LIST = /^[a-z_][a-z0-9_]{0,62}(,[a-z_][a-z0-9_]{0,62}){0,63}$/;
+
+export function buildCliArgv(recipe: CliRecipe, params: Record<string, string>): string[] {
+  const argv = [...recipe.cmd];
+  if (recipe.sandboxSyncArgs) {
+    const tables = sanitizeParam(params.tables).replace(/\s+/g, "");
+    if (tables && SAFE_TABLE_LIST.test(tables)) {
+      argv.push("--tables", tables);
+    }
+    if (sanitizeParam(params.mode) === "execute") {
+      argv.push("--execute");
+    }
+  }
+  return argv;
 }
 
 function buildCliExtraEnv(recipe: CliRecipe, params: Record<string, string>): Record<string, string> {

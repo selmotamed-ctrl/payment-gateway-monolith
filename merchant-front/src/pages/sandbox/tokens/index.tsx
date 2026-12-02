@@ -23,7 +23,15 @@ import { showSnackBar } from "@/utils/snackBar";
 import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 
-const SCOPES = ["link:write", "link:read", "payment:read", "cashout:read", "dispute:read"];
+const SCOPES = [
+    "link:read",
+    "link:write",
+    "payment:read",
+    "payment:write",
+    "event:read",
+    "webhook:manage",
+    "report:read",
+];
 
 const SandboxTokensPage = dc(() => {
     const { t } = useLocale();
@@ -36,6 +44,10 @@ const SandboxTokensPage = dc(() => {
     const createOpen = ref(false);
     const formError = ref("");
     const createdToken = ref<string | null>(null);
+    const ipEditOpen = ref(false);
+    const ipEditRow = ref<SandboxTokenRow | null>(null);
+    const ipEditCidrs = ref("");
+    const ipEditError = ref("");
     const form = ref({ name: "Sandbox integration token", scopes: ["link:write", "link:read", "payment:read"] as string[], applicationId: "", expiresAt: "", allowedCidrs: "" });
 
     const loadSummary = async () => {
@@ -78,6 +90,9 @@ const SandboxTokensPage = dc(() => {
             const result = await sandboxPost<{ token: string }>("/tokens", {
                 name: form.value.name.trim(),
                 scopes: form.value.scopes,
+                // Sandbox Studio issues v2 (`pg_test_<publicId>_<secret>`) tokens so the scopes
+                // below are enforced from the closed v2 catalogue.
+                tokenVersion: 2,
                 applicationId: form.value.applicationId,
                 ...(form.value.expiresAt ? { expiresAt: new Date(form.value.expiresAt).toISOString() } : {}),
                 ...(form.value.allowedCidrs.trim() ? { allowedCidrs: form.value.allowedCidrs.split(",").map((entry) => entry.trim()).filter(Boolean) } : {}),
@@ -108,13 +123,26 @@ const SandboxTokensPage = dc(() => {
         }
     };
 
-    const updateIps = async (row: SandboxTokenRow) => {
-        busy.value = row.id;
+    const openIpEdit = (row: SandboxTokenRow) => {
+        ipEditRow.value = row;
+        ipEditCidrs.value = (row.allowedCidrs ?? []).join(", ");
+        ipEditError.value = "";
+        ipEditOpen.value = true;
+    };
+
+    const saveIpEdit = async () => {
+        if (!ipEditRow.value) return;
+        const allowedCidrs = ipEditCidrs.value.split(",").map((s) => s.trim()).filter(Boolean);
+        busy.value = "ips";
+        ipEditError.value = "";
         try {
-            await api.put(urlsMap.tokenIps(row.id), { allowedCidrs: row.allowedCidrs });
-            showSnackBar({ type: "success", message: t("IP allowlist saved") });
+            await api.put(urlsMap.tokenIps(ipEditRow.value.id), { allowedCidrs });
+            showSnackBar({ type: "success", message: t("IP allowlist updated") });
+            ipEditOpen.value = false;
+            ipEditRow.value = null;
+            refresh.value?.();
         } catch (e) {
-            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+            ipEditError.value = extractApiErrorMessage(e);
         } finally {
             busy.value = null;
         }
@@ -145,7 +173,7 @@ const SandboxTokensPage = dc(() => {
             <TableRowActions
                 primaryAction={{ label: row.revokedAt ? t("Revoked") : t("Revoke"), icon: "mdi-key-remove", onClick: () => { if (!row.revokedAt) void revoke(row); } }}
                 items={[
-                    { key: "ips", label: t("Save IP allowlist"), icon: "mdi-shield-key-outline", hidden: Boolean(row.revokedAt), onClick: () => void updateIps(row) },
+                    { key: "ips", label: t("Edit IP allowlist"), icon: "mdi-shield-key-outline", hidden: Boolean(row.revokedAt), onClick: () => openIpEdit(row) },
                     { key: "copy", label: t("Copy token ID"), icon: "mdi-content-copy", onClick: () => { void navigator.clipboard?.writeText(row.id); showSnackBar({ type: "success", message: t("Copied") }); } },
                 ]}
             />
@@ -171,6 +199,11 @@ const SandboxTokensPage = dc(() => {
                     <FormField label={t("Scopes")} required><PgAutocomplete items={SCOPES} multiple chips modelValue={form.value.scopes} onUpdate:modelValue={(v: string[]) => (form.value.scopes = v)} hideDetails /></FormField>
                     <FormField label={t("Expiry")}><PgTextField type="datetime-local" modelValue={form.value.expiresAt} onUpdate:modelValue={(v: string) => (form.value.expiresAt = v)} hideDetails /></FormField>
                     <FormField label={t("IP allowlist")}><PgTextField modelValue={form.value.allowedCidrs} onUpdate:modelValue={(v: string) => (form.value.allowedCidrs = v)} placeholder={t("Comma separated CIDR ranges.")} hideDetails /></FormField>
+                </SectionFields>
+            </FormModal>
+            <FormModal modelValue={ipEditOpen.value} onUpdate:modelValue={(v: any) => (ipEditOpen.value = v)} title={t("Edit IP allowlist")} size="sm" loading={busy.value === "ips"} errorMessage={ipEditError.value} submitLabel={t("Save")} onSubmit={() => void saveIpEdit()}>
+                <SectionFields title={t("CIDR allowlist")}>
+                    <FormField label={t("Allowed CIDRs")}><PgTextField modelValue={ipEditCidrs.value} onUpdate:modelValue={(v: string) => (ipEditCidrs.value = v)} placeholder={t("Comma separated CIDR ranges (empty clears allowlist)")} hideDetails /></FormField>
                 </SectionFields>
             </FormModal>
         </ScreenContainer>

@@ -3,49 +3,53 @@ id: core.tests
 title: Tests and Benchmarks
 status: partial
 confidence: high
-last_verified: 2026-11-06
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-02
+verified_against: final-audit-2026-12-02
 code:
-  - backend-rs/bins/core-rs/tests/**
-  - backend-rs/crates/pg-db/tests/**
-  - backend-rs/crates/pg-ledger/tests/**
-  - backend-rs/bins/backup-daemon-rs/tests/**
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-plan/tests/**
+  - backend-rs/crates/**
+  - backend-rs/bins/**
+  - backend-rs/tests/**
+  - backend-rs/tools/live/**
+  - backend-rs/tools/lab/**
+  - backend-rs/tools/allocator-bench/**
+  - backend-rs/.config/nextest.toml
+  - packages/ui/**
   - tests/**
+  - uat-studio/**
   - scripts/run-benchmarks.sh
   - scripts/run-exhaustive-suite.sh
 tests:
-  - backend-rs/bins/core-rs/tests/**
-  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/crates/**
+  - backend-rs/bins/**
   - tests/**
-  - backend-rs/crates/pg-guard/tests/**
+  - packages/ui/test/**
+  - uat-studio/**
 gaps:
-  - The historical 38,500+ assertion target is not met; the working tree has about 1,964 literal test declarations.
-  - `core-back/test/exhaustive/09-storage-backup/` does not exist; the runner substitutes storage-engine and backup-admin suites.
-  - Database and Redis suites silently skip when the services are absent, and the exhaustive runner still reports success.
-  - There is no benchmark for 1,000+ TPS, 50M-500M record scale, deep search or a live restore.
-  - The backup-daemon restore drill tests use fake command runners, not real WAL-G/Barman recovery.
-  - UI Playwright suites use preview servers and mocked APIs; live cross-service journeys require `E2E_LIVE=1`.
-  - True concurrency tests need PostgreSQL 18; RetentionWorker fake parser (test/helpers/retentionFake.ts) cannot parse the new InvariantVerifier query (test drift, not a product bug).
+  - There is no Rust equivalent of the historical TypeScript ledger load harness, so BL-1 (sustained ledger posting) is still the TS baseline in `backend-rs/BENCHMARKS.md`; BL-3…BL-9 are unmeasured.
+  - The TypeScript codegen/route-inventory/parity/report-transcript generators were retired with the backend. Golden vectors are frozen and verified by SHA-256; regenerating one is a deliberate reference update, not a tool `--check`, and there is no generated per-route parity ledger any more.
+  - Database and Redis suites skip or return early when the services are absent; only the CI job with `REQUIRE_DB_TESTS=1` fails instead of skipping.
+  - The two-host object-storage/restore lab is manual; the automated drill uses an in-memory object repository for the object-storage leg.
+  - Playwright suites use preview servers and mocked APIs; live cross-service journeys require the live config/staging profile.
+  - No coverage reporting, mutation testing or test-to-design traceability gate.
 ---
 
 # Tests and Benchmarks
 
 ## 1. Purpose and scope
 
-This part documents the verification surface of the repository: what test suites exist, what they actually exercise, which suites require PostgreSQL/Redis/browsers/live hosts, which suites skip silently, and which benchmark claims are not backed by executable tests.
+This part documents the verification surface of the repository: what suites exist, what they actually exercise, which suites require PostgreSQL/Redis/browsers/live hosts, which suites skip silently, and which benchmark claims are not backed by executable tests.
 
 It covers:
 
-- `core-back/test/**` — unit, integration, exhaustive, storage-engine, backup-admin, e2e and performance suites;
-- `deploy/test/**` and `deploy/backup-daemon/test/**`;
-- `admin-back/test/**`, `merchant-back/test/**`, `checkout-back/test/**`, `fake-rails-back/test/**`;
-- `admin-front`, `merchant-front` and `checkout-front` unit checks;
+- the Rust workspace (`backend-rs`): 30 crates and 9 binaries;
+- golden vectors, route inventory and the live-shadow/VM lab;
+- the live-shadow runner, the VM lab and the allocator benchmark;
+- `packages/ui` and the four portals;
 - `tests/**` — Playwright E2E and Vitest unit suites;
+- `uat-studio`;
 - `scripts/run-benchmarks.sh` and `scripts/run-exhaustive-suite.sh`.
 
-It does not define product behavior. It records whether the behavior described in the other parts has executable proof, and where that proof is weaker than the historical test plan.
+It does not define product behaviour. It records whether the behaviour described in the other parts has executable proof, and where that proof is weaker than the historical test plan.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
@@ -55,7 +59,7 @@ The historical master exhaustive test plan targets roughly 38,500 test cases/ass
 2. ledger templates, fee bearers, commission hierarchy and a 10,000-iteration money fuzzer;
 3. transform pipeline, selectors, URL compiler and crypto lab;
 4. 20 gateways × phases × 24 chaos scenarios;
-5. API/RBAC/IDOR/Zod/mTLS matrix;
+5. API/RBAC/IDOR/schema/mTLS matrix;
 6. concurrency, slot locks and multi-worker clusters;
 7. onboarding, KYB, AML, disputes, reconciliation and go-live gates;
 8. 140 edge cases, 24 STRIDE threats and 15 safeguards;
@@ -63,152 +67,87 @@ The historical master exhaustive test plan targets roughly 38,500 test cases/ass
 10. full-surface Playwright UI, filter, dialog, RTL/LTR and geometry matrix;
 11. cross-service E2E journeys, synthetic seeder and deploy engine.
 
-The actual repository is much smaller. It has meaningful suites for most of these areas, but:
+The working tree reaches **5,301 Rust tests** (plus 18 doc tests) on a fresh PostgreSQL 18 + Redis, 570 root Vitest tests, 437 `@pg/ui` package tests, 34 admin + 5 merchant + 3 checkout Playwright specs, 7 UAT Studio tests and the portal builds. The historical assertion target is not a meaningful comparison: the Rust suite is organised by crate and by binary route family, and a matrix loop can contain hundreds of assertions inside one `#[test]`.
 
-- the literal declaration count is about 1,964 across the whole repository (the stale-claims register records 1,778 at its audit baseline), not 38,500;
-- the plan's `core-back/test/exhaustive/09-storage-backup/` directory does not exist;
-- many exhaustive files are matrix loops inside a small number of `test()` calls, not thousands of literal cases;
-- database/Redis suites skip when the services are unavailable, and the exhaustive runner does not fail on those skips;
-- the backup daemon restore drill is unit-tested with fake runners, not against a real restore;
-- there is no load, TPS, deep-search or restore-throughput benchmark.
+The plan's `core-back/test/exhaustive/09-storage-backup/` directory no longer exists; storage and backup coverage lives in the real crates' `tests/` directories and the daemon suites.
 
 ## 3. As-built architecture
 
-### 3.1 Test inventory
+### 3.1 Workspace test inventory
 
-A working-tree grep of `test(` / `it(` occurrences (excluding `node_modules`) finds about 1,964 literal declarations. The distribution is approximately:
+`cargo nextest run --workspace --no-fail-fast` on a fresh PostgreSQL 18.6 + Redis reports **5,301 passed / 3 skipped / 0 failed**, plus `cargo test --workspace --doc` (18 doc tests). The 3 skips are opt-in live checks: the two backup pg-native PITR labs and the schema-check live catalog test (each is `#[ignore]`d and requires host PostgreSQL binaries or an explicit database).
 
-| Workspace | Literal declarations | Test files | Notes |
-| :--- | ---: | ---: | :--- |
-| `core-back` | 1,193 | 101 | Largest suite; unit, integration, exhaustive, storage, backup-admin and performance |
-| `admin-back` | 178 | 7 | mTLS, env isolation, core contract, admin surface, backups |
-| `merchant-back` | 89 | 6 | mTLS, forwarding, core contract, KYB/external, env isolation |
-| `checkout-back` | 82 | 6 | zero-trust matrix, contract, env isolation, error/logger |
-| `deploy` (engine) | 139 | 11 | config, planner, PKI, provisioners, pipeline, rolling deploy, templates, Fake Rails |
-| `deploy/backup-daemon` | 75 | 8 | config, cron, engine, catalog, scheduler, server, restore drill, commands |
-| `fake-rails-back` | 58 | 4 | API, chaos, crypto, portal/chaos matrix |
-| `admin-front`, `merchant-front`, `checkout-front` | 52 | 3 | UI abstraction/content completeness and frontend unit checks |
-| `tests` | 97 | 24 | 20 Playwright specs plus 4 Vitest unit files |
+| Area | Where | What it proves |
+| :--- | :--- | :--- |
+| Pure domain/adapter crates | `crates/pg-types`, `pg-crypto`, `pg-search`, `pg-domain-*`, `pg-ledger`, `pg-flow-engine`, `pg-guard`, `pg-gov-exec`, `pg-report-engine`, `pg-compliance`, `pg-office`, `pg-spec-importer`, `pg-objstore`, `pg-deploy-config` | parsers, money/decimal, crypto vectors, report AST/compiler/verifier, guard stages, governance dispatch, schema/deploy planning |
+| Database and service crates | `crates/pg-db/tests/live_pg.rs`, `crates/pg-ledger/tests/live_pg.rs` | pool pinning, leader election, list/cursor queries, RLS, outbox/audit UoW, ledger balance/shard/idempotency/repair |
+| Core binary | `bins/core-rs/src/**` (unit/integration modules) and `bins/core-rs/tests/*.rs` | route contracts, auth/authority matrices, checkout money path, report routes, search providers, seeder, migration/seed/migrator, inventory parity |
+| Edges | `bins/admin-edge/src/http_tests.rs`, `bins/admin-edge/src/contract_tests.rs`, `bins/merchant-edge/tests/**`, `bins/checkout-edge/tests/**` | mTLS refusal, contract translation, limiters, SSE, sandbox mirror, upload guards, error/logger, zero-trust matrix |
+| Fake Rails | `bins/fake-rails-rs/tests/**` | 20 rail protocols, chaos, portal/JWT/SSE, accounts/clearing, seeder, CIDR/webhook allowlists |
+| Backup daemon | `bins/backup-daemon-rs/tests/**` | config/cron/catalog/queue/server/mTLS, pg-native full/delta/WAL, WAL-G/Barman builders, object-storage manifest/drill, live PostgreSQL 18 PITR |
+| Object-storage daemon | `bins/object-storage-daemon-rs` | `/v1/*` routes, traversal refusal, mTLS CN/SAN gate, `fsck` |
+| `pgctl` | `bins/pgctl/src/**` | config/plan/release/PKI/storage/provision/lab/stress/cutover and `sandbox sync` (dry-run, plan and execute) |
+| Golden vectors | `backend-rs/tests/golden-vectors` | 27 top-level JSON files (+18 report-transcript snapshots) / 1,523 cases (FNV, vault, pgos1, PGBKv2, sessions, API tokens, MFA, audit hashes, decimals, JS key order/dates, flow transitions, report transforms, report transcripts, academy exam, screening, templates, webhooks, Redis messages) |
+| Contract gates | `bins/core-rs` (`routes`, `schema`, `migrate`), `backend-rs/tests/golden-vectors` | route policy export/check, migration lint, SQL-only-object/snapshot/codegen checks, frozen golden manifest |
+| Live shadow | `backend-rs/tools/live` | release binaries on a scratch stack: health, guards, admin/merchant/checkout and object-storage request matrix (32/32 on 2026-12-01) |
+| VM lab | `backend-rs/tools/lab/vm` | three Debian guests (`store`, `core`, `backup`) on an isolated L2, snapshots and generated lab configs |
+| Allocator bench | `backend-rs/tools/allocator-bench` | system vs mimalloc vs jemalloc (JSON path and peak RSS) |
 
-The literal count is not an assertion count. A matrix loop can execute hundreds of assertions inside one `test()`, and a `test()` can contain one assertion. Do not use the declaration count as a coverage percentage.
+`backend-rs/.config/nextest.toml` keeps the heavy database families (`remaining_workers`, `db_workers`, `audit_shipper`, `one_thousand_concurrent_confirms`) in a `serial-db` group with `max-threads = 1`; the rest of the workspace runs in parallel. A `REQUIRE_DB_TESTS=1` run fails instead of skipping when PostgreSQL or Redis is absent.
 
-Core-back test groups:
+### 3.2 Frontend, portal and UAT suites
 
-- `core-back/test/*.test.ts` — 39 root-level domain/API tests;
-- `core-back/test/engine/**` — 19 engine, transform, crypto, guard, ledger and worker tests;
-- `core-back/test/exhaustive/**` — 24 files across 01-schema, 02-ledger, 03-transforms-crypto, 04-rail-engine, 05-api-matrix, 06-concurrency, 07-workflows, 08-security-edge and 10-seeder-and-deploy;
-- `core-back/test/storage-engine/**` — 12 files, including 2 performance files;
-- `core-back/test/backup-admin/**` — 2 files;
-- `core-back/test/e2e/postgres-payment.test.ts` — live payment lifecycle;
-- `core-back/test/helpers/**` and `fixtures/**` — fakes and shared harnesses.
+- `packages/ui` — 26 files / 437 tests and a typecheck; includes the governance audit (forbidden raw controls, token usage, overlay ownership) and Vapor reactivity regressions.
+- `admin-front` — `type-check`, 3 content tests + 38 Vitest tests and a production build.
+- `merchant-front` — `type-check`, 23 content tests and a build.
+- `checkout-front`, `fake-rails-front` — typecheck and build (the payer and tester flows are covered by Playwright).
+- `tests/unit` — 44 files / 570 Vitest tests (client registries, i18n catalogue, guide/academy content, report SDK mirror, UI authority/route maps, system finalization static contracts).
+- `tests/e2e` — 34 admin, 5 merchant and 3 checkout Playwright specs. `playwright.config.ts` starts the four portal preview servers and mocks the APIs; `playwright.exhaustive.config.ts` covers the admin/merchant/checkout/fake-rails surface matrix; `playwright.live.config.ts` targets a deployed stack.
+- `uat-studio` — 7 tests / 2,777 assertions over the 17-act/70-step/485-check catalogue, the 138 portal routes, the 27 Data Lab actions and the 9 Evolution features.
+- `companion-app` — content check, typecheck, 72 tests and a build.
 
-### 3.2 What runs and what skips
+### 3.3 Schema, migration and route gates
 
-`core-back/test/setup.ts` sets `NODE_ENV=test`, a default `DATABASE_URL` and dummy KMS/mTLS paths. This makes the suite load without real secrets, but it does not make PostgreSQL or Redis reachable.
+The deploy/CI gate runs:
 
-Database-dependent suites:
+- `core-rs migrate lint` (59 migrations, 0 failing);
+- `core-rs routes check` (653 mounted routes against `routes-policy.json`);
+- `core-rs schema check-sql-objects --strict` (525 fingerprinted SQL-only objects), `schema snapshot --check`, `schema codegen --check`;
+- `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`.
 
-- `core-back/test/storage-engine/helpers/db.ts` probes the test database and Redis at module load (`databaseIsReachable`, `redisIsReachable`).
-- `describeDatabase` is `describe` when reachable and `describe.skip` otherwise; `describeRedis` does the same for Redis.
-- `core-back/test/exhaustive/_harness.ts` probes `EXHAUSTIVE_DATABASE_URL` / `POSTGRES_TEST_DATABASE_URL` and exports `databaseIsReachable`; several exhaustive files use `databaseIsReachable ? describe : describe.skip`.
-- `core-back/test/e2e/postgres-payment.test.ts` uses `test.skipIf(!reachable)` for live payment tests and a few PostgreSQL-invariant tests.
-- `core-back/test/storage-engine/*.test.ts` also registers a placeholder `test.skip(... requires the live database)` so the skip is visible.
+These gates are what prevents a document count (routes, tables, migrations) from drifting silently.
 
-Sequenced per-shard ledger suites (2026-11-07):
+### 3.4 Performance suites and benchmarks
 
-- Pure: `core-back/test/engine/shard-scaler.test.ts` (`decideShardWidth` threshold, sustained-overload streak, EWMA, cooldown, maximum width, x4 step cap, half-threshold target, the wallet "shard 0 pinned by balance-reducing lines" hold; `shardRouting.ts` `routeLine`, `foldShardBumps`, `assignShardSeqs`, `initialShardWidth`, `clampShardWidth`, `loadShardWidths` cache). `core-back/test/helpers/fakeCheckpointDb.ts` is an in-memory double of the three shard tables that answers exactly the `CheckpointService` statements, for the unit tests (GAP-011, catalog case 110, ledger and phase 2 tests).
-- Live PostgreSQL: `ledger-shard-sequence.test.ts` (gapless per-shard sequences, capture under load, GAP/PARITY, the wallet debit lock and the pre-locked posting shards of a spread wallet), `ledger-shard-repair.test.ts` (plan/apply of RECOMPUTE and REBASELINE, stale plan hash, repair under load, the automatic policy), `ledger-shard-repair-api.test.ts` (preview, authorities, immediate recompute, approval-bound re-baseline executed by a different checker, stale approval refused), `ledger-shard-auto-repair.test.ts` (`LedgerCheckpointWorker` repairs only a persistent PARITY within the limit; a GAP, a disabled policy and a large drift are not repaired), `cashout-lock-order.test.ts` (cash-outs and payment confirmations on the same rows never deadlock and never overdraw), `ledger-shard-scaling.test.ts` (`applyShardWidth` concurrent with postings, stale `expectedOldWidth`, narrowing is routing-only, audit), `ledger-checkpoint-worker.test.ts` (`LedgerCheckpointWorker` by volume and age, one operator case and one audit row per failing shard, `LedgerShardScalerWorker` dry run and live), `exhaustive/02-ledger/checkpoints-and-invariant.test.ts` (per-shard checkpoints, SQL invariant), `exhaustive/01-schema/*` (new columns, constraints and the shard trigger).
-- Shared-database hygiene: the system-wide invariant (`test/exhaustive/_harness.ts` `verifyInvariant`) sums the SHARD balances and the journal. A suite that posts through the poster to a shared account and then deletes its lines must also undo the shard projection (`test/helpers/ledgerMaintenance.ts` `deleteJournalLinesAndUndoShards`), and `test/admin-slice/harness.ts` `neutraliseLedgerSince` offsets through the poster (`postEntry`). Tests that need a deliberately unbalanced entry use the shard writer directly (`postEntry`), never a nested Prisma create without `shardId`/`shardSeq`.
+`scripts/run-benchmarks.sh` is the storage regression runner. It requires one of `DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL` or `STORAGE_TEST_DATABASE_URL`, exits 2 otherwise, sets `REQUIRE_DB_TESTS=1`, and runs:
 
-Redis-dependent suites:
+- `cargo test --release -p pg-db --test live_pg`;
+- `cargo test --release -p pg-ledger --test live_pg`;
+- `cargo test --release -p core-rs --test migrate_pg --test seed_base_db --test admin_ledger`.
 
-- `core-back/test/storage-engine/cache-velocity.test.ts` skips the live `RedisCacheAdapter` suite without Redis; the memory adapter tests still run.
-- `core-back/test/storage-engine/performance/storage-performance.test.ts` skips the live Redis velocity benchmark without Redis.
+`BENCHMARK_FILTER` narrows the test filter. The runner is a correctness/regression gate; it prints timings but does not archive them or compare against a baseline.
 
-Without PostgreSQL 18, the schema, ledger, storage-engine integration, backup-admin route and exhaustive DB suites do not prove anything; they skip. Without Redis, the live Lua/velocity path is unproven. The default `bun test` exit code can still be zero because skipped tests are not failures.
+`backend-rs/BENCHMARKS.md` records the measured baselines:
 
-Playwright:
+- **BL-1 ledger posting** (TypeScript harness against the production write path): median 1,030 posts/s at 8 posters, 632 at 32, 581 at 128 on the shared host, with p95 18.1 / 170.2 / 796.7 ms and the D1–D5 invariants passing. The Rust harness is not written yet; the Rust acceptance target (S1 ≥ 4,500/s, S2 ≤ 1.0 ms CPU/posting) is unproven.
+- **BL-2 storage engine** (TypeScript suite): outbox drain 34.1 ms/1,000, audit chain append+verify 262.1 ms/1,000, Redis Lua velocity 113.6 ms/1,000.
+- **BL-3…BL-9** (checkout stress, edge overhead, hot reads, memory, SSE streams, workers, deploy): not measured. BL-8 is partial (the three worker numbers above).
+- **Allocator**: mimalloc is 1.02–1.65× faster on the JSON/serde path and peaks 17% lower at load; it is the chosen global allocator.
 
-- `tests/playwright.config.ts` starts the admin, merchant and checkout preview servers and runs `tests/e2e/{admin,merchant,checkout}` with mocked APIs.
-- `tests/playwright.exhaustive.config.ts` starts four preview servers (admin, merchant, checkout, fake-rails) and runs the exhaustive UI specs. It does not start core, the BFFs or Fake Rails; the specs rely on route mocking for API data.
-- `tests/playwright.live.config.ts` targets the deployed single-node box over LAN with self-signed TLS and runs `tests/e2e-live/live.spec.ts`.
-- `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` is skipped unless `E2E_LIVE=1`. The exhaustive runner prints a skip message when the variable is absent.
-
-Deploy and daemon tests are unit-level. The backup daemon suite uses fake command runners and fake file systems; it does not require PostgreSQL, WAL-G, Barman, S3 or a real backup. The deploy suite tests planners/provisioners/config and does not deploy a real multi-host cluster.
-
-### 3.3 Exhaustive runner
-
-`scripts/run-exhaustive-suite.sh` is the master runner:
-
-- forces `--parallel=1` for database suites;
-- runs core exhaustive groups 01 through 08, then edge BFF tests, then deploy tests;
-- runs `core-back/test/storage-engine` and `test/backup-admin` plus `deploy/backup-daemon` as `T-EX-09`;
-- runs the frontend-facing Vitest unit tests in `tests/` and the exhaustive Playwright config as `T-EX-09b`;
-- runs `test/exhaustive/10-seeder-and-deploy`;
-- runs the cross-service journey only when `E2E_LIVE=1`;
-- runs the full core regression last;
-- optionally runs `scripts/deploy-localhost.sh` with `--deploy`.
-
-The runner does not preflight PostgreSQL, Redis, browsers or the live stack. It inherits the skip behavior above. A green run therefore means "nothing that ran failed"; it does not mean every suite executed.
-
-### 3.4 Performance suites
-
-`scripts/run-benchmarks.sh`:
-
-- requires `DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL` or `STORAGE_TEST_DATABASE_URL`, exiting with code 2 otherwise;
-- runs `bun test test/storage-engine/performance` (or a `BENCHMARK_FILTER`);
-- runs the full `test/storage-engine` regression;
-- runs `test/backup-admin`;
-- prints p50/p95 values; it does not store results or compare against a baseline.
-
-`core-back/test/storage-engine/performance/storage-performance.test.ts` contains:
-
-| Test | Assertion |
-| :--- | :--- |
-| `compareLsn` 1,000,000 ops | median < 1,000 ms |
-| `uuidv7` 100,000 ids | median < 2,000 ms |
-| `stableJson` 10,000 rows | median < 2,000 ms |
-| memory velocity 10,000 evaluations | median < 2,000 ms |
-| read-store routing 100,000 selections | median < 1,000 ms |
-| 500 sequential UoWs with outbox + audit | < 10,000 ms |
-| 50 concurrent UoWs | p95 < 500 ms |
-| 1,000-event outbox drain | < 5,000 ms |
-| 16 shard rows load | < 50 ms and no sequential scan |
-| 1,000-row audit hash chain append + verify | < 5,000 ms |
-| 1,000 live Redis velocity evaluations | < 3,000 ms (skips without Redis) |
-
-`core-back/test/storage-engine/performance/write-path-benchmark.test.ts` adds:
-
-| Test | Assertion |
-| :--- | :--- |
-| 300 `writeAudit` calls (`audit_log` + `audit_outbox`) | < 10,000 ms |
-| shard balance reads for a 16-shard account | p95 < 25 ms |
-
-These are regression ceilings, not capacity benchmarks. They are generous enough for developer hardware and do not model 50M-500M records, 1,000+ sustained TPS, mixed read/write workloads, multi-node contention or p99 latency.
-
-### 3.5 Missing benchmark classes
-
-The design's target scale is 50M-500M financial records, 1,000+ TPS sustained writes and sub-5 ms reads. The repository has no executable proof of any of these:
-
-- no sustained TPS benchmark, load generator or latency percentile beyond p95 in two tests;
-- no test database at production scale; the performance tests use a small migrated test database;
-- no deep-search benchmark (20 providers, broad query, realistic candidate set, p95, partial rate);
-- no restore-drill benchmark (backup fetch + WAL replay + three checks under time);
-- no replication lag/read-after-write benchmark with real replicas;
-- no multi-node core/worker contention benchmark;
-- no audit/log DB throughput benchmark under buffering pressure;
-- no Redis outage/failover benchmark.
+The TypeScript load harness (`test/load/ledger-load.ts`) is retired with the TypeScript backend, so a Rust ledger load runner is a missing benchmark class.
 
 ## 4. Contracts and invariants
 
-- A test that requires PostgreSQL 18 or Redis must skip explicitly when the service is absent. It must not silently pass a mock that claims to prove live behavior.
-- The exhaustive runner's success means only that executed tests passed. Reports of coverage must state which suites skipped.
-- A live suite must be opt-in (`E2E_LIVE=1`) and must not be counted as part of the default gate.
-- Performance tests must assert a finite upper bound and print the measured value so regressions are visible. They must not assert a lower bound that is machine-dependent.
+- A test that requires PostgreSQL 18 or Redis must skip explicitly when the service is absent. It must not silently pass a mock that claims to prove live behaviour.
+- `REQUIRE_DB_TESTS=1` must turn a missing service into a failure, not a skip.
+- A live suite must be opt-in and must not be counted as part of the default gate.
+- Performance tests must assert a finite upper bound and print the measured value; they must not assert a machine-dependent lower bound.
 - Benchmark scripts must fail when no database URL is configured rather than quietly running only pure tests.
 - Backup/restore tests that use fake runners must be labelled as unit tests, not restore proofs.
-- UI tests that mock APIs prove rendering/navigation behavior, not backend integration.
-- The canonical verification gate is `bun scripts/project-design/build.ts --check`, plus the workspace typecheck/test/build commands in `AGENTS.md`. A green exhaustive runner is not a substitute for the full gate.
+- UI tests that mock APIs prove rendering/navigation behaviour, not backend integration.
+- Golden vectors are frozen contracts: the TypeScript generators were retired, so a deliberate wire change must update the Rust reference consumer, the vector and `MANIFEST.sha256` in one change; never hand-edit only the hash or only the vector.
+- The canonical verification gate is the repository gate in `AGENTS.md`: project-design build/check, Rust fmt/clippy/test, migrate/routes, golden manifest, `@pg/ui` gates, portal builds, companion and UAT. A green exhaustive runner is not a substitute.
 - Skipped database/live suites must be reported explicitly when claiming completion.
 
 ## 5. Data / API / config / deployment surface
@@ -216,150 +155,152 @@ The design's target scale is 50M-500M financial records, 1,000+ TPS sustained wr
 ### Commands
 
 ```bash
-# Core unit/integration (database suites skip without PostgreSQL)
-cd core-back && bun test
+# Rust workspace (DB suites skip without services)
+cd backend-rs && cargo test --workspace
+cd backend-rs && cargo nextest run --workspace --no-fail-fast
+cd backend-rs && cargo test --workspace --doc
 
-# Storage and backup regression
-cd core-back && bun test test/storage-engine
-cd core-back && bun test test/backup-admin
+# CI-equivalent database run
+DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test \
+AUDIT_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_audit_test \
+LOG_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_log_test \
+STORAGE_TEST_REDIS_URL=redis://127.0.0.1:56379 \
+SCHEMA_GATE_DB_TESTS=1 REQUIRE_DB_TESTS=1 EXECUTION_PLANE=LIVE \
+cargo nextest run --workspace --no-fail-fast
 
-# Exhaustive runner
-./scripts/run-exhaustive-suite.sh
-./scripts/run-exhaustive-suite.sh --deploy
-E2E_LIVE=1 ./scripts/run-exhaustive-suite.sh
+# Quality and contract gates
+cd backend-rs && cargo fmt --all --check
+cd backend-rs && cargo clippy --workspace --all-targets -- -D warnings
+cd backend-rs && cargo deny check
+cd backend-rs && cargo run -p core-rs -- migrate lint
+cd backend-rs && cargo run -p core-rs -- routes check
+cd backend-rs && cargo run -p core-rs -- schema check-sql-objects --strict
+cd backend-rs && cargo run -p core-rs -- schema snapshot --check
+cd backend-rs && cargo run -p core-rs -- schema codegen --check
+cd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256
+cd backend-rs && cargo run -p core-rs -- routes export --out bins/core-rs/routes-policy.json
 
-# Storage benchmarks (requires a database URL)
+# Storage regression
 DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test \
   ./scripts/run-benchmarks.sh
-BENCHMARK_FILTER=write-path ./scripts/run-benchmarks.sh
+BENCHMARK_FILTER=pg_ledger ./scripts/run-benchmarks.sh
 
-# Backup daemon
-cd deploy/backup-daemon && bun test
+# Live shadow (release binaries, scratch PostgreSQL + Redis)
+bun backend-rs/tools/live/run.ts
 
-# Deploy engine
-cd deploy && bun test
+# Sandbox reference sync (dry-run by default)
+cargo run -p pgctl -- sandbox sync
 
-# Edge BFFs
-cd admin-back && bun test
-cd merchant-back && bun test
-cd checkout-back && bun test
-cd fake-rails-back && bun test
+# VM lab
+cd backend-rs/tools/lab/vm && ./up.sh --smoke
 
-# Frontend unit
-cd admin-front && bun run test:unit
-cd merchant-front && bun run test:unit
-cd checkout-front && bun run build
+# Allocator
+cd backend-rs/tools/allocator-bench && cargo bench --no-default-features
 
-# UI Playwright (mocked APIs; preview servers)
+# UI and portals
+bun run ui:audit && bun run ui:icons:check && bun run ui:typecheck && bun run ui:test
+cd admin-front && bun run test:unit && bun run build
 cd tests && bun run test:unit
 cd tests && bunx playwright test -c playwright.config.ts
 cd tests && bunx playwright test -c playwright.exhaustive.config.ts
-
-# Live stack
 cd tests && bunx playwright test -c playwright.live.config.ts
+cd uat-studio && bun test
 ```
 
 ### Environment
 
 | Key | Purpose |
 | :--- | :--- |
-| `DATABASE_URL` | Default core/test database; benchmark runner requires one of the database URLs |
-| `POSTGRES_TEST_DATABASE_URL` | Alternative exhaustive/test database |
-| `STORAGE_TEST_DATABASE_URL` | Alternative storage-engine test database |
-| `EXHAUSTIVE_DATABASE_URL` | Exhaustive harness database override |
+| `DATABASE_URL` | Core test database; also the default for live suites |
+| `POSTGRES_TEST_DATABASE_URL` / `STORAGE_TEST_DATABASE_URL` | Alternative test databases |
+| `AUDIT_DATABASE_URL` / `LOG_DATABASE_URL` | Dedicated audit/log test databases |
 | `STORAGE_TEST_REDIS_URL` | Live Redis suite URL |
-| `BENCHMARK_FILTER` | Filters the performance directory |
-| `E2E_LIVE` | Enables live cross-service journeys and is checked by the exhaustive runner |
+| `REQUIRE_DB_TESTS` | Fails instead of skipping when services are absent |
+| `SCHEMA_GATE_DB_TESTS` | Enables the schema-enforcement database tests |
+| `EXECUTION_PLANE` | `LIVE`/`SANDBOX` for plane-aware tests |
+| `SYNTHETIC_SEED_DB_TESTS` | Opts the live COMPACT seeder fixture in |
+| `BENCHMARK_FILTER` | Filters the benchmark runner's test selection |
+| `BENCHMARK_COLLECTION` / `LAB_*` | Live-shadow filesystem collection, lab credentials |
 | `PLAYWRIGHT_CHROME_PATH` | Optional Chromium executable |
-| `FAKE_RAILS_*` | Required by Fake Rails and synthetic-seeder tests when run live |
+| `FAKE_RAILS_*` / `KMS_*` / `OBJECT_STORAGE_*` | Required by live Fake Rails, seeder and object-storage tests |
 
 ### Test assets
 
-- `core-back/test/helpers/**` — fake Prisma, repositories, guards, governance, retention and background-job fakes.
-- `core-back/test/exhaustive/_harness.ts` — deterministic xoshiro128** PRNG, schema parser, catalog readers, invariant verifier.
-- `core-back/test/storage-engine/helpers/db.ts` — real PostgreSQL/Redis probes, sandbox schemas, cleanup.
+- `backend-rs/tests/golden-vectors/**` — frozen cross-language vectors and their manifest.
+- `backend-rs/tools/live/**` — live-shadow runner and its fixture/collection.
+- `backend-rs/tools/lab/**` — VM lab definitions and generated configs.
+- `backend-rs/tools/allocator-bench/**` — standalone criterion project.
 - `tests/e2e/fixtures.ts` — Playwright API mocking and shared page fixtures.
 - `tests/playwright*.config.ts` — mocked, exhaustive and live configurations.
 
 ## 6. Operational usage
 
-- Run the smallest relevant suite first, then the full gate from `AGENTS.md`.
-- For a core change, run the focused test file, then `cd core-back && bun test`. If the change touches storage, also run `test/storage-engine`; if it touches backups, run `test/backup-admin`.
-- Always state whether PostgreSQL and Redis were available. A skipped suite is not a passing suite.
-- Before claiming exhaustive coverage, run `./scripts/run-exhaustive-suite.sh` with a real database and Redis, and report any skipped groups.
-- For benchmarks, use a dedicated test database and stable hardware. Compare the printed p50/p95 values with the previous run; do not treat the ceilings as service-level objectives.
-- For UI changes, run the relevant Playwright project. The default/exhaustive configs use mocked APIs; only `E2E_LIVE=1` proves cross-service behavior.
-- For backup daemon changes, run its unit tests and, separately, a real restore drill on a test host if the change touches recovery, WAL, Barman or scratch handling.
+- Run the smallest relevant crate or route test first, then the workspace gate.
+- For a core change, run the focused crate test and `cargo test -p core-rs <module>`; if the change touches the database, run the live test with a throwaway PostgreSQL 18 + Redis and `REQUIRE_DB_TESTS=1`.
+- Always state whether PostgreSQL, Redis, Chrome or a live stack were available. A skipped suite is not a passing suite.
+- Before claiming exhaustive coverage, run `scripts/run-exhaustive-suite.sh` with a real database and Redis, and report skipped groups.
+- For benchmarks, use a dedicated test database and stable hardware. Compare printed values with `BENCHMARKS.md`; do not treat the regression ceilings as service-level objectives.
+- For UI changes, run the relevant Playwright project. The default/exhaustive configs use mocked APIs; only the live config proves cross-service behaviour.
+- For backup changes, run the daemon suite and, separately, the live pg-native PITR lab; do not describe a fake-runner test as a restore proof.
 - Do not add a benchmark that asserts a minimum throughput on shared CI hardware without a recorded baseline and a tolerance policy.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Broad core-back unit/integration coverage across engine, ledger, governance, workers, search, storage, backups and API routes.
-- Exhaustive schema, ledger, transform, rail, API, concurrency, workflow, security and seeder suites.
-- Storage-engine and write-path performance suites with explicit thresholds.
-- Backup control client and internal route tests.
-- Backup daemon unit tests for config, cron, engine, catalog, scheduler, server and restore drill.
-- Deploy engine tests for planning, PKI, provisioners, pipeline, rolling deploy, templates and Fake Rails.
-- Edge BFF mTLS/contract/isolation tests.
-- Frontend content/abstraction checks and Playwright UI suites.
-- A master exhaustive runner and a storage benchmark runner.
-- Opt-in live cross-service journeys.
+- A 5,301-test Rust workspace across 30 crates and 9 binaries, with live PostgreSQL 18 and Redis coverage.
+- Route, schema, migration, SQL-only-object, codegen and golden-vector gates in CI.
+- Live-shadow release-binary smoke matrix (32/32 on 2026-12-01).
+- Backup daemon unit, mTLS, PGBKv2 and live PostgreSQL 18 PITR tests.
+- Object-storage daemon unit/routing/mTLS/`fsck` tests.
+- Edge zero-trust, contract and limiter suites for all three BFFs and Fake Rails.
+- Frozen golden vectors (27 top-level files + 18 report-transcript snapshots / 1,523 cases, originally cross-language) verified by SHA-256.
+- `@pg/ui` governance audit and package tests; four portal builds.
+- Root Vitest, Playwright (mocked/exhaustive/live) and UAT Studio suites.
+- A storage regression runner and an allocator benchmark.
 
 ### Partial
 
-- The exhaustive suite has no `09-storage-backup` directory; the runner substitutes existing storage/backup suites.
-- Database/Redis suites skip when services are absent, and the runner does not fail on skips.
-- Exhaustive file names are stale in places (for example `all-15-templates-matrix.test.ts` while the ledger has 17 `LedgerScenario` values, and `all-20-gateways-24-scenarios.test.ts` while Fake Rails has 13 seeded core gateways). The filenames do not guarantee the current matrix size.
-- The Playwright exhaustive matrix runs preview frontends with mocked APIs; it does not exercise the BFF/core/Fake Rails chain.
-- The backup daemon restore drill test is a unit test with fake commands, not a live restore proof.
-- The performance tests are regression guards, not scale benchmarks.
+- Database/Redis suites return early when services are absent; only `REQUIRE_DB_TESTS=1` turns that into a failure.
+- The exhaustive runner's `--deploy` path and the live Playwright matrix need a real stack and are not part of the default gate.
+- The backup restore drill is unit-tested with fake command runners; the pg-native live PITR test is real, but the two-host object-storage/restore drill is manual.
+- The `tools/live` runner is a smoke matrix, not a dual-database replay or a sustained load test.
+- Performance tests in `BENCHMARKS.md` are TS baselines except for the allocator benchmark; the Rust ledger target is unmeasured.
 
 ### Missing / deferred
 
-- The 38,500+ assertion target. The working tree has about 1,964 literal declarations; the stale-claims baseline is 1,778.
-- `core-back/test/exhaustive/09-storage-backup/` and its planned ~900 tests.
-- A 1,000+ TPS sustained write benchmark.
-- A 50M-500M record-scale query benchmark with realistic indexes and data distribution.
-- A deep-search benchmark across 20 providers with p95/p99 and partial-rate measurement.
+- A Rust BL-1 ledger load harness and BL-3…BL-9 measurements.
+- A production-scale (50M–500M record) query benchmark with realistic indexes and data.
+- A deep-search benchmark across 21 providers with p95/p99 and partial-rate measurement.
 - A live backup/restore benchmark with WAL-G/Barman, real S3, WAL replay and drill verification.
-- A multi-node concurrency benchmark for core workers, outbox relay, audit shipper and replica reads.
-- An automated check that a database-backed suite actually ran (rather than skipped) in CI.
+- A multi-node concurrency benchmark for workers, outbox relay, audit shipper and replica reads.
+- An automated check that a required database-backed suite actually ran in every CI environment.
 - Coverage reporting, mutation testing or a test-to-design traceability gate.
 - A benchmark result archive for comparing runs over time.
 
 ### Known bugs / risks
 
-- Silent skips can make a green run misleading. `describeDatabase`/`describeRedis` and `test.skipIf` are explicit in code, but no runner-level summary fails when a required service is absent. Process gap.
-- The exhaustive runner's `T-EX-09` name suggests a dedicated suite that does not exist. Documentation/process drift.
-- `test.skip("... requires the live database")` placeholders inflate the skip count and can be mistaken for executed tests. Test hygiene risk.
-- Performance thresholds are generous and machine-dependent. A slow CI host can pass a regression that a fast host would have caught, and a fast host can fail a noisy run. Process risk.
-- The benchmark script's full storage regression includes live tests that skip without Redis; it does not fail when only the live Redis path was skipped. Process gap.
-- Playwright preview servers reuse an existing server (`reuseExistingServer: true`), so a stale local preview can serve old assets. Test hygiene risk.
-- Live journeys are opt-in; a default exhaustive run never proves the deployed stack. Process gap.
-- Fake Rails/backup daemon tests use fakes for external systems, so protocol/credential mismatches can survive until a live deployment. Test gap.
-- Test counts in historical docs (`38,500+`) are not reproducible from the repository and must not be cited as current coverage.
+- Silent skips can make a green local run misleading; the CI job sets `REQUIRE_DB_TESTS=1`, but a developer run without it does not.
+- Golden vectors are frozen historical contracts whose generators no longer exist; a legitimate wire change needs a coordinated Rust reference + vector + manifest update, otherwise the SHA-256 gate blocks it.
+- Performance thresholds in the historical TS suites are machine-dependent; the Rust suite has no equivalent latency gates yet.
+- Playwright preview servers reuse an existing server, so a stale local preview can serve old assets.
+- Fake Rails/backup daemon tests use fakes for some external systems, so protocol/credential mismatches can survive until a live deployment.
 
 ## 8. Verification and tests
 
-The verification surface is the suites listed in section 3. The canonical gate is:
+The verification surface is the suites listed in section 3. The canonical gate is the repository gate in `AGENTS.md`. The final full run on 2026-12-02 reported:
 
-```bash
-bun scripts/project-design/build.ts --check
-git diff --check
-cd core-back && bun run typecheck && bun test
-cd deploy && bun run typecheck && bun test
-cd deploy/backup-daemon && bun run typecheck && bun test
-cd admin-back && bun run typecheck && bun test
-cd merchant-back && bun run typecheck && bun test
-cd checkout-back && bun run typecheck && bun test
-cd admin-front && bun run build
-cd merchant-front && bun run build
-cd checkout-front && bun run build
-```
+- `cargo nextest run --workspace --no-fail-fast`: **5,301 passed / 3 skipped / 0 failed**;
+- `cargo test --workspace --doc`: 18 passed;
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`;
+- `core-rs migrate lint` 59 / 0 failing; `core-rs routes check` 653;
+- schema snapshot/codegen/SQL-only-object gates;
+- `sha256sum -c tests/golden-vectors/MANIFEST.sha256`;
+- `ui:audit` 0, `ui:icons:check`, `ui:typecheck`, `ui:test` 437;
+- all four portal typechecks and builds; root Vitest 570; companion 72; UAT 7;
+- project-design build/check and `git diff --check`.
 
-Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis. The exhaustive runner and benchmark runner do not provision either. The live Playwright suite requires a deployed stack and `E2E_LIVE=1` for the cross-service journey. No build, test or benchmark was run for this documentation change; this part is a code/test inventory, not a verification log.
+Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis. The live Playwright config requires a deployed stack and the live cross-service journey is opt-in. No benchmark was run for this documentation change.
 
 ## 9. Source references
 
@@ -375,29 +316,21 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 
 ### Code paths
 
-- `core-back/test/setup.ts`
-- `core-back/test/helpers/**`
-- `core-back/test/exhaustive/_harness.ts`
-- `core-back/test/exhaustive/**`
-- `core-back/test/storage-engine/**`
-- `core-back/test/storage-engine/performance/storage-performance.test.ts`
-- `core-back/test/storage-engine/performance/write-path-benchmark.test.ts`
-- `core-back/test/backup-admin/**`
-- `core-back/test/e2e/postgres-payment.test.ts`
-- `deploy/test/**`
-- `deploy/backup-daemon/test/**`
-- `admin-back/test/**`
-- `merchant-back/test/**`
-- `checkout-back/test/**`
-- `fake-rails-back/test/**`
-- `tests/unit/**`
-- `tests/e2e/**`
-- `tests/e2e-live/live.spec.ts`
-- `tests/playwright.config.ts`
-- `tests/playwright.exhaustive.config.ts`
-- `tests/playwright.live.config.ts`
-- `scripts/run-benchmarks.sh`
-- `scripts/run-exhaustive-suite.sh`
+- `backend-rs/Cargo.toml`
+- `backend-rs/.config/nextest.toml`
+- `backend-rs/crates/*/src/**` (unit tests) and `backend-rs/crates/*/tests/**` (live/integration)
+- `backend-rs/bins/*/src/**` (unit tests) and `backend-rs/bins/*/tests/**`
+- `backend-rs/tests/golden-vectors/**` and `MANIFEST.sha256`
+- `backend-rs/tools/live/**`
+- `backend-rs/tools/lab/**`
+- `backend-rs/tools/allocator-bench/**`
+- `backend-rs/BENCHMARKS.md`, `PARITY.md`, `DEVIATIONS.md`
+- `packages/ui/test/**`
+- `tests/unit/**`, `tests/e2e/**`, `tests/e2e-live/live.spec.ts`
+- `tests/playwright.config.ts`, `playwright.exhaustive.config.ts`, `playwright.live.config.ts`
+- `uat-studio/**`
+- `scripts/run-benchmarks.sh`, `scripts/run-exhaustive-suite.sh`
+- `.github/workflows/ci.yml`
 
 ### Generated appendices
 
@@ -407,16 +340,7 @@ Database-backed suites require PostgreSQL 18; Redis-backed suites require Redis.
 
 ## 10. Change history
 
-- 2026-11-03 — Initial canonical extraction. Records the actual test inventory, database/Redis/browser/live skip behavior, the missing exhaustive storage suite, the benchmark scripts and thresholds, and the absent 1,000+ TPS, scale, deep-search and restore benchmarks. See `project-design/TRACKER.md`.
-
-## 11. Security regression suites (2026-11-05)
-
-New suites in `core-back/test/security-regressions/`: `c1-forged-success`, `c2-mfa`, `h1h2-authz`, `h3-admin-users-and-approvals`, `h4-cashout`, `h7-rounding`, `h8-webhook`, `m4-idempotency`, `m9-m12-upload-kyb`, `m10-ssrf`. Existing tests that asserted insecure behaviour were updated (for example the RBAC fuzz now mints well-formed tokens).
-
-Known gaps: true concurrency needs PostgreSQL 18 and is not exercised; the RetentionWorker fake parser (`test/helpers/retentionFake.ts`) cannot parse the new InvariantVerifier query (test drift, not a product bug).
-
-## Admin UI completion suites (2026-11-06)
-
-New core suites: `test/admin-commerce.test.ts` (22, DB-backed: redaction, immediate-vs-approval transitions, executors, owner PII, revalidation, intake enforcement over real routers), `test/security-regressions/commerce-status-enforcement.test.ts` (10, no DB: LIVE/SANDBOX gate matrix, guard pipeline creates no attempt for a suspended application or frozen wallet, source tripwires on every intake path), `test/admin-slice/admin-ledger|operations|system.test.ts` (7 + 7 + 13, DB-backed, harness in `test/admin-slice/harness.ts`), `test/admin-slice/admin-rails-routes.test.ts` (3, DB-backed through the REAL admin router with real signed admin sessions), `test/commission-tiers.test.ts` (7, no DB) and the credential-set provider cases in `test/globalSearch.test.ts`. DB-backed files skip themselves when `POSTGRES_TEST_DATABASE_URL`/`DATABASE_URL` does not point at a migrated database whose name contains "test".
-
-To run them against a private, throwaway cluster (never the live databases): `initdb -D $DIR/data -U lead --auth=trust`, `pg_ctl -D $DIR/data -o "-p 56434 -k $DIR -c listen_addresses=127.0.0.1 -c fsync=off" start`, `createdb -h 127.0.0.1 -p 56434 -U lead lead_test`, `DATABASE_URL=postgresql://lead@127.0.0.1:56434/lead_test bunx prisma migrate deploy`, then `POSTGRES_TEST_DATABASE_URL=$DATABASE_URL bun test <file>`; a throwaway `valkey-server --port 56379 --save ""` covers the Redis-backed suites. Stop and delete both when done.
+- 2026-11-03 — Initial canonical extraction. Records the actual TS test inventory, database/Redis/browser/live skip behaviour, the missing exhaustive storage suite, the benchmark scripts and thresholds, and the absent 1,000+ TPS, scale, deep-search and restore benchmarks.
+- 2026-11-05 — Security regression suites.
+- 2026-11-06 — Admin UI completion suites.
+- 2026-12-02 — Rewritten for the Rust workspace: 5,301 tests, nextest serial-db groups, golden vectors, live-shadow runner, VM lab, allocator benchmark, Playwright/Vitest/UAT counts and the missing Rust ledger load harness. Retired every `core-back/test/**` path.

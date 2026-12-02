@@ -1889,7 +1889,7 @@
       "storage-object-lock",
       "legal-hold"
     ],
-    "short": "The dedicated mTLS service (`pg-object-storage-daemon`) that stores chunk-encrypted (`pgos1`) files shared across all core-back nodes and backup-daemon.",
+    "short": "The dedicated mTLS service (`pg-object-storage-daemon`) that stores chunk-encrypted (`pgos1`) files shared across all core-rs nodes and backup-daemon-rs.",
     "ar": "خزنة تخزين الكائنات"
   },
   {
@@ -1918,5 +1918,174 @@
     ],
     "short": "A compliance flag on `storage_objects` that freezes an asset against garbage collection or purging regardless of lock count or retention expiry.",
     "ar": "حجز قانوني"
+  },
+  {
+    "slug": "config-registry",
+    "term": "Configuration Registry v1",
+    "aliases": [
+      "config registry",
+      "config_definitions",
+      "dynamic configuration"
+    ],
+    "related": [
+      "config-scope",
+      "feature-flag"
+    ],
+    "short": "The typed catalogue of every dynamic setting: its JSON schema, allowed scopes, default, owner, approval subject and reload mode.",
+    "ar": "سجل الإعدادات"
+  },
+  {
+    "slug": "config-scope",
+    "term": "Config scope",
+    "aliases": [
+      "scope",
+      "scope id",
+      "override"
+    ],
+    "related": [
+      "config-registry"
+    ],
+    "short": "The level a setting value applies to: application, merchant, rail, gateway, jurisdiction or platform. The most specific effective value wins.",
+    "ar": "نطاق الإعداد"
+  },
+  {
+    "slug": "feature-flag",
+    "term": "Feature flag",
+    "aliases": [
+      "flag",
+      "toggle",
+      "rollout"
+    ],
+    "related": [
+      "config-registry",
+      "worker-control"
+    ],
+    "short": "A named switch with plane, merchant and percentage rules that turns a newer code path on or off without a release.",
+    "ar": "علامة ميزة"
+  },
+  {
+    "slug": "retry-policy",
+    "term": "Retry policy",
+    "aliases": [
+      "retry delays",
+      "backoff"
+    ],
+    "related": [
+      "business-calendar",
+      "worker-control"
+    ],
+    "short": "A named list of delays, a jitter percentage and a maximum attempt count used when a worker or delivery retries.",
+    "ar": "سياسة إعادة المحاولة"
+  },
+  {
+    "slug": "business-calendar",
+    "term": "Business calendar",
+    "aliases": [
+      "holidays",
+      "working days"
+    ],
+    "related": [
+      "jurisdiction-profile",
+      "retry-policy"
+    ],
+    "short": "The working weekdays plus per-date exceptions (holiday, half day, workday override) used to count business-day deadlines.",
+    "ar": "التقويم التجاري"
+  },
+  {
+    "slug": "jurisdiction-profile",
+    "term": "Jurisdiction profile",
+    "aliases": [
+      "jurisdiction",
+      "country profile"
+    ],
+    "related": [
+      "business-calendar"
+    ],
+    "short": "A country or market profile with its time zone, working weekdays, base currency and regulator code.",
+    "ar": "ملف الولاية القضائية"
+  },
+  {
+    "slug": "worker-control",
+    "term": "Worker control",
+    "aliases": [
+      "worker settings",
+      "pause worker"
+    ],
+    "related": [
+      "feature-flag",
+      "retry-policy"
+    ],
+    "short": "The stored enabled, interval, batch, concurrency, dry-run and pause settings for one background worker, with a version.",
+    "ar": "تحكم العامل"
+  },
+  {
+    "slug": "sandbox-reference-sync",
+    "term": "Sandbox reference sync",
+    "aliases": [
+      "sandbox sync",
+      "reference sync"
+    ],
+    "related": [
+      "feature-flag",
+      "config-registry"
+    ],
+    "short": "A one-way copy of catalog and policy tables from Live to Sandbox that never includes money, people, credentials or tokens.",
+    "ar": "مزامنة بيانات الساندبوكس"
+  },
+  {
+    "slug": "api-token-v2",
+    "term": "API token v2",
+    "aliases": [
+      "v2 token",
+      "public id token",
+      "pg_live public id"
+    ],
+    "related": [
+      "access-token",
+      "secret"
+    ],
+    "short": "A merchant API token shaped `pg_live_<publicId>_<secret>` whose public id is indexed and whose secret is stored only as a keyed HMAC.",
+    "ar": "رمز واجهة الإصدار الثاني"
+  },
+  {
+    "slug": "event-feed",
+    "term": "Event feed",
+    "aliases": [
+      "merchant events",
+      "event replay"
+    ],
+    "related": [
+      "webhook"
+    ],
+    "short": "A keyset-paginated, replayable list of merchant events that a merchant can pull with a cursor.",
+    "ar": "تدفق الأحداث"
+  },
+  {
+    "slug": "blind-index",
+    "term": "Blind index",
+    "aliases": [
+      "blind index",
+      "HMAC index"
+    ],
+    "related": [
+      "secret",
+      "encryption"
+    ],
+    "short": "An HMAC of a normalised value stored beside encrypted data so exact-match search works without storing the plaintext.",
+    "ar": "فهرس أعمى"
+  },
+  {
+    "slug": "row-level-security",
+    "term": "Row-level security",
+    "aliases": [
+      "RLS",
+      "tenant isolation"
+    ],
+    "related": [
+      "merchant",
+      "secret"
+    ],
+    "short": "A PostgreSQL policy that filters rows by the bound tenant, so a query cannot read another merchant's record even with a copied id.",
+    "ar": "أمان مستوى الصف"
   }
 ]

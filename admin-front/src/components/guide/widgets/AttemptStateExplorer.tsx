@@ -64,7 +64,7 @@ export const AttemptStateExplorer = defineComponent({
                     </button>
                 </header>
                 <p class="guide-tool__warning">
-                    {L("Teaching model — the real engine in core-back is authoritative.", "نموذج تعليمي — المحرك الحقيقي في core-back هو المرجع.")}
+                    {L("Teaching model — the real engine in core-rs is authoritative.", "نموذج تعليمي — المحرك الحقيقي في core-rs هو المرجع.")}
                 </p>
                 {!data.value ? (
                     <p>{L("Loading teaching data…", "جارٍ تحميل البيانات التعليمية…")}</p>

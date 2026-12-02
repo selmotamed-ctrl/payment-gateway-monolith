@@ -48,6 +48,10 @@ pub mod codes {
     pub const MFA_RATE_LIMITED: &str = "MFA_RATE_LIMITED";
     pub const NO_DELIVERY_CHANNEL: &str = "NO_DELIVERY_CHANNEL";
     pub const NOT_A_SESSION: &str = "NOT_A_SESSION";
+    pub const REFRESH_TOKEN_INVALID: &str = "REFRESH_TOKEN_INVALID";
+    pub const REFRESH_TOKEN_REVOKED: &str = "REFRESH_TOKEN_REVOKED";
+    pub const REFRESH_TOKEN_REUSED: &str = "REFRESH_TOKEN_REUSED";
+    pub const REFRESH_DISABLED: &str = "REFRESH_DISABLED";
 }
 
 /// The `{code,message,details?}` body the core error handler renders.
@@ -165,6 +169,46 @@ impl AuthError {
             401,
             codes::AUTH_REQUIRED,
             "A bearer token is required for this endpoint",
+        )
+    }
+
+    /// `401 REFRESH_TOKEN_INVALID`: the presented refresh token is malformed or unknown.
+    #[must_use]
+    pub fn refresh_token_invalid() -> Self {
+        Self::new(
+            401,
+            codes::REFRESH_TOKEN_INVALID,
+            "The refresh token is invalid or expired",
+        )
+    }
+
+    /// `401 REFRESH_TOKEN_REVOKED`: the family was revoked (logout or device mismatch).
+    #[must_use]
+    pub fn refresh_token_revoked() -> Self {
+        Self::new(
+            401,
+            codes::REFRESH_TOKEN_REVOKED,
+            "The refresh session was revoked",
+        )
+    }
+
+    /// `401 REFRESH_TOKEN_REUSED`: a retired token was replayed; the whole family is revoked.
+    #[must_use]
+    pub fn refresh_token_reused() -> Self {
+        Self::new(
+            401,
+            codes::REFRESH_TOKEN_REUSED,
+            "A rotated refresh token was replayed; every session of this token family was revoked",
+        )
+    }
+
+    /// `503 REFRESH_DISABLED`: refresh rotation is not enabled on this deployment.
+    #[must_use]
+    pub fn refresh_disabled() -> Self {
+        Self::new(
+            503,
+            codes::REFRESH_DISABLED,
+            "Refresh tokens are not enabled on this deployment",
         )
     }
 

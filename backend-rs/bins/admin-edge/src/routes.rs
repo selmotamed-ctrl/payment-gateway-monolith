@@ -55,7 +55,7 @@ pub const G_KYB: Guard = rw(
 pub const G_GATEWAY: Guard = rw(&["gateway:read"], &["gateway:write", "gateway:test"], &[]);
 pub const G_MERCHANT: Guard = rw(&["merchant:read"], &["merchant:write"], &[]);
 pub const G_MERCHANT_KYB: Guard = rw(
-    &["merchant:read", "kyb:read"],
+    &["merchant:read", "kyb:read", "kyb:write"],
     &["kyb:write", "merchant:write"],
     &[],
 );
@@ -103,12 +103,22 @@ pub const G_AUDIT_EXPORT: Guard = rw(
         "merchant:read",
         "kyb:read",
         "compliance:read",
+        "aml:read",
+        "approval:read",
+        "attempt:read",
+        "cashout:read",
+        "dispute:read",
+        "gateway:read",
+        "gateway:write",
+        "reconciliation:read",
         "user:read",
         "report:review",
         "report:approve",
         "report_engine:run",
         "report_engine:author",
         "system:storage:read",
+        "system:storage:admin",
+        "system:storage:legal-hold",
         "case:read",
         "operator:read",
         "finance:read",
@@ -122,6 +132,12 @@ pub const G_OBJECT_STORAGE: Guard = rw(
         "system:storage:legal-hold",
     ],
     &["system:storage:admin", "system:storage:legal-hold"],
+    &[],
+);
+/// Placing or lifting a legal hold needs the dedicated authority, even for a storage admin.
+pub const G_OBJECT_STORAGE_LEGAL_HOLD: Guard = rw(
+    &["system:storage:legal-hold"],
+    &["system:storage:legal-hold"],
     &[],
 );
 pub const G_BACKUPS_READ: Guard = rw(&["security:read", "gateway:read"], &["security:write"], &[]);
@@ -170,6 +186,8 @@ pub const G_VELOCITY: Guard = rw(
     &[],
 );
 pub const G_FINANCE: Guard = rw(&["finance:read"], &["finance:write"], &[]);
+/// Staff inquiries that only read finance data but are POSTed (no state change).
+pub const G_FINANCE_READ: Guard = rw(&["finance:read"], &["finance:read"], &[]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Local {
@@ -355,6 +373,17 @@ fn auth_routes(routes: &mut Vec<Route>) {
             .core("/internal/admin/auth/password/reset"),
     );
     routes.push(get("/auth/me", Guard::None).core("/internal/admin/auth/me"));
+    routes.push(
+        post("/auth/refresh", Guard::None)
+            .body(schemas::auth_refresh())
+            .core("/internal/admin/auth/refresh")
+            .relay(),
+    );
+    routes.push(
+        post("/auth/change-password", Guard::None)
+            .body(schemas::auth_change_password())
+            .core("/internal/admin/auth/change-password"),
+    );
 }
 
 fn protected_routes(routes: &mut Vec<Route>) {
@@ -387,21 +416,30 @@ fn evolution_passthrough_schema() -> Schema {
 }
 
 fn evolution(routes: &mut Vec<Route>) {
+    let g_evo_settings = rw(
+        &["settings:read", "system:read", "ops:read"],
+        &["settings:write"],
+        &[],
+    );
     let g_ops = rw(
         &["settings:read", "system:read", "ops:read", "security:read"],
         &["settings:write", "system:write"],
         &[],
     );
     let g_sandbox = rw(
-        &["settings:read", "system:read", "sandbox:read"],
+        &["settings:read", "system:read", "ops:read", "sandbox:read"],
         &["settings:write", "system:write", "sandbox:write"],
         &[],
     );
-    routes.push(get("/config/v1/definitions", G_SETTINGS));
-    routes.push(get("/config/v1/values", G_SETTINGS).query(evolution_passthrough_schema()));
-    routes.push(put("/config/v1/values", G_SETTINGS).body(evolution_passthrough_schema()));
-    routes.push(get("/config/v1/history", G_SETTINGS).query(evolution_passthrough_schema()));
-    routes.push(post("/config/v1/rollback", G_SETTINGS).body(evolution_passthrough_schema()));
+    routes.push(get("/config/v1/definitions", g_evo_settings));
+    routes.push(get("/config/v1/values", g_evo_settings).query(evolution_passthrough_schema()));
+    routes.push(
+        put("/config/v1/values", g_evo_settings)
+            .body(evolution_passthrough_schema())
+            .relay(),
+    );
+    routes.push(get("/config/v1/history", g_evo_settings).query(evolution_passthrough_schema()));
+    routes.push(post("/config/v1/rollback", g_evo_settings).body(evolution_passthrough_schema()));
     routes.push(get("/workers/v1", g_ops));
     routes.push(
         put("/workers/v1/:name", g_ops)
@@ -414,20 +452,21 @@ fn evolution(routes: &mut Vec<Route>) {
             .relay(),
     );
     routes.push(get("/operations/metrics", g_ops));
-    routes.push(get("/feature-flags", G_SETTINGS).query(evolution_passthrough_schema()));
+    routes.push(get("/feature-flags", g_evo_settings).query(evolution_passthrough_schema()));
     routes.push(
-        put("/feature-flags/:key", G_SETTINGS)
+        put("/feature-flags/:key", g_evo_settings)
             .params(
                 crate::schema::object()
                     .req("key", crate::schema::trimmed(1, 120))
                     .build(),
             )
-            .body(evolution_passthrough_schema()),
+            .body(evolution_passthrough_schema())
+            .relay(),
     );
-    routes.push(get("/policies/v1", G_SETTINGS));
-    routes.push(post("/policies/v1/calendar", G_SETTINGS).body(evolution_passthrough_schema()));
+    routes.push(get("/policies/v1", g_evo_settings));
+    routes.push(post("/policies/v1/calendar", g_evo_settings).body(evolution_passthrough_schema()));
     routes.push(
-        put("/policies/v1/retry/:name", G_SETTINGS)
+        put("/policies/v1/retry/:name", g_evo_settings)
             .params(
                 crate::schema::object()
                     .req("name", crate::schema::trimmed(1, 120))
@@ -815,6 +854,22 @@ fn transactions_and_approvals(routes: &mut Vec<Route>) {
             .params(schemas::approval_id_params())
             .body(schemas::approval_extend_emergency()),
     );
+    routes.push(
+        post("/approvals/:id/withdraw", Guard::Session)
+            .params(schemas::approval_id_params())
+            .body(schemas::approval_withdraw()),
+    );
+    // Staff `SETTLEMENT_FETCH` inquiry (`E-F07`); the payer checkout edge must never expose it.
+    routes.push(
+        post(
+            "/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch",
+            G_FINANCE_READ,
+        )
+        .params(schemas::checkout_attempt_params())
+        .body(schemas::settlement_fetch())
+        .core("/internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch")
+        .map(contract::to_core_settlement_fetch),
+    );
 }
 
 fn aml(routes: &mut Vec<Route>) {
@@ -1176,6 +1231,11 @@ fn gateways(routes: &mut Vec<Route>) {
     routes.push(get("/gateways/:id/health", G_GATEWAY).params(schemas::gateway_id_params()));
     routes.push(get("/gateways/:id/versions", G_GATEWAY).params(schemas::gateway_id_params()));
     routes.push(
+        get("/gateways/:id/wire-logs", G_GATEWAY)
+            .params(schemas::gateway_id_params())
+            .query(evolution_passthrough_schema()),
+    );
+    routes.push(
         post("/gateways/:id/versions", G_GATEWAY)
             .params(schemas::gateway_id_params())
             .body(schemas::version_create())
@@ -1382,12 +1442,14 @@ fn rails(routes: &mut Vec<Route>) {
     routes.push(
         post("/routes/:id/health/override", G_GATEWAY)
             .params(schemas::rail_id_params())
-            .body(schemas::route_health_override()),
+            .body(schemas::route_health_override())
+            .relay(),
     );
     routes.push(
         post("/routes/:id/health/override/clear", G_GATEWAY)
             .params(schemas::rail_id_params())
-            .body(schemas::route_health_clear()),
+            .body(schemas::route_health_clear())
+            .relay(),
     );
 
     // assets (gateway guard)
@@ -1700,16 +1762,22 @@ fn object_storage(routes: &mut Vec<Route>) {
             .params(schemas::object_storage_object_params()),
     );
     routes.push(
-        post("/object-storage/objects/:id/legal-hold", G_OBJECT_STORAGE)
-            .params(schemas::object_storage_object_params())
-            .body(schemas::object_storage_legal_hold())
-            .relay(),
+        post(
+            "/object-storage/objects/:id/legal-hold",
+            G_OBJECT_STORAGE_LEGAL_HOLD,
+        )
+        .params(schemas::object_storage_object_params())
+        .body(schemas::object_storage_legal_hold())
+        .relay(),
     );
     routes.push(
-        delete("/object-storage/objects/:id/legal-hold", G_OBJECT_STORAGE)
-            .params(schemas::object_storage_object_params())
-            .body(schemas::object_storage_legal_hold())
-            .relay(),
+        delete(
+            "/object-storage/objects/:id/legal-hold",
+            G_OBJECT_STORAGE_LEGAL_HOLD,
+        )
+        .params(schemas::object_storage_object_params())
+        .body(schemas::object_storage_legal_hold())
+        .relay(),
     );
     routes.push(
         post("/object-storage/maintenance/:job", G_OBJECT_STORAGE_ADMIN)
@@ -1841,7 +1909,8 @@ fn report_engine(routes: &mut Vec<Route>) {
             G_REPORT_ENGINE,
         )
         .params(schemas::report_engine_id_params())
-        .body(schemas::report_override_body()),
+        .body(schemas::report_override_body())
+        .relay(),
     );
     routes.push(
         get("/report-engine/catalog", G_REPORT_ENGINE).query(
@@ -2103,6 +2172,12 @@ fn finance(routes: &mut Vec<Route>) {
             .map(contract::to_core_adjustment_create)
             .status(201),
     );
+    routes.push(
+        post("/adjustments/:id/reverse", G_ADJUSTMENTS)
+            .params(schemas::finance_id_params())
+            .body(schemas::adjustment_reverse())
+            .status(201),
+    );
     routes.push(get("/cashouts", G_CASHOUTS).query(schemas::list_query()));
     routes.push(get("/cashouts/export", G_CASHOUTS).query(schemas::gateway_export_query()));
     routes.push(get("/cashouts/summary", G_CASHOUTS).query(schemas::list_query()));
@@ -2120,7 +2195,8 @@ fn finance(routes: &mut Vec<Route>) {
         post("/commission-profiles", G_COMMISSION)
             .body(schemas::commission_profile_create())
             .map(contract::to_core_commission_profile_create)
-            .status(201),
+            .status(201)
+            .relay(),
     );
     routes.push(
         get("/commission-profiles/:id/history", G_COMMISSION).params(schemas::finance_id_params()),
@@ -2145,7 +2221,8 @@ fn finance(routes: &mut Vec<Route>) {
         post("/velocity-rules", G_VELOCITY)
             .body(schemas::velocity_rule_create())
             .map(contract::to_core_velocity_rule_create)
-            .status(201),
+            .status(201)
+            .relay(),
     );
     routes.push(get("/finance/profitability", G_FINANCE).query(schemas::finance_period_query()));
     routes.push(
@@ -2317,15 +2394,16 @@ mod tests {
         let routes = table();
         // 420 inventory rows (`/health`, 10 auth and 409 protected; two auth rows are the limiter
         // registrations for `/login` and `/mfa`). Five protected routes are multipart
-        // (`uploads()`), so the JSON table is 8 auth + 404 forwarding/raw/local + 15 Evolution
-        // routes = 427.
-        assert_eq!(routes.len(), 427, "route count");
+        // (`uploads()`), so the JSON table is the auth routes + forwarding/raw/local routes + the
+        // Evolution routes. `POST /auth/refresh` and the staff settlement-fetch route are
+        // post-inventory additions.
+        assert_eq!(routes.len(), 433, "route count");
         assert_eq!(
             routes
                 .iter()
                 .filter(|route| route.pattern.starts_with("/auth/"))
                 .count(),
-            8
+            10
         );
         let count = |prefix: &str| {
             routes
@@ -2344,18 +2422,19 @@ mod tests {
             ("/access-tokens", 2),
             ("/aml", 82), // 83 inventory, the evidence multipart upload is separate
             ("/applications", 5),
-            ("/approvals", 9),
+            ("/approvals", 10),
             ("/assets", 5), // 6 inventory, the multipart upload is separate
             ("/audit", 1),
             ("/audit-logs", 5),
             ("/credential-sets", 6),
+            ("/checkout", 1),
             ("/disputes", 10), // 11 inventory, the attachment upload is separate
-            ("/adjustments", 6),
+            ("/adjustments", 7),
             ("/cashouts", 6),
             ("/commission-profiles", 5),
             ("/velocity-rules", 5),
             ("/finance", 18),
-            ("/gateways", 14),
+            ("/gateways", 15),
             ("/gateway-versions", 13),
             ("/join-requests", 18), // 19 inventory, the KYB upload is separate
             ("/kyb-documents", 9),
@@ -2416,8 +2495,11 @@ mod tests {
     #[test]
     fn every_core_path_stays_in_the_admin_channel() {
         for route in table() {
+            // The admin edge reaches the admin channel (and the sandbox control channel mounted
+            // there). No route may escape to the merchant or checkout channels.
             assert!(
-                route.core.starts_with("/internal/admin/"),
+                route.core.starts_with("/internal/admin/")
+                    || route.core.starts_with("/internal/sandbox/"),
                 "{} {} -> {}",
                 route.method,
                 route.pattern,
@@ -2448,6 +2530,15 @@ mod tests {
             ("PUT", "/policies/v1/retry/:name"),
             ("GET", "/sandbox/sync"),
             ("POST", "/sandbox/sync"),
+            ("POST", "/auth/change-password"),
+            ("POST", "/auth/refresh"),
+            (
+                "POST",
+                "/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch",
+            ),
+            ("POST", "/approvals/:id/withdraw"),
+            ("POST", "/adjustments/:id/reverse"),
+            ("GET", "/gateways/:id/wire-logs"),
         ];
         let raw = include_str!("../../../tests/golden-vectors/route-inventory/edge-routes.json");
         let inventory: Vec<serde_json::Value> =

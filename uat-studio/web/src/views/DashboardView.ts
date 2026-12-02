@@ -43,9 +43,9 @@ export function renderDashboardView(params: DashboardViewParams): string {
   const ringOffset = ringCircumference * (1 - stats.stepPercent / 100);
 
   const stackPillCls =
-    run.stackProfile === "RUST"
+    run.stackProfile === "RELEASE"
       ? "pill-rust"
-      : run.stackProfile === "HYBRID"
+      : run.stackProfile === "STAGING"
         ? "pill-warn"
         : "pill-accent";
 
@@ -69,16 +69,21 @@ export function renderDashboardView(params: DashboardViewParams): string {
         if (v === "PASSED") actPassed += 1;
         if (v === "PASSED" || v === "RUST_501_EXPECTED" || v === "SKIPPED") actDone += 1;
         if (v === "FAILED") actFailed += 1;
-        if (step.rustParity.status === "RUST_501_DEFERRED") has501 = true;
+        if (
+          step.rustParity.status === "RUST_501_DEFERRED" ||
+          step.rustParity.deviationIds?.includes("RUST-501-SERVER-PDF")
+        ) {
+          has501 = true;
+        }
         if (step.rustParity.status === "KNOWN_DEVIATION") hasDev = true;
       }
       const total = act.steps.length;
       const pct = total > 0 ? Math.round((actDone / total) * 100) : 0;
       const rustTag = has501
-        ? `<span class="pill pill-rust">Has Rust 501</span>`
+        ? `<span class="pill pill-rust">Has 501 Boundary</span>`
         : hasDev
-          ? `<span class="pill pill-warn">Deviation</span>`
-          : `<span class="pill pill-pass">Rust Exact</span>`;
+          ? `<span class="pill pill-warn">Accepted Note</span>`
+          : `<span class="pill pill-pass">Exact</span>`;
 
       const firstStepId = act.steps[0]?.id ?? "";
 
@@ -229,6 +234,7 @@ export function renderDashboardView(params: DashboardViewParams): string {
             ${run.environmentLabel ? `<span class="pill pill-muted">${esc(run.environmentLabel)}</span>` : ""}
             <span class="pill pill-muted">Tester: ${esc(run.testerName)}</span>
             <span class="pill pill-muted mono">${catalog.summary.totalActs} Acts · ${stats.totalSteps} Steps · ${stats.totalChecks} Checks</span>
+            <span class="pill pill-muted mono">${catalog.summary.totalRoutes} Routes · ${catalog.summary.totalDataActions} Data Actions · ${catalog.summary.totalEvolutionFeatures} Evolution</span>
           </div>
           <h1 class="hero-title">${esc(run.name)}</h1>
           <div class="hero-meta">
@@ -263,7 +269,7 @@ export function renderDashboardView(params: DashboardViewParams): string {
             <span class="pill pill-accent">In Progress: ${stats.inProgress}</span>
             <span class="pill pill-fail">Failed: ${stats.failed}</span>
             <span class="pill pill-warn">Blocked: ${stats.blocked}</span>
-            <span class="pill pill-rust">Rust 501: ${stats.rust501}</span>
+            <span class="pill pill-rust">501 Boundary: ${stats.rust501}</span>
             <span class="pill pill-muted">Skipped: ${stats.skipped}</span>
             <span class="pill pill-muted">Remaining: ${stats.notStarted}</span>
           </div>
@@ -326,12 +332,12 @@ export function renderDashboardView(params: DashboardViewParams): string {
         ${healthGridHtml}
       </section>
 
-      <!-- 16-Act Story Roadmap Grid -->
+      <!-- 17-Act Story Roadmap Grid -->
       <section class="card">
         <div class="section-head">
           <div>
             <h2 class="section-title">${esc(t(locale, "storyRoadmap"))}</h2>
-            <p class="section-sub">Follow Al-Noor Tech & Operations through every payment rail, governance approval, ledger invariant, worker loop, and Rust/ntex parity check.</p>
+            <p class="section-sub">Follow Al-Noor Tech & Operations through every payment rail, governance approval, ledger invariant, worker loop, and Rust/ntex service check.</p>
           </div>
           <button class="btn btn-sm" data-action="switch-view" data-view="coverage">Explore Coverage Matrix →</button>
         </div>

@@ -42,6 +42,7 @@ export const urlsMap = {
     posTerminals: "v1/merchant/pos/terminals",
     posTerminalDetail: (id: string) => `v1/merchant/pos/terminals/${id}`,
     posScreens: (id: string) => `v1/merchant/pos/terminals/${id}/screens`,
+    posScreenCancel: (code: string) => `v1/merchant/pos/screens/${encodeURIComponent(code)}/cancel`,
     // Opened with fetch() (not axios), so it must be an absolute path under the API base.
     posScreenStream: (code: string) => `${getBaseUrl()}/v1/merchant/pos/screens/${encodeURIComponent(code)}/stream`,
 
@@ -102,15 +103,11 @@ export const urlsMap = {
     reportEngineStudioClone: (code: string) => `v1/merchant/report-engine/studio/templates/${encodeURIComponent(code)}/clone`,
 
     statsOverview: "v1/merchant/stats/overview",
-    statsMetric: "v1/merchant/stats/metrics/:mk",
 
     externalCreateLink: "v1/external/links",
     externalGetLink: (key: string) => `v1/external/links/${key}`,
     externalCancelLink: (key: string) => `v1/external/links/${key}/cancel`,
     externalGetPayment: (reference: string) => `v1/external/payments/${reference}`,
-
-    branchListAll: "v1/merchant/reference/branches",
-    currenciesList: "v1/merchant/reference/currencies",
 } as const;
 
 export type UrlsMap = typeof urlsMap;

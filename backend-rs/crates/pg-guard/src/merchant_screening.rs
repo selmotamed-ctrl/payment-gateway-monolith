@@ -124,10 +124,18 @@ impl<'a> MerchantScreeningService<'a> {
                 identifier: spec.identifier.clone(),
                 aliases: spec.aliases.clone(),
             });
-            let result = match self.screening.screen_local(&subject) {
+            let raw_result = match self.screening.screen_local(&subject) {
                 Ok(result) => result,
                 Err(message) => ScreeningResult::error(&self.screening.code(), message),
             };
+            let result = filter_suppressed_matches(
+                conn,
+                spec.subject_type.as_str(),
+                &spec.subject_id.to_string(),
+                now.date(),
+                raw_result,
+            )
+            .await?;
             let outcome = persist_outcome(
                 conn,
                 spec.subject_type,
@@ -489,6 +497,56 @@ impl<'a> MerchantScreeningService<'a> {
             report,
         })
     }
+}
+
+async fn filter_suppressed_matches(
+    conn: &mut PgConnection,
+    subject_type: &str,
+    subject_id: &str,
+    today: chrono::NaiveDate,
+    mut result: ScreeningResult,
+) -> Result<ScreeningResult, GuardError> {
+    if result.matches.is_empty() {
+        return Ok(result);
+    }
+    let rows = sqlx::query(
+        "SELECT DISTINCT m.list_type::text AS list_type, m.list_entry_ref
+           FROM aml_screening_matches m
+           JOIN aml_screenings s ON s.id = m.screening_id
+          WHERE s.subject_type::text = $1
+            AND s.subject_id = $2
+            AND m.disposition = 'FALSE_POSITIVE'::\"AmlMatchDisposition\"
+            AND m.suppress_future = true
+            AND (m.suppress_until IS NULL OR m.suppress_until >= $3)",
+    )
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(today)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(GuardError::from)?;
+    if rows.is_empty() {
+        return Ok(result);
+    }
+    let suppressed: std::collections::BTreeSet<(String, String)> = rows
+        .into_iter()
+        .filter_map(|r| {
+            Some((
+                r.try_get::<String, _>("list_type").ok()?,
+                r.try_get::<String, _>("list_entry_ref").ok()?,
+            ))
+        })
+        .collect();
+    result.matches.retain(|m| {
+        !suppressed.contains(&(m.list_type.as_str().to_owned(), m.list_entry_ref.clone()))
+    });
+    if result.matches.is_empty() {
+        result.result = ScreeningResultCode::Clear;
+        result.highest_score = None;
+    } else {
+        result.highest_score = result.matches.iter().map(|m| m.score).max();
+    }
+    Ok(result)
 }
 
 /// `persistOutcome`: the `aml_screenings` row and its match rows.

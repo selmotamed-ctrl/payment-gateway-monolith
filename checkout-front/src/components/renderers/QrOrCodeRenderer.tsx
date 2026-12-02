@@ -1,5 +1,5 @@
 import { dc } from "@/utils/dc";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import {PgAlert, PgSpinner} from "@pg/ui";
 import QRCode from "qrcode";
@@ -19,10 +19,22 @@ export const QrOrCodeRenderer = dc(
         const qrDataUrl = ref<string | null>(null);
         const qrError = ref<string | null>(null);
 
+        // The core sends `qr_payload` when the gateway produced one; a deep link
+        // or the pay code is a safe scannable fallback for providers that only
+        // return a reference.
+        const qrValue = computed(
+            () => props.action.qr_payload || props.action.deep_link_url || props.action.pay_code || "",
+        );
+
         const build = async () => {
             qrError.value = null;
+            if (!qrValue.value) {
+                qrDataUrl.value = null;
+                qrError.value = t("QR code is not available");
+                return;
+            }
             try {
-                qrDataUrl.value = await QRCode.toDataURL(props.action.qr_payload ?? "", {
+                qrDataUrl.value = await QRCode.toDataURL(qrValue.value, {
                     width: 260,
                     margin: 2,
                     errorCorrectionLevel: "M",
@@ -34,7 +46,7 @@ export const QrOrCodeRenderer = dc(
         };
 
         watch(
-            () => props.action.qr_payload,
+            () => qrValue.value,
             () => {
                 void build();
             },
@@ -71,7 +83,7 @@ export const QrOrCodeRenderer = dc(
                         <img src={qrDataUrl.value} alt="qr" width={"240px"} height={"240px"} />
                     </div>
                 ) : (
-                    <PgSpinner indeterminate size={40} color="primary" />
+                    !qrError.value && <PgSpinner indeterminate size={40} color="primary" />
                 )}
 
                 {props.action.pay_code && (

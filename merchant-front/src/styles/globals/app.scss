@@ -881,3 +881,10 @@ html[dir="rtl"] .pg-nav__section {
     max-width: 760px;
     margin-inline: auto;
 }
+
+/* A QR code must stay on a light, high-contrast canvas in every theme so cameras can read it. */
+.pos-qr {
+    display: block;
+    border-radius: 8px;
+    background: #ffffff;
+}

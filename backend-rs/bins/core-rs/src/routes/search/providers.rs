@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use chrono::{DateTime, Utc};
 use pg_search::{MatchSignals, SearchCandidate, SearchHit, SearchType};
 use rust_decimal::RoundingStrategy;
@@ -206,6 +208,8 @@ pub fn scoped_status(provider: SearchType, status: Option<&str>) -> Option<Strin
     allowed.contains(&value).then(|| value.to_owned())
 }
 
+static ARABIC_FTS_ENABLED: AtomicBool = AtomicBool::new(true);
+
 fn or_like(builder: &mut QueryBuilder<Postgres>, first: &mut bool, column: &str, value: &str) {
     if *first {
         *first = false;
@@ -213,9 +217,10 @@ fn or_like(builder: &mut QueryBuilder<Postgres>, first: &mut bool, column: &str,
         builder.push(" OR ");
     }
     let arabic_normalized = pg_search::fts::normalize_arabic_fts(value);
-    if value
-        .chars()
-        .any(|ch| ('\u{0600}'..='\u{06FF}').contains(&ch))
+    if ARABIC_FTS_ENABLED.load(Ordering::Relaxed)
+        && value
+            .chars()
+            .any(|ch| ('\u{0600}'..='\u{06FF}').contains(&ch))
         && !arabic_normalized.is_empty()
     {
         builder
@@ -316,7 +321,14 @@ pub async fn run(
     parsed: &pg_search::ParsedSearchQuery,
     actor: Actor<'_>,
     take: i64,
+    plane: &str,
 ) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    if let Ok(enabled) =
+        crate::routes::admin_evolution::feature_flag_enabled(pool, "arabic_fts_search", plane, None)
+            .await
+    {
+        ARABIC_FTS_ENABLED.store(enabled, Ordering::Relaxed);
+    }
     match provider {
         SearchType::Merchant => merchants(pool, parsed, actor, take).await,
         SearchType::PaymentAttempt => payment_attempts(pool, parsed, take).await,

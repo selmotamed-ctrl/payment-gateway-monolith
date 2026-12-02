@@ -13,6 +13,7 @@
 
 mod credentials;
 mod dotenv;
+pub mod env;
 pub mod flags;
 mod object_storage;
 pub mod policies;
@@ -34,7 +35,10 @@ pub use registry::{
 pub use sandbox_sync::{
     plan_sandbox_sync, SandboxSyncPlan, SANDBOX_SYNC_FORBIDDEN_TABLES, SANDBOX_SYNC_SAFE_TABLES,
 };
-pub use workers::{WorkerControl, WorkerHealthSnapshot, MONEY_CRITICAL_WORKERS};
+pub use workers::{
+    canonical_worker_control_name, WorkerControl, WorkerHealthSnapshot,
+    LEGACY_MONEY_CRITICAL_ALIASES, MONEY_CRITICAL_WORKERS,
+};
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -22,7 +22,9 @@ use pg_flow_engine::engine::{RailEngine, RailEngineOptions};
 use pg_flow_engine::ports::{Attempt, FlowStore, ReconciliationScheduler, ReportingEvaluator};
 use pg_flow_engine::step::{StepExecutor, StepExecutorOptions};
 use pg_http::ApiError;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::worker_ports::refund_scheduler::PgRefundInquiryScheduler;
 use crate::worker_ports::reporting_evaluator::PgReportingEvaluator;
@@ -203,6 +205,7 @@ impl CheckoutPorts {
                 default_timeout_ms: 30_000,
                 egress_policy: None,
                 resolver: None,
+                sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
             });
         Ok(RailEngine::new(RailEngineOptions {
             store: self.store.clone(),
@@ -233,4 +236,59 @@ fn truthy(value: &str) -> bool {
         value.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     )
+}
+
+/// Persist the hydration snapshot of one attempt (`client_action`, `public_outputs` and the
+/// normalized rail metadata) in one upsert.
+///
+/// The engine's state write and this snapshot are two statements: the flow store owns the attempt
+/// transaction (and the caller may already have finalized the payment), so the snapshot is written
+/// immediately after the engine returns and is deliberately **best effort**. A telemetry failure
+/// must never turn a committed payment into a `500`; callers log the error. `payment_attempts`
+/// keeps the canonical `public_outputs` for hydration, while this row carries the same values next
+/// to `client_action` and `rail_metadata` for replay/audit.
+pub(crate) async fn persist_attempt_details(
+    pool: &PgPool,
+    attempt_id: Uuid,
+    attempt: &Attempt,
+    client_action: Option<&Value>,
+    public_outputs: &Map<String, Value>,
+) -> Result<(), sqlx::Error> {
+    let rail_metadata = json!({
+        "gatewayId": attempt.gateway_id,
+        "gatewayVersionId": attempt.gateway_version_id,
+        "routeId": attempt.route_id,
+        "railId": attempt.rail_id,
+        "credentialSetId": attempt.credential_set_id,
+        "walletId": attempt.wallet_id,
+        "subMode": attempt.sub_mode,
+        "env": attempt.env.as_str(),
+        "ownershipMode": attempt.ownership_mode.as_str(),
+        "feeBearer": match attempt.fee_bearer {
+            pg_flow_engine::ports::FeeBearer::MerchantAbsorbs => "MERCHANT_ABSORBS",
+            pg_flow_engine::ports::FeeBearer::PayerSurcharge => "PAYER_SURCHARGE",
+            pg_flow_engine::ports::FeeBearer::Split => "SPLIT",
+        },
+        "currency": attempt.currency,
+        "reference": attempt.reference,
+    });
+    let client_action = client_action.cloned().unwrap_or(Value::Null);
+    let public_outputs = Value::Object(public_outputs.clone());
+    sqlx::query(
+        "INSERT INTO payment_attempt_details
+             (attempt_id, client_action, public_outputs, rail_metadata)
+         VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb)
+         ON CONFLICT (attempt_id) DO UPDATE
+           SET client_action = EXCLUDED.client_action,
+               public_outputs = EXCLUDED.public_outputs,
+               rail_metadata = EXCLUDED.rail_metadata,
+               updated_at = now()",
+    )
+    .bind(attempt_id)
+    .bind(client_action)
+    .bind(public_outputs)
+    .bind(rail_metadata)
+    .execute(pool)
+    .await
+    .map(|_| ())
 }

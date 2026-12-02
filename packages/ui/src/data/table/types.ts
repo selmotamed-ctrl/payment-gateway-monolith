@@ -286,6 +286,11 @@ export type BaseTableProps<T> = {
     headers: TableHeader<T>[];
     /** When set, the table fetches, filters and sorts on the server. */
     server?: import("./filters").TableServerConfig;
+    /**
+     * Set to `false` for an embedded table that owns its in-memory rows even when its route has a
+     * registered server table (e.g. the workers/sandbox panels inside Jobs & Outbox).
+     */
+    serverMode?: boolean;
     rowTone?: (row: T) => import("./filters").StatusTone;
 };
 

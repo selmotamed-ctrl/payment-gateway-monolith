@@ -44,6 +44,66 @@
 #![forbid(unsafe_code)]
 
 mod academy;
+
+/// Evaluate one runtime feature flag through the shared `pg-config` evaluator.
+///
+/// The checkout paths that gate on a flag (`sse_ring_buffer_v2`, `async_inbound_v2`) must agree on
+/// the rollout semantics (plane allow-list, merchant allow/deny, percentage window). Reading the
+/// bare `enabled` column, as this module used to do, silently ignored every rule. The flag row is
+/// optional: `default` is the documented behaviour when the row is missing or its `rules_json` is
+/// unreadable.
+pub(super) async fn feature_enabled(
+    pool: &PgPool,
+    key: &str,
+    plane: &str,
+    merchant_id: Option<&str>,
+    default: bool,
+) -> bool {
+    let row = sqlx::query(
+        "SELECT key, COALESCE(description, '') AS description, enabled,
+                COALESCE(rules_json, '{}'::jsonb) AS rules_json, version
+           FROM feature_flags
+          WHERE key = $1
+          LIMIT 1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(%error, flag = key, "feature flag read failed; using the default");
+            return default;
+        }
+    };
+    let Some(row) = row else {
+        return default;
+    };
+    let rules: pg_config::FlagRules = row
+        .try_get::<Value, _>("rules_json")
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let flag = pg_config::FeatureFlag {
+        key: row
+            .try_get::<String, _>("key")
+            .unwrap_or_else(|_| key.to_owned()),
+        description: row.try_get::<String, _>("description").unwrap_or_default(),
+        enabled: row.try_get::<bool, _>("enabled").unwrap_or(default),
+        rules,
+        version: row.try_get::<i32, _>("version").unwrap_or(1),
+    };
+    pg_config::evaluate_flag(&flag, plane, merchant_id, Utc::now()).enabled
+}
+
+/// `true` when this process serves the Sandbox execution plane (`EXECUTION_PLANE=SANDBOX`). Every
+/// outbound gateway HTTP step is then pinned to scoped Fake Rails hosts (F3 sandbox pinning).
+pub(crate) fn sandbox_plane_pinned() -> bool {
+    matches!(
+        pg_domain_auth::ExecutionPlane::parse(std::env::var("EXECUTION_PLANE").ok().as_deref()),
+        Some(pg_domain_auth::ExecutionPlane::Sandbox)
+    )
+}
 mod confirm_writes;
 mod fake_rails;
 pub(crate) mod inbound_writes;
@@ -54,7 +114,7 @@ pub mod service;
 mod sse;
 mod visible_rails;
 
-use chrono::{NaiveDateTime, SecondsFormat};
+use chrono::{NaiveDateTime, SecondsFormat, Utc};
 use ntex::web::types::Payload;
 use ntex::web::{HttpRequest, HttpResponse};
 use pg_domain_auth::Principal;
@@ -372,6 +432,8 @@ pub(super) struct LoadedAttempt {
     pub expires_at: NaiveDateTime,
     pub otp_attempts: i32,
     pub provider_reference: Option<String>,
+    pub client_action: Option<Value>,
+    pub public_outputs: Option<Value>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
@@ -387,9 +449,11 @@ pub(super) async fn load_attempt(
             "SELECT pa.id, pa.reference, pa.status::text AS status, pa.substatus,
                         pa.total_charged_amount, pa.currency::text AS currency,
                         pa.fee_bearer::text AS fee_bearer, pa.expires_at, pa.otp_attempts,
-                        pa.provider_reference, pa.created_at, pa.updated_at
+                        pa.provider_reference, pa.public_outputs, pad.client_action,
+                        pa.created_at, pa.updated_at
                    FROM payment_attempts pa
                    JOIN payment_links pl ON pl.id = pa.link_id
+              LEFT JOIN payment_attempt_details pad ON pad.attempt_id = pa.id
                   WHERE pa.id = $1 AND pl.key = $2",
         )
         .bind(id)
@@ -429,6 +493,8 @@ pub(super) async fn load_attempt(
         expires_at: get_naive(&row, "expires_at")?,
         otp_attempts: get_i32(&row, "otp_attempts")?,
         provider_reference: get_opt_string(&row, "provider_reference")?,
+        client_action: get_opt_json(&row, "client_action")?,
+        public_outputs: get_opt_json(&row, "public_outputs")?,
         created_at: get_naive(&row, "created_at")?,
         updated_at: get_naive(&row, "updated_at")?,
     })
@@ -491,8 +557,8 @@ fn logs_handler<'a>(
             "expiresAt": iso_naive(attempt.expires_at),
             "otpAttempts": attempt.otp_attempts,
             "providerReference": attempt.provider_reference,
-            "clientAction": null,
-            "publicOutputs": {},
+            "clientAction": attempt.client_action.unwrap_or(Value::Null),
+            "publicOutputs": attempt.public_outputs.unwrap_or_else(|| json!({})),
             "createdAt": iso_naive(attempt.created_at),
             "updatedAt": iso_naive(attempt.updated_at),
         }))
@@ -519,10 +585,22 @@ fn status_handler<'a>(
             Ok(attempt) => attempt,
             Err(error) => return http::error_response(request, error),
         };
-        let last_event_id = request
-            .headers()
-            .get("last-event-id")
-            .and_then(|v| v.to_str().ok());
+        let ring_buffer_enabled = feature_enabled(
+            &state.pools.main,
+            "sse_ring_buffer_v2",
+            state.config.execution_plane.as_str(),
+            None,
+            true,
+        )
+        .await;
+        let last_event_id = if ring_buffer_enabled {
+            request
+                .headers()
+                .get("last-event-id")
+                .and_then(|v| v.to_str().ok())
+        } else {
+            None
+        };
         let stream = sse::open_with_replay(
             state.pools.main.clone(),
             attempt.id,

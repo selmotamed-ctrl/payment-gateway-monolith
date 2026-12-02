@@ -71,7 +71,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
     .await
     .map_err(common::database_error)?;
     let setting = sqlx::query(
-        "SELECT amount_scale, amount_precision, amount_rounding
+        "SELECT amount_scale, amount_precision, amount_rounding, otp_resend_max_attempts
            FROM gateway_settings
           WHERE gateway_version_id = $1",
     )
@@ -870,13 +870,14 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
         }
     }
 
-    let (scale, precision, rounding) = match &setting {
+    let (scale, precision, rounding, otp_resend_max_attempts) = match &setting {
         Some(row) => (
             col_i32(row, "amount_scale")?,
             col_i32(row, "amount_precision")?,
             col_text(row, "amount_rounding")?,
+            col_i32(row, "otp_resend_max_attempts")?,
         ),
-        None => (1, 3, "NONE".to_owned()),
+        None => (1, 3, "NONE".to_owned(), 3),
     };
     let cost_value = |key: &str| {
         cost_model
@@ -951,6 +952,7 @@ async fn version_detail(state: &AppState, request: &HttpRequest) -> Result<Value
                 ("currency", Value::String("LYD".to_owned())),
             ]),
         ),
+        ("otpResendMaxAttempts", Value::from(otp_resend_max_attempts)),
         (
             "costModel",
             object(vec![

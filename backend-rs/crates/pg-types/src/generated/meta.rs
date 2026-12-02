@@ -1301,7 +1301,7 @@ pub const TABLES: &[TableMeta] = &[
         id_column: "attempt_id",
         id_kind: IdKind::UuidV7,
         updated_at_column: Some("updated_at"),
-        json_nullable_columns: &[],
+        json_nullable_columns: &["client_action", "public_outputs", "rail_metadata"],
         default_now_columns: &["created_at", "updated_at"],
     },
     TableMeta {
@@ -1385,6 +1385,24 @@ pub const TABLES: &[TableMeta] = &[
         json_nullable_columns: &[],
         default_now_columns: &["updated_at"],
     },
+    TableMeta {
+        model: "GatewayWireLog",
+        table: "gateway_wire_logs",
+        id_column: "id",
+        id_kind: IdKind::UuidV7,
+        updated_at_column: None,
+        json_nullable_columns: &["response_headers_json"],
+        default_now_columns: &["created_at"],
+    },
+    TableMeta {
+        model: "InboundEventDedupe",
+        table: "inbound_event_dedupe",
+        id_column: "gateway_code,dedupe_key",
+        id_kind: IdKind::None,
+        updated_at_column: None,
+        json_nullable_columns: &[],
+        default_now_columns: &["created_at"],
+    },
 ];
 
 #[cfg(test)]
@@ -1400,7 +1418,7 @@ mod tests {
 
     #[test]
     fn table_metadata_is_unique() {
-        assert_eq!(TABLES.len(), 151);
+        assert_eq!(TABLES.len(), 153);
         let mut table_names = TABLES.iter().map(|entry| entry.table).collect::<Vec<_>>();
         table_names.sort_unstable();
         table_names.dedup();

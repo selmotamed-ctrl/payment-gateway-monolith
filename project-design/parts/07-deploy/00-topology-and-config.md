@@ -1,304 +1,307 @@
 ---
 id: deploy.topology
 title: Deploy Topology and Configuration
-status: partial
+status: implemented
 confidence: high
-last_verified: 2026-11-23
-verified_against: 19d6a54+working-tree
+last_verified: 2026-12-02
+verified_against: rust-deploy-engine-pgctl+working-tree
 code:
-  - backend-rs/bins/pgctl/src/lab/**
-  - backend-rs/tools/lab/**
-  - backend-rs/bins/pgctl/src/**
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-config/tests/fixtures/deploy.env.example
+  - backend-rs/crates/pg-deploy-config/src/model.rs
+  - backend-rs/crates/pg-deploy-config/src/validate.rs
+  - backend-rs/crates/pg-deploy-config/src/problem.rs
+  - backend-rs/crates/pg-deploy-config/src/import_env.rs
+  - backend-rs/crates/pg-deploy-config/src/schema.rs
+  - backend-rs/crates/pg-deploy-config/src/ports.rs
+  - backend-rs/bins/pgctl/src/cli.rs
+  - backend-rs/bins/pgctl/src/commands.rs
+  - backend-rs/bins/pgctl/src/commands_provision.rs
+  - backend-rs/bins/pgctl/src/provision_exec.rs
+  - backend-rs/bins/pgctl/src/credential_upload.rs
+  - backend-rs/bins/pgctl/src/sandbox_sync.rs
+  - backend-rs/pgctl.dev.toml.example
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#3-multi-host-configuration-architecture-deployenv--zod-4-validator
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#6-segment-5--horizontal-node-scaling--multi-host-storage-orchestration-in-deploydeployenv--deploydeployts
+  - design/14-rust-port/07_deploy_engine_v2.md
+  - design/14-rust-port/04_database_v2.md
 tests:
   - backend-rs/crates/pg-deploy-config/src/**
   - backend-rs/crates/pg-deploy-plan/tests/**
   - backend-rs/bins/pgctl/src/**
 gaps:
-  - Two-machine configs require HOST_B reachable; live T1-T8 validation is pending.
-  - DEPLOY_MODE=auto does not detect a missing remote directory; it behaves like update unless --fresh is passed.
-  - DEPLOY_MODE=rolling_update is accepted by the enum but has no distinct behavior.
-  - The deployment guide says legacy DB_* credentials win when both blocks are present; the code makes PG_* authoritative when any PG field is configured.
-  - PG_VERSION accepts any one- or two-digit major version even though the project invariant is PostgreSQL 18.
-  - Replication password requirements are not enforced when replicas are configured but PG_MANAGE_VIA_SSH is false.
-  - Real SHA256 values for WAL-G, bun and barman versions must be supplied by the operator (TRACKER GAP-023).
+  - "`pgctl config import` keeps legacy `deploy.env` keys without a TOML field under `[extra]`; they round-trip but do not drive a plan until mapped."
+  - "A remote service configuration renderer (`/etc/pg/<service>/config.env`) is not part of this build: `pgctl local up` renders it for local runs and the handoff writes only `current.env`."
+  - "`[storage.*]` overrides are understood only by `pgctl provision`: `pgctl config validate` and `pgctl plan` reject the document as an unknown root key, so a storage-override document is validated with `pgctl provision plan`."
+  - "Multi-host provisioning is covered by unit and plan tests; the lab harness (`pgctl lab`) is manual and no CI machine pair runs it."
+  - "SSH credentials are per host, not per role: one `[[hosts]]` entry cannot carry two keys or two sudo passwords."
+  - "`remote_dir` fields are validated and imported but the Rust release layout is fixed under `/opt/pg` (see `deploy.pipeline`)."
 ---
 
 # Deploy Topology and Configuration
 
 ## 1. Purpose and scope
 
-This part owns the deployment input contract: `deploy/deploy.env`, its parser, Zod schema, cross-field validation, topology model and the translation from logical roles to concrete hosts. It defines the node grammar, all configuration groups, precedence rules, topology classification and the validation that runs before any SSH connection.
+This part owns the deployment input contract of the Rust deploy engine: the declarative `pgctl.toml` document (`version = 1`), its model, defaults, secret references, cross-field validation, the one-off importer from the retired `deploy/deploy.env`, and the translation from logical roles to concrete hosts.
 
-It does not own the host plan itself (see `deploy.planner`), certificate generation (`deploy.pki`), firewall application (`deploy.firewall`), the pipeline (`deploy.pipeline`) or storage provisioning (`deploy.storage`).
+The old TypeScript `deploy/deploy.ts` + `deploy/lib/configSchema.ts` + `deploy.env` path is removed. The implementation is `pg-deploy-config` (model/schema/validate/import) consumed by `pgctl` (plan, provision, release, deploy, pki, firewall).
 
-The entrypoint is `deploy/deploy.sh`, which requires Bun and a `deploy/deploy.env`, then executes `bun run deploy/deploy.ts`.
+It does not own the host plan itself (`deploy.planner`), certificate issuance (`deploy.pki`), firewall application (`deploy.firewall`), the release pipeline (`deploy.pipeline`) or storage provisioning (`deploy.storage`).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
 The design requires a flexible 1..N topology:
 
-- compute tiers `CORE_NODES`, `ADMIN_NODES`, `MERCHANT_NODES`, `CHECKOUT_NODES`;
-- one PostgreSQL primary, zero or more streaming replicas and optional PgBouncer;
-- optional Redis, dedicated audit and log databases, and a backup node;
-- any compute or storage role may share a host, but ports must remain distinct and storage roles may not collide with compute listeners;
-- configuration is validated before the first SSH connection, so an invalid IP or missing key fails on the operator workstation rather than halfway through production;
-- node arrays override the legacy single-host fields;
-- the core certificate SAN and firewall allowlists are derived from the same private IPs.
-
-The design names three topology shapes: fully distributed, split/combined hosts, and a single all-in-one staging box. The code additionally supports horizontal compute arrays.
+- compute tiers for core (Live and Sandbox), the three edges and Fake Rails;
+- one PostgreSQL 18 primary, optional replicas and PgBouncer, optional dedicated audit/log databases;
+- optional Redis, backup daemon, shared object-storage vault and an optional observability stack;
+- any role may share a host, but listeners must remain distinct and a storage listener may not collide with a compute listener;
+- one private address per host drives certificate SANs, firewall sources and peer URLs;
+- validation fails on the operator's workstation, before the first SSH connection;
+- secrets are references, never values in the document.
 
 ## 3. As-built architecture
 
-### 3.1 Loading and parsing
+### 3.1 Document shape and loading
 
-`deploy/lib/configSchema.ts` uses a small dotenv parser, not a full dotenv library:
+`pgctl.toml` is a single TOML document with these tables:
 
-- blank lines and lines starting with `#` are ignored;
-- `KEY=value` is required; lines without `=` are ignored;
-- single- or double-quoted values end at the first matching quote, so an inline `#` after the quote is not part of the value;
-- unquoted values are truncated at ` #`;
-- there is no variable expansion, no `export` handling, no escaped-newline handling and no multi-line value support;
-- a duplicate key overwrites the earlier value in the parsed record.
-
-The parsed record is validated with `z.strictObject`. Unknown keys are rejected rather than ignored. `loadDeployConfig()` returns either a config plus an empty problem list or a list of Zod issues and cross-field problems.
-
-### 3.2 Node grammar
-
-Every `*_NODES` list, `FAKE_RAILS_NODE`, `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `REDIS_NODES`, `AUDIT_DB_NODE`, `LOG_DB_NODE` and `BACKUP_NODE` uses:
-
-```text
-nodeId@sshHost:sshPort:privateIp:servicePort
-```
-
-- `nodeId` must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`.
-- `sshHost` and `privateIp` must be IPv4 addresses. DNS names are not accepted for nodes.
-- `sshPort` and `servicePort` must be integers from 1 to 65535.
-- Node ids must be unique across every node list.
-- A node list rejects duplicate node ids and duplicate `privateIp:servicePort` endpoints. Two nodes may share a private IP when their service ports differ.
-- PostgreSQL primary/replica endpoints (`privateIp:servicePort`) must be globally unique.
-
-The node spec carries only host, SSH port, private IP and service port. SSH user, key path and sudo password still come from the tier's legacy fields (`CORE_SSH_USER`, `CORE_SSH_KEY_PATH`, `CORE_SUDO_PASSWORD`, and so on). Two roles on one SSH endpoint must use the same user, key and sudo password.
-
-### 3.3 Configuration groups
-
-| Group | Keys | Purpose |
-| :--- | :--- | :--- |
-| Global | `DEPLOY_MODE`, `DEPLOY_ENV`, `KEEP_RELEASES`, `ROTATE_MTLS_CERTS`, `MTLS_VALIDITY_DAYS`, `MTLS_RENEW_WITHIN_DAYS`, `LAN_ALLOWED_CIDRS`, `ROLLING_BATCH_SIZE` | Pipeline mode, release retention, certificate rotation and LAN policy. |
-| Legacy database | `DB_MANAGE_VIA_SSH`, `DB_SSH_HOST`, `DB_SSH_PORT`, `DB_SSH_USER`, `DB_SSH_KEY_PATH`, `DB_SUDO_PASSWORD`, `DB_PRIVATE_IP`, `DB_ENGINE`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DATABASE_URL` | Compatibility path for one externally managed PostgreSQL 18 database. |
-| Compute node arrays | `CORE_NODES`, `ADMIN_NODES`, `MERCHANT_NODES`, `CHECKOUT_NODES`, `CORE_BACK_URLS` | Horizontal compute tiers and an optional explicit edge upstream list. |
-| Core | `CORE_SSH_HOST`, `CORE_SSH_PORT`, `CORE_SSH_USER`, `CORE_SSH_KEY_PATH`, `CORE_SUDO_PASSWORD`, `CORE_PRIVATE_IP`, `CORE_PORT`, `CORE_REMOTE_DIR`, `RUN_PRISMA_SEED` | Core host, listener, release directory and optional seed. |
-| Admin | `ADMIN_SSH_*`, `ADMIN_SUDO_PASSWORD`, `ADMIN_PRIVATE_IP`, `ADMIN_BACK_PORT`, `ADMIN_NGINX_LAN_PORT`, `ADMIN_SSL`, `ADMIN_DOMAIN`, `ADMIN_REMOTE_DIR`, `ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`, `ADMIN_SHOW_HELP_PANELS` | Admin host, LAN vhost and runtime UI flags. |
-| Merchant | `MERCHANT_SSH_*`, `MERCHANT_SUDO_PASSWORD`, `MERCHANT_PRIVATE_IP`, `MERCHANT_BACK_PORT`, `MERCHANT_HTTP_PORT`, `MERCHANT_HTTPS_PORT`, `MERCHANT_SSL`, `MERCHANT_LAN_PORT`, `MERCHANT_LAN_SSL`, `MERCHANT_DOMAIN`, `MERCHANT_SSL_MODE`, `MERCHANT_SSL_CERT_PATH`, `MERCHANT_SSL_KEY_PATH`, `MERCHANT_REMOTE_DIR` | Merchant host and public/LAN vhosts. |
-| Checkout | `CHECKOUT_SSH_*`, `CHECKOUT_SUDO_PASSWORD`, `CHECKOUT_PRIVATE_IP`, `CHECKOUT_BACK_PORT`, `CHECKOUT_HTTP_PORT`, `CHECKOUT_HTTPS_PORT`, `CHECKOUT_SSL`, `CHECKOUT_LAN_PORT`, `CHECKOUT_LAN_SSL`, `CHECKOUT_DOMAIN`, `CHECKOUT_SSL_MODE`, `CHECKOUT_SSL_CERT_PATH`, `CHECKOUT_SSL_KEY_PATH`, `CHECKOUT_REMOTE_DIR` | Checkout host and public/LAN vhosts. |
-| Core secrets | `KMS_MASTER_KEY`, `KMS_MASTER_KEY_ID`, `KMS_MASTER_KEY_HEX`, `STORAGE_SHARD_COUNT`, `BASE_CURRENCY`, `GATEWAY_TIMEZONE`, `REDIS_URL` | Delivered only to core; `STORAGE_SHARD_COUNT` selects the 16/32-way GL shard layout. |
-| PostgreSQL 18 | `PG_MANAGE_VIA_SSH`, `PG_VERSION`, `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `PG_SSH_USER`, `PG_SSH_PORT`, `PG_SSH_KEY_PATH`, `PG_SUDO_PASSWORD`, `PG_DB_NAME`, `PG_DB_USER`, `PG_DB_PASSWORD`, `PG_REPLICATION_USER`, `PG_REPLICATION_PASSWORD`, `PGBOUNCER_ENABLED`, `PGBOUNCER_PORT`, `PGBOUNCER_DEFAULT_POOL_SIZE`, `PGBOUNCER_MAX_CLIENT_CONN`, `PGBOUNCER_MAX_PREPARED_STATEMENTS`, `PG_DATA_DIR`, `PG_AUDIT_DATA_DIR` | Primary/replica cluster, credentials, pooler and data directories. |
-| Redis | `REDIS_MANAGE_VIA_SSH`, `REDIS_NODES`, `REDIS_SSH_USER`, `REDIS_SSH_PORT`, `REDIS_SSH_KEY_PATH`, `REDIS_SUDO_PASSWORD`, `REDIS_PASSWORD`, `REDIS_MAXMEMORY` | Cache/velocity nodes. |
-| Audit database | `AUDIT_DB_MANAGE_VIA_SSH`, `AUDIT_DB_NODE`, `AUDIT_DB_SSH_USER`, `AUDIT_DB_SSH_PORT`, `AUDIT_DB_SSH_KEY_PATH`, `AUDIT_DB_SUDO_PASSWORD`, `AUDIT_DB_NAME`, `AUDIT_DB_USER`, `AUDIT_DB_PASSWORD` | Append-only audit database. |
-| Log database | `LOG_DB_MANAGE_VIA_SSH`, `LOG_DB_NODE`, `LOG_DB_SSH_USER`, `LOG_DB_SSH_PORT`, `LOG_DB_SSH_KEY_PATH`, `LOG_DB_SUDO_PASSWORD`, `LOG_DB_NAME`, `LOG_DB_USER`, `LOG_DB_PASSWORD`, `LOG_RETENTION_MONTHS` | Partitioned operational log database. |
-| Backup | `BACKUP_ENABLED`, `BACKUP_NODE`, `BACKUP_SSH_USER`, `BACKUP_SSH_PORT`, `BACKUP_SSH_KEY_PATH`, `BACKUP_SUDO_PASSWORD`, `BACKUP_ENGINE_MODE` (`pg-native`/`wal-g`/`barman`/`auto`), `BACKUP_LOCAL_REPO_DIR`, `BACKUP_WAL_CLIENT_CNS`, `BACKUP_DAEMON_TIMEOUT_MS`, `BACKUP_COMPRESSION`, `BACKUP_ENCRYPTION_KEY_HEX`, `BACKUP_PRIMARY_S3_*`, `BACKUP_CORE_S3_PREFIX`, `BACKUP_AUDIT_S3_PREFIX`, `BACKUP_SECONDARY_SSH_TARGET`, cron/retention/alert keys, `BACKUP_DAEMON_*`, `BACKUP_CATALOG_PATH`, `BACKUP_PGPASSFILE`, `BACKUP_SCRATCH_*`, `BACKUP_COMMAND_TIMEOUT_MS`, `BACKUP_ALLOW_INSECURE_HTTP` (daemon protocol), `BACKUP_S3_ALLOW_INSECURE_HTTP` (managed MinIO on http), binary paths, `BARMAN_AUDIT_SERVER` | WAL-G/Barman, daemon listener, catalog, drills and schedule. |
-| Fake Rails | `FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, `FAKE_RAILS_NODE`, `FAKE_RAILS_SSH_*`, `FAKE_RAILS_PRIVATE_IP`, `FAKE_RAILS_BACK_PORT`, `FAKE_RAILS_NGINX_PORT`, `FAKE_RAILS_SSL*`, `FAKE_RAILS_DOMAIN`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_REMOTE_DIR`, `FAKE_RAILS_ALLOWED_CIDRS`, `FAKE_RAILS_ALLOWED_HOSTS`, `FAKE_RAILS_ADMIN_*`, `FAKE_RAILS_JWT_SECRET`, `FAKE_RAILS_SEEDER_TOKEN`, `SEED_FAKE_RAILS_BLUEPRINTS` | Optional emulator and tester portal. |
-| Synthetic seeder | `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY`, `SYNTHETIC_YEARS_SPAN` | Test-server-only historical data. |
-| Test marker | `IS_TEST_SERVER` | Required for the synthetic seed and used as a test-installation declaration. |
-
-`LAN_ALLOWED_CIDRS` is applied through `withIpv6Loopback()` (`deploy/lib/configSchema.ts`): whenever `127.0.0.1/32` is allowed, `::1/128` is added to the rendered nginx `allow` rules of every LAN vhost (admin, merchant, checkout, Fake Rails) and to `ADMIN_LAN_CIDRS` / `FAKE_RAILS_ALLOWED_CIDRS`. Without it `http://localhost:<port>/` answered `403 Forbidden` (browsers resolve `localhost` to `::1` first and nginx also listens on `[::]`) while `http://127.0.0.1:<port>/` worked. The admin vhost listens on IPv4 only, so clients reach it over `127.0.0.1` after a fallback.
-
-### 3.4 Precedence rules
-
-1. **Node arrays over legacy host fields.** `CORE_NODES` overrides `CORE_SSH_HOST`, `CORE_SSH_PORT`, `CORE_PRIVATE_IP` and `CORE_PORT` for planning. The same applies to admin, merchant and checkout. SSH user/key/sudo are still taken from the legacy fields.
-2. **PostgreSQL storage fields over legacy database fields.** When any `PG_*` storage field is configured, `PG_DB_NAME`, `PG_DB_USER` and `PG_DB_PASSWORD` are authoritative. Otherwise `DB_*` is used, falling back to `PG_DB_*`.
-3. **Derived database URL.** When the PostgreSQL tier is configured and a host exists, `DATABASE_URL` is derived from the PG credentials, the primary private IP and `PGBOUNCER_PORT` when enabled; otherwise the explicit `DATABASE_URL` is used. The owner/migration URL is derived separately and always uses the session-safe endpoint: an explicit `LEADER_ELECTION_DATABASE_URL` when set, otherwise the deploy-managed `pgw_session` alias, otherwise the direct primary. This applies in the legacy single-role mode too, so Prisma Migrate's advisory lock is never stranded in the transaction pool; the runtime URL does not change. An externally managed pooler is expected to provide the same session route (derived alias or explicit override).
-4. **Explicit core URL list.** `CORE_BACK_URLS` wins; otherwise `https://<privateIp>:<servicePort>` for every `CORE_NODES` entry; otherwise the legacy `https://<CORE_PRIVATE_IP>:<CORE_PORT>`.
-5. **Node service port over configured backend port.** A node's `servicePort` overrides `CORE_PORT`/`ADMIN_BACK_PORT`/`MERCHANT_BACK_PORT`/`CHECKOUT_BACK_PORT` for that node.
-6. **CLI over environment.** `--fresh`, `--update`, `--only`, `--nodes`, `--rolling-batch`, `--keep`, `--rotate-certs`, `--skip-build` and `--skip-verify` override the corresponding configuration for one run.
-7. **Admin checklist master flag.** `ADMIN_SHOW_CHECKLISTS` wins over the legacy `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`; the legacy key is the fallback when the master key is absent.
-
-### 3.5 Topology classification
-
-`planHosts()` groups every role target by `sshHost:sshPort`. The topology label is based on the number of unique SSH endpoints, not on the number of roles:
-
-| Unique hosts | Topology |
+| Table | Purpose |
 | :--- | :--- |
-| 1 | `single-host` |
-| 2 | `split` |
-| 3 or more | `distributed` |
+| `[deployment]` | Name, environment (`production` default), mode, pinned release, `keep_releases`, `rolling_batch_size`, Bun pin, `[deployment.watch]`. |
+| `[[hosts]]` | One row per machine: `name`, `address`, `ssh_port`, `ssh_user`, `roles`, `private_ip`, `public_ip`, `service_port`, `ssh_key`, `sudo_password`. |
+| `[services.core]` | Listener, replicas, remote dir, KMS references, session signing, Vault v2, shard width, KYB scanner, currency/timezone, `is_test_server`. |
+| `[services.edges]` | Edge switch, replicas, `[services.edges.admin]`, `[services.edges.merchant]`, `[services.edges.checkout]`. |
+| `[services.fake-rails]` | Emulator switch, ports, allowlist, tester credentials, legacy SSH fields. |
+| `[services.backup]` / `[services.object-storage]` | Daemon switches, listeners, replicas. |
+| `[database]` | Mode (`managed`/`external`), host/port/name, owner/app/replication roles and secret refs, PgBouncer, TLS, leader-election URL, PostgreSQL version/data dirs/IO/RAM. |
+| `[audit_database]` / `[log_database]` | Dedicated audit and operational-log clusters. |
+| `[redis]` | Cache/velocity tier. |
+| `[communication]` | SMTP, SMS and Google sign-in bootstrap. |
+| `[object_storage]` / `[backup]` | Vault KEK/retention and backup engine/S3/schedule/retention. |
+| `[secrets]` / `[network]` / `[tls]` | Secret store, proxy/CORS/LAN policy, PKI and ACME domains. |
+| `[sandbox]` / `[seed]` / `[observability]` | Parallel plane, seeding, optional monitoring stack. |
+| `[storage.*]` | Optional fine-grained provisioner overrides (`postgres`, `pgbouncer`, `patroni`, `redis`, `audit`, `log`, `clamav`); `pgctl provision` reads them, `pgctl plan`/`config validate` do not. |
 
-A host can carry several roles. Compute services, Nginx sites, certificate bundles and firewall rules are unioned per host. Storage roles are included only when their management flag is enabled (`PG_MANAGE_VIA_SSH`, `REDIS_MANAGE_VIA_SSH`, `AUDIT_DB_MANAGE_VIA_SSH`, `LOG_DB_MANAGE_VIA_SSH`, `BACKUP_ENABLED`), although the storage plan itself is still constructed for display.
+Every table sets `deny_unknown_fields`, so a typo such as `prot = 4000` fails while parsing, before validation or SSH. `PgctlConfig::default()` fills every optional field; `version` must equal `CONFIG_VERSION` (1). `[extra]` is an importer-only escape hatch and is skipped by the JSON Schema.
 
-### 3.6 Validation rules
+`pgctl config validate --file pgctl.toml` prints every finding with a stable code (section 3.7). `pgctl config schema` prints the JSON Schema generated by `schemars`. `pgctl plan --file pgctl.toml [--json]` renders the desired state (see `deploy.planner`).
 
-Zod field validation:
+### 3.2 Hosts, roles and addresses
 
-- IPv4 octets and CIDR syntax are checked.
-- Database names, users and replication users must be identifier-safe.
-- Remote directories, identifiers and domain names have length and character limits.
-- `DB_ENGINE` is restricted to `postgresql`.
-- `DEPLOY_MODE` is `auto`, `fresh`, `update` or `rolling_update`.
-- `PG_VERSION` is one or two digits (default `18`).
-- `BACKUP_ENCRYPTION_KEY_HEX` must be exactly 64 hex characters, or empty; it is required when backups are enabled.
-- `BACKUP_PRIMARY_S3_ENDPOINT` must be an absolute HTTP(S) URL when backups are enabled.
-- SSL mode is `certbot`, `custom` or `self_signed` for the merchant/checkout public vhosts. The admin vhost has no SSL-mode setting: `ADMIN_SSL` only toggles TLS on the LAN vhost and the deploy mints a self-signed certificate; see `02-pki.md` section 3.8 for the operator-managed public admin front.
+`[[hosts]]` is the only machine list. Roles are a closed enum: `db`, `core`, `admin`, `merchant`, `checkout`, `fake-rails`, `pg-primary`, `pg-replica`, `pgbouncer`, `redis`, `audit-db`, `log-db`, `backup`, `object-storage`. A host may carry several roles; the planner groups by host, not by role.
 
-Cross-field validation:
+- `address` is the SSH endpoint; IPv4, IPv6 and DNS names are accepted (broader than the old IPv4-only grammar).
+- `private_ip` is advertised to peers and written into TLS SANs and firewall rules. Empty falls back to `address` (`Host::peer_address`).
+- `public_ip` is used for public vhost verification and included in the host's certificate SANs.
+- `service_port` overrides the host's primary listener (for example a core on 4010).
+- `ssh_key` and `sudo_password` are the only credential fields: the key is a path expanded on the control host, the sudo password is a `secret:<name>` reference written to the SSH channel's stdin, never argv.
+- `sudo_password` is optional when the account is NOPASSWD.
 
-- PostgreSQL fields require `DB_ENGINE=postgresql`.
-- `PG_REPLICA_NODES` requires exactly one `PG_PRIMARY_NODE`.
-- `PG_MANAGE_VIA_SSH=true` requires a primary, an SSH key and a non-empty database password.
-- `PGBOUNCER_ENABLED=true` requires the PostgreSQL storage fields.
-- Legacy `DB_MANAGE_VIA_SSH=true` without the PG tier requires SSH host, key and private IP.
-- When the PG tier is not configured, legacy `DB_NAME`, `DB_USER`, `DB_PASSWORD` and `DATABASE_URL` are required.
-- An explicit `DATABASE_URL` must start with `postgresql://`; if `DB_PRIVATE_IP` is set, the URL should contain it.
-- Node arrays require the matching `*_SSH_KEY_PATH`.
-- Redis/audit/log managed-via-SSH mode requires the node, key and password.
-- Backups require `BACKUP_NODE`, an SSH key, a bucket and an encryption key.
-- WAL-G backups require `BACKUP_NODE` and `PG_PRIMARY_NODE` to have the same private IP because WAL-G reads the local data directory.
-- When the audit database is on a different host from a WAL-G backup node, `PG_AUDIT_DATA_DIR` is required.
-- Node ids are unique across all lists; PostgreSQL primary/replica private IPs are unique.
-- The same SSH endpoint may not expose the same service port for two compute roles.
-- A storage port may not collide with a compute listener on the same SSH endpoint.
-- Storage roles on one endpoint may share a port only within the PostgreSQL family (primary, replica, audit, log); Redis, PgBouncer and backup are separate families.
-- Merchant and checkout HTTP, HTTPS and LAN ports must differ within each portal; all LAN ports (admin, merchant, checkout) must differ; the two public domains must differ.
-- `CORE_PORT` must differ from all three edge backend ports.
-- `custom` SSL mode requires both certificate and key paths.
-- Fake Rails requires its SSH host/key/private IP/admin credentials/JWT secret/seeder token; it refuses production unless `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`; its backend and Nginx ports must not collide with core/edge/admin ports or public 80/443.
-- The synthetic seeder requires `IS_TEST_SERVER=true`, Fake Rails enabled and, in production, the explicit Fake Rails production override.
-- `findSshConflicts()` rejects one SSH endpoint with more than one SSH key or user across roles.
+A host that terminates public vhosts should set `public_ip`; the verification plan uses it for `https-health` and falls back to `private_ip` when it is empty. Every `public_host` must appear in `tls.certbot_domains` in `certbot` mode (`CERT_SAN_MISMATCH` otherwise).
 
-### 3.7 Mode behavior
+### 3.3 Services
 
-`DEPLOY_MODE` is read as follows:
+**Core** (`[services.core]`). `port` 4000 and `sandbox_port` 4005 (a Rust coexistence listener used only by historical `impl = "both"` documents is 4010/4015). `impl` defaults to `rs`; `ts`/`both` are parsed only so historical documents load. The KMS master key, the optional 64-hex key material, the optional explicit `kms_keys_json` key ring, the Ed25519 session seed and the refresh/Vault v2 switches are all `secret:` references. `kms_keys_json` and `session_signing_ed25519_seed` are delivered as systemd `LoadCredential` files (`KMS_KEYS_JSON`, `SESSION_SIGNING_ED25519_SEED`) beside `KMS_MASTER_KEY`; the core reads `$CREDENTIALS_DIRECTORY/<id>` first. `storage_shard_count` is the initial GL shard width (1..256, default 16). `kyb_scanner_mode` is `eicar` (default), `disabled` or `clamd`. In `clamd` mode, `kyb_clamd_address` must point at a reachable daemon; the storage provisioner does not infer a managed ClamAV from this field, so a loopback scanner is planned explicitly with `[storage.clamav] mode = "managed"`.
 
-- `fresh`: bootstrap packages, Bun, PM2 and the firewall;
-- `update`: do not bootstrap or change the firewall unless `--enforce-firewall` is passed;
-- `auto`: does not stat the remote release directory; in practice it behaves like `update` unless `--fresh` is passed;
-- `rolling_update`: accepted by the schema but not treated differently from `auto`.
+**Edges** (`[services.edges]`). Admin is LAN-only by default: backend 4101 and Nginx 8443 with `ssl = true`. Merchant and checkout default to backends 4102/4103, public HTTP 80 and HTTPS 443, LAN 8081/8082. `public_host` is a TLS identity and must be in `certbot_domains`; `domain` is the Nginx `server_name` (admin LAN only). `show_checklists` is the master UI flag and falls back to `show_snapshot_export_checklist`; `show_help_panels` is independent. Checkout carries `pay_rate_limit_max` (default 120).
 
-The CLI `--fresh` always wins; `--update` disables an environment `fresh`.
+**Fake Rails**. Disabled by default. It needs `allow_in_production = true` to run in production, and its JWT secret, seeder token and control token are secret references. `public_base_url` is the URL the core uses, `public_host`/`ssl` configure the tester vhost, and `allowed_cidrs`/`allowed_hosts` are enforced by the vhost and the application.
+
+**Backup and object storage** are daemon services; their settings live in `[backup]` and `[object_storage]` (section 3.5).
+
+### 3.4 Database, Redis and the audit/log clusters
+
+`[database].mode` is `managed` (pgctl installs PostgreSQL 18, roles, HBA and certificates) or `external` (the operator owns the server and supplies `url`). The model carries:
+
+- `name`, `host`, `port` (5432);
+- `owner_role` (`gw_core_user`, runs migrations and seeds), `app_role` (`pgw_app_login`, runtime), `replication_role` (`gw_replicator`), each with a password reference. A `pg_`-prefixed role name is rejected because PostgreSQL reserves it;
+- `url` for an external database (a secret reference, it carries a password);
+- `pgbouncer` and its port/pool limits. The transaction pool serves application traffic and the session alias `pgw_session` serves leader election and migrations;
+- `leader_election_url`, an explicit session-safe endpoint for an external pooler;
+- `tls` (a managed cluster is `hostssl`-only, so it must be true), `pg_version` (18), `pg_data_dir`, `pg_audit_data_dir`, `pg_io_method`, `pg_ram_gb`, `pg_replica_rebuild`.
+
+`[audit_database]` and `[log_database]` each carry `manage_via_ssh`, `name`, `user`, `password` and SSH defaults; the log database also carries `retention_months`. `[redis]` carries `enabled`, `host`, `port`, `db`, `tls`, `password`, `manage_via_ssh`, `maxmemory` and SSH defaults. A production Redis link must use TLS (`REDIS_TLS_REQUIRED_IN_PRODUCTION`).
+
+Schema 48 (59 migrations) is applied by `core-rs migrate deploy`; the deploy engine never edits the schema. The RLS policy `pgw_tenant_isolation` and the tenant tables come from that migration. The four NOLOGIN runtime groups (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) are created and converged by the PostgreSQL bootstrap SQL, not by the migration.
+
+### 3.5 Object storage, backup, communication, observability, sandbox and seed
+
+**Object storage** (`[object_storage]`). `kek` is a required secret reference in production; `active_kek_version`, `allowed_client_cns` (default `object-storage-client`, `backup-client`), `trash_retention_days`, `gc_grace_hours` and `daemon_cert_dir` are validated. The vault root must stay under `/var/lib/pg-object-storage/`. With more than one core host or a backup host on another machine, the object-storage service or role is mandatory (`MULTI_NODE_SHARED_STORAGE_REQUIRED`).
+
+**Backup** (`[backup]`). `engine` is `pg-native` (default; `auto` resolves to it), `wal-g` or `barman`; `local_repo`, optional S3 `endpoint`/`bucket`/`access_key`/`secret_key`, `s3_mode`, the two independent insecure-HTTP switches (daemon protocol vs S3), `allowed_client_cns`/`wal_client_cns`, `schedule`, `retention`, `compression`, MinIO settings and per-target S3 prefixes. S3 credentials are delivered as `backup-s3-access-key`/`backup-s3-secret-key` `LoadCredential` files; a managed MinIO is HTTP-only and needs `s3_allow_insecure_http = true` while the daemon mTLS switch stays false.
+
+**Communication** (`[communication]`). Values bootstrap Platform Settings on first run and never override an administrator's saved settings. Production refuses `SMTP_SECURITY=NONE` and `SMTP_ALLOW_INSECURE=true`.
+
+**Observability** (`[observability]`). Disabled by default. When enabled it requires `host` and plans Prometheus, Alertmanager, Grafana, `node_exporter` on every host, `postgres_exporter` beside the primary and an optional operator-provided `redis_exporter` scrape target. Alert rules are validated (name, single-line PromQL, unique names, severity).
+
+**Sandbox** (`[sandbox]`). `enabled`, `db_name` (must differ from `[database].name`), optional `host` (default: first core host) and `remote_dir` (must differ from the core's). Sandbox requires Fake Rails (`SANDBOX_REQUIRES_FAKE_RAILS`).
+
+**Seed** (`[seed]`). `profile` (`compact`/`standard`/`stress`), `run_base`, `run_synthetic`, `fake_rails_blueprints`, `key`, `years_span`. Synthetic seeding is refused in production (`SEED_PRODUCTION_GUARD`).
+
+### 3.6 Secrets
+
+A secret is a reference of the form `secret:<name>`; a literal value in a secret field is rejected (`SECRET_REFERENCE_INVALID`). `SECRET_FIELDS` lists every secret-bearing field: database owner/app/replication passwords and URL, audit/log passwords, Redis password, SMTP/SMS/Google secrets, `kms_master_key`, `kms_master_key_hex`, `kms_keys_json`, `session_signing_ed25519_seed`, the object-storage KEK, the backup access/secret/encryption keys and the Fake Rails admin/JWT/seeder/control secrets.
+
+The values live in a 0600 store resolved by `pgctl secrets` (`$PGCTL_SECRETS_FILE`, default `~/.config/pgctl/secrets.env`); `pgctl secrets encrypt` writes the age-encrypted form, and `pgctl secrets check` rejects weak or badly permissioned values (`WEAK_SECRET`). `pgctl provision apply --secrets <path>` and `pgctl service install --secrets <path>` resolve every reference on the control host before the first SSH connection; the plan itself never contains a value. Services receive secrets through systemd `LoadCredential=` files under `/etc/pg/credentials/<service>/` (mode 0400, root-owned), not through a checked-in env file.
+
+`pgctl config import --env-file deploy.env --out pgctl.toml [--secrets-out secrets.env]` converts the retired file once: mapped keys land in their field, node lists become `[[hosts]]`, secrets are reported by name and only written with the explicit `--secrets-out` opt-in, and every other key is kept under `[extra]` with an `UNMAPPED` warning.
+
+### 3.7 Validation
+
+Validation runs on the parsed document (`validate(&config)`) and returns `ConfigProblem { code, path, message, severity }`. The codes group as:
+
+- structure: `INVALID_VERSION`, `NO_HOSTS`, `DUPLICATE_HOST`, `INVALID_HOST_ADDRESS`, `INVALID_SSH_USER`, `INVALID_IP`, `NO_ROLES`, `NO_HOST_FOR_ROLE`, `RESERVED_ROLE_NAME`;
+- database: `INVALID_DATABASE_NAME`, `DATABASE_ENGINE_UNSUPPORTED`, `DATABASE_HOST_REQUIRED`, `STORAGE_TLS_REQUIRED`, `APP_ROLE_INVALID`;
+- ports and paths: `INVALID_SERVICE_PORT`, `PORT_COLLISION`, `PATH_INVALID`, `CRON_INVALID`;
+- production guards: `PRODUCTION_REQUIRES_TLS`, `FAKE_RAILS_PRODUCTION_GUARD_BLOCKED`, `SEED_PRODUCTION_GUARD`, `OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN`, `BACKUP_INSECURE_HTTP_FORBIDDEN`, `BACKUP_S3_INSECURE_HTTP_FORBIDDEN`, `REDIS_TLS_REQUIRED_IN_PRODUCTION`;
+- storage: `OBJECT_STORAGE_HOST_REQUIRED`, `OBJECT_STORAGE_HOST_DUPLICATE`, `OBJECT_STORAGE_ROOT_UNSAFE`, `OBJECT_STORAGE_KEK_REQUIRED`, `OBJECT_STORAGE_KEK_MUST_BE_REFERENCE`, `OBJECT_STORAGE_CLIENT_CN_REQUIRED`, `MULTI_NODE_SHARED_STORAGE_REQUIRED`;
+- TLS/network: `INVALID_DOMAIN`, `CERT_SAN_MISMATCH`, `INVALID_CIDR`, `INVALID_CORS_ORIGIN`, `CORE_BACK_URL_INVALID`;
+- sandbox: `SANDBOX_DB_NAME_CONFLICT`, `SANDBOX_REQUIRES_FAKE_RAILS`;
+- backup/observability: `BACKUP_S3_INCOMPLETE`, `BACKUP_RETENTION_INVALID`, `BACKUP_SETTING_INVALID`, `OBSERVABILITY_*`;
+- values/secrets: `PAN_RAIL_GUARD`, `SECRET_REFERENCE_INVALID`, `WEAK_SECRET`, `SECRET_EXTRACTED`, `INVALID_NODE_LIST`, `UNMAPPED`, `INVALID_ENV_VALUE`, `IGNORED_ENV_KEY`, `WATCH_INVALID`.
+
+Notable cross-field rules:
+
+- port collisions are checked across every enabled backend listener; merchant and checkout may share 80/443 because they are told apart by `server_name`;
+- the same host may not expose two compute roles on one port, and a storage listener may not collide with a compute listener;
+- `database.mode = "managed"` requires `host`, and `tls = true` because the generated `pg_hba.conf` is `hostssl`-only with `clientcert=verify-full`;
+- `pgbouncer` on an external database needs an explicit `url`/`leader_election_url` that already provides the session route; a managed pooler without TLS produces a warning (production requires encrypted database traffic);
+- production refuses Fake Rails unless `allow_in_production`, and refuses the synthetic seed unless `is_test_server` (which production itself refuses);
+- the `PAN_RAIL_GUARD` rejects a key naming a PAN/CVV/card rail and a Luhn-valid 13-19 digit value anywhere in the document;
+- `object_storage` and `backup` certificate directories must differ and neither may be nested under the other.
+
+### 3.8 Topology and derived values
+
+`pgctl plan` groups hosts by `[[hosts]]` order, assigns services per role, and derives:
+
+- peer URLs `https://<private_ip>:<port>` unless `[network].core_back_urls`/`sandbox_core_back_urls` list them explicitly (`CORE_BACK_URL_INVALID` when not `https`);
+- firewall sources from the same private addresses (`deploy.firewall`);
+- certificate SANs from `private_ip`/`public_ip`/host name (`deploy.pki`);
+- the topology label (`single-host`, `split`, `distributed`) from the number of hosts.
+
+The model no longer has separate legacy single-host fields: `hosts[]` is authoritative. The importer maps `CORE_*`/`ADMIN_*`/`MERCHANT_*`/`CHECKOUT_*`/`PG_*`/`REDIS_*`/`AUDIT_DB_*`/`LOG_DB_*`/`BACKUP_*` legacy keys onto hosts and service tables.
 
 ## 4. Contracts and invariants
 
-- Configuration is validated before any SSH connection.
-- The node grammar uses private IPs for peer communication; `sshHost` may be public.
-- The same private IP set drives certificate SANs, firewall sources and derived URLs.
-- Edge environments never include database or KMS secrets.
-- Core environments include `DATABASE_URL`, replication/audit/log URLs, Redis, backup control paths and `KMS_MASTER_KEY` when configured.
-- Runtime service environments are forced to `NODE_ENV=production` by the planner even when `DEPLOY_ENV` is development or staging.
-- A failure in cross-field validation aborts the run before the plan is rendered.
-- `deploy.env` and `deploy/.certs/` are gitignored; the operator must keep the environment file at mode 0600.
+- PostgreSQL 18 is the only runtime database; the document and the provisioners reject another engine.
+- Money is never a floating-point field in the document; amounts and retention are integers or text.
+- A secret value never appears in `pgctl.toml`, a plan, a rendered file or a log; only `secret:<name>` references do.
+- Validation and secret resolution happen before the first SSH connection.
+- A database is `managed` only when pgctl owns the cluster; `external` never gets provisioned.
+- Production refuses test tooling (Fake Rails without opt-in, synthetic seeding, insecure HTTP) at validation time.
+- The private address set drives SANs, firewall sources and peer URLs from one place.
+- `[extra]` never carries a secret value.
 
 ## 5. Data / API / config / deployment surface
 
 ### CLI
 
-| Flag | Effect |
+| Command | Effect |
 | :--- | :--- |
-| `--env=<path>` | Use another environment file. |
-| `--only=core,checkout` | Restrict roles. Storage aliases: `pg`, `pg-primary`, `pg-replica`, `pgbouncer`, `redis`, `audit-db`, `log-db`, `backup`, `storage`. Backend aliases: `core-back`, `admin-back`, `merchant-back`, `checkout-back`, `fake-rails-back`. |
-| `--nodes=<id,...>` | Restrict compute units by node id. |
-| `--rolling-batch=<n>` | Override `ROLLING_BATCH_SIZE`. |
-| `--keep=<n>` | Override `KEEP_RELEASES`. |
-| `--fresh`, `--update` | Force bootstrap or no bootstrap. |
-| `--enforce-firewall` | Re-apply UFW without a full bootstrap. |
-| `--skip-build`, `--skip-verify` | Skip local SPA builds or end-to-end verification. |
-| `--rotate-certs` | Rotate the CA and every leaf. |
-| `--check-certs` | Print the certificate expiry table and exit 1 when a certificate is missing, expired or inside `MTLS_RENEW_WITHIN_DAYS` (AUTO-28). |
-| `--dry-run` | Print commands; execute nothing (preflight prints its checks without connecting). |
-| `--preflight-only` | Run the read-only preflight and exit; no build, PKI or deployment. |
-| `--skip-preflight` | Skip the preflight gate (emergency use, warns). |
-| `--stop-unmanaged` | Allow the preflight to stop safe same-repo dev listeners on selected service ports. |
+| `pgctl version` | Version and supported configuration schema. |
+| `pgctl config validate --file <toml>` | Print every finding (exit 1 on errors); alias `check`. |
+| `pgctl config schema` | JSON Schema for editors and CI. |
+| `pgctl config import --env-file <env> --out <toml> [--secrets-out <file>]` | One-off conversion of the retired `deploy.env`. |
+| `pgctl plan --file <toml> [--json]` | Desired-state plan (`deploy.planner`). |
+| `pgctl provision plan\|apply --file <toml> --target <t> [--mode fresh\|update] [--execute] [--out <json>]` | Storage/service provisioning (`deploy.storage`). |
+| `pgctl release build\|sign\|verify` | Release archive (`deploy.pipeline`). |
+| `pgctl deploy --archive <archive> [--file <toml>] [--execute]` | Record/hand off a release. |
+| `pgctl pki …`, `pgctl firewall …`, `pgctl secrets …` | PKI, firewall and secret store. |
+| `pgctl sandbox sync [--execute]` | LIVE→SANDBOX reference sync (section 3.9). |
+| `pgctl local up\|status\|smoke\|down` | Local stack (`deploy.codespaces`). |
+
+The global `--config <path>` is the fallback for every command that takes `--file`.
 
 ### Files
 
-- `deploy/deploy.env.example`: documented template with every group and topology examples.
-- `deploy/deploy.env`: operator file, gitignored.
-- `deploy/DEPLOYMENT_GUIDE.md`: operator manual; it contains a few stale paragraphs (see `project-design/appendices/stale-claims-register.md`).
-- `deploy/.certs/`: local PKI vault, gitignored.
+- `pgctl.toml`: operator document, mode 0600 (it references secrets even without carrying them).
+- `pgctl.dev.toml.example`: local/cutover example with loopback roles and `secret:` references.
+- `secrets.env` / `secrets.age`: the secret store (`PGCTL_SECRETS_FILE`).
+- `[tls].pki_dir`: CA, leaves, CRL and inventory (`deploy.pki`).
+- `/etc/pg/credentials/<service>/`: `LoadCredential` files on target hosts.
+
+### Ports
+
+Core 4000 (Sandbox 4005), admin 4101, merchant 4102, checkout 4103, Fake Rails 4104, Fake Rails Nginx 8444, admin Nginx 8443, merchant LAN 8081, checkout LAN 8082, PostgreSQL 5432, PgBouncer 6432, Redis 6379, backup daemon 4090, object storage 4095, restore-drill scratch 55432/55433, MinIO console 9001. The full table is `ports::VERIFIED_PORTS`.
+
+### 3.9 Sandbox reference sync
+
+`pgctl sandbox sync` copies only the compiled-in `SANDBOX_SYNC_SAFE_TABLES` allowlist from LIVE into SANDBOX. It refuses PII/credential/token/ledger/merchant-balance tables, requires the source to be stamped `LIVE` and the target `SANDBOX` (`system_execution_plane`), refuses two URLs that resolve to the same database, streams rows through `COPY` into a staging schema and merges with `INSERT … ON CONFLICT DO UPDATE` (never `TRUNCATE`). The merge, the `sandbox_sync_audits` row and the `system_execution_plane.live_sync_revision` bump commit together; tables missing on either side, columns that drift or tables without a primary key are skipped and reported. The default is a dry-run plan; `--execute` requires `--live-url`/`--sandbox-url` (or `LIVE_DATABASE_URL`/`SANDBOX_DATABASE_URL`).
 
 ## 6. Operational usage
 
 ```bash
-cp deploy/deploy.env.example deploy/deploy.env
-chmod 600 deploy/deploy.env
-./deploy/deploy.sh --dry-run
-./deploy/deploy.sh --fresh
-./deploy/deploy.sh --update
-./deploy/deploy.sh --only=checkout --nodes=chk-2 --rolling-batch=1
+# Validate and inspect without touching a host
+pgctl config validate --file pgctl.toml
+pgctl plan --file pgctl.toml
+pgctl plan --file pgctl.toml --json > plan.json
+
+# Provision one target, printing the plan first
+pgctl provision plan --file pgctl.toml --target postgres
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target postgres --mode update
+
+# Resolve every secret reference before connecting
+pgctl secrets status --store secrets.env
 ```
 
-Start with `--dry-run`: it validates the real file, builds the plan and prints every remote command, including the topology map. Do not assume `DEPLOY_MODE=auto` will bootstrap a new host; use `--fresh` explicitly.
+Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --execute` prints every step, uploads credentials with mode 0400 and fails closed on the first error. `pgctl hosts enrol` must pin every host key before an execute run.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Strict Zod schema with unknown-key rejection.
-- IPv4/CIDR, identifier, port and key-path validation.
-- Node grammar for compute and storage tiers.
-- Node-array precedence over legacy host fields.
-- PG precedence over legacy DB credentials.
-- Cross-role SSH conflicts and port-collision detection.
-- Topology classification and multi-host planning.
-- Fake Rails and synthetic-seed safety guards.
+- Declarative model with unknown-key rejection and secret references.
+- Schema generation and stable validation codes.
+- Lossless one-off import of the retired `deploy.env` (secrets reported, never copied).
+- Standalone/co-located/multi-host topology, including Sandbox and observability.
+- KMS key ring and Ed25519 session seed delivery through `LoadCredential`.
+- Sandbox LIVE→SANDBOX sync with plane fencing, upsert merge and audit.
 
 ### Partial
 
-- `auto` mode does not implement the documented remote-directory detection.
-- `rolling_update` is a schema-only mode.
-- The deployment guide contains inconsistent precedence statements.
+- The importer leaves unmapped keys in `[extra]`; they are preserved but inactive.
+- Lab/stress execution against real machines is manual (`pgctl lab`, `pgctl stress`), not CI.
 
 ### Missing / deferred
 
-- No JSON schema export or `deploy.env` autocomplete.
-- No validation of explicit `CORE_BACK_URLS` entries in the deploy schema (they are passed through and later used by the edge env).
-- No requirement that `PG_VERSION` be exactly `18`.
-- No explicit requirement for `PG_REPLICATION_PASSWORD` when replicas are configured (the replica `.pgpass` is now streamed over stdin, GAP-028).
+- A per-service `config.env` renderer for remote hosts (local runs render it; the handoff only writes `current.env`).
+- A managed Redis provider and a managed S3 provider beyond MinIO.
+- Per-role SSH keys on one host.
 
-### Known bugs / risks
+### Known risks
 
-- A `PG_*` field such as `PG_DB_PASSWORD` alone can make the PostgreSQL tier "configured" without a primary node; the derived `DATABASE_URL` may then be empty while the legacy database fields are no longer required.
-- The guide's statement that legacy `DB_*` credentials win over `PG_*` is wrong for the current code.
-- `deploy.env.example` describes `DEPLOY_MODE=auto` as "fresh when the remote dir is absent"; the code does not check the remote directory.
-- Node arrays share one SSH key/user per tier; per-node SSH credentials are not supported.
+- A document with `[storage.*]` overrides cannot be loaded by `pgctl plan` or `pgctl config validate` (the root table is unknown to `PgctlConfig`); use `pgctl provision plan` for that file, or keep the overrides in a separate document.
+- `[extra]` values are untyped; a typo there never reaches a plan.
+- `remote_dir` is validated but unused by the release layout, which is fixed under `/opt/pg`.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test
+cd backend-rs
+cargo test -p pg-deploy-config
+cargo test -p pg-deploy-plan
+cargo test -p pgctl
+cargo run -p pgctl -- config validate --file pgctl.dev.toml.example
 ```
 
-Relevant suites:
-
-- `deploy/test/configScale.test.ts`: node parsing, derived URLs, topology configs.
-- `deploy/test/hostPlanner.test.ts`: env parsing, defaults, validation, topology scenarios.
-- `deploy/test/hostPlannerScale.test.ts`: multi-node planning and rendering.
-- `deploy/test/exhaustive-deploy-matrix.test.ts`: broad topology/config matrix.
-- `deploy/test/fakeRails.test.ts`: Fake Rails safety and ports.
-- `deploy/test/pipeline.test.ts`: pre-migration and daemon deployment ordering.
-
-These tests run without PostgreSQL/Redis or remote hosts. A real deploy requires SSH access and the target OS packages.
+The config crate covers parsing, every validation rule, the JSON Schema, port constants and the legacy importer (a 493-line fixture at `crates/pg-deploy-config/tests/fixtures/deploy.env.example`). The plan crate covers planning, the storage plans, firewall, PKI catalogue, backup, object storage, Nginx and observability. `pgctl` covers the CLI tree, provisioning/secret resolution, sandbox sync and release/deploy/rollback.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-3.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2, service topology.
+- `design/14-rust-port/07_deploy_engine_v2.md` and `04_database_v2.md` (Rust deploy engine and database v2).
 
 ### Code paths
 
-- `deploy/deploy.sh`: CLI guard.
-- `deploy/deploy.ts`: option parsing and pipeline entry.
-- `deploy/lib/configSchema.ts`: parser, schema, node grammar, precedence, validation.
-- `deploy/lib/hostPlanner.ts`: grouping, unioning, topology classification.
-- `deploy/deploy.env.example`: full key reference.
-- `deploy/DEPLOYMENT_GUIDE.md`: operator manual.
+- `backend-rs/crates/pg-deploy-config/src/model.rs`: the document.
+- `backend-rs/crates/pg-deploy-config/src/validate.rs`: every rule and the PAN guard.
+- `backend-rs/crates/pg-deploy-config/src/import_env.rs`: legacy importer.
+- `backend-rs/crates/pg-deploy-config/src/ports.rs`: the port table.
+- `backend-rs/bins/pgctl/src/{cli.rs,commands.rs,commands_provision.rs,provision_exec.rs,credential_upload.rs}`.
 
 ### Generated appendices
 
@@ -307,67 +310,5 @@ These tests run without PostgreSQL/Redis or remote hosts. A real deploy requires
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Two-machine lab additions (2026-11-03)
-
-- Node lists now allow multiple nodes on one private IP when their `servicePort` differs. Duplicate node ids and duplicate `privateIp:servicePort` endpoints are still rejected.
-- PostgreSQL duplicate-IP validation now compares `privateIp:servicePort`, so a co-located primary/replica pair is valid.
-- New keys: `FAKE_RAILS_NODE` (one node spec, overrides the legacy Fake Rails host/port/private IP), `STORAGE_SHARD_COUNT` (1-32), `KMS_MASTER_KEY_ID` and `KMS_MASTER_KEY_HEX`.
-- `FAKE_RAILS_NODE` is accepted by the real deploy schema and feeds the Fake Rails service, Nginx upstream, firewall and core allowlist.
-- `deploy/test-matrix/topologies.ts` renders every topology derived from the multi-machine lab config (see `testing.multi-machine-matrix`; the two-host example keeps the T1-T8 aliases) and `deploy/test/testMatrix.test.ts` validates every rendered file through `loadDeployConfig` and `planHosts`.
-- The node grammar accepts only IPv4 for `sshHost` and `privateIp`, and SSH user/key/sudo are per tier, not per host; the lab config enforces both.
-
-## Security hardening (2026-11-05)
-
-- **Environment.** `DEPLOY_ENV` now defaults to `production` and gains `test`. In production `FAKE_RAILS_ENABLED`, `IS_TEST_SERVER`, `FAKE_RAILS_ALLOW_IN_PRODUCTION=true` and the synthetic seeder are refused. `deploy.env.example` ships `DEPLOY_ENV=production` and placeholders, so it deliberately fails validation until replaced.
-- **Secrets.** `weakSecretReason` rejects placeholders (`change-me`, `password`, `admin`, `example`...), repeated/sequential patterns and low entropy. `KMS_MASTER_KEY` needs at least 32 characters; the JWT secret must differ from the seeder token.
-- **Schema.** Charsets are restricted for secrets, SSH users, `*_REMOTE_DIR`, `PG_DATA_DIR`, backup/cert paths (absolute, no `..`), cron expressions, binary names and hosts.
-- **New optional keys.** `BACKUP_WALG_VERSION` (default 3.0.9), `BACKUP_WALG_ASSET`, `BACKUP_BARMAN_VERSION` (3.10.1), `BUN_VERSION`, `BUN_SHA256`, `BACKUP_ALLOWED_CLIENT_CNS`, `BACKUP_SECONDARY_MIRROR_DELETE`, `BACKUP_S3_ALLOW_INSECURE_HTTP`, `KYB_SCANNER_MODE` (`eicar` content gate by default, `disabled` leaves documents PENDING), `PG_RAM_GB`, `PG_IO_METHOD`, `PG_REPLICA_REBUILD`; `BACKUP_WALG_SHA256` is required only when WAL-G has to be downloaded (an installed binary is reused); lab key `LAB_WALG_SHA256`.
-- `PG_REPLICATION_*` is no longer written to the core app env.
-
-## Gap resolutions (2026-11-05)
-
-- **PAN-rail guard (GAP-026, partially resolved).** `loadDeployConfig` runs `panRailGuardProblems` over the environment: a key naming a PAN/CVV/card-number rail (`PAN`, `CVV`, `CVV2`, `CVC`, `CVC2`, `CARD_NUMBER`, `CARD_NO`, `PAN_RAIL(S)`, `CARD_RAIL(S)` as an underscore-delimited token) or a value containing a Luhn-valid 13-19 digit run is refused with a `PAN_RAIL_GUARD` problem. The scope statement is `deploy/docs/pci-scope.md` (see `platform.security`); the core-back guard is still open.
-- **GAP-023 remains open:** real WAL-G, bun and barman SHA256 values are operator-supplied.
-
-## Remediation round 2 (2026-11-08): app role and host probe configuration
-
-`PG_APP_USER` (default `pgw_app_login`) and `PG_APP_PASSWORD` (at least 12 characters, different from the owner's) enable the role split: the owner (`PG_DB_USER`) runs migrations and seeders through `ownerUrl`, while the running services connect as `PG_APP_USER`, a plain LOGIN member of `pgw_app`. `PG_APP_USER` must not be `postgres`, `pgw_app` or `pgw_ledger_maintenance`, nor equal the owner or replication user. Without `PG_APP_PASSWORD` the legacy single-role runtime behaviour is kept and the deploy warns; migrations and seeders still use the session-safe `ownerUrl`.
-
-## Shared object storage topology
-
-`OBJECT_STORAGE_NODE` (same `nodeId@sshHost:sshPort:privateIp:servicePort`
-format) adds `object-storage` to the storage roles. It is mandatory when
-`CORE_NODES` has more than one node or the backup daemon is on a separate host;
-otherwise validation fails with `MULTI_NODE_SHARED_STORAGE_REQUIRED`.
-`OBJECT_STORAGE_ENABLED`, `OBJECT_STORAGE_MANAGE_VIA_SSH` or a non-empty node
-auto-detect the tier. Core and backup daemon receive
-`OBJECT_STORAGE_DAEMON_URL` plus `object-storage-client` mTLS paths, and the
-core receives `CLUSTER_CORE_NODE_COUNT` and the KEK keyring.
-
-## v38-v39 sandbox configuration (2026-11-13)
-
-New keys: `SANDBOX_ENABLED` (default false), `SANDBOX_NODE`, `SANDBOX_CORE_PORT` (4005), `SANDBOX_DB_NAME` (`payment_gateway_sandbox`), `SANDBOX_REMOTE_DIR`, `SANDBOX_CORE_BACK_URLS`, `FAKE_RAILS_CONTROL_TOKEN`. Validation requires Fake Rails, a distinct sandbox database/remote directory/port and HTTPS edge URLs.
-
-`sandboxDatabase()` derives `pgw_sandbox` (transaction) and `pgw_sandbox_session` (session) PgBouncer aliases; the PostgreSQL provisioner creates `payment_gateway_sandbox` and both aliases. `hostPlanner` emits a second core `ServicePlan` named `pg-core-sandbox` on `SANDBOX_NODE` (or the first core node) with its own release tree, sandbox `DATABASE_URL`/`LEADER_ELECTION_DATABASE_URL`, `EXECUTION_PLANE=SANDBOX`, Fake Rails enabled, backups removed from its env, a firewall rule on 4005 and a core certificate SAN that includes the sandbox IP. `deployService` migrates the sandbox database with the direct sandbox owner URL carrying `app.execution_plane=SANDBOX` (the pooler rejects custom startup options), then `db-seed` and `seed-fake-rails` when seeding is enabled. The seeder stamps an existing sandbox row only when the connected database name matches `SANDBOX_DB_NAME`. Edges receive `SANDBOX_CORE_BACK_URLS`; a sandbox pool failure never falls back to Live. Sandbox and Fake Rails data are deliberately not backup targets.
-
-## Backup and object-storage input hardening (2026-11-23)
-
-`BUN_VERSION` defaults to the tested 1.4.x line (1.4.4) because the committed lockfiles are version 2. `BACKUP_PRIMARY_S3_ENDPOINT` must be an http(s) URL without whitespace or shell metacharacters; `BACKUP_PRIMARY_S3_BUCKET` accepts an S3 bucket/path (optional `s3://`) using safe characters only; `BACKUP_MINIO_VERSION` and `BACKUP_MINIO_BINARY_URL` are restricted to safe tags/URLs; `BACKUP_MINIO_DATA_DIR` uses the safe absolute-path schema and rejects system directories. `BACKUP_ALLOW_INSECURE_HTTP` remains a documented availability option and is rejected only where the object-storage production guard applies. The object-storage and backup certificate directories must be separate and non-nested.
-
-## v46 communication deployment keys (2026-11-26)
-
-The deploy config accepts `COMMUNICATION_BOOTSTRAP_ENABLED`,
-`COMMUNICATION_EMAIL_ENABLED`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`,
-`SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`,
-`SMTP_REPLY_TO`, `SMTP_TIMEOUT_MS`, `SMTP_ALLOW_INSECURE`,
-`COMMUNICATION_SMS_ENABLED`, `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_SECRET`,
-`SMS_SENDER_ID`, `SMS_TIMEOUT_MS`, `GOOGLE_AUTH_ENABLED`, `GOOGLE_CLIENT_ID`,
-`GOOGLE_CLIENT_SECRET`, `GOOGLE_HOSTED_DOMAIN`, `GOOGLE_REDIRECT_URI`,
-`PLATFORM_ALERT_EMAIL` and `PLATFORM_ALERT_SMS`. `coreEnv` forwards them to the
-core process; the core bootstrap copies them into Platform Settings when no
-administrator has saved them. Validation requires the host/from address when
-email is enabled, the webhook URL and secret when SMS is enabled, and the client
-ID/secret/redirect URI when Google is enabled; production refuses
-`SMTP_SECURITY=NONE` and `SMTP_ALLOW_INSECURE=true`.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.

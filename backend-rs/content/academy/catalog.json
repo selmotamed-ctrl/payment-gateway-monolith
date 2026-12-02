@@ -1,7 +1,7 @@
 {
   "contentVersion": "1.0.0",
   "recertifyFrom": "1.0.0",
-  "contentHash": "b7ae5a8204d84a2a8f1a13958412ae1c187e24243ba132aa4cf4917238debe0b",
+  "contentHash": "03fb90dbe908ca044e57dd5943acd51e5f215e591c08a12b99274166c51e6b8f",
   "tracks": [
     {
       "id": "FOUNDATION",
@@ -208,7 +208,8 @@
         "m5",
         "m8",
         "m9",
-        "m10"
+        "m10",
+        "m11"
       ],
       "lessonIds": [
         "l-m5-1",
@@ -224,14 +225,23 @@
         "l-m9-2",
         "l-m10-3",
         "l-m10-4",
-        "l-m10-5"
+        "l-m10-5",
+        "l-m11-1",
+        "l-m11-2",
+        "l-m11-3",
+        "l-m11-4",
+        "l-m11-5",
+        "l-m11-6",
+        "l-m11-7"
       ],
       "labIds": [
         "lab-runbook-drill",
         "lab-build-a-rail",
         "lab-rails-visibility",
         "lab-gate-review",
-        "lab-backup-dr-desk"
+        "lab-backup-dr-desk",
+        "lab-evolution-config",
+        "lab-evolution-ops"
       ],
       "examId": "exam-gateway-admin"
     },
@@ -244,7 +254,8 @@
       "moduleIds": [
         "m8",
         "m9",
-        "m10"
+        "m10",
+        "m11"
       ],
       "lessonIds": [
         "l-m8-1",
@@ -254,12 +265,21 @@
         "l-m9-2",
         "l-m10-3",
         "l-m10-4",
-        "l-m10-5"
+        "l-m10-5",
+        "l-m11-1",
+        "l-m11-2",
+        "l-m11-3",
+        "l-m11-4",
+        "l-m11-5",
+        "l-m11-6",
+        "l-m11-7"
       ],
       "labIds": [
         "lab-runbook-drill",
         "lab-gate-review",
-        "lab-backup-dr-desk"
+        "lab-backup-dr-desk",
+        "lab-evolution-config",
+        "lab-evolution-ops"
       ],
       "examId": "exam-security-admin"
     }
@@ -416,6 +436,23 @@
       "labIds": [
         "lab-security-desk",
         "lab-backup-dr-desk"
+      ]
+    },
+    {
+      "id": "m11",
+      "title": "Evolution: Configuration, Flags & Runtime Operations",
+      "lessonIds": [
+        "l-m11-1",
+        "l-m11-2",
+        "l-m11-3",
+        "l-m11-4",
+        "l-m11-5",
+        "l-m11-6",
+        "l-m11-7"
+      ],
+      "labIds": [
+        "lab-evolution-config",
+        "lab-evolution-ops"
       ]
     }
   ],
@@ -674,6 +711,41 @@
       "id": "l-m10-5",
       "module": "m10",
       "title": "Shared Object & Asset Storage: multi-node vault, locks, quarantine and legal holds"
+    },
+    {
+      "id": "l-m11-1",
+      "module": "m11",
+      "title": "The Configuration Registry: one source of runtime truth"
+    },
+    {
+      "id": "l-m11-2",
+      "module": "m11",
+      "title": "Feature flags and rollout rules"
+    },
+    {
+      "id": "l-m11-3",
+      "module": "m11",
+      "title": "Policies, SLAs and the regional calendar"
+    },
+    {
+      "id": "l-m11-4",
+      "module": "m11",
+      "title": "Workers operations: pause, dry run and metrics"
+    },
+    {
+      "id": "l-m11-5",
+      "module": "m11",
+      "title": "Sandbox reference sync: safe copies from Live"
+    },
+    {
+      "id": "l-m11-6",
+      "module": "m11",
+      "title": "Developer surfaces: v2 tokens, events, webhooks, statements and JWKS"
+    },
+    {
+      "id": "l-m11-7",
+      "module": "m11",
+      "title": "Vault v2, tenant isolation and the new security boundary"
     }
   ],
   "labs": [
@@ -771,6 +843,18 @@
       "id": "lab-backup-dr-desk",
       "module": "m10",
       "title": "Backup and Recovery Desk: read the screen, judge the drill",
+      "passPercent": 80
+    },
+    {
+      "id": "lab-evolution-config",
+      "module": "m11",
+      "title": "Evolution Desk: configuration, flags and policies",
+      "passPercent": 80
+    },
+    {
+      "id": "lab-evolution-ops",
+      "module": "m11",
+      "title": "Runtime Ops: tokens, events, statements and the tenant boundary",
       "passPercent": 80
     }
   ]

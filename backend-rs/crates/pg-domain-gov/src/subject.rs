@@ -9,7 +9,8 @@
 //! `USER_STATUS` and `CASH_OUT` as subject types. They are **not** approval subject types in the
 //! TS tree: they are audit actions or domain concepts. The enum below is the real catalogue:
 //! every approval domain entry, plus `REPORT_AML_BYPASS` (its own route in
-//! `api/internal/adminReportEngine.ts`) and `BENEFICIAL_OWNER` (checker role only).
+//! `api/internal/adminReportEngine.ts`) and `BENEFICIAL_OWNER` (checker role only in the TS, with
+//! an additive executor in this port).
 
 #![forbid(unsafe_code)]
 
@@ -140,6 +141,7 @@ pub enum ApprovalSubjectType {
     FilingAdapter,
     // OPERATIONS
     OperatorCase,
+    WorkerControl,
     // GATEWAY
     GatewayVersion,
     Gateway,
@@ -151,6 +153,8 @@ pub enum ApprovalSubjectType {
     StorageLegalHold,
     // SETTINGS
     PlatformSetting,
+    FeatureFlag,
+    ConfigDefinitionOverride,
     // Outside the domain map but real approval subjects / checker rules.
     ReportAmlBypass,
     BeneficialOwner,
@@ -178,6 +182,7 @@ impl ApprovalSubjectType {
         Self::RegulatoryReportSchema,
         Self::FilingAdapter,
         Self::OperatorCase,
+        Self::WorkerControl,
         Self::GatewayVersion,
         Self::Gateway,
         Self::CredentialSet,
@@ -186,6 +191,8 @@ impl ApprovalSubjectType {
         Self::BackupPolicy,
         Self::StorageLegalHold,
         Self::PlatformSetting,
+        Self::FeatureFlag,
+        Self::ConfigDefinitionOverride,
         Self::ReportAmlBypass,
         Self::BeneficialOwner,
     ];
@@ -212,6 +219,7 @@ impl ApprovalSubjectType {
             Self::RegulatoryReportSchema => "REGULATORY_REPORT_SCHEMA",
             Self::FilingAdapter => "FILING_ADAPTER",
             Self::OperatorCase => "OPERATOR_CASE",
+            Self::WorkerControl => "WORKER_CONTROL",
             Self::GatewayVersion => "GATEWAY_VERSION",
             Self::Gateway => "GATEWAY",
             Self::CredentialSet => "CREDENTIAL_SET",
@@ -220,6 +228,8 @@ impl ApprovalSubjectType {
             Self::BackupPolicy => "BACKUP_POLICY",
             Self::StorageLegalHold => "STORAGE_LEGAL_HOLD",
             Self::PlatformSetting => "PLATFORM_SETTING",
+            Self::FeatureFlag => "FEATURE_FLAG",
+            Self::ConfigDefinitionOverride => "CONFIG_DEFINITION_OVERRIDE",
             Self::ReportAmlBypass => "REPORT_AML_BYPASS",
             Self::BeneficialOwner => "BENEFICIAL_OWNER",
         }
@@ -245,13 +255,15 @@ impl ApprovalSubjectType {
             | Self::RegulatoryReport
             | Self::RegulatoryReportSchema
             | Self::FilingAdapter => ApprovalDomain::Compliance,
-            Self::OperatorCase => ApprovalDomain::Operations,
+            Self::OperatorCase | Self::WorkerControl => ApprovalDomain::Operations,
             Self::GatewayVersion
             | Self::Gateway
             | Self::CredentialSet
             | Self::RouteHealthOverride => ApprovalDomain::Gateway,
             Self::User | Self::BackupPolicy | Self::StorageLegalHold => ApprovalDomain::Security,
-            Self::PlatformSetting => ApprovalDomain::Settings,
+            Self::PlatformSetting | Self::FeatureFlag | Self::ConfigDefinitionOverride => {
+                ApprovalDomain::Settings
+            }
             Self::ReportAmlBypass | Self::BeneficialOwner => ApprovalDomain::Other,
         }
     }
@@ -283,6 +295,7 @@ impl ApprovalSubjectType {
                 Role::Compliance,
                 Role::SecurityAdmin,
             ]),
+            Self::WorkerControl => Some(&[Role::SecurityAdmin, Role::Operator]),
             Self::JoinRequest => Some(&[Role::Operator, Role::Compliance, Role::Mlro]),
             Self::Merchant => Some(&[Role::Compliance, Role::Finance, Role::Mlro]),
             Self::CommissionProfile | Self::VelocityRule => Some(SECURITY_FINANCE),
@@ -294,7 +307,9 @@ impl ApprovalSubjectType {
             }
             Self::StorageLegalHold => Some(&[Role::SecurityAdmin, Role::Compliance]),
             Self::BackupPolicy => Some(SECURITY_FINANCE),
-            Self::PlatformSetting => Some(&[Role::Mlro, Role::SecurityAdmin, Role::Compliance]),
+            Self::PlatformSetting | Self::FeatureFlag | Self::ConfigDefinitionOverride => {
+                Some(&[Role::Mlro, Role::SecurityAdmin, Role::Compliance])
+            }
             Self::BeneficialOwner => Some(&[Role::Compliance]),
             // The dedicated `/report-engine/aml-bypass/:id/*` routes accept MLRO and Security Admin.
             Self::ReportAmlBypass => Some(&[Role::Mlro, Role::SecurityAdmin]),
@@ -307,13 +322,17 @@ impl ApprovalSubjectType {
     ///
     /// `BACKUP_POLICY` and `REPORT_AML_BYPASS` are executed by their own approve routes, not by the
     /// dispatcher; they are reported separately by [`Self::is_executed_outside_dispatcher`].
+    /// `PLATFORM_SETTING` executes in the dispatcher's `evolution` branch and `BENEFICIAL_OWNER`
+    /// in its `commerce` branch, so both are executable here.
     #[must_use]
     pub const fn is_executable_by_dispatcher(self) -> bool {
         matches!(
             self,
             Self::AmlCase
                 | Self::OperatorCase
+                | Self::WorkerControl
                 | Self::Adjustment
+                | Self::CashoutRequest
                 | Self::RegulatoryReport
                 | Self::FilingAdapter
                 | Self::ReportingRuleSchemaBinding
@@ -332,6 +351,10 @@ impl ApprovalSubjectType {
                 | Self::StorageLegalHold
                 | Self::RouteHealthOverride
                 | Self::GatewayVersion
+                | Self::FeatureFlag
+                | Self::ConfigDefinitionOverride
+                | Self::PlatformSetting
+                | Self::BeneficialOwner
         )
     }
 
@@ -347,6 +370,9 @@ const SUBJECT_ALIASES: &[(&str, &str)] = &[
     ("JOINREQUEST", "JOIN_REQUEST"),
     ("KYBDOCUMENT", "KYB_DOCUMENT"),
     ("OPERATORCASE", "OPERATOR_CASE"),
+    ("WORKERCONTROL", "WORKER_CONTROL"),
+    ("FEATUREFLAG", "FEATURE_FLAG"),
+    ("CONFIGDEFINITIONOVERRIDE", "CONFIG_DEFINITION_OVERRIDE"),
     ("GATEWAYVERSION", "GATEWAY_VERSION"),
     ("AMLCASE", "AML_CASE"),
     ("AMLRULE", "AML_RULE"),
@@ -513,6 +539,7 @@ mod tests {
             ("REGULATORY_REPORT_SCHEMA", ApprovalDomain::Compliance),
             ("FILING_ADAPTER", ApprovalDomain::Compliance),
             ("OPERATOR_CASE", ApprovalDomain::Operations),
+            ("WORKER_CONTROL", ApprovalDomain::Operations),
             ("GATEWAY_VERSION", ApprovalDomain::Gateway),
             ("GATEWAY", ApprovalDomain::Gateway),
             ("CREDENTIAL_SET", ApprovalDomain::Gateway),
@@ -521,12 +548,14 @@ mod tests {
             ("BACKUP_POLICY", ApprovalDomain::Security),
             ("STORAGE_LEGAL_HOLD", ApprovalDomain::Security),
             ("PLATFORM_SETTING", ApprovalDomain::Settings),
+            ("FEATURE_FLAG", ApprovalDomain::Settings),
+            ("CONFIG_DEFINITION_OVERRIDE", ApprovalDomain::Settings),
         ];
         for (wire, domain) in expected {
             let subject = ApprovalSubjectType::from_wire(wire).expect("catalogue subject");
             assert_eq!(subject.domain(), domain, "{wire}");
         }
-        assert_eq!(ApprovalSubjectType::ALL.len(), 29);
+        assert_eq!(ApprovalSubjectType::ALL.len(), 32);
     }
 
     #[test]
@@ -561,20 +590,27 @@ mod tests {
 
     #[test]
     fn dispatcher_coverage() {
-        // The 21 dispatcher branches, plus the two dedicated routes, are exactly the catalogue's
-        // executable subjects.
         let executable = ApprovalSubjectType::ALL
             .iter()
             .filter(|subject| subject.is_executable_by_dispatcher())
             .count();
-        assert_eq!(executable, 21);
+        // 25 legacy branches + PLATFORM_SETTING (evolution) + BENEFICIAL_OWNER (commerce).
+        assert_eq!(executable, 27);
         assert!(ApprovalSubjectType::Application.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::Wallet.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::PosTerminal.is_executable_by_dispatcher());
+        assert!(ApprovalSubjectType::CashoutRequest.is_executable_by_dispatcher());
+        assert!(ApprovalSubjectType::WorkerControl.is_executable_by_dispatcher());
+        assert!(ApprovalSubjectType::FeatureFlag.is_executable_by_dispatcher());
+        assert!(ApprovalSubjectType::ConfigDefinitionOverride.is_executable_by_dispatcher());
+        assert!(ApprovalSubjectType::PlatformSetting.is_executable_by_dispatcher());
+        assert!(ApprovalSubjectType::BeneficialOwner.is_executable_by_dispatcher());
         assert!(ApprovalSubjectType::BackupPolicy.is_executed_outside_dispatcher());
         assert!(ApprovalSubjectType::ReportAmlBypass.is_executed_outside_dispatcher());
-        assert!(!ApprovalSubjectType::PlatformSetting.is_executable_by_dispatcher());
-        assert!(!ApprovalSubjectType::CashoutRequest.is_executable_by_dispatcher());
+        // No subject is both executable by the dispatcher and executed outside it.
+        assert!(ApprovalSubjectType::ALL.iter().all(|subject| {
+            !(subject.is_executable_by_dispatcher() && subject.is_executed_outside_dispatcher())
+        }));
     }
 
     #[test]

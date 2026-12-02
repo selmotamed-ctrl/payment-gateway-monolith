@@ -228,6 +228,54 @@ pub fn seal_pgos1(
     Ok((output, metadata))
 }
 
+/// Re-wrap a `pgos1` object's 32-byte DEK from `from_version` under `target_version`
+/// without rewriting the encrypted `.enc` payload chunks on disk.
+pub fn rewrap_pgos1_dek(
+    object_id: Uuid,
+    wrapped_dek: &[u8],
+    dek_nonce: &[u8],
+    from_version: u32,
+    target_version: u32,
+    keyring: &KekKeyring,
+) -> Result<(u32, Vec<u8>, Vec<u8>), Pgos1Error> {
+    if dek_nonce.len() != 12 {
+        return Err(Pgos1Error::Crypto);
+    }
+    let old_kek = keyring.key(from_version)?;
+    let old_cipher = Aes256Gcm::new_from_slice(&old_kek).map_err(|_| Pgos1Error::Crypto)?;
+    let old_nonce = Nonce::try_from(dek_nonce).map_err(|_| Pgos1Error::Crypto)?;
+    let unwrap_aad = format!("dek:{object_id}:v{from_version}");
+    let dek = Zeroizing::new(
+        old_cipher
+            .decrypt(
+                &old_nonce,
+                Payload {
+                    msg: wrapped_dek,
+                    aad: unwrap_aad.as_bytes(),
+                },
+            )
+            .map_err(|_| Pgos1Error::Crypto)?,
+    );
+
+    let new_kek = keyring.key(target_version)?;
+    let new_cipher = Aes256Gcm::new_from_slice(&new_kek).map_err(|_| Pgos1Error::Crypto)?;
+    let mut new_nonce = [0_u8; 12];
+    rand::rng().fill_bytes(&mut new_nonce);
+    let wrap_aad = format!("dek:{object_id}:v{target_version}");
+    let new_nonce_val = Nonce::from(new_nonce);
+    let new_wrapped = new_cipher
+        .encrypt(
+            &new_nonce_val,
+            Payload {
+                msg: &dek[..],
+                aad: wrap_aad.as_bytes(),
+            },
+        )
+        .map_err(|_| Pgos1Error::Crypto)?;
+
+    Ok((target_version, new_wrapped, new_nonce.to_vec()))
+}
+
 /// Decrypt a `pgos1` stream and verify size and SHA-256.
 pub fn decrypt_pgos1(
     object_id: Uuid,
@@ -430,6 +478,36 @@ mod tests {
         assert_eq!(
             decrypt_pgos1(id, &sealed, &keyring(), &metadata).expect_err("size"),
             Pgos1Error::SizeMismatch
+        );
+    }
+
+    #[test]
+    fn rewrap_rotates_kek_version_without_touching_payload() {
+        let id = Uuid::new_v4();
+        let spec_v1 = "v1:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        let spec_v1_v2 = "v1:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20,v2:201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201";
+        let ring_v1 = KekKeyring::parse(spec_v1, Some(1)).expect("ring v1");
+        let (sealed, mut meta) =
+            seal_pgos1(id, b"rewrap payload check", &ring_v1, Some(4096)).expect("seal");
+        let wrapped_bytes = base64_decode(&meta.wrapped_dek).expect("wrapped");
+        let nonce_bytes = base64_decode(&meta.dek_nonce).expect("nonce");
+        let ring_v2 = KekKeyring::parse(spec_v1_v2, Some(2)).expect("ring v2");
+        let (ver, new_wrapped, new_nonce) = rewrap_pgos1_dek(
+            id,
+            &wrapped_bytes,
+            &nonce_bytes,
+            meta.kek_version,
+            ring_v2.active_version(),
+            &ring_v2,
+        )
+        .expect("rewrap");
+        meta.kek_version = ver;
+        meta.wrapped_dek = base64_encode(&new_wrapped);
+        meta.dek_nonce = base64_encode(&new_nonce);
+        assert_eq!(ver, 2);
+        assert_eq!(
+            decrypt_pgos1(id, &sealed, &ring_v2, &meta).expect("open after rewrap"),
+            b"rewrap payload check"
         );
     }
 }

@@ -30,6 +30,7 @@
 pub mod accounts;
 pub mod error;
 pub mod poster;
+pub mod projection;
 pub mod reads;
 pub mod repair;
 pub mod template;
@@ -41,6 +42,7 @@ pub use poster::{
     lock_wallet_ledger_balance, post_entry, wallet_ledger_balance, JournalEntry, JournalLine,
     PostResult,
 };
+pub use projection::{apply_entry_to_daily_balances, rebuild_daily_balances, DailyBalanceRebuild};
 pub use reads::{
     account_lines, entry_lines, live_balances, system_equation, verify_shard, AccountLineRow,
     AccountLinesPage, AccountLinesQuery, AccountLinesTotals, LiveBalance, ShardVerification,

@@ -30,8 +30,8 @@ use uuid::Uuid;
 
 use crate::db::now_utc;
 use crate::lifecycle_workers::notification::{
-    find_notification_template, load_communication_configuration, mask_phone,
-    redact_delivery_error, render_notification, seal_address, DeliveryResult, DeliveryStatus,
+    load_communication_configuration, mask_phone, redact_delivery_error, render_notification,
+    resolve_notification_template, seal_address, DeliveryResult, DeliveryStatus,
     NotificationAddressVault, NotificationChannelKind, NotificationRow, NotificationTransportPort,
 };
 use crate::runtime::{Worker, WorkerContext, WorkerError, WorkerOutcome};
@@ -182,7 +182,7 @@ impl OutboxNotificationWorker {
             self.fan_out_sms(&notification).await;
         }
         let now = now_utc();
-        let template = match find_notification_template(
+        let template = match resolve_notification_template(
             &self.config.pool,
             &notification.template_code,
             notification.channel,
@@ -249,15 +249,26 @@ impl OutboxNotificationWorker {
     }
 
     /// Opens a sealed one-time code / invitation token for delivery only.
+    ///
+    /// The ciphertext is row-bound when `VAULT_V2_BOUND_AAD_ENABLED` is on: the writer sealed it
+    /// with `VaultAadContext::new("notifications", <column>, <notification id>)`, so the reader uses
+    /// the same context and a payload copied to another row cannot be opened.
     async fn delivery_payload(&self, notification: &NotificationRow) -> Result<Value, String> {
         let Value::Object(mut payload) = notification.payload_json.clone() else {
             return Ok(notification.payload_json.clone());
         };
-        for (ciphertext_key, plaintext_key, refusal) in [
-            ("codeCiphertext", "code", "MFA code could not be decrypted"),
+        let row_id = notification.id.to_string();
+        for (ciphertext_key, plaintext_key, column, refusal) in [
+            (
+                "codeCiphertext",
+                "code",
+                "payload_json.codeCiphertext",
+                "MFA code could not be decrypted",
+            ),
             (
                 "tokenCiphertext",
                 "token",
+                "payload_json.tokenCiphertext",
                 "Invitation token could not be decrypted",
             ),
         ] {
@@ -267,7 +278,8 @@ impl OutboxNotificationWorker {
             let Some(vault) = &self.vault else {
                 return Err(refusal.to_owned());
             };
-            let Some(plaintext) = vault.open(&ciphertext) else {
+            let Some(plaintext) = vault.open_bound("notifications", column, &row_id, &ciphertext)
+            else {
                 return Err(refusal.to_owned());
             };
             payload.insert(plaintext_key.to_owned(), Value::String(plaintext));
@@ -290,7 +302,7 @@ impl OutboxNotificationWorker {
             {
                 return Ok(());
             }
-            let template = find_notification_template(
+            let template = resolve_notification_template(
                 &self.config.pool,
                 &notification.template_code,
                 NotificationChannelKind::Sms,

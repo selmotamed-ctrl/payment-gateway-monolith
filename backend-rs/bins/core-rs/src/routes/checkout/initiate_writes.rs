@@ -206,7 +206,7 @@ async fn initiate_inner(
     let link_key =
         super::link_key_parameter(super::path_param(INITIATE_PATH, request.path(), "linkKey"))?;
     let body = read_body(request, payload).await?;
-    let parsed = parse_initiate_body(body.as_ref())?;
+    let mut parsed = parse_initiate_body(body.as_ref())?;
 
     // 2-3. `loadLink` and `ensureLinkUsable` (state, expiry, plane, commerce gates).
     let link = load_initiate_link(&state.pools.main, &link_key)
@@ -286,6 +286,9 @@ async fn initiate_inner(
             )
         })?;
     let gateway_ttl = load_session_ttl(&state.pools.main, gateway_version_id).await?;
+    if env == "LIVE" {
+        assert_live_route_not_pinned_to_sandbox(&state.pools.main, gateway_version_id).await?;
+    }
     let rail_row = load_rail_row(&state.pools.main, visible_rail.rail.id)
         .await?
         .ok_or_else(|| {
@@ -312,7 +315,12 @@ async fn initiate_inner(
 
     // 7. The customer form is validated against the rail's own descriptors before the guard
     //    runs or the gateway is contacted (design §7.3/§10, edge cases 131 and 138).
-    validate_rail_form(&state.pools.main, visible_rail.rail.id, &parsed.form_data).await?;
+    validate_rail_form(
+        &state.pools.main,
+        visible_rail.rail.id,
+        &mut parsed.form_data,
+    )
+    .await?;
 
     // 8. TTL and the two deadlines. TS reads the clock once per field.
     let mode = Some(rail_row.collection_mode.clone());
@@ -419,7 +427,7 @@ async fn initiate_inner(
                 StatusCode::CREATED,
                 &replay_body(&existing),
                 flushed_lsn(&state.pools.main).await,
-            ))
+            ));
         }
         GuardRun::Decided(decision, lsn) => (decision, lsn),
     };
@@ -466,7 +474,11 @@ async fn initiate_inner(
         mode.as_deref(),
         &FallbackAction {
             expires_at: &expires_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            attempt_id: &attempt.id,
             attempt_reference: &attempt.reference,
+            merchant_id: &link.link.merchant_id.to_string(),
+            amount: &attempt.total_charged_amount.to_string(),
+            currency: &attempt.currency,
             masked_phone: &masked_phone(&parsed.form_data),
             widget,
             redirect,
@@ -505,6 +517,37 @@ async fn initiate_inner(
         None => fallback_action,
     };
 
+    let client_action_is_otp = action_kind(&client_action) == "SHOW_OTP_FORM";
+    if let Ok(attempt_uuid) = Uuid::parse_str(&attempt.id) {
+        if let Err(error) = super::service::persist_attempt_details(
+            &state.pools.main,
+            attempt_uuid,
+            &attempt,
+            Some(&client_action),
+            &result.outputs,
+        )
+        .await
+        {
+            tracing::warn!(%error, attempt = %attempt.id,
+                "payment attempt details were not persisted");
+        }
+        if client_action_is_otp {
+            // The initial OTP challenge starts the resend cooldown; without this stamp the first
+            // resend could bypass it.
+            if let Err(error) = sqlx::query(
+                "UPDATE payment_attempts
+                    SET last_otp_sent_at = now(), updated_at = now()
+                  WHERE id = $1 AND last_otp_sent_at IS NULL",
+            )
+            .bind(attempt_uuid)
+            .execute(&state.pools.main)
+            .await
+            {
+                tracing::warn!(%error, attempt = %attempt.id, "initial OTP timestamp was not set");
+            }
+        }
+    }
+
     let mut body = Map::new();
     body.insert("attemptId".to_owned(), Value::String(attempt.id.clone()));
     body.insert(
@@ -516,6 +559,10 @@ async fn initiate_inner(
         body.insert("hold".to_owned(), Value::Bool(true));
     }
     body.insert("clientAction".to_owned(), client_action);
+    body.insert(
+        "publicOutputs".to_owned(),
+        Value::Object(result.outputs.clone()),
+    );
     Ok(json_with_lsn(
         StatusCode::CREATED,
         &Value::Object(body),
@@ -986,6 +1033,8 @@ struct ReplayAttempt {
     id: Uuid,
     reference: String,
     status: String,
+    client_action: Option<Value>,
+    public_outputs: Option<Value>,
 }
 
 /// `paymentAttempt.findFirst({ where: { idempotencyKey, linkId } })`.
@@ -995,10 +1044,12 @@ async fn find_attempt_by_idempotency(
     idempotency_key: &str,
 ) -> Result<Option<ReplayAttempt>, ApiError> {
     let row = sqlx::query(
-        "SELECT id, reference, status::text AS status
-           FROM payment_attempts
-          WHERE link_id = $1 AND idempotency_key = $2
-          ORDER BY created_at ASC, id ASC
+        "SELECT pa.id, pa.reference, pa.status::text AS status, pa.public_outputs,
+                pad.client_action
+           FROM payment_attempts pa
+      LEFT JOIN payment_attempt_details pad ON pad.attempt_id = pa.id
+          WHERE pa.link_id = $1 AND pa.idempotency_key = $2
+          ORDER BY pa.created_at ASC, pa.id ASC
           LIMIT 1",
     )
     .bind(link_id)
@@ -1013,16 +1064,20 @@ async fn find_attempt_by_idempotency(
         id: col_uuid(&row, "id")?,
         reference: col_string(&row, "reference")?,
         status: col_string(&row, "status")?,
+        client_action: col_opt_json(&row, "client_action")?,
+        public_outputs: col_opt_json(&row, "public_outputs")?,
     }))
 }
 
-/// The `201` body of an idempotent replay (`checkout.ts:1295`).
+/// The `201` body of an idempotent replay (`checkout.ts:1295`). The persisted hydration snapshot is
+/// returned so a reload mid-`AWAITING_CUSTOMER` restores OTP/QR/Push/Redirect/Embedded state.
 fn replay_body(existing: &ReplayAttempt) -> Value {
     json!({
         "attemptId": existing.id.to_string(),
         "reference": existing.reference,
         "status": existing.status,
-        "clientAction": Value::Null,
+        "clientAction": existing.client_action.clone().unwrap_or(Value::Null),
+        "publicOutputs": existing.public_outputs.clone().unwrap_or_else(|| json!({})),
     })
 }
 
@@ -1359,12 +1414,90 @@ fn json_string_at(value: &Value, key: &str) -> Option<String> {
 /// `buildClientAction` payload (`checkout.ts:761`).
 struct FallbackAction<'a> {
     expires_at: &'a str,
+    attempt_id: &'a str,
     attempt_reference: &'a str,
+    merchant_id: &'a str,
+    amount: &'a str,
+    currency: &'a str,
     masked_phone: &'a str,
     widget: Option<WidgetDefinition>,
     redirect: Option<RedirectDefinition>,
     instructions_ar: Option<&'a str>,
     instructions_en: Option<&'a str>,
+}
+
+/// Deterministic DOM id for the embedded widget mount (`pg-embedded-<sanitized reference>`).
+#[must_use]
+fn widget_container_id(attempt_reference: &str) -> String {
+    let sanitized: String = attempt_reference
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("pg-embedded-{sanitized}")
+}
+
+/// The optional iframe URL of a widget definition (`iframeSrc` / `iframe_src` in the config
+/// template). The seeded definitions ship an empty `scriptUrls` array and no iframe URL, so the
+/// frontend mounts the SDK driver instead.
+#[must_use]
+fn widget_iframe_src(widget: &WidgetDefinition) -> Option<String> {
+    widget
+        .config_template
+        .get("iframeSrc")
+        .or_else(|| widget.config_template.get("iframe_src"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The widget `config` the payer SDK receives: the route's template plus the authoritative runtime
+/// values (server-side amount/currency/reference/attempt/merchant), which always override a value
+/// the template happens to carry. `terminalId` and `secureHash` are credential-bound and are added
+/// by the credential-aware widget binding (a cross-package follow-up); the checkout engine never
+/// accepts them from the browser.
+#[must_use]
+fn widget_config(widget: &WidgetDefinition, payload: &FallbackAction<'_>) -> Value {
+    let mut config = widget
+        .config_template
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    config.insert(
+        "amount".to_owned(),
+        Value::String(payload.amount.to_owned()),
+    );
+    config.insert(
+        "currency".to_owned(),
+        Value::String(payload.currency.to_owned()),
+    );
+    config.insert(
+        "reference".to_owned(),
+        Value::String(payload.attempt_reference.to_owned()),
+    );
+    config.insert(
+        "merchantReference".to_owned(),
+        Value::String(payload.attempt_reference.to_owned()),
+    );
+    config.insert(
+        "trxDateTime".to_owned(),
+        Value::String(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+    );
+    config.insert(
+        "attemptId".to_owned(),
+        Value::String(payload.attempt_id.to_owned()),
+    );
+    config.insert(
+        "merchantId".to_owned(),
+        Value::String(payload.merchant_id.to_owned()),
+    );
+    Value::Object(config)
 }
 
 /// `buildClientAction`: the hosted-checkout fallback action for the rail's collection mode.
@@ -1444,7 +1577,7 @@ fn build_client_action(mode: Option<&str>, payload: &FallbackAction<'_>) -> Valu
                 "config".to_owned(),
                 widget.map_or_else(
                     || Value::Object(Map::new()),
-                    |widget| widget.config_template.clone(),
+                    |widget| widget_config(widget, payload),
                 ),
             );
             action.insert(
@@ -1462,7 +1595,20 @@ fn build_client_action(mode: Option<&str>, payload: &FallbackAction<'_>) -> Valu
                 "iframe_sandbox".to_owned(),
                 Value::String(sandbox_attrs.to_string()),
             );
-            action.insert("iframe_src".to_owned(), Value::Null);
+            // The embedded contract: a deterministic mount target plus the optional iframe URL.
+            // The checkout frontend mounts the widget at `container_id`, then calls
+            // `sdk_driver.configure(config)`; `iframe_src` is used only when the definition ships an
+            // iframe URL (the seeded definitions leave `scriptUrls` empty).
+            action.insert(
+                "container_id".to_owned(),
+                Value::String(widget_container_id(payload.attempt_reference)),
+            );
+            action.insert(
+                "iframe_src".to_owned(),
+                widget
+                    .and_then(widget_iframe_src)
+                    .map_or(Value::Null, Value::String),
+            );
         }
         Some("QR_DISPLAY") => {
             action.insert(
@@ -1781,6 +1927,45 @@ async fn flushed_lsn(pool: &PgPool) -> Option<String> {
 
 // ---- rail fields ---------------------------------------------------------------------------
 
+async fn assert_live_route_not_pinned_to_sandbox(
+    pool: &PgPool,
+    gateway_version_id: Uuid,
+) -> Result<(), ApiError> {
+    let allow_fake_rails: bool =
+        sqlx::query_scalar("SELECT allow_fake_rails FROM system_execution_plane LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+    if allow_fake_rails {
+        return Ok(());
+    }
+    let base_urls: Option<Value> = sqlx::query_scalar(
+        "SELECT base_urls FROM gateway_environments WHERE gateway_version_id = $1 AND env = 'LIVE' LIMIT 1",
+    )
+    .bind(gateway_version_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(Value::Object(map)) = base_urls else {
+        return Ok(());
+    };
+    let points_to_fake_rails = map.values().filter_map(Value::as_str).any(|url| {
+        let lower = url.to_ascii_lowercase();
+        lower.contains("fake-rails") || lower.contains("fakerails")
+    });
+    if points_to_fake_rails {
+        return Err(ApiError::new(
+            409,
+            "SANDBOX_ROUTE_ON_LIVE_FORBIDDEN",
+            "Sandbox Fake Rails targets cannot process live checkout traffic",
+        ));
+    }
+    Ok(())
+}
+
 /// The raw descriptors of a rail in `orderIndex` order (the validator's input).
 async fn load_rail_field_rules(
     pool: &PgPool,
@@ -1788,7 +1973,7 @@ async fn load_rail_field_rules(
 ) -> Result<Vec<pg_guard::form::RailField>, ApiError> {
     let rows = sqlx::query(
         "SELECT key, type::text AS type, checksum::text AS checksum, regex, min_length,
-                max_length, options_json, required
+                max_length, options_json, required, normalizer
            FROM rail_fields
           WHERE rail_id = $1
           ORDER BY order_index ASC",
@@ -1809,6 +1994,7 @@ async fn load_rail_field_rules(
                 max_length: col_option_i32(row, "max_length")?,
                 options_json: col_opt_json(row, "options_json")?,
                 required: col_option_bool(row, "required")?,
+                normalizer: col_opt_json(row, "normalizer")?,
             })
         })
         .collect()
@@ -1818,9 +2004,10 @@ async fn load_rail_field_rules(
 async fn validate_rail_form(
     pool: &PgPool,
     rail_id: Uuid,
-    form_data: &Map<String, Value>,
+    form_data: &mut Map<String, Value>,
 ) -> Result<(), ApiError> {
     let fields = load_rail_field_rules(pool, rail_id).await?;
+    pg_guard::form::normalize_rail_fields(&fields, form_data);
     pg_guard::form::validate_rail_fields(&fields, form_data).map_err(guard_api_error)
 }
 
@@ -2229,7 +2416,11 @@ mod tests {
     fn fallback<'a>(mode_expires: &'a str, reference: &'a str) -> FallbackAction<'a> {
         FallbackAction {
             expires_at: mode_expires,
+            attempt_id: "attempt-1",
             attempt_reference: reference,
+            merchant_id: "merchant-1",
+            amount: "100.0000",
+            currency: "LYD",
             masked_phone: "******5678",
             widget: None,
             redirect: None,
@@ -2296,8 +2487,32 @@ mod tests {
         assert_eq!(action["kind"], json!("RENDER_EMBEDDED"));
         assert_eq!(action["sdk_driver"], json!("CARD_WIDGET"));
         assert_eq!(action["iframe_sandbox"], json!("[\"allow-scripts\"]"));
-        assert_eq!(action["config"], json!({ "merchant": "M1" }));
+        assert_eq!(action["config"]["merchant"], json!("M1"));
+        assert_eq!(action["config"]["amount"], json!("100.0000"));
+        assert_eq!(action["config"]["currency"], json!("LYD"));
+        assert_eq!(action["config"]["reference"], json!("ORD-1"));
+        assert_eq!(action["config"]["attemptId"], json!("attempt-1"));
+        assert_eq!(action["config"]["merchantId"], json!("merchant-1"));
+        assert_eq!(action["container_id"], json!("pg-embedded-ORD-1"));
         assert_eq!(action["iframe_src"], Value::Null);
+    }
+
+    #[test]
+    fn embedded_action_supports_an_iframe_url_and_a_safe_container_id() {
+        let mut payload = fallback("2026-11-28T10:00:00.000Z", "ORD/1 2");
+        payload.widget = Some(WidgetDefinition {
+            script_urls: json!([]),
+            script_sri_hashes: json!([]),
+            config_template: json!({ "iframeSrc": "https://widget.example/frame" }),
+            allowed_origins: json!([]),
+            iframe_sandbox_attrs: json!(["allow-scripts"]),
+            sdk_driver: None,
+        });
+        let action = build_client_action(Some("EMBEDDED"), &payload);
+        assert_eq!(action["container_id"], json!("pg-embedded-ORD-1-2"));
+        assert_eq!(action["iframe_src"], json!("https://widget.example/frame"));
+        assert_eq!(action["sdk_driver"], json!(""));
+        assert_eq!(action["script_urls"], json!([]));
     }
 
     #[test]
@@ -2369,6 +2584,8 @@ mod tests {
             id: Uuid::nil(),
             reference: "ORD-1".to_owned(),
             status: "AWAITING_CUSTOMER".to_owned(),
+            client_action: Some(json!({"kind": "SHOW_OTP_FORM", "masked_phone": "****1234"})),
+            public_outputs: Some(json!({"actionType": "SHOW_OTP_FORM"})),
         };
         assert_eq!(
             replay_body(&existing),
@@ -2376,7 +2593,8 @@ mod tests {
                 "attemptId": "00000000-0000-0000-0000-000000000000",
                 "reference": "ORD-1",
                 "status": "AWAITING_CUSTOMER",
-                "clientAction": Value::Null,
+                "clientAction": {"kind": "SHOW_OTP_FORM", "masked_phone": "****1234"},
+                "publicOutputs": {"actionType": "SHOW_OTP_FORM"},
             })
         );
     }

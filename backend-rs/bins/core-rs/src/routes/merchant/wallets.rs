@@ -174,6 +174,21 @@ const ACCOUNT_FIELDS: Fields = &[
 const WALLET_COLUMNS: &str = "w.id, w.created_at, w.updated_at, w.merchant_id, w.gl_account_id, \
      w.currency, w.name, w.status::text AS status";
 
+/// Wallet summary columns for the portal table (`balance`/`pending`/negative/ceiling/last activity).
+///
+/// The balance is the sum of the wallet's `gl_account_shards` projection (the live ledger view); the
+/// pending amount is the open cash-outs of the wallet and the ceiling is the merchant's setting.
+const WALLET_SUMMARY_COLUMNS: &str = "\
+     COALESCE((SELECT SUM(s.current_balance) FROM gl_account_shards s \
+                WHERE s.gl_account_id = w.gl_account_id), 0) AS shard_balance, \
+     (SELECT MAX(pa.terminal_at) FROM payment_links l \
+        JOIN payment_attempts pa ON pa.link_id = l.id \
+       WHERE l.wallet_id = w.id) AS last_transaction_at, \
+     COALESCE((SELECT SUM(co.amount) FROM cashout_requests co \
+                WHERE co.wallet_id = w.id AND co.state IN ('PENDING', 'PROCESSING')), 0) \
+        AS pending_cashouts, \
+     m.negative_balance_ceiling AS negative_balance_ceiling";
+
 const ACCOUNT_COLUMNS: &str = "g.id AS g_id, g.created_at AS g_created_at, \
      g.updated_at AS g_updated_at, g.account_type::text AS g_account_type, g.owner_id AS g_owner_id, \
      g.gateway_id AS g_gateway_id, g.credential_set_id AS g_credential_set_id, g.env AS g_env, \
@@ -199,6 +214,46 @@ pub fn natural_shard_balance(account_type: &str, shard_total: Decimal) -> Decima
     } else {
         -shard_total
     }
+}
+
+/// Add the portal summary fields to a wallet view (`balance`, `pendingBalance`, `negativeBalance`,
+/// `negativeBalanceCeiling`, `lastTransactionAt`).
+fn apply_wallet_summary(
+    map: &mut Map<String, Value>,
+    row: &sqlx::postgres::PgRow,
+) -> Result<(), ApiError> {
+    let account_type: String = row.try_get("g_account_type").unwrap_or_default();
+    let shard_total: Decimal = row.try_get("shard_balance").unwrap_or(Decimal::ZERO);
+    let balance = natural_shard_balance(&account_type, shard_total);
+    let pending: Decimal = row.try_get("pending_cashouts").unwrap_or(Decimal::ZERO);
+    let ceiling: Decimal = row
+        .try_get("negative_balance_ceiling")
+        .unwrap_or(Decimal::ZERO);
+    let negative = if balance < Decimal::ZERO {
+        balance
+    } else {
+        Decimal::ZERO
+    };
+    let last_transaction_at: Option<NaiveDateTime> =
+        row.try_get("last_transaction_at").unwrap_or(None);
+    map.insert("balance".to_owned(), Value::String(money4(Some(balance))));
+    map.insert(
+        "pendingBalance".to_owned(),
+        Value::String(money4(Some(pending))),
+    );
+    map.insert(
+        "negativeBalance".to_owned(),
+        Value::String(money4(Some(negative))),
+    );
+    map.insert(
+        "negativeBalanceCeiling".to_owned(),
+        Value::String(money4(Some(ceiling))),
+    );
+    map.insert(
+        "lastTransactionAt".to_owned(),
+        super::iso_timestamp(last_transaction_at),
+    );
+    Ok(())
 }
 
 /// `monthRangeUtc`: `[first day 00:00, first day of the next month 00:00)`.
@@ -243,8 +298,9 @@ async fn load_wallet_with_account(
     wallet_id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
     let sql = format!(
-        "SELECT {WALLET_COLUMNS}, {ACCOUNT_COLUMNS} FROM wallets w \
+        "SELECT {WALLET_COLUMNS}, {ACCOUNT_COLUMNS}, {WALLET_SUMMARY_COLUMNS} FROM wallets w \
          JOIN gl_accounts g ON g.id = w.gl_account_id \
+         JOIN merchants m ON m.id = w.merchant_id \
          WHERE w.id = $1 AND w.merchant_id = $2"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -260,6 +316,7 @@ async fn load_wallet_with_account(
             let account = row_json(&row, ACCOUNT_FIELDS)?;
             if let Value::Object(map) = &mut wallet {
                 map.insert("glAccount".to_owned(), account);
+                apply_wallet_summary(map, &row)?;
             }
             Ok(Some(wallet))
         }
@@ -310,8 +367,10 @@ pub fn list_wallets<'a>(
             }
         };
         let sql = format!(
-            "SELECT {WALLET_COLUMNS}, {ACCOUNT_COLUMNS} FROM wallets w \
-             JOIN gl_accounts g ON g.id = w.gl_account_id {} ORDER BY {} LIMIT ${} OFFSET ${}",
+            "SELECT {WALLET_COLUMNS}, {ACCOUNT_COLUMNS}, {WALLET_SUMMARY_COLUMNS} FROM wallets w \
+             JOIN gl_accounts g ON g.id = w.gl_account_id \
+             JOIN merchants m ON m.id = w.merchant_id \
+             {} ORDER BY {} LIMIT ${} OFFSET ${}",
             built.where_sql,
             built.order_by_sql,
             built.binds.len() + 1,
@@ -341,6 +400,9 @@ pub fn list_wallets<'a>(
                     };
                     if let Value::Object(map) = &mut wallet {
                         map.insert("glAccount".to_owned(), account);
+                        if let Err(error) = apply_wallet_summary(map, row) {
+                            return error_response(request, error);
+                        }
                     }
                     wallets.push(wallet);
                 }
@@ -736,13 +798,18 @@ pub fn stats_overview<'a>(
 
         let period = query_scalar(request, "period").unwrap_or_else(|| "last_30d".to_owned());
         let days: i64 = match period.as_str() {
+            "today" => 1,
             "last_7d" => 7,
             "last_90d" => 90,
             _ => 30,
         };
         let now = chrono::Utc::now();
-        let since = now.naive_utc() - chrono::Duration::days(days);
         let start_of_day = now.date_naive().and_hms_opt(0, 0, 0).unwrap_or_default();
+        let since = if period == "today" {
+            start_of_day
+        } else {
+            now.naive_utc() - chrono::Duration::days(days)
+        };
         let today_key = start_of_day.format("%Y-%m-%d").to_string();
         let requested_currency = reporting_currency(query_scalar(request, "currency").as_deref());
 

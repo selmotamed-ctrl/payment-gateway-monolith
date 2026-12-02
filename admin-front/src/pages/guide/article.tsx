@@ -17,10 +17,10 @@ import { LedgerExplorer } from "@/components/guide/widgets/LedgerExplorer";
 import { VisibleRailsExplainer } from "@/components/guide/widgets/VisibleRailsExplainer";
 import { AttemptStateExplorer } from "@/components/guide/widgets/AttemptStateExplorer";
 import {
-    hasArabicArticles,
-    loadArticles,
     loadBooks,
+    loadGuideArticleSet,
     loadMeta,
+    localizeBooks,
     type Article,
     type Book,
 } from "@/content/guide";
@@ -42,6 +42,7 @@ export const AdminGuideArticlePage = defineComponent({
         const progress = useGuideProgress();
         const articles = ref<Article[]>([]);
         const books = ref<Book[]>([]);
+        const translatedIds = ref<Set<string>>(new Set());
         const contentVersion = ref("");
         const loading = ref(true);
         const saving = ref(false);
@@ -52,13 +53,14 @@ export const AdminGuideArticlePage = defineComponent({
 
         const load = async () => {
             loading.value = true;
-            const [loadedArticles, loadedBooks, meta] = await Promise.all([
-                loadArticles("en"),
+            const [articleSet, loadedBooks, meta] = await Promise.all([
+                loadGuideArticleSet(isArabic.value),
                 loadBooks(),
                 loadMeta(),
             ]);
-            articles.value = loadedArticles;
-            books.value = loadedBooks;
+            articles.value = articleSet.articles;
+            translatedIds.value = articleSet.translatedIds;
+            books.value = localizeBooks(loadedBooks, isArabic.value);
             contentVersion.value = meta.contentVersion;
             await progress.loadGuideProgress();
             loading.value = false;
@@ -102,14 +104,19 @@ export const AdminGuideArticlePage = defineComponent({
                 .filter((entry): entry is Article => Boolean(entry)),
         );
         const read = computed(() => progress.isRead(articleId.value, contentVersion.value || undefined));
-        const arabicReady = hasArabicArticles();
+        const translated = computed(
+            () => !isArabic.value || translatedIds.value.has(articleId.value),
+        );
+        const arabicBody = computed(() => isArabic.value && translated.value);
 
         watch(
-            () => route.params.articleId,
-            async () => {
-                markArticleOpened(articleId.value);
+            [() => route.params.articleId, isArabic],
+            async ([nextId], [previousId]) => {
+                markArticleOpened(String(nextId ?? ""));
                 await load();
-                window.scrollTo({ top: 0, behavior: "auto" });
+                if (String(previousId ?? "") !== String(nextId ?? "")) {
+                    window.scrollTo({ top: 0, behavior: "auto" });
+                }
             },
         );
 
@@ -167,7 +174,7 @@ export const AdminGuideArticlePage = defineComponent({
                     } breadcrumbs={[
                         { label: L("Guide", "الدليل"), to: "/guide" },
                         ...(book.value
-                            ? [{ label: `Book ${book.value.id}: ${book.value.title}`, to: `/guide/book/${book.value.id}` }]
+                            ? [{ label: `${L("Book", "الكتاب")} ${book.value.id}: ${book.value.title}`, to: `/guide/book/${book.value.id}` }]
                             : []),
                         { label: article.value?.title ?? articleId.value },
                     ]}>
@@ -199,7 +206,7 @@ export const AdminGuideArticlePage = defineComponent({
                     </div>
                 ) : (
                     <>
-                        {isArabic.value && !arabicReady ? (
+                        {isArabic.value && !translated.value ? (
                             <div class="guide-arabic-pending" role="status">
                                 {L("Arabic version pending", "النسخة العربية قيد الإعداد")}
                             </div>
@@ -207,7 +214,7 @@ export const AdminGuideArticlePage = defineComponent({
                         <div class="guide-article-layout">
                             <aside class="guide-article-book-outline" aria-label={L("Book outline", "فهرس الكتاب")}>
                                 <p class="guide-eyebrow">
-                                    {book.value ? `Book ${book.value.id}` : L("Book", "الكتاب")}
+                                    {book.value ? `${L("Book", "الكتاب")} ${book.value.id}` : L("Book", "الكتاب")}
                                 </p>
                                 <ol>
                                     {bookArticles.value.map((entry) => (
@@ -220,7 +227,7 @@ export const AdminGuideArticlePage = defineComponent({
                                     ))}
                                 </ol>
                             </aside>
-                            <main class="guide-article-main" lang={isArabic.value && !arabicReady ? "en" : undefined} dir={isArabic.value && !arabicReady ? "ltr" : undefined}>
+                            <main class="guide-article-main" lang={arabicBody.value ? "ar" : isArabic.value ? "en" : undefined} dir={arabicBody.value ? "rtl" : isArabic.value ? "ltr" : undefined}>
                                 <div class="guide-article-meta-row">
                                     <span class="guide-role-chips">
                                         {article.value.roles === "ALL"

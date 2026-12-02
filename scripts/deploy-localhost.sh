@@ -74,7 +74,7 @@ step "Preparing dev mTLS certificates & database"
 [[ -f "$CERTS/core-back.crt" ]] || "$PGCTL_BIN" pki dev --dir "$CERTS"
 "$CORE_BIN" migrate deploy
 KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base
-"$CORE_BIN" admin dev-users --password "$DEV_PASSWORD" --unscoped
+DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD"
 KMS_MASTER_KEY="$KMS_MASTER_KEY" FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" FAKE_RAILS_PUBLIC_BASE_URL="http://127.0.0.1:4104" FAKE_RAILS_ALLOWED_HOSTS="127.0.0.1,localhost" "$CORE_BIN" seed fake-rails
 
 step "Building frontend portals"

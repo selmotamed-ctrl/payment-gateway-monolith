@@ -6,275 +6,270 @@ Generated from: `deploy.topology`, `deploy.planner`, `deploy.pki`, `deploy.firew
 
 ## Deploy Topology and Configuration
 
-> Status: `partial` · Last verified: 2026-11-23
+> Status: `implemented` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part owns the deployment input contract: `deploy/deploy.env`, its parser, Zod schema, cross-field validation, topology model and the translation from logical roles to concrete hosts. It defines the node grammar, all configuration groups, precedence rules, topology classification and the validation that runs before any SSH connection.
+This part owns the deployment input contract of the Rust deploy engine: the declarative `pgctl.toml` document (`version = 1`), its model, defaults, secret references, cross-field validation, the one-off importer from the retired `deploy/deploy.env`, and the translation from logical roles to concrete hosts.
 
-It does not own the host plan itself (see `deploy.planner`), certificate generation (`deploy.pki`), firewall application (`deploy.firewall`), the pipeline (`deploy.pipeline`) or storage provisioning (`deploy.storage`).
+The old TypeScript `deploy/deploy.ts` + `deploy/lib/configSchema.ts` + `deploy.env` path is removed. The implementation is `pg-deploy-config` (model/schema/validate/import) consumed by `pgctl` (plan, provision, release, deploy, pki, firewall).
 
-The entrypoint is `deploy/deploy.sh`, which requires Bun and a `deploy/deploy.env`, then executes `bun run deploy/deploy.ts`.
+It does not own the host plan itself (`deploy.planner`), certificate issuance (`deploy.pki`), firewall application (`deploy.firewall`), the release pipeline (`deploy.pipeline`) or storage provisioning (`deploy.storage`).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
 The design requires a flexible 1..N topology:
 
-- compute tiers `CORE_NODES`, `ADMIN_NODES`, `MERCHANT_NODES`, `CHECKOUT_NODES`;
-- one PostgreSQL primary, zero or more streaming replicas and optional PgBouncer;
-- optional Redis, dedicated audit and log databases, and a backup node;
-- any compute or storage role may share a host, but ports must remain distinct and storage roles may not collide with compute listeners;
-- configuration is validated before the first SSH connection, so an invalid IP or missing key fails on the operator workstation rather than halfway through production;
-- node arrays override the legacy single-host fields;
-- the core certificate SAN and firewall allowlists are derived from the same private IPs.
-
-The design names three topology shapes: fully distributed, split/combined hosts, and a single all-in-one staging box. The code additionally supports horizontal compute arrays.
+- compute tiers for core (Live and Sandbox), the three edges and Fake Rails;
+- one PostgreSQL 18 primary, optional replicas and PgBouncer, optional dedicated audit/log databases;
+- optional Redis, backup daemon, shared object-storage vault and an optional observability stack;
+- any role may share a host, but listeners must remain distinct and a storage listener may not collide with a compute listener;
+- one private address per host drives certificate SANs, firewall sources and peer URLs;
+- validation fails on the operator's workstation, before the first SSH connection;
+- secrets are references, never values in the document.
 
 ## 3. As-built architecture
 
-### 3.1 Loading and parsing
+### 3.1 Document shape and loading
 
-`deploy/lib/configSchema.ts` uses a small dotenv parser, not a full dotenv library:
+`pgctl.toml` is a single TOML document with these tables:
 
-- blank lines and lines starting with `#` are ignored;
-- `KEY=value` is required; lines without `=` are ignored;
-- single- or double-quoted values end at the first matching quote, so an inline `#` after the quote is not part of the value;
-- unquoted values are truncated at ` #`;
-- there is no variable expansion, no `export` handling, no escaped-newline handling and no multi-line value support;
-- a duplicate key overwrites the earlier value in the parsed record.
-
-The parsed record is validated with `z.strictObject`. Unknown keys are rejected rather than ignored. `loadDeployConfig()` returns either a config plus an empty problem list or a list of Zod issues and cross-field problems.
-
-### 3.2 Node grammar
-
-Every `*_NODES` list, `FAKE_RAILS_NODE`, `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `REDIS_NODES`, `AUDIT_DB_NODE`, `LOG_DB_NODE` and `BACKUP_NODE` uses:
-
-```text
-nodeId@sshHost:sshPort:privateIp:servicePort
-```
-
-- `nodeId` must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`.
-- `sshHost` and `privateIp` must be IPv4 addresses. DNS names are not accepted for nodes.
-- `sshPort` and `servicePort` must be integers from 1 to 65535.
-- Node ids must be unique across every node list.
-- A node list rejects duplicate node ids and duplicate `privateIp:servicePort` endpoints. Two nodes may share a private IP when their service ports differ.
-- PostgreSQL primary/replica endpoints (`privateIp:servicePort`) must be globally unique.
-
-The node spec carries only host, SSH port, private IP and service port. SSH user, key path and sudo password still come from the tier's legacy fields (`CORE_SSH_USER`, `CORE_SSH_KEY_PATH`, `CORE_SUDO_PASSWORD`, and so on). Two roles on one SSH endpoint must use the same user, key and sudo password.
-
-### 3.3 Configuration groups
-
-| Group | Keys | Purpose |
-| :--- | :--- | :--- |
-| Global | `DEPLOY_MODE`, `DEPLOY_ENV`, `KEEP_RELEASES`, `ROTATE_MTLS_CERTS`, `MTLS_VALIDITY_DAYS`, `MTLS_RENEW_WITHIN_DAYS`, `LAN_ALLOWED_CIDRS`, `ROLLING_BATCH_SIZE` | Pipeline mode, release retention, certificate rotation and LAN policy. |
-| Legacy database | `DB_MANAGE_VIA_SSH`, `DB_SSH_HOST`, `DB_SSH_PORT`, `DB_SSH_USER`, `DB_SSH_KEY_PATH`, `DB_SUDO_PASSWORD`, `DB_PRIVATE_IP`, `DB_ENGINE`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DATABASE_URL` | Compatibility path for one externally managed PostgreSQL 18 database. |
-| Compute node arrays | `CORE_NODES`, `ADMIN_NODES`, `MERCHANT_NODES`, `CHECKOUT_NODES`, `CORE_BACK_URLS` | Horizontal compute tiers and an optional explicit edge upstream list. |
-| Core | `CORE_SSH_HOST`, `CORE_SSH_PORT`, `CORE_SSH_USER`, `CORE_SSH_KEY_PATH`, `CORE_SUDO_PASSWORD`, `CORE_PRIVATE_IP`, `CORE_PORT`, `CORE_REMOTE_DIR`, `RUN_PRISMA_SEED` | Core host, listener, release directory and optional seed. |
-| Admin | `ADMIN_SSH_*`, `ADMIN_SUDO_PASSWORD`, `ADMIN_PRIVATE_IP`, `ADMIN_BACK_PORT`, `ADMIN_NGINX_LAN_PORT`, `ADMIN_SSL`, `ADMIN_DOMAIN`, `ADMIN_REMOTE_DIR`, `ADMIN_SHOW_CHECKLISTS`, `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`, `ADMIN_SHOW_HELP_PANELS` | Admin host, LAN vhost and runtime UI flags. |
-| Merchant | `MERCHANT_SSH_*`, `MERCHANT_SUDO_PASSWORD`, `MERCHANT_PRIVATE_IP`, `MERCHANT_BACK_PORT`, `MERCHANT_HTTP_PORT`, `MERCHANT_HTTPS_PORT`, `MERCHANT_SSL`, `MERCHANT_LAN_PORT`, `MERCHANT_LAN_SSL`, `MERCHANT_DOMAIN`, `MERCHANT_SSL_MODE`, `MERCHANT_SSL_CERT_PATH`, `MERCHANT_SSL_KEY_PATH`, `MERCHANT_REMOTE_DIR` | Merchant host and public/LAN vhosts. |
-| Checkout | `CHECKOUT_SSH_*`, `CHECKOUT_SUDO_PASSWORD`, `CHECKOUT_PRIVATE_IP`, `CHECKOUT_BACK_PORT`, `CHECKOUT_HTTP_PORT`, `CHECKOUT_HTTPS_PORT`, `CHECKOUT_SSL`, `CHECKOUT_LAN_PORT`, `CHECKOUT_LAN_SSL`, `CHECKOUT_DOMAIN`, `CHECKOUT_SSL_MODE`, `CHECKOUT_SSL_CERT_PATH`, `CHECKOUT_SSL_KEY_PATH`, `CHECKOUT_REMOTE_DIR` | Checkout host and public/LAN vhosts. |
-| Core secrets | `KMS_MASTER_KEY`, `KMS_MASTER_KEY_ID`, `KMS_MASTER_KEY_HEX`, `STORAGE_SHARD_COUNT`, `BASE_CURRENCY`, `GATEWAY_TIMEZONE`, `REDIS_URL` | Delivered only to core; `STORAGE_SHARD_COUNT` selects the 16/32-way GL shard layout. |
-| PostgreSQL 18 | `PG_MANAGE_VIA_SSH`, `PG_VERSION`, `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `PG_SSH_USER`, `PG_SSH_PORT`, `PG_SSH_KEY_PATH`, `PG_SUDO_PASSWORD`, `PG_DB_NAME`, `PG_DB_USER`, `PG_DB_PASSWORD`, `PG_REPLICATION_USER`, `PG_REPLICATION_PASSWORD`, `PGBOUNCER_ENABLED`, `PGBOUNCER_PORT`, `PGBOUNCER_DEFAULT_POOL_SIZE`, `PGBOUNCER_MAX_CLIENT_CONN`, `PGBOUNCER_MAX_PREPARED_STATEMENTS`, `PG_DATA_DIR`, `PG_AUDIT_DATA_DIR` | Primary/replica cluster, credentials, pooler and data directories. |
-| Redis | `REDIS_MANAGE_VIA_SSH`, `REDIS_NODES`, `REDIS_SSH_USER`, `REDIS_SSH_PORT`, `REDIS_SSH_KEY_PATH`, `REDIS_SUDO_PASSWORD`, `REDIS_PASSWORD`, `REDIS_MAXMEMORY` | Cache/velocity nodes. |
-| Audit database | `AUDIT_DB_MANAGE_VIA_SSH`, `AUDIT_DB_NODE`, `AUDIT_DB_SSH_USER`, `AUDIT_DB_SSH_PORT`, `AUDIT_DB_SSH_KEY_PATH`, `AUDIT_DB_SUDO_PASSWORD`, `AUDIT_DB_NAME`, `AUDIT_DB_USER`, `AUDIT_DB_PASSWORD` | Append-only audit database. |
-| Log database | `LOG_DB_MANAGE_VIA_SSH`, `LOG_DB_NODE`, `LOG_DB_SSH_USER`, `LOG_DB_SSH_PORT`, `LOG_DB_SSH_KEY_PATH`, `LOG_DB_SUDO_PASSWORD`, `LOG_DB_NAME`, `LOG_DB_USER`, `LOG_DB_PASSWORD`, `LOG_RETENTION_MONTHS` | Partitioned operational log database. |
-| Backup | `BACKUP_ENABLED`, `BACKUP_NODE`, `BACKUP_SSH_USER`, `BACKUP_SSH_PORT`, `BACKUP_SSH_KEY_PATH`, `BACKUP_SUDO_PASSWORD`, `BACKUP_ENGINE_MODE` (`pg-native`/`wal-g`/`barman`/`auto`), `BACKUP_LOCAL_REPO_DIR`, `BACKUP_WAL_CLIENT_CNS`, `BACKUP_DAEMON_TIMEOUT_MS`, `BACKUP_COMPRESSION`, `BACKUP_ENCRYPTION_KEY_HEX`, `BACKUP_PRIMARY_S3_*`, `BACKUP_CORE_S3_PREFIX`, `BACKUP_AUDIT_S3_PREFIX`, `BACKUP_SECONDARY_SSH_TARGET`, cron/retention/alert keys, `BACKUP_DAEMON_*`, `BACKUP_CATALOG_PATH`, `BACKUP_PGPASSFILE`, `BACKUP_SCRATCH_*`, `BACKUP_COMMAND_TIMEOUT_MS`, `BACKUP_ALLOW_INSECURE_HTTP` (daemon protocol), `BACKUP_S3_ALLOW_INSECURE_HTTP` (managed MinIO on http), binary paths, `BARMAN_AUDIT_SERVER` | WAL-G/Barman, daemon listener, catalog, drills and schedule. |
-| Fake Rails | `FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, `FAKE_RAILS_NODE`, `FAKE_RAILS_SSH_*`, `FAKE_RAILS_PRIVATE_IP`, `FAKE_RAILS_BACK_PORT`, `FAKE_RAILS_NGINX_PORT`, `FAKE_RAILS_SSL*`, `FAKE_RAILS_DOMAIN`, `FAKE_RAILS_PUBLIC_BASE_URL`, `FAKE_RAILS_REMOTE_DIR`, `FAKE_RAILS_ALLOWED_CIDRS`, `FAKE_RAILS_ALLOWED_HOSTS`, `FAKE_RAILS_ADMIN_*`, `FAKE_RAILS_JWT_SECRET`, `FAKE_RAILS_SEEDER_TOKEN`, `SEED_FAKE_RAILS_BLUEPRINTS` | Optional emulator and tester portal. |
-| Synthetic seeder | `RUN_SYNTHETIC_HISTORY_SEED`, `SYNTHETIC_SEED_PROFILE`, `SYNTHETIC_SEED_KEY`, `SYNTHETIC_YEARS_SPAN` | Test-server-only historical data. |
-| Test marker | `IS_TEST_SERVER` | Required for the synthetic seed and used as a test-installation declaration. |
-
-`LAN_ALLOWED_CIDRS` is applied through `withIpv6Loopback()` (`deploy/lib/configSchema.ts`): whenever `127.0.0.1/32` is allowed, `::1/128` is added to the rendered nginx `allow` rules of every LAN vhost (admin, merchant, checkout, Fake Rails) and to `ADMIN_LAN_CIDRS` / `FAKE_RAILS_ALLOWED_CIDRS`. Without it `http://localhost:<port>/` answered `403 Forbidden` (browsers resolve `localhost` to `::1` first and nginx also listens on `[::]`) while `http://127.0.0.1:<port>/` worked. The admin vhost listens on IPv4 only, so clients reach it over `127.0.0.1` after a fallback.
-
-### 3.4 Precedence rules
-
-1. **Node arrays over legacy host fields.** `CORE_NODES` overrides `CORE_SSH_HOST`, `CORE_SSH_PORT`, `CORE_PRIVATE_IP` and `CORE_PORT` for planning. The same applies to admin, merchant and checkout. SSH user/key/sudo are still taken from the legacy fields.
-2. **PostgreSQL storage fields over legacy database fields.** When any `PG_*` storage field is configured, `PG_DB_NAME`, `PG_DB_USER` and `PG_DB_PASSWORD` are authoritative. Otherwise `DB_*` is used, falling back to `PG_DB_*`.
-3. **Derived database URL.** When the PostgreSQL tier is configured and a host exists, `DATABASE_URL` is derived from the PG credentials, the primary private IP and `PGBOUNCER_PORT` when enabled; otherwise the explicit `DATABASE_URL` is used. The owner/migration URL is derived separately and always uses the session-safe endpoint: an explicit `LEADER_ELECTION_DATABASE_URL` when set, otherwise the deploy-managed `pgw_session` alias, otherwise the direct primary. This applies in the legacy single-role mode too, so Prisma Migrate's advisory lock is never stranded in the transaction pool; the runtime URL does not change. An externally managed pooler is expected to provide the same session route (derived alias or explicit override).
-4. **Explicit core URL list.** `CORE_BACK_URLS` wins; otherwise `https://<privateIp>:<servicePort>` for every `CORE_NODES` entry; otherwise the legacy `https://<CORE_PRIVATE_IP>:<CORE_PORT>`.
-5. **Node service port over configured backend port.** A node's `servicePort` overrides `CORE_PORT`/`ADMIN_BACK_PORT`/`MERCHANT_BACK_PORT`/`CHECKOUT_BACK_PORT` for that node.
-6. **CLI over environment.** `--fresh`, `--update`, `--only`, `--nodes`, `--rolling-batch`, `--keep`, `--rotate-certs`, `--skip-build` and `--skip-verify` override the corresponding configuration for one run.
-7. **Admin checklist master flag.** `ADMIN_SHOW_CHECKLISTS` wins over the legacy `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`; the legacy key is the fallback when the master key is absent.
-
-### 3.5 Topology classification
-
-`planHosts()` groups every role target by `sshHost:sshPort`. The topology label is based on the number of unique SSH endpoints, not on the number of roles:
-
-| Unique hosts | Topology |
+| Table | Purpose |
 | :--- | :--- |
-| 1 | `single-host` |
-| 2 | `split` |
-| 3 or more | `distributed` |
+| `[deployment]` | Name, environment (`production` default), mode, pinned release, `keep_releases`, `rolling_batch_size`, Bun pin, `[deployment.watch]`. |
+| `[[hosts]]` | One row per machine: `name`, `address`, `ssh_port`, `ssh_user`, `roles`, `private_ip`, `public_ip`, `service_port`, `ssh_key`, `sudo_password`. |
+| `[services.core]` | Listener, replicas, remote dir, KMS references, session signing, Vault v2, shard width, KYB scanner, currency/timezone, `is_test_server`. |
+| `[services.edges]` | Edge switch, replicas, `[services.edges.admin]`, `[services.edges.merchant]`, `[services.edges.checkout]`. |
+| `[services.fake-rails]` | Emulator switch, ports, allowlist, tester credentials, legacy SSH fields. |
+| `[services.backup]` / `[services.object-storage]` | Daemon switches, listeners, replicas. |
+| `[database]` | Mode (`managed`/`external`), host/port/name, owner/app/replication roles and secret refs, PgBouncer, TLS, leader-election URL, PostgreSQL version/data dirs/IO/RAM. |
+| `[audit_database]` / `[log_database]` | Dedicated audit and operational-log clusters. |
+| `[redis]` | Cache/velocity tier. |
+| `[communication]` | SMTP, SMS and Google sign-in bootstrap. |
+| `[object_storage]` / `[backup]` | Vault KEK/retention and backup engine/S3/schedule/retention. |
+| `[secrets]` / `[network]` / `[tls]` | Secret store, proxy/CORS/LAN policy, PKI and ACME domains. |
+| `[sandbox]` / `[seed]` / `[observability]` | Parallel plane, seeding, optional monitoring stack. |
+| `[storage.*]` | Optional fine-grained provisioner overrides (`postgres`, `pgbouncer`, `patroni`, `redis`, `audit`, `log`, `clamav`); `pgctl provision` reads them, `pgctl plan`/`config validate` do not. |
 
-A host can carry several roles. Compute services, Nginx sites, certificate bundles and firewall rules are unioned per host. Storage roles are included only when their management flag is enabled (`PG_MANAGE_VIA_SSH`, `REDIS_MANAGE_VIA_SSH`, `AUDIT_DB_MANAGE_VIA_SSH`, `LOG_DB_MANAGE_VIA_SSH`, `BACKUP_ENABLED`), although the storage plan itself is still constructed for display.
+Every table sets `deny_unknown_fields`, so a typo such as `prot = 4000` fails while parsing, before validation or SSH. `PgctlConfig::default()` fills every optional field; `version` must equal `CONFIG_VERSION` (1). `[extra]` is an importer-only escape hatch and is skipped by the JSON Schema.
 
-### 3.6 Validation rules
+`pgctl config validate --file pgctl.toml` prints every finding with a stable code (section 3.7). `pgctl config schema` prints the JSON Schema generated by `schemars`. `pgctl plan --file pgctl.toml [--json]` renders the desired state (see `deploy.planner`).
 
-Zod field validation:
+### 3.2 Hosts, roles and addresses
 
-- IPv4 octets and CIDR syntax are checked.
-- Database names, users and replication users must be identifier-safe.
-- Remote directories, identifiers and domain names have length and character limits.
-- `DB_ENGINE` is restricted to `postgresql`.
-- `DEPLOY_MODE` is `auto`, `fresh`, `update` or `rolling_update`.
-- `PG_VERSION` is one or two digits (default `18`).
-- `BACKUP_ENCRYPTION_KEY_HEX` must be exactly 64 hex characters, or empty; it is required when backups are enabled.
-- `BACKUP_PRIMARY_S3_ENDPOINT` must be an absolute HTTP(S) URL when backups are enabled.
-- SSL mode is `certbot`, `custom` or `self_signed` for the merchant/checkout public vhosts. The admin vhost has no SSL-mode setting: `ADMIN_SSL` only toggles TLS on the LAN vhost and the deploy mints a self-signed certificate; see `02-pki.md` section 3.8 for the operator-managed public admin front.
+`[[hosts]]` is the only machine list. Roles are a closed enum: `db`, `core`, `admin`, `merchant`, `checkout`, `fake-rails`, `pg-primary`, `pg-replica`, `pgbouncer`, `redis`, `audit-db`, `log-db`, `backup`, `object-storage`. A host may carry several roles; the planner groups by host, not by role.
 
-Cross-field validation:
+- `address` is the SSH endpoint; IPv4, IPv6 and DNS names are accepted (broader than the old IPv4-only grammar).
+- `private_ip` is advertised to peers and written into TLS SANs and firewall rules. Empty falls back to `address` (`Host::peer_address`).
+- `public_ip` is used for public vhost verification and included in the host's certificate SANs.
+- `service_port` overrides the host's primary listener (for example a core on 4010).
+- `ssh_key` and `sudo_password` are the only credential fields: the key is a path expanded on the control host, the sudo password is a `secret:<name>` reference written to the SSH channel's stdin, never argv.
+- `sudo_password` is optional when the account is NOPASSWD.
 
-- PostgreSQL fields require `DB_ENGINE=postgresql`.
-- `PG_REPLICA_NODES` requires exactly one `PG_PRIMARY_NODE`.
-- `PG_MANAGE_VIA_SSH=true` requires a primary, an SSH key and a non-empty database password.
-- `PGBOUNCER_ENABLED=true` requires the PostgreSQL storage fields.
-- Legacy `DB_MANAGE_VIA_SSH=true` without the PG tier requires SSH host, key and private IP.
-- When the PG tier is not configured, legacy `DB_NAME`, `DB_USER`, `DB_PASSWORD` and `DATABASE_URL` are required.
-- An explicit `DATABASE_URL` must start with `postgresql://`; if `DB_PRIVATE_IP` is set, the URL should contain it.
-- Node arrays require the matching `*_SSH_KEY_PATH`.
-- Redis/audit/log managed-via-SSH mode requires the node, key and password.
-- Backups require `BACKUP_NODE`, an SSH key, a bucket and an encryption key.
-- WAL-G backups require `BACKUP_NODE` and `PG_PRIMARY_NODE` to have the same private IP because WAL-G reads the local data directory.
-- When the audit database is on a different host from a WAL-G backup node, `PG_AUDIT_DATA_DIR` is required.
-- Node ids are unique across all lists; PostgreSQL primary/replica private IPs are unique.
-- The same SSH endpoint may not expose the same service port for two compute roles.
-- A storage port may not collide with a compute listener on the same SSH endpoint.
-- Storage roles on one endpoint may share a port only within the PostgreSQL family (primary, replica, audit, log); Redis, PgBouncer and backup are separate families.
-- Merchant and checkout HTTP, HTTPS and LAN ports must differ within each portal; all LAN ports (admin, merchant, checkout) must differ; the two public domains must differ.
-- `CORE_PORT` must differ from all three edge backend ports.
-- `custom` SSL mode requires both certificate and key paths.
-- Fake Rails requires its SSH host/key/private IP/admin credentials/JWT secret/seeder token; it refuses production unless `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`; its backend and Nginx ports must not collide with core/edge/admin ports or public 80/443.
-- The synthetic seeder requires `IS_TEST_SERVER=true`, Fake Rails enabled and, in production, the explicit Fake Rails production override.
-- `findSshConflicts()` rejects one SSH endpoint with more than one SSH key or user across roles.
+A host that terminates public vhosts should set `public_ip`; the verification plan uses it for `https-health` and falls back to `private_ip` when it is empty. Every `public_host` must appear in `tls.certbot_domains` in `certbot` mode (`CERT_SAN_MISMATCH` otherwise).
 
-### 3.7 Mode behavior
+### 3.3 Services
 
-`DEPLOY_MODE` is read as follows:
+**Core** (`[services.core]`). `port` 4000 and `sandbox_port` 4005 (a Rust coexistence listener used only by historical `impl = "both"` documents is 4010/4015). `impl` defaults to `rs`; `ts`/`both` are parsed only so historical documents load. The KMS master key, the optional 64-hex key material, the optional explicit `kms_keys_json` key ring, the Ed25519 session seed and the refresh/Vault v2 switches are all `secret:` references. `kms_keys_json` and `session_signing_ed25519_seed` are delivered as systemd `LoadCredential` files (`KMS_KEYS_JSON`, `SESSION_SIGNING_ED25519_SEED`) beside `KMS_MASTER_KEY`; the core reads `$CREDENTIALS_DIRECTORY/<id>` first. `storage_shard_count` is the initial GL shard width (1..256, default 16). `kyb_scanner_mode` is `eicar` (default), `disabled` or `clamd`. In `clamd` mode, `kyb_clamd_address` must point at a reachable daemon; the storage provisioner does not infer a managed ClamAV from this field, so a loopback scanner is planned explicitly with `[storage.clamav] mode = "managed"`.
 
-- `fresh`: bootstrap packages, Bun, PM2 and the firewall;
-- `update`: do not bootstrap or change the firewall unless `--enforce-firewall` is passed;
-- `auto`: does not stat the remote release directory; in practice it behaves like `update` unless `--fresh` is passed;
-- `rolling_update`: accepted by the schema but not treated differently from `auto`.
+**Edges** (`[services.edges]`). Admin is LAN-only by default: backend 4101 and Nginx 8443 with `ssl = true`. Merchant and checkout default to backends 4102/4103, public HTTP 80 and HTTPS 443, LAN 8081/8082. `public_host` is a TLS identity and must be in `certbot_domains`; `domain` is the Nginx `server_name` (admin LAN only). `show_checklists` is the master UI flag and falls back to `show_snapshot_export_checklist`; `show_help_panels` is independent. Checkout carries `pay_rate_limit_max` (default 120).
 
-The CLI `--fresh` always wins; `--update` disables an environment `fresh`.
+**Fake Rails**. Disabled by default. It needs `allow_in_production = true` to run in production, and its JWT secret, seeder token and control token are secret references. `public_base_url` is the URL the core uses, `public_host`/`ssl` configure the tester vhost, and `allowed_cidrs`/`allowed_hosts` are enforced by the vhost and the application.
+
+**Backup and object storage** are daemon services; their settings live in `[backup]` and `[object_storage]` (section 3.5).
+
+### 3.4 Database, Redis and the audit/log clusters
+
+`[database].mode` is `managed` (pgctl installs PostgreSQL 18, roles, HBA and certificates) or `external` (the operator owns the server and supplies `url`). The model carries:
+
+- `name`, `host`, `port` (5432);
+- `owner_role` (`gw_core_user`, runs migrations and seeds), `app_role` (`pgw_app_login`, runtime), `replication_role` (`gw_replicator`), each with a password reference. A `pg_`-prefixed role name is rejected because PostgreSQL reserves it;
+- `url` for an external database (a secret reference, it carries a password);
+- `pgbouncer` and its port/pool limits. The transaction pool serves application traffic and the session alias `pgw_session` serves leader election and migrations;
+- `leader_election_url`, an explicit session-safe endpoint for an external pooler;
+- `tls` (a managed cluster is `hostssl`-only, so it must be true), `pg_version` (18), `pg_data_dir`, `pg_audit_data_dir`, `pg_io_method`, `pg_ram_gb`, `pg_replica_rebuild`.
+
+`[audit_database]` and `[log_database]` each carry `manage_via_ssh`, `name`, `user`, `password` and SSH defaults; the log database also carries `retention_months`. `[redis]` carries `enabled`, `host`, `port`, `db`, `tls`, `password`, `manage_via_ssh`, `maxmemory` and SSH defaults. A production Redis link must use TLS (`REDIS_TLS_REQUIRED_IN_PRODUCTION`).
+
+Schema 48 (59 migrations) is applied by `core-rs migrate deploy`; the deploy engine never edits the schema. The RLS policy `pgw_tenant_isolation` and the tenant tables come from that migration. The four NOLOGIN runtime groups (`pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt`, `pgw_report_ro`) are created and converged by the PostgreSQL bootstrap SQL, not by the migration.
+
+### 3.5 Object storage, backup, communication, observability, sandbox and seed
+
+**Object storage** (`[object_storage]`). `kek` is a required secret reference in production; `active_kek_version`, `allowed_client_cns` (default `object-storage-client`, `backup-client`), `trash_retention_days`, `gc_grace_hours` and `daemon_cert_dir` are validated. The vault root must stay under `/var/lib/pg-object-storage/`. With more than one core host or a backup host on another machine, the object-storage service or role is mandatory (`MULTI_NODE_SHARED_STORAGE_REQUIRED`).
+
+**Backup** (`[backup]`). `engine` is `pg-native` (default; `auto` resolves to it), `wal-g` or `barman`; `local_repo`, optional S3 `endpoint`/`bucket`/`access_key`/`secret_key`, `s3_mode`, the two independent insecure-HTTP switches (daemon protocol vs S3), `allowed_client_cns`/`wal_client_cns`, `schedule`, `retention`, `compression`, MinIO settings and per-target S3 prefixes. S3 credentials are delivered as `backup-s3-access-key`/`backup-s3-secret-key` `LoadCredential` files; a managed MinIO is HTTP-only and needs `s3_allow_insecure_http = true` while the daemon mTLS switch stays false.
+
+**Communication** (`[communication]`). Values bootstrap Platform Settings on first run and never override an administrator's saved settings. Production refuses `SMTP_SECURITY=NONE` and `SMTP_ALLOW_INSECURE=true`.
+
+**Observability** (`[observability]`). Disabled by default. When enabled it requires `host` and plans Prometheus, Alertmanager, Grafana, `node_exporter` on every host, `postgres_exporter` beside the primary and an optional operator-provided `redis_exporter` scrape target. Alert rules are validated (name, single-line PromQL, unique names, severity).
+
+**Sandbox** (`[sandbox]`). `enabled`, `db_name` (must differ from `[database].name`), optional `host` (default: first core host) and `remote_dir` (must differ from the core's). Sandbox requires Fake Rails (`SANDBOX_REQUIRES_FAKE_RAILS`).
+
+**Seed** (`[seed]`). `profile` (`compact`/`standard`/`stress`), `run_base`, `run_synthetic`, `fake_rails_blueprints`, `key`, `years_span`. Synthetic seeding is refused in production (`SEED_PRODUCTION_GUARD`).
+
+### 3.6 Secrets
+
+A secret is a reference of the form `secret:<name>`; a literal value in a secret field is rejected (`SECRET_REFERENCE_INVALID`). `SECRET_FIELDS` lists every secret-bearing field: database owner/app/replication passwords and URL, audit/log passwords, Redis password, SMTP/SMS/Google secrets, `kms_master_key`, `kms_master_key_hex`, `kms_keys_json`, `session_signing_ed25519_seed`, the object-storage KEK, the backup access/secret/encryption keys and the Fake Rails admin/JWT/seeder/control secrets.
+
+The values live in a 0600 store resolved by `pgctl secrets` (`$PGCTL_SECRETS_FILE`, default `~/.config/pgctl/secrets.env`); `pgctl secrets encrypt` writes the age-encrypted form, and `pgctl secrets check` rejects weak or badly permissioned values (`WEAK_SECRET`). `pgctl provision apply --secrets <path>` and `pgctl service install --secrets <path>` resolve every reference on the control host before the first SSH connection; the plan itself never contains a value. Services receive secrets through systemd `LoadCredential=` files under `/etc/pg/credentials/<service>/` (mode 0400, root-owned), not through a checked-in env file.
+
+`pgctl config import --env-file deploy.env --out pgctl.toml [--secrets-out secrets.env]` converts the retired file once: mapped keys land in their field, node lists become `[[hosts]]`, secrets are reported by name and only written with the explicit `--secrets-out` opt-in, and every other key is kept under `[extra]` with an `UNMAPPED` warning.
+
+### 3.7 Validation
+
+Validation runs on the parsed document (`validate(&config)`) and returns `ConfigProblem { code, path, message, severity }`. The codes group as:
+
+- structure: `INVALID_VERSION`, `NO_HOSTS`, `DUPLICATE_HOST`, `INVALID_HOST_ADDRESS`, `INVALID_SSH_USER`, `INVALID_IP`, `NO_ROLES`, `NO_HOST_FOR_ROLE`, `RESERVED_ROLE_NAME`;
+- database: `INVALID_DATABASE_NAME`, `DATABASE_ENGINE_UNSUPPORTED`, `DATABASE_HOST_REQUIRED`, `STORAGE_TLS_REQUIRED`, `APP_ROLE_INVALID`;
+- ports and paths: `INVALID_SERVICE_PORT`, `PORT_COLLISION`, `PATH_INVALID`, `CRON_INVALID`;
+- production guards: `PRODUCTION_REQUIRES_TLS`, `FAKE_RAILS_PRODUCTION_GUARD_BLOCKED`, `SEED_PRODUCTION_GUARD`, `OBJECT_STORAGE_INSECURE_HTTP_FORBIDDEN`, `BACKUP_INSECURE_HTTP_FORBIDDEN`, `BACKUP_S3_INSECURE_HTTP_FORBIDDEN`, `REDIS_TLS_REQUIRED_IN_PRODUCTION`;
+- storage: `OBJECT_STORAGE_HOST_REQUIRED`, `OBJECT_STORAGE_HOST_DUPLICATE`, `OBJECT_STORAGE_ROOT_UNSAFE`, `OBJECT_STORAGE_KEK_REQUIRED`, `OBJECT_STORAGE_KEK_MUST_BE_REFERENCE`, `OBJECT_STORAGE_CLIENT_CN_REQUIRED`, `MULTI_NODE_SHARED_STORAGE_REQUIRED`;
+- TLS/network: `INVALID_DOMAIN`, `CERT_SAN_MISMATCH`, `INVALID_CIDR`, `INVALID_CORS_ORIGIN`, `CORE_BACK_URL_INVALID`;
+- sandbox: `SANDBOX_DB_NAME_CONFLICT`, `SANDBOX_REQUIRES_FAKE_RAILS`;
+- backup/observability: `BACKUP_S3_INCOMPLETE`, `BACKUP_RETENTION_INVALID`, `BACKUP_SETTING_INVALID`, `OBSERVABILITY_*`;
+- values/secrets: `PAN_RAIL_GUARD`, `SECRET_REFERENCE_INVALID`, `WEAK_SECRET`, `SECRET_EXTRACTED`, `INVALID_NODE_LIST`, `UNMAPPED`, `INVALID_ENV_VALUE`, `IGNORED_ENV_KEY`, `WATCH_INVALID`.
+
+Notable cross-field rules:
+
+- port collisions are checked across every enabled backend listener; merchant and checkout may share 80/443 because they are told apart by `server_name`;
+- the same host may not expose two compute roles on one port, and a storage listener may not collide with a compute listener;
+- `database.mode = "managed"` requires `host`, and `tls = true` because the generated `pg_hba.conf` is `hostssl`-only with `clientcert=verify-full`;
+- `pgbouncer` on an external database needs an explicit `url`/`leader_election_url` that already provides the session route; a managed pooler without TLS produces a warning (production requires encrypted database traffic);
+- production refuses Fake Rails unless `allow_in_production`, and refuses the synthetic seed unless `is_test_server` (which production itself refuses);
+- the `PAN_RAIL_GUARD` rejects a key naming a PAN/CVV/card rail and a Luhn-valid 13-19 digit value anywhere in the document;
+- `object_storage` and `backup` certificate directories must differ and neither may be nested under the other.
+
+### 3.8 Topology and derived values
+
+`pgctl plan` groups hosts by `[[hosts]]` order, assigns services per role, and derives:
+
+- peer URLs `https://<private_ip>:<port>` unless `[network].core_back_urls`/`sandbox_core_back_urls` list them explicitly (`CORE_BACK_URL_INVALID` when not `https`);
+- firewall sources from the same private addresses (`deploy.firewall`);
+- certificate SANs from `private_ip`/`public_ip`/host name (`deploy.pki`);
+- the topology label (`single-host`, `split`, `distributed`) from the number of hosts.
+
+The model no longer has separate legacy single-host fields: `hosts[]` is authoritative. The importer maps `CORE_*`/`ADMIN_*`/`MERCHANT_*`/`CHECKOUT_*`/`PG_*`/`REDIS_*`/`AUDIT_DB_*`/`LOG_DB_*`/`BACKUP_*` legacy keys onto hosts and service tables.
 
 ## 4. Contracts and invariants
 
-- Configuration is validated before any SSH connection.
-- The node grammar uses private IPs for peer communication; `sshHost` may be public.
-- The same private IP set drives certificate SANs, firewall sources and derived URLs.
-- Edge environments never include database or KMS secrets.
-- Core environments include `DATABASE_URL`, replication/audit/log URLs, Redis, backup control paths and `KMS_MASTER_KEY` when configured.
-- Runtime service environments are forced to `NODE_ENV=production` by the planner even when `DEPLOY_ENV` is development or staging.
-- A failure in cross-field validation aborts the run before the plan is rendered.
-- `deploy.env` and `deploy/.certs/` are gitignored; the operator must keep the environment file at mode 0600.
+- PostgreSQL 18 is the only runtime database; the document and the provisioners reject another engine.
+- Money is never a floating-point field in the document; amounts and retention are integers or text.
+- A secret value never appears in `pgctl.toml`, a plan, a rendered file or a log; only `secret:<name>` references do.
+- Validation and secret resolution happen before the first SSH connection.
+- A database is `managed` only when pgctl owns the cluster; `external` never gets provisioned.
+- Production refuses test tooling (Fake Rails without opt-in, synthetic seeding, insecure HTTP) at validation time.
+- The private address set drives SANs, firewall sources and peer URLs from one place.
+- `[extra]` never carries a secret value.
 
 ## 5. Data / API / config / deployment surface
 
 ### CLI
 
-| Flag | Effect |
+| Command | Effect |
 | :--- | :--- |
-| `--env=<path>` | Use another environment file. |
-| `--only=core,checkout` | Restrict roles. Storage aliases: `pg`, `pg-primary`, `pg-replica`, `pgbouncer`, `redis`, `audit-db`, `log-db`, `backup`, `storage`. Backend aliases: `core-back`, `admin-back`, `merchant-back`, `checkout-back`, `fake-rails-back`. |
-| `--nodes=<id,...>` | Restrict compute units by node id. |
-| `--rolling-batch=<n>` | Override `ROLLING_BATCH_SIZE`. |
-| `--keep=<n>` | Override `KEEP_RELEASES`. |
-| `--fresh`, `--update` | Force bootstrap or no bootstrap. |
-| `--enforce-firewall` | Re-apply UFW without a full bootstrap. |
-| `--skip-build`, `--skip-verify` | Skip local SPA builds or end-to-end verification. |
-| `--rotate-certs` | Rotate the CA and every leaf. |
-| `--check-certs` | Print the certificate expiry table and exit 1 when a certificate is missing, expired or inside `MTLS_RENEW_WITHIN_DAYS` (AUTO-28). |
-| `--dry-run` | Print commands; execute nothing (preflight prints its checks without connecting). |
-| `--preflight-only` | Run the read-only preflight and exit; no build, PKI or deployment. |
-| `--skip-preflight` | Skip the preflight gate (emergency use, warns). |
-| `--stop-unmanaged` | Allow the preflight to stop safe same-repo dev listeners on selected service ports. |
+| `pgctl version` | Version and supported configuration schema. |
+| `pgctl config validate --file <toml>` | Print every finding (exit 1 on errors); alias `check`. |
+| `pgctl config schema` | JSON Schema for editors and CI. |
+| `pgctl config import --env-file <env> --out <toml> [--secrets-out <file>]` | One-off conversion of the retired `deploy.env`. |
+| `pgctl plan --file <toml> [--json]` | Desired-state plan (`deploy.planner`). |
+| `pgctl provision plan\|apply --file <toml> --target <t> [--mode fresh\|update] [--execute] [--out <json>]` | Storage/service provisioning (`deploy.storage`). |
+| `pgctl release build\|sign\|verify` | Release archive (`deploy.pipeline`). |
+| `pgctl deploy --archive <archive> [--file <toml>] [--execute]` | Record/hand off a release. |
+| `pgctl pki …`, `pgctl firewall …`, `pgctl secrets …` | PKI, firewall and secret store. |
+| `pgctl sandbox sync [--execute]` | LIVE→SANDBOX reference sync (section 3.9). |
+| `pgctl local up\|status\|smoke\|down` | Local stack (`deploy.codespaces`). |
+
+The global `--config <path>` is the fallback for every command that takes `--file`.
 
 ### Files
 
-- `deploy/deploy.env.example`: documented template with every group and topology examples.
-- `deploy/deploy.env`: operator file, gitignored.
-- `deploy/DEPLOYMENT_GUIDE.md`: operator manual; it contains a few stale paragraphs (see `project-design/appendices/stale-claims-register.md`).
-- `deploy/.certs/`: local PKI vault, gitignored.
+- `pgctl.toml`: operator document, mode 0600 (it references secrets even without carrying them).
+- `pgctl.dev.toml.example`: local/cutover example with loopback roles and `secret:` references.
+- `secrets.env` / `secrets.age`: the secret store (`PGCTL_SECRETS_FILE`).
+- `[tls].pki_dir`: CA, leaves, CRL and inventory (`deploy.pki`).
+- `/etc/pg/credentials/<service>/`: `LoadCredential` files on target hosts.
+
+### Ports
+
+Core 4000 (Sandbox 4005), admin 4101, merchant 4102, checkout 4103, Fake Rails 4104, Fake Rails Nginx 8444, admin Nginx 8443, merchant LAN 8081, checkout LAN 8082, PostgreSQL 5432, PgBouncer 6432, Redis 6379, backup daemon 4090, object storage 4095, restore-drill scratch 55432/55433, MinIO console 9001. The full table is `ports::VERIFIED_PORTS`.
+
+### 3.9 Sandbox reference sync
+
+`pgctl sandbox sync` copies only the compiled-in `SANDBOX_SYNC_SAFE_TABLES` allowlist from LIVE into SANDBOX. It refuses PII/credential/token/ledger/merchant-balance tables, requires the source to be stamped `LIVE` and the target `SANDBOX` (`system_execution_plane`), refuses two URLs that resolve to the same database, streams rows through `COPY` into a staging schema and merges with `INSERT … ON CONFLICT DO UPDATE` (never `TRUNCATE`). The merge, the `sandbox_sync_audits` row and the `system_execution_plane.live_sync_revision` bump commit together; tables missing on either side, columns that drift or tables without a primary key are skipped and reported. The default is a dry-run plan; `--execute` requires `--live-url`/`--sandbox-url` (or `LIVE_DATABASE_URL`/`SANDBOX_DATABASE_URL`).
 
 ## 6. Operational usage
 
 ```bash
-cp deploy/deploy.env.example deploy/deploy.env
-chmod 600 deploy/deploy.env
-./deploy/deploy.sh --dry-run
-./deploy/deploy.sh --fresh
-./deploy/deploy.sh --update
-./deploy/deploy.sh --only=checkout --nodes=chk-2 --rolling-batch=1
+# Validate and inspect without touching a host
+pgctl config validate --file pgctl.toml
+pgctl plan --file pgctl.toml
+pgctl plan --file pgctl.toml --json > plan.json
+
+# Provision one target, printing the plan first
+pgctl provision plan --file pgctl.toml --target postgres
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target postgres --mode update
+
+# Resolve every secret reference before connecting
+pgctl secrets status --store secrets.env
 ```
 
-Start with `--dry-run`: it validates the real file, builds the plan and prints every remote command, including the topology map. Do not assume `DEPLOY_MODE=auto` will bootstrap a new host; use `--fresh` explicitly.
+Start with `pgctl plan` and `pgctl provision plan`; `pgctl provision apply --execute` prints every step, uploads credentials with mode 0400 and fails closed on the first error. `pgctl hosts enrol` must pin every host key before an execute run.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Strict Zod schema with unknown-key rejection.
-- IPv4/CIDR, identifier, port and key-path validation.
-- Node grammar for compute and storage tiers.
-- Node-array precedence over legacy host fields.
-- PG precedence over legacy DB credentials.
-- Cross-role SSH conflicts and port-collision detection.
-- Topology classification and multi-host planning.
-- Fake Rails and synthetic-seed safety guards.
+- Declarative model with unknown-key rejection and secret references.
+- Schema generation and stable validation codes.
+- Lossless one-off import of the retired `deploy.env` (secrets reported, never copied).
+- Standalone/co-located/multi-host topology, including Sandbox and observability.
+- KMS key ring and Ed25519 session seed delivery through `LoadCredential`.
+- Sandbox LIVE→SANDBOX sync with plane fencing, upsert merge and audit.
 
 ### Partial
 
-- `auto` mode does not implement the documented remote-directory detection.
-- `rolling_update` is a schema-only mode.
-- The deployment guide contains inconsistent precedence statements.
+- The importer leaves unmapped keys in `[extra]`; they are preserved but inactive.
+- Lab/stress execution against real machines is manual (`pgctl lab`, `pgctl stress`), not CI.
 
 ### Missing / deferred
 
-- No JSON schema export or `deploy.env` autocomplete.
-- No validation of explicit `CORE_BACK_URLS` entries in the deploy schema (they are passed through and later used by the edge env).
-- No requirement that `PG_VERSION` be exactly `18`.
-- No explicit requirement for `PG_REPLICATION_PASSWORD` when replicas are configured (the replica `.pgpass` is now streamed over stdin, GAP-028).
+- A per-service `config.env` renderer for remote hosts (local runs render it; the handoff only writes `current.env`).
+- A managed Redis provider and a managed S3 provider beyond MinIO.
+- Per-role SSH keys on one host.
 
-### Known bugs / risks
+### Known risks
 
-- A `PG_*` field such as `PG_DB_PASSWORD` alone can make the PostgreSQL tier "configured" without a primary node; the derived `DATABASE_URL` may then be empty while the legacy database fields are no longer required.
-- The guide's statement that legacy `DB_*` credentials win over `PG_*` is wrong for the current code.
-- `deploy.env.example` describes `DEPLOY_MODE=auto` as "fresh when the remote dir is absent"; the code does not check the remote directory.
-- Node arrays share one SSH key/user per tier; per-node SSH credentials are not supported.
+- A document with `[storage.*]` overrides cannot be loaded by `pgctl plan` or `pgctl config validate` (the root table is unknown to `PgctlConfig`); use `pgctl provision plan` for that file, or keep the overrides in a separate document.
+- `[extra]` values are untyped; a typo there never reaches a plan.
+- `remote_dir` is validated but unused by the release layout, which is fixed under `/opt/pg`.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test
+cd backend-rs
+cargo test -p pg-deploy-config
+cargo test -p pg-deploy-plan
+cargo test -p pgctl
+cargo run -p pgctl -- config validate --file pgctl.dev.toml.example
 ```
 
-Relevant suites:
-
-- `deploy/test/configScale.test.ts`: node parsing, derived URLs, topology configs.
-- `deploy/test/hostPlanner.test.ts`: env parsing, defaults, validation, topology scenarios.
-- `deploy/test/hostPlannerScale.test.ts`: multi-node planning and rendering.
-- `deploy/test/exhaustive-deploy-matrix.test.ts`: broad topology/config matrix.
-- `deploy/test/fakeRails.test.ts`: Fake Rails safety and ports.
-- `deploy/test/pipeline.test.ts`: pre-migration and daemon deployment ordering.
-
-These tests run without PostgreSQL/Redis or remote hosts. A real deploy requires SSH access and the target OS packages.
+The config crate covers parsing, every validation rule, the JSON Schema, port constants and the legacy importer (a 493-line fixture at `crates/pg-deploy-config/tests/fixtures/deploy.env.example`). The plan crate covers planning, the storage plans, firewall, PKI catalogue, backup, object storage, Nginx and observability. `pgctl` covers the CLI tree, provisioning/secret resolution, sandbox sync and release/deploy/rollback.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-3.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2, service topology.
+- `design/14-rust-port/07_deploy_engine_v2.md` and `04_database_v2.md` (Rust deploy engine and database v2).
 
 ### Code paths
 
-- `deploy/deploy.sh`: CLI guard.
-- `deploy/deploy.ts`: option parsing and pipeline entry.
-- `deploy/lib/configSchema.ts`: parser, schema, node grammar, precedence, validation.
-- `deploy/lib/hostPlanner.ts`: grouping, unioning, topology classification.
-- `deploy/deploy.env.example`: full key reference.
-- `deploy/DEPLOYMENT_GUIDE.md`: operator manual.
+- `backend-rs/crates/pg-deploy-config/src/model.rs`: the document.
+- `backend-rs/crates/pg-deploy-config/src/validate.rs`: every rule and the PAN guard.
+- `backend-rs/crates/pg-deploy-config/src/import_env.rs`: legacy importer.
+- `backend-rs/crates/pg-deploy-config/src/ports.rs`: the port table.
+- `backend-rs/bins/pgctl/src/{cli.rs,commands.rs,commands_provision.rs,provision_exec.rs,credential_upload.rs}`.
 
 ### Generated appendices
 
@@ -283,331 +278,206 @@ These tests run without PostgreSQL/Redis or remote hosts. A real deploy requires
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Two-machine lab additions (2026-11-03)
-
-- Node lists now allow multiple nodes on one private IP when their `servicePort` differs. Duplicate node ids and duplicate `privateIp:servicePort` endpoints are still rejected.
-- PostgreSQL duplicate-IP validation now compares `privateIp:servicePort`, so a co-located primary/replica pair is valid.
-- New keys: `FAKE_RAILS_NODE` (one node spec, overrides the legacy Fake Rails host/port/private IP), `STORAGE_SHARD_COUNT` (1-32), `KMS_MASTER_KEY_ID` and `KMS_MASTER_KEY_HEX`.
-- `FAKE_RAILS_NODE` is accepted by the real deploy schema and feeds the Fake Rails service, Nginx upstream, firewall and core allowlist.
-- `deploy/test-matrix/topologies.ts` renders every topology derived from the multi-machine lab config (see `testing.multi-machine-matrix`; the two-host example keeps the T1-T8 aliases) and `deploy/test/testMatrix.test.ts` validates every rendered file through `loadDeployConfig` and `planHosts`.
-- The node grammar accepts only IPv4 for `sshHost` and `privateIp`, and SSH user/key/sudo are per tier, not per host; the lab config enforces both.
-
-## Security hardening (2026-11-05)
-
-- **Environment.** `DEPLOY_ENV` now defaults to `production` and gains `test`. In production `FAKE_RAILS_ENABLED`, `IS_TEST_SERVER`, `FAKE_RAILS_ALLOW_IN_PRODUCTION=true` and the synthetic seeder are refused. `deploy.env.example` ships `DEPLOY_ENV=production` and placeholders, so it deliberately fails validation until replaced.
-- **Secrets.** `weakSecretReason` rejects placeholders (`change-me`, `password`, `admin`, `example`...), repeated/sequential patterns and low entropy. `KMS_MASTER_KEY` needs at least 32 characters; the JWT secret must differ from the seeder token.
-- **Schema.** Charsets are restricted for secrets, SSH users, `*_REMOTE_DIR`, `PG_DATA_DIR`, backup/cert paths (absolute, no `..`), cron expressions, binary names and hosts.
-- **New optional keys.** `BACKUP_WALG_VERSION` (default 3.0.9), `BACKUP_WALG_ASSET`, `BACKUP_BARMAN_VERSION` (3.10.1), `BUN_VERSION`, `BUN_SHA256`, `BACKUP_ALLOWED_CLIENT_CNS`, `BACKUP_SECONDARY_MIRROR_DELETE`, `BACKUP_S3_ALLOW_INSECURE_HTTP`, `KYB_SCANNER_MODE` (`eicar` content gate by default, `disabled` leaves documents PENDING), `PG_RAM_GB`, `PG_IO_METHOD`, `PG_REPLICA_REBUILD`; `BACKUP_WALG_SHA256` is required only when WAL-G has to be downloaded (an installed binary is reused); lab key `LAB_WALG_SHA256`.
-- `PG_REPLICATION_*` is no longer written to the core app env.
-
-## Gap resolutions (2026-11-05)
-
-- **PAN-rail guard (GAP-026, partially resolved).** `loadDeployConfig` runs `panRailGuardProblems` over the environment: a key naming a PAN/CVV/card-number rail (`PAN`, `CVV`, `CVV2`, `CVC`, `CVC2`, `CARD_NUMBER`, `CARD_NO`, `PAN_RAIL(S)`, `CARD_RAIL(S)` as an underscore-delimited token) or a value containing a Luhn-valid 13-19 digit run is refused with a `PAN_RAIL_GUARD` problem. The scope statement is `deploy/docs/pci-scope.md` (see `platform.security`); the core-back guard is still open.
-- **GAP-023 remains open:** real WAL-G, bun and barman SHA256 values are operator-supplied.
-
-## Remediation round 2 (2026-11-08): app role and host probe configuration
-
-`PG_APP_USER` (default `pgw_app_login`) and `PG_APP_PASSWORD` (at least 12 characters, different from the owner's) enable the role split: the owner (`PG_DB_USER`) runs migrations and seeders through `ownerUrl`, while the running services connect as `PG_APP_USER`, a plain LOGIN member of `pgw_app`. `PG_APP_USER` must not be `postgres`, `pgw_app` or `pgw_ledger_maintenance`, nor equal the owner or replication user. Without `PG_APP_PASSWORD` the legacy single-role runtime behaviour is kept and the deploy warns; migrations and seeders still use the session-safe `ownerUrl`.
-
-## Shared object storage topology
-
-`OBJECT_STORAGE_NODE` (same `nodeId@sshHost:sshPort:privateIp:servicePort`
-format) adds `object-storage` to the storage roles. It is mandatory when
-`CORE_NODES` has more than one node or the backup daemon is on a separate host;
-otherwise validation fails with `MULTI_NODE_SHARED_STORAGE_REQUIRED`.
-`OBJECT_STORAGE_ENABLED`, `OBJECT_STORAGE_MANAGE_VIA_SSH` or a non-empty node
-auto-detect the tier. Core and backup daemon receive
-`OBJECT_STORAGE_DAEMON_URL` plus `object-storage-client` mTLS paths, and the
-core receives `CLUSTER_CORE_NODE_COUNT` and the KEK keyring.
-
-## v38-v39 sandbox configuration (2026-11-13)
-
-New keys: `SANDBOX_ENABLED` (default false), `SANDBOX_NODE`, `SANDBOX_CORE_PORT` (4005), `SANDBOX_DB_NAME` (`payment_gateway_sandbox`), `SANDBOX_REMOTE_DIR`, `SANDBOX_CORE_BACK_URLS`, `FAKE_RAILS_CONTROL_TOKEN`. Validation requires Fake Rails, a distinct sandbox database/remote directory/port and HTTPS edge URLs.
-
-`sandboxDatabase()` derives `pgw_sandbox` (transaction) and `pgw_sandbox_session` (session) PgBouncer aliases; the PostgreSQL provisioner creates `payment_gateway_sandbox` and both aliases. `hostPlanner` emits a second core `ServicePlan` named `pg-core-sandbox` on `SANDBOX_NODE` (or the first core node) with its own release tree, sandbox `DATABASE_URL`/`LEADER_ELECTION_DATABASE_URL`, `EXECUTION_PLANE=SANDBOX`, Fake Rails enabled, backups removed from its env, a firewall rule on 4005 and a core certificate SAN that includes the sandbox IP. `deployService` migrates the sandbox database with the direct sandbox owner URL carrying `app.execution_plane=SANDBOX` (the pooler rejects custom startup options), then `db-seed` and `seed-fake-rails` when seeding is enabled. The seeder stamps an existing sandbox row only when the connected database name matches `SANDBOX_DB_NAME`. Edges receive `SANDBOX_CORE_BACK_URLS`; a sandbox pool failure never falls back to Live. Sandbox and Fake Rails data are deliberately not backup targets.
-
-## Backup and object-storage input hardening (2026-11-23)
-
-`BUN_VERSION` defaults to the tested 1.4.x line (1.4.4) because the committed lockfiles are version 2. `BACKUP_PRIMARY_S3_ENDPOINT` must be an http(s) URL without whitespace or shell metacharacters; `BACKUP_PRIMARY_S3_BUCKET` accepts an S3 bucket/path (optional `s3://`) using safe characters only; `BACKUP_MINIO_VERSION` and `BACKUP_MINIO_BINARY_URL` are restricted to safe tags/URLs; `BACKUP_MINIO_DATA_DIR` uses the safe absolute-path schema and rejects system directories. `BACKUP_ALLOW_INSECURE_HTTP` remains a documented availability option and is rejected only where the object-storage production guard applies. The object-storage and backup certificate directories must be separate and non-nested.
-
-## v46 communication deployment keys (2026-11-26)
-
-The deploy config accepts `COMMUNICATION_BOOTSTRAP_ENABLED`,
-`COMMUNICATION_EMAIL_ENABLED`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`,
-`SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_FROM_NAME`,
-`SMTP_REPLY_TO`, `SMTP_TIMEOUT_MS`, `SMTP_ALLOW_INSECURE`,
-`COMMUNICATION_SMS_ENABLED`, `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_SECRET`,
-`SMS_SENDER_ID`, `SMS_TIMEOUT_MS`, `GOOGLE_AUTH_ENABLED`, `GOOGLE_CLIENT_ID`,
-`GOOGLE_CLIENT_SECRET`, `GOOGLE_HOSTED_DOMAIN`, `GOOGLE_REDIRECT_URI`,
-`PLATFORM_ALERT_EMAIL` and `PLATFORM_ALERT_SMS`. `coreEnv` forwards them to the
-core process; the core bootstrap copies them into Platform Settings when no
-administrator has saved them. Validation requires the host/from address when
-email is enabled, the webhook URL and secret when SMS is enabled, and the client
-ID/secret/redirect URI when Google is enabled; production refuses
-`SMTP_SECURITY=NONE` and `SMTP_ALLOW_INSECURE=true`.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust `pgctl.toml` deploy engine; the TypeScript `deploy.env`/Zod engine is removed and only the one-off importer remains.
 
 ## Host Planner
 
-> Status: `implemented` · Last verified: 2026-11-05
+> Status: `implemented` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-The host planner converts a validated `DeployConfig` into a `DeployPlan`:
+The host planner turns a validated `PgctlConfig` into a `Plan`: hosts, services, core upstream pools and warnings. It is pure data: `pgctl plan` prints it, `pgctl release build` embeds it next to the binaries, `pgctl deploy` diffs two releases with it, and the provisioners place storage on the same hosts. It never opens a socket and never reads a secret.
 
-- unique hosts keyed by `sshHost:sshPort`;
-- per-host roles, services, Nginx sites, certificate bundles, firewall rules and deploy order;
-- per-tier node plans for core, admin, merchant and checkout;
-- the PostgreSQL/Redis/audit/log/backup/object-storage storage plan;
-- the backup plan and topology label.
-
-It owns grouping and unioning only. It does not validate the raw environment (that is `deploy.topology`), generate certificates (`deploy.pki`), apply firewall rules (`deploy.firewall`) or execute the pipeline (`deploy.pipeline`).
+It owns placement and naming only. It does not validate the document (`deploy.topology`), issue certificates (`deploy.pki`), apply the firewall (`deploy.firewall`) or provision storage (`deploy.storage`).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The design requires "smart host deduplication": if two roles share an SSH endpoint, they are one machine. The planner must bootstrap that machine once, merge PM2 services, Nginx vhosts, certificate material and UFW rules, and still keep each horizontal node as its own service identity.
+The design requires “smart host deduplication”: if two roles share a host, that is one machine. The planner must place each service once per host, keep a stable service identity per node, and preserve the network policy (database reachable only from core/backup/replicas, core only from edges, public vhosts only from their own edge).
 
-Storage roles are independently scalable. A PostgreSQL primary, replicas, PgBouncer, Redis, audit DB, log DB and backup daemon may be dedicated or co-located. The plan must preserve the intended network policy: the database only accepts core/replica/backup sources, the core only accepts edge sources, and edge backends bind their private IP with a LAN-scoped firewall rule so local or remote Nginx upstreams can reach them.
-
-The rendered topology is intended to be the operator's first confirmation that deduplication and node arrays mean what they intended.
+The rendered topology is the operator's first confirmation that the `[[hosts]]` table means what they intended.
 
 ## 3. As-built architecture
 
-### 3.1 Target collection
+### 3.1 Inputs
 
-`planHosts()` starts from `findSshConflicts()`. Any endpoint shared by roles with different SSH keys or users aborts planning.
+`plan(&PgctlConfig) -> Plan`. The builder starts from `[[hosts]]` in document order and runs five placement passes: storage, core (Live and Sandbox), edges, Fake Rails, object storage, backup, observability. Every validation problem is copied into `Plan::warnings` with its severity; planner-only codes are added for missing hosts and disabled tiers.
 
-`allTargets()` builds a `RoleTarget` for:
+The planner never fails. An invalid document is planned from its defaults with the errors attached, so `pgctl plan` can print a diagnostic instead of an empty page.
 
-1. every compute node from `buildComputeNodes()`, with its service, Nginx sites and firewall rules;
-2. legacy database role (only when `DB_MANAGE_VIA_SSH` and the legacy DB path is active);
-3. Fake Rails (only when enabled and configured);
-4. managed storage nodes from `storageTargets()`.
+### 3.2 Placement
 
-A compute node is built from the node array when present, otherwise from the legacy single-host fields. A single-node tier keeps the base service name (`pg-core-back`, `pg-admin-back`, `pg-merchant-back`, `pg-checkout-back`, `pg-fake-rails-back`). A multi-node tier appends `-<slug(nodeId)>` to every node, including the first, so two instances can never share a PM2 name. A node's `servicePort` becomes the service port.
+`Builder::placement(base, role, replicas)`:
 
-### 3.2 SSH endpoint grouping
+- collects every host carrying `role`;
+- if none, warns `NO_HOST_FOR_ROLE`, then falls back to the first core host (or the first host) and plans the service there (or `unassigned` when the document has no hosts);
+- one host → the base name (`pg-core-back`);
+- more than one host → every node is suffixed, including the first (`pg-core-back-core-1`, `pg-core-back-core-2`), so no two tiers share a name;
+- one host with `replicas > 1` → numbered names (`pg-core-back-1`, `pg-core-back-2`) on the same host.
 
-The grouping key is `sshHost:sshPort` only. Hostnames, private IPs and role names do not participate. For every target:
+The Sandbox core is always the single name `pg-core-sandbox`. Its host is `[sandbox].host` when it names a host (name, address or private IP), else the first core host, else the first host; an unknown `sandbox.host` adds a `NO_HOST_FOR_ROLE` warning.
 
-- a new host gets the target's service, Nginx sites, certs, firewall and `deployOrder`;
-- an existing host appends missing roles, unions certs, merges firewall rules, appends services by unique name, appends Nginx sites by unique site name, and takes the minimum role order.
+### 3.3 Services and names
 
-`ROLE_ORDER` places storage and legacy database first (1), core second (2), Fake Rails third (3), admin fourth (4), merchant fifth (5), checkout sixth (6). Hosts are sorted by `deployOrder` and then by key. This is the order used by `renderTopology` and by compute deployment through the explicit pipeline steps, not a generic host loop.
+| Service | Name | Unit | Default port |
+| :--- | :--- | :--- | ---: |
+| Live core | `pg-core-back` (or `pg-core-back-<host>`) | `core-rs` release unit | 4000 |
+| Sandbox core | `pg-core-sandbox` | `core-rs` release unit | 4005 |
+| Admin edge | `pg-admin-back` (suffixed when multi-node) | `admin-edge` | 4101 |
+| Merchant edge | `pg-merchant-back` (suffixed) | `merchant-edge` | 4102 |
+| Checkout edge | `pg-checkout-back` (suffixed) | `checkout-edge` | 4103 |
+| Fake Rails | `pg-fake-rails-back` (suffixed) | `fake-rails-rs` | 4104 |
+| PostgreSQL primary | `pg-postgres-primary` | `postgresql` | 5432 |
+| PostgreSQL replica | `pg-postgres-replica-<host>` | `postgresql` | 5432 |
+| PgBouncer | `pg-pgbouncer` (suffixed when several hosts) | `pgbouncer` | 6432 |
+| Redis | `pg-redis` (suffixed when several hosts) | `redis` | 6379 |
+| Audit / log DB | `pg-audit-db` / `pg-log-db` | `postgresql` | 5432 |
+| Object storage | `pg-object-storage-daemon` | `object-storage-daemon-rs` | 4095 |
+| Backup | `pg-backup-daemon` | `backup-daemon-rs` | 4090 |
+| Nginx sites | `<backend>-nginx` (`pg-admin-nginx`, `pg-merchant-nginx`, ...) | `nginx` | 8443 / 443 / 8444 |
+| Observability | `pg-prometheus`, `pg-alertmanager`, `pg-grafana`, `pg-node-exporter[-<host>]`, `pg-postgres-exporter` | their own units | 9090 / 9093 / 3000 / 9100 / 9187 |
 
-### 3.3 Service plans
+A service carries `host`, `impl` (`rs`; `ts` survives only in historical `both` documents), `port`, `systemd_unit`, `depends_on`, `replicas` and — for edge backends only — `upstreams`/`sandbox_upstreams` (the core pool URLs). `depends_on` is filtered to names that exist in the plan and sorted.
 
-`buildService()` combines the tier's `sourceDir` and `remoteDir` with the node's port and environment:
+Dependencies are deliberate, not inferred: Live core depends on PgBouncer (or PostgreSQL) and Redis; the Sandbox core additionally depends on Fake Rails and PgBouncer/PostgreSQL; edges depend on every core name; the backup daemon depends on PostgreSQL and the object-storage daemon.
 
-- core receives `coreEnv()`: database URL, mTLS server material, KMS key, Redis URL, storage environment, `STORAGE_SHARD_COUNT`, Fake Rails and seed flags;
-- edge roles receive `edgeEnv()`: core URL list, own client certificate paths, LAN CIDRs for admin, PG-live prefix for merchant, checkout front URL for checkout;
-- Fake Rails receives `fakeRailsEnv()`.
+### 3.4 Core pools and topology
 
-Edge environments are built from a base that deliberately excludes `DATABASE_URL`, `KMS_MASTER_KEY` and storage credentials. `NODE_ENV` is forced to `production`. Multi-node services also carry `envFileName`, `releaseSuffix` and `currentLink` so the pipeline can isolate them on disk.
+`Plan::core_pools` contains one `CorePool` per plane. Each pool splits members into `ts` and `rust` names and lists the health/upstream URLs in that order (TypeScript first when a historical `both` document still has one, then Rust). Edge backends receive the Live URLs as `upstreams` and the Sandbox URLs as `sandbox_upstreams`, which is what `pg-deploy-plan::nginx` renders into the `least_conn` upstream blocks.
 
-### 3.4 Nginx plans
+Hosts are sorted by `deploy_order` (storage first, core, Fake Rails, admin, merchant, checkout) and then by name. `PlannedHost` carries `roles`, the services placed on it, `private_ip` (falling back to `address`) and `public_ip`.
 
-`buildNginx()` always produces:
+### 3.5 Verification checks
 
-- `admin-lan` on `ADMIN_NGINX_LAN_PORT`, SSL by default, server name `ADMIN_DOMAIN`, static root from the admin release;
-- `merchant-public` on HTTP/HTTPS ports, with certbot/custom/self-signed mode;
-- `checkout-public` on HTTP/HTTPS ports, with certbot/custom/self-signed mode;
-- optional `merchant-lan` when `MERCHANT_LAN_PORT > 0`;
-- optional `checkout-lan` when `CHECKOUT_LAN_PORT > 0`;
-- optional `fake-rails` when enabled.
+`Plan::verification()` returns one check per planned service (`pg-deploy-plan::verify`):
 
-Nginx plans are filtered per role and attached to the matching compute host(s). The public merchant/checkout vhosts use the configured domains; the LAN vhosts use the node private IP or `_`. The admin vhost is not attached to a non-admin host. Every site carries an `upstreamName` and all local/remote node addresses; the renderer emits a `least_conn` upstream with `max_fails=2 fail_timeout=3s`. Upstream names are unique per site: `pg_admin_backend`, `pg_merchant_public_backend`, `pg_merchant_lan_backend`, `pg_checkout_public_backend`, `pg_checkout_lan_backend` and `pg_fake_rails_backend`. Nginx requires names to be unique across the whole `http` context, so public and LAN vhosts cannot share one.
+| Check kind | Used for | Probe |
+| :--- | :--- | :--- |
+| `mtls-health` | core, backup daemon, object storage | `GET https://<private_ip>:<port>/health` with a client certificate. |
+| `http-health` | edge backends, Fake Rails backend and tester vhost | `GET http://<private_ip>:<port>/health`. |
+| `https-health` | admin/merchant/checkout Nginx vhosts | `GET https://<public_ip or private_ip>:<port>/health`. |
+| `tcp-connect` | PostgreSQL, PgBouncer, Redis, exporters | TCP connect to `<private_ip>:<port>`. |
 
-### 3.5 Certificate bundles
+The list is the deploy engine's health contract (see `deploy.health`); it is data, not execution.
 
-`buildCertBundles(role, config)` determines the display bundle for a host role:
+### 3.6 Release diff and handoff
 
-- core: `core-server`, plus all four storage client bundle names when any storage feature is enabled;
-- admin/merchant/checkout: their own client bundle;
-- Fake Rails: `fake-rails-server`;
-- backup: `backup-server` and `pg-client`;
-- PostgreSQL roles: `pg-client`;
-- Redis: `redis-client`;
-- audit: `audit-db-client`;
-- log: `log-db-client`.
+A release embeds `deploy-plan.json` (schema 1) next to `manifest.json`. `pgctl deploy` loads the previous release's sidecar, compares the two plans and the binary hashes (`diff::plan_diff_with_artifacts`) and classifies every service into `Handoff` (stateless Rust service that can start `@next` beside the current one), `Restart`, `Reload` or `Nothing`. `pg-deploy-plan::systemd::supports_handoff` excludes the stateful daemons (Fake Rails SQLite, backup, object storage), which take a plain restart.
 
-`coreEnv()` spreads `backupCoreEnv(config)` right after `storageEnv(config)`: whenever `BACKUP_ENABLED` core receives `BACKUP_DAEMON_URL` (https unless `BACKUP_ALLOW_INSECURE_HTTP`), the CA/client cert/key paths and `BACKUP_DAEMON_TIMEOUT_MS`, independent of `pgStorageConfigured()` (before this, a `DB_*` deployment got `503 BACKUP_DAEMON_NOT_CONFIGURED` because `storageEnv` returned early). The backup host's firewall rule for `BACKUP_DAEMON_PORT` also admits the PostgreSQL primary and dedicated audit IPs so their `archive_command` can reach the WAL ingest route.
+`systemd::binary_for` maps a planned service to its release binary (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`); `pgctl` and `wal-fetch` ship in the same archive but are not service units. Provisioner-managed services (PostgreSQL, PgBouncer, Redis, Nginx, Prometheus/Alertmanager/Grafana/exporters) have no release binary; `is_provisioner_managed` keeps them out of the release archive's `bin/` and out of `pgctl deploy --execute`.
 
-Display bundles are not the same as actual distribution. `certFilesForHost()` in `deploy/lib/pkiManager.ts` filters the generated storage clients by what actually exists and adds `backup-client` for the backup role. The cert bundle display can therefore list a storage client name that was not generated when that storage feature is disabled; the actual upload loop is driven by `certFilesForHost`.
+### 3.7 Ports and collisions
 
-A host that runs several roles receives the union of their bundles. A co-located edge host receives the client certificates for every edge role on that host, in each service's `shared/certs` directory, because `deployService()` calls `certFilesForHost(pki, host.roles)`.
+The planner trusts validation for collisions and only resolves a configured `service_port` per host. The validation rules that matter to the plan are:
 
-### 3.6 Firewall plans
+- compute roles on one host may not claim the same listener;
+- a storage listener may not collide with a compute listener;
+- PostgreSQL family roles (`pg-primary`, `pg-replica`, `audit-db`, `log-db`) may share 5432 on one host;
+- merchant and checkout may share 80/443 because Nginx routes by `server_name`;
+- core, edge and Fake Rails backend ports differ.
 
-`buildComputeFirewall()` and `buildStorageFirewall()` produce abstract `FirewallRulePlan` entries (`port`, `proto: "tcp"`, optional source CIDRs, comment). They do not execute `ufw`. The host planner unions them; `deploy/lib/firewallConfigurator.ts` converts them to commands.
-
-The union (`mergeFirewall()`):
-
-- adds a new rule when the port/proto pair is absent;
-- if either existing or new rule is unrestricted, deletes `fromCidrs` so the broader rule wins;
-- otherwise unions CIDR lists and concatenates comments.
-
-See `deploy.firewall` for the role matrix and command semantics.
-
-### 3.7 Storage plan
-
-`buildStoragePlan()` parses:
-
-- exactly one `PG_PRIMARY_NODE`;
-- zero or more `PG_REPLICA_NODES`;
-- PgBouncer clones on the primary and every replica when `PGBOUNCER_ENABLED`;
-- every `REDIS_NODES` entry;
-- one audit node, one log node and one backup node.
-
-It returns both a nested `postgres` view and flat role keys. `storage.nodes` is the concatenation of primary, replicas, PgBouncer clones, Redis, audit, log and backup. PgBouncer clones reuse the underlying node id and private IP with `role: "pgbouncer"`; they are not distinct machines.
-
-`storageTargets()` only creates host targets for enabled management flags:
-
-- PostgreSQL primary/replicas/PgBouncer: `PG_MANAGE_VIA_SSH`;
-- Redis: `REDIS_MANAGE_VIA_SSH`;
-- audit/log: their `*_MANAGE_VIA_SSH`;
-- backup: `BACKUP_ENABLED`.
-
-A configured but unmanaged storage node still appears in `plan.storage` and in the rendered map, but is not bootstrapped, firewalled or provisioned by this run.
-
-### 3.8 Port collisions and validation boundary
-
-The planner relies on `validateDeployConfig()` for collision checks. It does not re-check them. The validation rules relevant to the plan are:
-
-- compute roles on the same SSH endpoint may not claim the same service port;
-- a storage listener may not collide with a compute listener on the same endpoint;
-- storage roles on the same endpoint may share a port only inside the PostgreSQL family (`pg-primary`, `pg-replica`, `audit-db`, `log-db`); PgBouncer, Redis and backup are separate families;
-- PostgreSQL primary/replica private IPs are unique;
-- node ids are unique across all lists;
-- merchant/checkout/admin LAN and public ports are distinct;
-- the two public domains differ;
-- core and edge backend ports differ.
-
-If `planHosts()` is called with a hand-built `DeployConfig` that bypassed validation, it can emit a plan with collisions; the pipeline normally calls `loadDeployConfig()` first.
-
-### 3.9 Topology rendering
-
-`renderTopology(plan)` prints:
-
-```text
-Topology: <single-host|split|distributed> (N host(s))
-
-  user@sshHost:sshPort  [role, role]
-    - pm2 <service> :<port>  (<sourceDir> -> <remoteDir>)
-    - nginx <site> :<port>  <serverName>
-    - certs <bundle,...>
-    - ufw <port><=<cidr|cidr> ...
-  storage <role>: <nodeId>@<privateIp>:<port>
-```
-
-It is printed in step 1 before any remote command. In `--dry-run` it is the fastest way to verify grouping and node arrays.
-
-### 3.10 Role assignment map
-
-`plan.roles` maps each compute role to the first host that carries it. It is informational; deployment iterates `plan.nodes` and `HostPlan.services`, not `roles`. Storage roles are not included in `roles`.
+Calling `plan()` directly with a hand-built config that skipped validation can produce collisions; every normal entry point parses and validates first.
 
 ## 4. Contracts and invariants
 
-- A host key is `sshHost:sshPort`; roles sharing it are one machine and must share SSH user/key/sudo.
-- Every compute node gets a distinct service name; duplicate node ids are rejected before planning.
-- A host's firewall is the union of its roles' rules; an unrestricted rule widens the result.
-- Nginx sites are unique by site name per host.
-- Certificates are the union of role bundles for display and the least-privilege set from `certFilesForHost()` for upload.
-- Storage plan structure is stable even when management is disabled.
-- `plan.topology` depends on unique host count only.
-- Edge service env never contains database or KMS material.
-- The planner does not mutate the config and does not touch the network.
+- Service names are stable and encode the role, plus the host when a tier has several nodes. The name is the unit base and the deployment identity.
+- Every host appears once; services are attached to the host that carries their role.
+- A host's service list is derived from the plan, never hand-written.
+- Edge backends receive exactly the core pool URLs of their plane; a missing core degrades to an empty list with a warning.
+- Storage services are planned even when they are not managed, so the operator sees the intended topology; `pgctl provision` then decides what to touch.
+- The planner does not mutate the config, touch the network or read a secret.
+- `depends_on` only names services present in the plan.
+- The plan is deterministic: identical input produces byte-identical JSON, which the release archive and the diff rely on.
 
 ## 5. Data / API / config / deployment surface
 
 ### Types
 
-- `SshTarget`: host, port, user, key path, sudo password.
-- `ServicePlan`: name, role, source/remote dir, port, env, optional node id/private IP.
-- `NginxPlan`: site, role, template, listen/http/https ports, SSL flag/mode, server name, cert/key paths, static root.
-- `FirewallRulePlan`: port, TCP, optional source CIDRs, comment.
-- `NodePlan`: node id, role, SSH target, host, private IP, service port, service name, host key.
-- `StorageNodePlan`: storage role, node id, SSH fields, private IP, service port.
-- `HostPlan`: key, display name, SSH target, roles, services, Nginx sites, certs, firewall, keep releases, deploy order.
-- `DeployPlan`: topology, hosts, role map, database view, compute node arrays, storage plan, replicas, backup plan.
+- `Plan { hosts, services, core_pools, warnings }`.
+- `PlannedHost { name, address, ssh_port, ssh_user, private_ip, public_ip, roles, services, deploy_order }`.
+- `PlannedService { name, host, impl, port, systemd_unit, depends_on, replicas, upstreams, sandbox_upstreams }`.
+- `CorePool { plane, ts, rust, urls }`.
+- `PlanWarning { code, path, message, severity }`.
+- `VerificationCheck { name, service, host, kind, url, address }`.
 
-### Inputs
+### Commands
 
-All keys are from `deploy.env` (see `deploy.topology`). The planner reads the validated `DeployConfig` only.
+- `pgctl plan --file pgctl.toml [--json]`: print the plan.
+- `pgctl release build --out <dir> --file pgctl.toml`: embed `rendered/plan.json`, `deploy-plan.json`, `route-table.json` and `workers.json` in the archive.
+- `pgctl route-table` / `pgctl workers handover`: render the edge route table and the worker ownership document from the plan.
+- `pgctl deploy --archive <archive> --file pgctl.toml`: diff against the previous release and plan the handoff.
 
 ## 6. Operational usage
 
 ```bash
-./deploy/deploy.sh --dry-run
+pgctl plan --file pgctl.toml | head -80
+pgctl plan --file pgctl.toml --json > plan.json
+pgctl release build --out /tmp/release --bin-dir target/release --file pgctl.toml
 ```
 
-Inspect the printed map:
+Inspect the printed plan for:
 
-- each SSH endpoint appears once;
-- each expected PM2 service appears with the intended port;
-- Nginx sites appear on the intended host;
-- the cert list matches the role;
-- the UFW line shows the intended sources;
-- storage lines show the intended roles and private IPs.
-
-Use `--only` and `--nodes` to limit a later real run, but note that the plan is still built for the whole configuration.
+- one row per host, with the roles you intended;
+- a suffixed service name on every multi-node tier;
+- Nginx sites on the same host as their backend;
+- storage names on the hosts that carry their role;
+- `core_pools` containing exactly the Live/Sandbox URLs the edges will use.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- SSH endpoint grouping and role union.
-- Per-node service names and ports.
-- Nginx, certificate and firewall unioning.
-- Storage plan for primary/replicas/PgBouncer/Redis/audit/log/backup.
-- Topology classification and human-readable rendering.
-- Legacy database and Fake Rails targets.
-- SSH credential conflict detection.
+- Host grouping and per-node service names.
+- Storage, core (Live and Sandbox), edges, Fake Rails, object storage, backup and observability placement.
+- Core pools with Live/Sandbox upstreams for edges.
+- Plan-based verification checks.
+- Release diff and handoff classification.
+- Deterministic JSON output.
 
 ### Partial
 
-- Storage nodes are displayed even when not managed.
-- Certificate display bundles can name storage certs that were not generated.
-- The plan has no stable JSON schema or machine-readable output.
+- Services are planned as one instance; several replicas require several `[[hosts]]` rows.
+- The plan does not carry service environment values (only the local supervisor renders `config.env`).
+- `remote_dir` is not used by the release layout.
 
 ### Missing / deferred
 
-- Per-node SSH credentials.
-- Independent storage node arrays for multiple audit/log/backup nodes (one each).
-- Automatic detection of a port collision at plan time if validation was bypassed.
-- A plan diff against the previous run.
+- Per-role SSH credentials on one host.
+- Several audit/log/backup nodes (one each).
+- A plan diff against a live fleet (the diff is release-to-release).
+- Canary or weighted routing between pools.
 
-### Known bugs / risks
+### Known risks
 
-- PgBouncer clones duplicate storage node ids/IPs in `storage.nodes`; consumers that assume uniqueness by node id can be confused.
-- A host with several roles gets the union of their client certificates; the service-level least privilege is host-level, not process-level.
-- `renderTopology` does not mark unmanaged storage as unmanaged.
-- If a role is configured but its management flag is off, the host may not exist in `plan.hosts` while its storage entry appears in the map.
+- A role with no host is placed on the first core host with an error-level warning; a partial deploy may therefore run a service on an unintended machine unless the warning is treated as blocking.
+- A historical document with `impl = "both"` still plans a TypeScript service on 4000 beside the Rust one on 4010, even though no TypeScript runtime is shipped.
+- A service on `unassigned` is omitted from verification, so `--skip-verify` is not needed to plan an incomplete document, but the deploy cannot verify it either.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/hostPlanner.test.ts test/hostPlannerScale.test.ts test/configScale.test.ts test/exhaustive-deploy-matrix.test.ts
+cd backend-rs
+cargo test -p pg-deploy-plan
+cargo test -p pgctl --lib
 ```
 
-The suites cover five-host, two-host and single-host scenarios; firewall source sets; edge env isolation; multi-IP core SAN planning; node arrays; Fake Rails; and topology rendering. They do not require remote hosts.
+The plan crate's tests cover single-host, split and multi-host placements, multi-node naming, per-host ports, Sandbox placement, dependencies, core pools, verification checks, observability and determinism. `diff.rs` covers the handoff classification; `systemd.rs` covers unit rendering and handoff eligibility.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall union intent.
+- `design/14-rust-port/07_deploy_engine_v2.md` (plan, diff, handoff).
 
 ### Code paths
 
-- `deploy/lib/hostPlanner.ts`: all planning, grouping and rendering.
-- `deploy/lib/configSchema.ts`: input schema and validation.
-- `deploy/deploy.ts`: plan consumption and deployment units.
-- `deploy/lib/firewallConfigurator.ts`: rule-to-command conversion.
-- `deploy/lib/pkiManager.ts`: actual least-privilege certificate distribution.
+- `backend-rs/crates/pg-deploy-plan/src/plan.rs`: placement, naming, pools.
+- `backend-rs/crates/pg-deploy-plan/src/verify.rs`: health checks.
+- `backend-rs/crates/pg-deploy-plan/src/diff.rs`: release diff and restart/handoff plan.
+- `backend-rs/crates/pg-deploy-plan/src/systemd.rs`: service binary, unit, handoff support.
+- `backend-rs/bins/pgctl/src/commands.rs` and `commands_release.rs`: CLI consumption.
 
 ### Generated appendices
 
@@ -615,318 +485,258 @@ The suites cover five-host, two-host and single-host scenarios; firewall source 
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Multi-instance isolation (2026-11-03)
-
-- A multi-node tier names every PM2 process with the node id (`pg-core-back-core-1`, `pg-core-back-core-2`); a single-node tier keeps the historical unsuffixed name.
-- Every service carries `envFileName`, `releaseSuffix` and `currentLink`. The pipeline writes `shared/.env.<nodeId>`, `releases/<nodeId>/<timestamp>` and `current-<nodeId>`.
-- `NginxPlan` carries `upstreamName` and `upstreamServers`. The renderer emits `upstream` blocks with `least_conn` and `max_fails=2 fail_timeout=3s` over all local and remote nodes.
-- Edge backends bind the node private IP instead of loopback. The planner adds a LAN-scoped firewall rule for each edge backend port so a remote Nginx upstream can reach it.
-- Replica read URLs use the replica's own PostgreSQL port, not a single PgBouncer port that would point a co-located replica back at the primary.
-
-## 12. Unique Nginx upstream names (2026-11-04)
-
-- Merchant and checkout each render both a public and a LAN vhost. Both previously used `pg_<role>_backend`, so `nginx -t` failed with `duplicate upstream`.
-- `upstreamFor()` now accepts a site suffix; public and LAN sites render distinct upstreams while still targeting the same backend node pool.
-- Admin remains `pg_admin_backend` because it has a single vhost; Fake Rails remains `pg_fake_rails_backend`.
-
-## Security hardening (2026-11-05)
-
-The planner's config validation now rejects weak secrets and restricts charsets for hosts, users, remote dirs and paths (see `deploy.topology`). `DEPLOY_ENV` defaults to `production`. Runtime services are still forced to `NODE_ENV=production`. Edge `TRUSTED_PROXY_CIDRS` is written as `127.0.0.1/32,::1/128`.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust planner (`pg-deploy-plan::plan`); PM2 and TS service names are historical only.
 
 ## Internal PKI and mTLS Certificates
 
-> Status: `partial` · Last verified: 2026-11-23
+> Status: `implemented` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part owns the internal certificate authority, leaf certificate generation, SAN binding, rotation, SAN-drift handling, verification and least-privilege distribution.
+This part owns the internal certificate authority, the leaf catalogue, SAN binding, issuance, renewal, revocation, inventory, verification, least-privilege distribution and the storage TLS plan.
 
-It does not own the TLS server implementations. It documents how `core-back`, the three edge BFFs, the backup daemon, Fake Rails and the storage provisioners do or do not consume the generated material.
+It does not own the TLS servers themselves. It records how `core-rs`, the three Rust edges, the backup daemon, the object-storage daemon and the storage provisioners consume the material.
 
-The implementation is `deploy/lib/pkiManager.ts`. The default vault is `deploy/.certs/`, gitignored and mode 0700. The CA private key never leaves the deployment workstation.
+The implementation is `backend-rs/bins/pgctl/src/pki/**` (`rcgen`, ECDSA P-256) and `pg-deploy-plan::systemd::credentials_for`. The default vault is `[tls].pki_dir` (`/etc/pg/pki`), mode 0700; `pgctl pki dev` defaults to `<repo>/.local/certs`. The root CA key never leaves the control host.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
 The design requires:
 
-- one offline internal root CA;
-- a core server certificate whose SAN contains every core private IP, loopback and `core-back.internal`;
-- client certificates with exact CNs `admin-back`, `merchant-back` and `checkout-back`;
-- a backup-daemon server certificate bound to the backup private IP and loopback;
-- a Fake Rails server certificate bound to its domain and private IP;
-- optional `pg-client`, `redis-client`, `audit-db-client`, `log-db-client` and `backup-client` certificates for storage/backup mTLS links;
-- TLS 1.3 with `requestCert: true`, `rejectUnauthorized: true` on core; the edge verifies the core certificate against the CA;
-- least-privilege distribution: edge hosts receive only their own client certificate, storage hosts only their own client certificate, and no host receives the CA private key.
-
-The design describes storage mTLS as provisioned end to end. The code generates the material but does not wire it into the database engines; see the deviations below.
+- one internal root CA and a per-environment intermediate;
+- a core server certificate whose SANs cover every core private IP, loopback and `core-back.internal`;
+- client certificates with exact CNs `admin-back`, `merchant-back`, `checkout-back`;
+- server certificates for Fake Rails, the backup daemon, the object-storage daemon and every storage server;
+- optional `pg-client`, `redis-client`, `audit-db-client`, `log-db-client`, `backup-client` and `wal-archive-client` leaves;
+- TLS 1.3 between edges and core, `requestCert` and `rejectUnauthorized` on the core;
+- least-privilege distribution: an edge host receives only its own client leaf; a storage host only its own server/client material; no host receives the CA private key.
 
 ## 3. As-built architecture
 
-### 3.1 Root CA
+### 3.1 Root and intermediate CA
 
-`buildPki()` creates `internal-ca.crt` and `internal-ca.key` with:
+`pgctl pki init` creates:
 
-- RSA 4096;
-- 3650-day validity;
-- `basicConstraints=critical,CA:TRUE`;
-- `keyUsage=critical,keyCertSign,cRLSign`;
-- subject `/CN=Payment Gateway Internal CA/O=Payment Gateway/OU=Internal PKI`;
-- private key mode 0600;
+- the root CA (ECDSA P-256, 3650 days by default, `CA:TRUE`, `keyCertSign`,`cRLSign`), key mode 0600;
+- the intermediate CA (1095 days, signed by the root) used to sign every leaf;
 - directory mode 0700.
 
-The CA is created only when the files are absent or `rotate` is set. `ROTATE_MTLS_CERTS=true` or `--rotate-certs` regenerates the CA and all leaves.
+`--rotate` replaces the CA and re-issues every non-revoked leaf (it invalidates the old chain). `pgctl pki dev --dir <dir>` creates the complete local development bundle (leaf lifetime 825 days, matching the old development generator) and replaces `core-back/scripts/generate-mtls-certs.ts` for local runs.
 
-### 3.2 Leaf generation
+### 3.2 Leaf catalogue
 
-Leaves are RSA 2048, signed by the internal CA, with:
+`pgctl pki issue --file pgctl.toml` builds the catalogue from the topology (`topology_specs`) plus the fixed client set; `--name`/`--force` re-issue one entry or replace an unexpired one. Leaves default to `[tls].leaf_days` (90).
 
-- `basicConstraints=critical,CA:FALSE`;
-- `keyUsage=critical,digitalSignature,keyEncipherment`;
-- `extendedKeyUsage` per certificate;
-- optional `subjectAltName`;
-- validity `MTLS_VALIDITY_DAYS` (default 825);
-- certificate mode 0644, key mode 0600.
-
-| Certificate | CN | SAN | EKU | Generated when |
+| Certificate | CN | SANs | Usage | Issued when |
 | :--- | :--- | :--- | :--- | :--- |
-| `core-back` | `core-back.internal` | every core private IP, `127.0.0.1`, `core-back.internal` | serverAuth + clientAuth | always |
-| `backup-daemon` | `backup-daemon.internal` | backup private IP, `127.0.0.1`, `backup-daemon.internal` | serverAuth + clientAuth | always in the bundle; distributed when backup is enabled |
-| `fake-rails` | `FAKE_RAILS_DOMAIN` or `fakerails.internal` for `_` | domain, private IP, `127.0.0.1` | serverAuth | always in the bundle |
-| `admin-back-client` | `admin-back` | none | clientAuth | always |
-| `merchant-back-client` | `merchant-back` | none | clientAuth | always |
-| `checkout-back-client` | `checkout-back` | none | clientAuth | always |
-| `pg-client` | `pg-client` | none | clientAuth | PostgreSQL storage configured |
-| `redis-client` | `redis-client` | none | clientAuth | Redis configured |
-| `audit-db-client` | `audit-db-client` | none | clientAuth | audit DB configured |
-| `log-db-client` | `log-db-client` | none | clientAuth | log DB configured |
-| `backup-client` | `backup-client` | none | clientAuth | backup configured |
-| `wal-archive-client` | `wal-archive-client` | none | clientAuth | backup configured |
+| `core-back` | `core-back.internal` | every core private IP/VIP, Sandbox host, `127.0.0.1`, `::1`, `core-back.internal`, `core-back` | server + client | always |
+| `fake-rails` | `public_host` or `fakerails.internal` | host, private IP, loopback | server | always in the bundle |
+| `backup-daemon` | `backup-daemon.internal` | backup private IP, loopback | server + client | always in the bundle |
+| `object-storage-daemon` | `object-storage-daemon.internal` | vault private IP, loopback | server + client | object storage configured |
+| `postgres-<host>` | `postgres-<host>` | host private IP/name | server | per PostgreSQL node |
+| `pgbouncer-<host>` | `pgbouncer-<host>` | host private IP/name | server | PgBouncer enabled |
+| `redis-<host>` | `redis-<host>` | host private IP/name | server | Redis enabled |
+| `admin-back-client` | `admin-back` | none | client | always |
+| `merchant-back-client` | `merchant-back` | none | client | always |
+| `checkout-back-client` | `checkout-back` | none | client | always |
+| `fake-rails-client` | `fake-rails-client` | none | client | always in the bundle |
+| `pg-client` | `pg-client` | none | client | PostgreSQL configured |
+| `audit-db-client` / `log-db-client` | same | none | client | audit/log configured |
+| `redis-client` | `redis-client` | none | client | Redis configured |
+| `backup-client` | `backup-client` | none | client | backup configured (control plane) |
+| `backup-admin` | `backup-admin` | none | client | backup configured (issued for a future policy-only role; the daemon currently classifies only control and WAL) |
+| `wal-archive-client` | `wal-archive-client` | none | client | backup configured (WAL upload only) |
+| `object-storage-client` | `object-storage-client` | none | client | object storage configured |
 
-The core certificate also carries clientAuth so the core host can use it as a client for its own loopback `/health` probe. The backup server certificate also carries clientAuth because the deploy health probe presents it as a client.
+Server leaves require at least one DNS or IP SAN (`CertificateSpec::normalize`); clients need none. The CN/ENV table reproduces the allow-lists enforced by `pg-mtls` and the two daemons, so a renamed certificate does not become a silent authorization bypass.
 
-Storage client certificates carry no SAN; they are only useful with a server configured to request a client certificate and verify the chain.
+### 3.3 Renewal, revocation and inventory
 
-### 3.3 Idempotence and SAN drift
+- `pgctl pki renew --dir <pki> [--within-days N] [--now T]` re-issues leaves inside the renewal window with the same CA; files outside the window are byte-identical. `--within-days` defaults to `[tls].renew_within_days` (30; 0 disables).
+- `pgctl pki revoke --name <stem>|--serial <hex> --reason <code>` appends the serial to the revocation list and regenerates the signed CRL (`crl.pem`).
+- `pgctl pki inventory --dir <pki> [--write]` prints and optionally rewrites a deterministic `inventory.json` (serial, fingerprint, expiry, roles).
+- `pgctl pki verify --file pgctl.toml [--within-days N]` checks the chain, expiry, renewal window, revocation, key file modes and the SANs the topology requires. It exits 1 with stable problem codes (`MISSING`, `EXPIRED`, `RENEW`, `CHAIN`, `REVOKED`, `KEY_MODE`, `SAN`) and one status row per certificate (`ok`, `renew`, `expired`, `rotate-ca`, `revoked`, `missing`). This replaces `deploy.ts --check-certs`.
+- `pgctl pki storage --file pgctl.toml` prints the storage TLS plan (section 3.5). `pgctl plan --json` embeds the same data under `pki`.
 
-`buildPki()` first checks whether every expected certificate and key exists. If they do and `rotate` is false, it inspects the server certificates:
+### 3.4 Least-privilege distribution
 
-- `core-back` must contain every configured core private IP, `127.0.0.1` and `core-back.internal`;
-- `backup-daemon` must contain the configured backup private IP, loopback and DNS name;
-- `fake-rails` must contain its domain and private IP.
+`pgctl provision apply` / `pgctl service install` resolve each credential on the control host and upload it with mode 0400, root-owned, to `/etc/pg/credentials/<service>/`; systemd exposes it through `LoadCredential=` and the service reads `$CREDENTIALS_DIRECTORY/<id>`. `pg-deploy-plan::systemd::credentials_for` is the base set and `credentials_for_config` adds the optional core credentials:
 
-If all three cover their intended SANs, the existing bundle is verified and returned. If any SAN is missing, the leaves are re-signed from the existing CA (the CA is not rotated), covering all current leaves. This is how a private-IP change is handled without `--rotate-certs`.
-
-Expiry is not part of the reuse decision. `verifyPki()` reports remaining days, but an expired leaf whose SANs match is still reused. `inspectCertificate()` marks `valid: expiresInDays > 0`; the deploy logs the value but does not force regeneration.
-
-### 3.4 Verification
-
-`verifyPki()` inspects the CA, core server, Fake Rails, backup daemon, edge clients and storage clients. `inspectCertificate()` uses `openssl x509` and extracts subject, dates and SANs. The deploy prints every certificate and its remaining validity in step 3 and again in the audit summary.
-
-### 3.5 Least-privilege distribution
-
-`certFilesForHost(bundle, roles)` returns the exact files for a host:
-
-| Host roles | Files |
+| Service | Credentials |
 | :--- | :--- |
-| core | CA certificate, core server cert/key, every generated storage client cert/key (including `backup-client`) |
-| admin | CA, `admin-back-client` cert/key |
-| merchant | CA, `merchant-back-client` cert/key |
-| checkout | CA, `checkout-back-client` cert/key |
-| Fake Rails | CA, `fake-rails` cert/key |
-| pg-primary / pg-replica / pgbouncer | CA, `pg-client` cert/key (pg-primary also `wal-archive-client` cert/key) |
-| Redis | CA, `redis-client` cert/key |
-| audit DB | CA, `audit-db-client` cert/key, `wal-archive-client` cert/key |
-| log DB | CA, `log-db-client` cert/key |
-| backup | CA, `backup-daemon` cert/key, `pg-client` cert/key, `backup-client` cert/key |
+| core (`pg-core*`) | `tls-ca`, `tls-server-cert` (`core-back.crt`), `tls-server-key`, `tls-crl`, `KMS_MASTER_KEY`, plus `KMS_KEYS_JSON`/session seed when configured |
+| admin/merchant/checkout edge | `tls-ca`, its own `*-client` cert/key, `tls-crl` |
+| Fake Rails | `tls-ca`, `FAKE_RAILS_JWT_SECRET`, `FAKE_RAILS_SEEDER_TOKEN` |
+| backup daemon | `tls-ca`, server cert/key, `tls-crl`, `backup-key`, S3 access/secret when configured |
+| object-storage daemon | `tls-ca`, server cert/key, `tls-crl`, `kek` |
 
-`readMaterial()` returns the certificate for the CA and both certificate and key for non-CA material. The CA private key is never returned for distribution.
+The CA private key is never uploaded. A credential is re-uploaded when its digest changes, and the digest is folded into the step's convergence marker, so a rotated leaf re-runs the unit instead of being skipped as unchanged. An edge host never receives `DATABASE_URL`, `KMS_MASTER_KEY` or another host's key.
 
-`wal-archive-client` (CN `wal-archive-client`) exists so a database host can push WAL to the backup daemon with a certificate that can do nothing else: the daemon maps it to the `wal` role (only `PUT /v1/wal/...`), while `backup-client` is the `control` role. It is deliberately distributed only to `pg-primary` and `audit-db` hosts, never to core or the backup host, and is installed in `/etc/pg-deploy/certs` with the key group-readable by `postgres` (`archive_command` runs as that user). Existing client leaves are not re-issued when only another file is missing.
+Storage material is described by the storage TLS plan rather than by a hand-written copy table: PostgreSQL leaves install under `/etc/postgresql/18/<cluster>/tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`, PgBouncer under `/etc/pgbouncer/tls/`, Redis under `/etc/redis/tls/`. Client DSNs use `sslmode=verify-full&sslrootcert=<pki>/ca-chain.crt&sslcert=<pki>/<client>.crt&sslkey=<pki>/<client>.key`.
 
-`deploy.ts` calls `uploadStorageCertificates()` in step 3 for hosts with a storage role. It writes to `/etc/pg-deploy/certs` for storage hosts, or `BACKUP_DAEMON_CERT_DIR` for a backup host. Compute services later receive `certFilesForHost()` under `<remoteDir>/shared/certs` in `deployService()`.
+The file layout in the PKI directory is flat and stable:
 
-A co-located edge host receives the union for all edge roles on that host, in each service's shared cert directory. This is host-level least privilege, not per-process isolation.
+```text
+<pki>/
+├── internal-ca.crt, internal-ca.key
+├── intermediate-ca.crt, intermediate-ca.key
+├── ca-chain.crt
+├── crl.pem
+├── inventory.json
+├── revoked.json
+└── <leaf>.crt, <leaf>.key
+```
+
+A leaf `.crt` is followed by the intermediate, so a client that trusts only the root can still build the chain; `ca-chain.crt` is root + intermediate for `ssl_ca_file`/`sslrootcert`.
+
+### 3.5 Storage TLS
+
+The Rust engine finishes what the TypeScript engine left partial: storage servers are signed by the internal intermediate and clients can run `verify-full`.
+
+- PostgreSQL: `ssl = on`, `ssl_cert_file`/`ssl_key_file` from the install paths, `ssl_ca_file = ca-chain.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`. Every remote `pg_hba` line is `hostssl` with `clientcert=verify-full` (default; `verify-ca`/`off` are explicit overrides) and SCRAM.
+- PgBouncer: `server_tls_sslmode = verify-full` and `client_tls_sslmode = verify-full` by default, with the same leaves.
+- Redis/Valkey: TLS listener with the server leaf, CA chain and CRL; `redis-client` is the client identity.
+- The provisioners require the leaf/key/chain/CRL to exist before they write a configuration that references them; a missing file is a blocking finding (`PROVISION_PKI_LEAF_REQUIRED`), not a silent downgrade.
 
 ### 3.6 Consumption map
 
 | Consumer | Material | Status |
 | :--- | :--- | :--- |
-| `core-back` TLS server | `core-back.crt/.key`, CA | Consumed. `core-back/index.ts` uses `tls.createServer` with `requestCert: true`, `rejectUnauthorized: true`, TLS 1.3, and the CA. |
-| Core channel guard | peer certificate CN | Consumed. `requireEdgeIdentity()` checks `admin-back`, `merchant-back`, `checkout-back` per internal namespace. |
-| `admin-back` / `merchant-back` / `checkout-back` | own client cert/key, CA | Consumed by the shared `https.Agent`. |
-| Core backup control client | CA, `backup-client.crt/.key` | Consumed when `BACKUP_DAEMON_URL` and the cert paths are set. `deploy/lib/hostPlanner.ts` supplies them when `BACKUP_ENABLED`. |
-| `pg-backup-daemon` | `backup-daemon.crt/.key`, CA | Consumed by `loadTlsOptions()` when the cert/key/CA are present and `BACKUP_ALLOW_INSECURE_HTTP` is false. Requires `requestCert` and `rejectUnauthorized`. |
-| Fake Rails Nginx | `fake-rails.crt/.key` | Consumed by the Fake Rails vhost when SSL is enabled. |
-| Core outbound to Fake Rails | CA via `NODE_EXTRA_CA_CERTS` | Consumed when Fake Rails SSL is enabled. |
-| PostgreSQL | generated `pg-client` | **Not consumed.** The provisioner writes no `ssl_cert_file`/`ssl_key_file`, and `pg_hba` uses `hostssl ... scram-sha-256` without `clientcert`. |
-| PgBouncer | generated `pg-client` | **Not consumed.** `server_tls_sslmode = require` encrypts the server leg without CA verification or a client certificate; no `client_tls_sslmode` is configured. |
-| Redis | generated `redis-client` | **Not consumed.** The Redis config has no TLS listener and no certificate paths. |
-| Audit DB / log DB | generated `audit-db-client` / `log-db-client` | **Not consumed.** Same `pg_hba` pattern as PostgreSQL, no client certificate requirement. |
+| `core-rs` TLS server | `core-back.crt/.key`, CA, CRL | Consumed from `LoadCredential` (`tls-ca`, `tls-server-*`, `tls-crl`); CN guard binds `/internal/{admin,merchant,checkout}` to `admin-back`, `merchant-back`, `checkout-back`. |
+| Edges → core | own client leaf, CA, CRL | Consumed by the edge upstream client; TLS 1.3, server SAN pinned to the core IP. |
+| Core → backup daemon | `backup-client`, CA | Consumed by the backup control client. |
+| Core/backup → object storage | `object-storage-client`, CA | Consumed by the vault client. |
+| Database hosts → backup (WAL) | `wal-archive-client`, CA | The leaf is issued for `postgres archive_command` (the storage TLS plan lists it). It is not uploaded by a Rust unit install, so an operator-configured archive command must place it where the `postgres` user can read it; the daemon maps it to the WAL-only role. |
+| Backup daemon server | `backup-daemon` leaf, CA | Consumed by the daemon's mTLS listener; the configured control CNs (`backup-client` by default) and WAL CN (`wal-archive-client` by default) are the only accepted clients. |
+| Object-storage daemon server | `object-storage-daemon` leaf, CA | Consumed by the mTLS front. |
+| PostgreSQL / PgBouncer / Redis | server leaf + client leaf | Consumed by the provisioned TLS configuration. |
+| Nginx public vhosts | operator-issued certbot/custom certificate | Consumed by the rendered vhost; `pgcertbot-renew` units reload Nginx on renewal. |
 
-### 3.7 Backup certificate ownership
+### 3.7 Public portal certificates
 
-`uploadStorageCertificates()` writes certificate files with `sudo: true`. The backup host path is `BACKUP_DAEMON_CERT_DIR` (default `/var/lib/pg-backup/shared/certs`). Certificates are mode 0644, keys 0600, owned by root because they are written through sudo.
+The internal PKI covers service-to-service mTLS. Public merchant, checkout, admin and Fake Rails URLs use a separate public certificate:
 
-The provisioner creates the directory for `pgbackup` and `deployBackupDaemon()` chowns `/opt/pg-backup-daemon`, but neither step chowns the certificate files. The systemd unit runs `User=pgbackup`. As written, the daemon may be unable to read the 0600 server key. The deploy health probe would then fail, but the deploy does not repair ownership. This is an open readiness gap; storage/backup mTLS must not be described as proven until a staging run confirms the effective ownership and startup.
-
-### 3.8 Public portal certificates (operator-managed, 2026-11-09)
-
-The internal PKI in sections 3.1-3.7 covers mTLS between the services. The public merchant, checkout and admin URLs use a separate, publicly trusted certificate, and this split matters operationally:
-
-- `MERCHANT_SSL_MODE` and `CHECKOUT_SSL_MODE` accept `certbot`, `custom` and `self_signed`. In `certbot` mode the deploy verifies that the certificate file already exists (it does not request it), writes the `pg-certbot-renew.timer`, the `pg-certbot-renew.service` and the Nginx reload hook, and enables the timer. In `custom` mode it uses the configured certificate and key paths and does not schedule renewal.
-- The certificate is not generated by the deploy. The operator issues it (for example `certbot certonly --webroot` with the Nginx `/.well-known/acme-challenge/` location) before switching the mode from `self_signed`, then reruns `--only=merchant,checkout`.
-- One SAN certificate can cover every public hostname. The merchant vhost can use `certbot` mode with the default lineage path `/etc/letsencrypt/live/<MERCHANT_DOMAIN>/`; the checkout vhost points `CHECKOUT_SSL_CERT_PATH`/`CHECKOUT_SSL_KEY_PATH` at the same lineage. Renewal of that one lineage updates both vhosts through the deploy hook.
-- The admin vhost has no public-certificate setting. `ADMIN_SSL=true` only enables TLS on the LAN vhost and the deploy mints a self-signed certificate for `ADMIN_DOMAIN`. To make the admin URL warning-free without a code change, add an operator-managed Nginx vhost on `443` with the trusted SAN certificate, `server_name <admin-domain>`, and `proxy_pass https://127.0.0.1:<ADMIN_NGINX_LAN_PORT>` with `proxy_ssl_verify off`. Add a `real_ip` snippet (`set_real_ip_from 127.0.0.1; set_real_ip_from <host-ip>; real_ip_header X-Forwarded-For; real_ip_recursive on;`) so the inner admin vhost forwards the real client address to `admin-back`. Name the file so it sorts after the deploy-managed public vhosts (for example `zz-pg-admin-tls.conf`) so the merchant/checkout default server is unchanged. This file is outside the deploy engine and persists across deploys; the deploy's Nginx reload picks up its renewed certificate.
-- Test-server verification (2026-11-09): one Let's Encrypt SAN certificate for three DuckDNS names, `MERCHANT_SSL_MODE=certbot`, `CHECKOUT_SSL_MODE=custom`, the manual admin front, `certbot renew --dry-run --no-random-sleep-on-renew` succeeded, and `https://merchant...`, `https://checkout...` and `https://admin...` all returned 200 with the trusted issuer.
+- `[tls].mode` is `certbot` (default; ACME lineage under `/etc/letsencrypt/live/<domain>/`), `custom` (operator paths) or `self-signed` (development only). `mtls` serves no public vhost.
+- In `certbot` mode the evidence must already exist: `pgctl provision --target nginx` renders the vhost, verifies the referenced certificate and writes `pg-certbot-renew.service`/`.timer` with a `systemctl reload nginx` deploy hook on hosts that serve at least one ACME vhost. It never requests a certificate.
+- `[tls].certbot_domains` must contain every `public_host` and every admin `public_host` in certbot mode (`CERT_SAN_MISMATCH` otherwise). One SAN certificate may cover merchant, checkout and admin.
+- Renewal is `systemctl start pg-certbot-renew` or the timer; `pgctl pki verify` does not check public certificates, and `pgctl pki storage` does not either.
 
 ## 4. Contracts and invariants
 
-- The internal CA private key is never copied to a target host.
-- Every edge client CN must be exactly the service name expected by the core channel guard.
-- The core server SAN must include every configured core private IP; a rolling core deploy must not invalidate mTLS on the other nodes.
-- The backup daemon certificate SAN must include the backup private IP when the daemon binds to it.
-- Fake Rails SAN must include its configured domain or the fallback `fakerails.internal`.
-- TLS 1.3 is required between edges and core.
-- Edge hosts receive no database credential, KMS key or other service's private key.
-- Rotation is explicit. A normal deploy reuses existing material unless SAN drift requires re-signing.
-- `verifyPki()` is advisory; a failed or expiring certificate does not block the deploy.
+- The CA private key is never copied to a target host, never printed and never uploaded as a credential.
+- Every edge client CN is exactly the service name the core channel guard expects.
+- The core server SAN covers every configured core private address, including the Sandbox host; adding a node re-issues the leaf from the same intermediate.
+- A server leaf has at least one SAN; a client leaf has none.
+- Storage links verify the server chain and present a client certificate by default (`verify-full`).
+- A missing or expired credential stops `provision apply`/`service install` before the first SSH connection; it never installs a unit that points at a file systemd cannot read.
+- Rotation is explicit (`--rotate`); a normal `pki issue`/`renew` keeps the same CA.
+- A revoked serial is published in the signed CRL and rejected at handshake.
 
 ## 5. Data / API / config / deployment surface
 
-### PKI inputs
+### pki commands
+
+| Command | Effect |
+| :--- | :--- |
+| `pgctl pki init [--dir] [--root-days] [--intermediate-days] [--rotate] [--now]` | Create or rotate the CA. |
+| `pgctl pki issue [--file] [--name] [--cn --dns --ip --kind --days] [--force]` | Issue the topology catalogue or one custom leaf. |
+| `pgctl pki renew [--dir] [--within-days] [--now]` | Re-issue leaves inside the renewal window. |
+| `pgctl pki revoke [--name\|--serial] [--reason]` | Revoke and regenerate the CRL. |
+| `pgctl pki inventory [--dir] [--write] [--json]` | Print/rewrite the inventory. |
+| `pgctl pki verify [--file] [--within-days] [--now]` | Exit 1 on any chain/expiry/SAN/mode/revocation problem. |
+| `pgctl pki dev [--dir] [--days] [--rotate] [--force]` | Local development bundle. |
+| `pgctl pki storage [--file] [--dir]` | Storage TLS plan section. |
+
+### Configuration
 
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
-| `ROTATE_MTLS_CERTS` | `false` | Regenerate CA and all leaves. |
-| `MTLS_VALIDITY_DAYS` | `825` | Leaf validity. |
-| `MTLS_RENEW_WITHIN_DAYS` | `30` (0 = off) | A deploy re-issues leaves expiring within this many days with the same CA (AUTO-28). |
-| `CORE_NODES` / `CORE_PRIVATE_IP` | required | Core SAN IPs. |
-| `BACKUP_NODE` | optional | Backup SAN IP. |
-| `FAKE_RAILS_DOMAIN`, `FAKE_RAILS_PRIVATE_IP` | optional | Fake Rails SAN. |
-| `PG_*`, `REDIS_NODES`, `AUDIT_DB_NODE`, `LOG_DB_NODE`, `BACKUP_ENABLED` | optional | Which storage client certificates are generated. |
-
-### Files
-
-- `deploy/.certs/internal-ca.crt`, `internal-ca.key`
-- `deploy/.certs/core-back.crt`, `core-back.key`
-- `deploy/.certs/backup-daemon.crt`, `backup-daemon.key`
-- `deploy/.certs/fake-rails.crt`, `fake-rails.key`
-- `deploy/.certs/admin-back-client.crt`, `.key`
-- `deploy/.certs/merchant-back-client.crt`, `.key`
-- `deploy/.certs/checkout-back-client.crt`, `.key`
-- `deploy/.certs/pg-client.crt`, `.key`
-- `deploy/.certs/redis-client.crt`, `.key`
-- `deploy/.certs/audit-db-client.crt`, `.key`
-- `deploy/.certs/log-db-client.crt`, `.key`
-- `deploy/.certs/backup-client.crt`, `.key`
-
-### Target paths
-
-- Edge/core: `<REMOTE_DIR>/shared/certs/`.
-- Storage hosts: `/etc/pg-deploy/certs/`.
-- Backup daemon: `BACKUP_DAEMON_CERT_DIR`, default `/var/lib/pg-backup/shared/certs/`.
+| `[tls].pki_dir` | `/etc/pg/pki` | CA, leaves, CRL, inventory. |
+| `[tls].leaf_days` | `90` | Leaf lifetime. |
+| `[tls].renew_within_days` | `30` (0 = off) | Renewal window for `pki renew`/`pki verify`. |
+| `[tls].rotate` | `false` | Rotate the CA and every leaf on the next issue. |
+| `[tls].mode` / `certbot_domains` | `certbot` / empty | Public vhost posture and SAN list. |
+| `[[hosts]].private_ip` / `public_ip` | — | SAN sources. |
 
 ## 6. Operational usage
 
 ```bash
-# Normal deploy: create missing material, reuse and verify existing material
-./deploy/deploy.sh --update
+# First install
+pgctl pki init --dir /etc/pg/pki
+pgctl pki issue --file pgctl.toml
 
-# Force a full CA and leaf rotation
-./deploy/deploy.sh --update --rotate-certs
+# Routine: renew inside the window, then prove the chain
+pgctl pki renew --dir /etc/pg/pki
+pgctl pki verify --file pgctl.toml
 
-# Inspect a certificate manually
-openssl x509 -in deploy/.certs/core-back.crt -noout -subject -dates -ext subjectAltName
+# Full rotation (every service must reload afterwards)
+pgctl pki init --dir /etc/pg/pki --rotate
+pgctl pki issue --file pgctl.toml --force
+pgctl provision apply --file pgctl.toml --target all   # per target, re-uploads the leaves
+
+# Inspect one leaf
+openssl x509 -in /etc/pg/pki/core-back.crt -noout -subject -dates -ext subjectAltName
 ```
 
-Changing a private IP:
-
-1. Update every `*_PRIVATE_IP` and node-array `privateIp` in `deploy/deploy.env`.
-2. Run `./deploy/deploy.sh --update --enforce-firewall`.
-3. The PKI step detects SAN drift and re-signs the leaves from the existing CA.
-4. Restart or redeploy processes that cache the certificate material; the edge pool does not reload files in place.
-
-Keep `deploy/deploy.env` and `deploy/.certs/` at restrictive permissions. Do not copy `internal-ca.key` to a target host.
+Changing a private IP: update `[[hosts]].private_ip`, run `pgctl pki issue --file pgctl.toml` (SAN drift re-issues the affected server leaves from the same CA), then `pgctl provision apply` / `pgctl service install` for the services that cache the material, and reload them. Nginx reloads automatically when the public certificate moves.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Offline RSA CA with a 10-year validity.
-- Multi-SAN core server certificate covering every core private IP.
-- Exact edge client CNs, backup daemon and Fake Rails server certificates.
-- Optional storage client certificates.
-- SAN-drift detection and leaf re-signing without CA rotation.
-- Explicit CA/leaf rotation.
-- `certFilesForHost()` least-privilege distribution.
-- CA private key never distributed.
-- Real consumption by core TLS, edge clients, backup daemon and Fake Rails.
+- ECDSA P-256 root + intermediate CA, deterministic leaf catalogue and SAN binding.
+- Issue, renew, revoke + signed CRL, inventory and a fail-closed `verify`.
+- Least-privilege `LoadCredential` distribution with digest-bound convergence.
+- `verify-full` storage TLS plan for PostgreSQL, PgBouncer and Redis.
+- Object-storage and Fake Rails leaves; public vhost certificate and certbot renewal units.
+- Local development PKI.
 
 ### Partial
 
-- Storage client certificates exist but are not consumed by PostgreSQL, PgBouncer, Redis, audit DB or log DB.
-- The backup daemon's cert/key ownership is not aligned with its `pgbackup` user.
-- A CA that nears its end is reported (`--check-certs`, the deploy warning) but never replaced automatically: replacing it is a rotation of every certificate (`--rotate-certs`).
-- The backup daemon does not authorize a client CN per route.
-- The admin vhost has no deploy-managed public certificate; a warning-free admin URL needs the operator-managed 443 front described in section 3.8, or a code change adding admin certificate settings.
+- Renewal is a command, not a timer inside the engine; an external cron/timer must run `pgctl pki renew` and raise `pgctl pki verify` failures.
+- A CA rotation is all-or-nothing; there is no staged trust rollover.
+- External (operator-managed) storage hosts are described by the plan but their leaves are the operator's responsibility.
 
 ### Missing / deferred
 
-- end-to-end storage mTLS configuration (`ssl=on` with internal certs, `clientcert=verify-full`, Redis TLS, PgBouncer client TLS).
-- (Done, AUTO-28) Leaf renewal before expiry: a normal deploy re-issues, with the existing CA, every leaf that expires within `MTLS_RENEW_WITHIN_DAYS` (default 30; 0 = off) and leaves the other files byte-identical; `deploy.ts --check-certs` prints the expiry table (`ok`, `RENEW`, `ROTATE-CA`, `EXPIRED`, `MISSING`) and exits 1 when anything needs attention, for cron or an alert hook. Still manual: nothing runs the deploy by itself, so a leaf is only renewed when somebody deploys within the window; the core's `platform.certificate` monitor check (AUTO-03) raises the case that tells them to.
-- A CRL/OCSP or short-lived certificate workflow.
-- Per-service certificate isolation on a co-located edge host.
-- Client-CN authorization on the backup daemon.
+- OCSP.
+- Per-service certificate isolation on a co-located edge host (host-level least privilege).
+- Automatic re-issue on a host rename without an explicit `pki issue`.
 
-### Known bugs / risks
+### Known risks
 
-- A deploy can complete its PKI step and still fail the backup daemon mTLS probe because the key is unreadable by `pgbackup`.
-- `verifyPki()` does not gate the deploy on expired or soon-to-expire certificates.
-- The storage certificate material is uploaded to `/etc/pg-deploy/certs` but no storage provisioner references that directory.
-- `core-back` trusts any certificate signed by the internal CA for the TLS handshake; the CN guard is the only channel authorization.
+- A host that skips `pgctl provision apply` after a leaf rotation keeps the old certificate until restarted; the old chain remains valid until the CA rotates.
+- `[tls].rotate = true` left in the document re-rotates on every issue run; it is intended as a one-shot.
+- A `self-signed` public mode is refused in production, but a staging deployment can still serve an untrusted vhost.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/pkiScale.test.ts test/exhaustive-deploy-matrix.test.ts test/provisioners.test.ts
-cd deploy/backup-daemon && bun test test/server.test.ts
+cd backend-rs
+cargo test -p pgctl --lib pki
+cargo test -p pg-mtls
+cargo run -p pgctl -- pki dev --dir /tmp/pki
+cargo run -p pgctl -- pki verify --dir /tmp/pki --within-days 0
 ```
 
-Covered:
-
-- core SAN includes every core private IP, loopback and DNS name;
-- backup SAN includes the backup private IP;
-- storage client certificates are created only for configured tiers;
-- `certFilesForHost()` distributes only allowed leaves;
-- SAN drift re-signs leaves without rotating the CA;
-- backup daemon refuses plain HTTP unless explicitly allowed and requires CA + server pair;
-- mTLS requires a client certificate when a CA is configured.
-
-Not covered by automated tests:
-
-- a real TLS handshake from an edge host to a core node;
-- PostgreSQL/PgBouncer/Redis consumption of the storage certificates;
-- backup daemon startup as `pgbackup` with the deployed file ownership.
+Covered: CA/leaf shape, SAN sets per topology, idempotent issue, renewal window, revocation and CRL, inventory determinism, verification problem codes, dev bundle, storage TLS plan paths and client settings, and the `pg-mtls` CN allow-list and CRL handling.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2, mTLS and certificate roles.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 4, PKI generation and distribution.
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 4, storage DDL.
+- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 4.
+- `design/14-rust-port/05_security_v2.md`, `07_deploy_engine_v2.md`.
 
 ### Code paths
 
-- `deploy/lib/pkiManager.ts`: CA, leaves, SAN drift, verification, distribution.
-- `deploy/deploy.ts`: PKI step, upload, service certificate distribution, audit summary.
-- `deploy/lib/hostPlanner.ts`: certificate bundles and env paths.
-- `core-back/index.ts`: core TLS server.
-- `core-back/api/middleware/mtlsGuard.ts`: CN channel guard.
-- `deploy/backup-daemon/src/server.ts`: daemon TLS options.
-- `core-back/lib/storageEngine/backupControlClient.ts`: core-to-daemon mTLS client.
+- `backend-rs/bins/pgctl/src/pki/**`: CA, catalogue, issue, renew, revoke, inventory, verify, storage plan, dev bundle.
+- `backend-rs/bins/pgctl/src/credential_upload.rs`: resolution and upload.
+- `backend-rs/crates/pg-deploy-plan/src/systemd.rs`: `credentials_for`.
+- `backend-rs/crates/pg-mtls/src/lib.rs`: channel CN allow-list, CRL and client/server configuration.
+- `backend-rs/crates/pg-deploy-plan/src/nginx.rs`: public vhost TLS and certbot units.
 
 ### Generated appendices
 
@@ -935,266 +745,225 @@ Not covered by automated tests:
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## Object storage certificates
-
-`buildPki` mints `object-storage-daemon.crt` (server; CN
-`object-storage-daemon.internal`, SANs `IP:<OBJECT_STORAGE_NODE private IP>`,
-`IP:127.0.0.1`, `DNS:object-storage-daemon.internal`) and, when object storage is
-configured, the `object-storage-client` client certificate. `certFilesForHost`
-gives the storage host its server + client material; core hosts and the backup
-host receive `internal-ca.crt` and `object-storage-client.*`. Certificate placement is per consumer: a co-located core/backup host does not receive the object-storage server key, and the backup host receives the client leaf in its own cert directory. Renewal/SAN drift
-handling includes the object-storage server leaf.
-
-## Certificate ownership on later deploys (2026-11-23)
-
-`uploadStorageCertificates` no longer leaves the object-storage certificate directory root-owned forever on a partial/later deploy. When `pgobjstore` exists, the deploy runs `install -d -m 0750 -o pgobjstore -g pgobjstore <dir>`, `chown -hR` (no symlink following), then `find <dir> -maxdepth 1 -type f -name '*.crt' -exec chmod 0640`, and the same for `*.key` at 0600. `install`/`chown` failures now fail the deploy; only the `find`/`chmod` steps are tolerant of an empty directory. The command is exported as `objectStorageCertOwnershipCommand` and covered by `deploy/test/objectStorageDeploy.test.ts`. `BACKUP_DAEMON_CERT_DIR` and `OBJECT_STORAGE_DAEMON_CERT_DIR` must differ (config validation).
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for `pgctl pki` (ECDSA, intermediate CA, CRL, inventory, storage TLS plan, `LoadCredential` distribution); the OpenSSL `pkiManager` path is retired.
 
 ## Firewall Policy and Application
 
-> Status: `partial` · Last verified: 2026-11-05
+> Status: `implemented` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part owns the host-aware UFW policy: the abstract rules derived by the planner, the merge behavior for co-located roles, the exact `ufw` commands, installation and application order.
+This part owns the host-aware firewall: the abstract rule model derived from the plan, the nftables ruleset renderer, the merge behaviour for co-located roles, the apply path with its lock-out guard and the verification.
 
-It does not own the host plan, the service bind addresses or the Nginx `allow`/`deny` rules, although the two layers share `LAN_ALLOWED_CIDRS` and the same private IPs.
+It does not own the host plan (`deploy.planner`), the Nginx `allow`/`deny` layer or the service bind addresses, although all three share `[network].lan_allowlist` and the same private addresses.
+
+The old deploy-wide UFW path (`deploy/lib/firewallConfigurator.ts`, `ufw --force enable`, OS-aware install) is removed. The Rust engine writes one `table inet pgctl` and loads it atomically with `nft -f`. One legacy remnant remains: the Redis storage plan still emits a best-effort `ufw allow` for its sources, in addition to the nftables rule.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-Every host gets a default-deny inbound policy. Only role-specific ports are opened, and private services are restricted to the private IPs that need them:
+Every host gets a default-deny inbound policy. Only role-specific ports are opened, and private services are restricted to the private addresses that need them:
 
-- database only from core (and replicas/backup);
-- core only from the three edge tiers;
-- admin only from the LAN;
+- database only from core, backup and peers;
+- core only from the three edge tiers (and from the Sandbox host when it is separate);
+- admin only from the LAN allowlist, with its backend reachable only from local Nginx;
 - merchant/checkout public ports open, backends loopback-only;
-- storage services only from core, backup and peer storage nodes;
-- backup daemon only from core and, for WAL ingest (`PUT /v1/wal`), the PostgreSQL primary and dedicated audit hosts.
+- Redis and audit/log only from core and backup;
+- the backup daemon only from core/edges (and database hosts for WAL ingest over the same listener);
+- object storage only from core and backup.
 
-If several roles share a host, the rules are the union of the role rules. The SSH rule is always emitted first and `ufw --force enable` is last, so a failed rule cannot lock the operator out.
+If several roles share a host, the rules are the union. The SSH rule is always present before anything is enforced, and the apply path schedules a 60 s revert so a mistake cannot lock the operator out.
 
 ## 3. As-built architecture
 
-### 3.1 Base policy
+### 3.1 Base ruleset
 
-`baseUfwCommands()` emits, in order:
+`render_ruleset` emits, per host:
 
 ```text
-ufw default deny incoming
-ufw default allow outgoing
-ufw default deny routed
+# pgctl-managed by pgctl, do not edit
+table inet pgctl {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    ip protocol icmp accept
+    ip6 nexthdr ipv6-icmp accept
+    <role rules>
+  }
+  chain forward { type filter hook forward priority filter; policy drop; }
+  chain output  { type filter hook output  priority filter; policy accept; }
+}
 ```
 
-Every rule is `tcp`. No UDP rule is generated. The base policy is applied before role rules.
+Every rule carries the `pgctl-managed` comment. `verify` uses that marker to prove the live table is ours, and `parse_rule_ports` extracts every `tcp|udp dport` for comparison. The table name `pgctl` is fixed; a stale table from another tool is not touched.
 
-### 3.2 Rule model
+### 3.2 Rule model and merging
 
-`FirewallRulePlan` has:
+`FirewallRule { port, proto: Tcp|Udp, from: Vec<Cidr>, comment }`. `from` empty means any source (a deliberate public vhost); otherwise one `ip saddr { ... }` and/or `ip6 saddr { ... }` line per family.
 
-- `port`;
-- `proto: "tcp"`;
-- optional `fromCidrs`;
-- a human-readable comment.
+`normalize()` merges rules by `(port, proto)`:
 
-`ufwCommandsForRule()`:
+- if either side is unrestricted, the merged rule is unrestricted;
+- otherwise the CIDR lists are unioned, sorted and de-duplicated;
+- comments are concatenated with `; `.
 
-- if `fromCidrs` is absent or empty: `ufw allow <port>/tcp comment <comment>`;
-- otherwise one command per CIDR: `ufw allow from <cidr> to any port <port> proto tcp comment <comment>`.
-
-CIDRs are not coalesced or deduplicated at command generation; the planner's union deduplicates source lists.
+The merge is per host, so one public role can widen a shared port for every role on that host. Port collisions across families are rejected by configuration validation before the plan is built.
 
 ### 3.3 Role matrix
 
-`buildComputeFirewall()`:
+`plan_firewall` renders one `FirewallPlan` per host:
 
 | Role | Opened ports | Sources |
 | :--- | :--- | :--- |
-| `db` (legacy) | SSH, `DB_PORT` | DB port only from every core private IP. |
-| `core` | SSH, core service port | Core port only from every admin/merchant/checkout private IP (node arrays or legacy). |
-| `admin` | SSH, `ADMIN_NGINX_LAN_PORT` | Admin vhost only from `LAN_ALLOWED_CIDRS`. Backend `ADMIN_BACK_PORT` is not opened; it binds loopback. |
-| `merchant` | SSH, `MERCHANT_HTTP_PORT`, `MERCHANT_HTTPS_PORT` when SSL, `MERCHANT_LAN_PORT` when > 0 | HTTP/HTTPS unrestricted; LAN port from `LAN_ALLOWED_CIDRS`. Backend port is not opened. |
-| `checkout` | SSH, `CHECKOUT_HTTP_PORT`, `CHECKOUT_HTTPS_PORT` when SSL, `CHECKOUT_LAN_PORT` when > 0 | HTTP/HTTPS unrestricted; LAN port from `LAN_ALLOWED_CIDRS`. Backend port is not opened. |
-| `fake-rails` | SSH, `FAKE_RAILS_NGINX_PORT` | From `FAKE_RAILS_ALLOWED_CIDRS`, every core private IP, and the legacy `CHECKOUT_PRIVATE_IP` when set. |
+| `core` | core port, Sandbox port when `[sandbox].enabled` | every admin/merchant/checkout private address |
+| `admin` | backend port; Nginx LAN port | backend: loopback only; Nginx: `lan_allowlist` |
+| `merchant` | backend port; public 80 and HTTPS port when `public_host` is set | backend: loopback; public: any (warning) |
+| `checkout` | backend port; public 80 and HTTPS port when `public_host` is set | backend: loopback; public: any (warning) |
+| `fake-rails` | backend port; tester portal port | backend: loopback; portal: `lan_allowlist` |
+| `db`, `pg-primary`, `pg-replica` | PostgreSQL port | core, backup, other replicas and loopback |
+| `pgbouncer` | PgBouncer port | core |
+| `redis` | Redis port | core and backup |
+| `audit-db`, `log-db` | PostgreSQL port | core and backup |
+| `backup` | daemon port | core and edge hosts |
+| `object-storage` | vault port | core and backup |
 
-`buildStorageFirewall()`:
+SSH (the host's `ssh_port`) is part of the rendered ruleset before it is loaded and is restricted to `[network].lan_allowlist`; an empty allowlist produces a warning and an unrestricted SSH rule (the engine refuses to guess). Merchant/checkout public ports produce a warning naming the host because they are intentionally open to the world.
 
-| Role | Opened ports | Sources |
-| :--- | :--- | :--- |
-| `pg-primary` | SSH, PostgreSQL port, PgBouncer port when enabled | PostgreSQL from replicas + backup + core (core omitted when PgBouncer is enabled); PgBouncer from core. |
-| `pg-replica` | SSH, PostgreSQL port, PgBouncer port when enabled | PostgreSQL from the other PostgreSQL nodes + backup + core (core omitted when PgBouncer is enabled); PgBouncer from core. |
-| `pgbouncer` | PgBouncer port | Core only. |
-| `redis` | SSH, Redis port | Core + backup. |
-| `audit-db` | SSH, PostgreSQL port | Core + backup. |
-| `log-db` | SSH, PostgreSQL port | Core + backup. |
-| `backup` | SSH, `BACKUP_DAEMON_PORT` | Core only. |
+Hosts with no role still get the base ruleset and the SSH rule; `plan_firewall` never returns an empty plan for a configured host.
 
-The `core` rule does not include Fake Rails or backup IPs: the core initiates backup calls and Fake Rails calls outbound, so neither needs inbound access to core.
+### 3.4 Apply with a lock-out guard
 
-The Fake Rails rule uses `allCorePrivateIps(config)` but only `CHECKOUT_PRIVATE_IP`, not the checkout node-array IPs. On a multi-node checkout tier, additional checkout nodes may not be able to reach Fake Rails unless they are also in `FAKE_RAILS_ALLOWED_CIDRS`.
+`pgctl firewall apply --file pgctl.toml [--execute]`:
 
-### 3.4 Co-located hosts and union
+1. Renders every host's complete ruleset (pure). Without `--execute` it prints the per-host rule counts and warnings and makes no connection.
+2. Resolves the host keys from `--known-hosts` (default `~/.config/pgctl/known_hosts`) and the sudo password from the `--sudo-password-env` variable (default `PGCTL_SUDO_PASSWORD`; never argv).
+3. Requires `nft` on the host; a missing binary fails closed before anything is changed.
+4. Writes the ruleset under `/etc/pgctl`, schedules the transient `pgctl-firewall-revert` unit (60 s) that restores the previous table or deletes `table inet pgctl`, then loads the new table with `nft -f`.
+5. Cancels the revert only after the new ruleset is verified, so a lost connection or a syntax error restores the previous state.
 
-`HostPlan.firewall` starts as the first target's rules and is merged with each additional role's rules by `mergeFirewall()`:
+`--execute` is refused when a host has no pinned key, and every host is processed under a per-host lock so two operators cannot apply at once. `pgctl firewall verify` re-reads `nft list table inet pgctl` and fails (exit 1) when a planned port is missing, an extra managed port is present or the marker is absent.
 
-- same port/proto: union the CIDR lists;
-- if either rule is unrestricted, remove the source restriction so the broader access wins;
-- concatenate comments with `; `.
+### 3.5 Relationship to Nginx and mTLS
 
-Examples:
+The firewall is the outer ring only:
 
-- core + admin on one host: core port restricted to all edge IPs, admin LAN port restricted to the LAN, both SSH rules collapse to one port;
-- merchant + checkout on one host: public HTTP/HTTPS likely produce one unrestricted rule per port after merging; both LAN ports are separate;
-- PostgreSQL primary + audit + log on one host: all three may share port 5432 because they are in the same PostgreSQL family (this is checked by config validation, not by the merge).
-
-The union can widen access. A role that opens a port publicly (merchant/checkout HTTP/HTTPS) makes that port public for the entire host, including any co-located role. Port collisions are rejected before planning when they cross families.
-
-### 3.5 Application
-
-`applyFirewall()`:
-
-1. Builds the complete command list.
-2. Requires an SSH rule whose port equals `host.ssh.port`; otherwise it refuses to enable UFW.
-3. In dry-run, logs every `ufw` command through the runner and returns.
-4. Checks whether `ufw` exists.
-5. If absent, detects the OS (`deploy/lib/osDetector.ts`) and installs `ufw` with `apt-get` or `pacman`.
-6. Re-checks; if still absent, logs a warning and skips firewall application.
-7. Runs every command with sudo in order, with `ufw --force enable` last.
-8. `deploy.ts` reads back `ufw status verbose` and prints the first 12 lines.
-
-The installer supports Debian/Ubuntu-family and Arch-family hosts. Unknown OSes get no automatic install.
-
-### 3.6 When rules are applied
-
-`deploy.ts` applies the firewall only when:
-
-- `--fresh` or `DEPLOY_MODE=fresh`, or
-- `--enforce-firewall`.
-
-`--update` alone skips bootstrap and firewall changes. `--dry-run` prints commands without executing them.
+- Nginx adds its own `allow`/`deny` for the admin LAN vhost and the Fake Rails tester portal from the same `lan_allowlist`/`allowed_cidrs`;
+- mTLS and the core's authority checks are independent inner controls;
+- the backend ports (4101/4102/4103, core 4000, Fake Rails 4104) bind the private address or loopback and are never publicly reachable through the firewall, even when Nginx fronts them.
 
 ## 4. Contracts and invariants
 
-- Default inbound is deny.
-- The SSH port is always allowed before UFW is enabled; enabling without an SSH rule is refused.
-- Only TCP rules are generated.
-- Private services are source-restricted by private IPs or LAN CIDRs.
-- Backend ports (`4101`, `4102`, `4103`, core `4000`) are not publicly opened.
-- An unrestricted rule wins over a restricted rule for the same port on a co-located host.
-- `LAN_ALLOWED_CIDRS` is shared by admin UFW rules, LAN vhost UFW rules and Nginx allow rules.
-- The firewall is the outer network ring; mTLS and core authorization are independent inner controls.
-- `--update` is not a firewall reconciliation mode; use `--enforce-firewall`.
+- Default-deny inbound and forward, allow output.
+- Loopback, established/related and ICMP essentials are always admitted.
+- SSH is always present before the table is loaded; an empty management allowlist is a loud warning, not a silent lock-out.
+- Private services are source-restricted to the private addresses that need them.
+- Backend ports are reachable only from local Nginx (loopback), never from the LAN.
+- An unrestricted rule wins over a restricted one for the same port on a co-located host.
+- The ruleset is replaced atomically and reverts after 60 s unless verified.
+- `firewall apply` never changes a host without `--execute`.
+- No secret (sudo password) appears in argv or output.
 
 ## 5. Data / API / config / deployment surface
+
+### Commands
+
+| Command | Effect |
+| :--- | :--- |
+| `pgctl firewall plan --file <toml> [--out <file>] [--json]` | Render every host's ruleset; no connection. |
+| `pgctl firewall apply --file <toml> [--execute] [--known-hosts] [--state-dir] [--sudo-password-env] [--timeout-seconds]` | Dry-run by default; `--execute` loads with the 60 s revert guard. |
+| `pgctl firewall verify --file <toml>` | Re-read the live table and compare ports/marker; exit 1 on drift. |
 
 ### Inputs
 
 | Key | Meaning |
 | :--- | :--- |
-| `LAN_ALLOWED_CIDRS` | Admin and LAN vhost sources. |
-| `FAKE_RAILS_ALLOWED_CIDRS` | Additional Fake Rails sources. |
-| `CORE_NODES` / `CORE_PRIVATE_IP` | Core sources and core host identity. |
-| `ADMIN_NODES` / `MERCHANT_NODES` / `CHECKOUT_NODES` and legacy private IPs | Edge sources for core. |
-| `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `PGBOUNCER_ENABLED`, `BACKUP_NODE` | Storage rule sources. |
-| `REDIS_NODES`, `AUDIT_DB_NODE`, `LOG_DB_NODE` | Storage rule sources. |
-| `BACKUP_DAEMON_PORT` | Backup control-plane port. |
-| `FAKE_RAILS_NGINX_PORT` | Fake Rails ingress port. |
-| `*_HTTP_PORT`, `*_HTTPS_PORT`, `*_LAN_PORT`, `ADMIN_NGINX_LAN_PORT` | Public and LAN listeners. |
+| `[network].lan_allowlist` | SSH, admin Nginx and Fake Rails portal sources. |
+| `[[hosts]].private_ip` / `ssh_port` | Sources and the SSH rule. |
+| `services.core.port` / `sandbox_port` | Core listeners. |
+| `services.edges.*.port` / `.nginx_port` / `.public_host` | Edge backends and public vhosts. |
+| `services.fake_rails.port` / `nginx_port` | Fake Rails listeners. |
+| `database.port` / `pgbouncer_port` | PostgreSQL and pooler. |
+| `redis.port`, `services.backup.port`, `services.object_storage.port` | Storage/daemon listeners. |
+| `[sandbox].enabled` | Adds the Sandbox core rule. |
 
 ### Generated artifacts
 
-- `HostPlan.firewall`: abstract rules used by the deployment audit and the renderer.
-- UFW commands in `deploy/lib/firewallConfigurator.ts`.
-- `ufw status verbose` readback in the deployment log.
+- `FirewallPlan` per host (`host`, `address`, `rules`, `ruleset`, `warnings`).
+- `/etc/pgctl/firewall.nft`, `/etc/pgctl/firewall.previous.nft` and `/etc/pgctl/firewall-revert.sh` on the target host.
+- `pgctl-firewall-revert` transient unit on the target host.
 
 ## 6. Operational usage
 
 ```bash
-# Re-apply the plan after changing private IPs or ports
-./deploy/deploy.sh --update --enforce-firewall
+# Inspect, then apply one host set
+pgctl firewall plan --file pgctl.toml
+sudo -E env PGCTL_SUDO_PASSWORD=... pgctl firewall apply --file pgctl.toml --execute
 
-# Preview without executing
-./deploy/deploy.sh --dry-run
+# Prove the live table matches the rendered one
+pgctl firewall verify --file pgctl.toml
 
-# Inspect a host
-ssh <host> 'sudo ufw status verbose'
+# Inspect a host directly
+ssh <host> 'sudo nft list table inet pgctl'
 ```
 
-If a host becomes unreachable after a firewall change, use the provider console. The SSH rule should prevent lockout, but a wrong `*_SSH_PORT`, an external security group, or a missing route can still block access.
+If a host becomes unreachable after an apply, wait 60 s: the revert unit restores the previous table. Use the provider console if the host is still unreachable; a wrong `ssh_port`, an external security group or a missing route can still block access regardless of the ruleset.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Default-deny inbound, allow outgoing, deny routed.
-- Role-specific source restrictions for compute and storage.
+- Default-deny inbound/forward with loopback, established and ICMP essentials.
+- Per-role source restrictions for compute, storage and daemons.
 - Co-located union with unrestricted-rule precedence.
-- SSH-rule prerequisite before enabling UFW.
-- OS-aware UFW installation.
-- Enable-last ordering.
-- Dry-run command logging.
-- Post-apply status readback.
+- SSH coverage before the table is loaded and an empty-allowlist warning.
+- Atomic `nft -f` apply with a 60 s auto-revert and post-apply verification.
+- Deterministic rendering and a machine-readable plan.
+- Marker-based drift detection.
 
 ### Partial
 
-- Application is best-effort: no firewall is installed if the package manager is unknown or installation fails.
-- Rules are not reconciled or diffed against a previously applied set; a stale rule from an older plan remains.
-- The readback is printed, not parsed as a gate.
+- Only TCP service rules; UDP is not modelled.
+- The public HTTP port is hardcoded to 80 rather than `http_port`.
+- Live apply/verify is covered by unit tests and local runs, not CI.
 
 ### Missing / deferred
 
-- UDP policy.
-- IPv6-specific rules.
-- Automatic removal of obsolete rules.
-- A per-host firewall diff or rollback.
-- An explicit Fake Rails allowlist union for every checkout node.
+- Automatic removal of rules outside `table inet pgctl`.
+- A per-host firewall diff/rollback beyond the 60 s guard.
+- Provider-level security-group reconciliation.
 
-### Known bugs / risks
+### Known risks
 
 - A broad rule from one co-located role widens the same port for every role on that host.
-- Fake Rails may reject checkout traffic from additional `CHECKOUT_NODES` private IPs because only the legacy `CHECKOUT_PRIVATE_IP` is unioned.
-- The isolated `pgbouncer` rule set contains no SSH rule. In the current plan PgBouncer is emitted on a PostgreSQL host, which supplies SSH; a future standalone PgBouncer plan would be refused by `applyFirewall()`.
-- The firewall does not protect against a compromised host on an allowed source CIDR; mTLS and core authorization are still required.
-- `--update` does not enforce the current policy, which can leave an old, wider rule in place.
+- An over-broad `lan_allowlist` opens SSH, admin and Fake Rails together.
+- A host whose SSH port is not the one in `[[hosts]]` can still be locked out although the ruleset contains an SSH rule.
+- `apply` without `verify` leaves the timer to expire; an operator who disconnects immediately gets the old table back.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/hostPlanner.test.ts test/hostPlannerScale.test.ts test/exhaustive-deploy-matrix.test.ts test/fakeRails.test.ts
+cd backend-rs
+cargo test -p pg-deploy-plan firewall
+cargo test -p pgctl --lib firewall
 ```
 
-Covered:
-
-- single-host union includes core, admin and public ports;
-- database port sources are restricted to core;
-- core port sources are the three edge private IPs;
-- merchant public HTTP/HTTPS plus LAN port rules;
-- LAN listeners can be HTTP;
-- Fake Rails sources and ports;
-- exhaustive matrix rule generation.
-
-Not covered:
-
-- a real `ufw` apply on a remote host;
-- rule persistence across reboot;
-- removal of stale rules;
-- provider-level firewall interaction.
+Covered: base ruleset on every host, SSH allowlist restriction and the empty-allowlist warning, per-role sources, public vhost openness and warnings, deterministic de-duplication (`db`+`pg-primary` on one host produces one 5432 rule), and `parse_rule_ports` round-tripping a listing. Not covered: a real nftables apply, rule persistence across reboot, or provider firewalls.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall matrix.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6, step 4.
-- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.3, reverse proxy exposure.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6.
+- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.3.
+- `design/14-rust-port/07_deploy_engine_v2.md`.
 
 ### Code paths
 
-- `deploy/lib/firewallConfigurator.ts`: command building and apply.
-- `deploy/lib/hostPlanner.ts`: role rules and union.
-- `deploy/lib/osDetector.ts`: package-manager detection.
-- `deploy/lib/sshRunner.ts`: sudo command execution.
-- `deploy/deploy.ts`: when the firewall runs and the status readback.
+- `backend-rs/crates/pg-deploy-plan/src/firewall.rs`: rule model, renderer, merge, parser.
+- `backend-rs/bins/pgctl/src/commands_firewall.rs`: plan/apply/verify, revert unit.
+- `backend-rs/bins/pgctl/src/provision_exec.rs`: SSH, sudo, host lock.
+- `backend-rs/crates/pg-deploy-config/src/validate.rs`: collision and CIDR rules.
 
 ### Generated appendices
 
@@ -1202,349 +971,353 @@ Not covered:
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## Security hardening (2026-11-05)
-
-The Fake Rails nginx vhost now also applies `allow`/`deny` rules from `FAKE_RAILS_ALLOWED_CIDRS` (the application-level check compares `socket.remoteAddress`, not `X-Forwarded-For`). All six nginx templates set `server_tokens off` and `limit_req` with `limit_req_status 429`. UFW rules are unchanged.
-
-
-## Object storage
-
-TCP 4095 is opened only to core and backup private IPs. The deploy health step probes `/v1/health` over mTLS from every core and backup host.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust nftables engine (`pgctl firewall`); UFW and the OS-aware installer are retired.
 
 ## Deployment Pipeline
 
-> Status: `partial` · Last verified: 2026-11-12
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part documents the actual `deploy/deploy.ts` pipeline: step order, source synchronization, release layout, PM2 and Nginx activation, rolling batches, seeding, verification, pruning, the pre-migration backup and the backup-daemon source deployment.
+This part documents the actual deployment pipeline of the Rust engine: the order in which the `pgctl` and `core-rs` commands are run, what each stage reads and writes, the release layout, the systemd handoff, migrations and seeding, the post-deploy watch and rollback.
 
-It does not own configuration validation (`deploy.topology`), planning (`deploy.planner`), PKI (`deploy.pki`), firewall policy (`deploy.firewall`), storage provisioning (`deploy.storage`) or the backup daemon internals (`deploy.backup`).
+The TypeScript pipeline (`deploy/deploy.ts`, 14 numbered steps, PM2, rsync, `deploy/templates/**`, the pre-migration `pg_dump`) is removed. Storage provisioning has its own part (`deploy.storage`), certificates `deploy.pki`, firewall `deploy.firewall`, health `deploy.health` and the backup daemon `deploy.backup`.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The design requires a strictly ordered deployment so storage and migrations are live before edge traffic switches: validate and plan; build SPAs; ensure PKI; bootstrap hosts and firewall; provision storage and take a pre-migration backup; deploy core; optionally Fake Rails; admin; merchant; checkout; seed; verify; prune; audit summary.
+The design requires a strictly ordered deployment so storage and migrations are live before edge traffic switches:
 
-It also requires atomic releases, a symlinked `current`, least-privilege environment/certificate delivery, rolling batches with health checks and a clean rollback path. The code follows this order but differs in several operational details recorded below.
+1. validate and plan;
+2. ensure PKI;
+3. provision the storage tiers and the object vault;
+4. migrate and seed the database;
+5. install and start core;
+6. Fake Rails, admin, merchant, checkout;
+7. firewall;
+8. verify;
+9. watch and roll back if the release misbehaves.
+
+It also requires atomic releases, a versioned archive, least-privilege credentials, zero-downtime handoff for stateless services and an explicit, reversible release pointer.
 
 ## 3. As-built architecture
 
-### 3.1 Step 1: validate and plan
+### 3.1 Stages
 
-`main()` parses CLI options, checks that `deploy.env` exists, loads and validates it, runs `findSshConflicts()`, calls `planHosts()`, prints `renderTopology()` and creates an `SshRunner` with `verbose: true`.
+A deployment is composed of these commands. Each prints what it will do and only changes a host with `--execute` (provision/service/firewall/deploy) or a non-dry-run flag.
 
-`--force-restart` and `--rebuild` are the two engine-level overrides of the convergence and build-cache behaviour. After loading the config, the runner registers every credential value (any key matching PASSWORD/SECRET/TOKEN/MASTER_KEY/ACCESS_KEY/ENCRYPTION_KEY/JWT/SEED_KEY with a value of at least 8 characters) and masks it **wherever it appears** in logs, the timing report, thrown error messages, the verification report and the final failure line. `redactSecrets` alone only recognised `NAME=value`; the health verifier's pgpass lines (`host:port:db:user:PASSWORD`) and connection URLs were printed in clear before this change.
+| # | Stage | Command | Where it runs |
+| :--- | :--- | :--- | :--- |
+| 1 | Validate | `pgctl config validate --file pgctl.toml` | control host |
+| 2 | Plan | `pgctl plan --file pgctl.toml [--json]` | control host |
+| 3 | PKI | `pgctl pki init` / `pki issue --file pgctl.toml` / `pki verify` | control host |
+| 4 | Storage | `pgctl provision apply --file pgctl.toml --target postgres\|pgbouncer\|redis\|audit-log\|clamav` | target hosts |
+| 5 | Vault | `pgctl provision apply --target object-storage` | vault host |
+| 6 | Backup | `pgctl provision apply --target minio` (managed S3) then `--target backup-daemon` | backup host |
+| 7 | Nginx | `pgctl provision apply --target nginx` | edge hosts |
+| 8 | Monitoring | `pgctl provision apply --target observability` | monitor host |
+| 9 | Migrate | `core-rs migrate deploy` (owner/session URL) | core host |
+| 10 | Seed | `core-rs seed base`, `seed fake-rails`, `seed synthetic` | core host |
+| 11 | Release | `pgctl release build --out <dir> --bin-dir target/release --file pgctl.toml`; `pgctl release sign` | build host |
+| 12 | Distribute | archive upload + unpack under `/opt/pg/releases/<release-id>` (see gaps) | each host |
+| 13 | Install | `pgctl service install <service> --file pgctl.toml --execute` (dependency order) | each host |
+| 14 | Release switch | `pgctl deploy --archive <archive> --file pgctl.toml [--execute]` | each host |
+| 15 | Firewall | `pgctl firewall apply --execute`, then `pgctl firewall verify` | each host |
+| 16 | Verify | `pgctl plan --json` verification list, `pgctl local smoke`, service probes (see `deploy.health`) | control host |
+| 17 | Watch | `pgctl watch --file pgctl.toml --samples samples.json` | control host |
+| 18 | Rollback | `pgctl rollback [--to <release>] [--current-schema N]` | each host |
 
-A missing file, schema error, cross-field error or SSH credential conflict aborts before any remote command. With `--dry-run`, every later command is logged instead of executed. Every logged command line passes through `redactSecrets` (`deploy/lib/sshRunner.ts`), which masks the value of any `NAME=value` whose name contains PASSWORD, PASSWD, SECRET, TOKEN, AUTH, API_KEY, ACCESS_KEY or MASTER_KEY (for example `PGPASSWORD=`, `REDISCLI_AUTH=`); before 2026-11-04 these were printed in the clear.
+`pgctl provision plan --target all` prints every storage and service plan in one document; it is plan-only because each target keeps its own apply path (secret resolution, credential uploads, health probes), so converging them from one command would hide which target failed after a partial run.
 
-### 3.1a Step 1b: read-only preflight
+### 3.1a Read-only preflight
 
-After the host plan is built (and before step 2), `runPreflight()` executes a read-only check of only the selected `--only`/`--nodes` parts and their required dependencies. `--preflight-only` runs this phase and exits without building or touching a host; `--skip-preflight` bypasses it with a warning.
+`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
 
-The preflight checks SSH reachability, key validity and sudo on every selected host; OS/tool readiness (missing bootstrap packages are informational in fresh/auto mode and blocking in update mode); disk, memory and clock skew; service ports and Nginx ports; current Nginx configuration; PM2 state; and the dependency paths (edge-to-core mTLS, core-to-database/PgBouncer, and storage prerequisites). Database/object-storage/backup probes are read-only and reuse the health verifier.
+- the release archive exists and matches its `.sha256`; the manifest parses and its identity matches;
+- the Rust binaries exist (staged `bin/` or archive);
+- the database schema is inside the release's `schema_min`/`schema_max` when known;
+- PostgreSQL, PgBouncer, Redis, backup and object storage are reachable when configured;
+- the `LoadCredential` material the units need exists, and private keys are not world-readable;
+- the parity ledger has no `todo`/`scaffold` routes (when a ledger is present);
+- disk (2 GiB hard, 5 GiB warning) and memory (256 MiB hard, 1 GiB warning) leave headroom.
 
-Port ownership is classified as `free`, `managed-current` (the current PM2 app for the planned service), `managed-orphan` (an old same-tier PM2 app), `managed-service` (the expected Nginx/PostgreSQL/Redis/PgBouncer/systemd daemon), `unmanaged-same-repo` (a non-PM2 Bun/Node dev process whose cwd/package matches the service), or `foreign`. Only `managed-*` and `free` pass. `unmanaged-same-repo` fails by default and can be stopped with `--stop-unmanaged`, but only after every other blocking check passes; the stop uses a PID/cwd re-check, SIGTERM, and a post-stop port re-read. Foreign processes, databases, Redis, Nginx and systemd services are never stopped.
+The report is a blocker list; `--probe-timeout-ms 0` skips the network probes. `pgctl cutover apply` and `rollback` are retired: the TypeScript (PM2) stack they hand over from no longer ships, so only `plan`, `preflight` and `status` remain, and a mutating call is refused unless `PGCTL_ALLOW_RETIRED_CUTOVER=1` is set for a historical replay. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
 
-`--only` accepts the backend aliases `core-back`, `admin-back`, `merchant-back`, `checkout-back` and `fake-rails-back` in addition to the canonical tier names. The selection helpers are shared with the deployment loop, so an admin-only deploy checks `4101`/`8080` and the core dependency but never core's `4000`.
+### 3.2 Release build
 
-A blocking preflight result aborts with "Nothing was built or changed". The final verification and the rolling batch probes also assert the new release identity (`APP_RELEASE`/`APP_COMMIT` in `/health`), so a stale listener cannot satisfy verification even if PM2 reports the new app online. On a partial run (`--only` or `--nodes`), release identity is enforced on every deployed unit in the rolling batch; the final cross-tier verification still health-checks the unchanged tiers but does not require them to advertise the new global release (they intentionally remain on their previous release).
-
-### 3.2 Step 2: build SPAs locally (background, cached)
-
-`startFrontendBuilds()` (`deploy/lib/frontendBuild.ts`) starts `bun run build` for the SPAs of the **selected roles** (`admin-front`, `merchant-front`, `checkout-front`, and `fake-rails-front` when enabled; an `--only=core` run builds none) and **returns immediately**: at most `ceil(cores/2)` (max 4) run at once, output goes to a log file (never a pipe, so a parent blocked in a synchronous ssh call cannot stall a build), and the main loop `await`s each SPA right before the tier that ships it, so the builds overlap with storage provisioning (step 5). A failing build rejects with its log tail where it is awaited; on a failed deploy the remaining builds are killed. Admin builds receive `VITE_SHOW_CHECKLISTS`, `VITE_SHOW_SNAPSHOT_EXPORT_CHECKLIST` and `VITE_SHOW_HELP_PANELS`; merchant and Fake Rails builds receive their checkout origin.
-
-**Build cache:** the fingerprint is the SHA-256 of the frontend's source tree (file paths and bytes; `node_modules`, `dist`, `.vite`, coverage and `*.log` excluded; `.env*` included) plus the sorted deploy-injected build environment. A build is skipped when `dist/index.html` exists and `dist/.pg-build-stamp` equals the fingerprint. The stamp records the **post-build** state, because some builds rewrite tracked sources (`unplugin-vue-components` regenerates `src/components.d.ts`), which made a pre-build stamp miss on every run. `--rebuild` ignores the cache; `--skip-build` and `--dry-run` skip the step. `.pg-build-stamp` is excluded from the rsync of `dist`.
-
-### 3.3 Step 3: PKI
-
-`buildPki()` creates missing material, reuses valid SAN-covering material, or re-signs leaves on SAN drift. `verifyPki()` prints every certificate and remaining days. `uploadStorageCertificates()` writes storage/backup certificate material to `/etc/pg-deploy/certs` or `BACKUP_DAEMON_CERT_DIR` for hosts that carry a storage role.
-
-See `deploy.pki` for certificate roles, distribution and the known storage/backup ownership gaps.
-
-### 3.4 Step 4: bootstrap and firewall
-
-`fresh` is computed as:
-
-```text
-options.fresh || (options.update ? false : config.DEPLOY_MODE === "fresh")
-```
-
-It is **not** `auto` detection of a missing remote directory.
-
-For every host, when `fresh` or `--enforce-firewall`:
-
-- assert the SSH key exists (unless dry-run);
-- run `true` to prove connectivity;
-- if fresh, detect the OS, install `nginx rsync ufw curl ca-certificates nodejs` (or the Arch equivalent), install Bun if absent, symlink Bun/bunx into `/usr/local/bin`, install PM2 if absent and best-effort register `pm2 startup systemd`. For local targets the symlink and `pm2 startup` paths use the orchestrator's OS user/home, not the configured SSH name, which may not exist on the machine;
-- apply UFW, print the command count and read back `ufw status verbose`.
-
-The firewall is only applied in fresh or enforce mode. An ordinary `--update` does not reconcile it.
-
-### 3.5 Step 5: storage and pre-migration backup
-
-The step requires a core host in the plan.
-
-Provisioning **converges** rather than restarts (see `deploy.storage` section 16): a second run with unchanged configuration leaves PostgreSQL, PgBouncer, Redis and the backup daemon running and the step takes seconds (it took 4m53s when every service was restarted and PgBouncer waited out three 90 s stop timeouts). Each provisioner reports `started` / `restarted` / `reloaded` / `unchanged` per service on a `services:` line; `--force-restart` restarts them regardless.
-
-Provisioning is gated by `--only` and by the management flags:
-
-- PostgreSQL 18 primary/replicas/PgBouncer when `PG_MANAGE_VIA_SSH` and the relevant `--only` selection;
-- Redis when `REDIS_MANAGE_VIA_SSH`;
-- audit/log databases when either management flag is set;
-- backup engine plus daemon when `BACKUP_ENABLED`.
-
-The legacy path creates the database/role when `DB_MANAGE_VIA_SSH` and no PG tier is configured. Before any fresh provisioning, the deploy probes the selected storage engines (Live and sandbox PostgreSQL, audit/log databases, Redis, the object-storage vault and the Fake Rails SQLite data directory). If any contains data, `--fresh` refuses and asks for `--force-fresh`; `--force-fresh` takes a pre-clean Live PostgreSQL dump (when the Live database exists), then drops the Live/sandbox/audit/log databases, flushes managed Redis, clears the object-storage vault and removes the Fake Rails SQLite files before the provisioners/services recreate them. Backup repositories are deliberately preserved. The PG path still takes the normal pre-migration dump from the primary's direct port when an update run is non-empty; the legacy path takes it after database provisioning.
-
-#### Pre-migration backup details
-
-`preMigrationBackup()` resolves the primary direct port (never PgBouncer) and the PG or legacy credentials, then builds `PGPASSFILE=<private passfile> pg_dump -h <host> -p <port> -U <user> -Fc <db> > <target>.dump`. `backupDatabase()` creates `<CORE_REMOTE_DIR>/shared/backups`, chowns it to the effective target user (the SSH user for a remote host, the orchestrator's OS user for a local target), and runs the command on the **core host** as that user. The file is `pre-migrate-<releaseTimestamp>.dump`.
-
-On a genuinely empty fresh install no dump is needed. `--fresh --force-fresh` takes a pre-clean Live dump before removing the databases, because the normal pre-migration hook runs later. `pg_dump` must already exist (the bootstrap package list omits `postgresql-client`), the password no longer appears on the command line (PGPASSFILE), and the dump is not automatically verified or restored.
-
-#### Backup daemon source deployment
-
-After `provisionBackupEngine()`, `deployBackupDaemon()`:
-
-- creates `/opt/pg-backup-daemon` owned by the effective target user (the SSH user remotely, the orchestrator's OS user locally) and hands the source tree (not `node_modules`) to that user for the rsync;
-- rsyncs `deploy/backup-daemon` with `--delete`, excluding `node_modules`, `.git`, `dist`, `test`, `*.log` and `.env`;
-- hands the source tree back to `postgres:postgres` (the daemon's service user);
-- ensures Bun exists and installs a real copy at `/usr/local/bin/bun` (not a symlink through the SSH user's home, which may not be traversable by `postgres`);
-- runs `bun install --frozen-lockfile` as `postgres` only when the rsync changed something or `node_modules` is missing;
-- chowns the source tree and `/var/lib/pg-backup/.bun-cache` to the daemon account (`backupDaemonUser()`: `postgres` only for WAL-G co-located with the primary, else `pgbackup`) and runs `bun install` as that account with `HOME` and `BUN_INSTALL_CACHE_DIR` set;
-- runs `systemctl daemon-reload && systemctl enable pg-backup-daemon`, then **starts the unit if it is down and restarts it only if the source, env, unit or archive environment changed** (or `--force-restart`), logging `backup daemon started|restarted|unchanged`.
-
-After the start/restart decision the same remote script runs `daemonReadinessWait()`: it polls up to 10 s for the unit to be active and to stay active for one more second (so `Restart=always` cannot hide a crash loop), and on failure prints `journalctl -u pg-backup-daemon -n 40 --no-pager` to stderr and exits 1, so a startup failure surfaces in step 5 instead of at the first health probe.
-
-The dependency tree is reused across deploys, but a tree owned by a different account (for example after switching from WAL-G's `postgres` to pg-native's `pgbackup`) is removed and reinstalled as the current account instead of failing with `Failed to link <pkg>: EEXIST`. The restart decision also compares the running process account with `backupDaemonUser()` and honours `systemd`'s `NeedDaemonReload`, so a deploy that failed after writing the unit but before restarting cannot leave the old engine running.
-
-The systemd unit and `/etc/pg-backup/backup.env` are written by the provisioner, not by `deployBackupDaemon()`. If `BACKUP_ENABLED` is true but the plan has no backup host, the deploy warns and skips the daemon; validation normally prevents that.
-
-### 3.6 Steps 6-10: service deployment
-
-The role order is fixed:
-
-| Step | Role | Title |
-| :--- | :--- | :--- |
-| 6 | core | Deploy core-back to CORE_HOST |
-| 7 | fake-rails | Deploy fake-rails-back + fake-rails-front (only when enabled) |
-| 8 | admin | Deploy admin-back + admin-front |
-| 9 | merchant | Deploy merchant-back + merchant-front |
-| 10 | checkout | Deploy checkout-back + checkout-front |
-
-For each role, the pipeline skips excluded roles, collects units for that role (filtered by `--nodes`), splits them into batches of `--rolling-batch` or `ROLLING_BATCH_SIZE` (default 1), deploys each batch sequentially, then probes every unit in the batch. The first failure throws and later batches do not run. A `--nodes` filter that matches nothing skips the role. Units without a node id never match a node filter.
-
-### 3.7 Per-service release procedure
-
-`deployService()`:
-
-1. Creates the timestamped release and `shared/{certs,backups,pm2,data}` directories and chowns the remote tree.
-2. Syncs the backend source with rsync, excluding `node_modules`, `.git`, `dist`, `generated`, `test`, `certs`, `.certs`, `*.log` and `.env`; syncs the locally built frontend `dist` for edge roles and writes admin `runtime-config.js`.
-3. Writes the host's certificate set and the 0600 per-node environment (`shared/.env` for a single node, `shared/.env.<nodeId>` for a multi-node tier), then symlinks it to `.env` in the release app directory.
-4. Runs `bun install --frozen-lockfile`; for core also `bunx prisma generate`, `bun run migrate-deploy` and optional `db-seed`. Migrations run on the first core node in every mode (fresh and update), after step 5's pre-migration dump; other core nodes in a multi-node tier skip them. Migrations and seeders run as the database owner through a temporary `.env.owner` whenever that session-safe URL differs from the runtime one. The URL follows an explicit `LEADER_ELECTION_DATABASE_URL` when set, otherwise the deploy-managed `pgw_session` alias, otherwise the direct primary. This applies in the legacy single-role mode too, because Prisma Migrate's `pg_advisory_lock(72707369)` cannot survive transaction pooling (it would leave a stale lock and the next run fails with P1002). An externally managed pooler must provide the same session route; the deploy warns if `LEADER_ELECTION_DATABASE_URL` is omitted. The same temporary file sets `WORKER_ENABLED=false`: migrations and seeders do not start workers, and the core loader would otherwise reject the session-pooled owner `DATABASE_URL` for sharing the leader-election endpoint.
-5. Switches `current` with `ln -sfn`, writes the inline PM2 ecosystem, runs `pm2 delete`, `pm2 start --update-env` and `pm2 save`.
-6. Renders the Nginx sites for that role, symlinks them, removes the default site, runs `nginx -t` and reloads.
-7. Prunes with `ls -1dt <remote>/releases/*/ | tail -n +<keep+1> | xargs -r rm -rf`.
-
-The PM2 config uses `pm2-compatible-start.js`, the `/usr/local/bin/bun` interpreter, the absolute release app directory as `cwd`, one fork instance, autorestart with 10 restarts, a 3-second delay and a 15-second kill timeout. There is no cluster mode and no connection draining.
-
-### 3.8 Release layout
+`pgctl release build` produces:
 
 ```text
-<REMOTE_DIR>/
-├── releases/<TIMESTAMP>/{<backend>/,<frontend>/dist/}
-├── shared/{.env,certs/,backups/,pm2/,data/}
-└── current -> releases/<TIMESTAMP>
+<out>/
+├── pg-release-<version>-<commit>.tar.zst
+├── pg-release-<version>-<commit>.tar.zst.sha256
+├── pg-release-<version>-<commit>.tar.zst.minisig   # pgctl release sign
+├── manifest.json
+└── deploy-plan.json                                # sidecar for the handoff diff
 ```
 
-The timestamp is generated once per run and reused across services and hosts. Releases are immutable; `current` is the only mutable pointer.
+The archive contains:
 
-### 3.9 Step 11: seed
+- `bin/`: `core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`, `pgctl`, `wal-fetch` (mode 0755);
+- `share/db/`: the Prisma-compatible migrations and the SQL allowlist assets, so `core-rs migrate deploy` works from the release tree;
+- `rendered/plan.json`: the full `Plan`;
+- `rendered/route-table.json`: the edge route table (`pgctl route-table`);
+- `rendered/workers.json`: the worker ownership document (`pgctl workers handover`);
+- `rendered/units/**`: one systemd unit per Rust service, plus the `@next` template and drop-ins for handoff-capable services;
+- `sbom.json`, `manifest.json`.
 
-When Fake Rails is enabled and core is selected:
+The archive is deterministic (fixed timestamp from `SOURCE_DATE_EPOCH`/`--epoch`, no host names). `pgctl release verify` checks the minisign signature; `pgctl deploy` also verifies the `<archive>.sha256` sidecar when it exists. `--workers ts|rs` only exists to replay a historical archive; the default is `rs`.
 
-- `bun run seed-fake-rails` in `<CORE_REMOTE_DIR>/current/core-back` when `SEED_FAKE_RAILS_BLUEPRINTS` is true, with a 30-minute timeout;
-- `bun run seed-synthetic-history` when `RUN_SYNTHETIC_HISTORY_SEED` is true, with a 60-minute timeout, and a log summary.
-
-The synthetic seed requires `IS_TEST_SERVER=true` and Fake Rails enabled at config validation. The step is skipped in dry-run, when Fake Rails is disabled, or when `--only` excludes core.
-
-### 3.10 Step 12: verify
-
-`verifyDeployment()` collects:
-
-- every core node `/health` over mTLS from that core host (loopback);
-- every edge backend `/health` over loopback;
-- each edge host's `admin-back`, `merchant-back` and `checkout-back` client certificate against every derived core URL on its channel health endpoint;
-- public merchant/checkout vhosts from the host itself (admin LAN vhost skipped);
-- Fake Rails backend and vhost when enabled;
-- PostgreSQL primary/replicas with `pg_isready` and `psql SELECT 1`;
-- PgBouncer `SELECT 1` when enabled, through both the application database and the `pgw_session` leader-election alias;
-- Redis `PING` with `REDISCLI_AUTH`;
-- audit/log `SELECT 1`;
-- backup-daemon `/health` over mTLS when configured.
-
-The run throws if any probe fails. With `--skip-verify` or `--dry-run`, the step is skipped and the deploy can report success without a live probe.
-
-### 3.11 Step 13: prune
-
-Step 13 only logs:
+### 3.3 Release layout and units
 
 ```text
-Prune old releases
-  kept the last <N> release(s) per host
+/opt/pg/
+├── releases/<release-id>/              # immutable tree unpacked from the archive
+└── services/<service>/
+    ├── current -> /opt/pg/releases/<release-id>
+    └── next    -> /opt/pg/releases/<release-id>    # only during a handoff
+
+/etc/pg/<service>/
+├── config.env                          # service environment, 0600 (see gaps)
+├── current.env                         # APP_RELEASE/PGCTL_INSTANCE/readiness, written by deploy
+└── next.env                            # staged instance, only during a handoff
+
+/etc/pg/credentials/<service>/          # LoadCredential files, 0400, root-owned
 ```
 
-Actual pruning already happened inside each `deployService()` call. The guide's statements that pruning is step 13 or step 11 are historical/wrong. Because pruning is per service, a host with several services prunes each service's release tree separately.
+The base unit runs the binary from `/opt/pg/current` with `EnvironmentFile=/etc/pg/<service>/config.env` and `EnvironmentFile=-/etc/pg/<service>/current.env`, a hardened profile (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, a service account, `ReadWritePaths`, `SystemCallFilter=@system-service`) and `LoadCredential=` entries from `pg-deploy-plan::systemd::credentials_for`. A handoff-capable service's drop-in replaces `ExecStart` with its per-service `/opt/pg/services/<service>/current` link.
 
-### 3.11a Runner behaviour and the timing report
+A slow Redis/PostgreSQL restart is not part of this step: provisioner-managed units are rendered and converged by `pgctl provision`, and the release archive never contains their binaries.
 
-- **Timings:** every command and write is timed (secrets scrubbed). A command that takes 30 s or more is flagged as it finishes (`! slow command`). After step 14 the deploy prints wall-clock per step and the slowest commands over 1 s.
-- **Change detection:** `writeRemoteFile()` returns whether the content changed; `sync()` returns `{ changed, files }` from `rsync --itemize-changes` (directory mtime touches do not count).
-- **Multiplexing:** remote targets share one ssh connection per host (`ControlMaster=auto`, `ControlPersist=120`, sockets in a private 0700 `mkdtemp` directory, closed by `SshRunner.close()` at the end or on failure). `PG_DEPLOY_SSH_MUX=0` disables it. Local targets and dry runs never use it.
+### 3.4 Zero-downtime handoff
 
-### 3.12 Step 14: audit summary
+`pgctl deploy --archive <archive> [--execute]`:
 
-The final step prints:
+1. Loads and validates the manifest and the archive checksum.
+2. Loads the desired plan (`deploy-plan.json` next to the manifest, else `--file`/the global `--config`; with neither, handoff planning is skipped and the release is only recorded).
+3. Compares the new plan and binary hashes with the previous release's sidecar (`plan_diff_with_artifacts`) and selects changed services.
+4. Prints the switch steps and, when `--execute` is given (or `PGCTL_DEPLOY_EXECUTE=1`), runs the local handoff for every changed service that supports it.
 
-- short git commit, if `git` is available;
-- release timestamp;
-- topology and host count;
-- every host and its roles;
-- certificate expiry for every PKI certificate, unless dry-run.
+The handoff (`release/handoff.rs`, `pg-deploy-plan::systemd`):
 
-It then prints `Deployment complete.` There is no post-deploy state file and no automatic notification.
+1. Refuses a remote host, a missing systemd, a second `@next`, or a release already current.
+2. Installs the `@next` template and drop-in, writes `next.env`, points the per-service `next` link at the new release.
+3. Starts `pg-<service>@next.service`; the unit has `ExecStartPost` probing `http://127.0.0.1:<port+40001>/health` and `pgctl` compares the reported release with the requested one.
+4. Switches the per-service `current` link atomically, writes `current.env`, then starts/refreshes the main unit from the new link.
+5. Drains the old instance with `SIGTERM` (bounded by `TimeoutStopSec=15`), then stops `@next` and verifies `systemctl is-active` and the link.
 
-### 3.13 Dead PM2 templates
+`SO_REUSEPORT` lets both processes bind the same port, so there is no window without a listener. Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted instead; the plan lists them under "not handoff-eligible". The state file (`$XDG_STATE_HOME/pgctl/state.json`, else `~/.local/state/pgctl/state.json`) records history and the current release; `--dry-run` prints the plan without recording or executing.
 
-`deploy/templates/pm2.core.config.cjs.tpl` and `deploy/templates/pm2.edge.config.cjs.tpl` exist in the repository but are not read by any code path. `deploy.ts` generates the ecosystem file inline in `pm2Ecosystem()`. Treat the templates as dead/deprecated.
+### 3.5 Migrations and schema
+
+Migrations are part of the release tree and are applied by the Rust runtime, not by `pgctl`:
+
+- `core-rs migrate deploy` applies the Prisma-compatible migrations under `share/db/migrations` (schema 48, 59 migrations at the time of writing) through the session-safe owner URL (PgBouncer `pgw_session` alias or a direct primary), never the transaction pool.
+- `core-rs migrate lint` checks the migration set; `core-rs migrate status` reports applied/pending; `core-rs migrate resolve`/`reset` handle a failed or reset database.
+- `core-rs schema snapshot --check`, `schema codegen --check` and `schema check-sql-objects --strict` keep the SQL-only objects and the report catalog in sync with the migrations.
+
+Migrations are forward-only. The release manifest defines `schema_min`/`schema_max` so an old release cannot run against a newer schema, and `pgctl rollback --current-schema N` refuses a target whose `schema_max` is below the live schema. The Rust manifests do not populate those fields yet (see gaps), so today the guard is inert; an operator must check compatibility before rolling back.
+
+There is no pre-migration `pg_dump`: the backup daemon is the PITR mechanism (`deploy.backup`). A backup before a risky migration is an operator step, not an engine step.
+
+### 3.6 Seeding and bootstrap CLIs
+
+`core-rs` provides the data commands the old `bun run db-seed`/`seed-*` scripts used:
+
+| Command | Effect |
+| :--- | :--- |
+| `core-rs seed base` | Platform reference data: settings, gateways/rails/routes, templates, blueprints. |
+| `core-rs seed fake-rails` | Fake Rails bridge and demo catalog. |
+| `core-rs seed synthetic --profile compact\|standard\|stress` | Multi-year synthetic history (test server only). |
+| `core-rs admin create` | First administrator (password/phone rules apply; MFA aware). |
+| `core-rs admin dev-users` | Development users with the documented authorities. |
+| `core-rs cases backfill` | Operator-case metadata and append-only timeline backfill. |
+| `core-rs comms bootstrap` | Copy the deployment communication settings into Platform Settings on first run. |
+| `core-rs audit legacy-evidence` / `currency-mismatch` / `spec-hashes` / `scrub-legacy-notifications` | Read-only audits and the one-off notification payload scrub. |
+
+Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it.
+
+### 3.7 Sandbox sync
+
+After a Live release (or a reference-data change), `pgctl sandbox sync [--execute]` copies the allowlisted reference tables into the Sandbox database with a plane-fenced upsert merge and an audit row (`deploy.topology` section 3.9). It is deliberately a separate command: a Live deploy never writes Sandbox data implicitly.
+
+### 3.8 Provisioning order
+
+Within `pgctl provision`, targets are independent, but the dependency order is fixed:
+
+1. `postgres`, then `pgbouncer`;
+2. `redis`;
+3. `audit-log` (audit and log clusters);
+4. `clamav` (beside core, only in `clamd` mode);
+5. `object-storage`;
+6. `minio` when the backup store is managed;
+7. `backup-daemon`;
+8. `nginx`;
+9. `observability`.
+
+Each target plans, resolves secrets on the control host, uploads credentials with mode 0400, writes only changed files, restarts/reloads only when a restart-only setting changed or the unit was down, and verifies its own listener.
+
+### 3.9 Watch and rollback
+
+`pgctl watch --file pgctl.toml --samples samples.json` evaluates the post-deploy window configured in `[deployment.watch]`:
+
+| Setting | Default |
+| :--- | ---: |
+| `enabled` | `true` |
+| `window_minutes` | 10 |
+| `max_error_bps` | 500 (5%) |
+| `max_p95_ms` | 1500 |
+| `max_worker_errors` | 50 |
+| `auto_rollback` | `true` |
+
+Samples carry `at_unix`, `requests`, `errors`, `p95_ms` and `worker_errors`. The decision is `healthy`, `continue` or `rollback`; a breached threshold without `auto_rollback` exits non-zero (alert), and `rollback` exits with the precondition code and prints the recommended release. The engine does not call `pgctl rollback` itself.
+
+`pgctl rollback [--to <version-commit>] [--current-schema N] [--dry-run]`:
+
+- picks the requested release or the previous one from the state file;
+- refuses when `--current-schema` is supplied and the target's `schema_max` is lower (migrations are not rolled back);
+- prints the same switch steps as `deploy` and updates the state when not `--dry-run`;
+- does not move database data. Recovery from a bad migration is a restore drill (`deploy.backup`), not a rollback.
+
+### 3.10 Lab and stress harness
+
+- `pgctl lab validate|plan|bootstrap|run|teardown` drives a multi-machine laboratory from a lab document: it provisions machines, storage, the object vault, installs a release archive (`/opt/pg/releases/<id>`) and the units, runs the gates and produces a report. `LAB_*` environment variables gate the manual run.
+- `pgctl stress run --scenario <name> [--destructive] [--intensity N]` exercises the real commands (provision/deploy/service/firewall) against the local stack and writes a redacted report. Scenarios include no-op redeploy, PgBouncer restart under load, rolling deploy, chaos recovery and fresh-database seeding.
+
+Both are manual; CI runs the unit and plan tests, not the machines.
 
 ## 4. Contracts and invariants
 
-- Steps run in dependency order: storage before core, core before edges.
-- A release is assembled in a timestamped directory; `current` switches only after dependencies and env are in place.
-- Environment and key material are written with mode 0600.
-- Edge `.env` files never contain database or KMS secrets.
-- Core migrations run before the core process starts on the new release.
-- A failed batch stops later batches.
-- Pruning keeps the configured number of most recent release directories per service.
-- No deploy step restores the pre-migration dump automatically.
+- Validate and plan before touching a host; every apply/provision/service/firewall/deploy command is a dry run without `--execute`.
+- Storage and migrations are live before core starts; core before the edges.
+- A release is immutable; only the per-service `current` link (and legacy `/opt/pg/current`) is mutable.
+- A handoff never has a window without a listener; a stateful service is restarted instead.
+- Credentials are uploaded 0400 and referenced through `LoadCredential`; no secret is in argv, a rendered file or a log.
+- Migrations are forward-only; no automatic schema rollback.
+- A failed step stops the sequence; no later stage runs on a half-updated fleet.
+- Rollback restores binaries and the release pointer, not the database.
+- `pgctl deploy` never switches `/opt/pg/current` on a remote host; the local executor must run there.
 
 ## 5. Data / API / config / deployment surface
 
-### CLI flags
+### CLI flags that matter to the pipeline
 
-| Flag | Pipeline effect |
+| Flag | Effect |
 | :--- | :--- |
-| `--env=<path>` | Select the environment file. |
-| `--only=<roles>` | Skip roles and storage provisioners. |
-| `--nodes=<ids>` | Filter compute units by node id. |
-| `--rolling-batch=<n>` | Batch size. |
-| `--keep=<n>` | Release retention override. |
-| `--fresh` | Bootstrap packages/Bun/PM2 and apply firewall. |
-| `--update` | Do not bootstrap; disables `fresh`. |
-| `--enforce-firewall` | Apply firewall without full bootstrap. |
-| `--skip-build` | Reuse existing SPA dist. |
-| `--skip-verify` | Skip live probes. |
-| `--rotate-certs` | Rotate CA and leaves. |
-| `--dry-run` | Log commands; no remote execution. |
+| `--file <toml>` / global `--config` | The desired state. |
+| `--execute` | Actually connect/apply (provision, service, firewall, deploy). |
+| `--dry-run` (deploy) | Print the handoff and switch steps; no state change. |
+| `--json` | Machine-readable output on every command that supports it. |
+| `--out <path>` (release) | Output directory for archive, manifest, checksum and sidecar. |
+| `--bin-dir <path>` | Compiled binaries (`target/release`). |
+| `--epoch`, `--version`, `--commit` | Deterministic release identity. |
+| `--samples <json>` / `--now` (watch) | Watch input and evaluation instant. |
+| `--to`, `--current-schema` (rollback) | Target release and schema guard. |
+| `--secrets`, `--known-hosts`, `--state-dir`, `--sudo-password-env` | Connection and resolution inputs (provision/service/firewall). |
 
-### Files and commands
+### Files
 
-- `deploy/deploy.sh`: Bun/env preflight and `exec bun run deploy.ts`.
-- `deploy/deploy.ts`: pipeline.
-- `deploy/lib/sshRunner.ts`: SSH/sudo/rsync/file streaming. A sudo `writeRemoteFile` to a remote host reads the password line in a small remote script and installs a 0600 temp copy with `sudo install`, so the password can never be written into the file (2026-11-04 fix: the previous `sudo -S bash -c 'cat > file'` wrote the password as line 1 when sudo was NOPASSWD or had a cached timestamp). `capture()` now forwards `timeoutMs`.
-- `deploy/lib/healthVerifier.ts`: probes.
-- `deploy/templates/**`: live Nginx templates and dead PM2 templates.
-- Generated release tree on each host.
+- `<out>/manifest.json`, `deploy-plan.json`, `pg-release-*.tar.zst`, `*.sha256`, `*.minisig`.
+- `$XDG_STATE_HOME/pgctl/state.json` (release history).
+- `/opt/pg/releases/<id>/` and `/opt/pg/services/<service>/{current,next}` on hosts.
+- `/etc/pg/<service>/{config.env,current.env,next.env}` and `/etc/pg/credentials/<service>/`.
 
 ## 6. Operational usage
 
 ```bash
-./deploy/deploy.sh --dry-run
-./deploy/deploy.sh --fresh
-./deploy/deploy.sh --update
-./deploy/deploy.sh --only=core --nodes=core-1
-./deploy/deploy.sh --only=checkout --rolling-batch=1
-./deploy/deploy.sh --update --skip-verify
+# 1-3. Validate, plan, PKI
+pgctl config validate --file pgctl.toml
+pgctl plan --file pgctl.toml --json > plan.json
+pgctl pki issue --file pgctl.toml && pgctl pki verify --file pgctl.toml
+
+# 4-8. Provision storage, vault, backup, Nginx, monitoring
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target postgres
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target object-storage
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target backup-daemon
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target nginx
+
+# 9-10. Migrate and seed
+core-rs migrate deploy
+core-rs seed base
+
+# 11. Build and sign
+pgctl release build --out /tmp/release --bin-dir target/release --file pgctl.toml
+pgctl release sign --file /tmp/release/pg-release-*.tar.zst
+
+# 12-14. Distribute, install, switch (on the target host)
+pgctl service install pg-core-back --file pgctl.toml --execute --secrets secrets.env
+pgctl deploy --archive /opt/pg/releases/<id>/pg-release-*.tar.zst --file pgctl.toml --execute
+
+# 15-17. Firewall, verify, watch
+pgctl firewall apply --file pgctl.toml --execute && pgctl firewall verify --file pgctl.toml
+pgctl local smoke --file pgctl.toml
+pgctl watch --file pgctl.toml --samples samples.json
+
+# 18. Roll back the binaries
+pgctl rollback --to <version-commit> --dry-run
 ```
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Ordered 14-step pipeline with optional Fake Rails step.
-- Strict config/plan validation before SSH.
-- Local SPA builds.
-- PKI generation/verification and host-level distribution.
-- Fresh bootstrap and UFW application.
-- Storage provisioning hooks and pre-migration dump.
-- Atomic release directories and `current` symlink.
-- PM2 inline ecosystem, delete/start/save.
-- Nginx template rendering and reload.
-- Rolling batches and post-batch probes.
-- Fake Rails and synthetic seed hooks.
-- End-to-end mTLS/HTTP/storage verification.
-- Release pruning per service.
-- Audit summary.
+- Deterministic, signed release archive with binaries, migrations, rendered plan/routes/workers/units and SBOM.
+- Manifest + checksum + sidecar verification and a local release state.
+- Zero-downtime `SO_REUSEPORT` handoff for stateless Rust services, with readiness and release identity.
+- Plan-based changed-service selection and restart/handoff classification.
+- Systemd units with `LoadCredential`, hardening and per-service release links.
+- Provisioning stages with convergence and credential upload.
+- Post-deploy watch decision and a release rollback with a schema guard.
+- Lab and stress harnesses.
 
 ### Partial
 
-- `--skip-verify` allows an unverified success.
-- Nginx is re-rendered and reloaded once per service role on a multi-service host.
-- The local build always builds all SPAs, even for a single-role `--only` run.
-- The pre-migration dump is taken but not verified.
+- The pipeline is a documented sequence of commands; there is no one-command orchestrator that enforces it across hosts.
+- Remote archive distribution is exercised by the lab bootstrap and the historical cutover executor, not by a dedicated production command.
+- `service install` does not render `config.env`.
+- Release manifests leave `schema_min`/`schema_max` unset.
+- Rollback is an operator action; watch does not execute it.
 
 ### Missing / deferred
 
-- Automatic rollback on a failed batch or failed verification.
-- Connection draining or blue/green switching for a single-node edge.
-- Migration rollback or automatic restore from the pre-migration dump.
-- A machine-readable deployment state/audit artifact.
-- Pre-migration dump encryption or off-host copying.
+- Automatic rollback, canary/weighted rollout and progressive batches across several hosts.
+- Migration down paths.
+- A built-in pre-migration backup trigger.
+- A release-archive garbage collector on hosts (`keep_releases` is declared but not enforced by `pgctl`).
 
-### Known bugs / risks
+### Known risks
 
-- The pre-migrate dump uses a PGPASSFILE (no PGPASSWORD on the command line). Credential handling of the health-step storage probes was not re-audited in this change.
-- The pre-migration dump can fail on a minimal core host without PostgreSQL client tools.
-- A rolling batch failure leaves earlier batches on the new release and later batches untouched; there is no automatic compensation.
-- `pm2 delete` + `pm2 start` creates a restart gap for a single-node service; the deploy itself does not provide zero downtime.
-- A core batch size greater than 1 can take multiple core nodes down before the post-batch check, reducing failover capacity.
-- The guide's `DEPLOY_MODE=auto` and prune-step descriptions are stale.
-- The PM2 templates are dead code and should not be used as a reference.
+- Running `pgctl deploy --execute` on a host without `deploy-plan.json`/`--file` skips the handoff and only records the release; the services keep serving the previous release.
+- A `pgctl deploy` run that records the release before the archive is unpacked on every host creates a state that does not match reality.
+- A migration applied while an old release is still running can make the old release fail; the rollback guard depends on a manifest field that is currently empty.
+- A handoff-capable service that was not started with `SO_REUSEPORT` cannot hand off and is refused.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test
+cd backend-rs
+cargo test -p pgctl --lib release
+cargo test -p pgctl --lib deploy
+cargo test -p pg-deploy-plan
+cargo test -p core-rs --lib migrate
 ```
 
-Relevant suites:
-
-- `deploy/test/pipeline.test.ts`: 14-step presence, pg_dump path and backup-daemon deployment ordering.
-- `deploy/test/rollingDeploy.test.ts`: batch splitting.
-- `deploy/test/templates.test.ts`: environment rendering, PM2 generator, Nginx template rendering.
-- `deploy/test/provisioners.test.ts`: provisioner command builders.
-- `deploy/test/exhaustive-deploy-matrix.test.ts`: broad plan behavior.
-
-The unit tests mock the runner. `deploy/stress` (see `testing.deploy-stress`) drives the real engine against real services on the dev box, including the real ssh transport (via `127.0.0.2`), PM2 restarts, Nginx reloads and multi-node rolling deploys; a genuinely separate-machine run is still the job of the multi-machine matrix.
+Covered: release build determinism, manifest/checksum validation, sidecar loading and release mismatch, handoff planning (changed services, restart classification, refusal cases), local handoff execution with fake runners, rollback selection and the schema guard, watch policy evaluation, unit rendering and credential lists. Not covered: a real multi-host install, a remote archive upload (only the lab harness), or a migration against a live database in CI.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6, 14-step pipeline.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 2, directory structure.
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.1, horizontal deployment.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 2 and 6.
+- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.1.
+- `design/14-rust-port/07_deploy_engine_v2.md` (release, diff, handoff, watch).
 
 ### Code paths
 
-- `deploy/deploy.sh`: entrypoint.
-- `deploy/deploy.ts`: all steps, PM2 generator, pre-migration backup and daemon deployment.
-- `deploy/lib/sshRunner.ts`: SSH, sudo, rsync and file streaming.
-- `deploy/lib/healthVerifier.ts`: verification.
-- `deploy/templates/**`: Nginx templates and dead PM2 templates.
-- `deploy/DEPLOYMENT_GUIDE.md`: operator manual with stale sections.
+- `backend-rs/bins/pgctl/src/release/{build.rs,manifest.rs,handoff.rs,sign.rs}`.
+- `backend-rs/bins/pgctl/src/commands_release.rs`, `commands_ops.rs`, `state.rs`, `watch.rs`.
+- `backend-rs/crates/pg-deploy-plan/src/{systemd.rs,diff.rs}`.
+- `backend-rs/bins/core-rs/src/migrate/**`, `bins/core-rs/src/seed/**`, `bins/core-rs/src/cli/**`.
 
 ### Generated appendices
 
@@ -1553,384 +1326,298 @@ The unit tests mock the runner. `deploy/stress` (see `testing.deploy-stress`) dr
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Per-node release isolation (2026-11-03)
-
-`deployService()` now writes `shared/.env.<nodeId>` and points the release's `.env` symlink at it. Releases live under `releases/<nodeId>/<timestamp>` and the atomic switch updates `current-<nodeId>`. The prune command is scoped to that node's release root, so deploying `core-2` cannot delete `core-1`'s current release. Nginx is rendered with the plan's upstream list rather than a single loopback backend port.
-
-## 12. Single-machine ownership and migration fixes (2026-11-04)
-
-- `effectiveTargetUser()`/`effectiveTargetHome()` were added to `deploy/lib/sshRunner.ts`. Release trees, pre-migration backup directories, the backup-daemon install tree and bootstrap Bun/PM2 paths now use the orchestrator's OS user when the target is local, instead of a configured SSH name that may not exist on the machine.
-- The backup daemon installs a real `/usr/local/bin/bun` copy so the `postgres` service user can execute it even when the orchestrator's home is not world-traversable.
-- Core migrations now run on the first core node in `auto`/`update` mode as well as `fresh` mode. Previously `RUN_PRISMA_SEED=true` could run the seed against a database whose migrations had never been applied.
-- The deploy no longer trips over a stale empty migration directory; only committed `migration.sql` files are applied.
-- A real single-machine run completed all 14 steps, including core/admin/merchant/checkout releases, Nginx, PM2, storage probes and final verification.
-
-## 13. Backup object store, ownership, orphaned apps (2026-11-04)
-
-Found by deploying the single-machine `deploy/deploy.env` repeatedly until it completed (14/14, Verification OK):
-
-- **Object store**: see `05-storage-provisioners.md` ("Object store provisioning"). The engine installs/starts MinIO when the S3 endpoint is the backup host. MinIO no longer publishes binaries (`dl.min.io` returns 410), so the install uses an existing binary, `BACKUP_MINIO_BINARY_URL`, or a Go source build (~6 min). The install script now fails loudly (an earlier version used `[ -x ] || { a && b; }` under `set -e`, which silently continued past a failed download and started a unit with no binary). Buckets are created with a SigV4-signed `curl`; `mc` is not needed.
-- **Database ownership**: `primaryBootstrapSql` ends with `ownershipReconcileSql`: `ALTER DATABASE ... OWNER TO <PG_DB_USER>` and `REASSIGN OWNED` for any non-superuser role owning `public` objects. A database created by an earlier deploy under another role (`core_user` vs `gw_core_user`) otherwise fails the pre-migration `pg_dump` with `permission denied for table _prisma_migrations`.
-- **Orphaned PM2 apps**: `retireOrphanedPm2Apps` runs before each service start and deletes same-tier PM2 apps (`<base>` or `<base>-*`) that are not in the plan. Leftover `pg-core-back-core-1/2` and `pg-checkout-back-chk-1/2` from an earlier two-instance topology kept ports 4000/4001 bound with stale credentials, so the new core died with `EADDRINUSE` while `/health` probes hit the stale process and reported `QUEUE_HEALTH_UNAVAILABLE`.
-- **Synthetic seed**: an already-seeded database under another seed key is skipped instead of failing (see `01-core-back/10-synthetic-seeder.md` §3.10); the deploy log reports it as skipped.
-
-## Security hardening (2026-11-05)
-
-- **Quoting.** `deploy/lib/quoting.ts` is the single helper set (`shellQuote`, `sqlLiteral`, `sqlIdent`, `dollarTag`, `pgbouncerQuoted`, `pgpassField`, `assertSingleLine`, `envAssign`). Paths are shell-quoted in rm/chown/mkdir/ln/xargs/pm2 commands.
-- **Pre-migrate dump.** `pg_dump` uses `PGPASSFILE` (never `PGPASSWORD`), runs under `umask 077` into a 0700 backups directory, and only the newest `KEEP_RELEASES` dumps are kept. The earlier statements in this part that the dump embeds `PGPASSWORD` are superseded.
-- **Migrations.** `planMigrations()` is exported; only the first core node migrates. `--fresh` against a non-empty database is refused unless `--force-fresh` or `DEPLOY_FORCE_FRESH=1`; since 2026-11-08 it is refused as well when the emptiness probe FAILED (no PostgreSQL client on the core host, refused connection: `databaseNonEmpty` unknown is no longer treated as empty), except in `--dry-run`. The frontend builds started in step 2 are all awaited (`builds.waitAll()`) before the first service is deployed, so a failed SPA build aborts before the database is migrated and core is switched. Update deploys run `migrate deploy` when migrations are pending or unknown. The dump is taken before migrating in both modes when the database is non-empty or unknown.
-- **sshRunner** local-sudo writes use an `mkdtemp` 0700 directory removed in `finally`.
-- **Bun** is installed from a pinned download verified against `BUN_SHA256` (no `curl | bash`); the fresh-host bootstrap installs `unzip`, and an existing `/usr/local/bin/bun` or `~/.bun/bin/bun` is reused.
-- **Frontend build env**: the deploy injects `VITE_CHECKOUT_BASE_URL` into merchant-front and `VITE_CHECKOUT_ORIGIN` into fake-rails-front from `CHECKOUT_DOMAIN`/ports, so checkout links and hosted-widget postMessage targets do not fall back to the wrong origin.
-- **nginx templates**: `server_tokens off` and `limit_req` (with `limit_req_status 429`) in all six; the fakerails vhost gets `allow`/`deny` from `FAKE_RAILS_ALLOWED_CIDRS`, `script-src 'self'`, `object-src 'none'`, and a computed `frame-ancestors` list (self + merchant/checkout origins + loopback) so the hosted widget can still be embedded; the checkout CSP is unchanged.
-- **scripts/deploy-localhost.sh** refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`, no longer falls back to default secrets (random secrets via `openssl rand` go to a 0600 `.local/secrets.env` or `LOCAL_SECRETS_FILE`), and requires `DB_PASSWORD`.
-- **CI and legacy deploy workflows (GAP-014, RESOLVED 2026-11-05).** `.github/workflows/ci.yml` (jobs `design`, `core-back`, `backend`, `frontend`; triggers push to `master` (the default branch; `main` and `ayoub` are kept), pull requests and manual dispatch; `contents: read`; concurrency-cancelled per ref) runs the AGENTS.md gate: `bun scripts/project-design/build.ts --check`, then for `deploy`, `deploy/backup-daemon`, `admin-back`, `merchant-back`, `checkout-back` and `fake-rails-back` a frozen-lockfile install, typecheck and `bun test`, and for `admin-front`, `merchant-front`, `checkout-front` and `fake-rails-front` a frozen-lockfile install and `bun run build`. **Update 2026-11-08:** the workflow used to list `main`/`ayoub` only, so a push to `master` never ran CI, and it had no database, so every PostgreSQL/Redis suite skipped itself and a ledger regression could pass green. `core-back` now has its own job with `postgres:18` and `redis:7` service containers on the harness ports (`55432`, `56379`), generates the Prisma client and the mTLS test certificates, checks `server_version_num >= 180000`, applies the migrations to the test database, typechecks, runs `bun test` and then FAILS the job when bun reports any skipped test (the full suite reports 0 skips with the services present). The `backend` matrix no longer contains `core-back`. The companion workflow (`companion.yml`) only receives `ANDROID_KEYSTORE_BASE64` and `COMPANION_CONTENT_SIGNING_KEY` on the default branch (job-level `env` is empty elsewhere, so every `if: env.X != ''` step skips): a feature-branch push touching `companion-app/**` can no longer produce a production-signed APK, a signed content update or a release. The per-service `*/.github/workflows/deploy.yml` workflows are now legacy and manual only (`workflow_dispatch` with a typed `deploy` confirmation): they run the service typecheck/tests first, run the deploy job in the `legacy-deploy` environment, use `StrictHostKeyChecking=yes` with a pinned `known_hosts` taken from the **`SSH_KNOWN_HOSTS` secret (which operators must now create, with the server's verified host key lines)**, sync additively (no `rsync --delete`) and never scan the host key on first use. The supported deploy path remains the multi-host engine in `deploy/`. Tests: `deploy/test/ci-workflows.test.ts` (matrix, `master` trigger, the `core-back` job with services and the skip guard, companion secret gating, legacy deploy workflows).
-- **Replica pgpass (GAP-028, RESOLVED).** The replica `.pgpass` is streamed over stdin; see `deploy.storage`.
-- **Still open.** GAP-023: real WAL-G/bun/barman SHA256 values must be supplied by the operator.
-
-## Remediation round 2 (2026-11-08): auto probe, preflight and step order
-
-`DEPLOY_MODE=auto` now probes every host read-only in step 4 (`lib/hostProbe.ts`, a pure `bootstrapGaps()` over the probe output) and resolves each host to fresh, update or refuse (an edge host whose core has not been migrated is refused before anything changes). A resource preflight warns when PostgreSQL sizing (`PG_RAM_GB`) exceeds the host's memory. Verification (formerly step 12) now runs before the long seed (formerly step 11). `runAsDatabaseOwner` runs migrations and seeders with the owner URL. Tests: `deploy/test/hostProbe.test.ts`, `pipeline.test.ts`.
-
-## Object storage step
-
-Step 5 provisions the shared object-storage tier before the backup engine:
-`provisionObjectStorageEngine` validates the node/KEK, then
-`deployObjectStorageDaemon` syncs and starts the daemon. Health verification
-probes `systemctl is-active pg-object-storage-daemon` on the storage host and
-`GET /v1/health` over mTLS from every core host and the backup host. The deploy
-fails before any core is touched when multiple core nodes or a separate backup
-host are configured without `OBJECT_STORAGE_NODE`.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust release/handoff/pgctl pipeline; PM2, rsync, `deploy/templates/**` and the 14-step TypeScript script are retired.
 
 ## Storage Provisioners
 
-> Status: `partial` · Last verified: 2026-11-23
+> Status: `implemented` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part documents the four modular storage provisioners invoked by the deployment pipeline:
+This part documents the storage and service provisioners the Rust deploy engine drives through `pgctl provision plan|apply`:
 
-- `postgres18Provisioner.ts`: PostgreSQL 18 primary, replicas, replication slots, `pg_hba`, PgBouncer, tuning and journal partition cron;
-- `redisProvisioner.ts`: Redis cache/velocity nodes;
-- `clamavProvisioner.ts` (AUTO-06): ClamAV for the KYB document scan on every core host when `KYB_SCANNER_MODE=clamd` and no external `KYB_CLAMD_ADDRESS` is set. Installs `clamav-daemon` + `clamav-freshclam` (Arch: `clamav`) only when missing; writes a managed `/etc/clamav/clamd.conf` (TCP on `127.0.0.1:3310` only, local socket kept, `StreamMaxLength` and `MaxFileSize` 32M); downloads the first signature set (clamd will not start without one); disables Debian's `clamav-daemon.socket` (socket activation would own the sockets); starts clamd, or restarts it only when the configuration changed or on `--force-restart`; waits for `zPING`. The core env gets `KYB_CLAMD_ADDRESS=127.0.0.1:3310`. A host below 2 GB RAM or a failed first download (offline lab) is a warning, never a failed deploy: documents stay `PENDING` and the core's `kyb_scan_backlog` monitor check reports it. Not built: an offline signature mirror (`DatabaseMirror` is the ClamAV default) and a separate scanning host shared by several core nodes.
-- `auditAndLogDbProvisioner.ts`: append-only audit database and partitioned log database;
-- `backupEngineProvisioner.ts`: WAL-G/Barman archive engine, daemon environment/unit, schedules and S3/secondary target checks.
+- PostgreSQL 18 primary, replicas and optional Patroni/etcd HA;
+- PgBouncer (transaction pooler plus the session alias);
+- Redis/Valkey (TLS, ACL users, AOF, optional Sentinel);
+- the dedicated audit and operational-log databases;
+- ClamAV `clamd` for KYB scanning;
+- the shared object-storage vault;
+- managed MinIO and the backup daemon (runtime in `deploy.backup`);
+- Nginx vhosts and certbot renewal;
+- the optional Prometheus/Alertmanager/Grafana stack.
 
-It covers what is installed, what is written, what is not consumed (especially TLS/mTLS) and the operational consequences.
-
-It does not own the backup daemon runtime (`deploy.backup`), the host plan (`deploy.planner`), the firewall (`deploy.firewall`) or the pipeline ordering (`deploy.pipeline`).
+It does not own the host plan (`deploy.planner`), certificates (`deploy.pki`), firewall (`deploy.firewall`) or the pipeline order (`deploy.pipeline`).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
 The storage plane is PostgreSQL 18 only. The design specifies:
 
-- a tuned primary with streaming replicas initialized by `pg_basebackup -R` and physical replication slots;
-- PgBouncer in transaction mode on the primary and replicas;
-- SCRAM authentication and TLS-only remote database connections;
-- Redis bound to the private LAN with a password and no public exposure;
-- an append-only audit database with a SHA-256 hash chain and immutable rows;
-- a monthly-partitioned log database with a retention function and cron;
-- WAL-G or Barman for continuous WAL archiving and full/delta backups, with an S3 primary and optional secondary vault;
-- journal-line partition maintenance on a daily cron;
-- storage client certificates for mTLS links.
+- a tuned primary with streaming replicas initialized by `pg_basebackup -R` and physical slots;
+- PgBouncer in transaction mode, with a session route for migrations and leader election;
+- SCRAM authentication and TLS-only remote connections, with client certificates;
+- Redis bound to the private LAN with TLS and a password;
+- an append-only audit database with a SHA-256 hash chain;
+- a monthly-partitioned log database with retention;
+- storage certificates issued by the internal PKI, so every link can run `verify-full`;
+- journal-line partition maintenance on a daily cron.
 
-The code implements most of the topology, authentication and scheduling. The TLS/mTLS wiring is incomplete and is recorded explicitly below.
+The Rust provisioners implement all of it. The TypeScript provisioners and the self-signed storage certificate are removed. One legacy remnant remains: the Redis plan still emits a best-effort `ufw allow` for its sources (`redis_firewall_script`) beside the authoritative `pgctl firewall` nftables rule.
 
 ## 3. As-built architecture
 
-### 3.1 PostgreSQL 18
+### 3.1 Provisioning model
 
-`bootstrapCommands()` installs `postgresql-${PG_VERSION}`, `postgresql-contrib-${PG_VERSION}` and `pgbouncer` with `apt-get`, ensures the Debian cluster (`main` on 5432, or a named cluster on another port) exists, starts it, enables `postgresql@18-<cluster>` and PgBouncer where applicable, and creates the data directory with owner `postgres`.
+`pgctl provision plan --file pgctl.toml --target <t> [--mode update|fresh]` renders a `ProvisionPlan`:
 
-The version comes from `PG_VERSION` (default `18`). The schema allows any one- or two-digit major version; there is no runtime assertion that it is exactly 18.
-
-`postgresConfigSnippet()` writes `/etc/postgresql/<version>/<cluster>/conf.d/zz-pg-switch.conf` (where `<cluster>` is `main`, `replica_<nodeId>`, `audit` or `log`) with `listen_addresses='*'`, 300 connections, 8 GB shared buffers, 24 GB effective cache, 32 MB work memory, 1 GB maintenance memory, `io_method='io_uring'`, `synchronous_commit=on`, `wal_level=replica`, 16 WAL senders/slots, 16 GB max WAL, `pg_stat_statements` and `track_io_timing=on`.
-
-The file contains no `ssl`, `ssl_cert_file`, `ssl_key_file`, `ssl_ca_file` or `ssl_crl_file` settings. The database listens on all interfaces and relies on UFW plus `pg_hba`.
-
-`primaryBootstrapSql()`:
-
-- creates the application role if absent, otherwise resets its password;
-- creates the application database owned by that role if absent;
-- creates the replication role with `REPLICATION LOGIN`, or resets its password;
-- creates one physical replication slot per replica using a sanitized node id;
-- emits a comment listing the intended `pg_hba` sources.
-
-`pgHbaSnippet()` writes `local ... peer`, loopback `host ... scram-sha-256`, and `hostssl` all/replication lines with `scram-sha-256` for every allowed source. There is no `clientcert=verify-full` and no `cert` auth method, so the generated `pg-client` certificate is not part of database authentication.
-
-The primary source list includes the primary itself, every replica, every core private IP, and the backup/audit/log node private IPs. The replica source list includes the primary and the backup nodes.
-
-The provisioner writes `postgresql.conf` and `pg_hba.conf` (only when their bytes changed), **applies the cluster** (section 16: start if down, reload on change, restart only on `pending_restart`), then runs the bootstrap SQL through `runuser -u postgres -- psql -p <port>` against the now-running cluster, and installs `/etc/cron.d/pg-journal-partitions`:
-
-```text
-30 1 * * * root su - postgres -c "psql -d <PG_DB_NAME> -c 'SELECT ensure_journal_line_partitions(18)'" >/var/log/pg-journal-partitions.log 2>&1
+```json
+{
+  "schema": "pgctl.provision-plan/v1",
+  "target": "postgres",
+  "mode": "update",
+  "fingerprint": "sha256:…",
+  "hosts": [{ "name": "db-1", "address": "10.0.0.21", "steps": [] }],
+  "findings": [],
+  "notes": []
+}
 ```
 
-The function `ensure_journal_line_partitions` must already exist from the core migrations. The same cron file is also written by the backup provisioner; the last writer wins with identical content.
+Each step is one of `WriteFile`, `RunScript`, `Sql`, `Packages`, `Verify` or `Systemd`, with a stable `id`, a `restart` policy (`none`/`reload`/`restart`) and an `idempotency_check` (`sha256:<content>:<path>`). The executor stores a convergence marker beside the managed file; identical content is skipped. A plan carries no secret: files use `{{secret:<name>}}` and SQL uses psql variables (`:'name'`), resolved by the executor from the 0600 store.
 
-### 3.2 Replicas and slots
+`pgctl provision apply` (or `plan --execute`) connects through pinned SSH keys, resolves every `secret:<name>` on the control host, uploads `LoadCredential` files with mode 0400, applies steps in order and stops on the first failure. `--target all` prints every plan but stays plan-only; each target keeps its own apply path so a partial run cannot be mistaken for a complete one.
 
-For each replica, `replicaCommands()`:
+`--mode fresh` installs/clones and is appropriate for a new host. `--mode update` assumes the component exists and converges it; the plan prints that assumption.
 
-- creates `/var/lib/postgresql` and writes `/var/lib/postgresql/.pgpass` with the replication credentials;
-- stops the empty cluster, replaces its data directory with `pg_basebackup -h <primary> -p <port> -U <replicationUser> -D <dataDir> -Fp -Xs -P -R -S <slot>`, writes the slot into `postgresql.auto.conf`, starts the cluster and enables its systemd unit;
-- ensures `primary_slot_name` in `postgresql.auto.conf`;
-- enables and starts PostgreSQL.
+### 3.2 PostgreSQL 18
 
-The slots are created on the primary by `primaryBootstrapSql()`. Replication is asynchronous; `synchronous_commit=on` is local commit durability, not synchronous replication. There is no quorum or automatic failover.
+**Install and cluster layout.** Packages: `postgresql-18`, `postgresql-client-18`, `postgresql-contrib-18` (Arch: `postgresql`, `liburing`). `database.pg_version` must be 18. Cluster naming follows the old rule: 5432 is `main`; a replica gets `replica_<host>`; the audit and log tiers get `audit`/`log`; any other port gets its own named cluster with its own data directory, config directory, HBA and `postgresql@18-<cluster>` unit.
 
-`pg_basebackup` and the replica `.pgpass` use the replication password. The `.pgpass` is created under `/var/lib/postgresql` with a restrictive umask.
+**Configuration.** `postgresql.conf` renders `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem` from `storage.postgres.ram_gb` (the plan prints the 32 GB reference profile when unset and the apply phase sizes from `/proc/meminfo`), `io_method` (`worker` default; `io_uring` opt-in, `auto` re-rendered at apply), `synchronous_commit`, `wal_level = replica`, `wal_compression`, `max_wal_senders`, `max_replication_slots`, `max_slot_wal_keep_size`, `max_wal_size = 16GB`, `min_wal_size = 2GB`, `checkpoint_completion_target`, `random_page_cost`, `track_io_timing`, `log_min_duration_statement`, `log_lock_waits`, `timezone = 'UTC'`, `log_timezone = 'UTC'`.
+
+**TLS and HBA.** `ssl = on`, `ssl_cert_file`/`ssl_key_file` under `<cluster>/tls/{server.crt,server.key}`, `ssl_ca_file = ca.crt`, `ssl_crl_file = crl.pem`, `ssl_min_protocol_version = 'TLSv1.2'`, `password_encryption = 'scram-sha-256'`. `pg_hba.conf` is `hostssl`-only (loopback and every allowed source) with `clientcert=verify-full` for the owner/app rules (default; `verify-ca`/`off` explicit) and `scram-sha-256`; plain `host` lines do not exist. The leaf/key/CA/CRL must exist under the cluster TLS directory before the cluster starts; a missing file is a blocking finding.
+
+**Roles and bootstrap.** The bootstrap SQL creates/updates:
+
+- the owner (`gw_core_user` by default), which runs migrations and seeds;
+- the application login (`pgw_app_login`), NOBYPASSRLS, granted `pgw_app` and the RLS-scoped `pgw_merchant_rt` group, with DML-only grants and no DDL/UPDATE/DELETE/TRUNCATE on ledger and audit tables;
+- the replication role (`gw_replicator`, `REPLICATION LOGIN`);
+- one physical slot per replica;
+- the database owned by the owner;
+- the journal-partition cron (`/etc/cron.d/pg-journal-partitions`, `30 1 * * *`, `ensure_journal_line_partitions(18)`).
+
+The bootstrap also creates and converges the four NOLOGIN runtime roles `pgw_core_rt`, `pgw_merchant_rt`, `pgw_worker_rt` and `pgw_report_ro` (BYPASSRLS only for core/worker, never inherited through membership); the RLS policy `pgw_tenant_isolation` (15 tenant tables) and the schema-48 tables come from `core-rs migrate deploy`, not from this provisioner. The role must not be named `pg_*` (reserved), and the owner/app/replication names are validated.
+
+**Replicas.** `pg_basebackup -h <primary> -p <port> -U <replication> -D <data> -Fp -Xs -P -R -S <slot>` with `PGPASSFILE` (never `PGPASSWORD`; the `.pgpass` is streamed over stdin at 0600), `primary_conninfo` with `sslmode=verify-full`, `sslrootcert` and the slot. `database.pg_replica_rebuild` opts in to wiping a standby; an existing standby is otherwise not rebuilt. `storage.postgres.sync_standbys` renders `synchronous_standby_names` when enabled; replication remains asynchronous by default and there is no automatic promotion outside Patroni.
+
+**Journal partitions.** The core migration owns `ensure_journal_line_partitions`; the provisioner installs the cron that calls it. A missing function is a visible cron error, not a deploy failure.
+
+**HA.** `storage.postgres.ha = "patroni"` switches to the Patroni plan: one etcd member per database node, one `patroni.yml` per node, etcd/Patroni systemd units, a one-shot `bootstrap.post_bootstrap` for roles/database, and internal-CA TLS. `pgctl db switchover|failover --candidate <host> [--execute]` wraps `patronictl`. The plain PostgreSQL plan is skipped in Patroni mode (Patroni owns `postgresql.conf`/`pg_hba.conf`).
 
 ### 3.3 PgBouncer
 
-When `PGBOUNCER_ENABLED=true`, PgBouncer is installed and configured on the primary and every replica. `/etc/pgbouncer/pgbouncer.ini` sets `listen_addr=0.0.0.0`, `listen_port=6432`, transaction pooling for the application database, `server_tls_sslmode=require`, the configured client/pool limits, reserve 10, prepared statements, SCRAM auth and `/etc/pgbouncer/userlist.txt`. The userlist contains the application and replication users with plaintext passwords, mode 0600. PgBouncer is applied by reload, or restarted only when needed (section 16).
+`database.pgbouncer = true` installs and converges PgBouncer on the `pgbouncer` role, or on the primary when no host carries it:
 
-The `[databases]` section also contains a session-scoped alias, `pgw_session`, mapping to the same real database with `pool_mode=session` and `pool_size = max(8, 2 × core nodes + 4)`. It carries the two advisory-lock consumers: the singleton-worker leader election (`LEADER_ELECTION_DATABASE_URL`) and the owner/migration URL used by `migrate deploy` and the seeders. Prisma Migrate takes a session advisory lock (`pg_advisory_lock(72707369)`); on a transaction-pooled route the lock can be left on a pooled backend and the next migration times out with P1002. The ordinary `PG_DB_NAME` entry stays transaction-pooled for application traffic. After PgBouncer is applied, the provisioner proves a login through both the application database and `pgw_session`; if the alias is not yet served after a reload, it restarts PgBouncer once and retries, so core never starts against a missing session route.
+- `[pgbouncer]` with `listen_addr` (private address + loopback by default), `listen_port` (6432), `pool_mode = transaction`, `max_client_conn`, `default_pool_size`, `reserve_pool_size`, `server_lifetime`, `server_idle_timeout`, `max_prepared_statements`;
+- `server_tls_sslmode = verify-full`, `server_tls_ca_file`/`server_tls_key_file`/`server_tls_cert_file` and the same for `client_tls_*` (verify-full by default);
+- `auth_type = scram-sha-256`, `auth_file = /etc/pgbouncer/userlist.txt` (0600, login roles only; `NOLOGIN` group roles must not appear);
+- a `[databases]` map: the application database in transaction mode and `pgw_session` in session mode (`pool_size = max(8, 2 × core_nodes + 4)`) plus the sandbox pair (`pgw_sandbox`, `pgw_sandbox_session`) when `[sandbox].enabled`.
 
-After writing both files, the provisioner resolves the service account from `systemctl show -p User --value pgbouncer` (falling back to `pgbouncer`, then `postgres`) and applies `0640` to the ini and `0600` to the userlist. This is required because Ubuntu's unit runs as `postgres` and does not create a `pgbouncer` system user; a root-owned `0640` file otherwise fails with `could not load file "/etc/pgbouncer/pgbouncer.ini": Permission denied`.
+The session alias carries the singleton-worker leader election and the migrations/seeders owner URL; the ordinary application URL stays transaction-pooled. After applying, the provisioner proves a login through both entries (up to 45 s, private `PGPASSFILE` and the client certificate), retrying once with a PgBouncer restart, so core never starts against a missing session route. The pooler is optional: with `database.pgbouncer = false` the runtime connects directly to PostgreSQL, which is still `hostssl`-only.
 
-Important as-built facts:
+### 3.4 Redis and Valkey
 
-- The `[databases]` section maps `PG_DB_NAME` to `127.0.0.1:<primaryPort>` with `PG_DB_USER` and its password, so a client connecting to `:6432` with that database name reaches the local PostgreSQL primary.
-- `pgw_session` is a second alias to the same database with `pool_mode=session`; deploy writes `LEADER_ELECTION_DATABASE_URL=postgresql://…@<primary>:6432/pgw_session` into the core environment (or a direct PostgreSQL URL with `sslmode=no-verify` when PgBouncer is disabled). An explicit `LEADER_ELECTION_DATABASE_URL` in the deploy env overrides the derived value for an external database/pooler.
-- The owner URL in the temporary `.env.owner` uses the same session endpoint as the leader election: the explicit `LEADER_ELECTION_DATABASE_URL` when set (including an external pooler), otherwise the deploy-managed `pgw_session` alias, otherwise the direct primary. It applies to the legacy single-role mode too; the runtime `DATABASE_URL` stays transaction-pooled, so Prisma's migration advisory lock and the seeders keep one backend for the whole session. An external pooler must allow the owner on its session route; the deploy warns when no explicit `LEADER_ELECTION_DATABASE_URL` is configured.
-- `server_tls_sslmode = require` encrypts the PgBouncer-to-PostgreSQL leg; it does not verify the server certificate (`verify-full` would) and supplies no client certificate.
-- There is no `client_tls_sslmode`, `client_tls_cert_file` or `client_tls_key_file`; clients are not required to present a certificate.
-- `listen_addr = 0.0.0.0` is protected by UFW only; the plan opens 6432 to core sources.
+`redis.enabled = true` installs `redis` (or `valkey` via `storage.redis.engine`) on the `redis` role, else beside core. The configuration is TLS-only (`port 0` + `tls-port <port>`, `tls-cert-file`, `tls-key-file`, `tls-ca-cert-file`, `tls-auth-clients yes`), `protected-mode yes`, an explicit bind of the private address plus loopback, `appendonly yes` (`everysec`), `maxmemory`/`maxmemory-policy volatile-ttl` (only keys with a TTL are evictable, so a session revocation is not lost), `dir /var/lib/pg-redis`, `supervised systemd`. ACL users `core`, `worker` and `backup` replace `requirepass`; passwords are `{{secret:<name>}}` and resolved at apply time. A systemd drop-in grants `ReadWritePaths=/var/lib/pg-redis`. Verification is `redis-cli --tls ... PING` with the client certificate. Optional Sentinel uses `storage.redis.ha = "sentinel"` and three members. The plan also contains a best-effort `ufw allow` step for the core/backup sources (legacy, only when `ufw` exists); the authoritative ruleset is the nftables plan of `pgctl firewall`.
 
-The core environment points `PG_PRIMARY_PORT` and `DATABASE_REPLICA_URLS` at `PGBOUNCER_PORT` when the pooler is enabled; the generated `[databases]` mapping keeps that route working.
+### 3.5 Audit and log databases
 
-### 3.4 Redis
+`--target audit-log` installs PostgreSQL on the `audit-db`/`log-db` hosts (or provisions the databases on the primary's cluster when the same host and port are configured) and applies:
 
-`redisProvisioner.ts` installs `redis-server`, enables it, and writes both `/etc/redis/redis.conf.d/zz-pg-switch.conf` and `/etc/redis/redis.conf` with a deduplicated private-IP + loopback bind, `protected-mode yes`, the node port, `requirepass <REDIS_PASSWORD>`, `save 3600 1`, maxmemory/policy `allkeys-lru`, no append-only file, `daemonize no`, `supervised systemd` and `dir /var/lib/pg-redis`. It writes a systemd drop-in for `redis-server` and `valkey` granting `ReadWritePaths=/var/lib/pg-redis`, runs `systemctl daemon-reload`, runs `ufw allow` for core and backup sources, restarts Redis **only if its effective config or drop-in changed (or it is down)** and verifies with `REDISCLI_AUTH=<password> redis-cli -p <port> PING`.
+- audit: `pg_trgm`, `audit_records` (identity `seq_no`, UUID id, actor/action/entity, before/after JSON, `prev_hash`, `row_hash`), BRIN/trigram/entity indexes, `forbid_audit_mutation()` + trigger on UPDATE/DELETE/TRUNCATE, and `SELECT, INSERT` only for the writer role (`gw_audit_writer`);
+- log: `attempt_step_logs` and `http_access_logs` partitioned by `RANGE (created_at)`, indexes, `ensure_log_partitions(partitions_ahead, retention_months)`, initial partitions ahead, `SELECT, INSERT` only for `gw_log_writer`, and `/etc/cron.d/pg-log-partitions` (`15 1 * * *`).
 
-There is no `tls-port`, `tls-cert-file`, `tls-key-file`, `tls-ca-cert-file` or `tls-auth-clients` setting. Redis traffic is plaintext inside the private network. The generated `redis-client` certificate is unused.
+Both are `hostssl`-only with the same client-certificate posture as the primary. When the audit/log node is the primary's own cluster, the provisioner does not rewrite the primary's `postgresql.conf`/`pg_hba.conf`; it creates the roles/databases only. The log database is deliberately not a backup target (ADR-0005).
 
-### 3.5 Audit database
+### 3.6 ClamAV
 
-`auditAndLogDbProvisioner.ts` installs PostgreSQL on `AUDIT_DB_NODE` when `AUDIT_DB_MANAGE_VIA_SSH` is true, applies a minimal PostgreSQL config (`listen_addresses='*'`, `wal_level=replica`, senders/slots), writes a `pg_hba` restricted to core and backup sources (both skipped when the node is the primary's own cluster; see section 16), applies the cluster, creates the audit role/database, and applies:
+`storage.clamav.mode` is `disabled` (the default), `managed` or `external`. It is not inferred from `services.core.kyb_scanner_mode`: a managed loopback scanner must be requested explicitly (`[storage.clamav] mode = "managed"`), and an external one sets `address`. Managed mode installs `clamav-daemon` + `clamav-freshclam` (Arch: `clamav`) on every core host, writes a loopback-only `clamd.conf` (`StreamMaxLength`/`MaxFileSize` 32 MB, above the 25 MB KYB upload), downloads the first signature set, disables socket activation, starts `clamd` and waits for `zPING`. A host below 2 GB RAM or a failed first download is a warning: documents stay `PENDING` and the `kyb_scan_backlog` monitor check reports it.
 
-- `pg_trgm`;
-- `audit_records` with `seq_no` identity, UUID primary key, actor/action/entity fields, before/after JSON, `prev_hash`, `row_hash`;
-- entity, actor, BRIN and trigram GIN indexes;
-- `forbid_audit_mutation()` and `trg_audit_immutable` on UPDATE, DELETE and TRUNCATE;
-- least-privilege grants: `SELECT, INSERT` only for the audit writer, plus sequence usage and default privileges.
+### 3.7 Object storage vault
 
-The audit DDL is applied to the audit database. The `pg_hba` has the same `hostssl`-without-client-cert pattern as the core database.
+`--target object-storage` renders the vault plan: service account `pgobjstore`, `/var/lib/pg-object-storage` with `hot`, `cold`, `quarantine`, `tmp`, `.trash`, an `object-storage.env` with no secret (the KEK keyring is a `LoadCredential` file), and a `Type=notify` unit for `/opt/pg/current/bin/object-storage-daemon-rs serve`. mTLS material is delivered through `LoadCredential` and read from `/run/credentials/<unit>/`; the leaves never land inside the vault tree. The listener rule is owned by `pgctl firewall`; the object-storage plan refuses to apply when the 4095 rule is missing instead of writing a second ruleset. The root path must stay under `/var/lib/pg-object-storage/`, and a multi-core or separate-backup topology requires the tier.
 
-### 3.6 Log database
+### 3.8 MinIO and the backup daemon
 
-The log provisioner installs PostgreSQL on `LOG_DB_NODE` when `LOG_DB_MANAGE_VIA_SSH` is true and applies:
+`--target minio` installs a managed S3 store when `backup.s3_mode = "auto"` resolves to managed (endpoint on the backup host) or is explicitly `managed-minio`: a pinned MinIO release, `minio-user`, `backup.minio.data_dir`, `/etc/default/minio` (root user/secret from `backup.access_key`/`secret_key` credentials, not values), a unit, a health wait and the bucket (`SigV4 PUT`, 200/409). External S3 is verified, never touched. An HTTP endpoint needs `backup.s3_allow_insecure_http = true`; the daemon mTLS switch is independent and stays false in production.
 
-- `attempt_step_logs` with a `(id, created_at)` primary key, partitioned by `RANGE (created_at)`;
-- `http_access_logs` with a `(id, created_at)` primary key, partitioned by `RANGE (created_at)`;
-- attempt/created indexes and BRIN indexes;
-- `ensure_log_partitions(months_ahead, retention_months)`, which creates missing monthly partitions and drops partitions older than the retention cutoff;
-- initial partitions six months ahead;
-- `GRANT SELECT, INSERT` only for the log writer;
-- `/etc/cron.d/pg-log-partitions` at `15 1 * * *` calling `ensure_log_partitions(6, <LOG_RETENTION_MONTHS>)`.
+`--target backup-daemon` renders the daemon environment, the hardened unit (`pgbackup`, or `postgres` for co-located WAL-G), the launcher/drop-in, the S3 access/secret `LoadCredential` files, the schedules and the target checks. The runtime behaviour is `deploy.backup`.
 
-The retention function only drops partitions whose names match the monthly suffix pattern; it never drops the default partition or non-monthly tables. The log database `pg_hba` is restricted to core and backup sources and has no client-certificate requirement.
+### 3.9 Nginx and certbot
 
-### 3.7 Backup engine provisioner
+`--target nginx` renders six vhosts:
 
-`provisionBackupEngine()` installs:
+| Site | Portal | Ports | Upload | SSE |
+| :--- | :--- | :--- | ---: | :--- |
+| `admin-lan` | admin | 8443 | 25m | — |
+| `merchant-public` | merchant | 80 / 443 | 25m | `/api/v1/merchant/pos/screens/<id>/stream` |
+| `merchant-lan` | merchant | 8081 | 25m | same |
+| `checkout-public` | checkout | 80 / 443 | 10m | `/api/v1/pay/<t>/logs/<id>/status` |
+| `checkout-lan` | checkout | 8082 | 10m | same |
+| `fake-rails` | Fake Rails | 8444 | 25m | `/portal-api/transactions/stream` |
 
-- `barman` (not for pg-native), `zstd`, `lz4`, `brotli`, `xz-utils`, `rclone`, `curl`, `ca-certificates`, and the PostgreSQL 18 client AND server packages (`postgresServerPackages()`), because the daemon runs `pg_basebackup`, `pg_receivewal`, `pg_verifybackup`, `pg_combinebackup`, `pg_dump`, `pg_restore`, `pg_ctl`, `initdb` and `psql` even on a dedicated backup host; on a host that runs no managed PostgreSQL cluster the default `postgresql` service is disabled and masked;
-- WAL-G when `BACKUP_ENGINE_MODE=wal-g`: an already installed `wal-g` is reused; otherwise the pinned asset (`BACKUP_WALG_VERSION`, `BACKUP_WALG_ASSET`) is downloaded and verified against `BACKUP_WALG_SHA256` (fail closed when no checksum is supplied), then chmod +x;
-- the `pgbackup` system user and `/var/lib/pg-backup`, log and cert directories;
-- `/etc/pg-backup/backup.env` from `backupDaemonEnv()`;
-- `/etc/pg-backup/wal-g.env` for the core target;
-- the systemd unit and `/etc/cron.d/pg-backup`;
-- `/usr/local/bin/pg-backup-daemon-trigger` and `/usr/local/bin/pg-backup-restore-drill`;
-- Barman configuration and `.pgpass` in Barman mode;
-- target reachability checks.
+Every vhost sets modern TLS 1.2/1.3, HSTS, OCSP stapling on CA-signed certificates, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` and a per-portal `Content-Security-Policy`. The admin vhost stays LAN-only with an explicit CIDR allowlist and `deny all;`. `tls.mode = certbot` writes `pg-certbot-renew.service`/`.timer` with `systemctl reload nginx` on hosts that serve at least one ACME vhost; `custom` and `self-signed` skip certbot. A certificate the vhost references must exist; the plan fails closed otherwise.
 
-Archive configuration:
+### 3.10 Observability
 
-- WAL-G: writes `/etc/pg-backup/wal-g-core.env` on the primary and sets `archive_mode=on`, `archive_command` to `wal-g wal-push %p` with the core prefix, `restore_command` to `wal-g wal-fetch`, and `archive_timeout=60s`; the cluster is reloaded only if `postgresql.auto.conf` changed and restarted only if a setting is `pending_restart` (`archive_mode` off -> on on the first deploy).
-- Barman: sets `wal_level=replica`, `archive_mode=off`, creates the `barman` slot and uses `barman-wal-archive <backupIp> <server> %p` from `streaming_archiver=on`. It writes `/etc/barman.conf` with a server section using the replication user, a `slot_name`, and `backup_method=postgres`.
+`--target observability` (when `[observability].enabled`) installs Prometheus, Alertmanager, Grafana, `node_exporter` on every host, `postgres_exporter` beside the primary and an optional scrape target for an operator-provided `redis_exporter`. Prometheus scrapes the loopback `/metrics` listeners (`core-rs` on 9600, exporters on their ports) and loads the baseline money-path rules plus `[observability].alert_rules`; the stack is LAN-only and never public. Grafana's admin password is a `LoadCredential`.
 
-The same archive configuration is applied to the audit database when `AUDIT_DB_MANAGE_VIA_SSH` is true, with `archive_command` targeting the audit prefix/server.
+### 3.11 Fresh and update semantics
 
-The provisioner also runs `verifyBackupTargetCommands()`:
-
-- managed MinIO: `curl -fsS <BACKUP_PRIMARY_S3_ENDPOINT>/minio/health/live`; external S3 (R2/AWS/another host): any HTTP response from the endpoint (those services have no MinIO route), with an actionable error otherwise;
-- an SSH `true` to the secondary target when configured;
-- a non-empty encryption key check.
-
-The MinIO health check verifies the local S3-compatible endpoint without requiring an rclone remote configuration.
-
-### Object store provisioning and engine auto-selection (2026-11-04)
-
-Before verification, `ensureObjectStore()` runs on the backup host:
-
-- `BACKUP_S3_MODE` = `auto` (default) | `managed-minio` | `external`. `auto` resolves to `managed-minio` when the endpoint host is loopback, the backup node private IP or its SSH host, otherwise `external` (`resolveBackupS3Mode`).
-- `external`: never touched, only verified.
-- `managed-minio`: a healthy endpoint is left running; otherwise the engine installs `minio` (MinIO no longer publishes binaries and `dl.min.io` answers 410, so: an existing `minio` on the host, else `BACKUP_MINIO_BINARY_URL` (http(s):// or file://), else a source build with Go, `go install github.com/minio/minio@BACKUP_MINIO_VERSION`, several minutes; with none of these it fails with an actionable message), creates the `minio-user` account and `BACKUP_MINIO_DATA_DIR`, writes `/etc/default/minio` (0640 root:minio-user; root user/password = `BACKUP_PRIMARY_S3_ACCESS_KEY`/`SECRET_KEY`) and a `minio.service` unit, starts it, waits for health and creates the bucket from `BACKUP_PRIMARY_S3_BUCKET` (SigV4-signed `curl -X PUT`, HTTP 200/409 accepted; no `mc` needed). Install steps fail loudly: an earlier version continued past a failed download and started a unit with no binary. Loopback endpoints bind 127.0.0.1 only; others bind 0.0.0.0. Console port: `BACKUP_MINIO_CONSOLE_PORT`.
-- Config validation (managed only): access key ≥3 chars, secret ≥8, bucket `s3://dns-bucket[/prefix]`, an http endpoint requires `BACKUP_S3_ALLOW_INSECURE_HTTP=true` (independent of the daemon's `BACKUP_ALLOW_INSECURE_HTTP`), https endpoints are rejected (no TLS is provisioned; use `external`).
-- `BACKUP_ENGINE_MODE` defaults to `pg-native` and `auto` resolves to `pg-native` (ADR-0004): it works on the primary's host and on a dedicated backup host, needs no S3 and no external backup tool. Explicit `wal-g`/`barman` are unchanged; the rule forbidding `wal-g` on a separate host still applies to `wal-g` only.
-- pg-native cluster settings (`pgNativeArchiveSql`): `wal_level=replica`, `archive_mode=on`, `archive_command = curl --fail ... --cert /etc/pg-deploy/certs/wal-archive-client.crt ... --upload-file %p https://<backup>:<port>/v1/wal/<postgres_core|audit_db>/%f`, `archive_timeout=60s`, `summarize_wal=on`, `max_wal_senders`/`max_replication_slots` raised to 10 only when below 4, `RESET restore_command`, and the replication role (`replicationRoleSql`). The provisioner checks that the `postgres` OS user can read the WAL client key and fails the deploy otherwise. Managed clusters already carry a `hostssl replication` rule for the backup node; an externally managed PostgreSQL needs it added by hand.
-- `barmanStreamingSql(config, target)` creates `barman_audit` on a dedicated audit cluster (or on the core cluster when the audit database shares it), never a dangling slot on the primary.
-- `BACKUP_ENGINE_MODE=auto` and `BACKUP_S3_MODE` keys are validated at load; MinIO install order and failure behaviour are described above (and in `04-pipeline.md` §13).
-- The two-machine test matrix sets `BACKUP_S3_MODE=external` because it provisions its own object store.
-
-The systemd unit runs `bun run src/index.ts` as `postgres` (WAL-G co-located with the primary) or `pgbackup` (everything else), with no `SupplementaryGroups` (which stopped systemd with status 216/GROUP on a host without a `postgres` group), `HOME`/`BUN_INSTALL_CACHE_DIR` under `/var/lib/pg-backup`, `EnvironmentFile=/etc/pg-backup/backup.env`, `ProtectSystem=strict`, `PrivateTmp=true`, `NoNewPrivileges=true`, and `ReadWritePaths` for the backup, log, catalog, cert, scratch and pgpass directories.
+- `--mode fresh` creates packages, user, directories, cluster/replica data, roles, databases and units. On a host with existing data it does not silently overwrite; a replica is rebuilt only with `database.pg_replica_rebuild`.
+- `--mode update` converges: skip unchanged files, `reload` on a config change, `restart` only for restart-only settings, `pending_restart` or a down unit. The executor never restarts a healthy service for a byte-identical plan.
+- A failed step stops the host; the marker of the failed step stays absent so the next run retries it.
 
 ## 4. Contracts and invariants
 
-- PostgreSQL 18 is the only runtime database; `DB_ENGINE` is restricted to `postgresql`.
-- Application and replication roles use SCRAM passwords; replication slots are physical.
-- Replicas are initialized only when the data directory is empty.
-- Remote database connections use `hostssl` rules; loopback uses SCRAM without TLS.
-- The audit table is append-only at the trigger and grant level.
-- Log partitions are monthly; retention only affects matching monthly partitions.
-- Redis is bound to the private IP plus loopback and requires a password.
-- No storage provisioner writes database credentials to an edge host.
-- The journal partition cron is installed on the primary and must call an existing database function.
-- Backup archiving is configured on the primary/audit database, not on replicas.
+- PostgreSQL 18 is the only runtime database; no MySQL/MariaDB path exists.
+- Every remote database rule is `hostssl` with SCRAM and a client certificate by default.
+- The application role can DML but not DDL, `UPDATE`/`DELETE`/`TRUNCATE` on ledger/audit tables; the owner runs migrations/seeds only.
+- The session alias `pgw_session` exists whenever PgBouncer is enabled, and core refuses to boot without it.
+- The audit table is append-only at trigger and grant level; the log retention function drops only matching monthly partitions.
+- Redis is TLS-only, password/ACL protected, bound to private/loopback and configured with AOF + volatile-ttl.
+- The object-storage KEK is a credential, never an environment value; the vault path stays under `/var/lib/pg-object-storage/`.
+- No provisioner writes a database or KMS secret to an edge host.
+- Plans are pure, deterministic and secret-free; apply resolves secrets on the control host.
+- A managed component is restarted only for a restart-only change; otherwise reload or no-op.
 
 ## 5. Data / API / config / deployment surface
 
-### Key configuration
+### Targets
 
-| Area | Keys |
-| :--- | :--- |
-| PostgreSQL | `PG_MANAGE_VIA_SSH`, `PG_VERSION`, `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `PG_SSH_*`, `PG_DB_*`, `PG_REPLICATION_*`, `PG_DATA_DIR`, `PG_AUDIT_DATA_DIR` |
-| PgBouncer | `PGBOUNCER_ENABLED`, `PGBOUNCER_PORT`, `PGBOUNCER_DEFAULT_POOL_SIZE`, `PGBOUNCER_MAX_CLIENT_CONN`, `PGBOUNCER_MAX_PREPARED_STATEMENTS` |
-| Redis | `REDIS_MANAGE_VIA_SSH`, `REDIS_NODES`, `REDIS_SSH_*`, `REDIS_PASSWORD`, `REDIS_MAXMEMORY`, `REDIS_URL` |
-| Audit | `AUDIT_DB_MANAGE_VIA_SSH`, `AUDIT_DB_NODE`, `AUDIT_DB_SSH_*`, `AUDIT_DB_NAME`, `AUDIT_DB_USER`, `AUDIT_DB_PASSWORD` |
-| Log | `LOG_DB_MANAGE_VIA_SSH`, `LOG_DB_NODE`, `LOG_DB_SSH_*`, `LOG_DB_NAME`, `LOG_DB_USER`, `LOG_DB_PASSWORD`, `LOG_RETENTION_MONTHS` |
-| Backup | `BACKUP_ENABLED`, `BACKUP_NODE`, `BACKUP_ENGINE_MODE` (`pg-native` default / `wal-g` / `barman` / `auto` = `pg-native`), `BACKUP_PRIMARY_S3_*`, `BACKUP_S3_MODE`, `BACKUP_MINIO_*`, `BACKUP_CORE_S3_PREFIX`, `BACKUP_AUDIT_S3_PREFIX`, `BACKUP_SECONDARY_SSH_TARGET`, `BACKUP_FULL_CRON`, `BACKUP_DELTA_CRON`, `BACKUP_DRILL_CRON`, retention/alert keys, `BACKUP_WALG_BIN`, `BACKUP_BARMAN_BIN`, `BACKUP_BARMAN_CLOUD_BIN` |
+| `--target` | Components | Host role |
+| :--- | :--- | :--- |
+| `postgres` | PostgreSQL 18 primary/replicas, or Patroni + etcd | `pg-primary`, `pg-replica` |
+| `pgbouncer` | PgBouncer transaction/session pooler | `pgbouncer` (or the primary) |
+| `redis` | Redis/Valkey, optional Sentinel | `redis` (or core) |
+| `audit-log` | Audit and operational-log databases | `audit-db`, `log-db` |
+| `clamav` | Managed `clamd` beside core | core hosts |
+| `object-storage` | Shared vault daemon | `object-storage` |
+| `minio` | Managed S3 store | backup host |
+| `backup-daemon` | Backup and PITR daemon | `backup` |
+| `nginx` | Portal vhosts and certbot units | edge hosts |
+| `observability` | Prometheus/Alertmanager/Grafana/exporters | `[observability].host` |
+| `all` | Prints every plan (plan-only) | — |
+
+### Commands
+
+```bash
+pgctl provision plan --file pgctl.toml --target postgres [--mode fresh|update] [--out plan.json]
+pgctl provision apply --file pgctl.toml --target postgres --secrets secrets.env
+pgctl provision plan --file pgctl.toml --target all --out all-plans.json
+pgctl db switchover --file pgctl.toml --candidate db-2 [--execute]
+pgctl db failover --file pgctl.toml --candidate db-3 [--execute]
+```
+
+`--target all` is plan-only; apply one target at a time. `--mode` defaults to `update`.
+
+### Configuration
+
+- `[database]` (mode, host, port, roles/passwords, PgBouncer, TLS, `pg_*` tuning), `[redis]`, `[audit_database]`, `[log_database]`, `[object_storage]`, `[backup]`, `[services.*]`, `[tls]`, `[observability]`.
+- `[storage.*]` overrides: `postgres` (`version`, `ram_gb`, `io_method`, `synchronous_commit`, `sync_standbys`, `max_connections`, `work_mem_mb`, `max_replication_slots`, `max_wal_senders`, `ha`, `tls`, `client_cert`, `replica_rebuild`, `roles`), `pgbouncer`, `patroni` (`scope`, `namespace`, ports), `redis` (`engine`, `acl`, `maxmemory`, `ha`), `audit`, `log`, `clamav` (`mode`, `address`, `stream_max_size`).
 
 ### Generated files
 
-- `/etc/postgresql/<version>/<cluster>/conf.d/zz-pg-switch.conf`
-- `/etc/postgresql/<version>/main/pg_hba.conf`
-- `/etc/pgbouncer/pgbouncer.ini`, `/etc/pgbouncer/userlist.txt`
-- `/etc/redis/redis.conf`, `/etc/redis/redis.conf.d/zz-pg-switch.conf`
-- `/etc/pg-backup/backup.env`, `/etc/pg-backup/wal-g.env`, `/etc/pg-backup/wal-g-core.env`, `/etc/pg-backup/wal-g-audit.env`
-- `/etc/systemd/system/pg-backup-daemon.service`
-- `/etc/barman.conf` and the Barman `.pgpass`
-- `/etc/cron.d/pg-backup`, `/etc/cron.d/pg-log-partitions`, `/etc/cron.d/pg-journal-partitions`
-- `/usr/local/bin/pg-backup-daemon-trigger`, `/usr/local/bin/pg-backup-restore-drill`
-- `/etc/pg-deploy/certs/` (storage certificates, currently not consumed)
+- `/etc/postgresql/18/<cluster>/conf.d/zz-pg-switch.conf`, `pg_hba.conf`, `tls/{server.crt,server.key,ca.crt,ca-chain.crt,crl.pem}`
+- `/etc/pgbouncer/pgbouncer.ini`, `/etc/pgbouncer/userlist.txt`, `/etc/systemd/system/pgbouncer.service.d/zz-pg-switch.conf`
+- `/etc/redis/redis.conf` and its drop-ins, `/etc/redis/tls/*`
+- `/etc/clamav/clamd.conf`
+- `/etc/pg-object-storage/object-storage.env`, `pg-object-storage-daemon.service`
+- `/etc/pg/minio/*`, `/etc/default/minio`
+- `/etc/pg-backup/backup.env`, `/etc/systemd/system/pg-backup-daemon.service`
+- `/etc/nginx/conf.d/pg-*.conf`, `/etc/systemd/system/pg-certbot-renew.{service,timer}`
+- `/etc/prometheus/**`, `/etc/alertmanager/**`, `/etc/grafana/**`, the exporter units
+- `/etc/cron.d/pg-journal-partitions`, `/etc/cron.d/pg-log-partitions`
 
 ## 6. Operational usage
 
 ```bash
-# Provision only the storage tier
-./deploy/deploy.sh --only=pg,redis,audit-db,log-db,backup
+# PostgreSQL only, preview then converge
+pgctl provision plan --file pgctl.toml --target postgres --out /tmp/pg-plan.json
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target postgres
 
-# Or the aggregate
-./deploy/deploy.sh --only=storage
+# Inspect the cluster
+ssh db-1 'sudo -u postgres psql -c "select * from pg_replication_slots"'
+ssh db-1 'sudo -u postgres psql -c "select application_name,state,sync_state from pg_stat_replication"'
+ssh db-1 'sudo systemctl status pgbouncer'
+ssh db-1 'sudo -u postgres psql -h 127.0.0.1 -p 6432 -U <app> -d <db> -c "select 1"'
 
-# Inspect the primary
-ssh <pg-primary>
-sudo -u postgres psql -c 'select * from pg_replication_slots'
-sudo -u postgres psql -c 'select application_name, state, sync_state from pg_stat_replication'
+# Redis TLS
+redis-cli --tls --cacert ca.crt --cert redis-client.crt --key redis-client.key -h <ip> -p 6379 PING
 
-# Inspect PgBouncer
-sudo systemctl status pgbouncer
-sudo -u postgres psql -h 127.0.0.1 -p 6432 -U <user> -d <db> -c 'select 1'
-
-# Inspect Redis
-REDISCLI_AUTH='<password>' redis-cli -h <privateIp> -p <port> PING
-
-# Inspect backup daemon
+# Backup daemon
 sudo systemctl status pg-backup-daemon
 sudo journalctl -u pg-backup-daemon --since '1 hour ago'
 ```
 
-If PgBouncer is enabled, add a `[databases]` section to `pgbouncer.ini` and reload (or, if a restart-only setting changed, restart) it before declaring the pooler usable.
+A `--mode update` run that reports every step as skipped means the host already matches the plan. If PgBouncer was reloaded but the session alias is not yet served, the provisioner restarts it once and retries; a repeated failure points at the client certificate or the alias definition.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- PostgreSQL 18 installation and tuning.
-- Application/replication roles, physical slots and `pg_basebackup -R` replicas.
-- SCRAM `pg_hba` with `hostssl` for remote sources.
-- PgBouncer installation and transaction-mode settings.
-- Redis private bind, password, RDB snapshot and memory policy.
-- Audit hash-chain table, immutability trigger and append-only grants.
-- Log tables, monthly partitions, retention function and cron.
-- WAL-G/Barman installation, archive/restore commands, daemon environment/unit, backups schedule and target checks.
-- Journal and log partition cron entries.
-- Storage health probes.
+- PostgreSQL 18 install, tuning, TLS, `hostssl`-only HBA, roles, slots, replicas, journal cron.
+- PgBouncer transaction pool, session alias, TLS on both legs, login verification.
+- Redis TLS-only listener, ACL users, AOF, volatile-ttl, optional Sentinel.
+- Audit/log databases with append-only grants, monthly partitions, retention cron.
+- Managed ClamAV, object-storage vault, managed MinIO and the backup daemon unit/env.
+- Nginx vhosts with security headers and certbot units; observability stack.
+- Convergence markers, credential upload and fail-closed verification.
 
 ### Partial
 
-- TLS is required for remote PostgreSQL connections by `hostssl`, but the provisioner does not configure the server certificate or a client-certificate requirement.
-- PgBouncer is installed but has no `[databases]` mapping.
-- Backup target verification depends on the MinIO endpoint and the secondary SSH target being reachable.
-- WAL-G installation is unpinned.
+- Patroni/etcd is plan- and unit-tested, no live three-node run.
+- External databases/caches are verified, not managed.
+- `[storage.*]` overrides are loaded only by `pgctl provision`; `pgctl config validate`/`plan` reject that document shape.
 
 ### Missing / deferred
 
-- Storage mTLS end to end (`ssl=on` with internal certs, `clientcert=verify-full`, Redis TLS, PgBouncer client TLS).
-- Automatic failover or promotion of a replica.
-- Backup restoration from the pre-migration dump.
-- A PostgreSQL client package in the default bootstrap for `pg_dump`.
-- `ensure_journal_line_partitions` creation in the deploy path (it assumes the core migration has run).
+- Automatic failover outside Patroni.
+- A managed Redis provider beyond Redis/Valkey + Sentinel.
+- A managed S3 provider other than MinIO.
+- Storage plan coverage of an operator-managed object store's lifecycle.
 
-### Known bugs / risks
+### Known risks
 
-- Enabling PgBouncer points core at `:6432`, but the generated PgBouncer has no database route. This can make the deployed core unable to connect.
-- The WAL-G binary URL is a moving `latest` Ubuntu 20.04 artifact; it is not checksum-verified and may not match the host distribution.
-- `server_tls_sslmode=require` encrypts but does not verify the PostgreSQL server certificate.
-- The Redis password is written into the config file and into `redis://` URLs in generated environments; protect those files.
-- The audit/log `pg_hba` uses `hostssl` but the provisioner does not set SSL files, so the effective TLS depends on distribution defaults.
-- The log retention function is destructive; a bad `LOG_RETENTION_MONTHS` can drop recent partitions.
-- `listen_addresses='*'` with UFW-only protection means a firewall misconfiguration exposes the database ports.
-- The backup provisioner restarts PostgreSQL only when `archive_mode` (or another postmaster setting) actually changes; that first restart can still fail and leave the cluster stopped.
+- A production PgBouncer with `client_tls_sslmode = verify-full` needs the client leaf installed before the first apply; a missing leaf makes login verification fail and stops the run.
+- `listen_addresses` on the private address relies on the firewall and HBA; a misconfigured allowlist can expose 5432.
+- The log retention function is destructive by design; a wrong `retention_months` drops recent partitions.
+- `--mode fresh` on a host with an existing but unmanaged cluster does not adopt it; it plans a new cluster and may collide on the port.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/provisioners.test.ts test/exhaustive-deploy-matrix.test.ts test/healthVerifierScale.test.ts test/configScale.test.ts
+cd backend-rs
+cargo test -p pg-deploy-plan
+cargo test -p pgctl --lib provision
 ```
 
-Covered:
+Covered: PostgreSQL tuning/HBA/TLS rendering, role and replica SQL, slot naming, transactional convergence, PgBouncer ini/userlist/session alias, Redis TLS/ACL/AOF, audit/log DDL and partition cron, ClamAV plan modes, object-storage, MinIO, backup-daemon, Nginx and observability plans, credential resolution and upload, idempotency checks and executor failure handling.
 
-- PostgreSQL tuning and `pg_hba` snippets;
-- application/replication roles, slots and `pg_basebackup -R`;
-- PgBouncer settings;
-- Redis config and firewall commands;
-- audit/log DDL and partition statements;
-- backup daemon env/unit/cron/scripts;
-- WAL-G/Barman command builders;
-- health probe aggregation.
-
-Not covered:
-
-- a real PostgreSQL 18 install or replica streaming;
-- a real PgBouncer connection with the generated config;
-- TLS/mTLS database connections;
-- a live WAL-G/Barman backup or restore;
-- MinIO health and secondary-target reachability.
+Not covered: a real PostgreSQL install/replica stream, a live Patroni/etcd cluster, real MinIO/S3, a live `clamd` signature download, or a multi-host apply in CI.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 4, DDL.
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.3, provisioners.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 9, storage and backup.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall.
+- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 4 and 6.3.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6 and 9.
+- `design/14-rust-port/04_database_v2.md`, `07_deploy_engine_v2.md`.
 
 ### Code paths
 
-- `deploy/provisioners/postgres18Provisioner.ts`
-- `deploy/provisioners/redisProvisioner.ts`
-- `deploy/provisioners/clamavProvisioner.ts`
-- `deploy/provisioners/auditAndLogDbProvisioner.ts`
-- `deploy/provisioners/backupEngineProvisioner.ts`
-- `deploy/lib/hostPlanner.ts`: storage env, URLs and node plans.
-- `deploy/lib/healthVerifier.ts`: probes.
-- `deploy/backup-daemon/src/config.ts`: daemon env contract.
+- `backend-rs/crates/pg-deploy-plan/src/storage/**`: every storage target.
+- `backend-rs/crates/pg-deploy-plan/src/{object_storage,minio,backup_daemon,nginx,observability}.rs`: service tiers.
+- `backend-rs/bins/pgctl/src/{commands_provision.rs,provision_exec.rs,credential_upload.rs}`: plan/apply, secret resolution, upload.
+- `backend-rs/crates/pg-deploy-config/src/model.rs`: the configuration fields.
 
 ### Generated appendices
 
@@ -1939,697 +1626,543 @@ Not covered:
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Multi-cluster and audit-trigger additions (2026-11-03)
-
-- `pgClusterFor()` maps port 5432 to the Debian `main` cluster and every other role to an independent cluster (`replica_<nodeId>`, `audit`, `log`) with its own data directory, config directory, HBA and `postgresql@18-<cluster>` unit.
-- Replica initialization creates the cluster first, stops it, replaces the empty data directory with `pg_basebackup -R`, then starts the cluster.
-- PgBouncer is provisioned once per host and now has a `[databases]` mapping to the local PostgreSQL port.
-- The audit DDL installs `pgcrypto`, the `compute_audit_chain_hash_trg` BEFORE INSERT trigger with `pg_advisory_xact_lock(994001)`, and `verify_audit_chain()` for the multi-machine matrix audit gate (`testing.multi-machine-matrix`). The trigger derives `seq_no` from the previous row under the advisory lock (2026-11-04 fix): the earlier `NEW.seq_no := nextval(...)` ran after the identity default had already consumed a value, so every insert burned two numbers and `seq_no` had gaps, which defeats gap-based deletion detection. `seq_no` is now gap-free.
-- `backupDaemonEnv()` derives `PG_DATA_DIR` and `PG_AUDIT_DATA_DIR` from the real cluster names.
-
-## 12. Cluster-aware cron and port fixes (2026-11-03)
-
-- Journal partition cron uses the primary cluster port (`psql -p <port>`), not the default 5432.
-- Log partition cron uses the log cluster port (`psql -p <port>`), so a log cluster on 5435 is maintained instead of accidentally touching the main cluster.
-- Postgres bootstrap reconciles database/object ownership to `PG_DB_USER` (see `04-pipeline.md` §13).
-- Backup target verification checks the MinIO health endpoint instead of an unconfigured rclone remote.
-
-## 13. PgBouncer config ownership fix (2026-11-04)
-
-- PgBouncer config ownership is derived from the installed systemd unit instead of assuming a `pgbouncer` user exists.
-- The ownership command resolves `systemctl show -p User --value pgbouncer`, falls back to the `pgbouncer` account, then to `postgres`, and enforces `0640` on `pgbouncer.ini` plus `0600` on `userlist.txt`.
-- Fixes Ubuntu hosts where `pgbouncer.service` runs as `User=postgres`; the previous `chown pgbouncer:pgbouncer ... || true` silently failed and left the config unreadable.
-
-## 14. Redis single-machine and sandbox fixes (2026-11-04)
-
-- `bind` addresses are deduplicated. A loopback-only node (`REDIS_NODES="...:127.0.0.1:6379"`) previously rendered `bind 127.0.0.1 127.0.0.1`; Redis bound the first socket and aborted on the duplicate with `Address already in use`.
-- The provisioner writes `redis-server.service.d/zz-pg-switch.conf` and `valkey.service.d/zz-pg-switch.conf` with `ReadWritePaths=/var/lib/pg-redis`. Debian's unit uses `ProtectSystem=strict` and otherwise makes the configured `dir` read-only, so RDB saves failed with `Read-only file system`.
-- The restart/health step runs `systemctl daemon-reload`, targets the configured node port, and authenticates the `PING` with `REDISCLI_AUTH` instead of an unauthenticated `redis-cli PING`.
-- Before restarting, the step disables save-on-shutdown on the currently running instance (`CONFIG SET save ""`). A sandboxed instance with a read-only dir otherwise refuses to exit when its shutdown save fails, which hangs `systemctl` because Debian's unit sets `TimeoutStopSec=0`; the newly written config restores `save 3600 1`.
-
-## 15. PostgreSQL/pooler readiness (2026-11-04)
-
-- `applyPostgresCluster()` waits for `pg_isready` on the cluster port after every start/reload/restart.
-- `provisionBackupEngine()` waits after an archive-config restart, re-applies PgBouncer (restart) only if a PostgreSQL cluster actually restarted, and waits for PgBouncer on `PGBOUNCER_PORT`. The audit target can share the primary cluster, so its restart could otherwise leave PgBouncer caching `the database system is shutting down (server_login_retry)` when the core release runs migrations through `:6432`.
-- These waits prevent the core migration step from racing a PostgreSQL restart on single-machine and co-located audit deployments.
-
-## 16. Convergence instead of restarts (2026-11-05)
-
-**Problem (measured):** a no-op `--update` storage deploy took 4m53s. PgBouncer 1.26 handles `SIGTERM` as "wait for all clients to disconnect"; core-back keeps pooled client connections open, so `systemctl restart pgbouncer` waited out systemd's 90 s `TimeoutStopSec` and then `SIGKILL`ed it. The deploy restarted PgBouncer three times per run (PostgreSQL provisioner, then the backup provisioner twice), PostgreSQL up to three times, Redis (flushing the L2 cache and velocity counters) and the backup daemon (possibly mid-backup), all unconditionally.
-
-**Design (`deploy/lib/converge.ts`, pure script builders; applied by the provisioners):**
-
-- `SshRunner.writeRemoteFile()` returns whether the bytes changed (remote `cmp -s`, then `install`/atomic `mv`; the mode is re-asserted when unchanged). A runner that returns nothing (test fakes) counts as "changed".
-- PostgreSQL (`applyPostgresCluster`): inactive -> `systemctl reset-failed` then `enable --now` (a failed boot leaves the unit in `start-limit-hit`, where a plain start is refused with "start request repeated too quickly"); `--force-restart` -> restart; config/hba/auto.conf changed -> `systemctl reload`, wait for `pg_conf_load_time()` to move, then restart **only if** `count(*) FROM pg_settings WHERE pending_restart` is non-zero; else nothing. Always waits for `pg_isready`. The cluster is now applied before the bootstrap SQL runs (the SQL needs a running server and uses `-p <cluster port>`).
-- PgBouncer (`applyPgbouncer`): writes `pgbouncer.ini`, `userlist.txt`, the drop-in and a restart signature. The drop-in `/etc/systemd/system/pgbouncer.service.d/zz-pg-switch.conf` sets `KillSignal=SIGINT` (safe shutdown, exits in ~0.1 s with idle clients attached; verified against SIGTERM, which never exits) and `TimeoutStopSec=15s`. Down -> start; PostgreSQL restarted in this run, the restart signature (`listen_addr`, `listen_port`, `unix_socket_*`, `so_reuseport`, `pidfile`, `logfile`) changed, or `--force-restart` -> restart; any other ini/userlist change -> `reload`; else nothing.
-- Redis/Valkey: the installed unit is detected from real unit files (`redis-server`, `redis`, `valkey`; a drop-in-only stub does not count). Only that flavour's config files and drop-in decide the restart, which still runs `CONFIG SET save ""` first.
-- Backup daemon (`deployBackupDaemon`): rsync reports changes (`--itemize-changes`); the unit is started if down and restarted only if the source, `backup.env`, the unit or the archive environment changed. Ownership of the source tree is handed to the deploy user and back without touching `node_modules`.
-- Packages: `ensurePackagesScript` installs only what is missing (`dpkg-query` / `pacman -Qq`); `apt-get update` runs only when something is missing; `pacman -Sy <pkg>` (an unsupported partial upgrade) is never used (also removed from `bootstrapPackagesCommand`); the pinned barman `pip install` is skipped when the version already matches.
-- Audit/log databases whose node is the primary's own cluster (`isSameCluster`: same SSH host and service port) no longer rewrite that cluster's `postgresql.conf`/`pg_hba.conf` (the primary's source list is a superset; the two provisioners used to flip-flop the file and reload twice). Likewise the backup provisioner no longer re-points the shared cluster's `archive_command` at the `audit_db` prefix after setting the `postgres_core` one: before this change a co-located deploy left the cluster archiving WAL to `<bucket>/audit_db` and changed `archive_command` twice per run. The core target now owns the stream.
-- Pooler login verification (`poolerLoginScript`): after PgBouncer is applied, the PostgreSQL provisioner proves a real login and `SELECT 1` through `:<PGBOUNCER_PORT>` (up to 45 s, private 0600 PGPASSFILE). PgBouncer caches a failed server login for `server_login_retry` (15 s), so after a database is dropped and recreated (fresh seed, restore) it answers `database "x" does not exist` and an immediately following `prisma migrate deploy` fails; the old unconditional restart hid this. Found by the destructive stress scenario.
-- Latent bugs fixed on the way: the generated Arch/custom-cluster unit had `ExecReload=/bin/kill -HUP ` (the unquoted heredoc expanded `$MAINPID` to nothing, so `systemctl reload` could not work) and no `KillSignal`; replica clusters now get their config applied (they were only started); a bootstrap `psql` ran without `-p`, so a non-5432 primary would have bootstrapped the wrong cluster.
-
-**Result on the dev box (live, same stack):** first run after the change 6.9 s (one deliberate, fast PgBouncer restart to install the drop-in), every later no-op storage run 5.1-5.4 s with every service `unchanged`; full no-op update 23 s, of which 11 s is the core release. See `testing.deploy-stress` for the repeatable proof.
-
-## 17. Direct PostgreSQL URLs must use TLS (audit-logs 500, 2026-11-05)
-
-**Symptom:** `GET /api/v1/admin/audit-logs` returned 500 on the admin portal while `/audit-logs/summary` returned 200. Core's audit store failed with `no pg_hba.conf entry for host "127.0.0.1", user "gw_audit_user", database "pg_audit_db", no encryption`.
-
-**Root cause (pre-existing, not an environment problem):** commit `167aec5` (GAP-022) made `pgHbaSnippet()` emit only `hostssl` rules, but `hostPlanner` still generated `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL` and `DATABASE_REPLICA_URLS` without a TLS parameter. Core's audit/log pools are plain `pg.Pool({ connectionString })`, so as soon as a deploy applied the new `pg_hba.conf` every direct connection was rejected: the audit-log list/export/detail reads, and the audit and log writers behind the same pools. Only the PgBouncer-fronted `DATABASE_URL` kept working (PgBouncer's client side is plain; it speaks TLS to PostgreSQL itself). No test tied the generated URLs to the generated `pg_hba`.
-
-**Fix:** `directTlsQuery()` in `hostPlanner.ts` appends `?sslmode=no-verify` to those three URLs when the deploy manages the target (`PG_MANAGE_VIA_SSH`, `AUDIT_DB_MANAGE_VIA_SSH`, `LOG_DB_MANAGE_VIA_SSH`). `no-verify` is the mode node-postgres (`pg-connection-string` 2.x) maps to `ssl: { rejectUnauthorized: false }`: encrypted, certificate not verified, which is exactly the documented posture of the self-signed per-cluster certificate; `require` would reject that certificate. Externally managed databases keep the operator's URL. Regression tests (`deploy/test/converge.test.ts`) assert that the generated `pg_hba` has no non-TLS rule, that all three URLs carry the parameter for managed clusters and not for external ones, and that the parameter parses to `rejectUnauthorized: false`.
-
-**Still open:** `DATABASE_URL` when `PGBOUNCER_ENABLED=false` goes straight to PostgreSQL without TLS and would be rejected the same way; it cannot simply take `sslmode=no-verify` because Prisma's schema engine does not understand that value. Verifying server certificates (`verify-full` with a CA-signed server certificate) remains GAP-022.
-
-## Security hardening (2026-11-05)
-
-- **Quoting.** Provisioners (postgres18, auditAndLogDb, backupEngine) use `deploy/lib/quoting.ts`: SQL literals are escaped, DO blocks use collision-free dollar tags, and `pgbouncer.ini`, `userlist` and `.pgpass` are escaped. `backup.env` and `wal-g.env` are rendered `KEY='value'` (a single quote in a value is rejected).
-- **Credentials.** `pg_basebackup` uses `PGPASSFILE`, never `PGPASSWORD`. Bootstrap/audit/log/archive SQL lives in a private 0700 postgres-owned directory, mode 0600, removed by trap/finally.
-- **WAL-G.** `restore_command` is a valid `postgresql.conf` literal (inner quotes doubled). The daemon settings `WALG_ENV_FILE`/`WALG_ENV_FILE_AUDIT` keep S3/encryption secrets out of that line; the provisioner writes `/etc/pg-backup/wal-g-core.env` and `/etc/pg-backup/wal-g-audit.env` (0640 root:postgres), so the audit restore uses the audit prefix instead of the core prefix. WAL-G is pinned (`BACKUP_WALG_VERSION=3.0.9`, `BACKUP_WALG_ASSET`) and sha256-verified fail-closed when it must be downloaded; barman is pinned (`BACKUP_BARMAN_VERSION=3.10.1`).
-- **Mirror and restore.** The off-site mirror uses `rclone copy`/`rsync` without `--delete` unless `BACKUP_SECONDARY_MIRROR_DELETE=true`. The scratch restore cluster starts with `-c archive_mode=off`.
-- **PostgreSQL.** `listen_addresses = 127.0.0.1,<private IP>`, de-duplicated (`postgresListenAddresses`) so a single-host install where the private IP is `127.0.0.1` emits one entry; memory settings derive from optional `PG_RAM_GB` (unset keeps 8GB/24GB/1GB); `PG_IO_METHOD` defaults to `worker` (io_uring is opt-in); an existing standby (PG_VERSION and `standby.signal` present) is not rebuilt unless `PG_REPLICA_REBUILD=true`.
-- **Still open.** Real SHA256 values for WAL-G/bun/barman must be supplied by the operator (GAP-023). GAP-022 and GAP-028 are resolved (see the gap resolutions below).
-
-## Gap resolutions (2026-11-05)
-
-- **PostgreSQL TLS and hostssl-only (GAP-022, RESOLVED).** `postgresTlsSnippet` appends `ssl = on`, `ssl_cert_file`/`ssl_key_file` under `<cluster hba dir>/tls`, `ssl_min_protocol_version = 'TLSv1.2'` and `password_encryption = 'scram-sha-256'` to each cluster's configuration. `pgTlsCommands` idempotently creates a self-signed RSA-4096 certificate (825 days, 0600 key owned by `postgres`) on the primary and replicas unless an operator already installed one. `pgHbaSnippet` now emits only `hostssl` rules (loopback `127.0.0.1/32` and `::1/128`, every allowed source for data and replication); the plain `host` rules were removed. Replica `pg_basebackup` runs with `PGSSLMODE=require` and PgBouncer uses `server_tls_sslmode = require`.
-- **Backup daemon user (GAP-022, corrected 2026-11-06; refined 2026-11-06).** `backupDaemonUser()` returns `postgres` only for WAL-G co-located with the primary (`isBackupColocatedWithPrimary`) and `pgbackup` otherwise; the earlier statement below that it returns `postgres` in WAL-G mode regardless of host is superseded. Original: `backupDaemonUser()` returns `postgres` in WAL-G mode (base backups read PGDATA and use peer auth, so a dedicated account cannot work) and `pgbackup` in Barman mode; the unit also sets `PrivateTmp=true` so the mTLS front can create its socket. Verified live: the daemon answers mTLS only (no client certificate and plain HTTP are refused) and a full WAL-G backup reaches MinIO. In Barman mode the provisioner runs the daemon systemd unit as `User=pgbackup`/`Group=pgbackup` with `SupplementaryGroups=postgres`, adds `postgres` to the `pgbackup` group, and owns `/var/lib/pg-backup`, the daemon certificate directory, the log directory, the barman state directory, `BACKUP_PGPASSFILE` and `/etc/pg-backup/wal-g.env` (`root:pgbackup`, 0640) accordingly.
-- **Replica pgpass over stdin (GAP-028, RESOLVED).** `replicaPgpassContent` renders the replication `.pgpass` line and `provisionPostgres18` streams it to `/var/lib/postgresql/.pgpass` (0600) with the remote-file writer; the replication password no longer appears in any command argv. `replicaCommands` only checks and `chown`/`chmod`s the file.
-- **UTC (GAP-030).** The cluster configuration also sets `timezone = 'UTC'` and `log_timezone = 'UTC'` (the engine pins its own sessions, see `core.storage`).
-- **Still open.** GAP-023: real SHA256 values for WAL-G, bun and barman (`BACKUP_WALG_SHA256`, `BUN_SHA256`) must be supplied by the operator for each release.
-
-## 18. PostgreSQL did not survive a reboot on a single Arch/Garuda host (2026-11-06)
-
-**Symptom:** every database-backed command failed with `Transaction API error: Unable to start a transaction in the given time` (Prisma `$transaction` maxWait) while PgBouncer logged `client_login_timeout (server down)`. `systemctl status postgresql@18-*` showed `start-limit-hit`.
-
-**Root cause (two generated-config defects, both only on the Arch/custom-cluster path):**
-
-1. On a single-host deploy `DB_PRIVATE_IP` is `127.0.0.1`, and `postgresMainConfigSnippet` rendered `listen_addresses = '127.0.0.1,127.0.0.1'`. PostgreSQL binds the first entry, then fails the duplicate with `could not bind IPv4 address "127.0.0.1": Address already in use` and exits.
-2. The generated `postgresql@18-<cluster>.service` had no `RuntimeDirectory`, and `/run` is a tmpfs, so after every reboot `/run/postgresql` did not exist and the postmaster died with `could not create lock file "/run/postgresql/.s.PGSQL.<port>.lock"`. `ensureClusterScript` only created the directory during bootstrap. The start limit then left the unit refusing further starts.
-
-**Fix:** `postgresListenAddresses()` de-duplicates loopback + private IP (`127.0.0.1` stays a single entry); the generated unit sets `RuntimeDirectory=postgresql` and `RuntimeDirectoryMode=2775`, so systemd recreates the socket directory before every start; and `postgresApplyScript` runs `systemctl reset-failed "$unit"` before starting an inactive cluster so a start-limit from an earlier boot cannot block recovery.
-
-**Verified live:** `./deploy/deploy.sh --update --skip-build --only=storage` brought the primary cluster, Redis and PgBouncer back (`Verification OK`); `/etc/postgresql/18/main/postgresql.conf` then had `listen_addresses = '127.0.0.1'`, the unit had `RuntimeDirectory=postgresql`, and `create-dev-users` completed against the pooler.
-
-## Backup engine reliability (2026-11-06)
-
-- **`pg-native` engine wiring.** `backupDaemonEnv()` emits `BACKUP_LOCAL_REPO_DIR` (pg-native), `BACKUP_WAL_CLIENT_CNS`, `PG_AUDIT_HOST` (only for a dedicated audit cluster), `PG_AUDIT_USER/_PASSWORD`, `PG_LOG_DB_NAME`, `PG_REPLICATION_USER/_PASSWORD`, `PG_REPLICATION_SLOT=pg_backup_core` and `PG_SSLMODE=require`; S3 prefixes are empty when no S3 is configured. S3 (`ensureObjectStore`, `verifyBackupTargetCommands`) is skipped when `BACKUP_PRIMARY_S3_ENDPOINT` is empty in pg-native mode, which is the air-gapped LAN setup.
-- **Certificate and ownership fixes.** `uploadStorageCertificates()` chowns the daemon certificate directory to the daemon user (0750 dir, 0640 certs, 0600 keys) and `deployBackupDaemon()` uses `backupDaemonUser()` for ownership and `bun install` (run with `HOME` and `BUN_INSTALL_CACHE_DIR`), then waits up to 10 s for the unit to stay active; on failure it prints `journalctl -u pg-backup-daemon -n 40` and exits 1. Ownership under `/var/lib/pg-backup` is fixed with `find ... ! -user/-group` so a multi-terabyte local repository is not re-chowned on every deploy.
-- **Lab.** `LAB_BACKUP_MODE=pg-native` selects the engine in the multi-machine lab; `BACKUP_WALG_SHA256` is only set when `LAB_WALG_SHA256` is (an all-zero checksum could never verify and aborted the install).
-- **Reserved role names (fixed).** `AUDIT_DB_USER`/`LOG_DB_USER` used to default to `pg_audit_writer`/`pg_log_writer`; PostgreSQL reserves the `pg_` prefix, so `CREATE ROLE` always failed for a deployment relying on the defaults. The defaults are now `gw_audit_writer`/`gw_log_writer` and a `pg_`-prefixed value is rejected at config load.
-- **More reserved defaults (found by the two-host lab).** `PG_DB_USER` and `PG_REPLICATION_USER` also defaulted to `pg_core_user`/`pg_replicator`; they are now `gw_core_user`/`gw_replicator` and all role settings (`DB_USER`, `PG_DB_USER`, `PG_REPLICATION_USER`, `AUDIT_DB_USER`, `LOG_DB_USER`) reject a `pg_` prefix.
-- **Bun for the service user.** `bunInstallCommand` installs a REAL `/usr/local/bin/bun` (temp file + `mv`, so a running daemon is not hit by "text file busy") and converts an existing symlink, because a symlink into `/home/<user>/.bun` cannot be executed by the unprivileged daemon user.
-- **Cron drill fallback.** `pg-backup-restore-drill` now asks the daemon for a drill for every engine (the root shell script that restored without WAL replay is removed).
-
-## PgBouncer session alias for leader election (2026-11-07)
-
-- The generated `[databases]` section now contains `pgw_session`, an alias to the same database with `pool_mode=session` and `pool_size=max(8, 2 × CORE_NODES + 4)`; the application database remains `pool_mode=transaction`.
-- Core receives `LEADER_ELECTION_DATABASE_URL` (derived as `postgresql://…@<primary>:<PGBOUNCER_PORT>/pgw_session`; direct PostgreSQL with `sslmode=no-verify` when PgBouncer is disabled). An explicit deploy-env value overrides it.
-- After `applyPgbouncer()`, the provisioner logs in through `pgw_session`; a reload normally publishes the new alias, otherwise it restarts PgBouncer once and retries. Core refuses to boot if the session endpoint is missing or transaction-pooled.
-- No firewall change: the alias uses the existing `PGBOUNCER_PORT` rule from core nodes; PostgreSQL's own port remains closed to core when PgBouncer is enabled.
-
-## Remediation round 2 (2026-11-08): role split, PgBouncer TLS, Redis
-
-- PgBouncer authenticates each client as its own user (per-client userlist entry for `PG_APP_USER`) instead of forcing the owner, and terminates TLS on the client leg (`client_tls_sslmode`, self-signed certificate); `DATABASE_URL` carries `sslmode=no-verify` whenever the deploy manages the cluster (encrypted, not identity-verified; certificate verification remains open).
-- The bootstrap SQL creates the app login role as a member of `pgw_app` with no UPDATE/DELETE/TRUNCATE on the ledger and audit tables and no DDL. Validated end to end on a TLS PostgreSQL 18 with a real PgBouncer (owner migrations, app-role privilege probes, core's Prisma client). It has not run on a multi-host lab (GAP-057 stays partial).
-- Redis (`redisProvisioner.ts`): `maxmemory-policy volatile-ttl` plus AOF, so only keys with a TTL are evictable and a restart does not lose revoke flags; every durable key must carry a TTL.
-
-## Object storage provisioner (v36)
-
-`deploy/provisioners/objectStorageProvisioner.ts` creates the `pgobjstore`
-system user, `/var/lib/pg-object-storage` and the vault subdirectories
-(`hot`, `cold`, `quarantine`, `tmp`, `.trash`), writes
-`/etc/pg-object-storage/object-storage.env` and
-`pg-object-storage-daemon.service` (Bun, `ProtectSystem=strict`,
-`PrivateTmp=true`, `ReadWritePaths` for the vault and cert directories).
-`deployObjectStorageDaemon` installs pinned Bun, syncs `deploy/object-storage-daemon` to
-`/opt/pg-object-storage-daemon` and starts/restarts it only on change. The
-provisioner creates the user first, hands only the dedicated certificate files
-to `pgobjstore`, and refuses multiple core nodes without a configured
-object-storage node. Storage roots and cert directories are restricted to
-`/var/lib/pg-object-storage/`.
-
-
-The fresh-host sequence is tested with a fake runner; the real two-host lab remains manual.
-
-## Object-storage certificate ownership (2026-11-23)
-
-The storage certificate upload step hands the object-storage cert directory and files to `pgobjstore` on every deploy where the account exists, so a partial `--only=admin` or later update cannot leave the daemon unable to read its mTLS material. The command uses `find -type f` (no symlink-following globs) and only the empty-directory `chmod`/`find` tail is tolerant; directory creation and ownership failures fail the deploy. The backup and object-storage cert directories are validated as distinct.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust provisioners (`pg-deploy-plan` + `pgctl provision apply`); the TypeScript provisioners and self-signed storage certificates are retired, the Redis `ufw` remnant is documented as legacy.
 
 ## Backup Daemon
 
-> Status: `partial` · Last verified: 2026-11-25
+> Status: `implemented` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-`pg-backup-daemon` is the backup and point-in-time-recovery (PITR) control plane for the storage tier. It takes full and incremental backups, archives WAL continuously, keeps an encrypted multi-tier repository, owns the full/delta/drill schedule, keeps a signed catalog, exposes an mTLS HTTP API and runs scratch-cluster restore drills that check the ledger and audit invariants.
+`pg-backup-daemon` (Rust binary `backup-daemon-rs`) is the backup and point-in-time-recovery control plane for the storage tier. It takes full/delta/logical backups, archives WAL continuously, keeps an authenticated-encrypted multi-tier repository, owns the full/delta/drill schedule, keeps a signed catalog, exposes an mTLS HTTP API and runs scratch-cluster restore drills that check ledger and audit invariants.
 
-It does not own the PostgreSQL cluster or its archive settings (the provisioner does), the admin approval workflow (core does) or the admin UI.
+It does not own the PostgreSQL cluster (the provisioner does), the approval workflow (core does) or the backup UI (`admin-front`). Database-side `archive_command` is currently an operator/Patroni step, not a rendered provisioner setting (see the gaps).
+
+The TypeScript daemon (`deploy/backup-daemon`, Bun + `node:tls` bridge) is retired. The Rust daemon is `/opt/pg/current/bin/backup-daemon-rs serve`, rendered by `pg-deploy-plan::backup_daemon`.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The original design called for a Bun service wrapping WAL-G (same host) or Barman (separate host). `design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md` (2026-11-06) added a root-cause audit and a topology-agnostic `pg-native` engine. It was implemented with the deviations in section 9.
+The design calls for a topology-agnostic backup control plane with:
+
+- full and incremental physical backups, verified before they count;
+- continuous WAL archiving, so a lost primary loses no committed transaction;
+- an encrypted repository with a local tier, an S3 tier and an off-site copy;
+- signed manifests and a catalog that survives a fresh backup host;
+- a schedule and retention driven by the live maker-checker policy;
+- restore drills that prove ledger and audit invariants, never touching production;
+- per-role mTLS: the database hosts may push WAL and do nothing else.
+
+`design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md` added the root-cause audit; this part records where the implementation deviates.
 
 ## 3. As-built architecture
 
 ### 3.1 Process lifecycle
 
-`src/index.ts` loads and validates the environment, builds the storage tiers (`buildRepository`), loads the catalog with an encrypted mirror (recovering from it on a fresh host), builds the engine with the live policy as retention source, rebuilds run history from manifests when no catalog exists, creates one shared `JobQueue`, the drill runner, the scheduler and the server, then starts the engine's background workers (WAL streaming, WAL mirroring) and the scheduler. On SIGTERM/SIGINT it stops the scheduler and server, waits up to 15 seconds for in-flight work, stops the workers and flushes the catalog mirror.
+`main.rs` loads and validates the environment, builds the storage tiers, loads the catalog (recovering the encrypted mirror when local state is gone), builds the engine with the live policy, restores run history from manifests when no catalog exists, creates one shared job queue, the drill runner, the scheduler and the server, then starts the WAL workers and the scheduler. `SIGTERM`/`SIGINT` stops the scheduler and server, waits up to 15 s for in-flight work, stops the workers and flushes the catalog mirror.
+
+A pid lock (`<catalog>/daemon.lock`) refuses a second daemon on the same state directory; a stale or recycled pid is taken over. A second daemon on another host sharing the same bucket is not detected.
 
 ### 3.2 Engines
 
-`createBackupEngine()` selects `PgNativeEngine`, `WalGEngine` or `BarmanEngine` from `BACKUP_ENGINE_MODE`.
+`backup.engine` selects the engine:
 
 | Engine | Where it runs | Needs |
 | :--- | :--- | :--- |
-| `pg-native` | same host or a dedicated backup host | PostgreSQL 18 client/server binaries, `zstd`, `tar`; S3 optional |
-| `wal-g` | same host as the primary (reads `PGDATA`, peer auth as `postgres`) | `wal-g`, S3 |
-| `barman` | dedicated backup host | `barman`, `barman-cloud-backup`, S3 |
+| `pg-native` (default; `auto` resolves here) | same host or a dedicated backup host | PostgreSQL 18 client/server binaries, `zstd`, `tar`; S3 optional |
+| `wal-g` | the primary's host (reads `PGDATA`, peer auth as `postgres`) | `wal-g`, S3 |
+| `barman` | a dedicated backup host | `barman`, `barman-cloud-*`, S3 |
 
-**Cluster topology** (`config.ts`): `isAuditDedicatedCluster()` is true when `PG_AUDIT_DATA_DIR` is set or `PG_AUDIT_HOST` differs from `PG_PRIMARY_HOST`. `PG_AUDIT_PORT` is deliberately not used (it defaults to 5434 and would make every shared deployment look dedicated). `target=all` expands to `postgres_core`, `audit_db` (when an audit database is configured) and `redis` (when `REDIS_URL` is set). In a shared cluster `audit_db` is a logical dump plus signed manifest (skipped for `all` when the database is absent, an error for an explicit request); in a dedicated cluster it is a physical backup plus a dump. This applies to all three engines, so `PG_AUDIT_DATA_DIR is required` no longer occurs. `backupDaemonEnv()` leaves `PG_AUDIT_DATA_DIR` empty when the audit node resolves to the primary's own cluster (same SSH host and service port), so the shared-cluster logical-dump path is actually selected; a dedicated audit node or an explicit `PG_AUDIT_DATA_DIR` still selects the physical audit backup. On Arch-family hosts the daemon's `PG_BIN_DIR` (`/usr/lib/postgresql/<version>/bin`, a Debian layout) must resolve to the PostgreSQL tools; the single-box local setup aliases it to `/usr/bin`.
+`audit_db` is a dedicated physical backup when the audit cluster is separate, and a logical dump plus a signed manifest when it shares the primary's cluster. `target=all` expands to `postgres_core`, `audit_db` (when configured) and `redis` (when `REDIS_URL` is set); a missing audit database is skipped for `all` and an error for an explicit request. The log database is deliberately excluded (ADR-0005).
 
-**pg-native backups**
+**pg-native full backup.** `pg_basebackup --format=tar --wal-method=stream --checkpoint=fast --manifest-checksums=SHA256` — verified with `pg_verifybackup --format=tar --no-parse-wal` — then `tar -> zstd -> AES-256-GCM` into every configured tier. A cluster with non-default tablespaces is refused before any backup is produced; a backup containing anything beyond `base.tar`, `pg_wal.tar` and `backup_manifest` is refused. A logical `pg_dump --format=custom --compress=zstd:6` of the core and audit databases is stored with every full backup and checked with `pg_restore --list`. Redis is dumped with `redis-cli --rdb`.
 
-- Tablespaces: a cluster with non-default tablespaces is refused before any backup is produced (and a produced backup containing anything but `base.tar`/`pg_wal.tar`/`backup_manifest` is refused), because the native restore would silently lose them.
-- Full: `pg_basebackup --format=tar --wal-method=stream --checkpoint=fast --manifest-checksums=SHA256`, verified with `pg_verifybackup --format=tar --no-parse-wal` (tar verification cannot parse WAL), then `tar -> zstd -6 -> AES-256-GCM` into every tier. A logical `pg_dump --format=custom --compress=zstd:6` of the core and audit databases is stored with every full backup and checked with `pg_restore --list`.
-- Delta: `pg_basebackup --incremental=<parent backup_manifest>` (PostgreSQL 17+). It requires `summarize_wal = on` and a previous verified backup and otherwise fails; it never silently becomes a full. The parent's `backup_manifest` is kept under `<catalog dir>/manifests/` and recovered from the parent artifact when local state is gone.
-- The signed manifest is written last; a failed run deletes everything it wrote.
-- Redis is dumped with `redis-cli --rdb` and stored encrypted in the repository.
+**Delta.** `pg_basebackup --incremental=<parent backup_manifest>` (PostgreSQL 17+). It requires `summarize_wal = on`, a previous verified backup and the parent manifest; it never silently becomes a full. The parent manifest is kept under `<catalog>/manifests/` and recovered from the parent artifact when local state is gone.
 
-**Continuous WAL** has two de-duplicated paths. `pg_receivewal --synchronous` runs supervised (restart with backoff, interruptible on stop) against a persistent slot (`PG_REPLICATION_SLOT`, created with `--if-not-exists`); finished segments are encrypted into the repository and leave the private 0700 spool, the `.partial` segment stays so a restore can use it. Independently the database's `archive_command` runs `curl --upload-file` to `PUT /v1/wal/:target/:file` over mTLS with the `wal-archive-client` certificate. Ingest is idempotent (same bytes acknowledged), refuses different bytes for an existing name with 409 (the archive is never overwritten) and is acknowledged once stored on the first tier; other tiers are mirrored asynchronously with retry and a periodic reconcile. A streamed segment that conflicts is quarantined under the spool `conflicts/` directory.
+**Continuous WAL.** Two de-duplicated paths:
 
-**Disaster recovery ("latest")**: `RecoverRequest.latest` (HTTP `POST /v1/drills/run {"latest": true}`, exclusive with `targetTime`) omits `recovery_target_*` so PostgreSQL replays every archived segment plus the streamed `.partial` one and promotes when the WAL runs out. It is supported by all three engines (Barman omits `--target-time`). It is how a lost primary is rehearsed from the backup host alone.
+1. `pg_receivewal --synchronous` (supervised, restart with backoff) against a persistent slot; finished segments are encrypted into the repository, the `.partial` segment stays for a restore.
+2. The database's `archive_command` may upload with `PUT /v1/wal/:target/:file` over mTLS using the `wal-archive-client` certificate. The route is implemented and tested; the Rust provisioners do not render `archive_mode`/`archive_command` today, so this path is for an operator/Patroni-managed archive command, and pg-native's default continuous path is `pg_receivewal`.
 
-**Restore** picks the newest verified backup finished at or before the target time, resolves its chain to a full backup, fetches each artifact from the first tier whose copy matches the signed SHA-256 (a damaged local copy falls through to the next tier), decrypts and extracts it, runs `pg_combinebackup` for chains, extracts the newest backup's `pg_wal.tar`, and returns a recovery fragment whose `restore_command` is `bun src/walFetchCli.ts <target> %f %p`. `walFetchCli` reads the daemon environment (inherited by the scratch PostgreSQL), takes the WAL from the first tier that has it, decrypts it, and falls back to the streamed `.partial` file. `recovery_target_time` uses a numeric UTC offset because PostgreSQL rejects an ISO `Z` suffix while reading its configuration.
+Ingest is idempotent (same bytes acknowledged), refuses different bytes for an existing name with 409 (the archive is never overwritten) and acknowledges once the first tier is stored; other tiers are mirrored asynchronously with retry and periodic reconciliation. A conflicting streamed segment is quarantined under the spool `conflicts/`.
 
-**Retention** (`prune`) follows the live maker-checker policy: whole backup chains older than `fullRetentionDays` are removed with their artifacts and dumps, the newest full backup and its deltas are never removed, WAL older than the first segment of the oldest retained full backup (and older than `walRetentionDays` on the local tier) is removed, timeline history files are kept, tampered manifests are ignored and never trigger deletes. WAL-G prunes `retain FULL ceil(days/7)` from the same policy; Barman keeps server-side retention.
+**Disaster recovery (“latest”).** `POST /v1/drills/run {"latest": true}` omits `recovery_target_*`, so PostgreSQL replays every archived segment and the streamed `.partial` one and promotes when WAL ends. All three engines support it. This is how a lost primary is rehearsed from the backup host alone.
 
-**WAL-G and Barman** keep their command builders. WAL-G talks to PostgreSQL over the local socket as `postgres`; it is intentionally NOT pointed at `PG_PRIMARY_HOST`/`PG_PRIMARY_USER` (that is the application role, which cannot start a backup). Barman health runs `barman check` (audit only for a dedicated cluster) and proves the object store with the daemon's own S3 client; it never calls `wal-g`.
+**Restore.** Picks the newest verified backup at or before the target time, resolves its chain to a full backup, fetches each artifact from the first tier whose copy matches the signed SHA-256 (a damaged local copy falls through to the next tier), decrypts, extracts, runs `pg_combinebackup` for chains, extracts the newest `pg_wal.tar`, and returns a recovery fragment whose `restore_command` is `<program> wal-fetch <target> %f %p`. `recovery_target_time` uses a numeric UTC offset because PostgreSQL rejects an ISO `Z` suffix in its configuration.
 
-**Archive lag** only counts while archiving is genuinely behind: time since the last archive is reported when a COMPLETED segment is waiting (current segment > last archived + 1) or the archiver is failing (`last_failed_time` newer than `last_archived_time`); the segment currently being written is not late, so an idle database (no WAL) no longer alarms.
+**`WAL_FETCH_BIN`.** The default program is the daemon binary itself (`backup-daemon-rs wal-fetch <target> %f %p`), which decrypts the pg-native envelope. The standalone `wal-fetch` binary has a different argument list (`wal-fetch <archive> …`) and cannot decrypt the sealed repository; naming it in `WAL_FETCH_BIN` fails closed with an actionable error. The contract is deliberate: a restore never silently misses WAL because two similar helpers were confused.
 
-**WAL stream lag**: the `wal-stream-<target>` health target shows how far the stream is behind the primary, read from `pg_replication_slots.restart_lsn` (visible to every role, unlike `pg_stat_replication`), and is unhealthy above `BACKUP_STREAM_ALERT_BYTES` (default 256 MiB). A running stream that is a gigabyte behind is not protecting the data; `pg_stat_archiver` lag alone did not show that.
+**Retention.** Whole chains older than the live policy's full-retention window are removed with their artifacts and dumps; the newest full backup and its deltas are never removed; WAL older than the first segment of the oldest retained full and older than the WAL retention is removed; timeline history files are kept; a tampered manifest is ignored and never triggers deletes. WAL-G prunes from the same policy; Barman keeps server-side retention.
 
-**Health** reports every storage tier (local repository, S3, off-site vault), the primary (and dedicated audit) cluster, Redis, `wal-stream-<target>` and a WAL mirror backlog, plus WAL lag from `pg_stat_archiver`. `last_archived_wal` is a segment file name; the byte lag is computed from segment numbers (`walNames.ts`) and the file name is never passed to `pg_wal_lsn_diff()`.
+**Archive lag and stream lag.** Archive lag counts only while a completed segment is waiting or the archiver is failing, so an idle database does not alarm. `wal-stream-<target>` reads `pg_replication_slots.restart_lsn` and is unhealthy above `BACKUP_STREAM_ALERT_BYTES` (default 256 MiB), which catches a stream that is a gigabyte behind even while `pg_stat_archiver` looks fine.
 
-### 3.3 Storage tiers and encryption
+**Health.** Reports every storage tier (local, S3, off-site), the primary (and dedicated audit) cluster, Redis, `wal-stream-<target>`, the WAL mirror backlog and WAL lag from `pg_stat_archiver`.
 
-`artifactStore.ts` defines three tiers behind one interface, addressed by relative keys (`backups/<target>/<id>.tar.zst.enc`, `wal/<target>/<segment>.zst.enc`, `logical/<db>/<id>.dump.enc`, `catalog/catalog.json.enc`): a local repository (atomic temp+rename), S3/MinIO/R2 through `Bun.S3Client` (SigV4), and an off-site vault (`rsync` with a remote `sha256sum` check, or `rclone`). The vault is append-only unless `BACKUP_SECONDARY_MIRROR_DELETE=true`. Local and S3 are required for a write to succeed; the vault is best effort. S3 is optional for `pg-native`.
+### 3.3 Repository and encryption
 
-`cryptoEnvelope.ts`: `"PGBKv2" | version | salt(16) | iv(12) | AES-256-GCM ciphertext | tag(16)`; payload key `HKDF-SHA256(master, salt, "pg-backup-v2:payload:<target>:<id>")`; the header and `<target>:<id>` are GCM additional data; compression precedes encryption; any modification fails closed and leaves no partial plaintext. Manifest times (`startedAt`/`completedAt`) come from the PRIMARY's `clock_timestamp()` (falling back to the local clock), because recovery targets are the primary's commit times and a dedicated backup host's clock can disagree. Manifests (`BackupManifest`, schema 2) record LSNs, WAL range, parent, sizes, SHA-256 of plaintext and ciphertext, encryption metadata, the `pg_verifybackup` result and tiers, and are HMAC-SHA256 signed under `HKDF(master, "pg-backup-v2-catalog", "manifest-hmac-sha256")`. A manifest that does not verify is ignored.
+Three tiers behind one interface, addressed by relative keys (`backups/<target>/<id>.tar.zst.enc`, `wal/<target>/<segment>.zst.enc`, `logical/<db>/<id>.dump.enc`, `catalog/catalog.json.enc`): a local repository, S3/MinIO/R2 (SigV4) and an off-site vault (`rsync` + remote `sha256sum`, or `rclone`). The vault is append-only unless `backup.secondary_mirror_delete = true`. The local repository, and S3 when configured, are required for a write to succeed; the vault is best effort. S3 is optional for pg-native.
 
-### 3.4 HTTP server, roles and job queue
+`crypto.rs` uses `PGBKv2 | version | salt(16) | iv(12) | AES-256-GCM ciphertext | tag(16)`, a per-object key `HKDF-SHA256(master, salt, "pg-backup-v2:payload:<target>:<id>")` and the header plus `<target>:<id>` as additional data. Compression precedes encryption. A modified blob fails closed and leaves no partial plaintext. Manifest times come from the primary's `clock_timestamp()` (falling back to the local clock); manifests record LSNs, WAL range, parent, sizes, plaintext/ciphertext SHA-256, encryption metadata, the `pg_verifybackup` result and tiers, and are HMAC-SHA256 signed. A manifest that does not verify is ignored.
 
-`src/server.ts` serves JSON; bodies other than WAL are capped at 256 KiB, responses are `no-store` with recursive credential redaction.
+### 3.4 HTTP API, roles and job queue
+
+Bodies other than WAL are capped at 256 KiB; responses are `no-store` with recursive credential redaction.
 
 | Method | Path | Role | Purpose |
 | :--- | :--- | :--- | :--- |
 | GET | `/health` | control | liveness, engine mode, version |
-| GET | `/v1/overview` | control | health, WAL, targets, policy, scheduler, `jobs`, `walArchive`, recent runs/drills |
-| POST | `/v1/backups/trigger` | control | `{ target, kind }` -> 202 `{ backupJobId, queuePosition }` |
-| POST | `/v1/drills/run` | control | `{ requestedBy?, targetTime? }` -> 202 `{ drillId, queuePosition }` |
+| GET | `/v1/overview` | control | health, WAL, targets, policy, scheduler, jobs, WAL archive, recent runs/drills |
+| POST | `/v1/backups/trigger` | control | `{ target, kind }` → 202 `{ backupJobId, queuePosition }` |
+| POST | `/v1/drills/run` | control | `{ requestedBy?, targetTime?, latest? }` → 202 |
 | PUT | `/v1/policy` | control | full policy object |
 | GET | `/v1/runs`, `/v1/drills` | control | `limit` 1-500 |
-| PUT | `/v1/wal/:target/:file` | wal | raw WAL body <= `BACKUP_WAL_PUSH_MAX_BYTES`; 200/409/413/400/501 |
+| PUT | `/v1/wal/:target/:file` | wal | raw WAL body ≤ `BACKUP_WAL_PUSH_MAX_BYTES`; 200/409/413/400/501 |
 
-**mTLS roles.** The public listener is a `node:tls` server (Bun's `node:https` has no `getPeerCertificate()`; verified on Bun 1.4) that verifies the client chain, classifies the certificate CN/DNS SAN and bridges the decrypted stream to a per-role inner Bun listener on a private unix socket (loopback port on win32): `BACKUP_ALLOWED_CLIENT_CNS` (default `backup-client`) -> `control` (every route except WAL upload); `BACKUP_WAL_CLIENT_CNS` (default `wal-archive-client`) -> `wal` (only WAL upload); anything else 403. No HTTP is parsed in the gateway. The `wal-archive-client` certificate lives on the database hosts, so a compromised database host can push WAL but cannot read the catalog, change the policy or trigger jobs. Plain HTTP exists only with `BACKUP_ALLOW_INSECURE_HTTP=true` (role `open`).
+**mTLS roles.** The listener verifies the client chain and classifies the leaf CN: `BACKUP_ALLOWED_CLIENT_CNS` (default `backup-client`) is `control` (everything except WAL upload); `BACKUP_WAL_CLIENT_CNS` (default `wal-archive-client`) is `wal` (only `PUT /v1/wal/...`); anything else is 403. A database host therefore can push WAL but cannot read the catalog, change the policy or trigger jobs. `BACKUP_ALLOW_INSECURE_HTTP=true` (development only) serves plain HTTP with role `open`.
 
-**Job queue** (`jobQueue.ts`): every backup and drill, HTTP or scheduled, runs through one FIFO queue, one job at a time; a scheduled slot that finds the queue busy is skipped with a warning; the queue holds 25 waiting jobs, beyond which a request gets 429 and a FAILED run row. `Idempotency-Key` (1-128 chars of `[A-Za-z0-9._:-]`) returns 202 with the original job id and `deduplicated: true`; keys are scoped per route, expire after 24 h and the dedupe check and enqueue are atomic.
+**Job queue.** Every backup and drill, HTTP or scheduled, runs through one FIFO queue, one job at a time; a scheduled slot that finds the queue busy is skipped with a warning; the queue holds 25 waiting jobs, beyond which a request gets 429 and a FAILED run row. `Idempotency-Key` (1-128 chars of `[A-Za-z0-9._:-]`) returns 202 with the original job id and `deduplicated: true`; keys are scoped per route, expire after 24 h and the dedupe check + enqueue are atomic.
 
-**Restart behavior** (`startup.ts`, `instanceLock.ts`): keys are persisted to `<catalog dir>/idempotency-keys.json`. At boot, runs left `QUEUED`/`RUNNING` by the previous process are marked `FAILED` ("interrupted: the daemon restarted...") instead of staying `RUNNING` forever, and keys are restored only for jobs that really finished: an interrupted job's key is dropped, so a client retry starts a fresh job instead of being handed the id of one that died with the old process. A pid lock (`<catalog dir>/daemon.lock`) refuses a second daemon on the same state directory (a stale or recycled-pid lock is taken over); it does not detect a daemon on another host.
+**Restart behaviour.** Keys persist to `<catalog>/idempotency-keys.json`. At boot, `QUEUED`/`RUNNING` runs from the previous process are marked `FAILED` (“interrupted…”), and keys are restored only for jobs that really finished, so an operator retry starts a fresh job instead of being handed a dead one.
 
 ### 3.5 Scheduler, catalog and mirror
 
-`scheduler.ts` is unchanged except that it enqueues through the shared queue. `catalogStore.ts` keeps runs, drills and policy in one atomically written JSON file and, when a mirror is configured, uploads an encrypted, HMAC-signed copy to every tier after each save (latest-wins, never blocks or breaks a write). With no local catalog the store recovers from the first tier whose copy decrypts and verifies; a tampered or wrong-key copy is ignored. `importRuns` merges history rebuilt from manifests.
+The scheduler enqueues through the shared queue. The catalog keeps runs, drills and policy in one atomically written JSON file and, when a mirror is configured, uploads an encrypted HMAC-signed copy to every tier after each save (latest wins, never blocks a write). With no local catalog it recovers from the first tier whose copy decrypts and verifies; a tampered or wrong-key copy is ignored. `importRuns` merges history rebuilt from manifests.
 
 ### 3.6 Restore drill
 
-`restoreDrillRunner.ts` (`targetTime` defaults to now - 5 minutes and may be supplied, never in the future):
+`drill.rs` (target time defaults to now − 5 minutes, never in the future):
 
-1. Stops and clears scratch; recovers the core cluster (and the audit cluster only when dedicated).
-2. Makes the data directory startable: a physical backup holds `PGDATA` only and Debian-style clusters keep `postgresql.conf`/`pg_hba.conf` outside it, so a minimal config is generated, sized from `pg_controldata` (hot standby refuses to start below the primary's `max_connections` and related settings).
-3. Appends the recovery settings and forces archiving off (`archive_mode=off`, `archive_command=''`, no slot/standby names, `ssl=off`). The restored `postgresql.auto.conf` carries the production `archive_command`; without this a promoted scratch cluster pushed `00000002.history` and timeline-2 WAL into the production archive in the live test and every later restore failed.
-4. Starts on loopback and waits for recovery to finish and promote (`pg_is_in_recovery() = f`, up to `BACKUP_RECOVERY_TIMEOUT_MS`); a failed start includes the server-log tail.
-5. Runs three checks: double-entry zero drift, sharded balance parity, and the audit hash chain. When object storage is configured it also compares the full restored ACTIVE object set with the `object-storage/active-manifest.json` captured by the backup, then decrypts a bounded sample. Core queries run as `PG_PRIMARY_USER`; audit queries always run as `PG_AUDIT_USER` (the primary role when unset), because only the audit role is granted on the audit database and a dedicated audit cluster does not have the core application role.
+1. Stops and clears the scratch cluster; recovers the core cluster (and the audit cluster when dedicated).
+2. Makes the data directory startable: a physical backup holds `PGDATA` only and Debian-style clusters keep `postgresql.conf`/`pg_hba.conf` outside it, so a minimal config sized from `pg_controldata` is generated.
+3. Appends recovery settings and forces archiving off (`archive_mode=off`, `archive_command=''`, no slot/standby names, `ssl=off`). Without this a promoted scratch cluster pushed timeline-2 WAL into the production archive.
+4. Starts on loopback, waits for recovery and promotion (up to `BACKUP_RECOVERY_TIMEOUT_MS`), and prints the server log tail on failure.
+5. Runs three checks: double-entry zero drift, sharded balance parity and the audit hash chain. When object storage is configured it compares the full restored ACTIVE object set with `object-storage/active-manifest.json` (missing/extra/changed fail) and decrypts a bounded sample. Core queries run as the primary user; audit queries run as the audit user.
 6. Signs the report with HMAC-SHA256 and destroys the scratch cluster.
 
-The audit chain accepts either canonical form: the database's own `before_json::text`/`after_json::text` with the timestamp formatted as the trigger formats it (what the trigger hashes), or the application's stable-JSON form; `seq_no` must be gap-free so a deleted row is detected. In a shared cluster a missing audit database is restored from the newest logical dump into the same scratch cluster.
+The audit chain accepts the trigger's canonical JSON form or the application's stable JSON; `seq_no` must be gap-free so a deleted row is detected. In a shared cluster a missing audit database is restored from the newest logical dump into the same scratch cluster. Object blobs come from `OBJECT_STORAGE_ROOT_DIR` when the vault is local, or over mTLS with the client certificate. The drill seals the KEK keyring (per version and the legacy `kek-escrow.enc`) and tries every tier and the matching escrow for each sampled row.
 
-### 3.7 Two-host lab
+### 3.7 Deployment wiring
 
-`deploy/backup-daemon/test/lab/two-host.lab.test.ts` (skipped unless `LAB_B_HOST`, `LAB_B_USER`, `LAB_B_PASSWORD` are set; credentials only from the environment; `LAB_KEEP=1` leaves host B provisioned) puts a throwaway primary on this machine (Debian-style config, TLS on, scram, `hostssl`-only for host B) and the daemon alone on a second machine as the `pg-backup-daemon` systemd service running as `pgbackup`, with no PostgreSQL server running there. The backup env, the systemd unit, the `archive_command` and the cluster SQL are rendered by the REAL provisioner functions; the only substitution is host A's certificate directory (no root on A). It also runs the deploy engine's `bunInstallCommand` and opens the daemon port in the host's ufw to host A alone, as the deploy firewall policy does. Verified: B is a dedicated backup host (no PostgreSQL server, nothing on 5432, daemon user `pgbackup`); mTLS across the LAN with `wal-archive-client` limited to WAL; full backup over `hostssl` + scram with `pg_dump` as the least-privilege audit role; WAL by both paths; delta; 24 restore drills on B in 41 s while the primary held 3,005 tps / 0.08 ms before and 2,995 tps / 0.09 ms during; and host A total loss (`kill -9`, data deleted) recovered from B alone: 128 of 128 ledger lines including commits never archived, 84 audit rows, drift 0.0000.
-
-### 3.8 Core, edge and deploy integration
-
-`core-back` forwards a well-formed `Idempotency-Key` to the daemon and returns `deduplicated` without a new local row; `GET /overview` adds `walArchiveHealthy` (daemon healthy and archive lag within the policy alert threshold). `admin-back` relays the key and exposes `GET /system/backups/catalog`. `hostPlanner.backupCoreEnv()` injects `BACKUP_DAEMON_URL`, cert paths and `BACKUP_DAEMON_TIMEOUT_MS` into core whenever `BACKUP_ENABLED`, independent of `pgStorageConfigured`.
-
-`backupEngineProvisioner.ts` writes `backup.env`, the unit and (pg-native) the DB-host settings (`archive_mode=on`, `archive_command` via curl, `archive_timeout=60s`, `summarize_wal=on`, the replication role); it installs the PostgreSQL client and server binaries on the backup host and masks the default `postgresql` service on a host that runs no managed cluster. `backupDaemonUser()` is `postgres` only for wal-g co-located with the primary, otherwise `pgbackup`. The unit has no `SupplementaryGroups`, sets `HOME` and `BUN_INSTALL_CACHE_DIR` under `/var/lib/pg-backup` and includes the local repository in `ReadWritePaths`. The cron drill fallback (`pg-backup-restore-drill`, used only when the daemon scheduler is disabled) asks the daemon for a drill for EVERY engine; the former root shell script (latest base backup, no WAL replay, double-entry only) is gone. `deploy.ts` chowns the daemon certificate directory to the daemon user, installs `wal-archive-client` and the CA in `/etc/pg-deploy/certs` on PostgreSQL hosts (key group-readable by `postgres`), runs `bun install` as the daemon user and waits up to 10 s for the unit to stay active, printing `journalctl` and exiting 1 on failure. `pkiManager` issues `wal-archive-client` (CN `wal-archive-client`) and distributes it only to `pg-primary` and `audit-db` hosts.
+- `pgctl provision apply --target minio` installs/verifies a managed S3 store; `backup.access_key`/`secret_key` are delivered as the `backup-s3-access-key`/`backup-s3-secret-key` `LoadCredential` files (0400, root-owned) and the unit reads them from `$CREDENTIALS_DIRECTORY`.
+- `pgctl provision apply --target backup-daemon` writes `backup.env`, the unit (`pgbackup`, or `postgres` for co-located WAL-G), the launcher/drop-in, the S3 credentials, the schedules and the target checks.
+- `pgctl pki issue` mints `backup-daemon`, `backup-client`, `backup-admin`, `wal-archive-client` and `pg-client`. The WAL leaf is listed for `postgres archive_command`; the automatic `LoadCredential` upload only covers Rust service units, so a database-side archive command needs the leaf installed for the `postgres` user.
+- The backup host's listener 4090 is opened by `pgctl firewall` to core/edge sources.
+- Core forwards a well-formed `Idempotency-Key` and returns `deduplicated` without a new local row; `/overview` adds `walArchiveHealthy`. `admin-edge` relays the key and exposes `/system/backups/catalog`.
+- WAL-G/Barman modes receive their env files and pinned versions, but the database-side archive settings they need are not rendered by the Rust provisioners yet (gap).
 
 ## 4. Contracts and invariants
 
-- The daemon listens over mTLS by default and refuses plain HTTP unless explicitly allowed.
-- Control routes require a `backup-client` CN; WAL upload requires a `wal-archive-client` CN and nothing else; the lists must be disjoint.
+- The daemon listens over mTLS by default; plain HTTP only with an explicit development switch.
+- Control routes require a `backup-client` (or configured control) CN; WAL upload requires a `wal-archive-client` CN and nothing else; the lists are disjoint.
 - Backups, drills and scheduled slots never overlap; trigger and drill return 202 and complete asynchronously; the catalog is the state store.
 - A stored WAL file is never overwritten; a backup does not exist until its signed manifest does.
 - Every artifact is authenticated-encrypted; a tampered manifest, ciphertext or catalog copy fails closed.
 - A drill never writes into the production archive and always destroys its scratch cluster.
 - Secrets are redacted from responses and error text; passwords travel only in child environments.
 - Retention follows the live policy and never removes the newest full backup.
+- `WAL_FETCH_BIN` must point at a program that can decrypt the pg-native envelope.
 
 ## 5. Data / API / config / deployment surface
 
-See `deploy/backup-daemon/README.md` section 7 for the full key table. Additions in this change: `BACKUP_ENGINE_MODE=pg-native`; `BACKUP_LOCAL_REPO_DIR`, `BACKUP_WAL_SPOOL_DIR`, `BACKUP_STAGING_DIR`, `BACKUP_WAL_CLIENT_CNS`, `BACKUP_WAL_PUSH_MAX_BYTES`, `BACKUP_WAL_STREAMING_ENABLED`, `BACKUP_RECOVERY_TIMEOUT_MS`; `PG_AUDIT_HOST/_USER/_PASSWORD`, `PG_LOG_DB_NAME`, `PG_REPLICATION_USER/_PASSWORD`, `PG_REPLICATION_SLOT`, `PG_AUDIT_REPLICATION_SLOT`, `PG_SSLMODE`. `BACKUP_PRIMARY_S3_ENDPOINT/_BUCKET` are optional for `pg-native` and required for the others. Deploy-side keys: `BACKUP_LOCAL_REPO_DIR`, `BACKUP_WAL_CLIENT_CNS`, `BACKUP_DAEMON_TIMEOUT_MS`.
+### Configuration (`[backup]`)
+
+`engine` (`pg-native`/`wal-g`/`barman`/`auto`), `local_repo`, `endpoint`/`bucket`/`access_key`/`secret_key`/`s3_mode`, `allow_insecure_http` (daemon protocol) and `s3_allow_insecure_http` (S3 endpoint), `allowed_client_cns`, `wal_client_cns`, `schedule.{full,incremental,drill}`, `retention.{full_count,wal_days}`, `compression`, `minio.*`, `core_s3_prefix`/`audit_s3_prefix`, `secondary_ssh_target`/`secondary_mirror_delete`, `alert_lag_seconds`, `scheduler_enabled`/`scheduler_tick_ms`, `daemon_bind_host`, `daemon_cert_dir`, `catalog_path`, `pgpassfile`, `scratch_dir`/`scratch_audit_dir`/`scratch_port`/`scratch_audit_port`, `command_timeout_ms`, `walg_*`, `barman_*`, `redis_cli_bin`, `encryption_key`, `ssh_user`/`ssh_port`.
+
+Daemon-side keys not in the TOML (they come from the rendered env): `BACKUP_WAL_SPOOL_DIR`, `BACKUP_STAGING_DIR`, `BACKUP_WAL_PUSH_MAX_BYTES`, `BACKUP_WAL_STREAMING_ENABLED`, `BACKUP_RECOVERY_TIMEOUT_MS`, `BACKUP_STREAM_ALERT_BYTES`, `PG_AUDIT_HOST/_USER/_PASSWORD`, `PG_LOG_DB_NAME`, `PG_REPLICATION_USER/_PASSWORD`, `PG_REPLICATION_SLOT`, `PG_AUDIT_REPLICATION_SLOT`, `PG_SSLMODE`, `WAL_FETCH_BIN`, `OBJECT_STORAGE_*` for the parity/drill leg.
+
+### Commands
+
+```bash
+pgctl provision plan --file pgctl.toml --target backup-daemon
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target backup-daemon
+```
+
+Runtime API as in section 3.4. The admin UI triggers backups and edits the policy through core (maker-checker for the policy); a manual drill may pass `targetTime` or `latest` directly.
 
 ## 6. Operational usage
 
 ```bash
-cd deploy/backup-daemon && bun install && bun run typecheck && bun test
+sudo systemctl status pg-backup-daemon
+sudo journalctl -u pg-backup-daemon --since '1 hour ago'
+
+# Trigger a full backup and a latest-recovery drill over mTLS
+curl --cacert ca.crt --cert backup-client.crt --key backup-client.key \
+  -X POST https://<backup-host>:4090/v1/backups/trigger \
+  -H 'content-type: application/json' -d '{"target":"all","kind":"full"}'
+curl --cacert ca.crt --cert backup-client.crt --key backup-client.key \
+  -X POST https://<backup-host>:4090/v1/drills/run \
+  -H 'content-type: application/json' -d '{"latest":true}'
 ```
 
-On a deployed host use `systemctl status pg-backup-daemon`, `journalctl -u pg-backup-daemon` and a `curl` with `internal-ca.crt`, `backup-client.crt` and `backup-client.key`. Admin triggers and policy changes go through core; policy changes require a second user. A manual drill accepts `targetTime` directly on the daemon.
-
-## 6a. Engine default (ADR-0004)
-
-`BACKUP_ENGINE_MODE` defaults to `pg-native` and `auto` means `pg-native`; `wal-g` and `barman` must be chosen explicitly and keep their rules (wal-g only on the primary's host). S3 is optional for pg-native and required for the others. See `DECISIONS.md` ADR-0004 for the evidence and the consequences.
+An immediate drill after a fresh backup may fall before the default “now − 5 min” target; pass `latest: true` or an explicit `targetTime` older than the backup. A failed drill names the check (drift, balance mismatch, audit chain, object set) in the report.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- pg-native full/delta/logical backups, signed manifests, three-tier storage, chain restore, live-policy retention, continuous WAL (mTLS push + `pg_receivewal`), job queue and idempotency, per-role mTLS, catalog mirror and recovery.
-- WAL-G/Barman fixes (shared audit, Barman health, archive status query, policy retention) and the drill fixes (JSONB-text audit hashes, gap check, shared cluster, config bootstrap, archive neutralization, promotion wait, target time).
-- Deploy wiring fixes and gate 10 completion polling.
+- pg-native full/delta/logical backups, signed manifests, three-tier storage, chain restore and live-policy retention.
+- Continuous WAL by `pg_receivewal` and mTLS upload, idempotent ingest, never-overwrite, quarantine.
+- Per-role mTLS, job queue with idempotency, restart recovery and the single-instance lock.
+- Catalog mirror and recovery; scheduler; archive/stream lag health.
+- Restore drill with ledger/audit checks, object-storage active-set parity, KEK escrow and decryption.
+- S3 credentials as `LoadCredential`; managed MinIO provisioning.
+- WAL-G/Barman modes retained with pinned versions and their config/env paths.
 
 ### Partial
 
-- The deploy engine's SSH execution of the pg-native provisioning has not been run end to end against a host (see the gaps).
+- Only the pg-native engine has a real two-host run; WAL-G and Barman are unexercised live, and neither has a rendered database-side archive configuration yet.
+- Object-storage parity plus a dedicated vault host has unit coverage, not a live two-host drill.
+- The lab harness is manual.
 
 ### Missing / deferred
 
-- Log-database backup target, a verify-only restore mode, multi-tablespace restore (refused at backup time).
+- Log-database backup target.
+- Verify-only restore mode; multi-tablespace restore (refused at backup time).
+- Detection of a second daemon on another host sharing the bucket.
 
-### Resolved by the two-host lab (same day)
+### Known risks
 
-- Host-loss recovery with zero loss of committed data ("latest" mode), restore drills not stalling the primary, and the dedicated-host provisioning path on a real systemd host; WAL stream lag now visible in health; manifest times independent of the backup host's clock; the daemon no longer logs a client disconnect as an unhandled failure.
-
-### Resolved after the first implementation pass (same day)
-
-- Idle-database false lag alarms; idempotency keys lost on restart and runs stuck `RUNNING` after a crash; second daemon on one state directory; unrestorable backups of clusters with extra tablespaces; the narrow root shell drill; drill role mapping for audit queries (dedicated and shared); the reserved `pg_audit_writer`/`pg_log_writer` default role names; least-privilege audit dump.
+- A tampered or wrong-key catalog mirror is ignored, so the daemon may start from an older local catalog; the manifests still bound what can be restored.
+- A backup host whose clock disagrees with the primary is compensated in manifests, but the drill's default target uses local time.
+- S3 credentials delivered as `LoadCredential` are unreadable outside the unit; an operator `curl` must use the control certificate instead.
+- A managed MinIO on HTTP plus a production daemon requires `s3_allow_insecure_http = true` while leaving `allow_insecure_http = false`; swapping them either breaks backups or opens the control plane.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy/backup-daemon && bun run typecheck && bun test
-cd deploy && bun run typecheck && bun test
-cd core-back && bun test test/backup-admin      # DB-backed: needs a private PostgreSQL
-cd admin-back && bun test test/backups.test.ts
+cd backend-rs
+cargo test -p backup-daemon-rs
+cargo test -p pg-deploy-plan backup_daemon
+cargo test -p pgctl --lib provision
 ```
 
-`live-pg18-pitr.test.ts` runs a private throwaway PostgreSQL under `/tmp` (Debian-style external config, `ALTER SYSTEM` archive settings, `max_connections=150`) with the real daemon over mTLS, `curl` as `archive_command` and real `pg_receivewal`. It covers: full backup with logical dumps, ciphertext and manifest checks, PITR to a point before an injected operator error (the error is excluded, 64 journal lines recovered), a full+delta chain restored through `pg_combinebackup`, the production archive staying free of timeline-2 files, a double-entry drift, a shard drift, a tampered audit row and a deleted audit row each failing exactly the right check, and a one-byte corrupted local copy surviving through the S3 copy while corrupting both fails at the integrity gate. A negative control (archive safety removed) makes it fail as expected. It skips when the PostgreSQL 17+ binaries, `zstd`, `curl`, `tar` or `openssl` are missing.
+The daemon suite covers the HTTP contract and roles, queue/idempotency, restart recovery, catalog mirror, crypto envelope, WAL names/ingest, retention, pg-native build/verify/restore command construction including `WAL_FETCH_BIN`, the drill checks, S3 store and object-storage parity. `live-pg18-pitr`-style live tests run against a throwaway PostgreSQL when the required binaries exist; the two-host lab is manual (`LAB_B_*`, `pgctl lab`).
 
-The live test also runs the audit database as the deployment's least-privilege role (`PG_AUDIT_USER`, SELECT/INSERT on `audit_records` only) for both the logical dump and the drill's chain check, and asserts that role cannot read the ledger or delete audit rows.
+## 9. Source references
 
-Not covered: the dedicated-backup-host and host-loss topologies on real machines, a dedicated audit cluster drill live (unit-tested), S3 against a real MinIO (a fake `S3ClientLike` and `Bun.S3Client` contract only), the off-site vault against a real SSH host.
+### Design sections
 
-## 9. Deviations from the 2026-11-06 reliability design
-
-| Design claim | What was found and done |
-| :--- | :--- |
-| RC-05: the node:tls to unix-socket bridge drops frames | Not reproduced: 50 sequential and 50 concurrent keep-alive TLS 1.3 requests plus a POST passed on Linux. The bridge is kept. |
-| Fix 3: use `node:https` and `req.socket.getPeerCertificate()` | `getPeerCertificate` is `undefined` on Bun 1.4's `node:https`. Authorization is done by classifying the certificate in the `node:tls` front and bridging to per-role inner listeners. |
-| `pg_verifybackup` on tar backups | Requires `--no-parse-wal`; the drill proves the WAL. |
-| `isAuditDedicatedCluster` includes `PG_AUDIT_PORT !== PG_PRIMARY_PORT` | The port defaults to 5434, so every shared deployment would look dedicated; the port is excluded. |
-| `walGEnvironment` should use `PG_PRIMARY_HOST`/`PG_PRIMARY_USER` | Rejected: that is the application role and cannot start a backup; WAL-G runs as `postgres` on the local socket. |
-| DB hosts push WAL with `pg-client` or `backup-client` | A dedicated `wal-archive-client` certificate is used. `pg-client`'s key also lives on core hosts and `backup-client` has full control-plane authority. |
-| `recovery_target_time` as ISO with `Z` | PostgreSQL rejects it at startup; a numeric UTC offset is used (also fixes WAL-G's recovery config). |
-| (not in the design) scratch cluster inherits `archive_command` | Archiving is forced off in every scratch cluster. |
-| (not in the design) restored `PGDATA` has no configuration on Debian layouts | A minimal config sized from `pg_controldata` is generated. |
-| Fix 6: academy question ids `q-m10-004..008` | They collided with existing questions; new ids continue the sequence. |
-| (not in the design) default PostgreSQL role names | `PG_DB_USER` (`pg_core_user`) and `PG_REPLICATION_USER` (`pg_replicator`) defaulted to reserved `pg_*` names too, found when the lab rendered the real provisioner SQL. Defaults are now `gw_core_user`/`gw_replicator`, every role setting rejects `pg_*`, and test fixtures that used `pg_owner`/`pg_authoritative_user` were renamed. |
-| (not in the design) `bunInstallCommand` symlinked bun into a home directory | The lab's first real run failed with `status=203/EXEC`: `/usr/local/bin/bun` was a symlink into `/home/<user>/.bun` (home is 0750), unreadable by the service user. The command now installs a real copy atomically and converts an existing symlink. |
-| (not in the design) default audit/log role names | `AUDIT_DB_USER`/`LOG_DB_USER` defaulted to `pg_audit_writer`/`pg_log_writer`; PostgreSQL reserves `pg_*` so `CREATE ROLE` always failed. Defaults are now `gw_audit_writer`/`gw_log_writer` and `pg_*` is rejected at config load. |
-| `BACKUP_ENGINE_MODE` default becomes `pg-native` | Adopted on 2026-11-06 (ADR-0004), after the single-host live test and the two-host lab. It was first left unchanged: `auto` keeps wal-g/barman until the two-host lab has run pg-native. |
-| RC-03 root cause | Narrower than claimed: a full run re-chowned the certificate directory later in the storage step; it affected partial and rotate-only runs. |
-| RC-07 `go install @latest` | Already a pinned version; only the lab's all-zero `BACKUP_WALG_SHA256` fallback was a defect. |
-| Design 5.1/5.2 "5-gate" drill | The drill has three invariant checks; guide and academy content say so. |
-
-## 10. Source references
-
-### Old design sections
-
-- `design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md`
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 5.1 and 5.2.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.
+- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` sections 5.1-5.2.
+- `design/02-storage-and-performance/backup_engine_reliability_architecture_and_test_plan.md`.
+- `design/14-rust-port/07_deploy_engine_v2.md`.
 
 ### Code paths
 
-- `deploy/backup-daemon/src/`: `index.ts`, `server.ts`, `jobQueue.ts`, `backupEngine.ts`, `pgNativeEngine.ts`, `pgTools.ts`, `walArchive.ts`, `walNames.ts`, `walFetchCli.ts`, `logicalDump.ts`, `artifactStore.ts`, `repository.ts`, `cryptoEnvelope.ts`, `catalogStore.ts`, `catalogMirror.ts`, `restoreDrillRunner.ts`, `scheduler.ts`, `config.ts`, `util.ts`.
-- `deploy/provisioners/backupEngineProvisioner.ts`, `deploy/provisioners/postgres18Provisioner.ts`, `deploy/deploy.ts`, `deploy/lib/hostPlanner.ts`, `deploy/lib/pkiManager.ts`, `deploy/test-matrix/gates.ts`.
-- `core-back/lib/storageEngine/backupControlClient.ts`, `core-back/api/internal/backups.ts`, `admin-back/api/protected/backups.ts`.
+- `backend-rs/bins/backup-daemon-rs/src/{main.rs,server.rs,config.rs,job_queue.rs,engine.rs,engine/**,artifacts.rs,catalog.rs,crypto.rs,drill.rs,object_storage.rs,wal_streamer.rs,wal_archive.rs,wal_names.rs,scheduler.rs,startup.rs,instance_lock.rs}`.
+- `backend-rs/crates/pg-deploy-plan/src/{backup_daemon.rs,minio.rs}`.
+- `backend-rs/bins/pgctl/src/{commands_provision.rs,credential_upload.rs,release/build.rs}`.
+- `backend-rs/bins/core-rs/src/routes/admin_system/system.rs`, `backend-rs/bins/admin-edge/src/backups*`.
 
 ### Generated appendices
 
 - `project-design/appendices/env-and-config-matrix.md`
 - `project-design/appendices/stale-claims-register.md`
 
-## 11. Change history
+## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-- 2026-11-05: mTLS per-CN authorization, WAL-G env files, mirror delete opt-in.
-- 2026-11-06: two-host lab pass: "latest" recovery, primary-clock manifests, stream lag health, `AbortError` handling, reserved default role names (`PG_DB_USER`, `PG_REPLICATION_USER`), real-copy bun install, the lab itself.
-- 2026-11-06: gap-closure pass: idle lag, restart state and instance lock, tablespace guard, drill role mapping, cron fallback drill, reserved default role names, least-privilege live coverage.
-- 2026-11-06: backup engine reliability implementation (previous revision): pg-native engine, three-tier encrypted repository, signed manifests and catalog mirror, WAL ingest over mTLS plus streaming, shared job queue and idempotency, per-role mTLS, topology-aware audit handling, drill fixes, deploy wiring fixes; section 9 lists where the design was corrected.
-
-## Object storage parity, escrow and drill
-
-`deploy/backup-daemon/src/objectStorageBackup.ts` copies new HOT/COLD
-`.v1.enc` blobs into `object-blobs/{bucket}/{storageKey}` (immutable, so the
-copy is incremental), fails with `OBJECT_STORAGE_BACKUP_PARITY_ERROR` when an
-ACTIVE row has no blob on every required tier, repairs missing tier copies, and writes per-KEK-version escrows plus the legacy `object-storage/kek-escrow.enc` (AES-256-GCM
-under the backup master key). The restore drill samples up to
-`OBJECT_STORAGE_DRILL_SAMPLE` ACTIVE rows, decrypts them with the escrowed
-keyring and compares the SHA-256; the report's `checks.objectStorage` carries the
-result; the drill tries every tier and the escrow for the row's KEK version. The daemon receives the object-storage URL/client certs/KEK keyring from
-the deploy engine.
-
-## Accuracy remediation: policy checker and alert fallback (2026-11-25)
-
-- `executeBackupPolicyApproval` enforces the `SECURITY_ADMIN`/`FINANCE` subject domain in addition to `approval:check`; a `SUPPORT`/`OPERATOR` checker cannot apply a policy. The seeded `SECURITY_ADMIN` now carries `approval:read/check/write`.
-- The core fallback policy used when the daemon is unreachable now reports `alertLagSeconds = 300`, matching the daemon/config default, instead of 60.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust `backup-daemon-rs`; the Bun daemon, `node:tls` bridge and `walFetchCli.ts` are retired.
 
 ## Health Verification, Rollback and Recovery
 
-> Status: `partial` · Last verified: 2026-11-12
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part documents the end-to-end verification performed by the deploy engine, the release layout used for rollback, the rollback procedure and its limits, common failure modes and the security constraints around recovery.
+This part documents how the Rust deploy engine observes health, how a release is rolled back and how an operator recovers from a failed deploy or a bad migration.
 
-It does not own the application health payloads, the storage provisioners or the backup daemon's internal drill. It records how deployment observes them and what an operator can safely do when something fails.
+It does not own the application health payloads (documented here as they are the contract), the storage provisioners (`deploy.storage`), the PKI (`deploy.pki`) or the backup drill (`deploy.backup`).
+
+The old `deploy/lib/healthVerifier.ts` executor is removed. The Rust engine has four execution points: `pgctl local smoke`, the handoff readiness probe, the provisioner `Verify` steps and the `pgctl lab run` gates. `Plan::verification()` remains the canonical list of what must be probed.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The design requires verification stronger than "the process is running":
+The design requires stronger verification than “the process is running”:
 
 - every core node answers `/health` over mTLS;
-- every edge host completes a mutually authenticated TLS 1.3 handshake with a core node on its own channel;
+- every edge host completes a TLS 1.3 handshake with a core on its own channel;
 - every edge backend and public vhost answers;
-- PostgreSQL primary/replicas, PgBouncer, Redis, audit/log databases and the backup daemon are reachable;
-- a failed rolling batch stops the deploy, leaving the previous release on disk for rollback;
-- releases are immutable and `current` is a symlink, so rollback is a pointer change;
-- recovery from a bad deploy is possible without rebuilding from scratch.
+- PostgreSQL, PgBouncer, Redis, audit/log and the backup daemon are reachable;
+- a failed batch stops the release; the previous release stays on disk;
+- releases are immutable and the pointer is reversible;
+- recovery from a bad migration is a restore, not a rollback.
 
-The design describes zero-downtime rolling updates. The code provides rolling batches with health gates but not connection draining or automatic compensation.
+The code provides rolling/handoff releases and health gates, but not a single cross-host verifier or automatic compensation.
 
 ## 3. As-built architecture
 
-### 3.1 Core health
+### 3.1 Core health contract
 
-`GET /health` in `core-back/index.ts`:
+`GET /health` (`bins/core-rs/src/health.rs`) is reachable only after the mTLS handshake; it does not require an authority token. It returns:
 
-- is reachable without authentication (but the TLS listener still requires a client certificate);
-- reads the background-job queue health when workers are enabled;
-- returns `msg: "OK"`, `status: "ok"` when workers are enabled, the queue is reachable and the oldest job is below the threshold;
-- returns `msg: "DEGRADED"`, `status: "degraded"` when workers are disabled, the queue cannot be inspected, or the oldest queued job exceeds the threshold;
-- stays reachable when the database cannot be read, with `queue.degraded=true` and `QUEUE_HEALTH_UNAVAILABLE`;
-- advertises the deploy identity (`release`, `commit`) from `APP_RELEASE`/`APP_COMMIT`; the batch probes and final verification require the expected release, so a stale process behind the port fails even if its `/health` says `OK`. A partial `--only`/`--nodes` run checks release identity on the units it deploys in the rolling batch; unchanged tiers are health-checked but keep their previous release.
+```json
+{
+  "msg": "OK",
+  "status": "ok",
+  "service": "core-back",
+  "release": "…",
+  "commit": "…",
+  "leader": { "…": "…" },
+  "queue": {
+    "enabled": true,
+    "queued": 0,
+    "oldestQueuedAgeMs": null,
+    "thresholdMs": 300000,
+    "degraded": false
+  },
+  "workers": [ { "…": "…" } ],
+  "implementation": "rust"
+}
+```
 
-`probeCoreHealth()` and `probeCoreService()` run on the core host and use `curl` with the CA and the core certificate as both server and client material. They pass when the body contains `"msg":"OK"` or the literal `OK`. A degraded core fails the probe.
+- `msg` is `DEGRADED` and `status` is `degraded` when workers are disabled or the queue cannot be inspected or the oldest queued job exceeds the threshold.
+- The queue probe has a 2 s budget; a database failure degrades the payload but keeps the endpoint reachable with `QUEUE_HEALTH_UNAVAILABLE`.
+- `release`/`commit` come from the rendered environment (`APP_RELEASE`, `APP_COMMIT`), so a stale listener behind the port fails the handoff even when it says `OK`.
+- `leader` is present only when leader election is configured; it is informational (a `null` leader does not by itself change `msg`), but a multi-node deployment should treat it as an alert because singleton workers cannot run without it.
 
-The core certificate also carries clientAuth so this loopback probe can present it.
+`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`.
 
-### 3.2 Edge health
+### 3.2 Edge health contract
 
-Each edge `GET /health` is unauthenticated and returns `{ status: "ok", service, uptime }`. It does not query core, the database or any dependency.
+Each edge's `/health` is unauthenticated HTTP behind Nginx (or on the backend listener) and returns `{ "status": "ok", "service": "admin-back", "uptime": <seconds> }`. It does not query core, the database or a dependency, so a running edge with a broken core pool still passes its local check.
 
-`probeEdgeService()` and `probeEdgeBackend()` call this endpoint over `http://127.0.0.1:<port>/health` with a 10-second timeout. They pass on `"status":"ok"` or the literal `ok`.
-
-A running edge with a broken core pool therefore passes its local health check; core/SAN/certificate problems are caught only by the cross-host probe or final verification, so the rolling batch gate for edges is liveness, not readiness.
+`pg-deploy-plan::verify` maps an edge backend to `http-health` and a vhost on a host with `public_ip` to `https-health`.
 
 ### 3.3 Edge-to-core mTLS
 
-`probeEdgeToCore()` runs on each edge host with that host's own client certificate:
+The edge client uses its own `*-client` leaf and the CA, with the core certificate pinned to the private IP and TLS 1.3. A successful call proves reachability, the TLS handshake, CA trust, the server SAN, the client certificate and the CN-to-channel binding. It does not prove business authorization, a database write or a gateway flow.
 
-- for each of `admin`, `merchant`, `checkout` present on the host;
-- for every derived core URL;
-- calls `<coreUrl>/internal/<channel>/health` with `--cacert`, `--cert` and `--key`.
+There is no dedicated `pgctl` probe for this path today; the lab `health` gate and the application smoke journeys exercise it, and the handoff readiness probe proves the new release on its own host.
 
-The core channel health routes return `{ status: "ok", channel: "<channel>" }` after the CN guard. The probe passes on `ok` or the channel marker.
+### 3.4 Storage and daemon checks
 
-This is the critical cross-host check. It verifies:
+`Plan::verification()` emits `tcp-connect` for PostgreSQL, PgBouncer, Redis and Nginx without a public IP, and `mtls-health` for the backup daemon and object storage. The provisioner plans their own verifications (for example `pg_isready`/`SELECT 1`, `redis-cli PING`, `nginx -t`, the backup daemon `/health` and object-storage `/v1/health`), so a storage apply proves its listener before the next stage.
 
-- DNS/route/reachability to every core node;
-- TLS 1.3 handshake and CA trust;
-- the server SAN contains the core private IP;
-- the client certificate is accepted;
-- the CN matches the channel;
-- the core process is up.
+The backup daemon's own `/health` reports the engine, storage tiers, WAL stream and scheduler; `pgctl provision apply --target backup-daemon` verifies the unit and the listener, and the admin overview adds `walArchiveHealthy`.
 
-It does not verify business authorization, database writes or a specific gateway flow.
+### 3.5 Verification execution points
 
-### 3.4 Public and Fake Rails vhosts
-
-`probePublicVhost()` runs on the edge host and probes every Nginx site except the admin LAN site:
-
-- scheme from the site's `ssl` flag;
-- `-k` for self-signed certificates;
-- `/health` first, then `/` with an HTTP status fallback;
-- passes when any non-empty body is returned.
-
-Fake Rails gets backend and vhost `/health` probes, with `-k` when SSL is enabled. The admin LAN vhost is covered by the edge backend probe; the deploy does not probe it through Nginx.
-
-### 3.5 Storage and backup probes
-
-`probeStorage()` includes:
-
-| Target | Probe |
+| Point | What it proves |
 | :--- | :--- |
-| PostgreSQL primary | `pg_isready -h 127.0.0.1 -p <port>` and `psql SELECT 1` with the application user/password. |
-| PostgreSQL replicas | Same two probes per replica. |
-| PgBouncer | `psql SELECT 1` on `PGBOUNCER_PORT` with the application user/password. |
-| Redis | `REDISCLI_AUTH=<password> redis-cli -h 127.0.0.1 -p <port> PING`, expecting `PONG`. |
-| Audit DB | `psql SELECT 1` with the audit user/password. |
-| Log DB | `psql SELECT 1` with the log user/password. |
-| Backup daemon | HTTPS `/health` with the CA and the `backup-client` certificate/key when `BACKUP_ALLOW_INSECURE_HTTP=false`; plain HTTP when it is `true`. With the flag on, the pg-native `archive_command`/`restore_command` also use plain `http://` without a client certificate (the daemon, its health probe and `BACKUP_DAEMON_URL` already followed the flag; the WAL commands hard-coded `https://`, so every archive call failed while the health check passed and `pg_wal` filled the disk). Expects `"status":"ok"` or `ok`. |
+| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present, disk/memory headroom (exit 3 on a blocker). |
+| `pgctl local smoke --file pgctl.toml` | Every loopback listener in the local plan accepts a connection; exit non-zero on a down service. |
+| `pgctl local status` | The same table without failing (diagnostic). |
+| Handoff `ExecStartPost` + `HttpProber` | The staged `@next` instance answers `/health` on its private readiness port and reports the requested release. |
+| Provisioner `Verify` steps | Each storage/service target's own listener and configuration. |
+| `pgctl firewall verify` | The live nftables table matches the rendered ruleset. |
+| `pgctl lab run` gates | Eight gates over a lab topology: health, storage, TLS/mTLS, backup/restore, replication, object storage, firewall and the full journey. |
+| `pgctl watch` | Post-deploy error rate, p95 latency and worker errors. |
 
-The mTLS backup probe presents the `backup-client` certificate/key, matching the daemon's CN allow-list; the daemon's own server certificate is not a client identity and is rejected. When `BACKUP_ALLOW_INSECURE_HTTP=true` the daemon serves plain HTTP and the verifier uses an unauthenticated HTTP probe on the same host/port, so development deployments do not fail on TLS.
+A full multi-host verification is therefore a composition of `lab run` (or the manual gates) and the per-stage probes, not one command.
 
-### 3.6 Verification aggregation
-
-`verifyDeployment()`:
-
-- probes every core node;
-- probes each Fake Rails host;
-- for each edge host, probes the edge backends, the edge-to-core handshake for every core URL and the public vhosts;
-- appends storage probes;
-- checks core-node, edge-backend, edge-to-core and Fake Rails health, and asserts the expected release identity on a full deploy (partial runs assert it per deployed unit in the rolling batch);
-- returns `{ ok, results }`.
-
-`deploy.ts` prints `PASS`/`FAIL` per result and throws if any result fails. The error message says the previous release is still on disk. It does not switch back automatically.
-
-`--skip-verify` and `--dry-run` skip the step.
-
-### 3.7 Rolling batch gates
-
-For steps 6-10, after deploying every unit in a batch:
-
-- core units use `probeCoreService()`: loopback mTLS `/health` on that service port;
-- edge units use `probeEdgeService()`: loopback HTTP `/health`.
-
-A failed probe throws immediately. The cross-host mTLS, public vhost and storage checks run only in step 12 after all roles are deployed.
-
-This means a batch can be declared healthy while the edge cannot reach core, or while the core cannot reach the database. The final verification is the real gate.
-
-### 3.8 Release layout
+### 3.6 Release layout and the rollback unit
 
 ```text
-<REMOTE_DIR>/
-├── releases/<TIMESTAMP>/
-│   ├── <backend>/            # source, dependencies, .env symlink
-│   └── <front>/dist/         # edge hosts
-├── shared/
-│   ├── .env                  # 0600
-│   ├── certs/
-│   ├── backups/
-│   ├── pm2/<service>.config.cjs
-│   └── data/
-└── current -> releases/<TIMESTAMP>
+/opt/pg/
+├── releases/<release-id>/            # immutable
+└── services/<service>/
+    ├── current -> /opt/pg/releases/<release-id>
+    └── next    -> /opt/pg/releases/<release-id>   # during a handoff only
 ```
 
-- Releases are immutable.
-- `current` is the only release pointer.
-- Nginx static roots use `<remote>/current/<front>/dist`.
-- The inline PM2 ecosystem uses an **absolute** `cwd` and script path inside `<releaseDir>`, not the `current` symlink.
-- Environment and certificate paths in the service env are absolute after `absoluteEnv()`.
+- Only the per-service `current` link changes on a release.
+- The unit's `ExecStart` points through that link; `EnvironmentFile=-/etc/pg/<service>/current.env` carries `APP_RELEASE`, `PGCTL_INSTANCE=current` and the readiness port.
+- Nginx static roots follow `current`; the backend unit must be started from the new link, not restarted in place with an old absolute path.
+- `keep_releases` is declared in the document but `pgctl` does not prune; the operator removes old directories after confirming the rollback window.
 
-The PM2 detail matters for rollback: changing `current` changes Nginx static assets immediately, but a `pm2 restart <name>` reuses the absolute script/cwd from the process's original start. It does not automatically follow the new symlink.
+### 3.7 Rolling and handoff gates
+
+`pgctl deploy` selects changed services from the release diff. Handoff-capable services (core, edges) start `@next`, wait for readiness, switch the link, drain the old instance and stop `@next`; a failed readiness probe aborts before the switch. Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted and verified by their own unit check.
+
+The handoff is local by design (`--execute` refuses a remote host). A multi-host rollout is a sequence of `service install` + `deploy --execute` per host, with the same per-host gate.
+
+### 3.8 Watch window
+
+`pgctl watch --file pgctl.toml --samples samples.json [--now T]` reads the `[deployment.watch]` policy (enabled, 10 minutes, 500 bps errors, 1500 ms p95, 50 worker errors, auto-rollback) and a JSON array of samples (`at_unix`, `requests`, `errors`, `p95_ms`, `worker_errors`). It returns:
+
+- `healthy` (exit 0);
+- `continue` with no breach (exit 0);
+- `continue` with a breach and `auto_rollback = false` (exit 1, alert);
+- `rollback` (precondition exit code, message naming the release and reasons).
+
+It does not execute the rollback; the operator runs `pgctl rollback`.
+
+### 3.9 Rollback
+
+`pgctl rollback [--to <version-commit>] [--current-schema N] [--dry-run]`:
+
+1. Loads the local release state (`$XDG_STATE_HOME/pgctl/state.json` or `~/.local/state/pgctl/state.json`).
+2. Selects the requested record or the previous one.
+3. When `--current-schema` is supplied and the target declares `schema_max`, refuses a target older than the live schema (migrations are not rolled back).
+4. Prints the switch steps and, unless `--dry-run`, updates the state.
+
+It does not move files, restart a service or touch the database; those steps are the same handoff/restart commands as a deploy. The reliable whole-role path is to check out the previous release and run `service install` + `deploy --execute` (or `rollback` plus the printed steps).
+
+### 3.10 Database recovery
+
+There is no pre-migration dump. Recovery is the backup daemon's job:
+
+- a full/delta backup plus WAL replay to a point in time (`POST /v1/drills/run` or a restore);
+- the restore drill proves the ledger, balances, audit chain and object set against a scratch cluster;
+- a bad migration is recovered by restoring to a point before it, not by a down-migration.
+
+The release manifest's `schema_min`/`schema_max` is the intended guard for an older binary against a newer schema; it is not populated yet, so an operator must check the migration set before rolling back.
+
+### 3.11 Failure modes
+
+| Symptom | Likely cause |
+| :--- | :--- |
+| Handoff refused “no handoff-eligible service changed” | The release only touched migration/env files or a stateful service; use the restart path. |
+| `@next` not ready | The new binary crashed, the readiness port is taken, or the release id mismatch (stale listener). |
+| `systemctl is-active` fails after handoff | The current link or `config.env`/credentials are missing; the old unit was stopped. |
+| `pgctl deploy` state says the release is current but a host still serves the old build | The archive was not unpacked or the service was not installed on that host; `pgctl deploy` only plans/executes locally. |
+| Core `/health` degraded | Workers disabled, queue probe failed or the oldest job exceeded the threshold; the HTTP listener can still serve. |
+| Edge `/health` ok but pages fail | Core/mTLS/upstream problem; the edge health payload does not check core. |
+| `pgctl rollback` refused | `--current-schema` is newer than the target's `schema_max`; restore instead. |
+| Backup daemon `/health` fails | Certificate/credential, S3/MinIO, WAL slot or repository problem; the daemon log names it. |
 
 ## 4. Contracts and invariants
 
-- Verification runs after all deployments and before the deploy is declared successful.
-- Any failed probe aborts the run with a non-zero exit.
-- A core `/health` response of `DEGRADED` is a failure.
-- Edge `/health` success is not a readiness guarantee for core connectivity.
-- A batch is not a full verification; step 12 is.
-- `KEEP_RELEASES` controls how many release directories remain; pruning happens inside `deployService`.
-- Rollback does not revert database migrations or restore the pre-migration dump.
+- Verification happens before a release is declared successful; a failed gate aborts the stage.
+- A core `DEGRADED` payload is a failure for a release gate even though the endpoint answers.
+- Edge `/health` success is liveness, not readiness.
+- A handoff never leaves a window without a listener and never switches on a failed readiness probe.
+- Releases are immutable; only the `current` link changes.
+- Rollback restores binaries and the pointer, not data.
+- Migrations are forward-only; recovery is a restore.
+- `pgctl watch` is advisory and exits non-zero on a breach; it does not roll back on its own.
+- A release state that disagrees with the fleet is an operator error, not a self-healing condition.
 
 ## 5. Data / API / config / deployment surface
 
-### Verification commands
+### Health endpoints
 
-- `curl --cacert ... --cert ... --key ... https://127.0.0.1:<corePort>/health`
-- `curl http://127.0.0.1:<edgePort>/health`
-- `curl ... https://<coreIp>:<corePort>/internal/<channel>/health`
-- `curl -k https://127.0.0.1:<nginxPort>/health` for self-signed public vhosts
-- `pg_isready`, `psql SELECT 1`, `redis-cli PING`
+| Service | URL | Auth |
+| :--- | :--- | :--- |
+| core | `https://<private_ip>:4000/health` | mTLS (any CA-signed client) |
+| core channels | `https://<core>:4000/internal/{admin,merchant,checkout}/health` | mTLS + exact CN |
+| admin edge | `http://<private_ip>:4101/health` | none (behind Nginx) |
+| merchant edge | `http://<private_ip>:4102/health` | none |
+| checkout edge | `http://<private_ip>:4103/health` | none |
+| backup daemon | `https://<private_ip>:4090/health` | mTLS `backup-client` |
+| object storage | `https://<private_ip>:4095/v1/health` | mTLS `object-storage-client` |
+| Nginx vhosts | `https?://<public_ip>:<port>/health` (or `/` when the vhost does not map it) | none |
 
-### Release paths
+### Commands
 
-| Role | Default remote directory |
+| Command | Use |
 | :--- | :--- |
-| core | `/var/www/pg-core` |
-| admin | `/var/www/pg-admin` |
-| merchant | `/var/www/pg-merchant` |
-| checkout | `/var/www/pg-checkout` |
-| Fake Rails | `/var/www/pg-fake-rails` |
+| `pgctl cutover preflight --file <toml> [--release <path>] [--bin-dir <path>]` | Read-only release/schema/TLS/parity/disk/memory preflight (exit 3 on a blocker). |
+| `pgctl local smoke --file <toml>` | Loopback listener check after a local deploy. |
+| `pgctl watch --file <toml> --samples <json> [--now]` | Post-deploy window. |
+| `pgctl rollback [--to] [--current-schema] [--dry-run]` | Release pointer/state. |
+| `pgctl deploy --archive … --execute` | Handoff with readiness/release check. |
+| `pgctl firewall verify` | Ruleset drift. |
+| `pgctl lab run` | Eight-gate lab verification (manual). |
 
 ### Flags
 
-| Flag | Effect on verification/recovery |
+| Flag | Effect |
 | :--- | :--- |
-| `--skip-verify` | Skips step 12. |
-| `--dry-run` | Prints probes as commands, executes none. |
-| `--keep=<n>` | Changes how many releases remain for rollback. |
-| `--fresh` | Bootstraps hosts; no pre-migration dump. |
+| `--dry-run` (deploy/rollback) | Print steps, change nothing. |
+| `--current-schema <n>` | Refuse a rollback target older than the live schema. |
+| `--execute` | Run the local handoff / apply. |
+| `--now` (watch) | Evaluate as of a given instant. |
 
 ## 6. Operational usage
 
 ### Normal verification
 
-Run the deploy without `--skip-verify`. The output lists every PASS/FAIL with host and check. Treat any FAIL as a release blocker even if the process started.
-
-### Manual rollback of one host
-
-1. List releases:
-
 ```bash
-ssh <host>
-ls -1dt /var/www/pg-<role>/releases/*/
+pgctl local smoke --file pgctl.toml
+pgctl firewall verify --file pgctl.toml
+pgctl watch --file pgctl.toml --samples samples.json
 ```
 
-2. Choose the previous timestamp and confirm its `shared` environment is compatible. The release-specific app directory has an `.env` symlink to `<remote>/shared/.env` (or `shared/.env.<nodeId>` on a multi-node tier); the shared env is current, not historical. If the env changed, the old code may not match it.
+Treat any non-zero exit as a release blocker even if the process answers. For a multi-host fleet, run `pgctl lab run` (or the equivalent manual gates) after the rollout; the lab is the current end-to-end verifier.
 
-3. Stop and restart the service from the target release, not with `pm2 restart`:
+### Roll back a release
 
 ```bash
-TARGET=/var/www/pg-<role>/releases/<previous>
-ln -sfn "$TARGET" /var/www/pg-<role>/current
-"$HOME/.bun/bin/pm2" delete <service> || true
-cd "$TARGET/<backend>"
-PATH="$HOME/.bun/bin:/usr/local/bin:$PATH" pm2 start pm2-compatible-start.js   --name <service> --interpreter /usr/local/bin/bun --update-env
-"$HOME/.bun/bin/pm2" save
+pgctl rollback --dry-run
+pgctl rollback --to 2026.12.2-abc1234
+# then execute the printed steps on each host:
+pgctl service install <service> --file pgctl.toml --execute --secrets secrets.env
+pgctl deploy --archive /opt/pg/releases/<previous>/pg-release-*.tar.zst --file pgctl.toml --execute
 ```
 
-The shared PM2 config is regenerated on every deploy and points at the latest release. A plain `pm2 restart` is not sufficient because it reuses the absolute path of the currently running release. Re-running the deploy from the previous commit is the cleanest whole-role rollback.
+Changing the link back is not enough for a backend that still runs the old absolute path; start from the new `current` link (or use the handoff).
 
-4. Nginx static files follow `current` immediately; verify the vhost after the switch.
+### Recover the database
 
-5. Re-run verification for that host or role.
-
-### Rollback of the whole deployment
-
-The reliable path is to check out the previous commit and re-run `./deploy/deploy.sh --update --only=<roles>`. Releases are immutable, but the shared `.env`, PM2 config and Nginx config are rewritten by the new run.
-
-### Database recovery
-
-The pre-migration dump is a `pg_dump -Fc` file in `<CORE_REMOTE_DIR>/shared/backups/pre-migrate-<timestamp>.dump`. It is not restored automatically. Recovery requires an operator decision, a target database and a compatible schema. Migrations are forward-only; restoring an old code release against a migrated schema can fail.
-
-### Backup drill recovery
-
-Use the backup daemon's `/v1/drills/run` or the admin backup control to verify a restore. The drill restores into scratch directories and removes them; it does not restore the live database.
+Use the backup daemon: trigger a drill with `latest` or a target time before the bad change, verify the report, then restore. The pre-migration `pg_dump` no longer exists; a backup before a risky migration is an operator step.
 
 ### Common failures
 
-| Symptom | Likely cause |
-| :--- | :--- |
-| `SSH key ... does not exist` | The `*_SSH_KEY_PATH` is wrong or missing on the workstation. |
-| `core /health (mTLS) FAIL` | Core did not start, DB credentials are wrong, or workers/queue are degraded. |
-| `mTLS -> core /internal/... FAIL` | Wrong client CN/cert, core SAN missing the target IP, or core down. |
-| `backup-daemon /health FAIL` | Certificate ownership, missing S3/Barman prerequisite, or daemon config. |
-| Pre-migration dump fails | `pg_dump` is absent on the core host or the primary is unreachable. |
-| PgBouncer connection fails | No `[databases]` mapping in the generated `pgbouncer.ini`. |
-
-### Security notes
-
-- Keep `deploy.env` at 0600 and `deploy/.certs` private; the CA key never leaves the workstation. Secrets are streamed over SSH stdin, but (superseded for the pre-migration dump, which now uses a PGPASSFILE) the following was recorded earlier: the pre-migration `PGPASSWORD` was embedded in the verbose command and may appear in logs.
-- The core port is private and mTLS-only; edge hosts never receive `DATABASE_URL` or `KMS_MASTER_KEY`.
-- Protect the edge host and make the backup key readable by `pgbackup`.
-- The deploy's `--skip-verify` is not a security control and should not be used for production acceptance.
+See section 3.11.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Core loopback mTLS health.
-- Edge local health.
-- Edge-to-core mTLS channel health across every core URL.
-- Public merchant/checkout vhost probes.
-- Fake Rails backend and vhost probes.
-- PostgreSQL, PgBouncer, Redis, audit/log and backup-daemon probes.
-- Batch-level health gate and final fail-fast verification.
-- Immutable release layout and `current` pointer.
-- Pre-migration dump artifact.
+- Core/edge/daemon health payloads and the plan's verification list.
+- Local loopback smoke; handoff readiness and release-identity check; provisioner verifications.
+- Eight-gate lab verification (manual).
+- Post-deploy watch with an explicit rollback recommendation.
+- Release state, rollback command and the schema guard (when the manifest carries it).
+- Backup-drill recovery and object-storage parity checks.
 
 ### Partial
 
-- Batch gates are liveness-only for edges and do not test cross-host mTLS.
-- The guide's symlink + `pm2 restart` rollback is incomplete for backend processes.
+- No single cross-host verifier command; verification is a composition of local, handoff, provisioner and lab checks.
+- The schema guard is inert because manifests leave `schema_min`/`schema_max` empty.
+- `keep_releases` is not enforced.
 
 ### Missing / deferred
 
-- Automatic rollback on a failed batch or failed verification.
-- Connection draining and a zero-downtime single-node switch.
-- Blue/green or canary routing.
-- Database down-migrations or an automated point-in-time restore path.
-- Post-deploy alerting or a health history.
+- Automatic rollback on a failed watch or failed gate.
+- Connection draining for stateful services.
+- Canary/blue-green routing.
+- Continuous post-deploy monitoring inside `pgctl`.
+- A migration down path.
 
-### Known bugs, risks and limits
+### Known risks
 
-- A single-node service has a restart gap; a core restart can make all edges fail for the cooldown window.
-- A failed verification leaves the new release as `current` on every deployed host.
-- `--skip-verify` can report success with a broken core/edge path.
-- Shared `.env` is not versioned per release; backup probe failures can be cert ownership.
+- `--skip-verify` does not exist anymore, but a deploy can still be recorded without the archive being unpacked on a host (section 3.11).
+- A degraded core answers `/health`, so a liveness probe alone can pass a release that singleton workers cannot serve.
+- A rollback without `--current-schema` can point an old binary at a newer schema; the migration set must be checked manually.
+- The lab gates are manual; nothing in CI exercises a real multi-host health matrix.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/healthVerifierScale.test.ts test/pipeline.test.ts test/rollingDeploy.test.ts
-cd deploy/backup-daemon && bun test test/restoreDrillRunner.test.ts
+cd backend-rs
+cargo test -p core-rs --lib health
+cargo test -p pg-deploy-plan verify
+cargo test -p pgctl --lib release
+cargo test -p pgctl --lib watch
+cargo test -p backup-daemon-rs drill
 ```
 
-Covered:
-
-- probe aggregation at scale;
-- pipeline presence and daemon deployment ordering;
-- rolling batch splitting;
-- restore drill invariant checks and cleanup.
-
-Not covered: a real edge-to-core handshake, Nginx reload/vhost probe, PostgreSQL/PgBouncer/Redis probe, PM2 rollback or live backup-daemon mTLS probe.
+Covered: queue/leader/worker payloads and degraded conditions, verification check kinds and addresses, handoff readiness/release-identity planning and refusal cases, watch policy evaluation and exit codes, rollback selection and schema refusal, firewall verification parsing, and the drill checks.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6, pipeline verification and recovery.
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 5.2, backup/restore control.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.
+- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
+- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 5.2.
+- `design/14-rust-port/07_deploy_engine_v2.md`.
 
 ### Code paths
 
-- `deploy/lib/healthVerifier.ts`, `deploy/deploy.ts`, `deploy/backup-daemon/src/restoreDrillRunner.ts`.
-- Core and edge `index.ts` health payloads; `deploy/DEPLOYMENT_GUIDE.md` rollback text.
+- `backend-rs/bins/core-rs/src/health.rs`, `routes/**` (channel health).
+- `backend-rs/bins/{admin,merchant,checkout}-edge/src/**` (`/health`).
+- `backend-rs/crates/pg-deploy-plan/src/{verify.rs,plan.rs}`.
+- `backend-rs/bins/pgctl/src/{commands_local.rs,commands_release.rs,release/handoff.rs,watch.rs,state.rs}`.
+- `backend-rs/bins/pgctl/src/lab/gates.rs`.
+- `backend-rs/bins/backup-daemon-rs/src/drill.rs`.
 
 ### Generated appendices
 
@@ -2638,43 +2171,31 @@ Not covered: a real edge-to-core handshake, Nginx reload/vhost probe, PostgreSQL
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Backup-daemon probe follows the HTTP setting (2026-11-04)
-
-- `probeBackupDaemon()` now branches on `BACKUP_ALLOW_INSECURE_HTTP`. The previous unconditional HTTPS probe failed with `wrong version number` against a daemon explicitly configured for plain HTTP.
-- The probe label is `backup-daemon /health (mTLS)` or `backup-daemon /health (HTTP)` so the verification report shows which mode was tested.
-- The mTLS path is unchanged and remains the default.
-
-## Security hardening (2026-11-05)
-
-The pre-migration dump is taken before migrating in both modes when the database is non-empty or unknown, uses `PGPASSFILE`, and only the newest `KEEP_RELEASES` dumps are kept (see the pipeline part). Migrations remain forward-only. Real WAL-G/bun/barman SHA256 values must be supplied before recovery tooling can be installed (GAP-023).
-
-
-## Object storage probes
-
-Every storage-only deploy checks `systemctl is-active pg-object-storage-daemon` on the storage host and `/v1/health` over mTLS from every core and backup host. A missing or unhealthy daemon fails verification.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust health payloads, handoff, watch and rollback; the TypeScript `healthVerifier` and PM2 rollback caveat are retired.
 
 ## GitHub Codespaces and One-Command Local Launcher
 
-> Status: `partial` · Last verified: 2026-11-26
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part documents the **development / demonstration** environment that lets a contributor open the repository in GitHub Codespaces (or any Linux/macOS/WSL host that already has PostgreSQL 18, Bun, Node and OpenSSL) and start a working stack with **one command**:
+This part documents the **development / demonstration** environment that lets a contributor open the repository in GitHub Codespaces (or any Linux/macOS/WSL host with PostgreSQL 18, the Rust toolchain, Bun and OpenSSL) and start a working Rust stack with **one command**:
 
 ```bash
 ./scripts/codespaces-start.sh            # default profile: merchant-demo
 ```
 
-It is **not** a deployment path. Nothing is published outside the machine; production and multi-host deployment remain the job of `deploy/` (see `deploy.topology`, `deploy.pipeline`). `scripts/deploy-localhost.sh` (PM2, Arch Linux workstation) is unchanged in purpose; the launcher exists because Codespaces has no systemd, does not run PM2, and reaches every portal through *forwarded* URLs instead of loopback. It deliberately does not require root or a process manager: each service is a plain background process with a pid file and a log.
+It is not a deployment path. Nothing is published outside the machine; production and multi-host deployment remain `pgctl` (`deploy.topology`, `deploy.pipeline`). `scripts/deploy-localhost.sh` is the equivalent for a workstation (Rust binaries, `pgctl local up --profile full`, portal previews).
+
+The launcher exists because Codespaces has no systemd, reaches every portal through *forwarded* URLs and cannot run the production systemd units. It builds the Rust binaries, runs the same `core-rs`/`pgctl` commands, and supervises `pgctl local up` instead of systemd.
 
 ## 2. Design intent
 
-- **One clear command.** Idempotent: a second run reuses the database, secrets, certificates and portal builds and only starts what is not running.
-- **Nothing drops the database by default.** Seeds are individually guarded (baseline seed when the settings/gateways are missing or its completion marker is absent; dev users only when missing; Fake Rails re-pointing only when the forwarded URL or the seeder script changed). Re-pointing overwrites gateway base URLs/widgets/webhook tokens and refreshes crypto-profile secrets, so export developer-customised gateway config before changing the forwarded URL. The only command that drops data is `reset-db --yes-delete-dev-database`, which refuses `*_test` databases (including the sandbox database), and removes the matching object-storage and Fake Rails state so the next seed starts clean.
-- **No hard-coded secrets.** `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, the development password, the Fake Rails admin password, JWT secret, seeder token and control token are generated with `openssl rand` into `.local/codespaces/secrets.env` (mode 0600, git-ignored). The development password satisfies the `create-dev-users` policy (12+ characters with lowercase, uppercase and a digit). It is shown only by `./scripts/codespaces-start.sh credentials`.
-- **Security posture unchanged.** mTLS (TLS 1.3, one client common name per namespace) stays enforced between edges and cores; the launcher only generates the same local CA/certificates as `bun run generate-mtls-certs`. `core-back`, `core-sandbox`, PostgreSQL and Redis are never forwarded; every service binds to `127.0.0.1`; edges never receive `DATABASE_URL` or `KMS_MASTER_KEY`.
+- **One clear command.** Idempotent: a second run reuses the database, secrets, certificates, releases and portal builds and only starts what is not running.
+- **Nothing drops the database by default.** Seeds are individually guarded; the only destructive command is `reset-db --yes-delete-dev-database`.
+- **No hard-coded secrets.** `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, the development password, the Fake Rails admin password/JWT/seed/control tokens are generated with `openssl rand` into `.local/codespaces/secrets.env` (0600, git-ignored). The password satisfies the `core-rs admin dev-users` policy.
+- **Security posture unchanged.** mTLS (TLS 1.3, one client CN per namespace) stays enforced; core, the sandbox core, PostgreSQL and Redis are never forwarded; every service binds loopback; edges never receive `DATABASE_URL` or `KMS_MASTER_KEY`.
 
 ## 3. As-built architecture
 
@@ -2682,12 +2203,12 @@ It is **not** a deployment path. Nothing is published outside the machine; produ
 
 | File | Role |
 | :--- | :--- |
-| `devcontainer.json` | Compose-based container, Node 22 feature, `hostRequirements` 4 CPU / 8 GB, `forwardPorts` and labels, VS Code extensions, `postCreateCommand`. |
-| `docker-compose.yml` | `app` (workspace), `db` (`postgres:18`, named volume `pg18-data` at `/var/lib/postgresql`), `redis` (`redis:7`). `db` and `redis` publish no ports; trust authentication is therefore reachable only from `app` on the private compose network. |
-| `Dockerfile` | `devcontainers/base:ubuntu-24.04` + `postgresql-client`, `redis-tools`, `openssl`, `curl`, Bun (pinned `BUN_VERSION`, tested with 1.4.2). |
-| `post-create.sh` | Waits for PostgreSQL, creates `payment_gateway_monolith` and `payment_gateway_monolith_test`, installs all Bun workspaces except the offline `companion-app` with `--frozen-lockfile`, fails loudly if an install fails, migrates/generates the test database schema, generates the internal mTLS certificates, and copies the portals' `.env.example`. It starts nothing and seeds nothing. |
+| `devcontainer.json` | Compose-based container, Node 22 + Rust 1.100.1 features, 4 CPU / 8 GB `hostRequirements`, `forwardPorts` 5101-5104 and 4102, `postCreateCommand`. |
+| `docker-compose.yml` | `app` (workspace), `db` (`postgres:18`, named volume), `redis` (`redis:7`). `db` and `redis` publish no ports; trust auth is reachable only from `app` on the private network. |
+| `Dockerfile` | `devcontainers/base:ubuntu-24.04` + `postgresql-client`, `redis-tools`, `openssl`, `curl`, `jq`, `unzip`, Bun (pinned, tested with 1.4.2; the launcher uses the host toolchain's Bun for portals). |
+| `post-create.sh` | Waits for PostgreSQL, creates `payment_gateway_monolith`, `_test` and `_sandbox`, installs the JS workspaces with frozen lockfiles, builds `core-rs` + `pgctl`, migrates the **test** database, runs `pgctl pki dev`, copies portal `.env.example` files. It starts nothing and seeds nothing. |
 
-The compose environment sets `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATABASE_URL` and `EXHAUSTIVE_DATABASE_URL` to an isolated `payment_gateway_monolith_test` database (never the development database); `core-back/test/setup.ts` prefers `POSTGRES_TEST_DATABASE_URL` over `DATABASE_URL`, and `post-create.sh` migrates that database and generates the Prisma client before the Codespace reports ready. The launcher keeps its own `DATABASE_URL` on the development database in the same container.
+The compose environment points `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATABASE_URL` and `EXHAUSTIVE_DATABASE_URL` at the isolated test database, so a Rust test run never touches the launcher's development database.
 
 ### 3.2 Launcher (`scripts/codespaces-start.sh`)
 
@@ -2695,82 +2216,152 @@ Commands: `start [core|merchant-demo|full] [--rebuild]`, `stop`, `status`, `urls
 
 | Profile | Services |
 | :--- | :--- |
-| `core` | `core-back` |
-| `merchant-demo` (default) | `core-back`, `core-sandbox`, `fake-rails-back`, `merchant-back`, `checkout-back`, merchant / checkout / Fake Rails portals |
-| `full` | `merchant-demo` + `admin-back` + admin portal |
+| `core` | `core-rs` |
+| `merchant-demo` (default) | `core-rs`, `core-sandbox`, `fake-rails-rs`, `merchant-edge`, `checkout-edge`, merchant/checkout/Fake Rails portals |
+| `full` | `merchant-demo` + `admin-edge` + admin portal + the object-storage vault (and the backup daemon when `[services.backup].enabled` is true) |
 
-Start sequence: tool check → secrets → PostgreSQL 18 version gate (`server_version_num >= 180000`) → database(s) → dependencies → mTLS certificates → `prisma generate` + `migrate deploy` → guarded seeds → portal builds → services → health checks (core cores probed over mTLS with Bun, because some curl builds cannot present a PEM client key).
+Start sequence:
 
-**Ports** (schema defaults): core 4000, sandbox core 4005, admin-back 4101, merchant-back 4102, checkout-back 4103, Fake Rails 4104, portals 5101-5104.
+1. tool check, secrets (`init_secrets`), database names validated and created;
+2. `cargo build -p core-rs -p pgctl -p admin-edge -p merchant-edge -p checkout-edge -p fake-rails-rs -p object-storage-daemon-rs` when a binary is missing or `--rebuild`;
+3. PostgreSQL 18 readiness gate;
+4. `pgctl pki dev --dir .local/certs` when the core leaf is missing;
+5. `core-rs migrate deploy` on the Live and Sandbox databases (the Sandbox URL carries the plane option);
+6. guarded `core-rs seed base` on both databases, `core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), `core-rs seed fake-rails`;
+7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
+8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`.
 
-**Portals reach their edge through the Vite preview proxy.** Production builds call a relative `/api`; `vite preview` proxies it to `VITE_API_URL` (`http://127.0.0.1:<edge port>`), so the browser only ever talks to the portal's own forwarded origin: no CORS, no cookies across origins, and edge ports need no forwarding. Vite blocks unknown `Host` headers, so each portal is started with `VITE_MY_TAILSCALE=<its forwarded host>` (the existing allowed-hosts hook); `fake-rails-front` gained the same hook.
+**Ports** (schema defaults): core 4000, sandbox core 4005, admin-back 4101, merchant-back 4102, checkout-back 4103, Fake Rails 4104, portals 5101-5104 (preview).
 
-**URLs baked at build time.** `VITE_CHECKOUT_BASE_URL` (merchant portal link generator) and `VITE_CHECKOUT_ORIGIN` (Fake Rails portal) depend on the Codespace name, so portals are rebuilt only when that URL set changes (`build.stamp`) or with `--rebuild`.
+**Portals reach their edge through the Vite preview proxy.** Production builds call a relative `/api`; `vite preview` proxies it to the edge, so the browser only talks to the portal's forwarded origin: no CORS, no cross-origin cookies, and edge ports need no forwarding. Vite blocks unknown `Host` headers, so each portal is started with its forwarded host through the existing allowed-hosts hook.
 
-**Forwarded URL derivation.** `https://${CODESPACE_NAME}-<port>.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}`; outside Codespaces `http://127.0.0.1:<port>`.
+**Forwarded URLs.** `https://${CODESPACE_NAME}-<port>.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}` inside Codespaces; `http://127.0.0.1:<port>` elsewhere.
 
-### 3.3 Why a Sandbox plane
+### 3.3 `pgctl local up`
 
-Fake Rails defaults an unlabelled transaction to `env: "SANDBOX"` and the engine's trusted-success check requires the response environment to equal the attempt's. The core now sends `x-pg-environment` (the attempt's `LIVE`/`SANDBOX`) on every Fake-Rails-targeted request; the emulator persists and echoes it in success **and inquiry** bodies, so a LIVE attempt in the local stack can also settle. The normal demo still exercises the **Sandbox plane** (`sbx_*` links), as designed in `platform.sandbox`. The `merchant-demo` and `full` profiles start a second `core-back` (`EXECUTION_PLANE=SANDBOX`, port 4005) on its own database `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise v38 stamps the database LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true` (a development deployment only) and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` unconditionally: the launcher has no shared object-storage daemon, and a plane-local sweep must never touch a vault another plane may use.
+The launcher delegates supervision to `pgctl local up` (`commands_local.rs`):
 
-### 3.4 Fake Rails wiring specific to this launcher
+- renders `/etc/pg`-style `config.env` for each planned Rust service into a private per-run state directory (`.local/pgctl` by default), resolving every `secret:<name>` through `pgctl secrets`;
+- only starts services whose `impl = "rs"` and whose planned host is loopback;
+- preflights the listeners and never kills an unknown process;
+- starts in dependency order, waits for each listener (default 60 s), records pids and logs and supervises them; on Ctrl-C, SIGTERM or SIGHUP it stops every child in reverse order;
+- trusts a pid file only when the process command line matches the recorded binary, so a recycled pid is cleaned without being signalled;
+- a second `up` for a running profile reports the running services and exits 0.
 
-- Core reaches the emulator at `http://127.0.0.1:4104` (seeded as the gateway base URL, `FAKE_RAILS_PUBLIC_BASE_URL` of the core), while the payer's browser uses the forwarded Fake Rails *portal* origin: `fake-rails-back` is started with `FAKE_RAILS_PUBLIC_BASE_URL=<forwarded 5104>` (hosted redirect pages live in the portal) and `seedFakeRails.ts` accepts `FAKE_RAILS_BROWSER_BASE_URL` for widget SDK script URLs / allowed origins.
-- `seedFakeRails.ts` now creates a demo credential manifest (`apiKey`, `token`, `username`, `password`, `secret`, `clientId`, `clientSecret`, plus every crypto profile `secretKeyRef`) on **empty** platform credential sets, values derived from the seeder token. The emulator never checks key values; entries whose key matches a crypto profile are refreshed with the derived signing/webhook secret, and mutual-TLS gateways are left empty because the manifest cannot invent a client certificate.
-- `FAKE_RAILS_CONTROL_TOKEN` is generated and shared by the sandbox core and `fake-rails-back` (required in production mode by the control plane).
-- The dev merchant is created with `DEV_MERCHANT_UNSCOPED=true` so it is not restricted to the single Live application and can use Sandbox Studio.
+`pgctl local status` prints the loopback listener table with the supervised pid state; `pgctl local smoke` fails on a down listener; `pgctl local down` stops everything it started.
+
+### 3.4 Sandbox plane
+
+Fake Rails defaults an unlabelled transaction to `env: "SANDBOX"`, and the engine's trusted-success check requires the response environment to equal the attempt's. The core sends `x-pg-environment` (the attempt's `LIVE`/`SANDBOX`) on every Fake-Rails-targeted request, and the emulator echoes it in success and inquiry bodies, so a Live attempt in the local stack can settle too.
+
+The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLANE=SANDBOX`, port 4005) on `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise the plane stamp says LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true` (a development-only flag) and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` unconditionally: a `merchant-demo` run has no vault, and when `full` starts one, a plane-local sweep must never touch a vault another plane may use. The demo normally exercises the Sandbox plane (`sbx_*` links).
+
+### 3.5 Fake Rails wiring
+
+- Core reaches the emulator at `http://127.0.0.1:4104` (seeded gateway base URL); the payer's browser uses the forwarded Fake Rails *portal* origin (`FAKE_RAILS_BROWSER_BASE_URL`), because hosted redirect pages live in the portal.
+- `core-rs seed fake-rails` creates the demo credential manifest on empty credential sets (API key, token, username/password, secret, client id/secret plus crypto profile refs); values derive from the seeder token. The emulator does not check key values; mutual-TLS gateways stay empty.
+- `FAKE_RAILS_CONTROL_TOKEN` is generated and shared by the Sandbox core and `fake-rails-rs` (the control plane requires it in production mode).
 
 ## 4. Contracts and invariants
 
-- The launcher refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`.
+- `scripts/deploy-localhost.sh` refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`; the Codespaces launcher is development-only by construction (loopback, generated secrets).
 - Before starting, every port in the chosen profile is checked; a foreign listener stops the run with a clear message instead of an `EADDRINUSE` crash after seeding.
-- A pid file is trusted only while the process still runs in that service's workspace directory (`/proc`, or `lsof` on macOS). A recycled pid is forgotten, never signalled.
-- Every service log is `.local/codespaces/logs/<service>.log`; pids in `.local/codespaces/pids`.
-- Changing the key material after seeding is refused: `.local/codespaces/kms.fingerprint` records the key identity, and a database with data but no matching fingerprint/key stops the launcher with instructions to restore the secrets or reset. Ambient secrets supplied in the environment are persisted into `secrets.env` so a later run cannot generate a different key.
-- `.gitattributes` forces LF for `*.sh`, `.devcontainer/**` and `project-design/**` so a Windows checkout with `core.autocrlf=true` does not break the scripts or the design generator.
+- A pid file is trusted only while the process runs in that service's workspace directory (or matches its binary), so a recycled pid is never signalled.
+- Service logs live under `.local/codespaces/logs/`; pids under `.local/codespaces/pids/`.
+- Changing key material after seeding is refused: `.local/codespaces/kms.fingerprint` records the key identity, and a database with data but no matching key stops the launcher with instructions to restore the secrets or reset.
+- `reset-db --yes-delete-dev-database` refuses `*_test` databases (including the sandbox database) and removes the matching object-storage/Fake Rails state.
+- `.gitattributes` forces LF for `*.sh`, `.devcontainer/**` and `project-design/**` so a Windows checkout does not break the scripts or the design generator.
 
 ## 5. Data / API / config / deployment surface
 
 | Variable | Used by | Meaning |
 | :--- | :--- | :--- |
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | launcher | PostgreSQL connection (compose sets `db:5432`, trust auth, `payment_gateway_monolith`). |
-| `SANDBOX_DB_NAME` | launcher | Sandbox plane database (default `<DB_NAME>_sandbox`). |
-| `CODESPACES_SECRETS_FILE` | launcher | Override of `.local/codespaces/secrets.env`. |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | launcher | PostgreSQL connection (compose: `db:5432`, trust auth). |
+| `SANDBOX_DB_NAME` | launcher | Sandbox database (default `<DB_NAME>_sandbox`). |
+| `CODESPACES_SECRETS_FILE` / `LOCAL_SECRETS_FILE` | launcher / deploy-localhost | Secret store override. |
+| `PGCTL_CONFIG` | launcher | Generated `pgctl.toml` (default `.local/codespaces/pgctl.toml`, copied from `backend-rs/pgctl.dev.toml.example`). |
+| `PGCTL_SECRETS_FILE` | `pgctl local up` | Resolves `secret:<name>`; set to the launcher's `secrets.env`. |
+| `PGCTL_LOCAL_BIN_DIR`, `PGCTL_LOCAL_STATE_DIR`, `PGCTL_LOCAL_READY_TIMEOUT_MS`, `PGCTL_LOCAL_STOP_TIMEOUT_MS` | `pgctl local` | Binary/state roots and timeouts. |
 | `REDIS_URL` | core | Optional cache/velocity store (compose sets `redis://redis:6379`). |
-| `FAKE_RAILS_BROWSER_BASE_URL` | `seedFakeRails.ts` | Browser-reachable origin for SDK script URLs; defaults to `FAKE_RAILS_PUBLIC_BASE_URL`. |
-| `DEV_MERCHANT_UNSCOPED` | `create-dev-users` | `true` leaves the dev merchant unrestricted (all applications). |
+| `FAKE_RAILS_BROWSER_BASE_URL` | `core-rs seed fake-rails` | Browser-reachable origin for SDK script URLs. |
+| `DEV_MERCHANT_UNSCOPED` | `core-rs admin dev-users` | `true` leaves the dev merchant unrestricted (all applications). |
 
-Forwarded ports (private by default): 5102 merchant portal, 5103 checkout, 5104 Fake Rails portal, 4102 merchant API (`pg_live_` / `pg_test_` tokens), 5101 admin portal (`full` only). Port visibility cannot be set from `devcontainer.json`; make a port public only from the Ports tab, and only the one you intend to demonstrate.
+Forwarded ports (private by default): 5102 merchant portal, 5103 checkout, 5104 Fake Rails portal, 4102 merchant API (`pg_live_`/`pg_test_` tokens), 5101 admin portal (`full` only). Port visibility is set from the Ports tab, not `devcontainer.json`.
 
 ## 6. Operational usage
 
 ```bash
-./scripts/codespaces-start.sh               # start
-./scripts/codespaces-start.sh smoke         # 18 real HTTP checks incl. a simulated payment, mTLS enforcement and the portal proxy
+./scripts/codespaces-start.sh               # start (merchant-demo)
+./scripts/codespaces-start.sh start full    # admin + every portal
+./scripts/codespaces-start.sh smoke         # 17 real HTTP checks incl. mTLS and a Sandbox payment
 ./scripts/codespaces-start.sh credentials   # development logins
 ./scripts/codespaces-start.sh stop
+./scripts/codespaces-start.sh reset-db --yes-delete-dev-database
 ```
+
+The smoke test (`scripts/codespaces-smoke.ts`) checks edge/daemon health, the three portal listeners, the portal→edge proxy, mTLS refusal without a client certificate, unauthenticated and invalid-token refusal, merchant login, Sandbox demo data, a `sbx_` link, the payer page with the Edfali rail, a full OTP payment reaching `SUCCEEDED`, the merchant seeing it and a wrong OTP not completing.
 
 Codespaces stop after inactivity: processes die, the PostgreSQL volume and `.local/` survive; run the start command again. Deleting the Codespace deletes both.
 
-CI (`codespaces` job) validates the shell syntax, parses `devcontainer.json`, validates the compose file, boots the `core` profile against a PostgreSQL 18 service container, proves `core-back` rejects a client without a certificate, and runs the start command a second time to prove idempotence.
+CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the compose file, boots the `core` profile against a PostgreSQL 18 service, proves `core-rs` rejects a client without a certificate, and runs the start command twice to prove idempotence.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Dev container, launcher with three profiles, Sandbox plane wiring, guarded seeds, generated secrets, mTLS probes, smoke test, CI job.
-- Verified locally (Windows host, WSL PostgreSQL 18.6, Bun 1.4.2): fresh first start of `merchant-demo`, idempotent restart, the 17-check smoke test, an Edfali and a Sadad OTP payment settling `SUCCEEDED`.
-- Re-verified 2026-11-26 on Linux (Bun 1.4.4, PostgreSQL 18.6): fresh `merchant-demo` start, 18/18 smoke checks including the portal proxy, a **Live** Edfali payment settling `SUCCEEDED` through Fake Rails (env header), a second start with no reseed/rebuild, KMS-fingerprint refusal and port-conflict refusal.
+- Dev container, launcher with three profiles, `pgctl local up` supervision, Sandbox plane wiring, guarded seeds, generated secrets, mTLS probes, smoke test, CI job.
+- Verified on Linux (Bun 1.4.4, PostgreSQL 18.6, before the `admin dev-users --unscoped` regression): fresh `merchant-demo`, 17/17 smoke checks, a Live Edfali payment through Fake Rails, a second start with no reseed/rebuild, KMS-fingerprint refusal and port-conflict refusal.
+- `scripts/deploy-localhost.sh` performs the workstation equivalent with `pgctl local up --profile full`.
 
 ### Partial
 
 - Not exercised inside a real Codespace (no Docker on the verifying host).
-- Only OTP-pull rails settle; other rails initiate (redirect, QR, embedded) but settlement needs tester actions or hits seeded-blueprint gaps.
+- Only OTP-pull rails settle; redirect/QR/embedded rails need tester actions or hit seeded-blueprint gaps.
 
-### Known bugs / risks
+### Missing / deferred
 
-- The launcher does not start the shared object-storage daemon. Core boots with `OBJECT_STORAGE_KEK_KEYRING` (required in production mode) but every object-storage operation fails closed (`UnavailableBlobStore`); KYB uploads and report asset bundles need the real deploy stack (TRACKER GAP-083).
-- `FAKE_RAILS_BROWSER_BASE_URL` fixes the widget script origin, but the emitted Fake Rails SDK has no SRI hash and the checkout embed policy only exempts loopback HTTP. An embedded widget loaded from a forwarded HTTPS Codespace origin is therefore still rejected; OTP-pull/redirect rails are unaffected (TRACKER GAP-080).
-- Code gap: Windows Bun 1.4.2 hangs in `test/automation/audit-chain-anchor.test.ts` and intermittently segfaults in `test/storage-engine/audit-chain.test.ts`; the suites are verified on Linux (CI) only.
-- Documentation gap closed in this change: `deploy-localhost.sh` could not start core (missing `OBJECT_STORAGE_KEK_KEYRING`, plane-fence flag) and its dev password never satisfied the user policy. It now generates a compliant password, regenerates an existing policy-invalid `DEV_PASSWORD` once, and refuses to generate a new KEK when object-storage data already exists.
+- A shared object-storage vault in the default `merchant-demo` profile (the `full` profile starts it; GAP-083).
+- A crash-restart supervisor (the launcher is not systemd).
+- Real Codespace port-visibility automation.
+
+### Known risks
+
+- `merchant-demo` has no object vault, so KYB uploads, dispute evidence and report asset bundles need `full` or the real deploy stack.
+- A fresh launcher run stops at `admin dev-users` until the script's `--unscoped` flag is replaced by `DEV_MERCHANT_UNSCOPED=true` (see the gaps).
+- The Fake Rails SDK has no SRI hash and the checkout embed policy only exempts loopback HTTP, so an embedded widget from a forwarded HTTPS Codespace origin is rejected; OTP-pull/redirect rails are unaffected.
+- The generated `pgctl.toml` is a copy of `pgctl.dev.toml.example`; editing it changes only the local run, not the deployed document.
+- The launcher builds Rust binaries with the host toolchain; a missing `cargo` fails before anything starts.
+
+## 8. Verification and tests
+
+```bash
+bash -n scripts/codespaces-start.sh scripts/deploy-localhost.sh .devcontainer/post-create.sh
+./scripts/codespaces-start.sh smoke
+```
+
+CI parses the devcontainer/compose files, boots the `core` profile, runs the smoke test and the idempotence check. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order).
+
+## 9. Source references
+
+### Design sections
+
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md`.
+- `design/14-rust-port/07_deploy_engine_v2.md` (local supervisor).
+
+### Code paths
+
+- `.devcontainer/{devcontainer.json,docker-compose.yml,Dockerfile,post-create.sh}`.
+- `scripts/{codespaces-start.sh,codespaces-smoke.ts,deploy-localhost.sh}`.
+- `backend-rs/bins/pgctl/src/commands_local.rs`, `bins/pgctl/src/pki/commands.rs`.
+- `backend-rs/bins/core-rs/src/{migrate/**,seed/**,cli/admin.rs}`.
+- `backend-rs/pgctl.dev.toml.example`.
+- `.github/workflows/ci.yml`.
+
+### Generated appendices
+
+- `project-design/appendices/design-source-map.md`
+
+## 10. Change history
+
+- 2026-11-26: initial canonical part (Bun/PM2 launcher).
+- 2026-12-02: rewritten for the Rust stack (`core-rs`, `pgctl pki dev`, `pgctl local up`); the launcher no longer starts Bun backends with `bun run`.

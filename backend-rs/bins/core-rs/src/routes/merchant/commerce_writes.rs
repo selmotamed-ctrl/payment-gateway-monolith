@@ -1674,6 +1674,52 @@ fn audit_outbox_enabled(state: &AppState) -> bool {
     state.pools.audit.is_some()
 }
 
+/// The `occurredAt` of an outbox payload (`toISOString()`).
+fn iso_now() -> String {
+    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// `payouts.cashout_approval`: the platform cash-out maker-checker policy.
+///
+/// Shape: `{"requiresApproval": bool, "approvalThreshold": "1000.0000"}`. An absent setting (or a
+/// database without it) means no approval, exactly like the pre-policy behaviour. The key is read
+/// as a platform setting so an operator can tune the threshold without a deploy; it lives in the
+/// settings registry once that definition is added (`pg-config/src/registry.rs`).
+async fn cashout_approval_required(
+    conn: &mut PgConnection,
+    amount: Decimal,
+) -> Result<bool, ApiError> {
+    let value: Option<Value> = sqlx::query_scalar(
+        "SELECT value_json FROM platform_settings
+          WHERE key = 'payouts.cashout_approval' AND scope = 'PLATFORM' AND effective_from <= now()
+          ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(database_error)?;
+    Ok(cashout_approval_policy_says_required(
+        value.as_ref(),
+        amount,
+    ))
+}
+
+/// The pure decision of [`cashout_approval_required`] (`None` = no policy configured).
+fn cashout_approval_policy_says_required(value: Option<&Value>, amount: Decimal) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let requires = value
+        .get("requiresApproval")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let threshold = value.get("approvalThreshold").and_then(|raw| match raw {
+        Value::String(text) => text.trim().parse::<Decimal>().ok(),
+        Value::Number(number) => number.to_string().parse::<Decimal>().ok(),
+        _ => None,
+    });
+    requires || threshold.is_some_and(|threshold| amount >= threshold)
+}
+
 fn principal_user_uuid(principal: &Principal) -> Option<Uuid> {
     principal
         .user_id
@@ -1953,6 +1999,7 @@ struct ApplicationRow {
     rail_whitelist: Option<Value>,
     redirect_domain_allowlist: Option<Value>,
     status: String,
+    updated_at: Option<NaiveDateTime>,
 }
 
 async fn load_application(
@@ -1963,7 +2010,7 @@ async fn load_application(
     let row = sqlx::query(
         "SELECT id, merchant_id, name, business_use_description, expected_monthly_volume, \
                 assigned_wallet_id, rail_whitelist, redirect_domain_allowlist, \
-                status::text AS status \
+                status::text AS status, updated_at \
            FROM applications WHERE id = $1 AND merchant_id = $2",
     )
     .bind(application_id)
@@ -1984,6 +2031,7 @@ async fn load_application(
         rail_whitelist: row_opt_json(&row, "rail_whitelist")?,
         redirect_domain_allowlist: row_opt_json(&row, "redirect_domain_allowlist")?,
         status: row_text(&row, "status")?,
+        updated_at: row.try_get("updated_at").ok().flatten(),
     }))
 }
 
@@ -2078,6 +2126,52 @@ pub fn patch_application<'a>(
             || parsed.rail_whitelist.is_some()
             || parsed.redirect_domain_allowlist.is_some();
         if sensitive && plane != "SANDBOX" {
+            let pending_approval: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM approval_requests
+                  WHERE subject_type = 'APPLICATION' AND subject_id = $1
+                    AND state IN ('DRAFT'::\"ApprovalState\", 'PENDING_REVIEW'::\"ApprovalState\")
+                  LIMIT 1",
+            )
+            .bind(application.id.to_string())
+            .fetch_optional(&state.pools.main)
+            .await
+            .ok()
+            .flatten();
+            if let Some(pending_id) = pending_approval {
+                return error_response(
+                    request,
+                    ApiError::new(
+                        409,
+                        "APPLICATION_APPROVAL_PENDING",
+                        "An application change is already awaiting a checker",
+                    )
+                    .with_details(json!({ "approvalRequestId": pending_id.to_string() })),
+                );
+            }
+            let mut approval_payload = body.as_object().cloned().unwrap_or_default();
+            approval_payload.insert(
+                "fromStatus".to_owned(),
+                Value::String(application.status.clone()),
+            );
+            if let Some(updated_at) = application.updated_at {
+                approval_payload.insert(
+                    "baseUpdatedAt".to_owned(),
+                    Value::String(crate::routes::admin_commerce::common::iso_naive(updated_at)),
+                );
+            }
+            if let Some(domains) = &parsed.redirect_domain_allowlist {
+                let mut clean: Vec<String> = domains
+                    .iter()
+                    .map(|d| d.trim().to_ascii_lowercase())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+                clean.sort();
+                clean.dedup();
+                approval_payload.insert(
+                    "redirectDomainAllowlist".to_owned(),
+                    Value::Array(clean.into_iter().map(Value::String).collect()),
+                );
+            }
             let maker = principal_user_uuid(principal).unwrap_or(application.merchant_id);
             let mut connection = match state.pools.main.acquire().await {
                 Ok(value) => value,
@@ -2088,7 +2182,7 @@ pub fn patch_application<'a>(
                 maker,
                 "APPLICATION",
                 &application.id.to_string(),
-                body.clone(),
+                Value::Object(approval_payload),
                 None,
                 "STANDARD",
                 None,
@@ -2445,6 +2539,10 @@ async fn insert_link(
         .map(|rails| Value::Array(rails.iter().cloned().map(Value::String).collect()));
     let link_id = Uuid::now_v7();
     let now = Utc::now().naive_utc();
+    // The link row and its `link.created` event commit together: the outbox fan-out turns the event
+    // into the merchant event and webhook delivery, so a merchant that polls `/merchant/events`
+    // never sees a link without its event.
+    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
     let row = sqlx::query(
         "INSERT INTO payment_links \
            (id, created_at, updated_at, key, title, description, application_id, wallet_id, \
@@ -2472,9 +2570,26 @@ async fn insert_link(
     .bind(json_option(rail_whitelist.clone()))
     .bind(plane)
     .bind(body.expires_at.map(|value| value.naive_utc()))
-    .fetch_one(&state.pools.main)
+    .fetch_one(&mut *tx)
     .await
     .map_err(database_error)?;
+    write_support::enqueue_outbox_on(
+        &mut tx,
+        "link.created",
+        "PAYMENT_LINK",
+        &link_id.to_string(),
+        Some(merchant_id),
+        json!({
+            "linkId": link_id.to_string(),
+            "linkKey": key,
+            "applicationId": application.id.to_string(),
+            "amount": money4(body.amount),
+            "currency": stored_currency,
+            "createdAt": iso_now(),
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
     let link = LinkRow {
         id: link_id,
         key,
@@ -2688,20 +2803,56 @@ pub fn cancel_link<'a>(
                 ),
             );
         }
-        match sqlx::query(
+        // The state change and `link.cancelled` commit together (`link.created` symmetry).
+        let mut tx = match state.pools.main.begin().await {
+            Ok(tx) => tx,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let updated = sqlx::query(
             "UPDATE payment_links SET state = 'CANCELLED'::\"PaymentLinkState\", updated_at = $2 \
-              WHERE id = $1 RETURNING state::text AS state",
+              WHERE id = $1 RETURNING key, state::text AS state",
         )
         .bind(link_id)
         .bind(Utc::now().naive_utc())
-        .fetch_one(&state.pools.main)
+        .fetch_one(&mut *tx)
+        .await;
+        let updated = match updated {
+            Ok(updated) => updated,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return error_response(request, database_error(error));
+            }
+        };
+        let cancelled_key = match row_text(&updated, "key") {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return error_response(request, error);
+            }
+        };
+        if let Err(error) = write_support::enqueue_outbox_on(
+            &mut tx,
+            "link.cancelled",
+            "PAYMENT_LINK",
+            &link_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "linkId": link_id.to_string(),
+                "linkKey": cancelled_key,
+                "cancelledAt": iso_now(),
+            }),
+        )
         .await
         {
-            Ok(updated) => match row_text(&updated, "state") {
-                Ok(state) => json_ok(&json!({ "id": link_id.to_string(), "state": state })),
-                Err(error) => error_response(request, error),
-            },
-            Err(error) => error_response(request, database_error(error)),
+            let _ = tx.rollback().await;
+            return error_response(request, error);
+        }
+        if let Err(error) = tx.commit().await {
+            return error_response(request, database_error(error));
+        }
+        match row_text(&updated, "state") {
+            Ok(state) => json_ok(&json!({ "id": link_id.to_string(), "state": state })),
+            Err(error) => error_response(request, error),
         }
     })
 }
@@ -2776,28 +2927,60 @@ pub fn cancel_external_link<'a>(
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
-        match sqlx::query(
+        let mut tx = match state.pools.main.begin().await {
+            Ok(tx) => tx,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let updated = sqlx::query(
             "UPDATE payment_links SET state = 'CANCELLED'::\"PaymentLinkState\", updated_at = $2 \
               WHERE id = $1 RETURNING key, state::text AS state",
         )
         .bind(link_id)
         .bind(Utc::now().naive_utc())
-        .fetch_one(&state.pools.main)
+        .fetch_one(&mut *tx)
+        .await;
+        let updated = match updated {
+            Ok(updated) => updated,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return error_response(request, database_error(error));
+            }
+        };
+        let updated_key = match row_text(&updated, "key") {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return error_response(request, error);
+            }
+        };
+        let updated_state = match row_text(&updated, "state") {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return error_response(request, error);
+            }
+        };
+        if let Err(error) = write_support::enqueue_outbox_on(
+            &mut tx,
+            "link.cancelled",
+            "PAYMENT_LINK",
+            &link_id.to_string(),
+            Some(merchant_id),
+            json!({
+                "linkId": link_id.to_string(),
+                "linkKey": updated_key,
+                "cancelledAt": iso_now(),
+            }),
+        )
         .await
         {
-            Ok(updated) => {
-                let updated_key = match row_text(&updated, "key") {
-                    Ok(value) => value,
-                    Err(error) => return error_response(request, error),
-                };
-                let updated_state = match row_text(&updated, "state") {
-                    Ok(value) => value,
-                    Err(error) => return error_response(request, error),
-                };
-                json_ok(&json!({ "key": updated_key, "state": updated_state }))
-            }
-            Err(error) => error_response(request, database_error(error)),
+            let _ = tx.rollback().await;
+            return error_response(request, error);
         }
+        if let Err(error) = tx.commit().await {
+            return error_response(request, database_error(error));
+        }
+        json_ok(&json!({ "key": updated_key, "state": updated_state }))
     })
 }
 
@@ -3031,6 +3214,7 @@ pub fn create_cashout<'a>(
             merchant_id,
             wallet_id,
             gl_account_id,
+            &wallet_currency,
             &parsed,
             &idempotency_key,
         )
@@ -3139,6 +3323,7 @@ async fn cashout_transaction(
     merchant_id: Uuid,
     wallet_id: Uuid,
     gl_account_id: Uuid,
+    wallet_currency: &str,
     body: &CashoutBody,
     idempotency_key: &str,
 ) -> Result<CashoutOutcome, ApiError> {
@@ -3253,6 +3438,53 @@ async fn cashout_transaction(
         }),
     )
     .await?;
+    // `cashout.requested` in the same transaction as the request: the outbox fan-out turns it into
+    // the merchant event and webhook delivery.
+    write_support::enqueue_outbox_on(
+        &mut *conn,
+        "cashout.requested",
+        "CASHOUT_REQUEST",
+        &cashout_id.to_string(),
+        Some(merchant_id),
+        json!({
+            "cashoutId": cashout_id.to_string(),
+            "walletId": wallet_id.to_string(),
+            "amount": body.amount_raw,
+            "currency": wallet_currency.to_uppercase(),
+            "state": "PENDING",
+            "occurredAt": iso_now(),
+        }),
+    )
+    .await?;
+    // Maker-checker when the platform policy asks for it (`payouts.cashout_approval`). The
+    // `CASHOUT_REQUEST` approval is linked by `subject_id` = the cash-out id; the cash-out stays
+    // PENDING until the checker executes it. An API-token caller has no user to be the maker, so
+    // the policy can only apply to an interactive session.
+    if let Some(maker_id) = principal_user_uuid(principal) {
+        if cashout_approval_required(&mut *conn, body.amount).await? {
+            write_support::create_approval_on(
+                &mut *conn,
+                maker_id,
+                "CASHOUT_REQUEST",
+                &cashout_id.to_string(),
+                json!({
+                    "cashoutId": cashout_id.to_string(),
+                    "walletId": wallet_id.to_string(),
+                    "merchantId": merchant_id.to_string(),
+                    "amount": body.amount_raw,
+                    "currency": wallet_currency.to_uppercase(),
+                    "destinationHash": payout_account_hash(Some(&body.destination_with_verified)),
+                    "policy": "payouts.cashout_approval",
+                }),
+                Some("Cash-out above the maker-checker policy"),
+                "STANDARD",
+                None,
+                Some(Utc::now() + chrono::Duration::hours(72)),
+                "PENDING_REVIEW",
+            )
+            .await?;
+        }
+    }
     Ok(CashoutOutcome::Created(CashoutRow {
         id: row_uuid(&row, "id")?,
         state: row_text(&row, "state")?,
@@ -5264,5 +5496,39 @@ mod tests {
         catalog.routes[0].daily_processed = dec("1");
         let (rails, _) = resolve_catalog(&input, &catalog, now);
         assert!(rails.is_empty());
+    }
+
+    #[test]
+    fn the_cashout_approval_policy_is_opt_in_and_threshold_aware() {
+        let amount = Decimal::new(5_000_000, 4); // 500.0000
+                                                 // No setting at all: the historical behaviour (no approval).
+        assert!(!cashout_approval_policy_says_required(None, amount));
+        // An empty object is not an opt-in.
+        assert!(!cashout_approval_policy_says_required(
+            Some(&json!({})),
+            amount
+        ));
+        // Explicit opt-in for every cash-out.
+        assert!(cashout_approval_policy_says_required(
+            Some(&json!({"requiresApproval": true})),
+            amount
+        ));
+        // A string threshold: at/above it requires approval.
+        let policy = json!({"approvalThreshold": "500.0000"});
+        assert!(cashout_approval_policy_says_required(Some(&policy), amount));
+        assert!(!cashout_approval_policy_says_required(
+            Some(&policy),
+            Decimal::new(4_999_999, 4)
+        ));
+        // A numeric threshold is accepted too.
+        let policy = json!({"approvalThreshold": 100});
+        assert!(cashout_approval_policy_says_required(
+            Some(&policy),
+            Decimal::new(10_000_000, 4)
+        ));
+        assert!(!cashout_approval_policy_says_required(
+            Some(&json!({"approvalThreshold": "not-a-number"})),
+            amount
+        ));
     }
 }

@@ -12,8 +12,8 @@
 //! | [`execute`] POS_TERMINAL | `executePosTerminalStatusChange` `:1229-1271` |
 //! | [`execute`] USER | `executeUserAuthorityChange` `:1412-1495` |
 //! | [`execute`] JOIN_REQUEST | `activateApprovedJoinRequest` `:654-754` and the reject branch `:4368-4450` |
-//! | [`execute`] COMMISSION_PROFILE | `executeCommissionProfileExpiry` `:1094-1134` |
-//! | [`execute`] VELOCITY_RULE | `executeVelocityRuleDeactivation` `:1139-1174` |
+//! | [`execute`] COMMISSION_PROFILE | `executeCommissionProfileExpiry` `:1094-1134`, plus the `CREATE` branch in [`crate::catalog_create`] |
+//! | [`execute`] VELOCITY_RULE | `executeVelocityRuleDeactivation` `:1139-1174`, plus the `CREATE` branch in [`crate::catalog_create`] |
 //! | [`execute`] BENEFICIAL_OWNER | additive (the TS never proposes it as an approval) |
 //!
 //! Every guard is re-validated against the current row inside the checker's transaction: the state
@@ -1406,6 +1406,89 @@ async fn execute_application(
     Ok(GovExecResult::executed(application_id.to_string()).with_idempotent(false))
 }
 
+/// Canonical JSON text with object keys sorted recursively, so the fingerprint does not depend
+/// on key order (`preserve_order` is on, and jsonb normalises keys differently than callers).
+fn canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                if let Some(entry) = map.get(key) {
+                    canonical_json(entry, out);
+                }
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+/// The optimistic-concurrency version of a staff user's governed state.
+///
+/// `users` has no `version` column, so the version is a stable 31-bit FNV-1a fingerprint of the
+/// fields a USER approval governs (role, status, authorities map and the maker/checker flags).
+/// It is always `>= 1`, is exposed as `version` on the admin user projection, sent back by the UI
+/// as `baseVersion`, stored in `approval_requests.base_version`, and re-checked by the executor:
+/// any change to the governed state between proposal and approval yields `409`.
+#[must_use]
+pub fn user_state_version(
+    role: &str,
+    status: &str,
+    authorities_map: &Value,
+    is_maker: bool,
+    is_checker: bool,
+) -> i32 {
+    let mut text = String::new();
+    text.push_str(role);
+    text.push('|');
+    text.push_str(status);
+    text.push('|');
+    canonical_json(authorities_map, &mut text);
+    text.push('|');
+    text.push(if is_maker { '1' } else { '0' });
+    text.push(if is_checker { '1' } else { '0' });
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in text.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    let folded = i32::try_from(hash & 0x7fff_ffff).unwrap_or(i32::MAX);
+    folded.max(1)
+}
+
+/// `409 USER_VERSION_CONFLICT` when the approval carries a base version that no longer matches.
+pub fn assert_user_version(current: i32, base_version: Option<i32>) -> Result<(), GovExecError> {
+    let Some(expected) = base_version else {
+        return Ok(());
+    };
+    if expected != current {
+        return Err(GovExecError::new(
+            409,
+            "USER_VERSION_CONFLICT",
+            "The user changed after this approval was proposed",
+        )
+        .with_details(json!({ "baseVersion": expected, "currentVersion": current })));
+    }
+    Ok(())
+}
+
 async fn execute_user(
     connection: &mut PgConnection,
     input: &ExecutionInput<'_>,
@@ -1414,7 +1497,8 @@ async fn execute_user(
     let row = sqlx::query(
         "SELECT role::text AS role, authorities_map, is_maker, is_checker, status::text AS status,
                 password_hash, mfa_required, phone
-           FROM users WHERE id = $1::uuid",
+           FROM users WHERE id = $1::uuid
+          FOR UPDATE",
     )
     .bind(user_id)
     .fetch_optional(&mut *connection)
@@ -1425,6 +1509,21 @@ async fn execute_user(
             "The user does not exist",
         ));
     };
+    let base_version: Option<i32> =
+        sqlx::query_scalar("SELECT base_version FROM approval_requests WHERE id = $1::uuid")
+            .bind(input.approval_id())
+            .fetch_optional(&mut *connection)
+            .await?
+            .flatten();
+    let current_version = user_state_version(
+        &row.try_get::<String, _>("role")?,
+        &row.try_get::<String, _>("status")?,
+        &row.try_get::<Option<Value>, _>("authorities_map")?
+            .unwrap_or(Value::Null),
+        row.try_get::<bool, _>("is_maker")?,
+        row.try_get::<bool, _>("is_checker")?,
+    );
+    assert_user_version(current_version, base_version)?;
     let payload = as_record(&input.approval.payload_diff_json);
     let authorities = payload
         .get("authoritiesMap")
@@ -2160,6 +2259,13 @@ async fn execute_commission_profile(
     connection: &mut PgConnection,
     input: &ExecutionInput<'_>,
 ) -> Result<GovExecResult, GovExecError> {
+    // A `CREATE` approval inserts a pre-allocated row; only a non-create payload is the
+    // expire-in-place path below. Check the verb BEFORE looking up an existing row: a create
+    // approval whose row does not exist yet must never be reported as "not found", and a create
+    // payload whose row does exist must not expire it.
+    if crate::catalog_create::is_create_payload(&input.approval.payload_diff_json) {
+        return crate::catalog_create::create_commission_profile(connection, input).await;
+    }
     let profile_id = parse_subject_uuid(
         input,
         "COMMISSION_PROFILE_NOT_FOUND",
@@ -2214,6 +2320,11 @@ async fn execute_velocity_rule(
     connection: &mut PgConnection,
     input: &ExecutionInput<'_>,
 ) -> Result<GovExecResult, GovExecError> {
+    // `kind: CREATE` / `action: CREATE` is the creation branch; the deactivate path below stays
+    // for every non-create payload (the existing expire/deactivate behaviour is unchanged).
+    if crate::catalog_create::is_create_payload(&input.approval.payload_diff_json) {
+        return crate::catalog_create::create_velocity_rule(connection, input).await;
+    }
     let rule_id = parse_subject_uuid(
         input,
         "VELOCITY_RULE_NOT_FOUND",
@@ -2309,6 +2420,51 @@ pub fn parse_timestamp(value: &str) -> Result<NaiveDateTime, GovExecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_state_version_is_order_independent_and_change_sensitive() {
+        let a = user_state_version(
+            "OPERATOR",
+            "ACTIVE",
+            &json!({"b": ["x"], "a": true}),
+            true,
+            false,
+        );
+        let b = user_state_version(
+            "OPERATOR",
+            "ACTIVE",
+            &json!({"a": true, "b": ["x"]}),
+            true,
+            false,
+        );
+        assert_eq!(a, b);
+        assert!(a >= 1);
+        assert_ne!(
+            a,
+            user_state_version(
+                "OPERATOR",
+                "ACTIVE",
+                &json!({"a": true, "b": ["x"]}),
+                true,
+                true
+            )
+        );
+        assert_ne!(
+            a,
+            user_state_version(
+                "FINANCE",
+                "ACTIVE",
+                &json!({"a": true, "b": ["x"]}),
+                true,
+                false
+            )
+        );
+        assert!(assert_user_version(a, None).is_ok());
+        assert!(assert_user_version(a, Some(a)).is_ok());
+        let conflict = assert_user_version(a, Some(a.wrapping_add(1))).expect_err("stale");
+        assert_eq!(conflict.status, 409);
+        assert_eq!(conflict.code, "USER_VERSION_CONFLICT");
+    }
 
     #[test]
     fn merchant_payload_reads_the_legacy_and_new_shapes() {

@@ -69,7 +69,7 @@ fn list(cli: &Cli) -> Report {
                 "intensity": 1.0,
                 "budget_factor": 1.0,
                 "seed": "random",
-                "env": "deploy/deploy.env",
+                "env": "stress.env",
                 "reports": DEFAULT_REPORTS_SUBDIR,
             },
         });
@@ -81,7 +81,7 @@ fn list(cli: &Cli) -> Report {
         "deploy stress scenarios (real deploy engine + real services; nothing is mocked)".to_owned(),
         "defaults: destructive=off intensity=1 budget-factor=1 seed=random".to_owned(),
         format!(
-            "          env=deploy/deploy.env reports={DEFAULT_REPORTS_SUBDIR}/<run-id>/"
+            "          env=stress.env reports={DEFAULT_REPORTS_SUBDIR}/<run-id>/"
         ),
         "destructive scenarios also need PGCTL_STRESS_CONFIRM=<id> and PGCTL_STRESS_ALLOW_DB=<PG_DB_NAME>".to_owned(),
         String::new(),

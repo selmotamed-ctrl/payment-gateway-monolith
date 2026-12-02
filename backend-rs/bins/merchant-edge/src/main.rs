@@ -200,8 +200,9 @@ mod tests {
 
     #[test]
     fn the_route_table_matches_the_inventory_size() {
-        // 105 inventory API routes + /health + the `/sandbox/{*rest}` wildcard + 7 Evolution routes.
-        assert_eq!(ROUTES.len(), 114);
+        // 105 inventory API routes + /health + the `/sandbox/{*rest}` wildcard + the Evolution and
+        // system-finalization routes that postdate the TypeScript inventory.
+        assert_eq!(ROUTES.len(), 125);
     }
 
     #[test]

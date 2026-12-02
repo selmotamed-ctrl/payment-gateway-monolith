@@ -8,7 +8,7 @@ The implementation contract is in [`BLUEPRINT.md`](BLUEPRINT.md).
 ## What it is
 
 - Complete Guide: books, articles, glossary, safeguard cards, playbook, edge cases, quick
-  answers, error codes and five simulators.
+  answers, error codes and six simulators.
 - Learner Academy: tracks, modules, lessons, practice checks, all labs, drills, help pages
   and an offline practice exam.
 - Offline-first: every screen works in airplane mode.

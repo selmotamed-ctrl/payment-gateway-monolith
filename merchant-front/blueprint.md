@@ -6,28 +6,26 @@ Generated from: `merchant-ui.portal`, `merchant-ui.guide`.
 
 ## Merchant Portal
 
-> Status: `partial` · Last verified: 2026-11-27
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part owns the merchant-facing portal in `merchant-front`: its routes, authentication entry points, 248/56 shell, onboarding flow, wallet/application/link/POS/payment/dispute/cash-out/token/credential/team pages, and the guide surfaces that are implemented in this workspace.
+This part owns the merchant-facing portal in `merchant-front`: routes, authentication entry points, the 248/56 shell, onboarding, wallet/application/link/POS/payment/dispute/cash-out/statement pages, developer surfaces (tokens, webhooks, events), team scopes, reports, the Sandbox Studio and the guide surfaces.
 
-It does not own the merchant edge API (`merchant-back`), the merchant external API (`/api/v1/external/*`), or the merchant guide content in detail. The guide and developer API are covered in `01-guide-and-developer-api.md`. Checkout is covered in `05-checkout-front/**`.
+It does not own `merchant-edge`, the external API or the guide content in detail (the latter is `01-guide-and-developer-api.md`). Checkout is `05-checkout-front/**`.
 
-## 2. Design intent (extracted and synthesized from ./design)
-
-The merchant portal is the self-service business workspace:
+## 2. Design intent
 
 1. **One merchant identity, many applications.** A merchant owns wallets and applications; each application maps to a wallet and controls the rails/redirect domains used by its links.
-2. **KYB before live money.** A merchant can prepare onboarding and use sandbox behavior while pending, but live activation follows KYB approval.
-3. **Wallet balances are ledger-derived.** The portal shows available, pending and negative amounts; it never edits a balance column.
-4. **Sensitive changes are governed.** Descriptive application/merchant fields can change directly; wallet assignment, rail whitelist and redirect allowlist are sensitive and require review.
-5. **Links are server-priced.** The checkout cannot change the amount; the merchant link record is the price authority.
-6. **POS is a real-time surface.** A paired screen reflects the current payment state and must not be treated as a payment authority.
-7. **Disputes are evidence workflows.** The merchant uploads evidence before the deadline; money movement remains an admin finance action.
-8. **API tokens are scoped secrets.** Tokens are shown once, can be revoked, and can be constrained by IP CIDR allowlists.
-9. **Help is merchant-specific.** The shell exposes merchant guide search/help, not the admin 14-book guide.
-10. **All money and spreadsheet output uses decimal.js and the shared XLSX pipeline.**
+2. **KYB before live money.** A merchant can prepare onboarding and use the Sandbox while pending; live activation follows KYB approval.
+3. **Wallet balances are ledger-derived.** The portal shows available, pending and negative amounts; it never edits a balance.
+4. **Sensitive changes are governed.** Descriptive fields can change directly; wallet assignment, rail whitelist and redirect allowlist are sensitive proposals.
+5. **Links are server-priced.** Checkout never accepts a client amount; the link record is the price authority.
+6. **POS is a real-time surface.** A paired screen reflects the current payment state and is not a payment authority; the cashier can cancel a pending payment.
+7. **Disputes are evidence workflows.** Evidence is uploaded before the deadline; money movement is an admin finance action.
+8. **API tokens are scoped secrets.** Tokens are shown once, can be revoked, support IP CIDR allowlists and have a v1/v2 format.
+9. **Help is merchant-specific.** The shell exposes the merchant guide search/help, not the admin 15-book guide.
+10. **Money and spreadsheets use decimal arithmetic and the shared XLSX pipeline.**
 
 ## 3. As-built architecture
 
@@ -35,332 +33,187 @@ The merchant portal is the self-service business workspace:
 
 `merchant-front/src/router/index.ts` defines:
 
-- Public `/` (`Landing`), `/login` (`Login`), `/register` (`Register`), and a catch-all `NotFound`.
-- A protected `/portal` parent using `layouts/default`, with 16 children.
-- A visitor guard for login/register and a landing-to-dashboard redirect for authenticated users.
-- A `routesAuthorities` check after authentication; missing/empty authority arrays mean no UI gate.
-- A dynamic-import retry path using `localStorage`.
+- Public `/` (`Landing`), `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, `/auth/google/finish` and a catch-all `NotFound`.
+- A protected `/portal` parent using `layouts/default` with **49 children**.
+- A visitor guard for auth pages and a landing-to-dashboard redirect for authenticated users.
+- A `routesAuthorities` check after authentication (OR semantics; empty/missing means no UI gate) and a dynamic-import retry path.
 
-### 3.1a Public landing page (`/`, `Landing`)
+### 3.2 Public landing (`/`, `Landing`)
 
-`merchant-front/src/pages/public/landing/**` is the visitor-facing marketing page; authenticated users are redirected to the dashboard by the router guard. It was redesigned on 2026-11-04 (research and rationale: `design/06-ui/merchant_landing_page_redesign.md`).
-
-| Section | Content | Implementation |
-| :--- | :--- | :--- |
-| Sticky header | Brand, anchor nav (How it works / Product / Developers / Security, hidden < 960 px), AR/EN toggle, theme menu (System/Light/Dark), Login, Get started | `index.tsx`; theme/locale switches run inside a View Transition when supported and motion is allowed. |
-| Hero | Two-tone h1 "Collect on any rail. Reconcile every dinar.", lede, CTAs to `Register` and `Login`, three proof points | h1 is the LCP element and is never opacity-hidden. |
-| Hero simulator | Interactive payment-link checkout: five checkout experiences (OTP, QR, push approval, bank redirect, card form = the five `RENDER` client actions), real statuses `AWAITING_CUSTOMER → VERIFYING → SUCCEEDED`, then an illustrative `PLATFORM_CLEARING` journal (Dr gateway clearing / Cr wallet / Cr platform commission) that balances, and a wallet count-up | `HeroDemo.tsx` + `content/landing/landingModel.ts` (decimal.js). Autoplay pauses off-screen, when the tab is hidden and on user pause; play/pause and next-step buttons; rail buttons are `aria-pressed` toggles. |
-| How money moves | Link → hosted checkout → trusted confirmation → double-entry ledger → wallet & cash-out | Responsive horizontal/vertical track that fills on reveal; mirrors in RTL. |
-| Product bento | Payment links & QR, live POS screens, fee preview, wallets & sealed statements, four-eyes changes, disputes, team roles, bring-your-own gateway (`MERCHANT_DIRECT`) | `FeePreview.tsx` computes `MERCHANT_ABSORBS` / `PAYER_SURCHARGE` / `SPLIT` exactly like `MerchantFeeCalculator` and accepts Arabic-Indic digits. |
-| Stats | 5 ways to pay, 3 fee-bearer modes, 2 languages, 0 floating-point operations on money | Count-up on view; screen readers get the final value only. |
-| Developers (lazy chunk) | Token, IP allowlist, decimal-string and verify-by-API points; cURL/TypeScript/Python snippet for `POST /api/v1/external/links` and the real `201` body | `DeveloperSection.tsx` is dynamically imported when the section is within 600 px of the viewport; the snippet fields are tested against core-back `linkCreateSchema`. |
-| Security & compliance | Maker-checker, KYB/AML, mTLS 1.3 between edge and core, AES-256-GCM write-only secrets, append-only ledger, least-privilege teams | Static list + illustrative invariant panel. |
-| Onboarding | The six steps from account creation to go-live (mirrors `/portal/onboarding`) | |
-| FAQ | Commission, own gateway accounts, when to fulfil, what payers see, testing before live | Native `<details>`. |
-| Final CTA and footer | `Register`, `Login`, `MerchantGuide`, `MerchantDeveloperGuide` | All CTAs are `VBtn :to` links (no `<a><button>` nesting). |
+`merchant-front/src/pages/public/landing/**` is the visitor-facing marketing page; authenticated users are redirected to the dashboard. Sections: sticky header (anchors, AR/EN, theme, Login/Get started), hero with a payment simulator (five client-action experiences, real statuses, an illustrative balanced clearing journal), money-flow track, product bento with fee preview, stats, a lazy developer section with a schema-accurate request, security posture, onboarding steps, FAQ and final CTA.
 
 Rules:
 
-- **No unverifiable claims.** The page shows no live system status, uptime, fixed commission rate or currency list; numbers in the simulator, statement and invariant panels are labelled or obviously illustrative.
-- **Motion** is CSS-first (`landing.css`, loaded only with the landing chunk): IntersectionObserver reveals, `@property --pgl-sweep`, a scroll-timeline header hairline as progressive enhancement, and View Transitions. Content is only hidden when JS has set `data-motion="on"`; `prefers-reduced-motion: reduce` removes all animation/transitions, starts the simulator on its final state with autoplay off, and skips count-ups. Looping pulses are limited to six iterations.
-- **RTL** uses logical properties; directional icons flip; code, URLs, amounts and the LTR code window carry `dir="ltr"`; Arabic headings have no letter-spacing; inline Latin tokens inside Arabic strings are isolated with U+2066/U+2069.
-- **Copy** lives in `src/constants/landingCatalogue.ts` (EN/AR pairs) merged by `plugins/i18n.ts`; the app catalogue wins on collisions and the landing test forbids them.
-- `document.title` and the meta description are set from the catalogue on mount and on locale change.
+- **No unverifiable claims.** No live status, uptime, fixed commission rate or currency list; demo numbers are labelled illustrative.
+- **Motion** is CSS-first and disabled under `prefers-reduced-motion`; content is hidden only when JS enables motion.
+- **RTL** uses logical properties and bidi isolation for LTR tokens inside Arabic.
+- **Copy** lives in `src/constants/landingCatalogue.ts` (EN/AR pairs) merged by the i18n plugin; the landing test forbids collisions.
+- When email delivery is not configured, `/login` and `/register` render a maintenance screen instead of their forms.
 
-### 3.2 The 16 portal routes
-
-| # | Path | Name | UI authority | Purpose |
-| :--- | :--- | :--- | :--- | :--- |
-| 1 | `/portal/dashboard` | `Dashboard` | `stats.read` | Wallet balance, period volume, success rate, pending cash-outs, charts and recent payments. |
-| 2 | `/portal/onboarding` | `Onboarding` | `[]` (authenticated only) | Five-step KYB/onboarding: profile, owners, documents, payout, submit; revalidation requests. |
-| 3 | `/portal/guide` | `MerchantGuide` | none | Merchant operations guide, role-filtered chapters, first-5 checklist, fee calculator, code generator, webhook checks. |
-| 4 | `/portal/guide/developers` | `MerchantDeveloperGuide` | none | Developer API chapters D-01..D-05 with code templates. |
-| 5 | `/portal/wallets` | `Wallets` | `wallets.read` | Wallet balances, pending/negative amounts, last use, create wallet, statements shortcut. |
-| 6 | `/portal/statements` | `Statements` | **none (gap)** | Monthly statement by wallet/month, line items, snapshot hash and XLSX export. |
-| 7 | `/portal/applications` | `Applications` | `applications.read` | Application list, profile edits, wallet assignment, rail whitelist and redirect allowlist proposals. |
-| 8 | `/portal/links` | `Links` | `links.read` | Create/cancel links, QR, attempts inspector, redirect URL and rail whitelist. |
-| 9 | `/portal/pos` | `PosTerminals` | `pos.manage` or `pos.operate` | Terminals, screens and pairing. |
-| 10 | `/portal/pos/screen/:code` | `PosScreen` | `pos.manage` or `pos.operate` | Realtime customer-facing screen for a paired terminal. |
-| 11 | `/portal/payments` | `Payments` | `payments.read` | Payment attempts, status, amount, commission, net and application. |
-| 12 | `/portal/disputes` | `Disputes` | `payments.read` | Chargeback list, evidence deadline/status and evidence upload. |
-| 13 | `/portal/cashouts` | `Cashouts` | `cashout.read` or `cashout.request` | Cash-out requests, wallet, amount and bank destination. |
-| 14 | `/portal/developers/tokens` | `DeveloperTokens` | `tokens.read` | API token creation, one-time secret, scopes, IP allowlist and revocation. |
-| 14a | `/portal/developers/webhooks` | `Webhooks` | `applications.read` (changes need `webhooks.manage`, projected from the core authority `application:manage`) | Webhook endpoints per application (HTTPS URL, event filter, status), one-time `whsec_` signing secret on create and rotate, send a test event, enable or disable, and the latest deliveries with a "Redeliver" action for parked or delivered events (AUTO-34). |
-| 15 | `/portal/credentials` | `Credentials` | `credentials.manage` | Merchant-owned gateway credential sets and environments. |
-| 16 | `/portal/team` | `Team` | `users.manage` | Team members, roles, scopes and authority editing. |
-
-### 3.3 Shell and layout
+### 3.3 Shell
 
 `merchant-front/src/layouts/default.tsx` mirrors the admin 248/56 shell:
 
-- 56 px app bar with menu toggle, brand, breadcrumbs, guide search, help, theme mode menu (System/Light/Dark), AR/EN language controls and account menu.
-- 248 px drawer permanent on desktop and temporary on compact screens.
-- Drawer brand lockup: 28 px mark, one-line 13.5 px "Payment Gateway" wordmark with ellipsis, and a meta row with the "Merchant Portal" subtitle plus a small `LIVE`/`SANDBOX` environment badge. The badge shares the subtitle line, not the wordmark line, so the title never wraps; the same lockup and CSS are mirrored in the admin shell (see `admin-ui.system` §19.8).
-- Drawer sections: Overview, Money, Commerce, Developer.
-- Active navigation uses `meta.parentName` or the longest matching path.
-- Guide search pill and `Ctrl+K` open the merchant guide search modal.
-- `?` opens the merchant contextual-help drawer.
-- Operator card shows merchant role and maker/checker dots.
-- Route loading bar and focused main content.
-- Skip link and RTL-aware layout.
-
-Public auth pages use `layouts/auth.tsx`, which carries the same three-mode theme menu in its top-right corner. The theme mode is persisted (`system` by default) and resolved against `prefers-color-scheme`; `initialTheme()`/`initTheme()` apply it before mount, so the login page follows the OS theme on first paint and tracks OS changes live in System mode. The POS screen page is still under the `/portal` layout but renders a focused full-height status surface.
+- 56 px app bar with menu toggle, brand, breadcrumbs, guide search, help, theme menu (System/Light/Dark), AR/EN controls and account menu.
+- 248 px drawer, permanent on desktop and temporary on compact screens.
+- Brand lockup: 28 px mark, one-line 13.5 px wordmark with ellipsis, meta row with "Merchant Portal" and a `LIVE`/`SANDBOX` badge (the badge follows `sandboxMode`, including the mirror).
+- Sections: Overview (dashboard, onboarding, both guides), Money (wallets, cash-outs, statements), Commerce (links, applications, POS, payments, disputes), Sandbox Studio, Sandbox Live Mirror and Developer (tokens, webhooks, events, reports/branding/migration/studio, credentials, team).
+- Active navigation uses `meta.parentName` or the longest matching path; guide search is `Ctrl+K`; `?` opens the merchant help drawer; skip link, route progress and operator card with maker/checker dots.
+- Auth pages use `layouts/auth.tsx` with the same theme menu. The POS screen is a focused full-height surface under the portal layout.
 
 ### 3.4 Onboarding
 
 `merchant-front/src/pages/onboarding/index.tsx` implements five steps:
 
 1. **Business Profile** — legal/trade name, registration number, tax id, business category, address, contact phone/email, expected monthly volume, currency, website, sales-channel description.
-2. **Beneficial Owners** — full name, ownership percent, national id, date of birth, nationality, PEP/controller flags; total ownership is displayed with decimal.js.
-3. **Documents** — document type, file, expiry; uploads use multipart `POST v1/merchant/onboarding/kyb-documents`. Open revalidation requests get a replacement file and expiry.
-4. **Bank Details** — bank name, account holder, IBAN, account number, SWIFT; payout account must match the approved corporate account policy.
-5. **Review and Submit** — submit with acknowledgement through `POST v1/merchant/onboarding/submit`.
+2. **Beneficial Owners** — full name, ownership percent, national id, date of birth, nationality, PEP/controller flags; total ownership uses decimal arithmetic.
+3. **Documents** — type, file, expiry; multipart upload; open revalidation requests accept a replacement file and expiry.
+4. **Bank Details** — bank name, account holder, IBAN, account number, SWIFT. Saved payout identifiers return **masked** and are kept as hints, never as editable values; changing bank details requires re-entering the full IBAN.
+5. **Review and Submit** — submit with acknowledgement.
 
-The page loads the current join request and open revalidations, supports profile save, owner creation, document upload and submit, and shows the join status and requested-info state. It is available to every authenticated merchant because `routesAuthorities.Onboarding = []`.
-
-Onboarding completion is not an activation authority: the admin KYB/join-request process and `core-back` decide when a merchant is live.
+On reload the page maps the server `merchantProfile` (masked payout identifiers) plus the join request, owners and KYB documents, so an in-progress application resumes. The profile `PUT` refuses sensitive legal/tax/registration edits after activation (`MERCHANT_PROFILE_REQUIRES_APPROVAL`) and while a join request is under review (`JOIN_REQUEST_UNDER_REVIEW`). **Withdraw application** returns the join request to `DRAFT` and the normal submit flow can run again. Onboarding completion is not an activation authority: the admin KYB/join-request process decides when a merchant is live. A Live application created by an already-`ACTIVE` merchant is `ACTIVE`; existing `PENDING` applications are activated when the join request is approved.
 
 ### 3.5 Wallets and statements
 
-`Wallets` (`/portal/wallets`):
+`Wallets` (`/portal/wallets`) lists name, currency, balance, pending, amount due/negative, status and last use; creates a wallet with application, label and currency; links to statements; renders values through `PgMoneyText` with decimal math.
 
-- Lists wallet name, currency, balance, pending, amount due/negative balance, status and last use.
-- Can create a wallet with application, label and currency.
-- Links to the statements route for a wallet.
-- Shows values through `MoneyDisplay`; calculations use decimal utilities.
-
-`Statements` (`/portal/statements`):
-
-- Loads wallets, selects a wallet and one of the last 12 months.
-- Shows opening/closing balance, gross credits, commission, net credits, adjustments, cash-outs, snapshot hash and line items.
-- Exports the statement through `GET v1/merchant/wallets/:id/statements/:month/export`.
-- Uses the shared XLSX pipeline; export is unavailable until a wallet is selected.
-
-The `Statements` route is hidden from navigation without `statements.read`/`statements.export` but has no `routesAuthorities` entry, so a direct URL is not redirected by the merchant router.
+`Statements` (`/portal/statements`) selects a wallet and one of the last 12 months, shows opening/closing balance, gross credits, commission, net credits, adjustments, cash-outs, snapshot hash and line items, and exports through the shared XLSX pipeline. The route is gated by `statements.read`/`statements.export`.
 
 ### 3.6 Applications
 
-`Applications` (`/portal/applications`):
-
-- Lists applications with status.
-- Edits descriptive fields (display/name, sales-channel description, expected volume).
-- Proposes sensitive changes: assigned wallet, rail whitelist and redirect-domain allowlist.
-- Displays pending/approved status for sensitive proposals.
-- Requires `applications.read`; mutation authority is enforced by the merchant API.
-
-The UI reflects the maker-checker model but does not itself approve changes.
+`Applications` (`/portal/applications`) lists applications with status; edits descriptive fields (display/name, sales-channel description, expected volume); proposes sensitive changes (assigned wallet, rail whitelist, redirect-domain allowlist); and shows pending/approved status for proposals. The UI reflects maker-checker but does not approve changes. `POST /links` rejects `409 LINK_WALLET_MUST_MATCH_APPLICATION` when the requested wallet differs from the application wallet; links always settle to the application wallet.
 
 ### 3.7 Payment links
 
-`Links` (`/portal/links`):
-
-- Lists links with amount, currency, use count, expiry, state and attempts.
-- Creates a link with description, amount, currency, use count, expiry, redirect URL and rail whitelist.
-- Shows a QR code for the link.
-- Opens an attempts inspector for the link.
-- Cancels a link through `POST v1/merchant/links/:id/cancel`.
-
-The link amount is stored server-side; the checkout page never accepts a client amount or currency. A single-use link can lock its slot while an attempt is in progress.
+`Links` (`/portal/links`) lists amount, currency, use count, expiry, state and attempts; creates a link with title, description, amount, currency, max uses, expiry, redirect URL and rail whitelist; shows a QR code; opens the attempts inspector; cancels through `POST v1/merchant/links/:id/cancel`. The amount is server-side; a single-use link can lock its slot while an attempt is in progress. A second payer on a reserved link gets the bilingual **Payment in progress** message (`PAYMENT_LINK_SLOT_UNAVAILABLE`).
 
 ### 3.8 POS terminals and screens
 
-`PosTerminals` (`/portal/pos`):
+`PosTerminals` (`/portal/pos`) lists terminals and paired screens, creates a terminal with name and location, creates/pairs a screen with a name and type, and shows screen role/status/actions. The table uses the shared sticky action column and row context menu.
 
-- Lists terminals and paired screens.
-- Creates a terminal with name and location.
-- Creates/pairs a screen with a screen name and type.
-- Shows screen role/status and actions.
-- The shared table subsystem mirrors the admin copy: the action column is sticky to the inline end and `TableRowActions` opens the same actions from a row right-click or `Shift+F10` (primary action first, then the overflow items). The visible overflow button remains the touch path.
-
-`PosScreen` (`/portal/pos/screen/:code`):
-
-- Loads the screen state from `GET v1/merchant/pos/screens/:code/stream` and then opens an `EventSource` on the same path.
-- Shows amount, status, rail code, screen code, reference and last update.
-- Shows a live/pending badge and a manual refresh.
-- Is a real-time display surface; it does not initiate or confirm a payment from the screen page.
+`PosScreen` (`/portal/pos/screen/:code`) loads the screen state, then consumes the SSE stream (fetch streaming with `Authorization` and reconnect backoff). It shows amount, status, rail, screen code, reference, last update and a live/pending badge, a **QR code and pay link** when a payment link is present, a one-second countdown that updates a single text node (so the QR is not rebuilt), and a **cashier cancel** action that cancels the customer's payment link after confirmation. It reflects attempts; it does not initiate or confirm a payment.
 
 ### 3.9 Payments and disputes
 
-`Payments` (`/portal/payments`):
+`Payments` (`/portal/payments`) is a searchable attempt list with reference, rail, status, amount, commission, net, application, creation and confirmation times, using `PgStatusBadge`.
 
-- Searchable list of payment attempts.
-- Shows reference, rail, status, amount, commission, net, application, creation and confirmation times.
-- Uses `StatusBadge` with success/warning/danger mapping.
-
-`Disputes` (`/portal/disputes`):
-
-- Lists dispute reference, source, state, amount, reason code, evidence deadline and whether evidence was submitted.
-- Opens an evidence dialog with a note and optional file.
-- Submits multipart evidence to `POST v1/merchant/disputes/:id/evidence`.
-- Does not move money; admin finance handles adjustments.
+`Disputes` (`/portal/disputes`) lists reference, source, state, amount, reason, evidence deadline and whether evidence was submitted; opens an evidence dialog (note + optional file); uploads raw bytes to `POST v1/merchant/disputes/:id/attachments` (list/read/delete through the attachment routes; the legacy base64 `POST /disputes/:id/evidence` remains JSON-only). Downloads are available only once the vault object is `ACTIVE`. It does not move money.
 
 ### 3.10 Cash-outs
 
-`Cashouts` (`/portal/cashouts`):
+`Cashouts` (`/portal/cashouts`) lists state, wallet, amount, currency and request time; requests a cash-out with wallet, amount, currency and bank details; validates the decimal amount (`^\d{1,14}(\.\d{1,4})?$`, greater than zero) and uses one idempotency key per intent plus a confirm dialog; shows processing states.
 
-- Lists cash-out state, wallet, amount, currency and request time.
-- Requests a cash-out with wallet, amount, currency and bank details (bank name, account number, optional IBAN).
-- Shows processing states and supports the maker/checker or finance processing status returned by the API.
-- Requires `cashout.read` or `cashout.request` in the UI; the merchant API re-checks.
+### 3.11 Developer tokens (v1 and v2)
 
-### 3.11 Developer tokens
+`DeveloperTokens` (`/portal/developers/tokens`) lists token name, status, version, prefix/public id, IP-whitelist state and revocation; creates a token with name, application, scopes, optional IP CIDRs and **token version**:
 
-`DeveloperTokens` (`/portal/developers/tokens`):
+- **v1** — legacy `pg_live_...` bearer secret.
+- **v2** (recommended) — `pg_<plane>_<publicId>_<secret>`, O(1) HMAC verification, application-isolated.
 
-- Lists token name, status, IP-whitelist state and revocation state.
-- Creates a token with name, scopes and optional IP CIDR allowlist.
-- Shows the one-time secret in a dedicated card after creation.
-- Revokes tokens through `DELETE v1/merchant/tokens/:id`.
-- Updates IP allowlists through `PUT v1/merchant/tokens/:id/ips`.
+Evolution scopes add `event:read`, `webhook:manage` and `report:read` to the link/payment scopes. The one-time secret is shown once; revoke through `DELETE v1/merchant/tokens/:id`; update IP allowlists through `PUT v1/merchant/tokens/:id/ips`. Tokens authenticate the external API; the portal session is separate.
 
-Tokens authenticate the external API (`pg_live_...`); the portal session is separate.
+### 3.12 Webhooks and events
 
-### 3.12 Merchant credentials
+`Webhooks` (`/portal/developers/webhooks`) manages endpoints per application: HTTPS URL, event filter, status, a one-time `whsec_` signing secret on create/rotate, send-test, enable/disable, and the latest deliveries with a **redeliver** action. The **delivery attempts modal** shows each attempt's status, response code, error and timestamps for a delivery. Standard Webhooks headers and a five-minute replay window apply; verification uses the raw body.
 
-`Credentials` (`/portal/credentials`):
+`DeveloperEvents` (`/portal/developers/events`) has three tabs:
 
-- Lists merchant-owned gateway credential sets.
-- Creates/edits credential name, gateway code, environment, settlement target, username, write-only secret, secret reference.
-- Shows whether a secret exists (write-only) and environment/settlement posture.
-- Requires `credentials.manage`.
+- **Events** — keyset-paginated event feed with an event-type filter and "load more".
+- **Schemas** — published event schemas per event type with version, required fields and properties.
+- **OpenAPI** — the OpenAPI 3.1 document viewer and download from the public edge routes.
 
-This supports `MERCHANT_DIRECT` mode, where the merchant's own gateway credentials are used and the platform records commission receivable rather than holding principal cash.
+The page reads only the merchant's application-scoped events.
 
-### 3.13 Team and roles
+### 3.13 Merchant credentials
 
-`Team` (`/portal/team`):
+`Credentials` (`/portal/credentials`) lists merchant-owned gateway credential sets; creates/edits name, gateway, environment, settlement target, username, write-only secret and secret reference; shows whether a secret exists. Requires `credentials.manage`. This supports `MERCHANT_DIRECT`, where the merchant's own gateway credentials are used and the platform records commission receivable rather than holding principal cash.
 
-- Lists merchant users, roles, status and authority posture.
-- Invites a member with full name, email, phone, role and temporary password.
-- Edits profile/status and scopes/authorities.
-- Sends changes through `PATCH v1/merchant/users/:id` or `POST v1/merchant/users`.
-- Requires `users.manage`.
+### 3.14 Team and application scopes
 
-### 3.14 Guide surfaces
+`Team` (`/portal/team`) lists merchant users, roles, status and authority posture; invites with full name, email, optional phone, role and temporary password; edits profile/status and scopes/authorities; sends changes through `POST/PATCH v1/merchant/users`. The editor carries **`appScopeIds`**: leaving it empty means all applications, selecting one or more restricts the member to those applications. Older rows without the field are preserved rather than treated as "all" after an edit. Requires `users.manage`.
 
-The portal exposes two guide routes plus shell help/search:
+### 3.15 Reports
 
-- `/portal/guide` (`MerchantGuide`) — operations guide with first-5 checklist, role search/filter, chapter modal, fee calculator, code generator and webhook checks.
-- `/portal/guide/developers` (`MerchantDeveloperGuide`) — D-01..D-05 chapter reader with code templates.
-- Shell guide search (`Ctrl+K`) opens the merchant guide search modal and routes to the relevant chapter.
-- Shell help (`?`) opens the merchant contextual-help drawer with the M/D mapping.
-- The guide is a learning surface and has no route authority entry.
+`/portal/reports` runs platform templates plus the merchant's own published reports; `/portal/reports/studio` authors merchant reports; `/portal/reports/chrome` owns merchant branding; the two migration pages handle incompatible specs/chrome. Report bundle assets and downloads use HMAC-signed, plane-aware URLs. Authority: `reports.run`, `reports.studio`. See `02-reports.md`.
 
-The content and tooling are documented in `01-guide-and-developer-api.md`.
+### 3.16 Sandbox Studio and Live Mirror
+
+**Sandbox Studio** adds `/portal/sandbox/{overview,wallets,wallets/:id,applications,applications/:id,links,links/:id,payments,payments/:id,accounts,tokens}`. Pages call the sandbox namespace only, are wrapped in the amber banner, use the table/filters/drawers/summary cards, and expose the demo/history seeder, wallet balance/cash-out/freeze, application/link detail, payment timeline and adjustment/refund/dispute actions, Fake Rails account/movement/hold controls, settlement import and `pg_test_` token/key/webhook actions.
+
+**Sandbox Live Mirror** reuses the Live pages under `/portal/sandbox/mirror/*` (cash-outs, disputes, POS, credentials, team, webhooks, tokens, developer events, statements, reports and their subpages). The API interceptor rewrites Live paths to `/sandbox/mirror/*`; the router aliases Live navigation; "Exit sandbox" removes `?live=1`. The environment badge follows `sandboxMode` (`SANDBOX` inside the Studio and mirror, `LIVE` elsewhere), and `isSandboxPath()` accepts both `/sandbox` and `/portal/sandbox`.
+
+### 3.17 Authentication
+
+Registration asks for full name, email and password only (no phone) or Google; a six-digit email code is verified on `/verify-email`. Login shows the `deliveryChannels` copy, supports resend, and links to forgot/reset password. Google uses the server authorization-code + PKCE flow: the button receives `authorizationUrl`, the edge callback redirects to `/auth/google/finish?ticket=...`, and the page exchanges the one-time ticket. All pages are EN/AR and use the auth layout primitives. Logout calls the merchant-edge logout route (server-side revoke, cookie cleared) and clears local state; cookie mode uses the `cookie-session` sentinel and `x-pg-csrf`.
 
 ## 4. Contracts and invariants
 
-1. **The merchant SPA talks only to `merchant-back` under `/api`.** It holds no database or core credential.
-2. **The external API uses `pg_live_` bearer tokens, not the portal session.**
-3. **Sensitive application changes are maker-checker proposals.** The current configuration remains active until approved.
-4. **Wallet balances are derived from the ledger.** The portal does not write balances.
-5. **Payment-link amounts are server-authoritative.** The portal sends the intended amount at creation; checkout never supplies it.
-6. **POS screens are display surfaces.** They reflect attempts; they do not create money movement.
-7. **Evidence uploads are multipart and deadline-bound.**
-8. **Credential secrets are write-only after save.**
-9. **Money and exports use decimal.js and the shared XLSX pipeline.**
-10. **The UI authority check is advisory.** `core-back` remains authoritative.
-11. **English and Arabic catalogues remain in sync.**
+1. **The merchant SPA talks only to `merchant-edge` under `/api`.** It holds no database or core credential.
+2. **The external API uses `pg_` bearer tokens, not the portal session.**
+3. **Sensitive application changes are maker-checker proposals.** The current configuration stays active until approved.
+4. **Wallet balances are ledger-derived.** The portal does not write balances.
+5. **Payment-link amounts are server-authoritative.** Checkout never supplies them.
+6. **POS screens are display surfaces.** They reflect attempts and can request a cancel; they do not create money movement.
+7. **Evidence uploads are raw-body multipart and deadline-bound.**
+8. **Credential and token secrets are write-only after save.**
+9. **Money and exports use decimal arithmetic and the shared XLSX pipeline.**
+10. **The UI authority check is advisory.** `core-rs` remains authoritative.
+11. **English and Arabic catalogues stay in sync.**
 
-## 5. Data / API / config / deployment surface
+## 5. Surface
 
 | Surface | Location |
 | :--- | :--- |
-| Merchant router | `merchant-front/src/router/index.ts` |
-| Merchant navigation/gates | `merchant-front/src/layouts/sections.tsx` |
-| Merchant shell | `merchant-front/src/layouts/default.tsx` |
-| Auth layout | `merchant-front/src/layouts/auth.tsx` |
+| Router | `merchant-front/src/router/index.ts` |
+| Navigation/gates | `merchant-front/src/layouts/sections.tsx` |
+| Shell / auth | `merchant-front/src/layouts/{default,auth}.tsx` |
 | Pages | `merchant-front/src/pages/**` |
 | API map | `merchant-front/src/constants/urlsMap/index.ts` |
-| Guide content | `merchant-front/src/content/guide/**` |
-| Guide/help components | `merchant-front/src/components/guide/**` |
-| Environment | `VITE_API_URL`, `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VITE_MY_TAILSCALE` |
+| Guide content/components | `merchant-front/src/content/guide/**`, `components/guide/**` |
+| Environment | `VITE_API_URL`, `VITE_CHECKOUT_BASE_URL`, `VITE_IDENTITY_HOSTS`, `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VITE_MY_TAILSCALE` |
 
-The portal uses no admin checklist/help-panel flags. Its shell always exposes guide search and help.
+The portal uses no admin checklist/help-panel flags; its shell always exposes guide search and help.
 
 ## 6. Operational usage
 
-- Start a merchant: register/login, complete onboarding, wait for KYB approval, then create a wallet/application/link or POS screen.
-- Debug a missing page: check `routesAuthorities` for that route name, then confirm the backend authority. A hidden nav item does not prove the route is gated.
-- Debug a link: use the attempts inspector; confirm the link state and slot behavior before creating a replacement link.
-- Debug a POS screen: check the screen code, the live `EventSource` connection, and the terminal/screen pairing.
-- Debug a dispute: confirm the evidence deadline and that the file is attached; an evidence note without a file may still be accepted but is weaker.
-- Debug API integration: use the developer guide generator, then verify the token, IP allowlist and webhook signature checks.
+- **Start a merchant:** register/login, complete onboarding, wait for KYB approval, then create a wallet/application/link or POS screen.
+- **Debug a missing page:** check `routesAuthorities` for the route name, then confirm the backend authority. A hidden nav item does not prove the route is gated.
+- **Debug a link:** use the attempts inspector; confirm state, slot behavior and wallet match before creating a replacement.
+- **Debug a POS screen:** check the screen code, the streaming connection, pairing and the current payment link.
+- **Debug a dispute:** confirm the evidence deadline and that the file was attached and is AV-clean.
+- **Debug API integration:** use the developer guide generator, then verify the token version, scopes, IP allowlist and webhook signature.
+- **Debug reports:** check `merchant_reports.policy` (`enabled`, `assetsEnabled`), the merchant Studio suspension and the signed asset URL expiry.
 
 ## 7. Status and deviations
 
-### Implemented
+Implemented: 49 protected routes, public landing/login/register/verify/forgot/reset/Google finish, 248/56 shell, five-step onboarding with masked payout identifiers and withdraw, wallets/statements/applications/links/POS/payments/disputes/cash-outs, v1+v2 tokens, webhooks + delivery attempts, event feed/schemas/OpenAPI, merchant reports + signed assets, credentials, team with `appScopeIds`, Sandbox Studio and Live Mirror, merchant guide surfaces, shared XLSX statements and no-store portal responses.
 
-- 16 protected portal routes and four public routes.
-- Redesigned public landing page with an interactive payment simulator, fee preview, lazy developer section, reduced-motion and RTL support.
-- 248/56 merchant shell with RTL, theme, search, help and operator card.
-- Onboarding, wallets, statements, applications, links, POS, payments, disputes, cash-outs, tokens, credentials and team pages.
-- Merchant guide and developer guide surfaces.
-- Sensitive application proposal UI and credential/token write-only handling.
-- Shared XLSX export for statements.
+Fixed residuals: `Statements` is route-gated; live applications activate; links must use the application wallet; onboarding reloads its server state; sandbox routing is detected under `/portal/sandbox`.
 
-### Partial
-
-- `Statements` lacks a router-level authority gate.
-- The guide/developer routes are open learning surfaces, which is intentional but means any authenticated merchant can read them.
-- The portal shows maker/checker posture but does not provide a full pending-change diff workflow for every sensitive object.
-- Google OIDC is listed in the API map but the actual merchant `/auth/google` endpoint returns 501, so no working Google flow ships.
-- Merchant help and guide content are the 10+5 chapter baseline; the admin guide v2 is a separate implemented product.
-
-### Missing / deferred
-
-- No self-service activation override; KYB approval remains admin-controlled.
-- No merchant-side certification/training gate for production authorities.
-- No admin-guide-v2 context map/playbook/read tracking is reused for merchants.
-- No working Google sign-in.
-
-### Known bugs / risks
-
-- **Authorization gap:** direct navigation to `/portal/statements` is not blocked by the router even when the UI would hide it.
-- **Onboarding risk:** client-side progress and completion are convenience signals, not activation authority.
-- **POS risk:** a displayed `SUCCEEDED` screen is a reflection; the merchant must still follow the server-confirmed payment status and settlement rules.
-- **Documentation risk:** do not describe the portal as having a working Google login or a fully server-enforced route gate.
-- **Guide risk:** merchant chapter content must not be conflated with the admin 14-book guide.
+Partial: onboarding progress is client-assisted; guide/developer routes are intentionally open; the portal shows maker/checker posture without a full diff for every object; POS reliability depends on the edge stream; Google sign-in depends on server configuration (maintenance screen when email/Google is not configured).
 
 ## 8. Verification and tests
 
-- `tests/e2e/merchant/shell.spec.ts` checks the merchant shell, drawer, navigation rendering, locale re-translation, overflow, mobile behavior and removed scaling, including a regression that the drawer wordmark stays on one line (without overflow) in both LIVE and SANDBOX routes.
-- `tests/e2e/merchant/auth.spec.ts` covers authentication entry behavior.
-- `tests/e2e/merchant/a11y.spec.ts` covers accessibility basics.
-- `tests/e2e/exhaustive/exhaustive-merchant-surface.spec.ts` enumerates the portal routes and viewport/locale/theme matrix.
-- `merchant-front/src/content/__tests__/content-completeness.test.ts` checks the merchant guide chapter content and tools.
-- `merchant-front/src/content/__tests__/landing-content.test.ts` checks the landing EN/AR catalogue (Arabic present, no collisions, every page literal translated), the fee formulas, the balanced demo journal, the snippet fields against `linkCreateSchema`, and that every landing route name exists.
-- `tests/e2e/merchant/landing.spec.ts` checks the landing headings/CTA hrefs, Arabic RTL with no overflow at 360 px, locale/theme toggles, the keyboard-operable simulator, the fee preview and reduced-motion behavior. It needs only the merchant preview server (no API).
+- `tests/e2e/merchant/shell.spec.ts` covers the shell, drawer, navigation, locale re-translation, overflow, mobile, the one-line wordmark and the sandbox badge/API rewrite.
+- `tests/e2e/merchant/{auth,a11y,table-row-context-menu,landing}.spec.ts` cover auth, accessibility, tables and the landing page (headings/CTA/RTL/motion/fee preview).
+- `tests/e2e/exhaustive/exhaustive-merchant-surface.spec.ts` enumerates the portal matrix.
+- `merchant-front/src/content/__tests__/{content-completeness,landing-content}.test.ts` cover the guide chapters, landing catalogue, fee formulas, balanced demo journal, snippet fields and route names.
+- `tests/unit/frontend-security-merchant.test.ts` and `tests/unit/system-finalization.test.ts` pin security and evolution contracts.
 
-The shell/auth/a11y/landing suites run against `bun run preview` with mocked API routes. The content and landing tests are Bun tests (`bun run test:unit`).
+The Playwright suites run against `bun run preview` with mocked APIs; the content tests are Bun tests.
 
 ## 9. Source references
 
-### Old design sections
+### Design
 
-- `design/90-archive/superseded-ui/portal_ui_abstraction_and_modern_fintech_redesign.md` — shared portal tokens/primitives/shell intent.
-- `design/06-ui/portal_ui_implementation_plan.md` — merchant rollout and shared table/primitives.
-- `design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md` — merchant guide chapter baseline.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` — merchant portal/guide architecture.
+- `design/06-ui/merchant_landing_page_redesign.md` — landing design.
+- `design/06-ui/portal_ui_implementation_plan.md` — shared shell/primitives rollout.
+- `design/15-system-finalization/00_full_system_finalization_plan.md` — F1–F5 completion (onboarding, POS, tokens, events, reports).
 
-### Code paths
+### Code
 
-- `merchant-front/src/router/index.ts`
-- `merchant-front/src/layouts/default.tsx`
-- `merchant-front/src/layouts/sections.tsx`
-- `merchant-front/src/pages/onboarding/index.tsx`
-- `merchant-front/src/pages/wallets/index.tsx`
-- `merchant-front/src/pages/statements/index.tsx`
-- `merchant-front/src/pages/applications/index.tsx`
-- `merchant-front/src/pages/links/index.tsx`
-- `merchant-front/src/pages/pos/index.tsx`
-- `merchant-front/src/pages/pos/screen/[code].tsx`
-- `merchant-front/src/pages/payments/index.tsx`
-- `merchant-front/src/pages/disputes/index.tsx`
-- `merchant-front/src/pages/cashouts/index.tsx`
-- `merchant-front/src/pages/developers/tokens/index.tsx`
-- `merchant-front/src/pages/credentials/index.tsx`
-- `merchant-front/src/pages/team/index.tsx`
+- `merchant-front/src/{router,layouts,pages,components,state,utils,constants}/**`
+- `backend-rs/bins/merchant-edge/src/**`, `backend-rs/bins/core-rs/src/routes/merchant/**`
 
 ### Generated appendices
 
@@ -369,105 +222,35 @@ The shell/auth/a11y/landing suites run against `bun run preview` with mocked API
 
 ## 10. Change history
 
-- 2026-11-03 — Initial canonical merchant portal part. Confirms 16 portal routes, the 248/56 shell, onboarding and money/commerce/developer pages, guide surfaces, and the Statements/route authority and Google OIDC gaps.
-- 2026-11-04 — Public landing page redesigned (§3.1a): hero payment simulator, money-flow track, product bento with fee preview, stats, lazy developer section with a schema-accurate snippet, security, onboarding, FAQ; EN/AR landing catalogue; motion/reduced-motion/RTL rules; new landing unit and e2e tests. Removed unverifiable claims from the old page (fixed "3.00%" commission, "LYD · USD · EUR", "Live"/"All systems operational" badges) and nested `<a><button>` CTAs. `SegmentedTabs` arrow keys now follow the rendered direction in RTL.
-- 2026-11-09 — Added system/light/dark theme modes: persisted mode resolved against `prefers-color-scheme`, applied before mount so the login and landing pages follow the OS theme, live OS tracking in System mode, and an explicit three-option `ThemeMenu` in the shell, auth layout and landing header. See `TRACKER.md`.
-- 2026-11-04 — Landing visual system v2 "Aurora Ledger" (design note §9): new type system (Inter/Geist/Instrument Serif/Readex Pro, self-hosted), aurora/grid/grain backdrop, glass header with scroll progress and active section, word-by-word headline, tilting product stage, rail ticker with pause control, spotlight bento, live BigInt ledger ticker, gradient CTA. Fixed: cramped word spacing (all four portals), dark theme painting only one screen, tiled backgrounds not repeating, RTL chip placement, light-theme contrast. axe-core 0 violations (6 configurations), Playwright merchant 17/17.
-
-## Security hardening (2026-11-05)
-
-- `X-Client-Channel` is `merchant`. The 401 handler exempts `/auth/login` and `/auth/mfa` and acts only when a token exists.
-- **Cash-out:** an `idempotencyKey` per intent; amount validated against `^\d{1,14}(\.\d{1,4})?$` and greater than zero; a confirm dialog before submit.
-- **Google login/register** send a fixed `redirectUri` path and payload; `payload.redirectUrl` must be https on `VITE_IDENTITY_HOSTS` (default `accounts.google.com`).
-- **Checkout links** are built from `VITE_CHECKOUT_BASE_URL` (fallback `location.origin`).
-- **POS screen stream** uses fetch streaming with `Authorization` and reconnect backoff; the `event: attempts` array is mapped to the screen snapshot (latest attempt amount/currency/status/reference) instead of being assigned as the state object.
-- `resolveUploadPathWithMat` was removed. The landing page no longer names internal ledger accounts (`CUSTOMER_PAYMENT`, `YOUR_WALLET`, `PLATFORM_FEE`) or internal action names.
-- New env: `VITE_CHECKOUT_BASE_URL` (injected by the deploy engine from `CHECKOUT_DOMAIN`/ports; fallback `location.origin`), `VITE_IDENTITY_HOSTS`. `.env.example` ships; copy to `.env`.
-- **Authorities:** the Team page maps its group selectors to the closed core catalogue (`link:read`/`link:write`, `payment:read`, `wallet:create`, `cashout:read`/`cashout:request`, `application:manage`, `pos:manage`, `token:manage`, `credential:manage`, `user:manage`, `onboarding:write`, `dispute:respond`, `merchant:read`) instead of sending group names. The developer guide documents the canonical token scopes (`link:write`, `link:read`, `payment:read`); legacy scopes are accepted and normalised by core.
-- Catalogue keys added (EN and AR): "Enter a valid amount greater than zero (up to 4 decimals).", "Confirm Cash-Out", landing "Customer payment" and "Illustrative".
-
-## Gap resolutions (2026-11-05)
-
-- **Logout and cookie sessions (GAP-019).** Logout calls the merchant-back logout route (server-side revoke, cookie cleared) and clears the local session; `utils/security/sessionToken.ts` supports the `cookie-session` sentinel and the `x-pg-csrf` header used when `SESSION_COOKIE_MODE=true`. The POS stream (`sseFetch`) and the API client use the same header helper.
-- **XLSX 0.20.3 (GAP-029).** `xlsx` comes from `https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz` and `@types/xlsx` was dropped.
-
-## Dark teleported overlays (2026-11-10)
-
-Merchant dialogs, menus and drawers share the admin shell rule: `.v-overlay__content` and `.v-navigation-drawer__content` inherit `color: rgb(var(--v-theme-on-surface))`, so custom `FormModal`/`SlideOverDrawer` content is readable in dark mode. See `admin-ui.system` and `tests/unit/dark-overlay-colors.test.ts`.
-
-## Dispute evidence
-
-Dispute evidence is uploaded as raw bytes to `POST /api/v1/merchant/disputes/:id/attachments` and listed/read/deleted through the matching attachment routes. The old base64 `POST /disputes/:id/evidence` remains only as a legacy JSON endpoint; the portal no longer uses it. Downloads are available only once the vault object is `ACTIVE` (AV clean).
-
-## v38-v39 Sandbox Studio (2026-11-13)
-
-A separate "Sandbox Studio (Testing & Training)" section adds `/sandbox/overview`, `/sandbox/wallets`, `/sandbox/wallets/:id`, `/sandbox/applications`, `/sandbox/applications/:id`, `/sandbox/links`, `/sandbox/links/:id`, `/sandbox/payments`, `/sandbox/payments/:id`, `/sandbox/accounts` and `/sandbox/tokens`. The pages call the sandbox namespace only, are wrapped in the amber sandbox banner, use `ApiTable`/`TableFilters`/`TableRowActions`/`SummaryExportCard`/`SlideOverDrawer`/`FormModal`, and expose the demo/history seeder, wallet balance/cash-out/freeze controls, application/link detail, payment timeline and adjustment tabs, Fake Rails account/movement/hold controls (merchant-owned copies; shared presets are read-only), settlement import, and `pg_test_` token/key/webhook actions. The drawer environment badge follows `sandboxMode`: `SANDBOX` (warning tone) inside the Studio and its mirror routes, `LIVE` (success tone) elsewhere. `isSandboxPath()` accepts both `/sandbox` and the mounted `/portal/sandbox` path; before 2026-11-25 it matched only the bare path, so `sandboxMode` never turned on in the running portal, the badge stayed `LIVE` and the mirror pages called Live API paths. A mirror-path regression test now proves the page requests `/api/v1/merchant/sandbox/...` only.
-
-A "Sandbox Live Mirror" section reuses the Live pages under `/sandbox/mirror/*` (cash-outs, disputes, POS, credentials, team, webhooks, tokens, statements, reports). The Axios interceptor rewrites Live API paths to `/sandbox/mirror/*` and the router aliases Live navigation into the mirror; Exit sandbox removes `?live=1` and returns to Live. Wallet detail shows the sharded ledger, balance controller, pending cash-outs and a real sandbox cash-out; payment detail shows charged/settled/fee/commission/net, refundable amount, refund, dispute simulation/resolution, checkout inspector secrets and journal lines.
-
-- **Dashboard currency (2026-11-24).** The overview accepts `?currency=` and renders volume, commission, net and wallet totals for the selected currency; `byCurrency` carries the per-currency breakdown. Wallet statements are filtered by the link wallet as well as currency.
-
-## Accuracy remediation: applications, links and onboarding (2026-11-25)
-
-- A Live application created by an already-`ACTIVE` merchant is created `ACTIVE`. Existing `PENDING` applications are activated when the join request is approved. Before this, every new Live application stayed `PENDING` with no activation route.
-- `POST /links` rejects `409 LINK_WALLET_MUST_MATCH_APPLICATION` when the requested wallet differs from the application's assigned wallet; the link always settles to the application wallet.
-- The onboarding profile `PUT` refuses sensitive legal/tax/registration edits after activation (`MERCHANT_PROFILE_REQUIRES_APPROVAL`) and while a join request is under review (`JOIN_REQUEST_UNDER_REVIEW`). A new merchant withdraw route returns the join request to `DRAFT`; the onboarding page exposes **Withdraw application** and the normal submit flow can run again.
-
-## Second-pass sandbox visibility (2026-11-25)
-
-Sandbox menu entries are filtered with `canOpenRoute`; the route table now allows `gateways.edit`/`security:read` for the Sandbox Overview, Sandbox Merchants and Fake Rails screens, so the Gateway Admin and Security Admin roles named by the Guide can open them. The Sandbox Live Mirror is described as the same Live screens backed by sandbox data, not as read-only, because the proxy forwards the same methods.
-
-## v46 email/Google merchant authentication (2026-11-26)
-
-The landing page loads `GET /auth/me` and shows a maintenance banner when email
-delivery is not configured; `/login` and `/register` render a maintenance screen
-instead of their forms in that state. Registration asks for full name, email and
-password only (no phone) or Google; after registration the user verifies the
-six-digit email code on `/verify-email`. Login shows the channel copy from
-`deliveryChannels` (email, SMS when configured, or both), supports resend and
-links to `/forgot-password` and `/reset-password`. Google uses the server
-authorization-code + PKCE flow: the button receives `authorizationUrl`, the edge
-callback redirects to `/auth/google/finish?ticket=...`, and the page exchanges
-the one-time ticket for the normal session. All new pages are EN/AR and follow
-the existing AuthLayout/SurfaceCard/FormField system.
-
-## 2026 Fintech Vapor design system (`@pg/ui`)
-
-The portal no longer owns UI primitives. `PgProvider` + `@pg/ui` supply the app shell, buttons, fields,
-autocomplete, date input, checkbox, alerts, toasts, dialogs/drawers, metric strip, money/ref components and the
-table toolbar. `src/uiConfig.tsx` supplies the API client, error extractor, XLSX exporter, confirm dialog, router
-and clipboard to the package. The old `components/vael/VuetifyShim`, `components/ui/*`, `TextField`, `Card`,
-`AlertView`, `SnackBar`, `ThemeMenu` copies and `styles/{fintech-minimal,vael-shim,vael-theme}.css` are deleted.
-Feature-only `InputFields`/`FiltersContainer`/`DataTable`/`EChart`/`Printables` moved to `src/forms`,
-`src/tables` and `src/printables`; no primitive is duplicated. Tokens are imported once in
-`main.ts` (`@pg/ui/tokens/index.css`). The UI gate (`bun run ui:audit`) passes with zero violations.
+- 2026-12-02 — Current: 49 protected routes, v2 tokens, webhooks/events/OpenAPI, delivery attempts, POS QR/countdown/cancel, `appScopeIds`, signed report assets, onboarding reload/masked payout, statements gate fixed.
+- 2026-11-27 — `@pg/ui` migration and sandbox routing fix.
+- 2026-11-13 — Sandbox Studio and mirror.
+- 2026-11-03 — Initial canonical merchant portal part.
 
 ## Merchant Guide and Developer API
 
-> Status: `partial` · Last verified: 2026-12-01
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part owns the merchant-facing interactive guide and developer API reference in `merchant-front`:
+This part owns the merchant-facing guide and developer reference in `merchant-front`:
 
-- The operations guide content (M-01 to M-10).
-- The developer API content (D-01 to D-05).
-- The guide page, role filtering, chapter search, first-5 checklist, fee/net settlement calculator, code generator, and webhook verification checks.
-- The dedicated developer guide page and its code-template viewer.
+- Operations guide content (M-01 to M-10).
+- Developer API content (D-01 to D-05).
+- The guide page, role filtering, chapter search, first-5 checklist, fee/net calculator, code generator and webhook checks.
+- The dedicated developer guide page and its code templates.
 
-It does not own the external API implementation or the merchant portal data pages. It also does not reuse the admin guide v2 content model.
+It does not own the external API implementation or the portal data pages, and it does not reuse the admin guide-v2 content model.
 
-## 2. Design intent (extracted and synthesized from ./design)
+## 2. Design intent
 
-The merchant guide is intentionally practical:
-
-1. **Ten operations chapters cover the merchant lifecycle.** Onboarding, wallets/applications, links, fees, POS, payment statuses, statements/cash-outs, disputes/refunds, merchant-owned credentials, and team/roles.
-2. **Five developer chapters cover the integration lifecycle.** How the API works, authentication/IP allowlists, money precision and redirect rules, endpoint reference, and production code templates.
-3. **Role-aware reading.** Chapters are tagged `MERCHANT_ADMIN`, `MERCHANT_STAFF`, `MERCHANT_CASHIER`, `DEVELOPER`, or `ALL`; the page filters by role.
+1. **Ten operations chapters cover the merchant lifecycle** (onboarding, wallets/applications, links, fees, POS, statuses, statements/cash-outs, disputes/refunds, merchant-owned credentials, team/roles).
+2. **Five developer chapters cover integration** (how the API works, auth and IP allowlists, precision/redirect rules, endpoint reference, production templates).
+3. **Role-aware reading.** Chapters are tagged `MERCHANT_ADMIN`, `MERCHANT_STAFF`, `MERCHANT_CASHIER`, `DEVELOPER` or `ALL`; the page filters by role.
 4. **First-5 checklist.** A new merchant is guided through KYB, first wallet, first application, first link, and POS or API token.
-5. **Interactive tooling.** The fee calculator explains the fee-bearer model with decimal.js; the code generator produces runnable TypeScript, PHP, Python and cURL snippets; webhook checks explain signature and replay safety.
-6. **Deep links.** `?chapter=` and `?search=` open a specific chapter or filtered view from the shell search.
-7. **The guide is content, not a live data console.** It explains rules and workflows; live troubleshooting uses the portal, POS screen and API.
+5. **Interactive tooling.** The fee calculator explains fee bearers with decimal arithmetic; the code generator produces runnable TypeScript, PHP, Python and cURL snippets; the webhook section explains signature and replay safety.
+6. **Deep links.** `?chapter=` and `?search=` open a chapter or filtered view from the shell search.
+7. **The guide is content, not a live data console.** Live troubleshooting uses the portal, POS screen and API.
 
 ## 3. As-built architecture
 
@@ -476,149 +259,110 @@ The merchant guide is intentionally practical:
 | Module | Contents |
 | :--- | :--- |
 | `merchant-front/src/content/guide/types.ts` | `MerchantGuideChapter`, roles, code languages and chapter shape. |
-| `merchant-front/src/content/guide/merchantOperationsGuide.ts` | M-01 to M-10. |
-| `merchant-front/src/content/guide/merchantDeveloperApiGuide.ts` | D-01 to D-05, including code templates. |
+| `merchantOperationsGuide.ts` | M-01 to M-10. |
+| `merchantDeveloperApiGuide.ts` | D-01 to D-05, including code templates. |
 
-Chapters have an id, number, role, English/Arabic title and body, tags, and optional code templates. The operations guide is the business manual; the developer guide is the integration reference.
+Chapters have an id, number, role, English/Arabic title and body, tags and optional code templates.
 
 ### 3.2 Operations chapters (10)
 
 | Id | Role | Title | Core content |
 | :--- | :--- | :--- | :--- |
-| M-01 | `MERCHANT_ADMIN` | Getting Started — Completing Your KYB Onboarding & Activating Live Payments | KYB, business profile, owners, documents, payout IBAN, review status, resubmission. |
-| M-02 | `MERCHANT_ADMIN` | Understanding Wallets & Applications — How Your Store Is Organized | Wallet/ledger relationship, application-to-wallet assignment, descriptive versus sensitive edits. |
-| M-03 | `ALL` | Creating Single-Use & Multi-Use Payment Links (`/links`) | Single-use slot lock, multi-use quota, infinite links, redirect allowlist. |
-| M-04 | `MERCHANT_ADMIN` | How Commissions & Fee Bearers Work (`MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`) | Customer total, platform commission, net wallet credit and split examples. |
-| M-05 | `MERCHANT_CASHIER` | In-Store Point of Sale (POS) Terminals & Realtime Cashier/Customer Screens (`/pos`) | Terminal creation, screen pairing, live payment display, idle/reconnect behavior. |
-| M-06 | `ALL` | Understanding Payment Statuses — When Is It Safe to Hand Over the Goods? | `SUCCEEDED`, `AWAITING_CUSTOMER`, `VERIFYING`/`UNKNOWN`, `FAILED`/`EXPIRED`/`CANCELLED`. |
-| M-07 | `MERCHANT_ADMIN` | Reading Your Wallet Balance, Monthly Statements & Requesting Cash-Outs (`/wallets` & `/cashouts`) | Balances, monthly statement, hash-sealed export, cash-out stages. |
-| M-08 | `MERCHANT_STAFF` | Responding to Customer Disputes & Refunds (`/disputes` & `/payments`) | Evidence deadlines, reserve, won/lost outcomes, negative-balance ceiling. |
-| M-09 | `DEVELOPER` | Using Your Own Gateway Credentials (`MERCHANT_DIRECT` Mode — `/credentials`) | Merchant-owned credential sets, settlement target, commission receivable. |
-| M-10 | `MERCHANT_ADMIN` | Managing Your Team, Roles, Application Scopes & Security (`/team`) | Team invitations, roles, scopes, authority principle of least privilege. |
+| M-01 | `MERCHANT_ADMIN` | Getting Started — KYB Onboarding & Activating Live Payments | Five-step onboarding, masked IBAN re-entry, withdraw/resubmit, revalidation, activation. |
+| M-02 | `MERCHANT_ADMIN` | Wallets & Applications — How Your Store Is Organized | Wallet/ledger relationship, application-to-wallet assignment, descriptive vs sensitive edits. |
+| M-03 | `ALL` | Creating Single-Use & Multi-Use Payment Links (`/links`) | Slot lock, max uses, expiry, redirect allowlist, QR, cancellation. |
+| M-04 | `MERCHANT_ADMIN` | Commissions & Fee Bearers (`MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`) | Customer total, commission, net credit and split examples. |
+| M-05 | `MERCHANT_CASHIER` | In-Store POS Terminals & Realtime Screens (`/pos`) | Terminal creation, screen pairing, QR/countdown, cashier cancel, reconnect. |
+| M-06 | `ALL` | Payment Statuses — When Is It Safe to Hand Over the Goods? | `SUCCEEDED`, `AWAITING_CUSTOMER`, `VERIFYING`/`UNKNOWN`, `FAILED`/`EXPIRED`/`CANCELLED`. |
+| M-07 | `MERCHANT_ADMIN` | Wallet Balance, Monthly Statements & Cash-Outs (`/wallets`, `/statements`, `/cashouts`) | Balances, hash-sealed statement, cash-out stages. |
+| M-08 | `MERCHANT_STAFF` | Customer Disputes & Refunds (`/disputes`, `/payments`) | Evidence deadlines, reserve, won/lost outcomes, negative-balance ceiling. |
+| M-09 | `DEVELOPER` | Using Your Own Gateway Credentials (`MERCHANT_DIRECT`, `/credentials`) | Credential sets, settlement target, commission receivable. |
+| M-10 | `MERCHANT_ADMIN` | Team, Roles, Application Scopes & Security (`/team`) | Invitations, roles, `appScopeIds`, least privilege. |
 
 ### 3.3 Developer chapters (5)
 
 | Id | Title | Core content |
 | :--- | :--- | :--- |
-| D-01 | How the API Works From Zero (For Beginners & Architects) | Request/response model, server-side amount authority, payment-link life cycle, idempotency. |
-| D-02 | Authentication (`pg_live_` Bearer Tokens) & IP CIDR Allowlists (`/developers/tokens`) | Bearer token creation/revocation, scopes, IP allowlists, secret handling. |
-| D-03 | Money Precision Rules & Redirect Allowlists (Avoid These 3 Common Mistakes) | Decimal strings, no floating point, redirect-domain allowlists, no trust in browser return. |
-| D-04 | Complete Endpoint Reference (`/api/v1/external/*`) | Create/get/cancel links and get payment status; error envelope and status codes. |
-| D-05 | Copy-Pasteable Production Code Templates (Interactive Code Generator) | TypeScript/Node/Bun, PHP/Laravel, Python/httpx, cURL; webhook verification guidance. |
+| D-01 | How the API Works From Zero | Request/response model, server-side amount authority, link lifecycle, idempotency. |
+| D-02 | Authentication (`pg_` Bearer Tokens, v1/v2) & IP CIDR Allowlists | Token creation, public id vs secret, scopes, application binding, rotation, revocation, IP allowlists. |
+| D-03 | Money Precision & Redirect Allowlists | Decimal strings, no floating point, redirect allowlist, no trust in browser return. |
+| D-04 | Complete Endpoint Reference (`/api/v1/external/*`) | Links, payments, refunds, events, schemas, OpenAPI, webhooks, reports; errors and status codes. |
+| D-05 | Production Code Templates & Interactive Generator | TypeScript/Node/Bun, PHP/Laravel, Python/httpx, cURL; events, webhooks and OpenAPI examples. |
+
+**Token facts taught (D-02):** a v2 token is `pg_live_<publicId>_<secret>` (Live) or `pg_test_<publicId>_<secret>` (Sandbox). The server stores the 16-character public id plus `HMAC-SHA256(pepper, secret)`; a v1 token is `pg_live_<43 base64url characters>` stored as SHA-256. Scopes are `link:write`, `link:read`, `payment:read`, `payment:write`, `event:read`, `webhook:manage`, `report:read`; a v2-only scope forces v2. Every token belongs to one application and is also checked against the issuer's application scope. An IP allowlist refusal is `403 ACCESS_TOKEN_IP_NOT_ALLOWED`.
+
+**External endpoints taught (D-04):** `POST /links`, `GET /links/:key`, `POST /links/:key/cancel`, `GET /payments/:reference`, `POST /payments/:reference/refund`, `GET /events`, `GET /events/schema`, `GET /openapi.json`, the webhook endpoint/delivery routes and the report catalog/execute/signed-asset routes. The chapter notes that the current OpenAPI document also lists two list operations that are not mounted.
 
 ### 3.4 Operations guide page
 
 `merchant-front/src/pages/guide/index.tsx` renders:
 
-- `PageHeader` with the guide title and subtitle.
-- A first-5 checklist card:
-  1. Pass KYB verification.
-  2. Create the first LYD wallet.
-  3. Create the first application and connect the wallet.
-  4. Create and share a payment link.
-  5. Set up a POS screen or an API token.
-- A completion progress bar.
-- A chapter search field.
-- Role filter tabs: All, Business Owner, Manager/Accountant, In-Store Cashier, Developer (API).
-- Responsive chapter cards with role badge, tags and a plain-text excerpt.
-- A chapter modal with full Markdown render and optional code templates.
-- The fee/net settlement calculator.
-- The developer API code generator.
-- The webhook sample and five verification checks.
+- `PageHeader` with title and subtitle.
+- A first-5 checklist card (KYB, first wallet, first application, first link, POS or API token), a completion bar, chapter search, role filter tabs (All, Business Owner, Manager/Accountant, In-Store Cashier, Developer (API)), responsive chapter cards and a chapter modal with Markdown and code templates.
+- The fee/net settlement calculator and the developer API code generator.
+- The webhook sample and verification checks.
 
-#### First-5 checklist behavior
+**First-5 checklist behaviour:** persisted in `localStorage["merchant-guide-checklist"]`; on mount the page loads onboarding, wallets, applications, links, POS terminals and tokens and auto-detects completed steps from successful responses and onboarding status (`APPROVED`, `ACTIVE` or `COMPLETED`); the user may toggle a step manually; storage failures fall back to memory. It never grants activation.
 
-- Persisted in `localStorage` key `merchant-guide-checklist`.
-- On mount, the page calls onboarding, wallets, applications, links, POS terminals and tokens list endpoints.
-- Auto-detects completed steps from successful list responses and the onboarding status (`APPROVED`, `ACTIVE` or `COMPLETED`).
-- Writes the detected state back to localStorage when possible.
-- The user can manually toggle a step; storage failures fall back to in-memory state.
+**Deep links:** `?search=<term>` prefills search (`?search=1` is empty); `?chapter=<id>` opens the chapter; the shell guide search routes here with `?chapter=`.
 
-This checklist is a guide aid. It does not grant activation and does not replace the server's onboarding/KYB state.
+### 3.5 Fee and net calculator
 
-#### Deep links
-
-- `?search=<term>` pre-fills the search field; `?search=1` is treated as an empty search.
-- `?chapter=<id>` opens that chapter modal if the id exists.
-- The shell guide search routes to `MerchantGuide` with `?chapter=<id>`.
-
-### 3.5 Fee and net settlement calculator
-
-`merchant-front/src/components/guide/MerchantFeeCalculator.tsx` uses `decimal.js` through `toDecimal` and supports:
-
-- Amount, rail, commission percent, gateway fee percent, platform share for split mode.
-- Fee bearers: `MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`.
-- Results: customer total, platform commission, estimated gateway fee, exact net wallet credit, and payer share in split/surcharge mode.
-
-Formulas:
+`components/guide/MerchantFeeCalculator.tsx` uses decimal arithmetic and supports amount, rail, commission percent, gateway fee percent and platform share for split mode. Fee bearers:
 
 - Commission = amount × commission%.
 - `MERCHANT_ABSORBS`: customer total = amount; net = amount − commission.
 - `PAYER_SURCHARGE`: customer total = amount + commission; net = amount; payer share = commission.
 - `SPLIT`: payer share = commission × platform share%; customer total = amount + payer share; net = amount − (commission − payer share).
 
-The gateway fee is estimated on the customer total and shown for transparency. The actual wallet credit follows the selected fee-bearer formula and the server's commission/ledger logic. The calculator is local and does not call the commission engine.
+The gateway fee is estimated on the customer total and shown for transparency; the actual wallet credit follows the server commission/ledger logic. The calculator is local and does not call the commission engine.
 
 ### 3.6 Developer API code generator
 
-The operations guide includes a generator with:
+Inputs: application id, bearer token, payment reference, amount and fee bearer (from the calculator). Language tabs: TypeScript/Node/Bun, PHP/Laravel, Python/httpx, cURL. Generated calls:
 
-- Application ID, bearer token and payment reference inputs.
-- Amount and fee bearer taken from the calculator.
-- Language tabs: TypeScript/Node/Bun, PHP/Laravel, Python/httpx, cURL.
-- Generated calls:
-  - `POST /api/v1/external/links` with `title`, decimal amount, `currency: "LYD"`, `feeBearer` (`MERCHANT_ABSORBS | PAYER_SURCHARGE | SPLIT`), `maxUses`. The edge schema is strict: `applicationId`, `infiniteUse`, `useCount`, `redirectUrl` and `railWhitelist` are rejected. The `201` body is `key`, `amount`, `currency`, `feeBearer`, `state`, `visibleRails`, `excludedRails`; the checkout page is `/pay/<key>`.
-  - `GET /api/v1/external/links/:key` to check `state` and `confirmedCount`.
-  - `GET /api/v1/external/payments/:reference`.
-- A sample webhook request with the Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) and the event envelope (`id`, `type`, `created`, `data`), plus a receiver snippet per language that verifies it (HMAC-SHA256 over `id.timestamp.body`, five-minute replay tolerance, constant-time compare, any of the listed signatures).
+- `POST /api/v1/external/links` with `title`, decimal amount, `currency: "LYD"`, `feeBearer`, `maxUses`. The strict edge schema rejects `infiniteUse`, `useCount` and other legacy fields; `applicationId` may be supplied, and a `walletId` must equal the application wallet. The `201` body is `key`, `amount`, `currency`, `feeBearer`, `state`, `visibleRails`, `excludedRails`; the checkout page is `/pay/<key>`.
+- `GET /api/v1/external/links/:key` for state and `confirmedCount`.
+- `GET /api/v1/external/payments/:reference` for the attempt.
+- The event feed and webhook examples: `GET /api/v1/external/events?limit=50`, `GET /events/schema`, `GET /openapi.json`, webhook create/redeliver, plus a receiver snippet per language that verifies Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) with HMAC-SHA256 over `id.timestamp.raw body`, a five-minute replay window and a constant-time compare accepting either of two rotation signatures.
 
-The generated token is a placeholder/sample and is displayed in the browser. A real token must be created in `/portal/developers/tokens`, scoped, stored server-side, and never committed or shared.
+The generated token is a placeholder shown in the browser; a real token must be created in `/portal/developers/tokens`, scoped, stored server-side and never committed.
 
 ### 3.7 Webhook checks
 
-The guide lists six checks:
+1. Reject any webhook without the three Standard Webhooks headers.
+2. Recompute HMAC-SHA256 over `webhook-id.webhook-timestamp.raw body` with the base64 part after `whsec_`; compare in constant time and accept either signature during rotation.
+3. Reject a timestamp more than five minutes away.
+4. Compare amount and currency with the payment you created; fetch the payment when in doubt (ordering is not guaranteed).
+5. Deduplicate by `webhook-id`: a failed delivery is retried (8 attempts over about 27 hours; an endpoint failing for five days is disabled).
+6. Return `2xx` within 10 seconds and move slow work to a queue; `4xx` other than 408/429 stops retries.
 
-1. Reject any webhook without the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers.
-2. Recompute HMAC-SHA256 over `webhook-id.webhook-timestamp.raw body` with the signing secret (the base64 part after `whsec_`) and compare in constant time; accept either signature while a secret is being rotated.
-3. Reject a timestamp more than five minutes away from the receiver's clock (replay protection).
-4. Compare amount and currency with the payment you created, and fetch the payment when in doubt: ordering is not guaranteed.
-5. Deduplicate by `webhook-id`: a failed delivery is retried for about 27 hours.
-6. Return a 2xx within 10 seconds and move slow work to a queue; other 4xx answers (except 408 and 429) stop the retries.
-
-The guide also demonstrates the raw-body signing concern: a parsed/re-serialized JSON body can change bytes and break signature verification.
+The guide also demonstrates the raw-body concern: a parsed/re-serialized JSON body can change bytes and break verification. The merchant portal's Webhooks page shows delivery attempts and a redeliver action for support.
 
 ### 3.8 Dedicated developer guide page
 
-`merchant-front/src/pages/guide/developers/index.tsx` renders:
-
-- A PageHeader.
-- A pill list of all five D chapters.
-- The selected chapter title, id badge and Markdown body.
-- A language selector and ready-to-run code templates when present.
-- `?chapter=<id>` deep links.
-
-The page uses the same D-01..D-05 content as the operations guide's developer chapter cards, so the two surfaces stay consistent.
+`merchant-front/src/pages/guide/developers/index.tsx` renders a PageHeader, a pill list of the five D chapters, the selected chapter title/id/Markdown body, a language selector and code templates; `?chapter=<id>` deep links. It uses the same D-01..D-05 content as the operations guide's developer cards.
 
 ### 3.9 Shell search and contextual help
 
-- The merchant shell `Ctrl+K` opens `GlobalGuideSearchModal`, which searches M/D chapters and routes to the appropriate guide route with `?chapter=`.
-- The shell `?` opens the merchant contextual-help drawer with the route's M/D mapping.
-- The drawer and full guide use the same content modules; the drawer is a narrower, route-specific view.
+- `Ctrl+K` opens `GlobalGuideSearchModal`, which searches M/D chapters and routes to the right guide route with `?chapter=`.
+- `?` opens the merchant contextual-help drawer with the route's M/D mapping.
+- The drawer and full guide use the same content modules; the drawer is a narrower route-specific view.
 
 ## 4. Contracts and invariants
 
-1. **Merchant guide content is 10 operations chapters + 5 developer chapters.** Do not split or merge them without updating the content test and the role mapping.
-2. **Roles filter, not authorize.** A role tag controls presentation; the portal route authorities and backend decide access.
-3. **Money calculations use decimal.js.** No floating point in the calculator or generated examples.
-4. **The calculator is illustrative.** It does not replace server commission calculation or ledger posting.
+1. **Content is 10 operations + 5 developer chapters.** Do not split or merge without updating the content test and role mapping.
+2. **Roles filter, not authorize.** The portal route authorities and backend decide access.
+3. **Money calculations use decimal arithmetic.** No floating point in the calculator or examples.
+4. **The calculator is illustrative.** It does not replace server commission or ledger posting.
 5. **The code generator is illustrative.** It must not embed a real secret in source control.
-6. **The external API amount is a decimal string.** The generator uses the calculator amount and the server remains authoritative.
-7. **Redirect URLs must be allowlisted.** The guide teaches this; the external API and checkout enforce it.
-8. **Webhook verification uses the raw body.** The guide's signature checks are normative integration guidance.
-9. **First-5 checklist state is local.** It is not a server permission or activation record.
-10. **Admin guide v2 is separate.** Merchant content remains the 10+5 baseline; the 14-book admin guide is implemented only for the admin portal.
+6. **The external API amount is a decimal string.**
+7. **Redirect URLs are allowlisted.** The example teaches the rule the server enforces.
+8. **Webhook verification uses the raw body.**
+9. **First-5 checklist state is local** and is not a server permission.
+10. **Admin guide v2 is separate.** Merchant content remains the 10+5 baseline.
 
-## 5. Data / API / config / deployment surface
+## 5. Surface
 
 | Surface | Location |
 | :--- | :--- |
@@ -630,78 +374,48 @@ The page uses the same D-01..D-05 content as the operations guide's developer ch
 | Fee calculator | `merchant-front/src/components/guide/MerchantFeeCalculator.tsx` |
 | Code block renderer | `merchant-front/src/components/guide/GuideCodeBlock.tsx` |
 | Shell search/help | `merchant-front/src/layouts/default.tsx`, `components/guide/**` |
-| External API routes | `/api/v1/external/links`, `/api/v1/external/links/:key`, `/api/v1/external/payments/:reference` |
+| External API routes | `backend-rs/bins/merchant-edge/src/routes.rs` |
+| Token format/verification | `backend-rs/crates/pg-domain-auth/src/api_token.rs` |
 | Local storage | `merchant-guide-checklist` |
 
 ## 6. Operational usage
 
-- Onboarding a merchant: point them at M-01 first; use the first-5 checklist as a training aid, then verify the actual portal state.
-- Debugging an API integration: open D-02, confirm the token and CIDR allowlist, then D-04 and the code generator for the exact request shape.
-- Explaining a payout amount: use the fee calculator with the real commission/fee-bearer configuration; do not treat the estimated gateway fee as the ledger posting.
-- Explaining a dispute: use M-08 and the disputes page; evidence is deadline-bound and money movement remains an admin action.
-- Adding content: extend the typed content modules and keep the role/tag/code-template shape; update the content test when counts change.
-- Deep-linking: use `/portal/guide?chapter=M-06` or `/portal/guide/developers?chapter=D-04` from support messages.
+- **Onboarding a merchant:** point them at M-01; use the first-5 checklist as a training aid, then verify portal state.
+- **Debugging an API integration:** open D-02, confirm the token version, application binding and CIDR allowlist, then D-04 and the generator for the exact request.
+- **Explaining a payout amount:** use the calculator with the real configuration; do not treat the gateway-fee estimate as the ledger posting.
+- **Explaining a dispute:** use M-08 and the disputes page; evidence is deadline-bound and money movement stays an admin action.
+- **Adding content:** extend the typed modules and keep the role/tag/template shape; update the content test when counts change.
+- **Deep-linking:** `/portal/guide?chapter=M-06` or `/portal/guide/developers?chapter=D-04`.
 
 ## 7. Status and deviations
 
-### Implemented
+Implemented: 10 operations + 5 developer chapters with role tags and bilingual bodies, first-5 checklist, role-filtered search/reader, decimal fee calculator with three fee bearers, four-language generator, v1/v2 token guidance, event/webhook/OpenAPI examples, five webhook checks, dedicated developer page, shell search/help.
 
-- 10 operations chapters and 5 developer chapters with role tags and bilingual titles/bodies where supplied.
-- First-5 checklist with localStorage persistence and API-based auto-detection.
-- Role-filtered chapter search and modal reader.
-- Decimal.js fee/net settlement calculator with all three fee bearers.
-- Four-language code generator and external API examples.
-- Five webhook verification checks and a raw-body signature example.
-- Dedicated developer guide page with code templates.
-- Shell guide search and contextual help integration.
+Partial: Arabic coverage is chapter-dependent; the calculator's gateway fee is an estimate; the generator does not validate token/scopes/CIDR; the first-5 checklist can disagree with a stale list call; the OpenAPI document includes unmounted list operations.
 
-### Partial
-
-- Arabic coverage is chapter-dependent; some bodies/titles are bilingual and some are not.
-- The calculator's gateway fee is an estimate based on the customer total, not the exact gateway cost.
-- The code generator is a teaching aid; it does not validate the token, scopes or CIDR at generation time.
-- The first-5 checklist can disagree with the server if a list call is stale or fails silently.
-
-### Missing / deferred
-
-- No admin-guide-v2 content, context map, safeguard cards, playbook or read tracking for merchants.
-- No server-side checklist/progress record for the first-5 flow.
-- No interactive API sandbox that executes calls against a sandbox token.
-- No generated SDK package.
-
-### Known bugs / risks
-
-- **Security risk:** the token field is a plaintext browser input; a real token can be exposed on screen or in a screenshot. Use a scoped test token and rotate it.
-- **Accuracy risk:** the fee calculator's gateway-fee estimate is not the ledger truth.
-- **Training risk:** the first-5 checklist is local and can be manually toggled; it must not be used as proof of activation.
-- **Doc risk:** the merchant 10+5 baseline is current; the admin guide v2 is shipped only in `admin-front`.
+Known risks: the token field is a plaintext browser input; the fee estimate is not ledger truth; the checklist is manually toggleable; keep the merchant 10+5 baseline distinct from the admin guide.
 
 ## 8. Verification and tests
 
-- `merchant-front/src/content/__tests__/content-completeness.test.ts` asserts the merchant guide chapter counts and required content lengths.
-- `tests/e2e/exhaustive/exhaustive-merchant-surface.spec.ts` includes `/portal/guide` in the merchant surface matrix.
-- `tests/e2e/merchant/shell.spec.ts` checks the shell search/help entry points and navigation.
+- `merchant-front/src/content/__tests__/content-completeness.test.ts` asserts the chapter counts, id order, minimum body lengths, required phrases (`MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`, `negative_balance_ceiling`, `evidence_due_at`, `MERCHANT_DIRECT`, `pg_live_`, `maxUses`, `ACCESS_TOKEN_IP_NOT_ALLOWED`, `point of no return`) and the four D-05 templates.
+- `tests/e2e/exhaustive/exhaustive-merchant-surface.spec.ts` includes `/portal/guide` in the surface matrix.
+- `tests/e2e/merchant/shell.spec.ts` checks shell search/help entry points.
 
-The content test is a Bun test; the Playwright suites require the live stack.
+The content test is a Bun test; Playwright needs the live stack.
 
 ## 9. Source references
 
-### Old design sections
+### Design
 
-- `design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md` — merchant operations and developer API content baseline.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` — merchant guide/portal architecture context.
+- `design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md` — merchant content baseline.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` — merchant guide architecture.
+- `design/15-system-finalization/00_full_system_finalization_plan.md` — F5 merchant guide updates (M-01/M-03/M-05/M-07/M-10/D-02/D-04/D-05).
 
-### Code paths
+### Code
 
-- `merchant-front/src/content/guide/merchantOperationsGuide.ts`
-- `merchant-front/src/content/guide/merchantDeveloperApiGuide.ts`
-- `merchant-front/src/content/guide/types.ts`
-- `merchant-front/src/pages/guide/index.tsx`
-- `merchant-front/src/pages/guide/developers/index.tsx`
-- `merchant-front/src/components/guide/MerchantFeeCalculator.tsx`
-- `merchant-front/src/components/guide/GuideCodeBlock.tsx`
-- `merchant-front/src/components/guide/ContextualHelpDrawer.tsx`
+- `merchant-front/src/content/guide/**`, `pages/guide/**`, `components/guide/**`
 - `merchant-front/src/layouts/default.tsx`
+- `backend-rs/bins/merchant-edge/src/routes.rs`, `backend-rs/crates/pg-domain-auth/src/api_token.rs`
 
 ### Generated appendices
 
@@ -710,5 +424,6 @@ The content test is a Bun test; the Playwright suites require the live stack.
 
 ## 10. Change history
 
-- 2026-11-03 — Initial canonical merchant guide/developer API part. Confirms 10 operations chapters, 5 developer chapters, first-5 checklist, decimal.js fee calculator, four-language code generator, and five webhook checks.
-- 2026-12-01 — Added Track E Evolution merchant developer surfaces (`merchant-front`): `DeveloperEvents` (`/developers/events` keyset event replay, published event schema table, and OpenAPI 3.1 viewer/download), token `v1`/`v2` selector + Evolution scopes (`event:read`, `webhook:manage`, `report:read`) + `publicId`/version display in `/developers/tokens`, webhook delivery attempts inspection modal in `/developers/webhooks`, and signed report bundle asset links in `/reports`.
+- 2026-12-02 — v2 tokens, events/schemas/OpenAPI, webhook delivery attempts, updated M-01/M-03/M-05/M-07/M-10 and D-02/D-04/D-05.
+- 2026-11-04 — Landing redesign and developer content corrections.
+- 2026-11-03 — Initial canonical merchant guide/developer API part.

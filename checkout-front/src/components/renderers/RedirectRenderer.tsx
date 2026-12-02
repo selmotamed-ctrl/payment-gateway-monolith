@@ -10,6 +10,8 @@ export type RedirectRendererProps = {
     action: RedirectClientAction;
     allowlistedHosts?: string[];
     error?: string | null;
+    /** A resumed action must not redirect the payer again without a click. */
+    autoRedirect?: boolean;
     onRedirect?: (url: string) => void;
 };
 
@@ -59,7 +61,9 @@ export const RedirectRenderer = dc(
         };
 
         onMounted(() => {
-            perform();
+            if (props.autoRedirect !== false) {
+                perform();
+            }
         });
 
         return () => (
@@ -78,13 +82,13 @@ export const RedirectRenderer = dc(
                 )}
 
                 <PgButton color="primary" size="large" block loading={redirecting.value} onClick={perform}>
-                    {t("Redirecting")}
+                    {redirecting.value ? t("Redirecting") : t("Continue To Payment")}
                 </PgButton>
             </ThemedView>
         );
     },
     {
-        props: ["action", "allowlistedHosts", "error", "onRedirect"],
+        props: ["action", "allowlistedHosts", "error", "autoRedirect", "onRedirect"],
     },
 );
 

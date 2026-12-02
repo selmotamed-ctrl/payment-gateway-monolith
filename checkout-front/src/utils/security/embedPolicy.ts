@@ -182,11 +182,19 @@ export const createBridgeHandler = (opts: {
         ...getEmbedAllowlist(isNonProductionBuild()),
     ]);
     return (event: BridgeEvent): void => {
-        const originAllowed = typeof event.origin === "string" && (allowed.has(event.origin) || isLoopbackHttpOrigin(event.origin));
-        if (!allowed.size || !originAllowed) {
+        const iframeWindow = opts.getIframeWindow();
+        const sameWindow =
+            !iframeWindow &&
+            typeof window !== "undefined" &&
+            event.origin === window.location.origin &&
+            event.source === window;
+        const originAllowed =
+            sameWindow ||
+            (typeof event.origin === "string" &&
+                (allowed.has(event.origin) || isLoopbackHttpOrigin(event.origin)));
+        if ((!allowed.size && !sameWindow) || !originAllowed) {
             return;
         }
-        const iframeWindow = opts.getIframeWindow();
         // Script/SDK widgets (no iframe in this component) create their own
         // frame; the origin allow-list is the control there. An iframe we own
         // must also match event.source.

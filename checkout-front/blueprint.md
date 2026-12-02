@@ -6,7 +6,7 @@ Generated from: `checkout-ui.flow`, `checkout-ui.help`.
 
 ## Checkout Payer Flow
 
-> Status: `partial` · Last verified: 2026-11-23
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
@@ -14,34 +14,32 @@ This part owns the public payer experience in `checkout-front`:
 
 - The `/pay/:linkKey` page and its phase machine.
 - Rail selection, field rendering, validation and client-action renderers.
-- Attempt initiation, confirmation, resend, cancellation and client-event forwarding.
-- SSE status consumption, amount breakdown, receipt and return-to-merchant behavior.
-- The checkout 404 surface.
+- Attempt initiation, confirmation, resend, cancellation, client-event forwarding and resume.
+- SSE status consumption with Last-Event-ID resume and polling fallback, amount breakdown, receipt and return.
+- The hosted-return `/pay/status` page, the public certificate verification page and the 404 surface.
 
-It does not own `checkout-back`, the core attempt engine, gateway protocols, or the checkout help content. It also does not claim that browser return/callback signals are trusted; the core only trusts server-verified channels.
+It does not own `checkout-edge`, the core attempt engine, gateway protocols or the checkout help content. Browser return/callback signals are never trusted; the core only trusts server-verified channels.
 
-## 2. Design intent (extracted and synthesized from ./design)
+## 2. Design intent
 
-The checkout is deliberately narrow and zero-trust:
-
-1. **The server owns the amount.** The SPA never sends `amount` or `currency` on initiate/confirm; `core-back` resolves both from the payment link.
-2. **The payer sees one focused column.** The layout is centered on desktop and top-aligned on small screens.
+1. **The server owns the amount.** The SPA never sends `amount` or `currency` on initiate/confirm.
+2. **The payer sees one focused column.** Centered on desktop, top-aligned on small screens.
 3. **Rail selection is catalog-driven.** Visible rails, names, collection modes and fields come from the link summary.
 4. **The rail's client action determines the next screen.** OTP form, redirect, embedded widget, QR/code, or push/transfer.
-5. **The payer does not judge success.** Browser redirects and widget callbacks are hints; the authoritative status arrives through the server/SSE and core verification.
-6. **Money is displayed as decimal strings.** The page never computes totals with floating point.
-7. **Return is opt-in and allowlisted.** The return-to-merchant button appears only after success and only for an allowlisted redirect host.
-8. **A failed link is a clear dead end.** The page shows a friendly unavailable/failed state rather than a raw error.
+5. **The payer does not judge success.** Redirects and widget callbacks are hints; the authoritative status arrives through SSE and core verification.
+6. **Money is displayed as decimal strings.** The page never sums floats.
+7. **Return is opt-in and allowlisted.** The return button appears only after success and only for an allowlisted host.
+8. **Failures are clear dead ends.** A load failure or terminal attempt shows a friendly state, not raw server text.
 
 ## 3. As-built architecture
 
-### 3.1 Route and layout
+### 3.1 Routes and layout
 
 - `/pay/:linkKey` (`Pay`) renders `pages/pay/[linkKey]/index.tsx`.
-- `/` (`Home`) redirects to `NotFound`.
-- `/:pathMatch(.*)*` (`NotFound`) renders the token-styled 404 page.
-- `layouts/checkout.tsx` is a single `<main class="pg-checkout">` with an optional title.
-- The page adds a max-width 560 px column with the merchant name, help button, three-mode theme menu (System/Light/Dark), language toggle, summary card, phase content and footer. The theme mode is persisted and resolved against `prefers-color-scheme`; `initialTheme()`/`initTheme()` apply it before mount, so the payer surface follows the OS theme and tracks OS changes live in System mode.
+- `/pay/status` (`PayStatus`) is the hosted-return landing, declared **before** the dynamic segment. It reads `attempt_token`/`reference`, calls `GET v1/return/:token` (cooldown-guarded) and polls up to 15 times at 6 s until a settled status.
+- `/verify/certificate/:publicId` (`VerifyCertificate`) is public Academy certificate verification.
+- `/` (`Home`) redirects to `NotFound`; `/:pathMatch(.*)*` renders the token-styled 404 with **Go Back**.
+- `layouts/checkout.tsx` is a single `<main class="pg-checkout">`. The page adds a max-width 560 px column with merchant name, help button, theme menu (System/Light/Dark), language toggle, summary card, phase content and footer. Theme/locale are persisted and applied before mount; the payer surface follows the OS theme and tracks OS changes in System mode.
 
 ### 3.2 Phase machine
 
@@ -49,164 +47,111 @@ The checkout is deliberately narrow and zero-trust:
 
 | Phase | Entered when | What renders |
 | :--- | :--- | :--- |
-| `SUMMARY` | Initial ref value | Declared but not used as a visible state; loading and load errors are separate. |
-| `FORM` | `GET v1/pay/:linkKey` succeeds | Rail cards, per-rail banner, rail fields, "Pay Now". |
-| `ACTION` | Initiate returns a client action | Countdown, renderer for the action kind. |
-| `CONFIRMING` | Snapshot status is `VERIFYING`, `UNKNOWN` or `AUTHORIZING` | Spinner, status badge, reference, cancel. |
-| `RECEIPT` | Snapshot status is `SUCCEEDED` | Payment complete, amount, reference, optional return button. |
-| `ERROR` | Load failure, cancelled attempt, or terminal failure status (`FAILED`, `EXPIRED`, `CANCELLED`, `BLOCKED`) | Failure message, status, "Try Another Method". |
+| `SUMMARY` | Initial ref value | Declared but not a visible state; loading/load errors are rendered outside the switch. |
+| `FORM` | `GET v1/pay/:linkKey` succeeds and no resumable attempt exists | Rail cards, per-rail banner, rail fields, "Pay Now". |
+| `ACTION` | Initiate returns a client action, or a saved attempt is resumed | Countdown, renderer for the action kind. |
+| `CONFIRMING` | Snapshot is `VERIFYING`, `UNKNOWN` or `AUTHORIZING` | Spinner, status badge, reference, guidance, cancel where supported. |
+| `RECEIPT` | Snapshot is `SUCCEEDED` (including after an AML hold release) | Payment complete, amount, reference, optional return. |
+| `ERROR` | Load failure, cancelled attempt, or terminal failure (`FAILED`, `EXPIRED`, `CANCELLED`, `BLOCKED`) | Failure message, status, "Try Another Method". |
 
-Loading and `loadError` are rendered outside the phase switch. A load error shows "This Payment Link Is No Longer Available" and "Cannot process this payment" in a card; it is not the router 404 page.
+A load error shows "This Payment Link Is No Longer Available" and "Cannot process this payment" in a card; it is not the router 404 page.
 
 ### 3.3 Summary and amount breakdown
 
-`GET v1/pay/:linkKey` returns a `PayLinkSummary`:
+`GET v1/pay/:linkKey` returns `PayLinkSummary`: link key, merchant trade name, optional logo/description, amount/currency, `feeBearerMode`, `baseAmount`, `feeAmount`, `totalAmount`, `merchantAmount`, optional `splitPercent`, `visibleRails`, optional `expiresAt`, `status`, `redirectUrl`, `allowlistedRedirectHosts` and optional `supportConfig`.
 
-- `linkKey`, `merchantTradeName`, optional logo/description.
-- `amount`, `currency`.
-- `feeBearerMode` (`MERCHANT_ABSORBS`, `PAYER_SURCHARGE`, `SPLIT`).
-- `baseAmount`, `feeAmount`, `totalAmount`, `merchantAmount`.
-- Optional `splitPercent`.
-- `visibleRails`, optional `expiresAt`, `status`, `redirectUrl`, `allowlistedRedirectHosts`.
-- Optional `supportConfig`.
-
-The breakdown always shows the base amount and amount charged. It inserts a service-fee row only when the fee bearer is not `MERCHANT_ABSORBS`; for `SPLIT` the row label includes the split percentage. The amount charged is `totalAmount`.
-
-`visibleRails` is computed by the backend's visible-rails resolver (merchant status, application/rail whitelist, route health/limits, credential state, amount/currency, and related predicates). The SPA does not recompute visibility.
+The breakdown always shows base amount and amount charged, and inserts a service-fee row only when the fee bearer is not `MERCHANT_ABSORBS`; for `SPLIT` the row label includes the split percentage. `visibleRails` is computed by the backend (merchant status, application/rail whitelist, route health/limits, credentials, amount/currency); the SPA does not recompute it.
 
 ### 3.4 Rail selection and fields
 
-`RailCards`:
+`RailCards` shows each visible rail's localized name and collection-mode pill, selects the first rail after load, and resets form values/errors when the payer switches rails.
 
-- Shows each visible rail's localized name and collection-mode pill.
-- Uses a collection-mode icon.
-- Selects the first rail by default after summary load.
-- Resets form values and errors when the payer switches rails.
-
-`RailFieldForm`:
-
-- Renders every field in `rail.fields`.
-- `select` uses a `VSelect`; all other input types use `VTextField`.
-- PAN-sensitive fields render as password inputs.
-- Labels/placeholders fall back between Arabic and English.
-- Inputs use `autocomplete="off"`.
+`RailFieldForm` renders every field from `rail.fields` using `PgAutocomplete` for selects and `PgTextField` otherwise; PAN-sensitive fields are password inputs; labels/placeholders fall back between Arabic and English; inputs use `autocomplete="off"`.
 
 `zReady.ts` normalizes and validates:
 
-- Arabic digits are normalized to ASCII.
-- `phone` uses local `09` normalization.
-- `numeric`/`otp` strip non-digit characters (numeric allows a decimal point in normalization, then validates digits with optional decimals).
-- `wallet_id` expects `NP-` plus 12 digits.
-- `otp` expects 4-8 digits.
-- Required/min/max/regex rules from the rail field descriptor are applied.
+- Arabic digits → ASCII.
+- `phone` uses local `09` normalization and `+218`/`00218`/`218` handling.
+- `numeric`/`otp` strip non-digit characters (numeric allows one decimal point, then validates digits with optional decimals).
+- `wallet_id` uses the server `regex` when supplied; the seeded `NP-` pattern applies only to the `neompay_wallet` rail.
+- `otp` expects 4–8 digits; required/min/max and server regex are applied.
+- Validation messages are translated at form-build time, never at import time.
 
 The page validates with `schema.safeParse(normalized)` and maps the first issue per field into `formErrors`.
 
-### 3.5 Initiate
+### 3.5 Initiate and resume
 
-`POST v1/pay/:linkKey/initiate` sends:
+`POST v1/pay/:linkKey/initiate` sends `{ railCode, formData, idempotencyKey }`. The client keeps one idempotency key per initiate intent and reuses it on retry; cancel and a rail change clear it (and the saved attempt), so the next click is a new intent. The response has `attemptId`, `reference`, `status`, optional `hold: true` and `clientAction`. The page stores the attempt in `sessionStorage`, opens the stream, starts the countdown from `expires_at` and sets `ACTION`.
 
-```json
-{
-  "railCode": "<selected rail>",
-  "formData": { "<field>": "<normalized value>" },
-  "idempotencyKey": "chk-<time>-<random>"
-}
-```
+On load, `resumeAttempt()` reads the saved attempt id, calls the logs endpoint, restores the action/reference/status and reopens the stream for a non-terminal attempt. Only a 404 clears the saved id; a network blip or 5xx keeps it and shows an error. A persisted redirect action is not re-executed on reload (`resumedAction`).
 
-The client keeps one idempotency key per initiate intent and reuses it on retry; cancel and a rail change clear it (and the saved attempt) so the next click is a new intent. The response is `InitiateResponse` with `attemptId`, `reference`, `status`, optional `hold: true` and `clientAction`. The page stores the attempt, opens the SSE stream, starts a countdown if the action has `expires_at`, and sets phase `ACTION`.
+`resetAttemptState()` clears the stream epoch, timers, countdown, action, attempt, reference, resend counters and errors, optionally cancels the active attempt, and returns to `FORM`; watch on the link key resets before loading a new link.
 
-A client-supplied `amount` or `currency` is outside this contract and is rejected by `checkout-back`/`core-back`.
+A client-supplied `amount` or `currency` is outside the contract and is rejected by the edge/core.
 
 ### 3.6 Client-action renderers
 
 | Action kind | Renderer | Behavior |
 | :--- | :--- | :--- |
-| `SHOW_OTP_FORM` | `OtpFormRenderer` | OTP input, attempt counter, resend, verify/pay; Enter submits. |
-| `HTTP_REDIRECT` | `RedirectRenderer` | Auto-redirects on mount; GET query or POST form; blocks non-allowlisted hosts; manual retry button. |
-| `RENDER_EMBEDDED` | `EmbeddedWidgetRenderer` | Loads allowlisted HTTPS scripts with SRI/crossOrigin, listens for postMessage callbacks, optional iframe sandbox, removes scripts on unmount. |
-| `SHOW_QR_OR_CODE` | `QrOrCodeRenderer` | Renders QR data URL, optional pay code, bilingual instructions, deep link, expiry. |
-| `SHOW_PUSH_OR_TRANSFER` | `PushOrTransferRenderer` | Shows destination/reference/wallet hint, instructions, optional proof upload, expiry. |
+| `SHOW_OTP_FORM` | `OtpFormRenderer` | OTP input, attempt counter, resend with server counters, verify/pay; Enter submits. |
+| `HTTP_REDIRECT` | `RedirectRenderer` | Auto-redirects on mount; GET query or POST form; blocks non-allowlisted hosts; manual retry. |
+| `RENDER_EMBEDDED` | `EmbeddedWidgetRenderer` | Loads allowlisted HTTPS scripts with SRI/crossOrigin, listens for postMessage callbacks, optional iframe sandbox, calls the provider SDK `configure`/`open` driver once ready, removes scripts on unmount. |
+| `SHOW_QR_OR_CODE` | `QrOrCodeRenderer` | QR data URL, optional pay code, bilingual instructions, deep link, expiry. |
+| `SHOW_PUSH_OR_TRANSFER` | `PushOrTransferRenderer` | Destination/reference/wallet hint, instructions, optional proof upload, expiry, **Cancel** where `cancel_supported`. |
 
-`OtpFormRenderer` limits the OTP to the action length and normalizes Arabic digits. `RedirectRenderer` requires a non-empty allowlist with no `*`, https only (http only for localhost in DEV), exact host match (`*.host` entries for subdomains) and no credentials. `EmbeddedWidgetRenderer` uses an allow-list of exact origins (https, plus loopback http for the local Fake Rails emulator), extends it with the server-configured `allowed_origins`, requires SRI for external https scripts (the loopback emulator is exempt), and uses a fail-closed postMessage bridge that also accepts script/SDK widgets without a local iframe when the origin is allowed.
+`OtpFormRenderer` limits the OTP to the action length, normalizes Arabic digits, keeps the cooldown/server budget from the latest resend response (`resendAttemptsRemaining`, `resendAvailableInSeconds`, `resendNonce`), and never spends a verification attempt on resend.
 
-### 3.7 Confirm, resend, cancel
+`RedirectRenderer` requires a non-empty allowlist with no `*`, https only (http only for localhost in DEV), exact host match (`*.host` for subdomains) and no credentials.
 
-- `confirmOtp` posts `{ otp, idempotencyKey }` to `POST .../confirm`, applies the returned snapshot, and moves to `CONFIRMING` for `VERIFYING`/`UNKNOWN`.
-- `resendOtp` posts to `POST .../resend` and shows a notice; it does not reset the attempt.
-- `cancelAttempt` posts to `POST .../cancel`, closes the stream, clears the initiate idempotency key/attempt id and moves to `ERROR`.
-- `sendClientEvent` posts to `POST .../client-event` with `{ event, payload }`.
+`EmbeddedWidgetRenderer` uses an allow-list of exact origins (https plus loopback http for the local Fake Rails emulator), extends it with the server-configured `allowed_origins`, requires SRI for external https scripts (loopback exempt), and uses a fail-closed postMessage bridge that also accepts script/SDK widgets without a local iframe when the origin is allowed. The embed SDK `configure` path is hydrated from the server client action.
 
-Client events are canonicalized through a local alias map:
+### 3.7 Confirm, resend, cancel, client events
 
-- `ready`/`widget_ready`/`widget_ready_event` → `widgetEvent`.
-- `closed`/`widget_closed` → `widgetEvent`.
-- `complete`/`completed`/`complete_callback` → `completeCallback`.
-- `error`/`error_callback`/`cancel`/`cancelled`/`cancel_callback` → `errorCallback`.
-- `return`/`return_hint` → `returnHint`.
-
-These events are hints. The core must still verify the payment through a trusted channel.
+- `confirmOtp` posts `{ otp, idempotencyKey }` to `POST .../confirm`, applies the snapshot and moves to `CONFIRMING` for `VERIFYING`/`UNKNOWN`. It uses one confirm key per distinct OTP intent, reused on retry.
+- `resendOtp` posts to `POST .../resend`, applies the server's remaining attempts/cooldown and shows a notice; it does not reset the attempt.
+- `cancelAttempt` posts to `POST .../cancel`, closes the stream, clears the initiate key/attempt and moves to `ERROR`.
+- `sendClientEvent` posts `{ event, payload }` to `POST .../client-event`. Events are canonicalized through an alias map (`ready`/`widget_ready` → `widgetEvent`, `closed` → `widgetEvent`, `complete` → `completeCallback`, `error`/`cancel` → `errorCallback`, `return` → `returnHint`, and the `fake-rails:cancel` aliases) and are hints only.
 
 ### 3.8 SSE status stream
 
-The page listens for both the named `status` event and default `message` frames; a stream failure falls back to capped-backoff polling of the logs endpoint. A captured payment under an AML hold (`substatus: AML_HOLD`) moves to `CONFIRMING` and only shows the receipt after the compliance release settles it.
-
-After initiate, the page creates:
-
-```text
-new EventSource("v1/pay/:linkKey/logs/:attemptId/status")
-```
-
-- `onmessage` parses `payload.attempt ?? payload`, applies the snapshot, updates client action/reference/status, and changes the phase for success, terminal failure, or confirming states.
-- `onerror` closes the stream and sets it to null; the page does not reconnect or start polling.
-- `onBeforeUnmount` closes the stream and clears the countdown.
-
-`checkout-back` exposes the status route as an SSE proxy and `tests/e2e/checkout`/`tests/e2e-live` expect `text/event-stream`. The historical performance note that core SSE polls the database rather than subscribing to a transition bus is recorded in the edge/core parts; the SPA only knows the SSE contract.
-
-The page also starts a one-second countdown from the client action's `expires_at`; it does not itself expire or cancel the server attempt.
+The page consumes `/v1/pay/:linkKey/logs/:attemptId/status` with `EventSource`, handling both the named `status` event and default `message` frames and recording the last event id. If the browser closes the stream permanently, it makes one manual `fetch` resume with `Last-Event-ID`; if that fails it falls back to capped-backoff polling of the logs endpoint and shows a "status updates are degraded" note. A captured payment under an AML hold (`substatus: AML_HOLD`) moves to `CONFIRMING` and only shows the receipt after the compliance release settles it. A one-second countdown starts from the action's `expires_at`; it never expires or cancels the server attempt by itself.
 
 ### 3.9 Receipt and return
 
-When the snapshot status becomes `SUCCEEDED`:
-
-- Phase becomes `RECEIPT`.
-- The stream closes.
-- The page shows "Payment Receipt", a success badge, the total amount and the reference.
-
-A "Return To Merchant" button appears only when `summary.redirectUrl` exists **and** `isAllowedRedirect(redirectUrl, allowlistedRedirectHosts)` is true. The allowlist must be non-empty; matching is exact host or subdomain. The button performs `window.location.assign`.
-
-There is no automatic return redirect on success. The payer may remain on the receipt.
+On `SUCCEEDED` the phase becomes `RECEIPT`, the stream closes and the page shows "Payment Receipt", a success badge, the total amount and the reference. A "Return To Merchant" button appears only when `summary.redirectUrl` exists **and** `isAllowedRedirect(redirectUrl, allowlistedRedirectHosts)` passes; matching is exact host or subdomain and the allowlist must be non-empty. There is no automatic redirect; the payer may remain on the receipt.
 
 ### 3.10 Error and unavailable states
 
-- A load error shows "This Payment Link Is No Longer Available" and "Cannot process this payment".
-- A terminal attempt status (`FAILED`, `EXPIRED`, `CANCELLED`, `BLOCKED`) moves to `ERROR` with the status badge and a "Try Another Method" button that returns to `FORM`.
-- An `UNKNOWN`/`VERIFYING`/`AUTHORIZING` status moves to `CONFIRMING` and tells the payer not to pay again (the detailed guidance is in the help drawer).
+- Load error: "This Payment Link Is No Longer Available" / "Cannot process this payment".
+- Terminal attempt status moves to `ERROR` with the badge and "Try Another Method" back to `FORM`.
+- `UNKNOWN`/`VERIFYING`/`AUTHORIZING` moves to `CONFIRMING` with "do not pay again" guidance.
+- `PAYMENT_LINK_SLOT_UNAVAILABLE` maps to the bilingual **Payment in progress** message.
+- Raw server text is never shown; errors use the shared code → translated message map.
 
-### 3.11 404 bug
+### 3.11 Hosted return and certificate pages
 
-`checkout-front/src/pages/public/not-found/index.tsx` renders a 404 card with a button:
+`/pay/status` is reached from the provider redirect (`CHECKOUT_FRONT_STATUS_PATH`, default `/pay/status`, query `attempt_token`/`reference`). It shows the settled outcome (succeeded, expired, cancelled, failed, processing), the reference, a retry and a bounded poll. It is outside the attempt phase machine and does not create a payment.
 
-```text
-<RouterLink to={{ name: "Dashboard" }}>
-```
+`/verify/certificate/:publicId` is public and separate from the payer session; it shows a valid/expired/revoked certificate with holder, track, badge, certificate id, dates and content version, and a generic "could not be verified" state for unknown ids. It never exposes email, role or employment data.
 
-The checkout router has no `Dashboard` route. The link therefore resolves to the catch-all `NotFound` again. The intended recovery target is unclear because checkout has no home page; `/` itself redirects to `NotFound`. This is a real recovery bug, not a styling issue.
+### 3.12 Sandbox inspector
+
+On an `sbx_` link (summary `env: "SANDBOX"`) the payer page renders `SandboxCheckoutInspector`: Fake Rails test-account picker with auto-fill, live balances/holds/limits, PIN/CVV/expiry, freeze/drain/set-exact controls, the live OTP with auto-confirm, and push/QR approve/decline/variance/duplicate/tampered-webhook simulation. It is never rendered for a Live `pl_*` checkout.
 
 ## 4. Contracts and invariants
 
-1. **No client amount/currency.** Initiate and confirm payloads must not include `amount` or `currency`; the server rejects them.
-2. **Idempotency keys are required for initiate/confirm.** The client generates one per action.
-3. **The event/action contract is canonical.** Renderers consume the five `ClientAction` kinds; widget events are translated to canonical event names before posting.
-4. **Browser hints are not trust.** Return URLs, redirects and widget callbacks never mark an attempt successful in the SPA.
-5. **Redirect hosts must be allowlisted.** Empty allowlists deny all; `javascript:`/`data:` schemes are rejected.
-6. **The SSE stream is display-only.** The server attempt state remains authoritative.
-7. **Money is displayed, not calculated, as decimal strings.** The summary provides base/fee/total; the SPA does not sum floats.
-8. **The receipt amount is the server total.** The page does not recompute it from the base amount.
-9. **Return is opt-in.** Only an allowlisted `redirectUrl` produces a return button.
-10. **Checkout is unauthenticated.** There is no payer account or session authority.
+1. **No client amount/currency.** Initiate/confirm must not include them.
+2. **Idempotency keys are required for initiate/confirm.** One per intent.
+3. **The event/action contract is canonical.** Five client-action kinds; widget events are translated before posting.
+4. **Browser hints are not trust.** Return URLs, redirects and callbacks never mark success in the SPA.
+5. **Redirect hosts must be allowlisted.** Empty allowlists deny all; `javascript:`/`data:` are rejected.
+6. **The status stream is display-only.** Server state remains authoritative.
+7. **Money is displayed, not calculated, as decimal strings; the receipt uses the server total.**
+8. **Return is opt-in and allowlisted.**
+9. **Checkout is unauthenticated.** No payer account or session authority.
+10. **The help drawer never changes payment state.**
 
-## 5. Data / API / config / deployment surface
+## 5. Surface
 
 | Operation | Endpoint |
 | :--- | :--- |
@@ -218,84 +163,49 @@ The checkout router has no `Dashboard` route. The link therefore resolves to the
 | Resend OTP | `POST v1/pay/:linkKey/logs/:attemptId/resend` |
 | Cancel | `POST v1/pay/:linkKey/logs/:attemptId/cancel` |
 | Client event | `POST v1/pay/:linkKey/logs/:attemptId/client-event` |
+| Hosted return | `GET v1/return/:attemptToken` |
+| Certificate verify | `GET v1/verify/certificate/:publicId` |
 
-Environment: `VITE_API_URL` (edge base), `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VITE_MY_TAILSCALE`. The SPA talks only to `checkout-back` under `/api`.
+Environment: `VITE_API_URL` (edge base), `VITE_SEND_NOT_FOUND_TRANSLATIONS`, `VITE_MY_TAILSCALE`. The SPA talks only to `checkout-edge` under `/api`.
 
 ## 6. Operational usage
 
-- Debug a stuck payer: check the attempt status badge and reference; `VERIFYING`/`UNKNOWN` means "do not pay again", not "failed".
-- Debug a missing return button: confirm the link has a redirect URL and the host is in the application allowlist.
-- Debug a redirect: inspect `HTTP_REDIRECT` action URL/method/form fields and the allowlist; the page does not bypass the host check.
-- Debug an OTP: confirm the OTP length, attempt count and resend state; the SPA does not reveal whether the subscriber exists.
-- Debug the status stream: confirm the SSE endpoint returns `text/event-stream` and the attempt id matches; the SPA does not poll after an SSE error.
-- Debug a 404: do not use the recovery button until the route target is fixed; navigate manually to a valid `/pay/:linkKey`.
+- **Debug a stuck payer:** check the status badge and reference; `VERIFYING`/`UNKNOWN` means "do not pay again", not "failed".
+- **Debug a missing return button:** confirm the link has a redirect URL and the host is on the application allowlist.
+- **Debug a redirect:** inspect the `HTTP_REDIRECT` URL/method/form fields and the allowlist.
+- **Debug an OTP:** confirm length, attempt count and the server resend counters; the SPA does not reveal whether a subscriber exists.
+- **Debug the stream:** confirm `text/event-stream`, the attempt id and `Last-Event-ID` handling; the page falls back to polling, then reload.
+- **Debug a 404:** use the Go Back action; there is no checkout home page.
 
 ## 7. Status and deviations
 
-### Implemented
+Implemented: summary/breakdown, rail cards/fields, initiate/confirm/resend/cancel/client events, five renderers with redirect/script allowlists and SDK configure, SSE with Last-Event-ID and polling fallback, resume after reload, receipt with allowlisted return, terminal/load error states, hosted-return status page, certificate verification, sandbox inspector, RTL/Arabic normalization and responsive single-column layout.
 
-- Summary load, amount breakdown, rail cards and rail-field validation.
-- Initiate, OTP confirm/resend, cancel and client-event forwarding.
-- Five client-action renderers with redirect/script allowlists.
-- SSE status consumption and phase transitions.
-- Receipt with server total and allowlisted return.
-- Terminal/unavailable/error states.
-- RTL/Arabic labels and responsive single-column layout.
-
-### Partial
-
-- `SUMMARY` is a declared but unused visible phase.
-- SSE has no reconnect/backoff or polling fallback.
-- Embedded widgets have a built-in provider allow-list; the server-configured `allowed_origins` extends it, so a new provider normally needs data (widget definition), not a code change.
-- The 404 surface exists but has a broken recovery link.
-- `PushOrTransferRenderer` has an `onCancel` prop with no rendered cancel control.
-
-### Missing / deferred
-
-- No dedicated checkout home/status lookup page.
-- No payer-initiated receipt download/email.
-- No reconnect/resume UX after a dropped SSE stream.
-- No client-side handling for a late success after the page shows `ERROR` beyond a manual reload.
-
-### Known bugs / risks
-
-- **404 recovery bug:** the catch-all button targets a non-existent `Dashboard` route.
-- **Status-stream risk:** if SSE drops, the page stops updating until reload; the payer may see `CONFIRMING` indefinitely.
-- **SRI risk:** `EmbeddedWidgetRenderer` selects an SRI hash by the host allowlist index rather than the script URL index, so multiple scripts can receive the wrong hash.
-- **Cancel gap:** push/transfer actions show no cancel control even though the renderer receives a callback.
-- **Trust risk:** operators must not treat browser callbacks as proof; only the server-verified status is authoritative.
-- **Documentation risk:** the checkout is not a general payment status portal; it is a single-link payer surface.
+Partial: `SUMMARY` is unused as a visible state; embedded providers not on the allow-list need server `allowed_origins` data; no payer receipt download/email; a late success after `ERROR` needs a reload; `/` is still a redirect to 404.
 
 ## 8. Verification and tests
 
-- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow on phone/desktop, and asserts `#app` has no transform.
-- `tests/e2e/checkout/a11y.spec.ts` checks accessibility basics.
-- `tests/unit/checkout-redirect.test.ts` covers empty allowlists, scheme rejection, exact/subdomain matching and wildcard behavior.
-- `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` checks the `/pay/test-key` surface across viewports/locales/themes.
-- `tests/e2e-live/live.spec.ts` exercises the live payer journey when the stack is available.
+- `tests/e2e/checkout/pay.spec.ts` renders the payer surface, checks no horizontal overflow and asserts `#app` has no transform.
+- `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
+- `tests/e2e/checkout/certificate-verify.spec.ts` covers the valid/expired/revoked/unknown certificate states.
+- `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` checks `/pay/test-key` across viewports/locales/themes.
+- `tests/unit/checkout-redirect.test.ts` covers allowlist/scheme/host matching; `frontend-security-checkout.test.ts` pins security rules.
+- `backend-rs/bins/checkout-edge/src/service.rs` and core checkout tests cover routing, status proxying and the return redirect.
 
-The Playwright/live suites require the running stack; the redirect unit test is pure and does not.
+The Playwright suites need the preview stack; the unit/static tests do not.
 
 ## 9. Source references
 
-### Old design sections
+### Design
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` — checkout deployment/help context.
-- `design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md` — collection modes, confirmation channels and trusted-success facts referenced by the guide.
-- `design/90-archive/superseded-ui/portal_ui_abstraction_and_modern_fintech_redesign.md` — payer surface token/primitives intent.
+- `design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md` — collection modes and trusted-success facts.
+- `design/15-system-finalization/00_full_system_finalization_plan.md` — F1 checkout capture/settlement, hydration, SSE resume and Arabic fixes.
 
-### Code paths
+### Code
 
-- `checkout-front/src/router/index.ts`
-- `checkout-front/src/layouts/checkout.tsx`
-- `checkout-front/src/pages/pay/[linkKey]/index.tsx`
-- `checkout-front/src/pages/public/not-found/index.tsx`
-- `checkout-front/src/components/rail-cards/index.tsx`
-- `checkout-front/src/components/rail-fields/index.tsx`
-- `checkout-front/src/components/renderers/**`
-- `checkout-front/src/utils/zReady.ts`
-- `checkout-front/src/utils/redirect.ts`
-- `checkout-front/src/constants/urlsMap/index.ts`
+- `checkout-front/src/{router,layouts,pages,components,utils,constants}/**`
+- `backend-rs/bins/checkout-edge/src/**`, `backend-rs/bins/core-rs/src/routes/checkout/**`
 
 ### Generated appendices
 
@@ -304,60 +214,14 @@ The Playwright/live suites require the running stack; the redirect unit test is 
 
 ## 10. Change history
 
-- 2026-11-09 — Added system/light/dark theme modes: persisted mode resolved against `prefers-color-scheme`, applied before mount, live OS tracking in System mode, and an explicit three-option `ThemeMenu` in the payer header. See `TRACKER.md`.
-- 2026-11-03 — Initial canonical payer-flow part. Confirms the phase machine, five client-action renderers, SSE status stream, amount breakdown, receipt/return allowlist and the checkout 404 recovery bug.
-
-## Security hardening (2026-11-05)
-
-- **Status stream** is absolute under `/api` (`urlsMap.payStatusStream` uses `getBaseUrl`) with a capped-backoff polling fallback through `payLogs` (1.5 s up to 15 s, stopping on a terminal status).
-- **Embedded widgets.** The allow-list holds exact origins (https, plus loopback http for the local Fake Rails emulator) and is extended by the server-configured `allowed_origins`; `iframe_src` gets the same check; iframe sandbox is intersected with allow-scripts/allow-forms/allow-popups; SRI is matched by index and required for external https scripts (the loopback emulator is exempt). The postMessage bridge fails closed on the origin; when this component owns an iframe, `event.source` must also match its `contentWindow`, while script/SDK widgets without a local iframe rely on the origin allow-list. Only a sanitized payload (including a nested `payload`) is forwarded.
-- **Redirects:** no `*`, https only (http only for localhost in DEV), exact host match (`*.host` entries allow subdomains), no credentials.
-- **Deep links:** https plus `moamalat:`, `evowallet:`, `numopay:` schemes, with `rel="noopener noreferrer"`.
-- **Idempotency keys** use `crypto.randomUUID`, persisted per link in `sessionStorage`. The `attemptId` is persisted and a reload resumes from `payLogs`.
-- **Errors** map to translated messages; raw server text is never shown. Dead bearer-token code was removed.
-- Catalogue keys added (EN and AR): Network Error Try Again, Too Many Requests, Invalid Payment Details, Payment Attempt Expired, Payment Temporarily Unavailable. `.env.example` ships; copy to `.env`.
-- Confirm sends only the OTP.
-
-## Gap resolutions (2026-11-05)
-
-- **XLSX and dependencies (GAP-029, RESOLVED).** `xlsx` is pinned to `https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`, `@types/xlsx` was dropped and the unused `@prisma/client` dependency was removed from `checkout-front/package.json`.
-
-## Dark teleported overlays (2026-11-10)
-
-Checkout dialogs/drawers use the shared overlay text-color rule (`color: rgb(var(--v-theme-on-surface))` on `.v-overlay__content` and `.v-navigation-drawer__content`), keeping custom modal content readable in dark mode.
-
-## v38 sandbox checkout inspector (2026-11-13)
-
-On an `sbx_` link (summary `env: "SANDBOX"`) the payer page renders `SandboxCheckoutInspector`: Fake Rails test-account picker with auto-fill, live balances/holds/daily limits, PIN/CVV/expiry, freeze/drain/set-exact controls, the live OTP with auto-confirm, and the push/QR approve/decline/variance/duplicate/tampered-webhook simulator. It is never rendered on a Live `pl_*` checkout.
-
-## Degraded-route canary (2026-11-16)
-
-Visible-rail resolution now passes the payment link's stable key and the
-`route_health.policy` canary percent/optional amount cap. A `DEGRADED` route is
-excluded for normal links (`ROUTE_DEGRADED_CANARY_EXCLUDED`), while the same
-route+link cohort is allowed and tried first; `OPEN_BREAKER` is never visible.
-The payer UI does not know about health states: it simply receives the reduced
-or canary `visibleRails` list from core. See `core.route-health`.
-
-## Public certificate verification (2026-11-23)
-
-`/verify/certificate/:publicId` is a public checkout route (no payer session, no attempt, no link key). It calls `GET /api/v1/verify/certificate/:publicId`, renders a valid/expired/revoked certificate card with holder, track, badge, certificate ID, earned/expiry dates and content version, and shows a generic “could not be verified” state for unknown public IDs; a revoked or superseded issuance returns a distinct revoked state. It does not expose email, role or employment data. The route is outside the checkout attempt lifecycle and uses the public checkout layout; the link is generated by the admin Academy certificate page from the issuance `publicId` and `academyCertificateVerifyUrl`.
-
-## Second-pass slot error message (2026-11-25)
-
-`PAYMENT_LINK_SLOT_UNAVAILABLE` now maps to the bilingual **Payment in progress** message, matching the Guide's description of a second payer trying a reserved link.
-
-## 2026 Fintech Vapor design system (`@pg/ui`)
-
-The payer flow uses the shared `@pg/ui` primitives (`PgProvider`, `PgPage`, `PgCard`, `PgButton`, `PgTextField`,
-`PgAutocomplete`, `PgAlert`, `PgDialog`, `PgDrawer`, `PgOtpInput`, `PgStatusBadge`, `PgMoneyText`) through
-`src/uiConfig.tsx`. The local `components/vael/VuetifyShim`, `components/ui/*` and legacy stylesheets are deleted;
-checkout-specific renderers/rail fields/sandbox inspector remain feature components under `src/components`.
-The UI gate (`bun run ui:audit`) passes with zero violations.
+- 2026-12-02 — Current: `/pay/status`, state reset/resume, SSE Last-Event-ID + polling, OTP resend counters, SDK configure, push/transfer cancel, Arabic phone/locale fixes, 404 fixed.
+- 2026-11-16 — Degraded-route canary note.
+- 2026-11-13 — Sandbox checkout inspector.
+- 2026-11-03 — Initial canonical payer-flow part.
 
 ## Checkout Help Center
 
-> Status: `partial` · Last verified: 2026-11-03
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
@@ -367,23 +231,21 @@ This part owns the payer-facing help center in `checkout-front`:
 - The "Help & Support" slide-over drawer on the payer page.
 - The `supportConfig` projection from the admin-managed platform setting.
 - The per-rail `helpGuide` projection from the rail record.
-- The state-aware guidance for in-flight, unknown, failed, expired and cancelled attempts.
-- The actual hide behavior when the admin disables support.
+- State-aware guidance for in-flight, unknown, failed, expired and cancelled attempts.
+- The actual hide behavior when support is disabled.
 
-It does not own the admin support settings page, merchant guide, admin guide, or the checkout phase machine. It documents the separation between the platform support configuration and the per-rail guides, and it records the gaps in the current authoring and visibility model.
+It does not own the admin support settings page, merchant guide, admin guide or the checkout phase machine. It records the separation between platform support configuration and per-rail guides.
 
-## 2. Design intent (extracted and synthesized from ./design)
-
-The checkout help center is data-driven rather than hard-coded:
+## 2. Design intent
 
 1. **The payer never needs a second request for help.** Support details and per-rail walkthroughs travel with the payment-link summary.
-2. **Help is contextual to the selected rail.** The banner and guide section explain the exact steps, prerequisites and troubleshooting for the rail the payer is using.
-3. **Help is state-aware.** A `VERIFYING`/`UNKNOWN`/`FAILED`/`EXPIRED`/`CANCELLED` attempt gets a clear "do not pay again" or "safe to retry" message.
-4. **Support is centrally controlled.** The admin edits one platform setting for support channels, working hours and FAQ; the change applies to all checkout links.
-5. **The merchant contact is optional and separate.** The platform can show its own support channels, the merchant's contact details, both, or neither.
-6. **Per-rail guides are content, not code.** The rail record carries bilingual steps/prerequisites/troubleshooting so operators can tune guidance per payment method.
-7. **The payer can always copy the reference.** The drawer exposes the payment reference for support conversations.
-8. **Disabling support should not break the payment flow.** It hides the contact block, not the payment or the attempt-state guidance.
+2. **Help is contextual to the selected rail.** The banner and guide explain the exact steps, prerequisites and troubleshooting for the rail in use.
+3. **Help is state-aware.** `VERIFYING`/`UNKNOWN`/`FAILED`/`EXPIRED`/`CANCELLED` gets a clear "do not pay again" or "safe to retry" message.
+4. **Support is centrally controlled.** The admin edits one platform setting for channels, working hours and FAQ; the change applies to all links.
+5. **Merchant contact is optional and separate.** The platform can show its own channels, the merchant's, both or neither.
+6. **Per-rail guides are content, not code.** The rail record carries bilingual steps, prerequisites and troubleshooting.
+7. **The payer can always copy the reference.**
+8. **Disabling support does not break the payment flow.**
 
 ## 3. As-built architecture
 
@@ -391,8 +253,8 @@ The checkout help center is data-driven rather than hard-coded:
 
 | Data | Source | Projection |
 | :--- | :--- | :--- |
-| Platform support config | `platform_settings` key `checkout.support_config` | `buildCheckoutSupportConfig` in `core-back/api/internal/checkout.ts` |
-| Per-rail guide | `rails.help_guide_json` (seeded by `core-back/prisma/seedGuides.ts`) | Passed through `visibleRails[].helpGuide` in `GET v1/pay/:linkKey` |
+| Platform support config | `platform_settings` key `checkout.support_config` | `build_checkout_support_config` in `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` |
+| Per-rail guide | `rails.help_guide_json` (seeded from `backend-rs/bins/core-rs/src/seed/data/guides.json`) | `visibleRails[].helpGuide` in `GET v1/pay/:linkKey` |
 
 The checkout page receives both in `PayLinkSummary.supportConfig` and `RailDescriptor.helpGuide`.
 
@@ -410,57 +272,42 @@ SupportConfig {
 }
 ```
 
-Projection rules in `buildCheckoutSupportConfig`:
+Projection rules:
 
 - If the setting is absent, not an object, or `enabled !== true`, return `null`.
 - If `show_platform_contact` is not false, include the platform phone/WhatsApp/email.
 - If `show_merchant_contact` is not false, include the merchant phone/email/trade name from the loaded link.
-- Pass through `working_hours_ar`/`working_hours_en`, FAQ items (all four fields, null-coalesced) and a flat `channels` list derived from non-empty platform channels.
-- The projection deliberately excludes the setting's other fields; only the support-facing shape leaks.
+- Pass through working hours, FAQ items (null-coalesced) and a flat `channels` list derived from non-empty platform channels.
+- The projection excludes the setting's other fields; only the support-facing shape leaves the server.
 
-The admin form defaults both `show_*` values to true and saves the `checkout.support_config` setting as a new immutable platform-setting version. The core handler writes `CHECKOUT_SUPPORT_UPDATED` and `CHECKOUT_SUPPORT_EDIT_CHECKLIST` audits. The admin page's live preview is not the actual drawer.
+The admin form defaults both `show_*` values to true and saves `checkout.support_config` as a new immutable platform-setting version. Core writes `CHECKOUT_SUPPORT_UPDATED` and `CHECKOUT_SUPPORT_EDIT_CHECKLIST`. The admin preview is not the actual drawer.
 
 ### 3.3 Per-rail help guide shape
 
 ```text
 RailHelpGuide {
-  steps_ar: string[]
-  steps_en: string[]
-  prerequisites_ar: string[]
-  prerequisites_en: string[]
+  steps_ar: string[]; steps_en: string[]
+  prerequisites_ar: string[]; prerequisites_en: string[]
   troubleshooting_ar: Array<{ q_ar, a_ar }>
   troubleshooting_en: Array<{ q_en, a_en }>
 }
 ```
 
-`core-back/prisma/seedGuides.ts` defines `RAIL_HELP_GUIDES` for 14 seeded rails: `edfali`, `sadad`, `moamalat_card`, `cbl_lypay`, `lypay`, `mypay`, `tlync`, `mobicash`, `onepay`, `yussor`, `sahara`, `mpgs`, `evo_pay`, `neompay_wallet` (the comment above the map says 13, but the actual object has 14 keys). A rail without a guide returns `helpGuide: null`; the banner hides and the drawer omits the rail-guide section.
-
-The admin portal has no rail-guide editor. Rails are seeded/updated from code and the admin Rails page manages rail catalog fields, not `helpGuideJson` content.
+`seed/data/guides.json` defines `railHelpGuides` for 14 rails: `edfali`, `sadad`, `moamalat_card`, `cbl_lypay`, `lypay`, `mypay`, `tlync`, `mobicash`, `onepay`, `yussor`, `sahara`, `mpgs`, `evo_pay`, `neompay_wallet`. A rail without a guide returns `helpGuide: null`; the banner hides and the drawer omits the rail section. The admin portal has no rail-guide editor; rails are seeded and the admin Rails page manages catalog fields, labels and metadata, not `helpGuideJson` content.
 
 ### 3.4 Per-rail banner
 
-`checkout-front/src/components/help/PerRailInstructionsBanner.tsx` renders when `selectedRail.helpGuide` exists:
-
-- A region titled "How to pay with <rail>".
-- An expand/collapse button (default expanded).
-- A help button that opens the drawer.
-- Prerequisite pills (localized with fallback).
-- Numbered step rows.
-- Localized last-resort behavior: Arabic uses Arabic when present, otherwise English; English uses English when present, otherwise Arabic.
-
-The banner is independent of `supportConfig.enabled`. Disabling support does not hide it.
+`PerRailInstructionsBanner.tsx` renders when `selectedRail.helpGuide` exists: a region titled "How to pay with <rail>", an expand/collapse button (default expanded), a help button, prerequisite pills, numbered steps and localized fallback (Arabic first, then English; English first, then Arabic). It is independent of `supportConfig.enabled`; disabling support does not hide it.
 
 ### 3.5 State-aware drawer
 
-`checkout-front/src/components/help/CheckoutHelpDrawer.tsx` is a `SlideOverDrawer` (width 440) titled "Help & Support". It composes:
+`CheckoutHelpDrawer.tsx` is a `SlideOverDrawer` (width 440) titled "Help & Support". It composes:
 
 1. **State guidance** for the current attempt status.
 2. **Payment reference** with a copy action when a reference exists.
-3. **Per-rail guide** from the selected rail's `helpGuide`.
+3. **Per-rail guide** from the selected rail.
 4. **FAQ** from `supportConfig.faq_items`.
-5. **Contact support** from `supportConfig.platform` and `supportConfig.merchant`.
-
-State guidance:
+5. **Contact support** from the platform and merchant blocks.
 
 | Status | Tone | Message summary |
 | :--- | :--- | :--- |
@@ -471,74 +318,48 @@ State guidance:
 | `CANCELLED` | warning | Payment was cancelled; if charged, contact support with the reference; otherwise start again. |
 | Other | none | No state block. |
 
-The drawer always shows the reference block when a reference exists, regardless of support configuration. The rail-guide section shows prerequisites, numbered steps and troubleshooting when a guide is present. The FAQ section renders only when there are complete localized FAQ items. The contact section renders only when `supportConfig.enabled` is true.
-
-Contact behavior:
-
-- Platform WhatsApp builds `https://wa.me/<digits>?text=<encoded help message>`.
-- Platform phone uses `tel:` with whitespace removed.
-- Platform email uses `mailto:` with a localized subject and a body containing the link key and reference.
-- Merchant name/phone/email render when the merchant contact is present.
-- If support is enabled but no channel and no working hours exist, the drawer shows "No contact details are available right now."
-- The help message includes the link key and reference (or `N/A`).
-
-The drawer does not close/reset the payment form. It is opened by the header help button and by the banner's help button.
+The drawer always shows the reference when one exists. Contact behavior: platform WhatsApp builds `https://wa.me/<digits>?text=<encoded help message>`; phone uses `tel:`; email uses `mailto:` with a localized subject and a body containing the link key and reference; merchant name/phone/email render when present; if support is enabled but no channel and no working hours exist, it shows "No contact details are available right now." The message includes the link key and reference (or `N/A`). The drawer does not close or reset the payment form.
 
 ### 3.6 Actual hide behavior
 
-This is the important distinction between design intent and code:
-
-- When `checkout.support_config.enabled` is false, `buildCheckoutSupportConfig` returns `null`.
-- The drawer's `support` computed value is null, so:
-  - **Contact support hides.**
-  - **FAQ hides** (the FAQ is derived from `supportConfig`).
-  - **Working hours hide** (inside the contact block).
-- The following remain visible/usable:
-  - The header "Help & Support" button and the drawer itself.
-  - State guidance for the current attempt.
-  - The payment reference and copy action.
-  - The per-rail guide section (from `rail.helpGuide`).
-  - The per-rail banner.
-- Therefore the admin warning "Disabling this hides the Contact Us block on every checkout page" is accurate for the contact/FAQ block, but it does not remove the entire help center. The setting is a support-channel switch, not a global help kill switch.
+When `checkout.support_config.enabled` is false, the projection returns `null`, so **contact support**, **FAQ** and **working hours** hide. The header help button, drawer, state guidance, reference copy, per-rail guide and banner remain. The setting is a support-channel switch, not a global help kill switch; the admin warning describes the contact block.
 
 ### 3.7 Localization and fallback
 
-- `currentLocale` comes from the checkout locale adapter (`ar` or `en`).
+- `currentLocale` comes from the checkout locale adapter (`ar`/`en`).
 - Rail display names fall back between Arabic and English.
-- Guide steps/prerequisites/troubleshooting use the selected language first, then the other language.
-- FAQ questions/answers are filtered to complete localized pairs.
-- Working hours fall back between languages.
-- The drawer's section titles are bilingual inline.
+- Steps/prerequisites/troubleshooting use the selected language first, then the other.
+- FAQ items are filtered to complete localized pairs.
+- Working hours fall back between languages; section titles are bilingual inline.
 
 ### 3.8 Separation from admin/merchant help
 
-- Admin contextual help uses the generated 23-screen context map and the 14-book guide; it does not read `supportConfig`.
+- Admin contextual help uses the 33-screen context map and the 15-book guide; it does not read `supportConfig`.
 - Merchant contextual help uses M/D chapters; it does not read `supportConfig`.
-- Checkout help uses `supportConfig` and `helpGuide`; it does not read admin/merchant guide content.
+- Checkout help reads `supportConfig` and `helpGuide`; it does not read admin/merchant guide content.
 - The admin `/settings/checkout-help` page is the only authoring surface for the platform support config.
-- Per-rail content is seeded from core code and has no admin authoring surface.
+- Per-rail content is seeded and has no admin authoring surface.
 
 ## 4. Contracts and invariants
 
-1. **Help data travels with the payment-link summary.** No second help request is required.
-2. **`enabled: false` returns `null` supportConfig.** The drawer must tolerate null and still render state/reference/rail help.
-3. **Only enabled support exposes platform/merchant contacts and FAQ.** The projection enforces this; the UI does not re-enable hidden data.
-4. **Merchant contact is link-derived.** It uses the loaded merchant's contact fields, not a merchant-supplied free-form block.
-5. **Per-rail guides are bilingual arrays.** Missing entries fall back to the other language.
-6. **The drawer never changes payment state.** It only displays status/reference and opens external contact links.
-7. **The banner is independent of support enabled.** It is driven by `rail.helpGuide`.
-8. **The reference copy is a UI convenience.** It does not prove payment.
-9. **No secrets are shown.** Support details are business contact data; payment secrets/OTP/PAN are never placed in the drawer.
-10. **The admin setting is versioned.** A change creates a new `checkout.support_config` version.
+1. **Help data travels with the payment-link summary.** No second help request.
+2. **`enabled: false` returns `null` supportConfig.** The drawer tolerates null and still renders state/reference/rail help.
+3. **Only enabled support exposes platform/merchant contacts and FAQ.**
+4. **Merchant contact is link-derived**, not a merchant-supplied free-form block.
+5. **Per-rail guides are bilingual arrays** with cross-language fallback.
+6. **The drawer never changes payment state.**
+7. **The banner is independent of support enabled.**
+8. **The reference copy is a convenience and does not prove payment.**
+9. **No secrets are shown.** Support details are business contact data; OTP/PAN are never placed in the drawer.
+10. **The admin setting is versioned.**
 
-## 5. Data / API / config / deployment surface
+## 5. Surface
 
 | Surface | Location |
 | :--- | :--- |
-| Public summary + support/help projection | `GET v1/pay/:linkKey` in `core-back/api/internal/checkout.ts` |
+| Public summary + support/help projection | `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` |
 | Support setting | `platform_settings` key `checkout.support_config` |
-| Support seed | `DEFAULT_SUPPORT_CONFIG` in `core-back/prisma/seedGuides.ts` |
-| Rail guides seed | `RAIL_HELP_GUIDES` in `core-back/prisma/seedGuides.ts` |
+| Support/rail-guide seed | `backend-rs/bins/core-rs/src/seed/{base.rs,data/guides.json}` |
 | Admin config page | `admin-front/src/pages/settings/checkout-help/index.tsx` |
 | Admin endpoints | `v1/admin/settings/checkout-support`, `/history`, `/summary`, `/summary/export` |
 | Payer banner | `checkout-front/src/components/help/PerRailInstructionsBanner.tsx` |
@@ -547,79 +368,45 @@ This is the important distinction between design intent and code:
 
 ## 6. Operational usage
 
-- Enable support: set `enabled`, configure at least one platform or merchant channel, set working hours, review FAQ, and save. The change creates a new version and affects new link fetches.
-- Disable support: expect contact and FAQ to disappear; the drawer, state guidance, reference and rail guide remain. Update any support scripts accordingly.
-- Add a per-rail guide: edit `RAIL_HELP_GUIDES` and reseed; there is no admin UI. Confirm the rail is visible and the `helpGuide` is present in the link summary.
-- Debug missing contact: check `enabled`, `show_platform_contact`/`show_merchant_contact`, and whether the link has merchant contact data.
-- Debug missing FAQ: check `enabled` and whether the selected-language question/answer pair is complete.
-- Debug missing banner: check `selectedRail.helpGuide`; a null/absent guide hides the banner.
-- Debug a support message: use the reference shown in the drawer; do not ask the payer for an OTP or PIN.
+- **Enable support:** set `enabled`, configure at least one platform or merchant channel, set working hours, review FAQ, save. The change creates a version and affects new link fetches.
+- **Disable support:** expect contact and FAQ to disappear; the drawer, state guidance, reference and rail guide remain. Update support scripts accordingly.
+- **Add a per-rail guide:** edit `seed/data/guides.json`, reseed and confirm the rail is visible with `helpGuide` in the summary; there is no admin UI.
+- **Debug missing contact:** check `enabled`, `show_platform_contact`/`show_merchant_contact` and whether the link has merchant contact data.
+- **Debug missing FAQ:** check `enabled` and whether the localized question/answer pair is complete.
+- **Debug missing banner:** check `selectedRail.helpGuide`.
+- **Debug a support message:** use the reference shown in the drawer; never ask for an OTP or PIN.
 
 ## 7. Status and deviations
 
-### Implemented
+Implemented: data-driven support projection, 14 per-rail guides, per-rail banner, state-aware drawer, reference copy, bilingual fallback, WhatsApp/phone/email deep links with reference-aware messages, versioned admin config with preview/history/diff/summary export, and the actual hide matrix.
 
-- Data-driven `supportConfig` projection from `checkout.support_config`.
-- Per-rail `helpGuide` projection from `rails.help_guide_json`.
-- Per-rail banner with prerequisites, steps, collapse and help entry.
-- Drawer with state guidance, reference copy, rail guide, FAQ and contact channels.
-- Bilingual fallback behavior.
-- WhatsApp/phone/email deep links with reference-aware messages.
-- Admin support config with versioning, preview, history, diff and summary export.
-- Seeded support config and 14 seeded rail guides (the seed comment says 13).
+Partial: support disabling hides contact/FAQ but not the whole help center (the warning can be read too broadly); per-rail authoring is seed-only; the admin subtitle mentions per-rail instructions the page cannot edit; no analytics/feedback; no dedicated help route.
 
-### Partial
-
-- Support disabling hides contact/FAQ but not the whole help center; the UI warning can be read too broadly.
-- Per-rail guide authoring is code/seed-only.
-- The admin page subtitle mentions per-rail instructions but the page only edits support config.
-- The help drawer has no analytics or feedback capture.
-- The help center has no dedicated route; it is a drawer on `/pay/:linkKey`.
-
-### Missing / deferred
-
-- No admin editor for `helpGuideJson`.
-- No per-merchant support override; support is platform-wide.
-- No content version displayed to the payer.
-- No help-content search or FAQ deep links.
-- No admin-guide-v2 context/playbook/safeguard model is reused for checkout.
-
-### Known bugs / risks
-
-- **Wording gap:** "per-rail instructions" in the admin subtitle implies an authoring capability that does not exist.
-- **Visibility gap:** disabling support does not remove state guidance, reference, rail guide or banner.
-- **Content risk:** per-rail guides are seeded code; a rail whose guide is stale or missing gives the payer less help than expected.
-- **Support risk:** the merchant contact comes from link data; if the merchant's phone/email is missing or stale, the payer sees no merchant channel.
-- **Security risk:** support flows must never ask for OTP/PIN; the guide and default FAQ reinforce this, but contact channels are external.
-- **Doc risk:** the admin guide v2 is implemented for the admin portal, but checkout help remains a separate data-driven product.
+Known risks: "per-rail instructions" wording implies an authoring capability that does not exist; disabling support does not remove state guidance/reference/rail guide/banner; stale or missing seeded guides reduce help; merchant contact may be missing/stale; support flows must never ask for OTP/PIN.
 
 ## 8. Verification and tests
 
-- `core-back/test/guides-support.test.ts` seeds support config and rail guides and asserts the public projection/help guide shape.
+- `backend-rs/bins/core-rs/src/routes/checkout/pay.rs` includes unit tests for the support projection (platform hidden, merchant shown, channels, FAQ, disabled → null).
 - `tests/e2e/checkout/pay.spec.ts` renders the payer surface.
 - `tests/e2e/checkout/a11y.spec.ts` covers accessibility basics.
-- `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` covers the checkout surface across viewports/locales/themes.
+- `tests/e2e/exhaustive/exhaustive-checkout-surface.spec.ts` covers the surface across viewports/locales/themes.
 
-The core support test requires PostgreSQL/Redis; the Playwright suites require the running stack. There is no dedicated unit test for the support-disable hide matrix.
+The backend test needs PostgreSQL only when run with the DB suites; the Playwright suites need the preview stack. There is no dedicated unit test for the full support-disable hide matrix.
 
 ## 9. Source references
 
-### Old design sections
+### Design
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` — checkout/help deployment context.
-- `design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md` — collection-mode and trustworthy-confirmation terminology used by the payer guidance.
-- `design/07-guides-and-academy/guide_system_design_and_content.md` — admin guide content; not checkout help behavior.
+- `design/07-guides-and-academy/complete_zero_to_hero_guides_and_academy_specification.md` — collection modes and trusted-confirmation terminology.
+- `design/07-guides-and-academy/guide_system_design_and_content.md` — admin guide content (not checkout behavior).
 
-### Code paths
+### Code
 
-- `checkout-front/src/components/help/CheckoutHelpDrawer.tsx`
-- `checkout-front/src/components/help/PerRailInstructionsBanner.tsx`
-- `checkout-front/src/components/renderers/types.ts`
-- `checkout-front/src/pages/pay/[linkKey]/index.tsx`
-- `core-back/api/internal/checkout.ts`
-- `core-back/prisma/seedGuides.ts`
+- `checkout-front/src/components/help/**`, `pages/pay/[linkKey]/index.tsx`
+- `backend-rs/bins/core-rs/src/routes/checkout/pay.rs`
+- `backend-rs/bins/core-rs/src/seed/{base.rs,data/guides.json}`
 - `admin-front/src/pages/settings/checkout-help/index.tsx`
-- `core-back/test/guides-support.test.ts`
 
 ### Generated appendices
 
@@ -629,4 +416,5 @@ The core support test requires PostgreSQL/Redis; the Playwright suites require t
 
 ## 10. Change history
 
-- 2026-11-03 — Initial canonical checkout help part. Confirms the `supportConfig`/`helpGuide` projections, per-rail banner, state-aware drawer, the actual support-disable hide behavior, and the missing per-rail authoring surface.
+- 2026-12-02 — Current: Rust projection/seed paths, 14 rail guides, versioned admin config, hide matrix.
+- 2026-11-03 — Initial canonical checkout help part.

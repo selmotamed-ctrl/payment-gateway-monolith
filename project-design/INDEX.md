@@ -16,30 +16,31 @@ This is the canonical entrypoint for the payment-gateway project design.
 
 ### 00-platform
 
-- [Platform Overview](parts/00-platform/00-overview.md) — `platform.overview` · `partial`
-- [Service Topology](parts/00-platform/01-service-topology.md) — `platform.topology` · `partial`
-- [Security and mTLS](parts/00-platform/02-security-and-mtls.md) — `platform.security` · `partial`
-- [Runtime and Configuration](parts/00-platform/03-runtime-and-config.md) — `platform.runtime` · `partial`
-- [Observability](parts/00-platform/04-observability.md) — `platform.observability` · `partial`
-- [Parallel Sandbox Execution Plane](parts/00-platform/05-sandbox-execution-plane.md) — `platform.sandbox` · `partial`
+- [Platform Overview](parts/00-platform/00-overview.md) — `platform.overview` · `implemented`
+- [Service Topology](parts/00-platform/01-service-topology.md) — `platform.topology` · `implemented`
+- [Security and mTLS](parts/00-platform/02-security-and-mtls.md) — `platform.security` · `implemented`
+- [Runtime and Configuration](parts/00-platform/03-runtime-and-config.md) — `platform.runtime` · `implemented`
+- [Observability](parts/00-platform/04-observability.md) — `platform.observability` · `implemented`
+- [Parallel Sandbox Execution Plane](parts/00-platform/05-sandbox-execution-plane.md) — `platform.sandbox` · `implemented`
+- [Backend Architecture on Rust and ntex (Implemented)](parts/00-platform/06-rust-ntex-port.md) — `platform.rust-ntex-port` · `implemented`
 
 ### 01-core-back
 
-- [Core Foundations](parts/01-core-back/00-foundations.md) — `core.foundations` · `partial`
-- [Core API Surface](parts/01-core-back/01-api-surface.md) — `core.api` · `partial`
-- [Core Engine](parts/01-core-back/02-engine.md) — `core.engine` · `partial`
-- [Double-Entry Ledger](parts/01-core-back/03-ledger.md) — `core.ledger` · `partial`
-- [Governance and Compliance](parts/01-core-back/04-governance-compliance.md) — `core.governance` · `partial`
-- [Background Workers and Outboxes](parts/01-core-back/05-workers.md) — `core.workers` · `partial`
-- [Storage Engine](parts/01-core-back/06-storage-engine.md) — `core.storage` · `partial`
-- [Data Schema and Migrations](parts/01-core-back/07-data-schema-and-migrations.md) — `core.data` · `partial`
+- [Core Foundations](parts/01-core-back/00-foundations.md) — `core.foundations` · `implemented`
+- [Core API Surface](parts/01-core-back/01-api-surface.md) — `core.api` · `implemented`
+- [Core Engine](parts/01-core-back/02-engine.md) — `core.engine` · `implemented`
+- [Double-Entry Ledger](parts/01-core-back/03-ledger.md) — `core.ledger` · `implemented`
+- [Governance and Compliance](parts/01-core-back/04-governance-compliance.md) — `core.governance` · `implemented`
+- [Background Workers and Outboxes](parts/01-core-back/05-workers.md) — `core.workers` · `implemented`
+- [Storage Engine](parts/01-core-back/06-storage-engine.md) — `core.storage` · `implemented`
+- [Data Schema and Migrations](parts/01-core-back/07-data-schema-and-migrations.md) — `core.data` · `implemented`
 - [Global Search](parts/01-core-back/08-search.md) — `core.search` · `partial`
-- [Backup Control](parts/01-core-back/09-backup-control.md) — `core.backup` · `partial`
-- [Synthetic Seeder](parts/01-core-back/10-synthetic-seeder.md) — `core.seeder` · `partial`
+- [Backup Control](parts/01-core-back/09-backup-control.md) — `core.backup` · `implemented`
+- [Synthetic Seeder](parts/01-core-back/10-synthetic-seeder.md) — `core.seeder` · `implemented`
 - [Tests and Benchmarks](parts/01-core-back/11-tests-and-benchmarks.md) — `core.tests` · `partial`
 - [Dynamic Report Engine SDK and Report Studio Host](parts/01-core-back/12-report-engine-sdk.md) — `core.report-engine` · `implemented`
 - [Shared Object & Asset Storage Engine](parts/01-core-back/13-object-storage.md) — `core.object-storage` · `implemented`
-- [Route Health and Circuit Breaker](parts/01-core-back/14-route-health-and-circuit-breaker.md) — `core.route-health` · `partial`
+- [Route Health and Circuit Breaker](parts/01-core-back/14-route-health-and-circuit-breaker.md) — `core.route-health` · `implemented`
 - [Type-Aware Operator Case Management](parts/01-core-back/15-case-management.md) — `core.case-management` · `partial`
 
 ### 02-edge-services
@@ -51,10 +52,10 @@ This is the canonical entrypoint for the payment-gateway project design.
 
 ### 03-admin-front
 
-- [Admin UI System](parts/03-admin-front/00-ui-system.md) — `admin-ui.system` · `partial`
-- [Admin Route and Page Catalog](parts/03-admin-front/01-route-and-page-catalog.md) — `admin-ui.routes` · `partial`
+- [Admin UI System](parts/03-admin-front/00-ui-system.md) — `admin-ui.system` · `implemented`
+- [Admin Route and Page Catalog](parts/03-admin-front/01-route-and-page-catalog.md) — `admin-ui.routes` · `implemented`
 - [Tables Filters and Exports](parts/03-admin-front/02-tables-filters-exports.md) — `admin-ui.tables` · `partial`
-- [Admin Guide and Academy](parts/03-admin-front/03-guide-and-academy.md) — `admin-ui.guide` · `partial`
+- [Admin Guide and Academy](parts/03-admin-front/03-guide-and-academy.md) — `admin-ui.guide` · `implemented`
 - [Contextual Help](parts/03-admin-front/04-contextual-help.md) — `admin-ui.help` · `implemented`
 - [Backups Settings and Operations](parts/03-admin-front/05-backups-settings-and-operations.md) — `admin-ui.operations` · `partial`
 - [Admin Guide v2](parts/03-admin-front/06-guide-v2.md) — `admin-ui.guide-v2` · `implemented`
@@ -80,13 +81,13 @@ This is the canonical entrypoint for the payment-gateway project design.
 
 ### 07-deploy
 
-- [Deploy Topology and Configuration](parts/07-deploy/00-topology-and-config.md) — `deploy.topology` · `partial`
+- [Deploy Topology and Configuration](parts/07-deploy/00-topology-and-config.md) — `deploy.topology` · `implemented`
 - [Host Planner](parts/07-deploy/01-host-planner.md) — `deploy.planner` · `implemented`
-- [Internal PKI and mTLS Certificates](parts/07-deploy/02-pki.md) — `deploy.pki` · `partial`
-- [Firewall Policy and Application](parts/07-deploy/03-firewall.md) — `deploy.firewall` · `partial`
+- [Internal PKI and mTLS Certificates](parts/07-deploy/02-pki.md) — `deploy.pki` · `implemented`
+- [Firewall Policy and Application](parts/07-deploy/03-firewall.md) — `deploy.firewall` · `implemented`
 - [Deployment Pipeline](parts/07-deploy/04-pipeline.md) — `deploy.pipeline` · `partial`
-- [Storage Provisioners](parts/07-deploy/05-storage-provisioners.md) — `deploy.storage` · `partial`
-- [Backup Daemon](parts/07-deploy/06-backup-daemon.md) — `deploy.backup` · `partial`
+- [Storage Provisioners](parts/07-deploy/05-storage-provisioners.md) — `deploy.storage` · `implemented`
+- [Backup Daemon](parts/07-deploy/06-backup-daemon.md) — `deploy.backup` · `implemented`
 - [Health Verification, Rollback and Recovery](parts/07-deploy/07-health-rollback-and-recovery.md) — `deploy.health` · `partial`
 - [GitHub Codespaces and One-Command Local Launcher](parts/07-deploy/08-codespaces.md) — `deploy.codespaces` · `partial`
 
@@ -106,7 +107,6 @@ This is the canonical entrypoint for the payment-gateway project design.
 - [Smart AI Spec Importer and Voucher Half (Future)](parts/09-future-and-unimplemented/02-smart-ai-voucher-half.md) — `future.smart-ai-voucher` · `missing`
 - [Deferred and Partial Features](parts/09-future-and-unimplemented/03-deferred-features.md) — `future.deferred` · `deferred`
 - [Ledger Archive and Shard Repair Anchors (Future)](parts/09-future-and-unimplemented/04-ledger-archive-and-shard-repair.md) — `future.ledger-archive` · `missing`
-- [Backend Architecture on Rust and ntex](parts/09-future-and-unimplemented/05-rust-ntex-port.md) — `future.rust-ntex-port` · `implemented`
 
 ### 10-companion
 

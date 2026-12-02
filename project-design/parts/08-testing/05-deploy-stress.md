@@ -3,79 +3,160 @@ id: testing.deploy-stress
 title: Deploy Stress Harness
 status: partial
 confidence: high
-last_verified: 2026-11-05
-verified_against: 1d91a3a+working-tree
+last_verified: 2026-12-02
+verified_against: f1-f5-finalization
 code:
-  - backend-rs/bins/pgctl/src/stress/**
-  - backend-rs/bins/pgctl/src/**
-  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/stress
+  - backend-rs/bins/pgctl/src/stress.rs
+  - backend-rs/bins/pgctl/src/commands_stress.rs
+  - backend-rs/bins/pgctl/src/ssh
+  - backend-rs/bins/pgctl/src/lab
+design_sources:
+  - design/14-rust-port/07_deploy_engine_v2.md
+  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
+  - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-plan/tests/**
-  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/src
+  - backend-rs/bins/pgctl/tests
+  - backend-rs/crates/pg-deploy-plan/tests
 gaps:
-  - The destructive `fresh-database-stress-seed` scenario has not completed end to end: its first attempt exposed the PgBouncer cached-login defect (fixed), and the next run was killed by the host's low-memory protection mid-seed, so the seeded-data backup step has never been exercised by it.
-  - It exercises one machine. Real ssh is covered through the `127.0.0.2` loopback hop, but separate-machine firewalls, latency and independent failures remain the job of the multi-machine matrix (`testing.multi-machine-matrix`).
-  - Single-node PM2 services restart with delete + start; the harness measures the portal gap (about 0.4 s on the dev box) and bounds it, it does not remove it. Only multi-node tiers are zero-downtime.
-  - The destructive scenario takes a full backup through the daemon but does not run a restore drill on the seeded data.
+  - No live run of the Rust stress harness is recorded in this tree; it is exercised against scripted transports.
+  - The destructive `fresh-database-stress-seed` has never completed end to end; it needs `--destructive`, `PGCTL_STRESS_CONFIRM=<scenario>` and `PGCTL_STRESS_ALLOW_DB=<PG_DB_NAME>` plus a disposable host.
+  - It exercises one machine over SSH; separate-machine firewalls, latency and independent failures are the job of `pgctl lab` (`testing.multi-machine-matrix`).
+  - Single-node service restarts are not zero-downtime; the harness measures and bounds the outage, it does not remove it. Only multi-node tiers are zero-downtime.
+  - The historical TypeScript measurements in §4 are reference only; no equivalent Rust numbers are recorded.
 ---
 
 # Deploy Stress Harness
 
 ## 1. Purpose
 
-`deploy/stress` drives the **real** `deploy/deploy.ts` against **this machine's real services** (PostgreSQL, PgBouncer, Redis/Valkey, MinIO, the backup daemon, PM2, nginx, Fake Rails) under database load, portal traffic, injected faults and config tampering, and asserts on what the services actually did. Nothing is mocked: process identity, `pg_settings.pending_restart`, journal lines and measured outage windows are the evidence. It exists because the unit tests mock the runner and therefore could not see that every deploy restarted PgBouncer three times at 90 s each (see `deploy.storage` section 16).
+`pgctl stress` drives the **real** Rust deploy engine (`pgctl`) against the **real services** of one machine (PostgreSQL, PgBouncer, Redis/Valkey, MinIO, the backup daemon, systemd units, Nginx, Fake Rails) under database load, portal traffic, injected faults and config tampering, and asserts on what the services actually did. Nothing is mocked in a real run: process identity, `pg_settings.pending_restart`, journal lines and measured outage windows are the evidence.
+
+It exists because unit tests mock the runner and therefore cannot see convergence defects such as an unconditional pooler restart or a flip-flopping `archive_command`.
 
 ## 2. How it works
 
-- `bun run stress` (from `deploy/`) reads `deploy/deploy.env` (`--env=` to override) and never modifies it. Every scenario deploys a throw-away copy with its overrides (`stress/env.ts`, parsed with the engine's own `parseDeployEnv`) and always re-deploys the original in cleanup. Derived env files carry the lab's secrets and are deleted when the run ends.
-- Deploys run as child processes (async) so in-process load generators keep running: `startDbLoad` holds long-lived pooled connections through PgBouncer (small query every 50-250 ms, idle in between, which is exactly the shape that hangs a stock `systemctl restart pgbouncer`) and records errors and per-worker outage time; `startAvailabilityProbe` hits the four portal vhosts every 100 ms (a connection error or 502/503/504 is "down"; a 404 from the backend means it is up).
-- A snapshot (`stress/probes.ts`) captures every service's identity in one sudo round trip (postmaster start time, `pending_restart` count, archive-command hash, `MainPID` + start timestamp of PgBouncer/MinIO/the daemon/nginx, Redis `run_id`) plus the deploy user's `pg-` PM2 apps. Two snapshots differing on a bounce key prove a service was restarted.
-- Reports: `stress/reports/<runId>/report.{md,json}` (commit, host, seed, per-scenario checks and measurements); per-deploy logs in `stress/.work/<runId>/`. Both are git-ignored.
-- `--destructive` gates the scenario that drops databases; `--intensity`, `--budget-factor` and `--seed` scale load, time budgets and the soak's reproducible fault choice.
+- `pgctl stress run --scenario <id>` reads a `deploy.env`-style document (`--env`, default `<repo>/stress.env`), never modifies it, and deploys a throw-away copy with scenario overrides. It always restores the base configuration.
+- Deploys run as child processes so in-process load generators keep running. The transport holds long-lived pooled connections through PgBouncer and probes the four portal vhosts.
+- A snapshot captures each service's identity (postmaster start time, `pending_restart` count, archive-command hash, `MainPID` + start timestamp, Redis `run_id`) plus the systemd units. Two snapshots differing on a bounce key prove a restart.
+- Reports are written under `backend-rs/tools/lab/stress-reports/<run-id>/` (`report.md`, `report.json`): commit, host, seed, per-scenario checks and measurements.
+- `--intensity`, `--budget-factor`, `--seed`, `--json`, `--out`, `--known-hosts` and `--sudo-password-env` control the run. Secrets are redacted from every report and log; derived env files are uploaded 0600 and removed.
+
+### Safety contract
+
+Stricter than the retired TypeScript harness:
+
+1. A document whose `DEPLOY_ENV` is absent or `production` is refused (production is the fail-safe default).
+2. A destructive scenario needs `--destructive`, `PGCTL_STRESS_CONFIRM=<scenario>` and `PGCTL_STRESS_ALLOW_DB=<PG_DB_NAME>` so the operator names the exact database.
+3. Non-loopback hosts must be pinned with `pgctl hosts enrol`; an unpinned host is refused.
+4. The sudo password is read from an environment variable (`PGCTL_SUDO_PASSWORD` by default), never argv.
 
 ## 3. Scenarios
 
+The registry has 15 scenarios: 11 ported from the TypeScript harness and 4 Rust-only.
+
 | Id | Asserts |
 | :--- | :--- |
-| `noop-redeploy` | Repeated no-op deploys start/restart nothing, change no service identity, flag no slow command, keep a Redis sentinel key, raise zero DB-client errors, stay within budget. |
-| `pgbouncer-reload` | A pool-size change reloads PgBouncer (same process, SIGHUP in the journal, new value on disk, zero client errors); restoring it is also a reload. |
-| `pgbouncer-restart-under-load` | `systemctl restart pgbouncer` with 30 live clients is fast and the unit stops on SIGINT; `--force-restart` of PostgreSQL + PgBouncer completes in seconds and every client recovers. |
-| `postgres-pending-restart` | `PG_RAM_GB=16` restarts PostgreSQL exactly once (`shared_buffers` 4GB), PgBouncer follows, nothing stays `pending_restart`; repeating it bounces nothing; the original value is restored. |
+| `noop-redeploy` | Repeated no-op deploys start/restart nothing, change no service identity, flag no slow command, keep a Redis sentinel key, raise zero DB-client errors and stay within budget. |
+| `pgbouncer-reload` | A pool-size change reloads PgBouncer (same process, SIGHUP, new value on disk, zero client errors); restoring it is also a reload. |
+| `pgbouncer-restart-under-load` | `systemctl restart pgbouncer` with 30 live clients is fast and the unit stops on SIGINT; a forced PostgreSQL + PgBouncer restart completes in seconds and every client recovers. |
+| `postgres-pending-restart` | `PG_RAM_GB=16` restarts PostgreSQL exactly once, PgBouncer follows, nothing stays `pending_restart`; repeating it bounces nothing; the original value is restored. |
 | `redis-config-change` | An unchanged redeploy keeps the Redis process and a cache key; a `maxmemory` change restarts it and is applied. |
-| `chaos-recovery` | Nine faults, each repaired by one deploy: kill -9 PgBouncer, stop PostgreSQL/Redis/MinIO/the daemon, corrupt `pgbouncer.ini`, delete the PgBouncer drop-in and signature, hand-edit `postgresql.conf` and `pg_hba.conf`; then a final no-op bounces nothing. |
+| `chaos-recovery` | Nine faults, each repaired by one deploy: kill PgBouncer, stop PostgreSQL/Redis/MinIO/the daemon, corrupt `pgbouncer.ini`, delete a drop-in and signature, hand-edit `postgresql.conf`/`pg_hba.conf`; then a final no-op bounces nothing. |
 | `deploy-under-traffic` | DB clients see zero errors and each portal outage window is bounded while a full deploy runs. |
-| `ssh-transport` | The whole deploy over real ssh + sudo-over-ssh + rsync-over-ssh (`127.0.0.2` as the hop, the real services stay on `127.0.0.1`); a no-op over ssh bounces nothing; multiplexing is not slower; no control master is left behind. |
-| `multi-node-rolling` | Two nodes per tier with `--rolling-batch=1`: portals stay up; scaling back retires the orphaned PM2 apps. |
+| `ssh-transport` | The whole deploy over real SSH + sudo-over-SSH + rsync; a no-op over SSH bounces nothing; multiplexing is not slower; no control master is left behind. |
+| `multi-node-rolling` | Two nodes per tier with one-at-a-time rollout: portals stay up; scaling back retires orphaned apps. |
 | `soak` | Seeded random fault + deploy cycles under DB load, then a closing no-op that must bounce nothing. |
-| `fresh-database-stress-seed` (destructive) | Drops the application, audit and log databases, flushes Redis, deploys from empty with Fake Rails and the `STRESS` synthetic seed, takes a full backup through the daemon, then a no-op deploy must bounce nothing. |
+| `fresh-database-stress-seed` (destructive) | Drops the application, audit and log databases, flushes Redis, deploys from empty with Fake Rails and the `STRESS` synthetic seed, takes a full backup, then a no-op deploy must bounce nothing. |
+| `object-storage-restart` (Rust-only) | Restarts the object-storage daemon and proves the vault is unchanged, readable and `fsck`-clean. |
+| `backup-restore-under-load` (Rust-only) | Triggers a full backup and restore drill while load runs; backup/drill must pass within budget. |
+| `deploy-under-payments` (Rust-only) | Runs a real payment load through Fake Rails during a deploy and checks successes, idempotency and ledger invariants. |
+| `resource-pressure` (Rust-only) | Applies disk/memory pressure and checks the deploy fails loudly or converges without corrupting state. |
 
-## 4. Measured results (dev box, 8 cores, 31 GB, live data ~2.8 GB)
+## 4. Historical measured results
+
+These were measured with the retired TypeScript harness on the 8-core/31 GiB reference box on 2026-11-05. They are reference values for the convergence work, not Rust measurements:
 
 | Measurement | Before | After |
 | :--- | ---: | ---: |
 | Storage-tier no-op deploy | 4m53s | 5.1 s |
-| Full no-op `--update` (build cache warm) | 5m14s (`--skip-build`) | 21-23 s |
+| Full no-op `--update` (build cache warm) | 5m14s | 21-23 s |
 | `systemctl restart pgbouncer`, 30 live clients | 90 s (SIGKILL after timeout) | 0.19 s |
-| Forced restart of PostgreSQL + PgBouncer (`--force-restart`) | n/a | 4.8 s, longest client outage 2.0 s |
+| Forced restart of PostgreSQL + PgBouncer | n/a | 4.8 s, longest client outage 2.0 s |
 | Longest client outage across two PostgreSQL restarts | n/a | 2.6 s |
 | Single-node portal outage during a full deploy | not measured | 0.41 s (`:8080/:8081/:8082`), 0.31 s (Fake Rails) |
-| Rolling deploy, two nodes per tier | not measured | 0 s outage on every portal, 0 DB errors, 36 s |
-| No-op deploy over ssh | not measured | 31 s multiplexed vs 80 s with one connection per command |
+| Rolling deploy, two nodes per tier | not measured | 0 s outage, 0 DB errors, 36 s |
+| No-op deploy over SSH | not measured | 31 s multiplexed vs 80 s per-command |
 | Soak (6 random faults) | n/a | 15,664 queries, longest single-client outage 3.1 s |
 
-## 5. Defects the harness found in the engine
+The Rust harness keeps the same assertions and safety rules. No Rust run has been recorded yet, so these values must not be presented as current Rust performance.
 
-- **Redis alias unit:** on Arch `redis.service` is a symlink to `valkey.service`; the new unit detector picked `redis`, and `systemctl enable` refuses linked units, so a stopped Redis could not be brought back. Detection now ignores symlinks and the start path does `enable || true` then `start`.
-- It also confirmed, with live evidence, the original defects fixed in `deploy.storage` section 16 (SIGTERM hang, unconditional restarts, the flip-flopping `archive_command`).
+## 5. Defects the harness found (historical)
+
+- **Redis alias unit:** on Arch `redis.service` is a symlink to `valkey.service`; the unit detector picked `redis` and `systemctl enable` refused a linked unit, so a stopped Redis could not be brought back. Detection now ignores symlinks and the start path does `enable || true` then `start`.
+- It also confirmed the pooler SIGTERM hang, unconditional restarts and the flip-flopping `archive_command` that the convergence work fixed.
+
+The Rust deploy planner encodes those fixes (`pg-deploy-plan`); the stress harness is the regression guard.
 
 ## 6. Running it
 
 ```bash
-cd deploy
-bun run stress:list
-bun run stress                          # non-destructive
-bun run stress -- --destructive         # + fresh database + STRESS seed + backup
+cd backend-rs
+cargo run -p pgctl -- stress list
+cargo run -p pgctl -- stress run --scenario noop-redeploy --env ../stress.env
+cargo run -p pgctl -- stress run --scenario fresh-database-stress-seed \
+  --destructive --env ../stress.env
+# with confirmation
+PGCTL_STRESS_CONFIRM=fresh-database-stress-seed \
+PGCTL_STRESS_ALLOW_DB=payment_gateway_monolith_stress \
+cargo run -p pgctl -- stress run --scenario fresh-database-stress-seed --destructive
 ```
 
-Operator notes live in `deploy/stress/README.md`.
+A real run needs a disposable host prepared by `pgctl` storage/provisioner commands, with the audit/log databases and Fake Rails reachable. It is manual and credential-gated; CI does not run it.
+
+## 7. Status and gaps
+
+### Implemented
+
+- 15 scenarios, safety guards, redaction, reports and restoration of the base configuration.
+- Scripted-transport tests for the assertion engine, guards, snapshots and report rendering.
+- Rust-only object-storage, backup-under-load, deploy-under-payments and resource-pressure scenarios.
+
+### Missing / deferred
+
+- A recorded live Rust run.
+- The destructive fresh-database scenario end to end.
+- Separate-machine topology (use `pgctl lab`).
+- Zero-downtime single-node restarts.
+
+### Known bugs / risks
+
+- **False confidence:** a scenario that skips because the host is missing is not a pass.
+- **Destructive risk:** the guard requires the exact database name, but an operator can still name the wrong disposable database.
+- **Reference-data risk:** the harness uses the real `deploy.env`; a production document is refused, but a staging document that points at shared services would still exercise them.
+
+## 8. Verification
+
+The harness is verified by `pgctl` unit tests with a scripted transport. These cover: guard decisions (production refusal, missing confirmation, wrong database), bounce-key snapshot diffs, check/measure rendering, report redaction and restoration. A live run must be reported with the host, seed, scenario and report path.
+
+## 9. Source references
+
+### Design sections
+
+- `design/14-rust-port/07_deploy_engine_v2.md` (deploy engine v2 and stress requirements).
+- `design/14-rust-port/08_verification_benchmarks_and_cutover.md` (BL-9 deploy outage).
+- `design/15-system-finalization/00_full_system_finalization_plan.md`.
+
+### Code paths
+
+- `backend-rs/bins/pgctl/src/stress.rs`
+- `backend-rs/bins/pgctl/src/stress/**`
+- `backend-rs/bins/pgctl/src/commands_stress.rs`
+- `backend-rs/bins/pgctl/src/ssh/**`
+- `backend-rs/tools/lab/stress-reports/**` (generated)
+
+## 10. Change history
+
+- 2026-11-05: initial TypeScript harness and measured results.
+- 2026-12-02: rewritten for the Rust `pgctl stress` port; 15 scenarios, stricter guards, no live run recorded.

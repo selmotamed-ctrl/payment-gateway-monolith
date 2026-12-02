@@ -114,7 +114,7 @@ interface AppState {
   coverageSearch: string;
   coveragePortalFilter: PortalId | "ALL";
 
-  // Export & Parity state
+  // Export & run comparison state
   compareRunAId: string;
   compareRunBId: string;
   comparison: RunComparison | null;
@@ -431,8 +431,8 @@ async function bootstrap(): Promise<void> {
 
     if (runs.length === 0) {
       const defaultRun = await createRun({
-        name: "TS Core Full UAT Baseline",
-        stackProfile: "TS",
+        name: "Rust Stack — Local Full UAT Baseline",
+        stackProfile: "LOCAL",
         testerName: "Lead QA",
         serviceUrls: { ...DEFAULT_SERVICE_URLS },
       });
@@ -503,15 +503,15 @@ function renderRunModal(mode: "create" | "edit"): string {
             <div class="field-grid">
               <div>
                 <label class="field-label">Run Name *</label>
-                <input name="name" class="input" required value="${esc(existing?.name ?? "")}" placeholder="e.g. Rust/ntex Parity Pass #1" />
+                <input name="name" class="input" required value="${esc(existing?.name ?? "")}" placeholder="e.g. Release Candidate 2026.12 — Staging Pass #1" />
               </div>
               <div>
-                <label class="field-label">Stack Profile *</label>
+                <label class="field-label">Target Environment (Rust stack) *</label>
                 <select name="stackProfile" class="select">
-                  ${(["TS", "RUST", "HYBRID"] as StackProfile[])
+                  ${(["LOCAL", "STAGING", "RELEASE"] as StackProfile[])
                     .map(
                       (sp) =>
-                        `<option value="${sp}" ${(existing?.stackProfile ?? "TS") === sp ? "selected" : ""}>${sp}</option>`,
+                        `<option value="${sp}" ${(existing?.stackProfile ?? "LOCAL") === sp ? "selected" : ""}>${sp}</option>`,
                     )
                     .join("")}
                 </select>
@@ -561,9 +561,7 @@ function renderRunModal(mode: "create" | "edit"): string {
 }
 
 function renderDefectModal(stepId: string): string {
-  const run = activeRun();
-  const defaultStack: DefectStack =
-    run?.stackProfile === "RUST" ? "RUST" : run?.stackProfile === "TS" ? "TS" : "BOTH";
+  const defaultStack: DefectStack = "BACKEND";
   return `
     <div class="modal-backdrop" data-action="close-modal-backdrop">
       <div class="modal-panel" role="dialog" aria-modal="true">
@@ -591,7 +589,7 @@ function renderDefectModal(stepId: string): string {
               <div>
                 <label class="field-label">Affected Stack</label>
                 <select name="stack" class="select">
-                  ${(["TS", "RUST", "BOTH", "FRONTEND"] as DefectStack[])
+                  ${(["BACKEND", "FRONTEND", "BOTH"] as DefectStack[])
                     .map((s) => `<option value="${s}" ${defaultStack === s ? "selected" : ""}>${s}</option>`)
                     .join("")}
                 </select>
@@ -1357,7 +1355,7 @@ document.addEventListener("click", async (event) => {
       render();
       try {
         state.comparison = await compareRuns(state.compareRunAId, state.compareRunBId);
-        showToast("Run parity comparison ready.", "pass");
+        showToast("Run comparison ready.", "pass");
       } catch (err) {
         showToast(`Comparison failed: ${(err as Error).message}`, "fail");
       } finally {
@@ -1549,7 +1547,7 @@ document.addEventListener("submit", async (event) => {
 
     const payload = {
       name: String(fd.get("name") ?? "").trim(),
-      stackProfile: (String(fd.get("stackProfile") ?? "TS") as StackProfile) || "TS",
+      stackProfile: (String(fd.get("stackProfile") ?? "LOCAL") as StackProfile) || "LOCAL",
       testerName: String(fd.get("testerName") ?? "QA Engineer").trim(),
       notes: String(fd.get("notes") ?? "").trim(),
       serviceUrls,

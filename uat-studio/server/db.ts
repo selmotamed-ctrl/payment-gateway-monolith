@@ -49,7 +49,7 @@ export const DEFAULT_STACK_URLS: StackUrls = {
 
 export type DefectSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 export type DefectStatus = "OPEN" | "IN_PROGRESS" | "FIXED" | "WONT_FIX" | "VERIFIED";
-export type DefectStack = "TS" | "RUST" | "BOTH" | "FRONTEND";
+export type DefectStack = "BACKEND" | "FRONTEND" | "BOTH";
 
 export interface UatRun {
   id: string;
@@ -232,7 +232,7 @@ interface ActionLogRow {
   created_at: string;
 }
 
-const VALID_PROFILES = new Set<StackProfile>(["TS", "RUST", "HYBRID"]);
+const VALID_PROFILES = new Set<StackProfile>(["LOCAL", "STAGING", "RELEASE"]);
 const VALID_VERDICTS = new Set<StepVerdict>([
   "NOT_STARTED",
   "IN_PROGRESS",
@@ -244,13 +244,15 @@ const VALID_VERDICTS = new Set<StepVerdict>([
 ]);
 const VALID_SEVERITIES = new Set<DefectSeverity>(["CRITICAL", "HIGH", "MEDIUM", "LOW"]);
 const VALID_STATUSES = new Set<DefectStatus>(["OPEN", "IN_PROGRESS", "FIXED", "WONT_FIX", "VERIFIED"]);
-const VALID_STACKS = new Set<DefectStack>(["TS", "RUST", "BOTH", "FRONTEND"]);
+const VALID_STACKS = new Set<DefectStack>(["BACKEND", "FRONTEND", "BOTH"]);
 
 export function normalizeStackProfile(value: unknown): StackProfile {
   if (typeof value === "string" && VALID_PROFILES.has(value as StackProfile)) {
     return value as StackProfile;
   }
-  return "TS";
+  // Legacy rows written before the TypeScript backend was retired ("TS", "RUST",
+  // "HYBRID") all describe a local walkthrough of the (now Rust-only) stack.
+  return "LOCAL";
 }
 
 export function normalizeStepVerdict(value: unknown): StepVerdict {
@@ -278,6 +280,8 @@ export function normalizeDefectStack(value: unknown): DefectStack {
   if (typeof value === "string" && VALID_STACKS.has(value as DefectStack)) {
     return value as DefectStack;
   }
+  // Legacy "TS"/"RUST" defect stacks both mean a backend defect.
+  if (value === "TS" || value === "RUST") return "BACKEND";
   return "BOTH";
 }
 
@@ -430,7 +434,7 @@ export class UatStore {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         tester_name TEXT NOT NULL DEFAULT '',
-        stack_profile TEXT NOT NULL DEFAULT 'TS',
+        stack_profile TEXT NOT NULL DEFAULT 'LOCAL',
         notes TEXT NOT NULL DEFAULT '',
         urls_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
@@ -512,21 +516,21 @@ export class UatStore {
 
     const tx = this.db.transaction(() => {
       insert.run(
-        "run-ts-default",
-        "TS Stack — Full Story Walkthrough",
+        "run-local-default",
+        "Rust Stack — Local Full Story Walkthrough",
         "UAT Team",
-        "TS",
-        "Baseline TypeScript stack walkthrough covering all portals, workers, transcripts, and invariants.",
+        "LOCAL",
+        "Baseline walkthrough of the Rust/ntex stack (core-rs, admin/merchant/checkout edges, fake-rails-rs, storage & backup daemons) covering all portals, workers, transcripts, and invariants.",
         defaultUrlsJson,
         now,
         now,
       );
       insert.run(
-        "run-rust-default",
-        "Rust/ntex Stack — Parity Walkthrough",
+        "run-staging-default",
+        "Rust Stack — Staging Release Candidate",
         "UAT Team",
-        "RUST",
-        "Rust/ntex backend parity walkthrough for side-by-side comparison against the TS baseline.",
+        "STAGING",
+        "Release-candidate walkthrough on a staging deployment for side-by-side regression comparison against the local baseline run.",
         defaultUrlsJson,
         now,
         now,

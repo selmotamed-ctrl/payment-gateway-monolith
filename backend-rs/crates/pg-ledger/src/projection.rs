@@ -1,0 +1,187 @@
+//! `rm_ledger_daily_balances` — the daily GL balance read model (`E-DB-13`).
+//!
+//! Every path that appends `journal_lines` for a new entry must call
+//! [`apply_entry_to_daily_balances`] in the SAME transaction as the line insert, so the projection
+//! commits or rolls back with the posting. The poster ([`crate::post_entry`]) and the commission
+//! netting worker both do. There is deliberately no asynchronous (outbox) projector: an inline
+//! update plus an outbox consumer would count every entry twice.
+//!
+//! Moving existing lines between partitions (`core-rs ledger repair-default-partition`) is not a
+//! posting and must NOT re-apply the projection.
+//!
+//! [`rebuild_daily_balances`] recomputes the projection from `journal_lines` (backfill, or repair
+//! after a projection bug) and is exposed as `core-rs ledger rebuild-daily-balances`.
+//!
+//! Contention note: the projection is keyed by `(balance_date, gl_account_id, currency)`, so every
+//! posting against a hot GL account (e.g. the platform fee account) upserts the same row for the
+//! day and serialises on its row lock until commit — the projection is not sharded like
+//! `gl_account_shards`. This is acceptable at current volumes; if it becomes the bottleneck the
+//! read model should gain a `shard_id` key component (summed on read).
+
+#![forbid(unsafe_code)]
+
+use chrono::NaiveDate;
+use serde::Serialize;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::LedgerError;
+
+/// Upsert of one entry's lines into the projection, bucketed by the entry's UTC date.
+const APPLY_ENTRY_SQL: &str = "INSERT INTO rm_ledger_daily_balances
+     (balance_date, gl_account_id, currency, debit_total, credit_total, net_balance, line_count)
+ SELECT je.created_at::date AS balance_date,
+        jl.gl_account_id,
+        ga.currency,
+        COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE 0 END), 0),
+        COALESCE(SUM(CASE WHEN jl.direction::text = 'CREDIT' THEN jl.amount ELSE 0 END), 0),
+        COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE -jl.amount END), 0),
+        COUNT(*)::bigint
+   FROM journal_lines jl
+   JOIN journal_entries je ON je.id = jl.entry_id
+   JOIN gl_accounts ga ON ga.id = jl.gl_account_id
+  WHERE jl.entry_id = $1::uuid
+  GROUP BY je.created_at::date, jl.gl_account_id, ga.currency
+  ORDER BY jl.gl_account_id, ga.currency
+ ON CONFLICT (balance_date, gl_account_id, currency) DO UPDATE
+   SET debit_total  = rm_ledger_daily_balances.debit_total  + EXCLUDED.debit_total,
+       credit_total = rm_ledger_daily_balances.credit_total + EXCLUDED.credit_total,
+       net_balance  = rm_ledger_daily_balances.net_balance  + EXCLUDED.net_balance,
+       line_count   = rm_ledger_daily_balances.line_count   + EXCLUDED.line_count,
+       updated_at   = now()";
+
+/// Full recompute of the projection for an inclusive date window (`$1`/`$2` NULL = unbounded).
+const REBUILD_INSERT_SQL: &str = "INSERT INTO rm_ledger_daily_balances
+     (balance_date, gl_account_id, currency, debit_total, credit_total, net_balance, line_count)
+ SELECT je.created_at::date,
+        jl.gl_account_id,
+        ga.currency,
+        COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE 0 END), 0),
+        COALESCE(SUM(CASE WHEN jl.direction::text = 'CREDIT' THEN jl.amount ELSE 0 END), 0),
+        COALESCE(SUM(CASE WHEN jl.direction::text = 'DEBIT' THEN jl.amount ELSE -jl.amount END), 0),
+        COUNT(*)::bigint
+   FROM journal_lines jl
+   JOIN journal_entries je ON je.id = jl.entry_id
+   JOIN gl_accounts ga ON ga.id = jl.gl_account_id
+  WHERE ($1::date IS NULL OR je.created_at >= $1::date)
+    AND ($2::date IS NULL OR je.created_at < ($2::date + 1))
+    AND ($1::date IS NULL OR jl.created_at >= ($1::date - 1))
+    AND ($2::date IS NULL OR jl.created_at < ($2::date + 2))
+  GROUP BY je.created_at::date, jl.gl_account_id, ga.currency";
+
+/// Whether the projection table exists (older schemas, minimal test databases).
+async fn projection_exists(conn: &mut PgConnection) -> Result<bool, LedgerError> {
+    let reg: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('public.rm_ledger_daily_balances')::text")
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten();
+    Ok(reg.is_some())
+}
+
+/// Add one freshly inserted entry's lines to `rm_ledger_daily_balances`.
+///
+/// Must run in the transaction that inserted the lines, exactly once per entry. Returns the number
+/// of projection rows touched (0 when the table does not exist).
+pub async fn apply_entry_to_daily_balances(
+    conn: &mut PgConnection,
+    entry_id: Uuid,
+) -> Result<u64, LedgerError> {
+    if !projection_exists(conn).await? {
+        return Ok(0);
+    }
+    let done = sqlx::query(APPLY_ENTRY_SQL)
+        .bind(entry_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(done.rows_affected())
+}
+
+/// Result of [`rebuild_daily_balances`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyBalanceRebuild {
+    /// Inclusive lower bound, or `None` for the whole history.
+    pub from: Option<NaiveDate>,
+    /// Inclusive upper bound, or `None` for the whole history.
+    pub to: Option<NaiveDate>,
+    /// Projection rows removed before the recompute.
+    pub deleted: u64,
+    /// Projection rows written by the recompute.
+    pub inserted: u64,
+}
+
+/// Recompute `rm_ledger_daily_balances` from `journal_lines` for `[from, to]` (inclusive; either
+/// bound may be open).
+///
+/// Runs in the caller's transaction. The projection is locked `EXCLUSIVE` first: concurrent
+/// postings block on their projection upsert until the rebuild commits and then add their own
+/// delta on top, so no line is lost or counted twice. Readers are not blocked.
+pub async fn rebuild_daily_balances(
+    conn: &mut PgConnection,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> Result<DailyBalanceRebuild, LedgerError> {
+    if !projection_exists(conn).await? {
+        return Ok(DailyBalanceRebuild {
+            from,
+            to,
+            deleted: 0,
+            inserted: 0,
+        });
+    }
+    sqlx::query("LOCK TABLE rm_ledger_daily_balances IN EXCLUSIVE MODE")
+        .execute(&mut *conn)
+        .await?;
+    let deleted = sqlx::query(
+        "DELETE FROM rm_ledger_daily_balances
+          WHERE ($1::date IS NULL OR balance_date >= $1::date)
+            AND ($2::date IS NULL OR balance_date <= $2::date)",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    let inserted = sqlx::query(REBUILD_INSERT_SQL)
+        .bind(from)
+        .bind(to)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    Ok(DailyBalanceRebuild {
+        from,
+        to,
+        deleted,
+        inserted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_projection_statements_bucket_by_entry_date_and_account() {
+        for sql in [APPLY_ENTRY_SQL, REBUILD_INSERT_SQL] {
+            assert!(sql.contains("je.created_at::date"));
+            assert!(sql.contains("GROUP BY je.created_at::date, jl.gl_account_id, ga.currency"));
+        }
+        assert!(APPLY_ENTRY_SQL.contains("ON CONFLICT (balance_date, gl_account_id, currency)"));
+        assert!(!REBUILD_INSERT_SQL.contains("ON CONFLICT"));
+    }
+
+    #[test]
+    fn the_rebuild_report_is_camel_case() {
+        let report = DailyBalanceRebuild {
+            from: NaiveDate::from_ymd_opt(2026, 1, 1),
+            to: None,
+            deleted: 2,
+            inserted: 3,
+        };
+        let value = serde_json::to_value(&report).expect("json");
+        assert_eq!(value["from"], "2026-01-01");
+        assert!(value["to"].is_null());
+        assert_eq!(value["inserted"], 3);
+    }
+}

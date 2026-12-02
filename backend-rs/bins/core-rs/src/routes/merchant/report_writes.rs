@@ -261,6 +261,20 @@ inner_handler!(chrome_archive, chrome_archive_inner);
 inner_handler!(chrome_set_default, chrome_set_default_inner);
 inner_handler!(catalog_execute, catalog_execute_inner);
 
+pub(crate) fn catalog_execute_for_principal<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match catalog_execute_inner_with(state, request, principal, payload, true).await {
+            Ok(response) => response,
+            Err(error) => error_response(request, error),
+        }
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // Request plumbing (Express `req.body` semantics)
 // ---------------------------------------------------------------------------------------------
@@ -3410,15 +3424,11 @@ async fn studio_preview_inner(
     })))
 }
 
+/// Models of `spec` that a principal restricted to specific applications may not read.
+///
 /// `assertSpecFitsApplicationScope`: a restricted session user may only report on models that carry
 /// an application column (`payment_attempts`); merchant-wide models are refused.
-fn assert_spec_fits_application_scope(
-    spec: &ReportSpec,
-    application_ids: Option<&[Uuid]>,
-) -> Result<(), ApiError> {
-    if application_ids.is_none() {
-        return Ok(());
-    }
+pub(crate) fn merchant_wide_models(spec: &ReportSpec) -> Vec<String> {
     let mut unsupported: Vec<String> = Vec::new();
     for dataset in &spec.datasets {
         let mut models = vec![dataset.from_model.clone()];
@@ -3436,6 +3446,17 @@ fn assert_spec_fits_application_scope(
             }
         }
     }
+    unsupported
+}
+
+fn assert_spec_fits_application_scope(
+    spec: &ReportSpec,
+    application_ids: Option<&[Uuid]>,
+) -> Result<(), ApiError> {
+    if application_ids.is_none() {
+        return Ok(());
+    }
+    let unsupported = merchant_wide_models(spec);
     if unsupported.is_empty() {
         Ok(())
     } else {
@@ -3446,6 +3467,17 @@ fn assert_spec_fits_application_scope(
         )
         .with_details(json!({ "models": unsupported })))
     }
+}
+
+/// Whether a stored merchant report spec (`merchant_report_specs.spec_json`) is app-scope safe.
+///
+/// The signed-asset plane is merchant-level (a bundle has no application column), so a principal
+/// restricted to specific applications may only download a bundle owned by a spec it could run.
+#[must_use]
+pub(crate) fn spec_json_fits_application_scope(spec_json: &Value) -> bool {
+    serde_json::from_value::<ReportSpec>(spec_json.clone())
+        .map(|spec| merchant_wide_models(&spec).is_empty())
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4629,8 +4661,22 @@ async fn catalog_execute_inner(
     principal: Option<&Principal>,
     payload: Payload,
 ) -> Result<ntex::web::HttpResponse, ApiError> {
-    let (principal, merchant_id) = require_merchant_session(principal)?;
-    assert_merchant_authority(principal, &["report_engine:run"])?;
+    catalog_execute_inner_with(state, request, principal, payload, false).await
+}
+
+async fn catalog_execute_inner_with(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    payload: Payload,
+    allow_api_token: bool,
+) -> Result<ntex::web::HttpResponse, ApiError> {
+    let (principal, merchant_id) = if allow_api_token {
+        super::require_merchant_principal(principal)?
+    } else {
+        require_merchant_session(principal)?
+    };
+    assert_merchant_authority(principal, &["report_engine:run", "report:read"])?;
     let policy = assert_engine_available(state, merchant_id).await?;
     let code = path_segment(request, 5)
         .filter(|value| !value.is_empty() && value.len() <= 64)
@@ -4922,7 +4968,17 @@ async fn catalog_execute_inner(
         merchant_response: true,
         chrome_fallback_used: fallback,
     };
-    let bundle = report_host::execute_report(state, &params).await?;
+    let mut bundle = report_host::execute_report(state, &params).await?;
+    // The execution bundle names the merchant asset bundle the result rendered from, so the portal
+    // can sign an execution asset without re-reading the catalog row. Nullable: a report with no
+    // assets has no bundle.
+    if let Value::Object(map) = &mut bundle {
+        map.insert(
+            "assetBundleId".to_owned(),
+            row.asset_bundle_id
+                .map_or(Value::Null, |id| Value::String(id.to_string())),
+        );
+    }
     let selected_locale = locale
         .clone()
         .unwrap_or_else(|| default_locale_of(&row.spec_json));

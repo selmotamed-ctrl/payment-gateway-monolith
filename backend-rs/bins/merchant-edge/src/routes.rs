@@ -63,6 +63,9 @@ pub enum Action {
         path: PathTemplate,
         params: crate::validate::Schema,
     },
+    SignedDownload {
+        path: PathTemplate,
+    },
 }
 
 /// One registered route.
@@ -237,6 +240,21 @@ fn build_routes() -> Vec<RouteDef> {
             )
             .body(s::login_schema())
             .core_schema(core_login_schema())
+            .public_route()
+            .capture_cookie(),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "POST",
+        "/api/v1/merchant/auth/refresh",
+        Auth,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Post,
+                "/api/v1/merchant/auth/refresh",
+                "/internal/merchant/auth/refresh",
+            )
+            .body(s::refresh_schema())
             .public_route()
             .capture_cookie(),
         ),
@@ -791,6 +809,19 @@ fn build_routes() -> Vec<RouteDef> {
             path: PathTemplate::parse("/internal/merchant/pos/screens/:screenCode/stream"),
             params: s::screen_params_schema(),
         },
+    ));
+    routes.push(RouteDef::new(
+        "POST",
+        "/api/v1/merchant/pos/screens/:screenCode/cancel",
+        Protected,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Post,
+                "/api/v1/merchant/pos/screens/:screenCode/cancel",
+                "/internal/merchant/pos/screens/:screenCode/cancel",
+            )
+            .params(s::screen_params_schema()),
+        ),
     ));
     routes.push(RouteDef::new(
         "GET",
@@ -1645,9 +1676,8 @@ fn build_routes() -> Vec<RouteDef> {
         "GET",
         "/api/v1/merchant/reports/assets/download",
         Public,
-        Action::AttachmentContent {
+        Action::SignedDownload {
             path: PathTemplate::parse("/internal/merchant/reports/assets/download"),
-            params: passthrough(),
         },
     ));
     routes.push(RouteDef::new(
@@ -1683,6 +1713,129 @@ fn build_routes() -> Vec<RouteDef> {
             "/internal/merchant/external/openapi.json",
         )),
     ));
+    routes.push(RouteDef::new(
+        "POST",
+        "/api/v1/external/payments/:reference/refund",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Post,
+                "/api/v1/external/payments/:reference/refund",
+                "/internal/merchant/external/payments/:reference/refund",
+            )
+            .params(s::external_reference_params_schema())
+            .body(s::external_refund_schema()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/external/webhooks/endpoints",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/external/webhooks/endpoints",
+                "/internal/merchant/external/webhooks/endpoints",
+            )
+            .query(s::webhook_endpoints_query_schema()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "POST",
+        "/api/v1/external/webhooks/endpoints",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Post,
+                "/api/v1/external/webhooks/endpoints",
+                "/internal/merchant/external/webhooks/endpoints",
+            )
+            .body(s::webhook_endpoint_create_schema())
+            .relay(),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "PATCH",
+        "/api/v1/external/webhooks/endpoints/:id",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Patch,
+                "/api/v1/external/webhooks/endpoints/:id",
+                "/internal/merchant/external/webhooks/endpoints/:id",
+            )
+            .params(s::wallet_params_schema())
+            .body(s::webhook_endpoint_patch_schema()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "DELETE",
+        "/api/v1/external/webhooks/endpoints/:id",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Delete,
+                "/api/v1/external/webhooks/endpoints/:id",
+                "/internal/merchant/external/webhooks/endpoints/:id",
+            )
+            .params(s::wallet_params_schema()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "POST",
+        "/api/v1/external/webhooks/deliveries/:id/redeliver",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Post,
+                "/api/v1/external/webhooks/deliveries/:id/redeliver",
+                "/internal/merchant/external/webhooks/deliveries/:id/redeliver",
+            )
+            .params(s::wallet_params_schema())
+            .relay(),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/external/reports/catalog",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/external/reports/catalog",
+                "/internal/merchant/external/reports/catalog",
+            )
+            .query(s::list_query_schema()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "POST",
+        "/api/v1/external/reports/:code/execute",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Post,
+                "/api/v1/external/reports/:code/execute",
+                "/internal/merchant/external/reports/:code/execute",
+            )
+            .params(s::external_report_code_params_schema())
+            .body(s::report_execute_body_schema()),
+        ),
+    ));
+    routes.push(RouteDef::new(
+        "GET",
+        "/api/v1/external/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+        External,
+        forward(
+            ForwardSpec::new(
+                CoreMethod::Get,
+                "/api/v1/external/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+                "/internal/merchant/external/reports/bundles/:bundleId/assets/:assetKey/signed-url",
+            )
+            .params(s::external_report_asset_params_schema())
+            .query(passthrough()),
+        ),
+    ));
 
     routes
 }
@@ -1691,9 +1844,10 @@ fn build_routes() -> Vec<RouteDef> {
 #[must_use]
 pub fn body_policy(route: &RouteDef, path: &str, config: &crate::config::EdgeConfig) -> BodyPolicy {
     match &route.action {
-        Action::Health | Action::PosStream { .. } | Action::AttachmentContent { .. } => {
-            BodyPolicy::None
-        }
+        Action::Health
+        | Action::PosStream { .. }
+        | Action::AttachmentContent { .. }
+        | Action::SignedDownload { .. } => BodyPolicy::None,
         Action::KybDocument
         | Action::DisputeEvidence
         | Action::DisputeAttachment
@@ -1733,25 +1887,25 @@ mod tests {
 
     #[test]
     fn every_inventory_route_is_registered() {
-        // The 105 API routes of the route inventory plus `/health` + 7 Evolution routes; the sandbox wildcard is the
-        // only path the inventory cannot enumerate.
-        assert_eq!(ROUTES.len(), 114);
+        // The 105 API routes of the route inventory plus `/health`, the sandbox wildcard and the
+        // Evolution/system-finalization routes the inventory cannot enumerate.
+        assert_eq!(ROUTES.len(), 125);
         let api = ROUTES
             .iter()
             .filter(|route| route.pattern.starts_with("/api/v1"))
             .count();
-        assert_eq!(api, 113);
+        assert_eq!(api, 124);
     }
 
     #[test]
     fn route_group_counts_match_the_documentation() {
         let count = |group: RouteGroup| ROUTES.iter().filter(|route| route.group == group).count();
         assert_eq!(count(RouteGroup::Public), 4);
-        assert_eq!(count(RouteGroup::Auth), 16);
+        assert_eq!(count(RouteGroup::Auth), 17);
         assert_eq!(count(RouteGroup::Onboarding), 9);
-        assert_eq!(count(RouteGroup::External), 5);
-        // 79 forwarded/raw protected routes + the `/sandbox/{*rest}` wildcard.
-        assert_eq!(count(RouteGroup::Protected), 80);
+        assert_eq!(count(RouteGroup::External), 14);
+        // 80 forwarded/raw protected routes + the `/sandbox/{*rest}` wildcard.
+        assert_eq!(count(RouteGroup::Protected), 81);
         assert_eq!(ROUTES.iter().filter(|route| route.method == "*").count(), 1);
     }
 

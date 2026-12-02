@@ -285,7 +285,8 @@ pub struct PostOptions<'a> {
     pub context: PostContext,
     /// Emit `ledger.entry_posted` in the posting transaction. Off by default, exactly like
     /// `createLedgerPoster` (`lib/storageEngine/ledgerPosterFactory.ts:10-21`): the topic has no
-    /// consumer.
+    /// consumer. The daily-balance read model is projected inline by the poster, so a future
+    /// consumer must NOT re-apply `rm_ledger_daily_balances` (it would double-count).
     pub emit_outbox: bool,
     /// Refuse an account lookup that has no currency (`LedgerPoster.ts:189-191`). The Rust template
     /// always carries a currency, so this only rejects an empty one.

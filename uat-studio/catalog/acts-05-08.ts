@@ -38,11 +38,11 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Public onboarding and authentication are the outermost attack surface of the merchant edge. They must convert legitimate Libyan businesses smoothly while enforcing CSRF protection, strict Decimal fee previews, MFA readiness, and zero legacy identity-bypass endpoints.",
           underTheHood:
-            "`merchant-back` terminates public HTTPS, enforces `SESSION_COOKIE_MODE` HttpOnly cookies alongside `x-pg-csrf: 1`, and forwards auth payloads over mTLS 1.3 to `core-back`, which owns bcrypt hashing, email verification tokens, MFA challenge issuance, and Google OAuth nonce/exchange validation.",
+            "`merchant-edge` terminates public HTTPS, enforces `SESSION_COOKIE_MODE` HttpOnly cookies alongside `x-pg-csrf: 1`, and forwards auth payloads over mTLS 1.3 to `core-rs`, which owns bcrypt hashing, email verification tokens, MFA challenge issuance, and Google OAuth nonce/exchange validation.",
           keyInvariants: [
             "Landing fee calculations use `decimal.js` (4 dp internal, 2/3 dp display)—never IEEE-754 floats.",
             "`POST /auth/verify-identity` permanently returns `410 IDENTITY_VERIFICATION_RETIRED` so legacy bypass flows cannot be revived.",
-            "Under `SESSION_COOKIE_MODE`, every state-changing merchant request without `x-pg-csrf: 1` is rejected before reaching `core-back`.",
+            "Under `SESSION_COOKIE_MODE`, every state-changing merchant request without `x-pg-csrf: 1` is rejected before reaching `core-rs`.",
             "Maintenance mode banner renders dynamically from public runtime status without requiring authentication.",
           ],
           guideRefs: ["book-1-chapter-1.1", "book-1-chapter-1.2", "book-9-chapter-9.1"],
@@ -114,7 +114,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Send a request to `/auth/verify-identity` on the merchant edge/core API.",
             expectedOutcome:
-              "Returns HTTP `410` with error code `IDENTITY_VERIFICATION_RETIRED` on both TS and Rust stacks.",
+              "Returns HTTP `410` with error code `IDENTITY_VERIFICATION_RETIRED` on the Rust stack.",
           },
           {
             id: "act05-s01-c08",
@@ -128,11 +128,11 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act05-s01-c09",
             kind: "PARITY",
-            label: "Rust auth cookie, MFA entropy & bcrypt cost-12 parity",
+            label: "Rust auth cookie, MFA entropy & bcrypt cost-12 contract conformance",
             detail:
-              "Compare TS and Rust responses for `/auth/login`, `/auth/mfa/verify`, and bearer passthrough when `Authorization` header is present (`DEV-014`, `DEV-015`, `DEV-016`, `DEV-082`).",
+              "Verify `core-rs` responses for `/auth/login`, `/auth/mfa/verify`, and bearer passthrough when `Authorization` header is present (`DEV-014`, `DEV-015`, `DEV-016`, `DEV-082`).",
             expectedOutcome:
-              "Wire payloads, status codes, cookie flags, and session expiry behavior match identically across TS and Rust.",
+              "Wire payloads, status codes, cookie flags, and session expiry behavior conform to the documented contract.",
           },
         ],
         apis: [
@@ -147,13 +147,13 @@ export const ACTS_05_08: StoryAct[] = [
           "POST /api/v1/merchant/auth/google/exchange",
           "POST /api/v1/merchant/auth/verify-identity (410)",
         ],
-        workers: ["NoticeDispatchWorker"],
+        workers: ["OutboxNotificationWorker"],
         transcripts: [],
         safeguardCards: [],
         dataActionIds: ["pg-reset-onboarding", "cli-dev-users"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Full auth wire parity. Rust forwards caller Authorization verbatim (DEV-014), sources MFA/token bytes from CSPRNG UUIDv4 (DEV-015), checks session `exp` against explicit clock (DEV-016), and hashes passwords with bcrypt cost 12 (DEV-082).",
+          note: "Auth wire contract conforms to project-design. Rust forwards caller Authorization verbatim (DEV-014), sources MFA/token bytes from CSPRNG UUIDv4 (DEV-015), checks session `exp` against explicit clock (DEV-016), and hashes passwords with bcrypt cost 12 (DEV-082).",
           deviationIds: ["DEV-014", "DEV-015", "DEV-016", "DEV-082"],
         },
       },
@@ -173,7 +173,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Libyan PSP regulations require complete KYB dossiers—legal identity, 25%+ UBO disclosure, magic-byte verified documents, and payout IBAN—before activating live settlement.",
           underTheHood:
-            "`core-back` stores the draft `join_requests` row, validates UBO ownership totals (`<= 100%`), sniffs raw file magic bytes (rejecting renamed executables or >10 MiB payloads), stages encrypted blobs in the shared pgos1 object store (`storage_objects`), and triggers `KybScanWorker` asynchronously.",
+            "`core-rs` stores the draft `join_requests` row, validates UBO ownership totals (`<= 100%`), sniffs raw file magic bytes (rejecting renamed executables or >10 MiB payloads), stages encrypted blobs in the shared pgos1 object store (`storage_objects`), and triggers `KybScanWorker` asynchronously.",
           keyInvariants: [
             "MFA enrollment is enforced before KYB submission can proceed.",
             "Sum of beneficial owner percentages can never exceed 100%.",
@@ -254,7 +254,7 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act05-s02-c08",
             kind: "PARITY",
-            label: "Rust onboarding routes & pgos1 object-storage staging parity",
+            label: "Rust onboarding routes & pgos1 object-storage staging contract conformance",
             detail:
               "Verify `GET/PUT /onboarding/join-request`, beneficial owners, and KYB uploads behave identically on Rust `core-rs` (`DEV-090`).",
             expectedOutcome:
@@ -276,7 +276,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding"],
         rustParity: {
           status: "EXACT",
-          note: "Onboarding endpoints and pgos1 object-storage staging match TS behavior; Rust reads bytes strictly via `storage_object_id` / `storage_key` (DEV-090).",
+          note: "Onboarding endpoints and pgos1 object-storage staging conform to the documented contract; Rust reads bytes strictly via `storage_object_id` / `storage_key` (DEV-090).",
           deviationIds: ["DEV-090"],
         },
         knownBugIds: ["BUG-06"],
@@ -304,7 +304,7 @@ export const ACTS_05_08: StoryAct[] = [
           underTheHood:
             "Admin-assisted creation returns a one-time hashed invitation token (never retrievable again). Approving or rejecting a join request creates a `202` `ApprovalRequest` (`subjectType=JOIN_REQUEST`) whose execution atomically provisions the `Merchant`, default `Wallet`, `Application`, and primary merchant user.",
           keyInvariants: [
-            "Maker ≠ Checker is enforced server-side in `core-back` for both Approve and Reject proposals.",
+            "Maker ≠ Checker is enforced server-side in `core-rs` for both Approve and Reject proposals.",
             "Admin-assisted invitation token is shown exactly once in the creation modal and stored only as a cryptographic hash.",
             "`Request information` pauses the review SLA timer until the merchant responds.",
             "`JoinRequestExpiryWorker` automatically expires abandoned drafts (30 days) and overdue SLA windows.",
@@ -392,11 +392,11 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act05-s03-c09",
             kind: "PARITY",
-            label: "Rust `pg-gov-exec` join-request execution & Tripoli offset worker parity",
+            label: "Rust `pg-gov-exec` join-request execution & expiry-worker contract conformance",
             detail:
-              "Verify `DEV-078` (fixed UTC+2 Tripoli offset in `JoinRequestExpiryWorker`) and `DEV-081` (`pg-gov-exec::commerce` join-request approval handler).",
+              "Verify `JoinRequestExpiryWorker` (IANA timezone-aware) and the `pg-gov-exec::commerce` join-request approval handler.",
             expectedOutcome:
-              "Both TS and Rust provision identical merchant/wallet/application rows on checker approval.",
+              "`core-rs` provisions exactly the documented merchant/wallet/application rows on checker approval.",
           },
         ],
         apis: [
@@ -412,14 +412,13 @@ export const ACTS_05_08: StoryAct[] = [
           "POST /api/v1/admin/approvals/:id/approve",
           "POST /api/v1/admin/approvals/:id/reject",
         ],
-        workers: ["JoinRequestExpiryWorker", "NoticeDispatchWorker"],
+        workers: ["JoinRequestExpiryWorker", "OutboxNotificationWorker"],
         transcripts: [],
         safeguardCards: ["sg-approve-join-request", "sg-reject-join-request"],
         dataActionIds: ["pg-reset-onboarding", "cli-dev-users"],
         rustParity: {
-          status: "KNOWN_DEVIATION",
-          note: "Join-request review and four-eyes provisioning match TS. Rust `JoinRequestExpiryWorker` uses fixed UTC+2 Tripoli offset (DEV-078) and `pg-gov-exec::commerce` handles `JOIN_REQUEST` execution (DEV-081).",
-          deviationIds: ["DEV-078", "DEV-081"],
+          status: "EXACT",
+          note: "Join-request review, four-eyes provisioning, `JoinRequestExpiryWorker` and `JOIN_REQUEST` execution are native in `core-rs`.",
         },
       },
       {
@@ -519,7 +518,7 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act05-s04-c08",
             kind: "PARITY",
-            label: "Rust `ObjectStorageKybContentSource` & AV quarantine parity (`DEV-090`)",
+            label: "Rust `ObjectStorageKybContentSource` & AV quarantine contract conformance (`DEV-090`)",
             detail:
               "Verify Rust `KybScanWorker` reads pgos1 blobs via `pg_objstore`, enforces fail-closed quarantine on EICAR, and rejects rows missing `storage_object_id`/`storage_key`.",
             expectedOutcome:
@@ -540,7 +539,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-onboarding", "cli-seed-case-showcase"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Rust `KybScanWorker` decrypts via `pg_objstore` (`DEV-090`) rather than the dropped legacy `content_ciphertext` column; observable quarantine, P1 case `kyb-infected:<id>`, and neutral notice match TS.",
+          note: "Rust `KybScanWorker` decrypts via `pg_objstore` (`DEV-090`) rather than the dropped legacy `content_ciphertext` column; observable quarantine, P1 case `kyb-infected:<id>`, and neutral notice conform to the documented contract.",
           deviationIds: ["DEV-090"],
         },
       },
@@ -589,7 +588,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Merchants need daily operational self-service—balances, statements, apps, credentials, and cashier access—while high-risk changes (like payout/commission-affecting app edits) still route through platform governance.",
           underTheHood:
-            "Dashboard KPIs aggregate read models by period; wallets expose live shard sums and immutable statements; application edits split into immediate descriptive fields vs `202` sensitive `APPLICATION` proposals; `MERCHANT_DIRECT` credentials encrypt via `core-back`'s KMS/Vault envelope; team roles enforce a closed authority catalogue (no wildcards `*`).",
+            "Dashboard KPIs aggregate read models by period; wallets expose live shard sums and immutable statements; application edits split into immediate descriptive fields vs `202` sensitive `APPLICATION` proposals; `MERCHANT_DIRECT` credentials encrypt via `core-rs`'s KMS/Vault envelope; team roles enforce a closed authority catalogue (no wildcards `*`).",
           keyInvariants: [
             "Sensitive application changes return `202` and require admin maker-checker approval before taking effect.",
             "`MERCHANT_DIRECT` Vault secrets are write-only—read endpoints return masked metadata only, never plaintext ciphertext or keys.",
@@ -661,11 +660,11 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act06-s01-c07",
             kind: "PARITY",
-            label: "Rust malformed-ID typed 404/400 & commerce read parity (`DEV-076`)",
+            label: "Rust malformed-ID typed 404/400 & commerce read contract conformance (`DEV-076`)",
             detail:
-              "Request `/wallets/not-a-uuid` and `/applications/not-a-uuid` against TS vs Rust.",
+              "Request `/wallets/not-a-uuid` and `/applications/not-a-uuid` against `core-rs`.",
             expectedOutcome:
-              "Rust returns typed 404/400 instead of Prisma 500 (`DEV-076`); valid IDs match TS response shape exactly.",
+              "Rust returns typed 404/400 instead of an untyped 500 (`DEV-076`); valid IDs conform to the documented response shape exactly.",
           },
         ],
         apis: [
@@ -683,7 +682,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["cli-db-seed", "cli-dev-users"],
         rustParity: {
           status: "EXACT",
-          note: "Live portal commerce endpoints match TS. Rust rejects malformed UUID path params with typed 404/400 instead of Prisma P2023 500 (DEV-076).",
+          note: "Live portal commerce endpoints conform to the documented contract. Rust rejects malformed UUID path params with typed 404/400 instead of an untyped 500 (DEV-076).",
           deviationIds: ["DEV-076"],
         },
         knownBugIds: ["BUG-01", "BUG-03"],
@@ -785,9 +784,9 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act06-s02-c08",
             kind: "PARITY",
-            label: "Rust API-token prefix/hash & Standard Webhooks parity (`DEV-015`)",
+            label: "Rust API-token prefix/hash & Standard Webhooks contract conformance (`DEV-015`)",
             detail:
-              "Verify tokens minted on TS authenticate cleanly on Rust and vice versa, and webhook signatures match identically.",
+              "Verify previously minted tokens still authenticate on `core-rs`, and webhook signatures verify against the documented Standard Webhooks scheme.",
             expectedOutcome:
               "Prefix, base64url encoding, SHA-256 hash verification, plane routing, and `v1,<hmac>` signatures are 100% interoperable.",
           },
@@ -812,7 +811,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["pg-reset-webhooks-notifs", "pg-reset-links-pos"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Token prefix routing, CIDR checks, scopes, and Standard Webhooks `v1,<hmac>` are exact parity; Rust sources token randomness via CSPRNG UUIDv4 (DEV-015).",
+          note: "Token prefix routing, CIDR checks, scopes, and Standard Webhooks `v1,<hmac>` conform exactly to the documented contract; Rust sources token randomness via CSPRNG UUIDv4 (DEV-015).",
           deviationIds: ["DEV-015"],
         },
         knownBugIds: ["BUG-05"],
@@ -833,7 +832,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Merchants must be able to test happy paths, refunds, disputes, cash-outs, insufficient funds, and webhook consumers safely with zero risk of contaminating the LIVE ledger or touching real banks.",
           underTheHood:
-            "Sandbox runs on an isolated `SANDBOX` execution plane (`core-back` `:4005` / Rust `:4015`) with its own database/schema boundary. Sandbox Studio exposes 11 developer workbench pages plus 14 Live Mirror routes (`/portal/sandbox/mirror/*`) so merchants preview live portal screens over sandbox data.",
+            "Sandbox runs on an isolated `SANDBOX` execution plane (`core-rs` `:4005`) with its own database/schema boundary. Sandbox Studio exposes 11 developer workbench pages plus 14 Live Mirror routes (`/portal/sandbox/mirror/*`) so merchants preview live portal screens over sandbox data.",
           keyInvariants: [
             "Destructive sandbox reset requires typing the exact confirmation phrase `\"RESET\"`.",
             "Sandbox wallet mutations (Credit, Debit, Set Exact, Freeze, Simulate Cash-out) never touch LIVE ledger tables.",
@@ -945,7 +944,7 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "Sandbox core listens on `:4005` (Rust coexistence `:4015`, DEV-025/DEV-033) with exact route and simulation parity.",
+          note: "Sandbox `core-rs` listens on `:4005` (DEV-025; the DEV-033 `:4015` coexistence port is retired) with the documented route and simulation contract.",
           deviationIds: ["DEV-025", "DEV-033"],
         },
         knownBugIds: ["BUG-02"],
@@ -1055,9 +1054,9 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act06-s04-c08",
             kind: "PARITY",
-            label: "Rust `pg-gov-exec::commerce` execution parity (`DEV-081`)",
+            label: "Rust `pg-gov-exec::commerce` execution contract conformance",
             detail:
-              "Confirm merchant sensitive edits, wallet unfreeze, and application/POS governance approvals execute identically on Rust `core-rs`.",
+              "Confirm merchant sensitive edits, wallet unfreeze, and application/POS governance approvals execute natively on Rust `core-rs`.",
             expectedOutcome:
               "Same approval state machine, maker≠checker enforcement, and post-execution database mutations.",
           },
@@ -1088,9 +1087,8 @@ export const ACTS_05_08: StoryAct[] = [
         ],
         dataActionIds: ["cli-seed-synthetic-compact", "pg-reset-links-pos"],
         rustParity: {
-          status: "KNOWN_DEVIATION",
-          note: "All commerce governance subjects execute via `pg-gov-exec::commerce` (DEV-081) with exact parity to TS `GovernanceExecution.ts`.",
-          deviationIds: ["DEV-081"],
+          status: "EXACT",
+          note: "All commerce governance subjects execute natively via `pg-gov-exec::commerce` per the documented governance subject registry.",
         },
       },
     ],
@@ -1132,7 +1130,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "Payment links and paired POS displays let Libyan merchants accept digital payments in store and over WhatsApp/Instagram without building custom checkout software.",
           underTheHood:
-            "Each payment link enforces slot capacity (`maxUses`/`useCount`) in PostgreSQL so a single-use link cannot be double-paid concurrently. POS screens connect over an authenticated Server-Sent Events (SSE) stream via `merchant-back` / `checkout-back` with per-IP caps, 10-minute deadlines, and automatic client reconnect backoff.",
+            "Each payment link enforces slot capacity (`maxUses`/`useCount`) in PostgreSQL so a single-use link cannot be double-paid concurrently. POS screens connect over an authenticated Server-Sent Events (SSE) stream via `merchant-edge` / `checkout-edge` with per-IP caps, 10-minute deadlines, and automatic client reconnect backoff.",
           keyInvariants: [
             "QR codes encode only the opaque public `/pay/:linkKey` URL—never internal UUIDs or amounts.",
             "POS screen pairing binds strictly to `CASHIER` or `CUSTOMER` role; customer screens never expose merchant admin controls.",
@@ -1194,11 +1192,11 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act07-s01-c06",
             kind: "PARITY",
-            label: "Rust edge SSE stream cap & 10-minute deadline parity (`DEV-051`)",
+            label: "Rust edge SSE stream cap & 10-minute deadline contract conformance (`DEV-051`)",
             detail:
               "Verify SSE framing, heartbeat, per-IP stream cap, and 10-minute deadline on Rust edge (`DEV-051`).",
             expectedOutcome:
-              "POS SSE updates arrive with identical event names and JSON payloads on TS and Rust.",
+              "POS SSE updates arrive with identical event names and JSON payloads from `core-rs`, matching the documented SSE contract.",
           },
         ],
         apis: [
@@ -1236,7 +1234,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "The browser is untrusted territory. Zero-trust checkout guarantees that a tampered client cannot alter the price, smuggle raw PCI card numbers onto our servers, or invoke unhealthy/disabled payment rails.",
           underTheHood:
-            "`checkout-back` runs `assertNoMonetaryFields` and `panGuardMiddleware` (Luhn + PAN pattern detector) before proxying to `core-back`. `VisibleRailsResolver` filters candidate routes through 9 deterministic predicates (merchant/app allowlist, rail/route status, health, currency, min/max amount, daily limits, credentials, canary/weight, and capability match).",
+            "`checkout-edge` runs `assertNoMonetaryFields` and `panGuardMiddleware` (Luhn + PAN pattern detector) before proxying to `core-rs`. `VisibleRailsResolver` filters candidate routes through 9 deterministic predicates (merchant/app allowlist, rail/route status, health, currency, min/max amount, daily limits, credentials, canary/weight, and capability match).",
           keyInvariants: [
             "Any checkout payload containing monetary fields (`amount`, `fee`, `total`, `currency`) is rejected with `400 AMOUNT_NOT_ACCEPTED`.",
             "Any payload containing a raw card PAN (Luhn-valid 13–19 digits) is rejected with `400 PAN_NOT_ACCEPTED` and never logged.",
@@ -1265,9 +1263,9 @@ export const ACTS_05_08: StoryAct[] = [
             kind: "INVARIANT",
             label: "`assertNoMonetaryFields` rejects client amount tampering (`400 AMOUNT_NOT_ACCEPTED`)",
             detail:
-              "Send an initiate/confirm request to `checkout-back` injecting `\"amount\": 0.01` or `\"fee\": 0` in the JSON body.",
+              "Send an initiate/confirm request to `checkout-edge` injecting `\"amount\": 0.01` or `\"fee\": 0` in the JSON body.",
             expectedOutcome:
-              "Middleware rejects immediately with HTTP `400` and code `AMOUNT_NOT_ACCEPTED` before touching `core-back`.",
+              "Middleware rejects immediately with HTTP `400` and code `AMOUNT_NOT_ACCEPTED` before touching `core-rs`.",
           },
           {
             id: "act07-s02-c03",
@@ -1292,9 +1290,9 @@ export const ACTS_05_08: StoryAct[] = [
             kind: "INVARIANT",
             label: "Visible-Rails 9-predicate formula & Rust `DEV-019` ordering check",
             detail:
-              "Verify rails disappear when route health is `CIRCUIT_OPEN`, amount is below min / above max, or rail is excluded from link whitelist; compare ordering between TS and Rust (`DEV-019`).",
+              "Verify rails disappear when route health is `CIRCUIT_OPEN`, amount is below min / above max, or rail is excluded from link whitelist; check ordering against the documented policy (`DEV-019`).",
             expectedOutcome:
-              "All 9 filtering predicates match across TS and Rust; note `DEV-019` if `EFFECTIVE_COST`/`STRICT_PRIORITY` ordering differs on Rust.",
+              "All 9 filtering predicates match against the documented contract; note `DEV-019` if `EFFECTIVE_COST`/`STRICT_PRIORITY` ordering differs on Rust.",
           },
           {
             id: "act07-s02-c06",
@@ -1345,7 +1343,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "cli-seed-fake-rails"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Zero-trust guards (`AMOUNT_NOT_ACCEPTED`, `PAN_NOT_ACCEPTED`) and 9-predicate filtering are exact; Rust Visible-Rails ordering uses weight + route id only (DEV-019). Guard transaction ownership is in `pg-guard` (DEV-080).",
+          note: "Zero-trust guards (`AMOUNT_NOT_ACCEPTED`, `PAN_NOT_ACCEPTED`) and 9-predicate filtering are exact; the mounted Rust resolver supports EFFECTIVE_COST, STRICT_PRIORITY and WEIGHTED ordering (DEV-019). Guard transaction ownership is in `pg-guard` (DEV-080).",
           deviationIds: ["DEV-019", "DEV-051", "DEV-080"],
         },
         knownBugIds: ["BUG-08"],
@@ -1416,7 +1414,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Pay via Moamalat Lightbox or MPGS Hosted Session; inspect `<script integrity=\"sha384-...\">` SRI tag and iframe `postMessage` origin verification.",
             expectedOutcome:
-              "Card fields render strictly inside provider iframe; completion message triggers server verification and ledger posting with zero PAN traffic to `checkout-back`.",
+              "Card fields render strictly inside provider iframe; completion message triggers server verification and ledger posting with zero PAN traffic to `checkout-edge`.",
           },
           {
             id: "act07-s03-c05",
@@ -1452,7 +1450,7 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Run representative OTP, Redirect, and QR attempts against Rust `core-rs` and verify idempotent replay (`23505` winner, `DEV-083`), slot lock (`DEV-077`), and 10s return-inquiry cooldown (`DEV-084`).",
             expectedOutcome:
-              "Attempt status lifecycle, ledger journal postings, and checkout action payloads match TS.",
+              "Attempt status lifecycle, ledger journal postings, and checkout action payloads conform to the documented contract.",
           },
         ],
         apis: [
@@ -1572,11 +1570,11 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act07-s04-c08",
             kind: "PARITY",
-            label: "Rust sandbox proxy header & `railCode` query-param parity (`DEV-051`)",
+            label: "Rust sandbox proxy header & `railCode` query-param contract conformance (`DEV-051`)",
             detail:
               "Run Sandbox Inspector actions through Rust `checkout-rs` (`DEV-051` adds `x-execution-plane`/`x-sandbox-proxy` and passes `railCode` as a real query parameter).",
             expectedOutcome:
-              "All inspector tabs and the `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK` fence behave identically across TS and Rust.",
+              "All inspector tabs and the `403 SANDBOX_INSPECTOR_FORBIDDEN_ON_LIVE_LINK` fence behave exactly as documented on `core-rs`.",
           },
         ],
         apis: [
@@ -1595,7 +1593,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "fr-reset-accounts", "pg-reset-links-pos"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Rust `checkout-rs` normalizes `railCode` as a real query parameter and stamps `x-execution-plane`/`x-sandbox-proxy` headers (DEV-051); inspector controls and Live Plane 403 fence are exact parity.",
+          note: "Rust `checkout-rs` normalizes `railCode` as a real query parameter and stamps `x-execution-plane`/`x-sandbox-proxy` headers (DEV-051); inspector controls and Live Plane 403 fence conform exactly to the documented contract.",
           deviationIds: ["DEV-051"],
         },
       },
@@ -1614,7 +1612,7 @@ export const ACTS_05_08: StoryAct[] = [
     storyPrologue:
       "At peak afternoon traffic, a Libyan bank switch drops connections mid-confirmation. A payment hangs after `pointOfNoReturn=true`, webhooks arrive twice or return 503, a late confirmation lands after expiry, and a rogue payload claims `+0.0500` LYD extra. Now we prove the platform's most important promise: never double-charge a customer, never fabricate a settlement, and resolve every anomaly through audited workers and four-eyes operator cases.",
     storyEpilogue:
-      "Every chaos vector was absorbed without a single double-posted dinar or orphaned slot. `UNKNOWN` attempts stayed locked and un-retried until verified truth arrived; all 17 operator case types were triaged and resolved under four-eyes governance; Late Success, Amount Mismatch, Outbox Relay (noting Rust `DEV-037`), Webhook parking, Consistency Audit, and 6-pass Housekeeping completed cleanly.",
+      "Every chaos vector was absorbed without a single double-posted dinar or orphaned slot. `UNKNOWN` attempts stayed locked and un-retried until verified truth arrived; all 17 operator case types were triaged and resolved under four-eyes governance; Late Success, Amount Mismatch, Outbox Relay projections, Webhook parking, Consistency Audit, and 6-pass Housekeeping completed cleanly.",
     personas: [
       "Operations Analyst (OPERATOR)",
       "Operations Checker (SUPER_ADMIN)",
@@ -1639,7 +1637,7 @@ export const ACTS_05_08: StoryAct[] = [
           whyItExists:
             "When a shopper calls asking where their dinars went, Operations must trace every bank HTTP step and inbound webhook in seconds—without ever exposing secrets, OTPs, card PANs, or leaking existence oracles to external callers.",
           underTheHood:
-            "`core-back` re-redacts step request/response payloads before returning them to `/transactions`, hashes raw inbound webhook bytes (`SHA-256`) for idempotent deduplication, collapses unknown attempt/route/signature misses into `404 INBOUND_NOT_FOUND`, and masks monetary amounts for `SUPPORT` callers lacking finance view authority.",
+            "`core-rs` re-redacts step request/response payloads before returning them to `/transactions`, hashes raw inbound webhook bytes (`SHA-256`) for idempotent deduplication, collapses unknown attempt/route/signature misses into `404 INBOUND_NOT_FOUND`, and masks monetary amounts for `SUPPORT` callers lacking finance view authority.",
           keyInvariants: [
             "Step Logs in `MerchantTransactionDialog` are re-redacted on read—no OTPs, API keys, passwords, or PANs ever render.",
             "Identical raw webhook bodies deduplicate deterministically by SHA-256 digest.",
@@ -1705,16 +1703,16 @@ export const ACTS_05_08: StoryAct[] = [
             detail:
               "Log in as a `SUPPORT` persona and open `/transactions` + `MerchantTransactionDialog` while inspecting the raw JSON response.",
             expectedOutcome:
-              "Monetary amount fields are redacted server-side (`core-back`) for `SUPPORT`, while status and public references remain visible.",
+              "Monetary amount fields are redacted server-side (`core-rs`) for `SUPPORT`, while status and public references remain visible.",
           },
           {
             id: "act08-s01-c07",
             kind: "PARITY",
-            label: "Rust transaction & inbound webhook read parity (`DEV-076`)",
+            label: "Rust transaction & inbound webhook read contract conformance (`DEV-076`)",
             detail:
-              "Verify malformed UUID lookups return typed 404/400 on Rust (`DEV-076`) and valid attempt/webhook payloads match TS.",
+              "Verify malformed UUID lookups return typed 404/400 on Rust (`DEV-076`) and valid attempt/webhook payloads conform to the documented contract.",
             expectedOutcome:
-              "Identical tab counts, redaction masks, and deduplication behavior across TS and Rust.",
+              "Identical tab counts, redaction masks, and deduplication behavior against the documented contract.",
           },
         ],
         apis: [
@@ -1732,7 +1730,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact", "cli-seed-fake-rails"],
         rustParity: {
           status: "EXACT",
-          note: "Cross-merchant transaction queries, step log re-redaction, SHA-256 webhook dedupe, `404 INBOUND_NOT_FOUND` collapse, and `SUPPORT` amount redaction match TS; Rust returns typed 404/400 on invalid UUIDs (DEV-076).",
+          note: "Cross-merchant transaction queries, step log re-redaction, SHA-256 webhook dedupe, `404 INBOUND_NOT_FOUND` collapse, and `SUPPORT` amount redaction conform to the documented contract; Rust returns typed 404/400 on invalid UUIDs (DEV-076).",
           deviationIds: ["DEV-076"],
         },
       },
@@ -1825,11 +1823,11 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act08-s02-c07",
             kind: "PARITY",
-            label: "Rust `pg-flow` & `fake-rails-rs` chaos/slot parity (`DEV-017`, `DEV-018`, `DEV-046`, `DEV-075`, `DEV-077`)",
+            label: "Rust `pg-flow` & `fake-rails-rs` chaos/slot contract conformance (`DEV-017`, `DEV-018`, `DEV-046`, `DEV-075`, `DEV-077`)",
             detail:
               "Verify `UNKNOWN` boundary, `409 SLOT_RESERVATION_FAILED` / `ATTEMPT_GROUP_ALREADY_SUCCEEDED` (`DEV-018`, `DEV-077`), and Fake Rails chaos presets (`DEV-046`) on Rust.",
             expectedOutcome:
-              "Zero auto-retries after `pointOfNoReturn=true`, identical slot lock, and identical P1 case escalation across TS and Rust.",
+              "Zero auto-retries after `pointOfNoReturn=true`, identical slot lock, and identical P1 case escalation against the documented contract.",
           },
         ],
         apis: [
@@ -1844,7 +1842,7 @@ export const ACTS_05_08: StoryAct[] = [
         dataActionIds: ["fr-chaos-preset", "fr-reset-accounts", "pg-reset-jobs-inquiries"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Money-step boundary and backoff ladder are exact parity. Rust notes: `DEV-017` transition codes, `DEV-018` pre-checked group conflict, `DEV-046` Fake Rails 499 close for `SOCKET_RESET`, `DEV-075` per-step cursor, `DEV-077` slot wrapper.",
+          note: "Money-step boundary and backoff ladder conform exactly to the documented contract. Rust notes: `DEV-017` transition codes, `DEV-018` pre-checked group conflict, real TCP reset for `SOCKET_RESET` (DEV-046), `DEV-075` per-step cursor, `DEV-077` slot wrapper.",
           deviationIds: ["DEV-017", "DEV-018", "DEV-046", "DEV-075", "DEV-077"],
         },
       },
@@ -1951,11 +1949,11 @@ export const ACTS_05_08: StoryAct[] = [
           {
             id: "act08-s03-c08",
             kind: "PARITY",
-            label: "Rust `pg-gov-exec::finance` `OPERATOR_CASE` resolution parity (`DEV-081`)",
+            label: "Rust `pg-gov-exec::finance` `OPERATOR_CASE` resolution contract conformance",
             detail:
-              "Execute maker-checker resolution of an `OPERATOR_CASE` on Rust `core-rs` and compare post-approval attempt, ledger, and case states against TS.",
+              "Execute maker-checker resolution of an `OPERATOR_CASE` on Rust `core-rs` and verify post-approval attempt, ledger, and case states match the documented outcome.",
             expectedOutcome:
-              "Exact state transition, ledger posting, and audit trail parity.",
+              "State transitions, ledger postings, and audit trail match the documented outcome exactly.",
           },
         ],
         apis: [
@@ -1972,14 +1970,13 @@ export const ACTS_05_08: StoryAct[] = [
           "POST /api/v1/admin/operator-cases/inquiries/:id/cancel",
           "POST /api/v1/admin/attempts/:id/inquire",
         ],
-        workers: ["DeadlineWorker", "PollWorker", "NoticeDispatchWorker"],
+        workers: ["DeadlineWorker", "PollWorker", "OutboxNotificationWorker"],
         transcripts: [],
         safeguardCards: ["sg-bulk-inquiry", "sg-resolve-unknown"],
         dataActionIds: ["cli-seed-case-showcase", "pg-reset-jobs-inquiries"],
         rustParity: {
-          status: "KNOWN_DEVIATION",
-          note: "All 17 case types, inquiry schedules, and `DeadlineWorker` escalations match TS; `OPERATOR_CASE` maker-checker execution runs in `pg-gov-exec::finance` (DEV-081).",
-          deviationIds: ["DEV-081"],
+          status: "EXACT",
+          note: "All 17 case types, inquiry schedules, and `DeadlineWorker` escalations are native; `OPERATOR_CASE` maker-checker execution runs in `pg-gov-exec::finance`.",
         },
       },
       {
@@ -1988,7 +1985,7 @@ export const ACTS_05_08: StoryAct[] = [
         sceneTitle: "Scene 8.4 · Late Success, Mismatch & The Worker Fleet",
         title: "Late Success, Amount Mismatch, Outbox Relay & Housekeeping Workers",
         narrative:
-          "Finally, we verify the deep resilience machinery: a Late Success confirmation arriving after `FAILED`/`EXPIRED` (opening a P2 `LATE_SUCCESS` case), a `+0.0500` LYD amount mismatch refusal, `OutboxRelayWorker` read-model projections (`rm_merchant_daily_stats` / `rm_route_daily_volumes`, explicitly watching Rust `DEV-037`) + webhook fan-out + parked outbox case `outbox.parked:<topic>`, `MerchantWebhookWorker`'s 8-retry parking and 5-day auto-disable, `ConsistencyAuditWorker`'s `link.slot_drift` detection, and `ExpiryHousekeepingWorker`'s 6 cleanup passes.",
+          "Finally, we verify the deep resilience machinery: a Late Success confirmation arriving after `FAILED`/`EXPIRED` (opening a P2 `LATE_SUCCESS` case), a `+0.0500` LYD amount mismatch refusal, `OutboxRelayWorker` read-model projections (`rm_merchant_daily_stats` / `rm_route_daily_volumes`) + webhook fan-out + parked outbox case `outbox.parked:<topic>`, `MerchantWebhookWorker`'s 8-retry parking and 5-day auto-disable, `ConsistencyAuditWorker`'s `link.slot_drift` detection, and `ExpiryHousekeepingWorker`'s 6 cleanup passes.",
         portal: "admin-front",
         routePath: "/operator-cases",
         persona: "Operations Analyst (OPERATOR) & Platform Engineer",
@@ -2009,7 +2006,7 @@ export const ACTS_05_08: StoryAct[] = [
           guideRefs: ["book-4-chapter-4.2", "book-7-chapter-7.1", "book-7-chapter-7.2"],
           academyRefs: ["m5", "m6", "m9"],
           watchOutFor: [
-            "DEV-037 (CRITICAL RUST PARITY CHECK): On Rust, `OutboxRelayWorker` acknowledges `attempt.transitioned` as an acknowledging consumer and does NOT yet project `rm_merchant_daily_stats` / `rm_route_daily_volumes` SQL read models.",
+            "DEV-037: On Rust, `OutboxRelayWorker` acknowledges `attempt.transitioned` and projects `rm_merchant_daily_stats` / `rm_route_daily_volumes` in the same relay transaction.",
             "DEV-036: Rust workers use an adaptive `next_delay` hook to drain busy outbox queues faster.",
           ],
         },
@@ -2037,18 +2034,18 @@ export const ACTS_05_08: StoryAct[] = [
             kind: "WORKER",
             label: "`OutboxRelayWorker` read-model projection (`rm_merchant_daily_stats`, `rm_route_daily_volumes`) & webhook fan-out",
             detail:
-              "Complete a payment on TS and verify `OutboxRelayWorker` updates `rm_merchant_daily_stats` and `rm_route_daily_volumes` while enqueuing merchant webhook delivery rows.",
+              "Complete a payment and verify `OutboxRelayWorker` updates `rm_merchant_daily_stats` and `rm_route_daily_volumes` while enqueuing merchant webhook delivery rows.",
             expectedOutcome:
-              "On TS, both read-model tables increment atomically and webhook delivery queues within seconds.",
+              "Both read-model tables increment atomically and webhook delivery queues within seconds.",
           },
           {
             id: "act08-s04-c04",
             kind: "PARITY",
-            label: "Rust `DEV-037` check — acknowledging `attempt.transitioned` consumer & `DEV-036` adaptive delay",
+            label: "Rust `DEV-037` check — `attempt.transitioned` projection & `DEV-036` adaptive delay",
             detail:
               "Run the same payment against Rust `core-rs` and inspect `rm_merchant_daily_stats` / `rm_route_daily_volumes` plus outbox drain cadence (`DEV-036`, `DEV-037`).",
             expectedOutcome:
-              "Explicitly verifies `DEV-037`: Rust `OutboxRelayWorker` folds/acknowledges `attempt.transitioned` without updating `rm_*` tables yet, while webhook fan-out and adaptive drain (`DEV-036`) succeed.",
+              "Rust `OutboxRelayWorker` acknowledges `attempt.transitioned`, updates the `rm_*` projections in the relay transaction, and keeps webhook fan-out plus adaptive drain (`DEV-036`) working.",
           },
           {
             id: "act08-s04-c05",
@@ -2105,11 +2102,11 @@ export const ACTS_05_08: StoryAct[] = [
           "fr-chaos-preset",
           "pg-reset-webhooks-notifs",
           "pg-reset-jobs-inquiries",
-          "cli-parity-replay",
+          "cli-live-shadow-smoke",
         ],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "WATCH DEV-037: Rust `OutboxRelayWorker` acknowledges `attempt.transitioned` without executing `rm_merchant_daily_stats`/`rm_route_daily_volumes` SQL projections yet; also uses adaptive `next_delay` (DEV-036) and fixed UTC+2 Tripoli offset in housekeeping/consistency workers (DEV-078).",
+          note: "Rust `OutboxRelayWorker` acknowledges `attempt.transitioned` and writes the `rm_merchant_daily_stats`/`rm_route_daily_volumes` projections in the relay transaction (DEV-037); it also uses adaptive `next_delay` (DEV-036) and IANA timezones in housekeeping/consistency workers (DEV-078).",
           deviationIds: ["DEV-036", "DEV-037", "DEV-078"],
         },
       },

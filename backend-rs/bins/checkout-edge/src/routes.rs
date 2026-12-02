@@ -23,6 +23,7 @@ pub enum Route {
     Confirm,
     Resend,
     Cancel,
+    Capture,
     ClientEvent,
     SandboxAccountsList,
     SandboxAccountsCreate,
@@ -48,6 +49,7 @@ impl Route {
             Self::Confirm => ("POST", "checkout-back/api/public/pay.ts"),
             Self::Resend => ("POST", "checkout-back/api/public/pay.ts"),
             Self::Cancel => ("POST", "checkout-back/api/public/pay.ts"),
+            Self::Capture => ("POST", "checkout-back/api/public/pay.ts"),
             Self::ClientEvent => ("POST", "checkout-back/api/public/pay.ts"),
             Self::SandboxAccountsList => ("GET", "checkout-back/api/public/pay.ts"),
             Self::SandboxAccountsCreate => ("POST", "checkout-back/api/public/pay.ts"),
@@ -73,6 +75,7 @@ impl Route {
             Self::Confirm => "/api/v1/pay/:linkKey/logs/:attemptId/confirm",
             Self::Resend => "/api/v1/pay/:linkKey/logs/:attemptId/resend",
             Self::Cancel => "/api/v1/pay/:linkKey/logs/:attemptId/cancel",
+            Self::Capture => "/api/v1/pay/:linkKey/logs/:attemptId/capture",
             Self::ClientEvent => "/api/v1/pay/:linkKey/logs/:attemptId/client-event",
             Self::SandboxAccountsList => "/api/v1/pay/:linkKey/sandbox-accounts",
             Self::SandboxAccountsCreate => "/api/v1/pay/:linkKey/sandbox-accounts",
@@ -316,6 +319,8 @@ fn match_pay(method: &Method, segments: &[String]) -> Option<RouteMatch> {
             Route::Resend
         } else if is_static(&segments[6], "cancel") {
             Route::Cancel
+        } else if is_static(&segments[6], "capture") {
+            Route::Capture
         } else if is_static(&segments[6], "client-event") {
             Route::ClientEvent
         } else if is_static(&segments[6], "sandbox-inspector") {
@@ -455,6 +460,11 @@ mod tests {
                 Method::POST,
                 "/api/v1/pay/LNKTESTKEY1/logs/att_test_1/cancel",
                 Route::Cancel,
+            ),
+            (
+                Method::POST,
+                "/api/v1/pay/LNKTESTKEY1/logs/att_test_1/capture",
+                Route::Capture,
             ),
             (
                 Method::POST,

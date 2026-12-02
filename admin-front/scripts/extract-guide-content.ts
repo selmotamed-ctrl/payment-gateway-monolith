@@ -17,6 +17,10 @@ const OUTPUT_DIR =
     process.env.GUIDE_OUTPUT_DIR?.trim() ||
     path.join(ADMIN_FRONT_DIR, "src", "content", "guide", "generated");
 
+const ARABIC_OVERLAY_DIR =
+    process.env.GUIDE_AR_OVERLAY_DIR?.trim() ||
+    path.join(ADMIN_FRONT_DIR, "src", "content", "guide", "ar");
+
 const SOURCE_CANDIDATES = [
     process.env.GUIDE_SOURCE_FILE?.trim(),
     path.join(REPO_ROOT, "design", "07-guides-and-academy", "guide_system_design_and_content.md"),
@@ -494,6 +498,69 @@ const parseEdgeCases = (): EdgeCase[] => {
     return cases;
 };
 
+interface ArabicOverlay {
+    id: string;
+    title: string;
+    body: string;
+    file: string;
+}
+
+/**
+ * Read the Arabic article overlays (`src/content/guide/ar/<articleId>.md`).
+ *
+ * Each file carries a YAML-like frontmatter with a single required `title:` key and the Arabic
+ * Markdown body after the closing `---`. Overlays are sorted by file name so the output is
+ * deterministic. An overlay for an unknown article id, a missing title or an empty body fails
+ * the extraction, exactly like a malformed English block.
+ */
+const readArabicOverlays = (knownArticleIds: Set<string>): ArabicOverlay[] => {
+    if (!existsSync(ARABIC_OVERLAY_DIR)) {
+        return [];
+    }
+    const files = readdirSync(ARABIC_OVERLAY_DIR)
+        .filter((name) => name.endsWith(".md"))
+        .sort();
+    const overlays: ArabicOverlay[] = [];
+    for (const file of files) {
+        const id = file.slice(0, -".md".length);
+        const label = `ar/${file}`;
+        assertId(id, "arabic overlay", 0);
+        if (!knownArticleIds.has(id)) {
+            fail(`${label} has no matching English article "${id}"`);
+        }
+        const raw = readFileSync(path.join(ARABIC_OVERLAY_DIR, file), "utf8")
+            .replace(/^\uFEFF/, "")
+            .replace(/\r\n/g, "\n");
+        const match = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)([\s\S]*)$/.exec(raw);
+        if (!match) {
+            fail(`${label} must start with a --- frontmatter block containing "title:"`);
+            continue;
+        }
+        let title = "";
+        for (const line of match[1].split("\n")) {
+            const field = /^title:\s*(.*)$/.exec(line.trim());
+            if (field) {
+                title = field[1].trim();
+            }
+        }
+        if (
+            title.length >= 2 &&
+            ((title.startsWith('"') && title.endsWith('"')) || (title.startsWith("'") && title.endsWith("'")))
+        ) {
+            title = title.slice(1, -1).trim();
+        }
+        if (!title) {
+            fail(`${label} is missing its frontmatter "title:"`);
+        }
+        const body = match[2].trim();
+        if (!body) {
+            fail(`${label} has an empty body`);
+        }
+        overlays.push({ id, title, body, file: label });
+    }
+    return overlays;
+};
+
 const writeJson = (fileName: string, value: unknown): void => {
     writeFileSync(path.join(OUTPUT_DIR, fileName), `${JSON.stringify(value, null, 2)}\n`, "utf8");
 };
@@ -838,6 +905,43 @@ const main = (): void => {
         }
     }
 
+    // Arabic overlays: one Markdown file per translated article. Every English article appears in
+    // articles.ar.json; untranslated ones fall back to the English title/body so the Arabic reader
+    // never loses an article, a related link or a reading path.
+    const overlays = readArabicOverlays(articleIds);
+    const overlayById = new Map(overlays.map((overlay) => [overlay.id, overlay]));
+    const resolveArabicTitle = (articleId: string): string =>
+        overlayById.get(articleId)?.title ?? resolveArticleTitle(articleId);
+    for (const overlay of overlays) {
+        for (const link of extractLinks(overlay.body)) {
+            if (link.kind === "a" && !articleById.has(link.id)) {
+                fail(`${overlay.file} links to missing article "${link.id}"`);
+            }
+            if (link.kind === "c" && !cardIds.has(link.id)) {
+                fail(`${overlay.file} links to missing card "${link.id}"`);
+            }
+            if (link.kind === "s" && !situationIds.has(link.id)) {
+                fail(`${overlay.file} links to missing situation "${link.id}"`);
+            }
+            if (link.kind === "g" && !termSlugs.has(link.id)) {
+                fail(`${overlay.file} links to missing glossary term "${link.id}"`);
+            }
+        }
+    }
+    const arabicArticles: Article[] = articles.map((article) => {
+        const overlay = overlayById.get(article.id);
+        if (!overlay) {
+            return { ...article };
+        }
+        return {
+            ...article,
+            title: overlay.title,
+            body: overlay.body,
+            headings: parseHeadings(overlay.body),
+            plainText: stripMarkdownForPlainText(overlay.body, resolveArabicTitle),
+        };
+    });
+
     const errorCodes = parseErrorCodes(articleById.get("b13-01") ?? fail("missing article b13-01"), resolveArticleTitle);
     if (errorCodes.length !== 19) {
         fail(`expected 19 error codes in b13-01, found ${errorCodes.length}`);
@@ -860,16 +964,16 @@ const main = (): void => {
     };
 
     const expectedCounts: Record<keyof typeof counts, number> = {
-        books: 14,
-        articles: 137,
-        glossaryTerms: 154,
-        safeguardCards: 25,
-        safeguardChecklistItems: 111,
-        situations: 32,
+        books: 15,
+        articles: 147,
+        glossaryTerms: 166,
+        safeguardCards: 27,
+        safeguardChecklistItems: 123,
+        situations: 36,
         readingPaths: 8,
-        quickAnswers: 60,
+        quickAnswers: 73,
         dataBlocks: 3,
-        contextMapScreens: 32,
+        contextMapScreens: 33,
         errorCodes: 19,
         edgeCases: 140,
     };
@@ -889,11 +993,20 @@ const main = (): void => {
         generatedAt,
         counts,
         sourceSha256: createHash("sha256").update(source, "utf8").digest("hex"),
+        translations: {
+            ar: {
+                articles: overlays.length,
+                overlaySha256: createHash("sha256")
+                    .update(overlays.map((overlay) => `${overlay.id}\n${overlay.title}\n${overlay.body}`).join("\n\u0000\n"), "utf8")
+                    .digest("hex"),
+            },
+        },
     };
 
     mkdirSync(OUTPUT_DIR, { recursive: true });
     writeJson("books.json", books);
     writeJson("articles.en.json", articles);
+    writeJson("articles.ar.json", arabicArticles);
     writeJson("glossary.en.json", terms);
     writeJson("cards.en.json", cards);
     writeJson("playbook.en.json", situations);
@@ -911,6 +1024,7 @@ const main = (): void => {
             `version ${contentVersion}`,
             `${counts.books} books, ${counts.articles} articles, ${counts.glossaryTerms} terms`,
             `${counts.safeguardCards} cards, ${counts.situations} situations, ${counts.quickAnswers} quick answers`,
+            `${overlays.length}/${counts.articles} Arabic article overlays (others fall back to English)`,
             `output: ${path.relative(REPO_ROOT, OUTPUT_DIR)}`,
         ].join("\n"),
     );

@@ -7,7 +7,14 @@ import {
 } from "../api.ts";
 import { rustParityBadge, t, type Locale } from "../i18n.ts";
 
-export type CoverageTab = "workers" | "routes" | "transcripts" | "safeguards" | "bugs" | "parity";
+export type CoverageTab =
+  | "workers"
+  | "routes"
+  | "transcripts"
+  | "safeguards"
+  | "bugs"
+  | "evolution"
+  | "parity";
 
 export interface CoverageViewParams {
   catalog: UatCatalog;
@@ -54,6 +61,18 @@ function renderStepLinks(stepIds: string[]): string {
   </div>`;
 }
 
+function renderDataActionLinks(actionIds: string[]): string {
+  if (actionIds.length === 0) return `<span style="color: var(--text-muted);">—</span>`;
+  return `<div class="chip-row">
+    ${actionIds
+      .map(
+        (aid) =>
+          `<button class="btn btn-xs btn-ghost mono" data-action="open-data-action-modal" data-action-id="${esc(aid)}">${esc(aid)} ↗</button>`,
+      )
+      .join("")}
+  </div>`;
+}
+
 export function renderCoverageView(params: CoverageViewParams): string {
   const { catalog, progress, activeTab, searchQuery, portalFilter, locale } = params;
   const q = searchQuery.trim().toLowerCase();
@@ -64,6 +83,7 @@ export function renderCoverageView(params: CoverageViewParams): string {
     { id: "transcripts", label: t(locale, "tabTranscripts"), count: catalog.transcripts.length },
     { id: "safeguards", label: t(locale, "tabSafeguards"), count: catalog.safeguards.length },
     { id: "bugs", label: t(locale, "tabBugs"), count: catalog.knownBugs.length },
+    { id: "evolution", label: t(locale, "tabEvolution"), count: catalog.evolution.length },
     { id: "parity", label: t(locale, "tabRustParity"), count: catalog.rustDeviations.length },
   ];
 
@@ -206,7 +226,7 @@ export function renderCoverageView(params: CoverageViewParams): string {
             <th>ID</th>
             <th>Category</th>
             <th>Filename / Schema Code</th>
-            <th>Rust Parity</th>
+            <th>Deviation Status</th>
             <th>Run Status</th>
             <th>Description</th>
             <th>Story Steps</th>
@@ -325,6 +345,56 @@ export function renderCoverageView(params: CoverageViewParams): string {
         </tbody>
       </table>
     `;
+  } else if (activeTab === "evolution") {
+    const rows = catalog.evolution.filter((f) => {
+      if (!q) return true;
+      return (
+        f.id.toLowerCase().includes(q) ||
+        f.feature.toLowerCase().includes(q) ||
+        f.surfaces.some((s) => s.toLowerCase().includes(q)) ||
+        f.apis.some((a) => a.toLowerCase().includes(q)) ||
+        f.verification.toLowerCase().includes(q) ||
+        f.stepIds.some((id) => id.toLowerCase().includes(q))
+      );
+    });
+    tableHtml = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Evolution v2 Feature</th>
+            <th>Surfaces</th>
+            <th>APIs</th>
+            <th>Verification</th>
+            <th>Run Status</th>
+            <th>Story Steps</th>
+            <th>Data Lab</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            rows.length === 0
+              ? `<tr><td colspan="8" style="text-align: center; padding: 24px;">No matching Evolution features.</td></tr>`
+              : rows
+                  .map(
+                    (f) => `
+                  <tr>
+                    <td class="mono" style="font-weight: 700; color: var(--text);">${esc(f.id)}</td>
+                    <td style="font-weight: 600;">${esc(f.feature)}</td>
+                    <td>${f.surfaces.map((s) => `<div><span class="pill pill-muted">${esc(s)}</span></div>`).join("")}</td>
+                    <td class="mono" style="font-size: 11.5px;">${f.apis.map((a) => `<div>${esc(a)}</div>`).join("")}</td>
+                    <td class="mono" style="font-size: 11.5px;">${esc(f.verification)}</td>
+                    <td>${aggregateStepCoverageBadge(f.stepIds, progress)}</td>
+                    <td>${renderStepLinks(f.stepIds)}</td>
+                    <td>${renderDataActionLinks(f.dataActionIds)}</td>
+                  </tr>
+                `,
+                  )
+                  .join("")
+          }
+        </tbody>
+      </table>
+    `;
   } else {
     const rows = catalog.rustDeviations.filter((d) => {
       if (!q) return true;
@@ -343,14 +413,14 @@ export function renderCoverageView(params: CoverageViewParams): string {
             <th>Category</th>
             <th>Surface</th>
             <th>Run Status</th>
-            <th>Parity Detail</th>
+            <th>Deviation Detail</th>
             <th>Story Steps</th>
           </tr>
         </thead>
         <tbody>
           ${
             rows.length === 0
-              ? `<tr><td colspan="6" style="text-align: center; padding: 24px;">No matching Rust parity entries.</td></tr>`
+              ? `<tr><td colspan="6" style="text-align: center; padding: 24px;">No matching deviation entries.</td></tr>`
               : rows
                   .map(
                     (d) => `
@@ -377,7 +447,7 @@ export function renderCoverageView(params: CoverageViewParams): string {
         <div class="section-head">
           <div>
             <h2 class="section-title">🧭 ${esc(t(locale, "coverageTitle"))}</h2>
-            <p class="section-sub">Inspect every background worker, portal route, AI/report transcript, safeguard card, known bug, and Rust parity deviation mapped to live story steps.</p>
+            <p class="section-sub">Inspect every background worker, portal route, AI/report transcript, safeguard card, known bug, Evolution v2 feature, and accepted Rust deviation mapped to live story steps.</p>
           </div>
           <div style="min-width: 280px;">
             <input

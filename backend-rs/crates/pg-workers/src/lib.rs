@@ -45,6 +45,7 @@ pub mod monitor_checks;
 pub mod notices;
 pub mod outbox;
 pub mod platform_workers;
+pub mod policy_registry;
 pub mod poll;
 pub mod remaining_workers;
 pub mod runtime;
@@ -98,6 +99,11 @@ pub use outbox::{
     OutboxRegistry, OutboxRelayConfig, OutboxRelayCounters, OutboxRelayWorker, RouteDailyDelta,
     DEFAULT_KNOWN_TOPICS, DEFAULT_OUTBOX_MAX_ATTEMPTS, OUTBOX_UNKNOWN_TOPIC_ERROR,
 };
+pub use policy_registry::{
+    merge_holiday_sources, CalendarDayKind, JurisdictionRow, PolicyCache, PolicyRegistry,
+    PolicySource, ReportingCalendar, RetryPolicyRow, SlaPolicyRow, POLICY_CACHE_TTL,
+    RETRY_GATEWAY_INQUIRY, RETRY_INBOUND_INBOX, RETRY_MERCHANT_WEBHOOK, RETRY_OUTBOX_RELAY,
+};
 pub use poll::{compute_backoff_delay_seconds, PollConfig, PollPolicy, PollWorker};
 pub use remaining_workers::{
     create_remaining_workers, retention_days_from_setting, sanitize_error_message,
@@ -114,10 +120,12 @@ pub use remaining_workers::{
     RETENTION_SETTING_KEY, SLOT_HOLDING_STATUSES,
 };
 pub use runtime::{
-    LeaderLock, LocalLeaderLock, Worker, WorkerContext, WorkerError, WorkerHandle, WorkerOutcome,
-    WorkerRuntime, WorkerRuntimeConfig,
+    canonical_control_name, worker_control_names, LeaderLock, LocalLeaderLock, Worker,
+    WorkerContext, WorkerControlSnapshot, WorkerError, WorkerHandle, WorkerOutcome, WorkerRuntime,
+    WorkerRuntimeConfig, WORKER_CONTROL_ALIASES,
 };
 pub use webhook_fanout::{
     attempt_status_event, endpoint_subscribes, serialize_webhook_body, webhook_event_id,
-    webhook_event_type_of, MerchantWebhookFanout, WebhookCandidate, WEBHOOK_EVENT_TYPES,
+    webhook_event_type_of, MerchantWebhookFanout, WebhookCandidate, ATTEMPT_TOPICS, LINK_TOPICS,
+    MERCHANT_DOMAIN_EVENT_TYPES, WEBHOOK_EVENT_TYPES,
 };

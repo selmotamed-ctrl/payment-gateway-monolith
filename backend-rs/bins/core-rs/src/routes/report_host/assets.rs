@@ -1224,7 +1224,7 @@ fn asset_read_failed() -> ApiError {
 
 /// The bundle row's object pointer. A staff bundle is found by id first, then the merchant line is
 /// scoped by `merchant_id` (the TS `getAssetBuffer` reads both tables; the FK keeps them apart).
-async fn bundle_object_id(
+pub async fn bundle_object_id(
     state: &AppState,
     bundle_id: Uuid,
     merchant_id: Option<Uuid>,

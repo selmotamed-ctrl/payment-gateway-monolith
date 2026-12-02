@@ -3,59 +3,56 @@ id: core.object-storage
 title: Shared Object & Asset Storage Engine
 status: implemented
 confidence: high
-last_verified: 2026-11-25
-verified_against: working-tree
+last_verified: 2026-12-02
+verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-objstore/src/**
-  - backend-rs/bins/core-rs/src/routes/object_store.rs
-  - backend-rs/crates/pg-workers/src/**
-  - backend-rs/bins/core-rs/src/worker_ports/**
-  - backend-rs/crates/pg-report-engine/src/**
-  - backend-rs/crates/pg-compliance/src/**
-  - backend-rs/bins/object-storage-daemon-rs/src/**
+  - backend-rs/bins/object-storage-daemon-rs/src/main.rs
+  - backend-rs/bins/core-rs/src/routes/admin_extras/storage.rs
+  - backend-rs/bins/core-rs/src/routes/admin_extras/content.rs
+  - backend-rs/bins/core-rs/src/routes/admin_extras/writes.rs
+  - backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs
+  - backend-rs/bins/core-rs/src/routes/report_host/assets.rs
+  - backend-rs/crates/pg-workers/src/platform_workers/object_storage.rs
+  - backend-rs/crates/pg-workers/src/monitor_checks.rs
+  - backend-rs/bins/core-rs/src/worker_runtime.rs
+  - backend-rs/bins/backup-daemon-rs/src/object_storage.rs
+  - backend-rs/crates/pg-deploy-plan/src/object_storage.rs
   - backend-rs/bins/pgctl/src/**
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/bins/backup-daemon-rs/src/**
-  - backend-rs/bins/admin-edge/src/**
   - admin-front/src/pages/system/object-storage/index.tsx
 tests:
-  - backend-rs/bins/core-rs/tests/**
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-plan/tests/**
-  - backend-rs/bins/pgctl/src/**
-  - backend-rs/bins/object-storage-daemon-rs/src/**
-  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/crates/pg-objstore/**
+  - backend-rs/bins/object-storage-daemon-rs/src/main.rs
+  - backend-rs/bins/core-rs/src/routes/admin_extras/tests.rs
+  - backend-rs/bins/core-rs/src/routes/merchant/object_storage.rs
+  - backend-rs/crates/pg-workers/src/platform_workers/object_storage.rs
+  - backend-rs/bins/backup-daemon-rs/tests/object_storage_manifest_test.rs
+  - backend-rs/crates/pg-deploy-plan/src/object_storage.rs
 design_sources:
   - design/02-storage-and-performance/enterprise_object_and_asset_storage_engine_plan_v6.md
 gaps:
-  - Backup parity/drill proof is covered with an in-memory repository; a live two-host parity drill is not automated in this tree (GAP-067).
-  - Backup artifacts (`BACKUP_ARTIFACTS`) are a policy namespace but the daemon keeps its own encrypted artifact repository; the namespace is reserved for future core-managed artifacts.
-  - Large uploads are still buffered in memory; a true streaming BlobStore is future work.
-- SERVER_PDF rendering is still client-side (Paged.js/Chrome); report assets are stored and served but not rendered server-side.
+  - The full-vault backup parity and drill against a live two-host deployment is a manual lab; the automated backup test uses an in-memory repository for the object-storage leg (GAP-067).
+  - `BACKUP_ARTIFACTS` is a policy namespace but the backup daemon keeps its own encrypted artifact repository; the namespace is reserved for future core-managed artifacts.
+  - Large uploads are buffered in memory (route-capped); a true streaming blob store is future work.
+  - `SERVER_PDF` rendering remains client-side (Paged.js/Chrome); report assets are stored and served, not rendered server-side.
+  - Pre-v36 report asset bundles in a local directory are not readable by the Rust host; the shared vault is required.
 ---
 
 # Shared Object & Asset Storage Engine
 
 ## 1. Purpose and scope
 
-The engine is the single encrypted storage plane for every uploaded or generated
-file in the platform. It replaces asset `bytea`/base64 columns and local-disk
-writes with:
+The engine is the single encrypted storage plane for every uploaded or generated file in the platform. It replaces asset `bytea`/base64 columns and local-disk writes with:
 
-- a shared, network-accessible vault (`deploy/object-storage-daemon`) used by
-  every `core-back` node and the backup daemon;
-- a PostgreSQL control plane (`storage_objects`, `storage_object_locks`,
-  `storage_object_access_logs`) with append-only/guard triggers;
-- a host-agnostic SDK (`core-back/lib/objectStorageSdk/**`) used by all domain
-  call sites.
+- a shared, network-accessible vault (`object-storage-daemon-rs`) used by every `core-rs` node and the backup daemon;
+- a PostgreSQL control plane (`storage_objects`, `storage_object_locks`, `storage_object_access_logs`) with append-only/guard triggers;
+- a host-agnostic SDK (`crates/pg-objstore`) used by all domain call sites.
 
-The engine does not own PostgreSQL backups (see `core.backup`) or the API
-authority model (`core.api`); it enforces the authority recorded on each object
-as defence in depth.
+The engine does not own PostgreSQL backups (see `core.backup`) or the API authority model (`core.api`); it enforces the authority recorded on each object as defence in depth.
 
-## 2. Database control plane (schema version 37)
+## 2. Database control plane (inside schema 48)
 
-Migration `20261112000000_v36_enterprise_object_storage_engine` adds the v36 control plane; `20261113090000_storage_engine_hardening` adds GC claims, access-log append-only, authorization immutability and the performance indexes. Together they provide:
+Migration `20261112000000_v36_enterprise_object_storage_engine` adds the v36 control plane; `20261113090000_storage_engine_hardening` adds GC claims, access-log append-only, authorization immutability and indexes. Both are inside the current schema 48. They provide:
 
 | Table | Notes |
 | :--- | :--- |
@@ -65,33 +62,19 @@ Migration `20261112000000_v36_enterprise_object_storage_engine` adds the v36 con
 | `report_asset_bundle_entries` | Per-file entries of Report Studio bundle archives. |
 | `dispute_attachments`, `aml_case_evidence` | Evidence links (FKs to disputes/merchants/AML cases). |
 
-Domain links: `kyb_documents.storage_object_id`,
-`reconciliation_runs.storage_object_id` (replaces `file_content`),
-`regulatory_report_schemas.template_object_id`,
-`regulatory_report_outputs.storage_object_id`,
-`report_asset_bundles.storage_object_id`,
-`merchant_report_asset_bundles.storage_object_id`, `assets.storage_object_id`.
+Domain links: `kyb_documents.storage_object_id`, `reconciliation_runs.storage_object_id` (replaces `file_content`), `regulatory_report_schemas.template_object_id`, `regulatory_report_outputs.storage_object_id`, `report_asset_bundles.storage_object_id`, `merchant_report_asset_bundles.storage_object_id`, `assets.storage_object_id`.
 
-All new FKs are `ON DELETE RESTRICT ON UPDATE CASCADE`; timestamps are
-`TIMESTAMPTZ(3)` to match the repo convention.
+All new FKs are `ON DELETE RESTRICT ON UPDATE CASCADE`; timestamps are `TIMESTAMPTZ(3)`.
 
 ### Guard triggers (no GUC backdoors)
 
-`storage_objects_guard_trg` forbids `DELETE` (`STORAGE_OBJECT_DELETE_FORBIDDEN`,
-23503), mutating cryptographic identity (`STORAGE_OBJECT_IMMUTABLE_FIELD`,
-23514), shortening `retain_until` (`STORAGE_OBJECT_RETENTION_SHORTEN_FORBIDDEN`,
-23514), and `PURGED`/`QUARANTINE_REJECTED` while a legal hold is active, an
-active lock exists, or (for `PURGED`) `retain_until` is in the future
-(`STORAGE_OBJECT_LEGAL_HOLD_ACTIVE`, `STORAGE_OBJECT_LOCKED`,
-`STORAGE_OBJECT_RETENTION_ACTIVE`).
+`storage_objects_guard_trg` forbids `DELETE` (`STORAGE_OBJECT_DELETE_FORBIDDEN`, 23503), mutating cryptographic identity (`STORAGE_OBJECT_IMMUTABLE_FIELD`, 23514), shortening `retain_until` (`STORAGE_OBJECT_RETENTION_SHORTEN_FORBIDDEN`, 23514), and `PURGED`/`QUARANTINE_REJECTED` while a legal hold is active, an active lock exists, or (for `PURGED`) `retain_until` is in the future (`STORAGE_OBJECT_LEGAL_HOLD_ACTIVE`, `STORAGE_OBJECT_LOCKED`, `STORAGE_OBJECT_RETENTION_ACTIVE`).
 
-`storage_object_locks_guard_trg` forbids `DELETE` and mutation of
-`id/object_id/holder_type/holder_id`; lock release is an `UPDATE` of
-`released_at`.
+`storage_object_locks_guard_trg` forbids `DELETE` and mutation of `id/object_id/holder_type/holder_id`; lock release is an `UPDATE` of `released_at`. Together with the legal-hold transition this gives WORM-style row behaviour: the only legal mutations are lifecycle status, retention extension, locks and audit logs.
 
 ## 3. Data plane: `pgos1`
 
-One object is one immutable file:
+`pg-objstore::pgos1` stores one object as one immutable file:
 `{namespace}/{tenant-or-shared}/{yyyy}/{mm}/{objectId}.v1.enc`.
 
 ```
@@ -99,205 +82,118 @@ One object is one immutable file:
 frame = uint32be(plaintextLength) | AES-256-GCM ciphertext | 16-byte tag
 ```
 
-- Per-object random 32-byte DEK wrapped by a KEK with
-  `AAD = "dek:{objectId}:v{version}"`.
-- Chunk nonce `streamNoncePrefix(7) | uint32be(index) | finalFlag`;
-  chunk AAD `objectId(16) | uint32be(index) | finalFlag`.
-- Tampering, truncation, reordering, cross-object swaps, size/count/SHA-256
-  mismatches and missing blobs raise `STORAGE_INTEGRITY_CORRUPTED`.
+- Per-object random 32-byte DEK wrapped by a KEK with `AAD = "dek:{objectId}:v{version}"`.
+- Chunk nonce `streamNoncePrefix(7) | uint32be(index) | finalFlag`; chunk AAD `objectId(16) | uint32be(index) | finalFlag`.
+- Tampering, truncation, reordering, cross-object swaps, size/count/SHA-256 mismatches and missing blobs raise `STORAGE_INTEGRITY_CORRUPTED`.
 - Default chunk size 64 KiB; the reader caps a frame at 16 MiB.
+- `OBJECT_STORAGE_KEK_KEYRING` is `v1:<64hex>,v2:<64hex>,...`; `OBJECT_STORAGE_ACTIVE_KEK_VERSION` selects the write key. Old versions stay readable so a rewrap can migrate objects. This keyring is specific to `pgos1` and is independent of the Vault v1/v2 used for column secrets (including the KYB enrichment); the backup daemon escrows the keyring as a separate encrypted artifact.
+
+The daemon filesystem store (`FsBlobStore`, `pg-objstore::blob_store`) is byte-compatible with the historical TypeScript store: HOT/COLD/QUARANTINE directories, a `tmp/<uuid>.part` write with fsync then rename, mode 0640 and the same `.trash/YYYY-MM-DD/` layout. The core and backup daemon use `RemoteMtlsBlobStore` over the daemon's mTLS API.
 
 ## 4. Lifecycle and policies
 
-`NAMESPACE_POLICIES` in `types.ts` defines bucket, MIME allow-list, max size,
-async AV, default retention, required authority and confidentiality tier for
-KYB, reconciliation, regulatory, Report Studio, merchant statements, dispute,
-AML, brand assets and backup artifacts.
+`NAMESPACE_POLICIES` in `pg-objstore::sdk` defines nine namespaces:
 
-`stageUpload` (no DB transaction) inserts `STAGING`, encrypts and writes to the
-`BlobStore`. `bind` (inside a caller transaction) upserts the lock and either
-promotes immediately or moves to `QUARANTINE_PENDING_AV`. Promotion stamps
-`retain_until` as the maximum of the policy retention, the existing retention
-and every lock's `retention_floor_until`. Releasing the last lock stamps
-`gc_eligible_at = GREATEST(retain_until, NOW() + grace)`. `runGcBatch` moves
-eligible blobs to `.trash/YYYY-MM-DD/` and marks them `PURGED`; trash is purged
-after `OBJECT_STORAGE_TRASH_RETENTION_DAYS`.
+| Namespace | Bucket | Max size | Retention (days) | Authority | AV |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| `KYB_DOCUMENTS` | HOT | 25 MiB | 2,555 | `kyb:read` | yes |
+| `RECON_STATEMENTS` | HOT | 100 MiB | 2,555 | `reconciliation:read` | no |
+| `REGULATORY_REPORTS` | HOT | 100 MiB | 3,650 | `compliance:reports:read` | no |
+| `REPORT_STUDIO_ASSETS` | HOT | 10 MiB | 1,825 | `reports.studio.read` | no |
+| `MERCHANT_STATEMENTS` | HOT | 50 MiB | 2,555 | `reports:read` | no |
+| `DISPUTE_EVIDENCE` | HOT | 25 MiB | 2,555 | `disputes:read` | yes |
+| `AML_CASE_ATTACHMENTS` | HOT | 50 MiB | 3,650 | `compliance:aml:read` | yes |
+| `SYSTEM_BRAND_ASSETS` | HOT | 5 MiB | 365 | `system:assets:read` | no |
+| `BACKUP_ARTIFACTS` | COLD | 1 GiB | 90 | `system:storage:admin` | no |
 
-SVG uploads are sanitised (script/event handlers/foreignObject/javascript/data
-HTML/iframes/embedded objects/external hrefs -> `STORAGE_SVG_UNSAFE`).
-Executable headers are refused at sniff time.
+Each policy also declares the MIME allow-list, confidentiality tier and accepted authority set (some namespaces accept more than one read authority, e.g. `kyb:read` or `compliance:read`).
 
-## 5. SDK
+`stage_upload` (no DB transaction) inserts `STAGING`, encrypts and writes to the `BlobStore`. `bind` (inside a caller transaction) upserts the lock and either promotes immediately or moves to `QUARANTINE_PENDING_AV`. Promotion stamps `retain_until` as the maximum of the policy retention, the existing retention and every lock's `retention_floor_until`. Releasing the last lock stamps `gc_eligible_at = GREATEST(retain_until, NOW() + grace)`. `run_gc_batch` moves eligible blobs to `.trash/YYYY-MM-DD/` and marks them `PURGED`; trash is purged after `OBJECT_STORAGE_TRASH_RETENTION_DAYS` (default 7).
 
-Files: `types.ts`, `sniff.ts`, `crypto.ts`, `blobStore.ts`,
-`holderRegistry.ts`, `index.ts`, `runtime.ts`.
+SVG uploads are sanitised (script/event handlers/foreignObject/javascript/data HTML/iframes/embedded objects/external hrefs → `STORAGE_SVG_UNSAFE`). Executable headers are refused at sniff time.
 
-`BlobStore` has two drivers: `FsBlobStore` (daemon/local test) and
-`RemoteMtlsBlobStore` (all core nodes and the backup daemon). The daemon and
-backup-daemon keep byte-identical copies under `src/shared/blobStore.ts`; the
-deploy test asserts they match the canonical core file.
+## 5. SDK and call sites
 
-`createObjectStorageSdk` exposes:
+`pg-objstore` files: `lib.rs`, `sdk.rs`, `pgos1.rs`, `blob_store.rs`, `remote.rs`, `sniff.rs`. Route-level orchestration is in `core-rs` (`admin_extras/storage.rs`, `content.rs`, `writes.rs`, `merchant/object_storage.rs`, `report_host/assets.rs`).
 
-- `routeClient`: `stageUpload`, `bind`, `promote`, `release`, `discardStaged`,
-  `withStagedUpload`, `readAuthorized`, `placeLegalHold`, `liftLegalHold`.
-- `workerClient`: `stageSystemGenerated`, `readInternal`, `readForScan`,
-  `applyScanVerdict`, `runGcBatch`, `runBlobSweep`,
-  `runIntegrityScrubBatch`, `runLockReconcile`, `runRewrapBatch`,
-  `exportManifest`.
+The SDK exposes lifecycle/decision helpers:
 
-`readAuthorized` checks ACTIVE status, the holder lock (when `holderContext` is
-supplied), the merchant tenant and the namespace's accepted authority set, and
-writes a `storage_object_access_logs` row for every outcome when the database is
-reachable. A namespace can accept more than one real role authority (for example
-`kyb:read` or `compliance:read`; `dispute:read`, `disputes:read` or
-`dispute:respond`); the stored `requiredAuthority` remains the canonical audit
-value. `createBlobStore` refuses to fall back to local disk in
-production or when `CLUSTER_CORE_NODE_COUNT > 1`
-(`OBJECT_STORAGE_DAEMON_URL_REQUIRED`).
+- `build_storage_key`, `validate_stage`, `retention_until`, `gc_eligible_after_release`, `gc_decision`, `orphan_sweep_allowed`;
+- `pgos1` seal/open/chunk crypto and keyring parsing;
+- `detect_mime`/sniff and SVG/executable rejection;
+- `RemoteMtlsBlobStore` with TLS 1.3, CA/client certificate and a bounded response.
+
+`read_authorized` checks ACTIVE status, the holder lock (when a holder context is supplied), the merchant tenant and the namespace's accepted authority set, and writes a `storage_object_access_logs` row for every outcome when the database is reachable. A namespace can accept more than one real role authority; the stored `requiredAuthority` remains the canonical audit value. `create_blob_store` never falls back to local disk in production or when `CLUSTER_CORE_NODE_COUNT > 1`; without a daemon it returns `UnavailableBlobStore` and every storage operation fails closed with `503 STORAGE_UNAVAILABLE`.
 
 ## 6. Domain call sites
 
-- KYB upload/download and the join-request flow use `KYB_DOCUMENTS`; the
-  `KybScanWorker` applies the scanner verdict to both the document and the
-  storage object.
-- Reconciliation upload stages `RECON_STATEMENTS` before the DB transaction and
-  binds `RECON_RUN`; the parse worker reads the vault object.
-- Regulatory templates/outputs use `REGULATORY_REPORTS`; output generation
-  stages and binds `REG_REPORT_OUTPUT`, replacing/superseding rows releases the
-  old lock.
-- Report Studio bundles become one `application/zip` `REPORT_STUDIO_ASSETS`
-  object; rendering extracts files in memory.
-- Catalog assets upload to `SYSTEM_BRAND_ASSETS` with a `CATALOG_ASSET` lock;
-  assigning a rail logo adds a `RAIL_LOGO` lock (shared multi-record lock).
-- Dispute and AML evidence use `DISPUTE_EVIDENCE`/`AML_CASE_ATTACHMENTS` and
-  wait for AV (`QUARANTINE_PENDING_AV`).
-- The synthetic seeder stages preview KYB PDFs and reconciliation statements and
-  binds them.
-- Dispute and AML evidence have raw-body upload routes, list/content/delete
-  routes and admin/merchant portal sections. Reconciliation runs expose the
-  original statement for download. Brand assets have an authenticated preview,
-  5 MiB upload limit and a guarded delete/archive path.
+- KYB upload/download and the join-request flow use `KYB_DOCUMENTS`; the KYB scan worker applies the scanner verdict to both the document and the storage object.
+- Reconciliation upload stages `RECON_STATEMENTS` before the DB transaction and binds `RECON_RUN`; the parse worker reads the vault object.
+- Regulatory templates/outputs use `REGULATORY_REPORTS`; output generation stages and binds `REG_REPORT_OUTPUT`, replacing/superseding rows releases the old lock.
+- Report Studio bundles become one `application/zip` `REPORT_STUDIO_ASSETS` object; rendering extracts files in memory. A merchant developer download mints an HMAC-signed asset URL scoped to the owned bundle.
+- Catalog assets upload to `SYSTEM_BRAND_ASSETS` with a `CATALOG_ASSET` lock; assigning a rail logo adds a `RAIL_LOGO` lock (shared multi-record lock).
+- Dispute and AML evidence use `DISPUTE_EVIDENCE`/`AML_CASE_ATTACHMENTS` and wait for AV (`QUARANTINE_PENDING_AV`).
+- The synthetic seeder stages KYB preview PDFs and reconciliation statements and binds them.
+- Dispute and AML evidence have raw-body upload routes, list/content/delete routes and admin/merchant portal sections. Reconciliation runs expose the original statement for download. Brand assets have an authenticated preview, a 5 MiB upload limit and a guarded delete/archive path.
 
 ## 7. Workers and monitoring
 
-`ObjectStorageMaintenanceWorker` (enabled by `WORKER_OBJECT_STORAGE_ENABLED`,
-interval/batch env) is a cluster singleton. It runs the generic AV fallback
-(EICAR + active content, not KYB), staging/expired/abandoned GC, integrity scrub,
-lock reconcile, periodic blob sweep and KEK rewrap. A single leader avoids two
-nodes scanning the same quarantine row and avoids every node walking the vault.
+`ObjectStorageMaintenanceWorker` (`pg-workers::platform_workers::object_storage`, enabled by `WORKER_OBJECT_STORAGE_ENABLED`, interval/batch env) is a cluster singleton. It runs the generic AV fallback (EICAR + active content, not KYB), staging/expired/abandoned GC, integrity scrub, lock reconcile, periodic blob sweep and KEK rewrap. A single leader avoids two nodes scanning the same quarantine row and avoids every node walking the vault. Like every worker it is subject to `worker_controls` (enabled/interval/batch/concurrency/dry-run), so an operator can pause or batch it without a restart.
 
-**Shared-vault orphan-sweep guard.** The singleton is per control-plane
-database. The orphan-blob sweep lists every file in the vault and compares it
-with `storage_objects` in **its own** database, so it is only safe when that
-database is the sole owner of the vault. The Sandbox plane has a separate
-`payment_gateway_sandbox` control plane but shares the vault; its sweep would
-move every Live blob to `.trash` (and the Live sweep would move the Sandbox
-blobs). When `SANDBOX_ENABLED=true` the deploy emits
-`OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` in both core environments, and the
-Sandbox plane always skips the orphan sweep through `EXECUTION_PLANE=SANDBOX`.
-The SDK's `orphanBlobSweepAllowed()` is the single enforcement point, including
-the admin maintenance `sweep`. Per-row GC, integrity scrub (which resets
-`scrub_error_count` on success), lock reconcile, KEK rewrap and trash retention
-stay enabled; only the destructive orphan trashing is suppressed. The sweep is
-safe again when one control-plane database is the only owner of the vault.
+**Shared-vault orphan-sweep guard.** The singleton is per control-plane database. The orphan-blob sweep lists every file in the vault and compares it with `storage_objects` in **its own** database, so it is only safe when that database is the sole owner of the vault. The Sandbox plane has a separate `payment_gateway_sandbox` control plane but shares the vault; its sweep would move every Live blob to `.trash` (and the Live sweep would move the Sandbox blobs). When `SANDBOX_ENABLED=true` the deploy emits `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` in both core environments, and the Sandbox plane always skips the orphan sweep through `EXECUTION_PLANE=SANDBOX`. `orphan_sweep_allowed()` is the single enforcement point, including the admin maintenance `sweep`. Per-row GC, integrity scrub (which resets `scrub_error_count` on success), lock reconcile, KEK rewrap and trash retention stay enabled; only the destructive orphan trashing is suppressed.
 
-`createObjectStorageMonitorCheck` (`object_storage`) raises keyed findings for
-an unreachable vault (P1), scrub errors (P1) and quarantine uploads older than
-30 minutes (P2).
+`ObjectStorageCheck` (`pg-workers::monitor_checks`, id `object_storage`) raises keyed findings for an unreachable vault (P1), scrub errors (P1) and quarantine uploads older than 30 minutes (P2). These become type-aware `PLATFORM_MONITOR` operator cases.
 
 ## 8. Backup integration
 
-The backup daemon copies new HOT/COLD `.v1.enc` files into
-`object-blobs/{bucket}/{storageKey}` in the artifact repository, verifies every
-ACTIVE row has its blob (`OBJECT_STORAGE_BACKUP_PARITY_ERROR`), writes an
-`object-storage/active-manifest.json` snapshot of the ACTIVE set (ids, bucket,
-storage key, SHA-256, size), writes the KEK keyring as an AES-256-GCM escrow
-(`object-storage/kek-escrow.enc`) under the backup master key, and in the
-restore drill compares the full restored ACTIVE set with that manifest (missing,
-extra and changed rows fail), then samples up to `OBJECT_STORAGE_DRILL_SAMPLE`
-ACTIVE rows and decrypts them with the escrowed keyring to compare the SHA-256.
+The backup daemon (`backup-daemon-rs::object_storage`) copies new HOT/COLD `.v1.enc` files into `object-blobs/{bucket}/{storageKey}` in its artifact repository, verifies every ACTIVE row has its blob (`OBJECT_STORAGE_BACKUP_PARITY_ERROR`), writes an `object-storage/active-manifest.json` snapshot of the ACTIVE set (ids, bucket, storage key, SHA-256, size), writes the KEK keyring as an AES-256-GCM escrow (`object-storage/kek-escrow.enc`) under the backup master key, and in the restore drill compares the full restored ACTIVE set with that manifest (missing, extra and changed rows fail), then samples up to `OBJECT_STORAGE_DRILL_SAMPLE` ACTIVE rows and decrypts them with the escrowed keyring to compare the SHA-256.
+
+The backup engine's `ArtifactRepository` is tiered (local → S3 → SSH) and the object blobs ride the same repository. The `BACKUP_ARTIFACTS` core namespace remains reserved; backup artifacts are not registered in the core control plane.
 
 ## 9. Deploy and operations
 
-- `OBJECT_STORAGE_NODE` is mandatory for >1 core node or a backup host on
-  another host; validation fails with `MULTI_NODE_SHARED_STORAGE_REQUIRED`.
-- `deploy/provisioners/objectStorageProvisioner.ts` creates the `pgobjstore`
-  user, vault directories, environment file and `pg-object-storage-daemon`
-  unit; `deployObjectStorageDaemon` syncs and starts the daemon.
-- PKI mints `object-storage-daemon.crt` (SANs: storage private IP, 127.0.0.1,
-  `object-storage-daemon.internal`) and `object-storage-client.crt`.
-- `hostPlanner.objectStorageCoreEnv()` emits
-  `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` when `SANDBOX_ENABLED=true`; the
-  core env default is `true` for a single-plane owner. The admin maintenance
-  `sweep` job honours the same guard and still purges expired trash folders.
+- `OBJECT_STORAGE_NODE` is mandatory for >1 core node or a backup host on another host; validation fails with `MULTI_NODE_SHARED_STORAGE_REQUIRED`.
+- `pg-deploy-plan::object_storage` renders the `pgobjstore` user, `/var/lib/pg-object-storage/` vault directories, the environment file and the `pg-object-storage-daemon` unit; `pgctl` uploads the binary, credentials, PKI leaves and firewall rules. The KEK keyring travels as a `LoadCredential` and is never written to the daemon host config.
+- PKI mints `object-storage-daemon.crt` (SANs: storage private IP, 127.0.0.1, `object-storage-daemon.internal`) and `object-storage-client.crt`.
+- `hostPlanner.objectStorageCoreEnv()` emits `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` when `SANDBOX_ENABLED=true`; the core env default is `true` for a single-plane owner.
 - Firewall opens 4095 only to core and backup private IPs.
-- Health probes run `systemctl is-active` on the storage host and
-  `/v1/health` over mTLS from every core host and the backup host.
-- The daemon terminates mTLS on a `node:tls` front (Bun 1.4's `node:https` request socket does not expose
-  `getPeerCertificate()`), validates the client certificate and its CN against
-  `OBJECT_STORAGE_ALLOWED_CLIENT_CNS`, and only then bridges the decrypted stream to the inner HTTP listener.
-  A rejected certificate receives a raw 403 before any HTTP parsing.
-- Admin API: `GET /object-storage/summary`, filtered/sorted/paginated objects,
-  detail, filtered access logs, place-hold and request-lift, and maintenance
-  jobs. The admin portal route `/system/object-storage` (Operations navigation)
-  renders four tabs: health, object explorer, quarantine and access audit, with
-  a full detail drawer, legal-hold approval flow and confirmation/result for
-  maintenance jobs.
+- Health probes run `systemctl is-active` on the storage host and `/v1/health` over mTLS from every core host and the backup host.
+- The daemon terminates mTLS in ntex/rustls, validates the client certificate against the CA and its CN **or DNS SAN** against `OBJECT_STORAGE_ALLOWED_CLIENT_CNS`, and only then bridges the decrypted stream to the inner HTTP listener. A rejected certificate receives a raw 403 before any HTTP parsing.
+- The daemon CLI has an `fsck` mode that reads every object and reports count/bytes/unreadable.
+- Admin API (7 routes): `GET /object-storage/summary`, filtered/sorted/paginated objects, detail, filtered access logs (all under `system:storage:read|admin|legal-hold`), `POST/DELETE /object-storage/objects/:id/legal-hold` (`system:storage:legal-hold`) and `POST /object-storage/maintenance/:job` (`system:storage:admin`). The admin portal route `/system/object-storage` (Operations navigation) renders health, object explorer, quarantine and access audit tabs, a detail drawer, the legal-hold approval flow and maintenance/result views.
 
 ## 10. Tests
 
-`core-back/test/objectStorageEngine.test.ts` covers T01–T20 plus T23–T28 end to
-end against live PostgreSQL (round-trip, chunk tamper/truncation/reorder,
-cross-object swap, rollback cleanup, trigger guards, multi-holder ref counting,
-retention-once, no-lock activation, legal hold, quarantine/no-retention,
-infected verdict, SVG/executable rejection, tenant/authority denial logs, KEK
-rewrap, GC/claim/trash, abandoned quarantine, access-log append-only, lock
-reconciler, two-node shared daemon) plus DB-free envelope/sniff tests.
-
-`deploy/test/objectStorageDeploy.test.ts` covers T21 (topology derivation, core
-env, PKI, firewall, multi-node guard/provisioner refusal, shared-copy drift) and
-T22 (incremental blob sync, parity failure, KEK escrow and drill decryption).
-`deploy/object-storage-daemon/test/server.test.ts` covers the daemon HTTP
-surface and path-traversal refusal.
+- `crates/pg-objstore/**` — `pgos1` envelope round-trip, chunk tamper/truncation/reorder, cross-object swap, keyring parsing/rewrap, namespace policy, GC/retention decisions, sniff/SVG/executable rejection, remote mTLS client behaviour.
+- `bins/object-storage-daemon-rs/src/main.rs` — every `/v1/*` route (health, blobs, trash, purge-trash, list), traversal refusal, CN/SAN gate, `fsck`.
+- `bins/core-rs/src/routes/admin_extras/tests.rs`, `merchant/object_storage.rs` — route contracts, raw-body limits, authority/tenant denial, access-log writes.
+- `crates/pg-workers/src/platform_workers/object_storage.rs` — AV, GC claim, scrub, lock reconcile, rewrap, orphan-sweep guard.
+- `bins/backup-daemon-rs/tests/object_storage_manifest_test.rs` — incremental blob sync, parity failure, manifest, KEK escrow and drill decryption (in-memory repository).
+- `crates/pg-deploy-plan/src/object_storage.rs` — plan, credential/PKI/firewall/env rendering and the multi-node refusal.
 
 ## 11. Status and deviations
 
-Implemented end to end. Deviations recorded:
+Implemented end to end. Deviations:
 
-- Regulatory schema templates and outputs keep their nullable legacy encrypted
-  text columns as a fallback for rows created before v36; new writes use the
-  shared vault and all readers prefer `storageObjectId`/`templateObjectId`.
-- Report Studio bundles are stored as one encrypted ZIP object rather than one
-  row per file; `report_asset_bundle_entries` and the `REPORT_ASSET_ENTRY`
-  holder type are available for future per-file extraction.
-- Backup artifacts are not yet uploaded through the core SDK; the backup daemon
-  keeps its own established encrypted artifact repository.
+- Regulatory schema templates and outputs keep their nullable legacy encrypted text columns as a fallback for rows created before v36; new writes use the shared vault and all readers prefer `storageObjectId`/`templateObjectId`.
+- Report Studio bundles are stored as one encrypted ZIP object rather than one row per file; `report_asset_bundle_entries` and the `REPORT_ASSET_ENTRY` holder type are available for future per-file extraction.
+- Backup artifacts are not uploaded through the core SDK; the backup daemon keeps its own encrypted artifact repository.
+- Pre-v36 local-directory report assets are not readable; the vault is required.
 
+## 12. Hardening and accuracy notes
 
-## 12. 2026-11-13 hardening pass
+- Production core without `OBJECT_STORAGE_DAEMON_URL` stays bootable with an `UnavailableBlobStore`; every storage operation fails closed with `503 STORAGE_UNAVAILABLE` and no local-disk fallback.
+- Raw-body capture covers every binary storage route: assets (5 MiB), admin/merchant dispute attachments (25 MiB), AML evidence (50 MiB), reconciliation (100 MiB), KYB (25 MiB). Each route has a route-level budget.
+- Deploy certificate placement is per consumer: a co-located core/backup host never receives the object-storage server key, and a backup host receives `object-storage-client` in its certificate directory.
+- Fresh storage hosts install pinned Bun, create `pgobjstore`, then hand only the storage certificate files to it; storage paths are restricted to `/var/lib/pg-object-storage/`.
+- mTLS fails closed on partial TLS configuration and unreadable/missing CA, client certificate or key; production HTTP requires the explicit insecure opt-in.
+- `run_gc_batch` re-reads the candidate under a `SELECT ... FOR UPDATE` row lock, checks active locks, legal hold, retention and staging/GC eligibility again, and only then writes `gc_claim_token`. `bind` also locks the object row before checking the claim, so a lock cannot be inserted after the GC re-check and before the blob moves. `place_legal_hold` refuses `409 STORAGE_OBJECT_GC_IN_PROGRESS` when a claim is active. The blob moves to `.trash` before the row becomes `PURGED`; the trash sweep keeps it for seven days, so the row status and the physical trash window are separate concepts.
+- The shared-vault orphan sweep is disabled whenever the Sandbox plane shares the vault (section 7).
 
-- Production core without `OBJECT_STORAGE_DAEMON_URL` now stays bootable with an
-  `UnavailableBlobStore`; every storage operation fails closed with
-  `503 STORAGE_UNAVAILABLE` and no local-disk fallback.
-- Raw-body capture now covers every binary storage route: assets (5 MiB),
-  admin/merchant dispute attachments (25 MiB), AML evidence (50 MiB),
-  reconciliation (100 MiB), KYB (25 MiB). Each has a route-level budget.
-- Deploy certificate placement is per consumer: a co-located core/backup host
-  never receives the object-storage server key, and a backup host receives
-  `object-storage-client` in `BACKUP_DAEMON_CERT_DIR`.
-- Fresh storage hosts install pinned Bun, create `pgobjstore`, then hand only
-  the storage certificate files to it; storage paths are restricted to
-  `/var/lib/pg-object-storage/`.
-- mTLS fails closed on partial TLS configuration and unreadable/missing CA,
-  client certificate or key; production HTTP requires the explicit insecure
-  opt-in.
-- Regulatory output regeneration/supersede releases the old object lock;
-  report-asset bundles bind after the bundle row exists, record the merchant
-  owner for merchant bundles, and discard a content-addressed loser.
-- Added indexes for the object explorer and access-log filters, append-only
-  access logs, immutable authorization/tenant columns and schema version 37.
+## 13. Change history
 
-## Accuracy remediation: GC, locks and retention (2026-11-25)
-
-`runGcBatch` re-reads the candidate under a `SELECT ... FOR UPDATE` row lock, checks active locks, legal hold, retention and staging/GC eligibility again, and only then writes `gcClaimToken`. `bindInTx` also locks the object row before checking the claim, so a lock cannot be inserted after the GC re-check and before the blob moves. `placeLegalHold` locks the row and refuses `409 STORAGE_OBJECT_GC_IN_PROGRESS` when a claim is active. The blob still moves to `.trash` before the row becomes `PURGED`; the trash sweep keeps it for seven days, so the row status and the physical trash window are separate concepts. The Guide now documents both.
+- 2026-11-12 — v36 object and asset storage engine.
+- 2026-11-13 — Hardening pass: GC claims, access-log append-only, fail-closed storage, raw-body budgets, per-consumer certificates.
+- 2026-11-25 — GC lock/claim/legal-hold accuracy remediation.
+- 2026-11-16 — Shared-vault orphan sweep fixed after it trashed the other plane's blobs.
+- 2026-12-02 — Rewritten for the Rust implementation: `pg-objstore`, `object-storage-daemon-rs`, `pg-deploy-plan`, KEK keyring, worker controls, 7 admin routes and the backup manifest/escrow/drill. Retired the `core-back/lib/objectStorageSdk` and `deploy/object-storage-daemon` paths.

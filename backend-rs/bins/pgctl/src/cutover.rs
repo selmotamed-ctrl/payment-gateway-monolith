@@ -1,4 +1,10 @@
-//! D6 cutover: move traffic from the TypeScript core/edges to the Rust release.
+//! D6 cutover: move traffic from the TypeScript core/edges to the Rust release — **historical**.
+//!
+//! The cutover has been completed and the TypeScript stack retired; this module is kept so
+//! recorded cutover state stays readable and a historical cutover can be replayed behind
+//! `PGCTL_ALLOW_RETIRED_CUTOVER=1` (see `commands_cutover::retired_gate`). The TS-only parts
+//! (PM2 worker disable/restore, the TS route-table rollback) are not used by any Rust-to-Rust
+//! release path; those go through `pgctl deploy`/`pgctl rollback`.
 //!
 //! This module is the executable half of chapter 8 §6 ("Coexistence and cutover") and chapter 7
 //! §10/§12. It is deliberately split into four pure-ish layers so an operator can inspect every

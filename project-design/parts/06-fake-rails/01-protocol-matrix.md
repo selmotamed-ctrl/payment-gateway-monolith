@@ -3,53 +3,58 @@ id: fake-rails.protocol
 title: Fake Rails Protocol Matrix
 status: partial
 confidence: high
-last_verified: 2026-11-03
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-02
+verified_against: system-finalization-f1-f5
 code:
-  - backend-rs/bins/fake-rails-rs/src/**
+  - backend-rs/bins/fake-rails-rs/src/rails.rs
+  - backend-rs/bins/fake-rails-rs/src/chaos.rs
+  - backend-rs/bins/fake-rails-rs/src/money.rs
+  - backend-rs/bins/fake-rails-rs/src/webhook.rs
   - backend-rs/bins/core-rs/src/seed/**
 design_sources:
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-comprehensive-multi-rail-protocol-emulation-all-20-gateways-9-modes
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-1-complete-endpoint-protocol-map-in-fake-rails-back
   - design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md#4-2-interactive-browser-flows-redirect-embedded-mode-simulation
 tests:
-  - backend-rs/bins/fake-rails-rs/tests/**
+  - backend-rs/bins/fake-rails-rs/tests/http.rs
+  - backend-rs/bins/fake-rails-rs/src/rails.rs
+  - backend-rs/bins/fake-rails-rs/src/chaos.rs
 gaps:
-  - cbl_lypay and evo_pay seeded gateway codes do not match the fake route keys ly_pay and evopay.
-  - Only INITIATE, SUBMIT, VERIFY and REFUND are substantially emulated; six declarative phases have no rail implementation.
-  - Inbound authorization, signatures, idempotency conflicts and source-IP rules are not enforced.
-  - Statement routes are keyed to the fake descriptor codes and are not fetched by any core engine flow.
-  - No test drives every one of the twenty rail routes over HTTP.
+  - Inbound authorization, signatures, idempotency conflicts and source-IP rules are not enforced by the rail routes.
+  - Only `INITIATE`, `SUBMIT`, `VERIFY` and `REFUND` are substantially emulated; `CREDENTIAL_CHECK`, `PRE_INITIATE`, `VOID`, `CAPTURE` and `SETTLEMENT_FETCH` have no rail protocol implementation.
+  - `MANUAL` is in the core vocabulary but no descriptor uses it; `HYBRID` is a label over the generic async routes rather than a distinct protocol.
+  - Statement routes exist for 22 gateway codes but no core flow fetches them automatically; reconciliation remains an uploaded file.
+  - No test drives every one of the twenty rail routes over HTTP with the exact URL a seeded core gateway uses.
 ---
 
 # Fake Rails Protocol Matrix
 
 ## 1. Purpose and scope
 
-This part defines what the emulator actually speaks: the twenty rail descriptors, their aliases, collection modes, wire routes, amount handling, OTP generation, phase coverage and the places where the emulated protocol diverges from the gateway blueprints seeded into `core-back`.
+This part defines what the emulator actually speaks: the twenty rail descriptors, their aliases, collection modes, wire routes, amount handling, OTP generation, phase coverage and the places where the emulated protocol diverges from the gateway blueprints seeded into core.
 
-It does not repeat the backend process model (`fake-rails.backend`), the tester UI (`fake-rails.chaos`) or the seeding/SSRF wiring (`fake-rails.integration`).
+It does not repeat the backend process model (`fake-rails.backend`), the tester UI (`fake-rails.chaos`) or the seeding/deployment wiring (`fake-rails.integration`).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The historical design requires protocol-accurate emulation of all twenty gateways and all nine collection modes. The emulator should honour:
+The historical design requires protocol-accurate emulation of all twenty gateways and all nine collection modes, including:
 
-- The exact endpoint paths used by the seeded flow steps.
-- Content types: JSON, form-urlencoded, multipart/form-data and XML/SOAP.
-- Amount scales: integer dirhams for Moamalat, three-decimal strings for LYPay/NeomPay, two-decimal strings for most other rails.
-- Authentication shapes: Bearer, API key, Basic, OAuth token endpoint, mutual TLS and request signatures.
-- Inbound signature verification using the same canonicalisation recipes as the gateway.
-- Idempotency and duplicate-reference behaviour.
-- Hosted redirect and embedded widget flows, including success, decline, cancel, tampered return and dropped-webhook variants.
-- Settlement statement endpoints for every gateway.
+- the exact endpoint paths used by the seeded flow steps;
+- content types: JSON, form-urlencoded, multipart/form-data and XML/SOAP;
+- amount scales (integer dirhams for Moamalat, three-decimal strings for LYPay/NeomPay, two-decimal strings for most others);
+- authentication shapes (Bearer, API key, Basic, OAuth token endpoint, mutual TLS, request signatures);
+- inbound signature verification using the same canonicalisation recipes as the gateway;
+- idempotency and duplicate-reference behaviour;
+- hosted redirect/embedded widget flows with success, decline, cancel, tampered return and dropped-webhook variants;
+- settlement statement endpoints for every gateway.
 
-The intent is not merely to return success. It is to make `core-back` exercise its real URL compiler, transform pipeline, crypto profiles, status rules and reconciliation paths.
+The intent is not merely to return success. It is to make core exercise its real URL compiler, transform pipeline, crypto profiles, status rules and reconciliation paths.
 
 ## 3. As-built architecture
 
 ### 3.1 Descriptor catalogue
 
-`fake-rails-back/engine/chaos/DefaultRailScenarios.ts` defines `RAIL_DESCRIPTORS`, with twenty entries. `resolveRail(code)` matches the rail code, gateway code and every alias case-insensitively. `canonicalRailCode(code)` returns the rail code.
+`chaos.rs` defines `RAIL_DESCRIPTORS` with 20 entries. `resolve_rail(code)` matches the rail code, gateway code and every alias case-insensitively; `canonical_rail_code` returns the rail code.
 
 | Rail code | Gateway code | Name | Collection modes | Aliases | OTP length |
 | :--- | :--- | :--- | :--- | :--- | ---: |
@@ -74,247 +79,218 @@ The intent is not merely to return success. It is to make `core-back` exercise i
 | `evopay` | `evo_pay` | Evo Pay | `QR_DISPLAY`, `PUSH_APPROVAL` | `evopay`, `evo_pay` | 6 |
 | `neompay` | `neompay` | NeomPay | `HYBRID` | `neompay`, `neompay_wallet` | 6 |
 
+The `default_otp` field is informational; expected OTPs always come from `derive_otp()` or a static account OTP.
+
 ### 3.2 Route definition model
 
-`api/rails/types.ts` defines `RailRouteDefinition` with `gatewayCodes`, `method` (`GET` or `POST`), `path`, `phase` and `handler`. Router files export arrays:
+`rails.rs` defines `RailRoute { gateway_codes, method, path, phase, handler }`; `RAIL_ROUTES` concatenates the OTP-pull, embedded, QR/push, redirect, NeomPay and statement route groups per gateway code. `create_rails_router` (the dispatcher) resolves the gateway, matches method and path segment-by-segment (`:param` accepted) and then:
 
-- `otpPullRouter.ts` for Edfali, Sadad and MobiCash.
-- `embeddedRouter.ts` for Moamalat and MPGS.
-- `qrAndPushRouter.ts` for LYPay, OnePay, hybrid wallets, push wallets and Evo Pay.
-- `redirectRouter.ts` for T-LYNC, MyPay, DPay and Plutu.
-- `internalNeomPayRouter.ts` for NeomPay.
-- `statementRouter.ts` for the per-gateway statement route.
+1. resolves or creates a `fake_transactions` row;
+2. normalizes the amount/customer and evaluates chaos;
+3. binds/reserves a stateful account when the rail is in the account ledger;
+4. records a redacted step event and broadcasts `rail.request`;
+5. runs the handler and serializes the protocol response.
 
-`api/rails/index.ts` concatenates them into `RAIL_ROUTES`. `createRailsRouter()` resolves `:gatewayCode`, matches method and path segment by segment (`:param` and `*` accepted), creates or finds a transaction, evaluates chaos, records the event and sends the handler response.
+Two historical route-key mismatches are fixed: `cbl_lypay` and `evo_pay` routes accept both the seeded gateway code and the descriptor rail code, and `STATEMENT_CODE_SETS` includes both. A seeded `/rails/cbl_lypay/...` or `/rails/evo_pay/...` therefore resolves instead of answering `404 UNKNOWN_RAIL_ENDPOINT`.
 
 ### 3.3 Mode coverage
 
-| Collection mode | Emulated? | Actual evidence |
+| Collection mode | Emulated? | Evidence |
 | :--- | :--- | :--- |
-| `OTP_PULL` | Yes, partial | Edfali, Sadad, MobiCash, OnePay, DPay, Plutu, hybrid/push rails |
-| `REDIRECT` | Yes, partial | T-LYNC, MyPay, DPay, Plutu, Moamalat, MPGS hosted redirect |
-| `EMBEDDED` | Yes, partial | Moamalat and MPGS SDK plus `/hosted/widget-frame` |
-| `PUSH_APPROVAL` | Yes, generic | Push rails expose `/request`, `/confirm`, `/cancel`, `/status/:ref` |
-| `QR_DISPLAY` | Yes, generic | `asyncInitiate` returns `qr_code`/`qr_payload` |
-| `PAY_CODE` | Yes, generic | OnePay `/paycode`; `pay_code` uses the derived OTP |
-| `DEEP_LINK` | Yes, generic | Push rails return `deep_link` to the hosted redirect page |
-| `HYBRID` | Label only | Mode is advertised; routing is still a fixed set of generic routes |
-| `MANUAL` | No | No descriptor uses it and no route implements it |
-
-The descriptor catalogue contains eight of the nine modes. `MANUAL` exists in the core vocabulary but is not represented.
+| `OTP_PULL` | Yes (partial) | Edfali, Sadad, MobiCash, OnePay, DPay, Plutu, hybrid/push rails. |
+| `REDIRECT` | Yes (partial) | T-LYNC, MyPay, DPay, Plutu, Moamalat/MPGS hosted redirect. |
+| `EMBEDDED` | Yes (partial) | Moamalat/MPGS SDK + `/hosted/widget-frame`. |
+| `PUSH_APPROVAL` | Yes (generic) | Push rails expose `/request`, `/confirm`, `/cancel`, `/status/:ref`. |
+| `QR_DISPLAY` | Yes (generic) | `AsyncInitiate` returns `qr_code`/`qr_payload`. |
+| `PAY_CODE` | Yes (generic) | OnePay `/paycode`; `pay_code` uses the derived OTP. |
+| `DEEP_LINK` | Yes (generic) | Push rails return `deep_link` to the hosted page. |
+| `HYBRID` | Label only | Advertised; routing is the generic async route set. |
+| `MANUAL` | No | No descriptor uses it and no route implements it. |
 
 ### 3.4 Phase coverage
 
-The core design names ten declarative phases. The fake backend uses the five-value `FailPhase` union `INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK`, `REFUND` for chaos decisions, while routes carry the first four plus `REFUND`.
+The emulator's `FailPhase` union is `INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK`, `REFUND`. The core's declarative phase set is larger (it also has `CREDENTIAL_CHECK`, `PRE_INITIATE`, `CANCEL`, `VOID`, `CAPTURE`, `SETTLEMENT_FETCH`).
 
-| Declarative phase | Fake coverage | Notes |
+| Core phase | Fake coverage | Notes |
 | :--- | :--- | :--- |
-| `CREDENTIAL_CHECK` | Missing | No credential probe endpoint |
-| `PRE_INITIATE` | Missing | No pre-initiate route or validation |
-| `INITIATE` | Implemented | OTP, QR, push, redirect, token and payment creation |
-| `SUBMIT` | Implemented | OTP confirm, async confirm, wallet confirm |
-| `VERIFY` | Implemented | Inquiry, status, enquiry, receipt and ledger export |
-| `CANCEL` | Partial | Push wallets have `/cancel`; hosted UI has a cancel action; no generic engine cancel route |
-| `REFUND` | Partial | Moamalat, MPGS, T-LYNC, DPay and NeomPay only |
-| `VOID` | Missing | No void endpoint |
-| `CAPTURE` | Missing | No separate capture endpoint |
-| `SETTLEMENT_FETCH` | Missing | Statement GET exists but is not a core flow |
+| `CREDENTIAL_CHECK` | Missing | No credential probe endpoint. |
+| `PRE_INITIATE` | Missing | No pre-initiate route/validation. |
+| `INITIATE` | Implemented | OTP, QR, push, redirect, token and payment creation. |
+| `SUBMIT` | Implemented | OTP confirm, async confirm, wallet confirm; captures the account hold. |
+| `VERIFY` | Implemented | Inquiry/status/enquiry/receipt/ledger export. |
+| `CANCEL` | Partial | Push wallets have `/cancel`; hosted UI has a cancel action; no generic engine cancel route. |
+| `REFUND` | Partial | Moamalat, MPGS, T-LYNC, DPay and NeomPay (credits the account ledger). |
+| `VOID` | Missing | No void endpoint. |
+| `CAPTURE` | Missing as a phase | Capture is the account effect of a successful `SUBMIT`, not a separate wire call. |
+| `SETTLEMENT_FETCH` | Missing as a rail phase | A statement `GET` exists; no core flow consumes it. |
 
 ### 3.5 Per-gateway route map
 
-| Gateway code | Routes implemented in the emulator |
+| Gateway code(s) | Routes implemented in the emulator |
 | :--- | :--- |
 | `edfali` | `POST /verify`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
 | `sadad` | `POST /verify`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
 | `mobicash` | `POST /open`, `POST /confirm`, `POST /qr`, `GET /status/:ref`, `GET /statement` |
 | `moamalat` | `POST /FilterTransactions`, `POST /refund`, `POST /confirm`, `GET /statement` |
-| `ly_pay` | `POST /api/v1/auth/token`, `POST /api/v1/payments/funds-transfers`, `POST /api/v1/payments/funds-transfers/:uuid/confirm`, `GET /api/v1/payments/funds-transfers/enquiry`, `GET /statement` |
+| `ly_pay` / `cbl_lypay` | `POST /api/v1/auth/token`, `POST /api/v1/payments/funds-transfers`, `POST /api/v1/payments/funds-transfers/:uuid/confirm`, `GET /api/v1/payments/funds-transfers/enquiry`, `GET /statement` |
 | `onepay` | `POST /qr`, `POST /paycode`, `POST /verify`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
 | `tlync` | `POST /payment/create`, `POST /receipt/transaction`, `POST /refund`, `GET /statement` |
 | `mypay` | `POST /auth/token`, `POST /payment/create`, `GET /statement` |
 | `dpay` | `POST /sessions/open`, `POST /sessions/:id/verify`, `GET /sessions/:id`, `POST /refund`, `GET /statement` |
 | `plutu` | `POST /edfali/verify`, `POST /edfali/confirm`, `POST /sadad/verify`, `POST /sadad/confirm`, `POST /tlync/create`, `GET /statement` |
-| `yussor` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
-| `sahara` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
-| `masrefy` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
-| `hawelli` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
-| `gpay_libya` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
-| `numo_pay` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
-| `libyana` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
+| `yussor`, `sahara`, `masrefy` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
+| `hawelli`, `gpay_libya`, `numo_pay`, `libyana` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
 | `mpgs` | `POST /session`, `GET /order/:id`, `POST /order/:id/refund`, `POST /order/:id/confirm`, `GET /statement` |
-| `evopay` | `POST /Payment`, `GET /Payment/:id`, `GET /statement` |
+| `evopay` / `evo_pay` | `POST /Payment`, `GET /Payment/:id`, `GET /statement` |
 | `neompay` | `POST /payments/requests`, `POST /payments/:id/confirm`, `GET /payments/by-reference/:ref`, `POST /payments/:id/refund`, `GET /ledger-export`, `GET /statement` |
+
+The statement route is present for 22 gateway codes (`edfali`, `sadad`, `mobicash`, `moamalat`, `ly_pay`, `cbl_lypay`, `onepay`, `tlync`, `mypay`, `dpay`, `plutu`, `yussor`, `sahara`, `masrefy`, `hawelli`, `gpay_libya`, `numo_pay`, `libyana`, `mpgs`, `evopay`, `evo_pay`, `neompay`) and returns CSV or JSON from the last 1 000 transactions in the window. It is unauthenticated and offers no XLSX on this route.
 
 ### 3.6 Amount and customer handling
 
-`api/rails/common.ts` extracts references from a large recursive key list (`reference`, `merchant_reference`, `order_id`, `idempotency_key`, `ref`, and others), then from `idempotency-key` or `x-request-id`, then generates `FK-<timestamp>-<random>`. The descriptor `defaultOtp` field is never read; the expected OTP always comes from `deriveOtp()`.
+`money.rs` parses decimals into scaled integers and never uses floating point:
 
-`normalizeAmount()` implements:
+- `moamalat`: integer dirhams (`LYD × 1000`), wire string integer;
+- `ly_pay`/`cbl_lypay`/`neompay`: four-decimal LYD, scale 1000;
+- default: four-decimal LYD, scale 100.
 
-- `moamalat`: integer dirhams, `LYD * 1000`, wire string integer.
-- `ly_pay` and `neompay`: string decimal with four-decimal normalisation and scale `1000`.
-- Everything else: string decimal with four-decimal normalisation and scale `100`.
-
-`maskCustomer()` masks cards for Moamalat/MPGS, wallets for NeomPay and phones otherwise. `extractOtp()` accepts common OTP key names. `deriveOtp()` hashes the seeder token, rail code and reference and truncates to the descriptor length.
-
-`phaseForPath()` exists but the dispatcher uses the route's declared phase rather than inferring from the path.
+References are extracted from a long recursive key list (`reference`, `merchant_reference`, `order_id`, `invoice_no`, `merchantRef`, `idempotency_key`, `x-request-id`, …), then generated as `FK-<timestamp>-<random>`. `mask_customer` masks cards for Moamalat/MPGS, wallets for NeomPay and phones otherwise. `derive_otp(seeder_token, rail_code, reference, length)` is deterministic; `extract_otp` accepts the common OTP key names.
 
 ### 3.7 Wire shapes
 
-`successBase()` returns our reference, provider reference, transaction id, network reference, amount, currency and process id. `successResponse()` adds `status`, `success` and `ActionCode`. `failureBody()` adds a stable error code and action code.
+`successBase` returns our/provider/network reference, transaction id, amount, currency and process id. `successResponse` adds `status`, `success` and `ActionCode`; `failureBody` adds a stable error code and action code. The transaction environment is echoed as `env` and `environment` in success, awaiting and inquiry bodies, and is selected from the `x-pg-environment` header (preferred) or the body `env` field.
 
 Handlers return protocol-shaped payloads:
 
-- `otpInitiate`: `AWAITING_CUSTOMER`, `process_id`, OTP, expiry.
-- `otpConfirm`: `PAID` or retryable wrong OTP.
-- `asyncInitiate`: QR payload, deep link, push reference, pay code and expiry.
-- `redirectInitiate`: hosted `redirect_url`, return/cancel URLs and expiry.
-- `inquiry`: `PAID`, `FAILED` or `PENDING` with a nested `payment.status`.
-- `refund`: `REFUNDED` or `NOT_REFUNDABLE`.
-- `cancel`: `CANCELLED`.
+- `otpInitiate`: `AWAITING_CUSTOMER`, `process_id`, OTP, expiry;
+- `otpConfirm`: `PAID` or a retryable wrong-OTP failure;
+- `asyncInitiate`: QR payload, deep link, push reference, pay code and expiry;
+- `redirectInitiate`: hosted `redirect_url`, return/cancel URLs and expiry;
+- `inquiry`: `PAID`, `FAILED` or `PENDING` with a nested `payment.status`;
+- `refund`: `REFUNDED` or `NOT_REFUNDABLE`;
+- `cancel`: `CANCELLED`;
 - `tokenEndpoint`: fake Bearer token with gateway-dependent expiry.
 
-### 3.8 Actual route mismatches
+### 3.8 Default webhook URL
 
-Two gateway codes are seeded into `core-back` but are not the codes used by the route definitions:
-
-1. **`cbl_lypay`.** The blueprint seeds the gateway as `cbl_lypay` and the flow URL template as `{api}/api/v1/payments/funds-transfers`, where `{api}` becomes `FAKE_RAILS_PUBLIC_BASE_URL/rails/cbl_lypay`. The descriptor resolves `cbl_lypay` to gateway code `cbl_lypay`, but `qrAndPushRouter.ts` registers those paths under `gatewayCodes: ["ly_pay"]`. `matchRailRoute()` therefore returns no route and the request gets `404 UNKNOWN_RAIL_ENDPOINT`. Calling `/rails/ly_pay/...` works, but the seeded gateway never uses that URL.
-2. **`evo_pay`.** The blueprint seeds `evo_pay` with `POST /Payment` and `GET /Payment/:id`. The descriptor's gateway code is `evo_pay`, but the routes are registered under `gatewayCodes: ["evopay"]`. The seeded URL `/rails/evo_pay/Payment` therefore returns `404 UNKNOWN_RAIL_ENDPOINT`.
-
-The clean fix is to make route definitions use descriptor `gatewayCode` values, or make the dispatcher match `descriptor.railCode` as well as `descriptor.gatewayCode`. Until then, the four affected core flows cannot run against the emulator.
-
-A related mismatch exists in `statementRouter.ts`: `STATEMENT_GATEWAYS` lists `ly_pay` and `evopay`, not `cbl_lypay` and `evo_pay`, so those two seeded gateways also lack a statement route.
-
-### 3.9 Default webhook path bug
-
-`WebhookDispatcher.defaultUrlFor()` builds:
+`webhook.rs::default_url` now builds exactly:
 
 ```text
-${CORE_INBOUND_BASE_URL}/webhook/${gateway_code}/${env.toLowerCase()}/${gateway_code}-webhook
+{CORE_INBOUND_BASE_URL}/{gateway_code}/{env.lowercase}/{gateway_code}-webhook
 ```
 
-With the default base `http://127.0.0.1:4103/api/v1/inbound`, this becomes `/api/v1/inbound/webhook/...`. The actual checkout route is `POST /api/v1/inbound/:gateway/:env/:pathToken`. The literal `webhook` segment is interpreted as `:gateway`, so every default webhook is routed to the wrong handler/404 path.
+The old extra `/webhook/` segment is gone. The third segment is still hard-coded as `<gateway_code>-webhook`; `core-rs seed fake-rails` rewrites the first webhook confirmation channel per gateway to that token, so the default works after the seed pass. Per-transaction `webhook_url` (when supplied) wins and is allowlisted at accept and send time.
 
-The third segment is also hard-coded as `${gateway_code}-webhook`. Blueprint channel tokens are not uniformly that string: examples include `cbl-lypay-webhook` and `evo-pay-webhook`. `seedFakeRails.ts` rewrites the first webhook channel per gateway code to `${code}-webhook`, which masks the token problem only when that pass has run; it does not fix the extra path segment.
+### 3.9 Missing inbound verification
 
-### 3.10 Missing inbound signature verification
+The design says the emulator verifies gateway auth and crypto recipes. It does not:
 
-The design says the emulator verifies the gateway auth and crypto recipes. The implementation does not:
+- no rail route checks `Authorization`, `X-API-KEY`, `Basic`, `Secret-Key`, `X-Store-Token` or `X-Store-Id`;
+- no rail route verifies HMAC/RSA/SecureHash/timestamp tolerance/canonical string;
+- an existing reference is silently reused; no `422` duplicate-reference response exists;
+- no source-IP allowlist is applied to rail routes (the service-wide peer CIDR is checked before routing).
 
-- No route checks `Authorization`, `X-API-KEY`, `Basic`, `Secret-Key`, `X-Store-Token` or `X-Store-Id`.
-- No route verifies HMAC, RSA, `SecureHash`, timestamp tolerance or canonical string.
-- No idempotency conflict is refused; an existing reference is silently reused.
-- No source-IP allowlist is applied to rail routes.
-- No `422` duplicate-reference response exists.
+Only outbound webhook signing implements the six explicit profiles plus a generic fallback.
 
-Only the outbound webhook path computes signatures (`FakeCryptoSigner` plus six gateway profiles). Inbound verification is therefore a protocol-fidelity gap, not just a missing test.
+### 3.10 Auto-approval
 
-### 3.11 Dead auto-approve
+`autoApproveAsyncAfterSec` is now implemented: `automation.rs::run_auto_approval_tick` scans `AWAITING_ACTION`/`INITIATED` rows every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, captures the account hold, moves the row to `PAID`, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. The TypeScript dead field is therefore closed.
 
-`RailChaosScenarioConfig.autoApproveAsyncAfterSec` is defined, persisted, merged by `PUT /portal-api/scenarios/:railCode`, and returned to the UI. Nothing reads it. No timer, worker or request path schedules an automatic approval after the configured number of seconds. Async rails only settle when a caller hits `/confirm`, the hosted page approves, or the tester approves a transaction.
+### 3.11 Statement route and core fetch
 
-### 3.12 Statement route mismatch
-
-`GET /rails/:gateway/statement` is implemented for every descriptor code. It filters the last 1,000 transactions by gateway and date window and returns CSV or JSON. There is no auth and no XLSX on this route.
-
-`core-back` has no `SETTLEMENT_FETCH` engine flow. The seeded statement channels are inbound channel records with `pathToken = <code>-statement`; reconciliation is driven by uploaded files through the admin reconciliation route, not by fetching `/statement`. The emulator's statement endpoint is therefore a tester convenience, not part of the automated core lifecycle.
+`GET /rails/:gateway/statement` generates CSV/JSON for the tester. Core has a `SETTLEMENT_FETCH` flow phase (`pg-flow-engine`) and a staff inquiry route, but no seeded blueprint step uses it and no automated core flow calls `/statement`; reconciliation remains an uploaded statement. The fake statement endpoint is a tester convenience, not part of the automated lifecycle.
 
 ## 4. Contracts and invariants
 
-1. **Alias resolution is case-insensitive.** `cbl_lypay`, `ly_pay` and `lypay` all resolve to the same descriptor.
-2. **Route matching is exact after alias resolution.** Path segment count must match; `:param` matches one segment.
+1. **Alias resolution is case-insensitive.** `cbl_lypay`, `ly_pay` and `lypay` resolve to the same descriptor; likewise `evo_pay`/`evopay`.
+2. **Route matching is exact after alias resolution.** The path segment count must match; `:param` matches one segment.
 3. **A transaction reference is created once and reused.** Subsequent requests with the same reference do not create a second row.
-4. **Amount normalisation is gateway-specific and text-only.** No floating-point arithmetic is used to store money.
-5. **OTP generation is deterministic per transaction.** The portal exposes the current expected OTP.
-6. **Successful confirmation generates a webhook.** Confirmation handlers call `dispatchSuccessWebhook`, except where a fault suppresses or delays it.
-7. **Webhook signatures are derived from the seeder token.** The signature profile depends on the gateway code, with a generic fallback.
+4. **Amount normalisation is gateway-specific and text/integer only.** No floating-point money.
+5. **OTP generation is deterministic per transaction.** The portal exposes the expected OTP; a static account OTP overrides it.
+6. **Successful confirmation captures the account hold and generates a webhook**, except where a fault suppresses/delays it.
+7. **Webhook signatures are derived from the seeder token.** The profile depends on the gateway code, with a generic fallback; targets are allowlisted at create and send time.
+8. **Collection/phase coverage is explicitly narrower than the design** and is listed in 3.3/3.4.
 
 ## 5. Data / API / config / deployment surface
 
-- Descriptors: `RAIL_DESCRIPTORS` and `resolveRail()` in `DefaultRailScenarios.ts`.
-- Route arrays: `RAIL_ROUTES` in `api/rails/index.ts`.
-- Dispatcher: `createRailsRouter()`.
-- Amount, reference, OTP and masking helpers: `api/rails/common.ts`.
-- Handlers: `api/rails/handlers.ts`.
-- Statement route: `api/rails/statementRouter.ts`.
-- Core URL source: `core-back/prisma/seedBlueprints.ts` `urlTemplate` values.
-- Core base URL rewrite: `core-back/prisma/seedFakeRails.ts` `gatewayBaseUrl()`.
+- Descriptors: `RAIL_DESCRIPTORS`, `resolve_rail`, `canonical_rail_code` in `chaos.rs`.
+- Route arrays/handlers: `rails.rs` (`RAIL_ROUTES`, `handle_rails`, `Handler`).
+- Amount/reference/masking: `money.rs` and `rails.rs`.
+- Statements: `statements.rs`, `GET /statement`.
+- Webhook URL/signing: `webhook.rs`.
+- Core URL source: `backend-rs/bins/core-rs/src/seed/data/blueprints.json` and `seed/fake_rails.rs`.
 
 ## 6. Operational usage
 
-- Test one rail directly: `curl -X POST http://127.0.0.1:4104/rails/edfali/verify -H 'content-type: application/json' -d '{"reference":"R-1","amount":"10.00","phone":"0911234567"}'`.
-- Complete OTP: use the returned `otp` against `/rails/edfali/confirm`.
-- List transactions: `GET /portal-api/transactions` with a tester JWT.
-- Inspect wire calls: `GET /portal-api/transactions/:id`.
-- Generate a statement: `POST /portal-api/statements/generate` with `{ gatewayCode, format }`.
-- For seeded gateways, verify the actual base URL in `gateway_environments.base_urls`; do not assume the descriptor code is the URL code.
+```bash
+# One rail directly
+curl -X POST http://127.0.0.1:4104/rails/edfali/verify \
+  -H 'content-type: application/json' \
+  -d '{"reference":"R-1","amount":"10.00","phone":"0911234567"}'
+
+# Complete the OTP
+curl -X POST http://127.0.0.1:4104/rails/edfali/confirm \
+  -H 'content-type: application/json' \
+  -d '{"reference":"R-1","otp":"<otp>"}'
+```
+
+- A successful confirm also records a step event and queues the webhook; inspect it in the portal.
+- For seeded gateways, verify the actual base URL in `gateway_environments.base_urls`; do not assume the descriptor rail code is the URL code (both are accepted now).
+- `GET /portal-api/transactions/:id` shows the wire journal; `GET /portal-api/scenarios` shows the per-rail chaos config.
 
 ## 7. Status and deviations
 
 ### Implemented
 
 - Twenty descriptors with aliases and collection-mode labels.
-- Generic route implementations for OTP, QR/push, redirect, embedded and internal wallet patterns.
-- Moamalat and MPGS SDK scripts.
-- Per-rail statement endpoint.
-- Amount-scale handling for Moamalat, LYPay/NeomPay and the default rails.
-- Deterministic OTP and provider references.
+- Generic OTP, QR/push, redirect, embedded and wallet patterns.
+- Moamalat/MPGS SDK scripts.
+- Per-gateway statement endpoint (22 codes).
+- Gateway-specific amount scales and deterministic OTP/references.
+- Dual gateway/rail code resolution for `cbl_lypay` and `evo_pay`.
+- Correct webhook URL shape and auto-approval.
 
 ### Partial
 
-- Mode coverage: eight of nine labels; `HYBRID` is a label rather than a distinct protocol.
-- Phase coverage: four phases plus refund; cancel/void/capture/settlement fetch absent.
-- Protocol shape: handlers return a generic envelope rather than gateway-specific XML/SOAP or exact partner payloads.
+- Mode coverage: eight of nine labels; `HYBRID` is a label.
+- Phase coverage: four phases plus refund; credential check, pre-initiate, void, capture and settlement fetch absent.
+- Protocol shape: generic envelopes rather than gateway-specific XML/SOAP/exact partner payloads.
 - Auth: outbound signing exists; inbound verification does not.
-- Statements: route exists, but no core fetch flow uses it.
+- Statements: route exists; no core fetch flow consumes it.
 
 ### Missing / deferred
 
-- Inbound signature verification and idempotency conflict handling.
-- `CREDENTIAL_CHECK`, `PRE_INITIATE`, `VOID`, `CAPTURE` and `SETTLEMENT_FETCH` routes.
-- Real XML/SOAP envelopes for any gateway that requires them.
+- Inbound signature verification and idempotency-conflict handling.
+- `CREDENTIAL_CHECK`, `PRE_INITIATE`, `VOID`, `CAPTURE` and `SETTLEMENT_FETCH` rail routes.
+- XML/SOAP envelopes.
 - Per-gateway error catalogues and status-rule parity.
-- Automatic async approval.
-- Route definitions using canonical descriptor gateway codes.
 
-### Known bugs / risks
+### Known risks
 
-- **Code bug:** `cbl_lypay` and `evo_pay` seeded URLs do not match route keys.
-- **Code bug:** default webhook URL has an extra `/webhook` segment.
-- **Code gap:** inbound requests can claim any amount, reference or provider state without authentication.
-- **Code gap:** statement routes are not keyed to the canonical gateway codes for the two mismatched rails.
-- **Documentation gap:** historical claims of "all 20 gateways, all modes, all phases" are false.
+- A rail request can claim any amount/reference/provider state without authentication; keep the emulator isolated.
+- `SETTLEMENT_FETCH` exists in core but is not exercised by a seeded rail, so a regression there would not be caught by the fake rails tests.
 
 ## 8. Verification and tests
 
-- `fake-rails-back/test/chaos.test.ts` asserts twenty descriptors and alias resolution, including `cbl_lypay -> ly_pay` and `evo_pay -> evopay`, but does not request their seeded URLs.
-- `fake-rails-back/test/api.test.ts` drives Edfali OTP, T-LYNC redirect/hosted approval and the Moamalat SDK script.
-- The suite-05 fake-rails test drives the scenario API for all twenty rail codes, not the rail protocol routes.
-- There is no HTTP matrix test that calls every route with the gateway code used by `core-back`.
-- No test asserts the webhook URL shape, inbound auth, duplicate-reference refusal or statement parity.
+- `tests/http.rs`: Edfali/Sadad OTP initiate/confirm/inquiry (including `invoice_no`, `x-pg-environment` LIVE, wrong OTP, static account OTP, magic faults), redirect/embedded/push/wallet protocol shapes, unknown gateway/endpoint errors.
+- `tests/http.rs` scenario tests: all twenty rails and presets, no per-route matrix for the exact seeded URLs.
+- `src/rails.rs` unit tests: route matching, percent decoding, amount/reference extraction helpers, `cbl_lypay`/`evo_pay` aliases.
+- `src/chaos.rs` unit tests: descriptor count/aliases, magic triggers, deterministic fate, outage.
+- `src/webhook.rs` unit tests: target allowlist, duplicate/out-of-order/delay, signature profiles.
+- No test asserts inbound auth (it is absent), duplicate-reference refusal, or statement parity for every gateway.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 4 and 4.1.
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 4.2.
+- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 4, 4.1 and 4.2.
 - `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 5 for chaos phase intent.
 
 ### Code paths
 
-- `fake-rails-back/engine/chaos/DefaultRailScenarios.ts`
-- `fake-rails-back/api/rails/index.ts`
-- `fake-rails-back/api/rails/common.ts`
-- `fake-rails-back/api/rails/handlers.ts`
-- `fake-rails-back/api/rails/otpPullRouter.ts`
-- `fake-rails-back/api/rails/embeddedRouter.ts`
-- `fake-rails-back/api/rails/qrAndPushRouter.ts`
-- `fake-rails-back/api/rails/redirectRouter.ts`
-- `fake-rails-back/api/rails/internalNeomPayRouter.ts`
-- `fake-rails-back/api/rails/statementRouter.ts`
-- `core-back/prisma/seedBlueprints.ts`
-- `core-back/prisma/seedFakeRails.ts`
+- `backend-rs/bins/fake-rails-rs/src/{rails,chaos,money,webhook,statements,accounts}.rs`
+- `backend-rs/bins/core-rs/src/seed/fake_rails.rs`
+- `backend-rs/bins/core-rs/src/seed/data/blueprints.json`
 
 ### Generated appendices
 
@@ -323,8 +299,6 @@ Only the outbound webhook path computes signatures (`FakeCryptoSigner` plus six 
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part. Verified against `5a24f6f+working-tree`.
-
-## v2 account outcomes (2026-11-13)
-
-Every rail route now consults the stateful account ledger: INITIATE reserves, SUBMIT captures, CANCEL/DECLINE releases and REFUND credits back. The raw customer identifier (not the masked one) binds the transaction to the account; a frozen, expired or blocked account declines before the gateway handler runs with `ACCOUNT_FROZEN`/`ACCOUNT_EXPIRED`/`ACCOUNT_BLOCKED`, and the low-balance/limit personas return `INSUFFICIENT_FUNDS`/`LIMIT_EXCEEDED`. A static OTP on the account overrides the deterministic OTP.
+- 2026-11-03: initial canonical part (TypeScript emulator).
+- 2026-11-13: v2 account effects on rail outcomes.
+- 2026-12-02: rewritten for `fake-rails-rs`; fixed route-key and webhook-URL claims, documented auto-approval, Rust amount/OTP/reference paths, the 22 statement codes and the real test coverage.

@@ -173,5 +173,24 @@
       "lab-security-desk",
       "lab-backup-dr-desk"
     ]
+  },
+  {
+    "id": "m11",
+    "title": "Evolution: Configuration, Flags & Runtime Operations",
+    "minutes": 285,
+    "objective": "You can change runtime configuration and feature flags safely, read policies and the regional calendar, operate workers, sync sandbox reference data, and explain v2 tokens, the event feed, statements, JWKS, Vault v2 and row-level security.",
+    "lessonIds": [
+      "l-m11-1",
+      "l-m11-2",
+      "l-m11-3",
+      "l-m11-4",
+      "l-m11-5",
+      "l-m11-6",
+      "l-m11-7"
+    ],
+    "labIds": [
+      "lab-evolution-config",
+      "lab-evolution-ops"
+    ]
   }
 ]

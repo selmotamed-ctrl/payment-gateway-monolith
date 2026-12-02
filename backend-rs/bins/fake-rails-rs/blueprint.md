@@ -6,266 +6,272 @@ Generated from: `fake-rails.backend`, `fake-rails.protocol`, `fake-rails.chaos`,
 
 ## Fake Rails Backend Architecture
 
-> Status: `partial` · Last verified: 2026-11-13
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-`fake-rails-back` is a standalone, out-of-process payment-rails emulator. It exposes twenty gateway-shaped HTTP APIs, SDK scripts, a single-user tester portal API, a chaos engine, an outbound webhook queue and a settlement-statement generator. It is used by the synthetic seeder, the exhaustive rail suites and local/staging end-to-end journeys.
+`fake-rails-rs` is a standalone, out-of-process payment-rails emulator. It exposes twenty gateway-shaped HTTP APIs, drop-in SDK scripts, a single-user tester portal API, a Sandbox control plane, a chaos engine, an outbound webhook queue, a settlement-statement generator and a stateful test-account ledger. It is used by the synthetic seeder, the Sandbox execution plane, the exhaustive rail suites and local/staging end-to-end journeys.
 
-This part owns the process, configuration, isolated storage, HTTP composition and portal authentication of that service. It does not own the protocol matrix (see `fake-rails.protocol`), the chaos/portal behaviour (see `fake-rails.chaos`), or the `core-back` seeding and deployment wiring (see `fake-rails.integration`).
+This part owns the process, configuration, isolated storage, HTTP composition and authentication surfaces of that service. It does not own the protocol matrix (`fake-rails.protocol`), the chaos/portal behaviour (`fake-rails.chaos`) or the core seeding/deployment wiring (`fake-rails.integration`).
 
-The service is optional. `FAKE_RAILS_ENABLED` defaults to `false` in `core-back` and in `deploy/deploy.env.example`.
+The service is optional. `services.fake_rails.enabled` defaults to `false` in the deploy plan.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The historical design requires a tier that is indistinguishable from real external switches from `core-back`'s point of view while remaining completely isolated from the gateway database:
+The historical design requires a tier that is indistinguishable from real external switches from core's point of view while remaining completely isolated from the gateway database:
 
-1. **100 percent out-of-process isolation.** `fake-rails-back` has no PostgreSQL client, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no shared memory with `core-back`. It persists its own transactions, step events, webhook deliveries, statements and portal audit rows in an embedded SQLite WAL database.
-2. **All collection modes and phases.** The design promises all nine collection modes (`OTP_PULL`, `REDIRECT`, `EMBEDDED`, `PUSH_APPROVAL`, `QR_DISPLAY`, `PAY_CODE`, `DEEP_LINK`, `MANUAL`, `HYBRID`) and all ten declarative phases (`CREDENTIAL_CHECK`, `PRE_INITIATE`, `INITIATE`, `SUBMIT`, `VERIFY`, `CANCEL`, `REFUND`, `VOID`, `CAPTURE`, `SETTLEMENT_FETCH`).
-3. **Zero-install operation.** Bun, Express 5, Zod 4 and `bun:sqlite`; no external queue, no Redis and no database service.
-4. **Single tester identity.** One username/password pair from the environment, a signed JWT and a constant-time login comparison.
-5. **Production deployability with hard guards.** The process refuses production mode unless `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`, refuses default or weak tester credentials, and binds narrowly by default.
-6. **Raw wire visibility.** Every rail request and response is recorded and exposed to the tester portal, including injected faults, latency and correlation identifiers.
-7. **Seeder synchronisation.** The synthetic seeder can handshake and bulk-load historical transactions and events through a shared seeder token.
+1. **Out-of-process isolation.** No PostgreSQL client, no `DATABASE_URL`, no `KMS_MASTER_KEY`, no shared memory with core. It persists transactions, step events, webhook deliveries, statements, accounts and portal audit rows in an embedded SQLite WAL store.
+2. **All collection modes and phases.** The design promises nine collection modes and ten declarative phases.
+3. **Zero-install operation.** A single Rust binary and an embedded SQLite file; no Redis, no external queue, no database service.
+4. **Single tester identity.** One username/password from the environment, a signed JWT and a constant-time login comparison.
+5. **Production deployability with hard guards.** The process refuses production mode unless `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`, refuses weak/placeholder credentials and binds narrowly by default.
+6. **Raw wire visibility.** Every rail request/response is recorded and exposed to the portal, including injected faults, latency and correlation ids.
+7. **Seeder synchronisation.** The synthetic seeder handshakes and bulk-loads historical transactions/events through a shared seeder token or HMAC request signature.
 
-The design describes Nginx in front of the service. The service itself is plain HTTP; TLS termination, static SPA serving and the public port are deployment concerns.
+Nginx terminates public TLS and serves the SPA. The Rust service can also terminate TLS itself when the optional certificate paths are set (`S-SEC-10`).
 
 ## 3. As-built architecture
 
 ### 3.1 Process entry point
 
-`fake-rails-back/index.ts` exports `createApp()` and `start()`.
+`fake-rails-rs` is an ntex binary with three commands:
 
-- `createApp()` creates Express, disables `x-powered-by`, enables `trust proxy`, installs the request logger and mounts `createApiRouter()`.
-- `start()` opens the SQLite store with `getDb()` and seeds default scenarios with `listScenarios()` before listening.
-- The webhook dispatcher is wired to the portal SSE hub: `webhookDispatcher.setSink((event) => broadcast(event.type, event))`.
-- The server listens on `env.HOST:env.PORT` (default `127.0.0.1:4104`) and logs the environment and production opt-in flag.
-- `SIGTERM` and `SIGINT` close the server and exit.
+```bash
+fake-rails-rs serve        # HTTP server (default)
+fake-rails-rs db migrate   # create/upgrade the SQLite schema
+fake-rails-rs db reset     # delete the store (WAL/SHM too) and recreate it
+```
+
+`serve`:
+
+1. parses and validates the environment **before** creating the listener (a bad config exits non-zero);
+2. builds optional rustls server material (TLS 1.3; client-certificate verification when a CA is set);
+3. opens the SQLite store, seeds default scenarios and the five-per-rail test accounts;
+4. starts the background loops (async auto-approval, expired-hold sweep) and the optional loopback `/metrics` listener;
+5. starts the readiness listener when configured and serves the ntex app;
+6. logs the environment and production opt-in flag; SIGTERM/SIGINT shut down cleanly.
+
+`GET /health` returns `{status:"ok", service:"fake-rails-back", release, commit}`; `GET /hosted/health` returns `{ok:true, service:"fake-rails-hosted"}`.
 
 ### 3.2 Environment and guardrails
 
-`fake-rails-back/lib/env/index.ts` defines the Zod schema and a lazy proxy so importing the module does not parse the environment. Required values have no defaults: `FAKE_RAILS_ADMIN_USER` (4-128 chars), `FAKE_RAILS_ADMIN_PASSWORD` (12-512), `FAKE_RAILS_JWT_SECRET` (32-512) and `FAKE_RAILS_SEEDER_TOKEN` (32-512).
+`src/config.rs` validates the environment (an optional `.env` is loaded by `pg_config::Env`). Required: `FAKE_RAILS_ADMIN_USER` (4–128), `FAKE_RAILS_ADMIN_PASSWORD` (12–512), `FAKE_RAILS_JWT_SECRET` (32–512) and `FAKE_RAILS_SEEDER_TOKEN` (32–512).
 
 | Key | Default | Purpose |
 | :--- | :--- | :--- |
-| `NODE_ENV` | `development` | `development`, `test`, `production` |
-| `HOST` / `PORT` | `127.0.0.1` / `4104` | Listener binding |
-| `LOG_LEVEL` | `info` | Request logger level contract |
-| `FAKE_RAILS_ENABLED` | `true` | Must be true to start |
-| `FAKE_RAILS_ALLOW_IN_PRODUCTION` | `false` | Explicit production opt-in |
-| `FAKE_RAILS_PUBLIC_BASE_URL` | `http://127.0.0.1:8444` | Hosted and SDK URLs |
-| `FAKE_RAILS_DATA_DIR` | `shared/data` | SQLite parent directory |
-| `CORE_INBOUND_BASE_URL` | `http://127.0.0.1:4103/api/v1/inbound` | Default webhook destination |
-| `FAKE_RAILS_ALLOWED_CIDRS` | loopback plus RFC1918 | Deployment allowlist contract |
-| `FAKE_RAILS_WEBHOOK_TIMEOUT_MS` | `10000` | Outbound webhook timeout |
-| `FAKE_RAILS_MAX_BODY_BYTES` | `10485760` | Body parser limit |
-| `FAKE_RAILS_PORTAL_RATE_LIMIT` | `10` | Failed logins per window |
-| `FAKE_RAILS_PORTAL_RATE_WINDOW_MS` | `900000` | Login window |
+| `NODE_ENV` | `development` | `development`/`test`/`production`. |
+| `HOST` / `PORT` | `127.0.0.1` / `4104` | Listener binding. |
+| `LOG_LEVEL` | `info` | Tracing filter. |
+| `FAKE_RAILS_ENABLED` | `true` | Must be true to start. |
+| `FAKE_RAILS_ALLOW_IN_PRODUCTION` | `false` | Explicit production opt-in. |
+| `FAKE_RAILS_PUBLIC_BASE_URL` | `http://127.0.0.1:8444` | Hosted/SDK URLs and default webhook base. |
+| `FAKE_RAILS_DATA_DIR` | `shared/data` | SQLite parent directory. |
+| `FAKE_RAILS_DB_PATH` | `<data>/fake-rails.sqlite` | Store path (`:memory:` supported for tests). |
+| `CORE_INBOUND_BASE_URL` | `http://127.0.0.1:4103/api/v1/inbound` | Default webhook target. |
+| `FAKE_RAILS_CONTROL_TOKEN` | unset | `/control/*` bearer; production refuses an unset token. |
+| `FAKE_RAILS_TRUST_PROXY` | `loopback` | `proxy-addr` semantics for the resolved client. |
+| `FAKE_RAILS_PORTAL_ACCOUNT_LOCKOUT` | `5` | Per-account failed-login ceiling. |
+| `FAKE_RAILS_ALLOWED_CIDRS` | `127.0.0.1/32,10.0.0.0/8,192.168.0.0/16` | Real-TCP-peer allowlist. |
+| `FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS` | empty | Extra webhook target hosts (SSRF allowlist). |
+| `FAKE_RAILS_WEBHOOK_TIMEOUT_MS` | `10000` | Outbound webhook timeout. |
+| `FAKE_RAILS_MAX_BODY_BYTES` | `10485760` | Request body cap. |
+| `FAKE_RAILS_PORTAL_RATE_LIMIT` / `_WINDOW_MS` | `10` / `900000` | Failed logins per resolved client. |
+| `FAKE_RAILS_TIMEOUT_HANG_MS` | `20000` | Timeout-hang fault delay. |
+| `FAKE_RAILS_TIMEZONE` | `Africa/Tripoli` | IANA zone for daily limits/business dates. |
+| `FAKE_RAILS_TLS_CERT_PATH` / `_KEY_PATH` | unset | PEM chain/key; must be set together. |
+| `FAKE_RAILS_TLS_CA_PATH` | unset | Require and verify client certificates against this CA. |
+| `METRICS_BIND` | unset | Loopback-only Prometheus listener. |
+| `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS` | `1000` | Auto-approval loop interval. |
+| `APP_RELEASE` / `APP_COMMIT` | empty | `/health` payload. |
 
-The parse function exits with code 1 on schema failure and emits named guard errors:
+Startup guards emit stable codes and exit non-zero:
 
-- `FAKE_RAILS_PRODUCTION_GUARD_BLOCKED` when production mode lacks the opt-in.
-- `FAKE_RAILS_DISABLED` when `FAKE_RAILS_ENABLED` is false.
-- `FAKE_RAILS_WEAK_CREDENTIALS` for a listed default password, or when username and password are identical.
-
-`FAKE_RAILS_DB_PATH` is an undocumented escape hatch read directly from `process.env` in `engine/db/index.ts`; tests use it for throw-away databases.
+- `FAKE_RAILS_PRODUCTION_GUARD_BLOCKED` — production without the opt-in.
+- `FAKE_RAILS_DISABLED` — `FAKE_RAILS_ENABLED=false`.
+- `FAKE_RAILS_WEAK_CREDENTIALS` — default/placeholder/entropy-poor password, JWT secret or seeder token; equal JWT and seeder secrets; tester username equal to the password.
+- `CONFIG_ERROR` — invalid IANA zone, TLS material, trust-proxy value or port.
 
 ### 3.3 Isolated SQLite store
 
-`fake-rails-back/engine/db/index.ts` opens a single `bun:sqlite` `Database` singleton, creates the parent directory, applies `PRAGMA journal_mode = WAL`, `synchronous = NORMAL` and `foreign_keys = ON`, then executes `schema.sql`. `closeDb()` clears the singleton. `nowIso()` returns UTC ISO timestamps and `uuidv7()` produces time-ordered RFC 9562 identifiers.
+`src/db.rs` opens one `rusqlite::Connection` behind a `Mutex` (the emulator is a single-box tester service), creates the data directory, applies `PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, then executes the embedded `schema.sql`. `now_iso()` produces RFC 3339 milliseconds with `Z` (the JS `toISOString()` shape); ids are UUIDv7.
 
-`schema.sql` creates:
-
-- `fake_rail_scenarios` keyed by `rail_code`, storing the chaos configuration JSON.
-- `fake_transactions` with unique `provider_reference`, our/provider/network references, wire and normalized amounts as text, collection mode, masked customer, expected OTP, status, pinned failure phase/mode, inquiry override, redirect/webhook URLs and a seeded-history flag.
-- `fake_step_events` with raw headers, raw request body, response status/body, injected fault and duration.
-- `fake_webhook_deliveries` with URL, headers, body, signature-valid flag, attempt/max attempts, state, schedule and response.
-- `fake_statements` with gateway, format, window, anomaly JSON and row count.
-- `fake_portal_audit` with actor, action, target and payload.
-
-Indexes cover reference lookup, creation time, rail/status, provider reference, event timeline, webhook state and transaction history. Amounts and prices are stored as decimal strings, never SQLite floating-point columns.
-
-### 3.4 HTTP composition
-
-`fake-rails-back/api/index.ts` mounts:
-
-- JSON (`application/json`, `application/*+json`), URL-encoded, text/XML and raw/multipart body parsers with `captureRawBody` as the verify hook.
-- A multipart normaliser that converts the raw buffer into key/value text fields.
-- `/rails/:gatewayCode` through `createRailsRouter()`.
-- `/sdk` through `createSdkRouter()`.
-- `/portal-api` through `createPortalRouter()`.
-- `/health` and `/hosted/health`.
-- A 404 fallback and a central error envelope (`{ code, message, details? }`). Zod body errors become `400 INVALID_BODY`; unknown errors become `500 SERVER_ERROR` and never leak stack traces.
-
-`lib/rawBody/index.ts` preserves exact bytes for signature recipes and the wire inspector. Its multipart parser is a deliberately small RFC-7578 reader for text parts only.
-
-`lib/error/index.ts` defines `ApiError`, an `apiErrorSymbol`, `toErrorEnvelope()` and `parseOrThrow()`.
-
-`lib/requestLogger/index.ts` attaches a request id, `x-request-id` response header and a buffered logger. Only request-level metadata is printed; bodies and headers are not written to stdout by this middleware.
-
-`lib/zReady/index.ts` contains Libyan phone normalisation and mask helpers. It is used by the rail common layer, not as a full protocol validator.
-
-### 3.5 Portal authentication
-
-`api/portal/auth.ts` implements `POST /portal-api/auth/login` and `GET /portal-api/auth/me`.
-
-- Login validates `{ username, password }` with Zod.
-- Username and password are SHA-256 digested and compared with `timingSafeEqual`.
-- A per-IP in-memory sliding window records failures; the default is 10 failures in 15 minutes. Successful login clears the window.
-- On success it signs an HS256 JWT with `sub`, `role=FAKE_RAILS_TESTER`, `allowInProduction`, `iat` and `exp` (12 hours).
-- The response includes the username, production flag and a display environment (`SANDBOX` or `PRODUCTION TEST SERVER`).
-
-`api/middleware/portalAuthGuard.ts` protects `/portal-api/*`:
-
-- `/auth/login` and everything under `/hosted/` are public.
-- `/internal/*` requires `x-fake-rails-seeder-token` equal to `FAKE_RAILS_SEEDER_TOKEN`.
-- Everything else requires a Bearer token with `role=FAKE_RAILS_TESTER`; the SSE stream alone also accepts a 30-second single-use `?ticket=` (see the gap resolutions below).
-
-`lib/jwt.ts` is a small HS256 implementation using HMAC-SHA256, base64url, expiry checking and `timingSafeEqual`. There is no issuer, audience, revocation or refresh-token mechanism (the secret must now be at least 32 characters and pass the weak-secret checks).
-
-### 3.6 Portal routers and event hub
-
-`api/portal/index.ts` mounts `hosted`, `auth`, `transactions`, `scenarios`, `webhooks`, `statements` and `internal`.
-
-`api/portal/eventHub.ts` is a process-local SSE hub:
-
-- `GET /portal-api/transactions/stream` calls `subscribe(response)`.
-- Headers are `text/event-stream`, `no-cache, no-transform`, `keep-alive` and `X-Accel-Buffering: no`.
-- A `ready` event is written immediately and a comment heartbeat every 15 seconds keeps proxies open.
-- `broadcast(type, payload)` fans out frames to all connected clients. There is no backpressure handling beyond catching write errors and dropping the client.
-
-### 3.7 SDK surface
-
-`api/sdk/index.ts` serves two generated scripts:
-
-- `/sdk/moamalat-lightbox.js` exposes `window.Lightbox.Checkout.configure()` and `open()`.
-- `/sdk/mpgs-session.js` exposes `window.PaymentSession.configure()` and `showLightbox()`.
-
-Both scripts build an iframe against `FAKE_RAILS_PUBLIC_BASE_URL/hosted/widget-frame`, pass configuration as query parameters, and bridge `fake-rails:complete`, `fake-rails:error` and `fake-rails:cancel` messages. `sriHash()` computes SHA-384, but `seedFakeRails.ts` writes an empty SRI array, so the browser cannot verify the script by integrity.
-
-## 4. Contracts and invariants
-
-1. **No gateway database access.** No PostgreSQL, Prisma, `pg` or `DATABASE_URL` import exists in `fake-rails-back`.
-2. **One writable SQLite file.** The default is `FAKE_RAILS_DATA_DIR/fake-rails.sqlite`; WAL mode allows readers while a write is active, but the process assumes a single writer.
-3. **Reference identity.** A transaction is resolved by gateway code plus our/provider/network reference, or by internal id. Provider references are unique by schema.
-4. **Money is text.** Wire amounts and LYD normalised amounts are decimal strings; arithmetic on them happens outside the database.
-5. **Status vocabulary.** Rail rows use `INITIATED`, `AWAITING_ACTION`, `PAID`, `FAILED`, `CANCELLED`, `REFUNDED` and are queried by the portal and statement code. The core engine's fourteen-state attempt machine is not mirrored.
-6. **Deterministic OTP derivation.** `deriveOtp(seederToken, railCode, reference, length)` gives the same OTP for the same transaction, so a tester can retrieve it later.
-7. **Deterministic webhook secrets.** `deriveSecret(seederToken, gatewayCode, purpose)` is shared with `core-back/prisma/seedFakeRails.ts`.
-8. **No implicit authentication of rails.** The design requires realistic auth, but the implementation currently accepts any request that matches a route.
-
-## 5. Data / API / config / deployment surface
-
-### 5.1 Route groups
-
-| Group | Base path | Notes |
-| :--- | :--- | :--- |
-| Rail emulation | `/rails/:gatewayCode/*` | Dispatcher resolves aliases and exact paths |
-| SDK | `/sdk/:script` | `moamalat-lightbox.js`, `mpgs-session.js` |
-| Portal API | `/portal-api/*` | Tester JWT or seeder token |
-| Hosted health | `/hosted/health` | Public |
-| Health | `/health` | Public |
-
-### 5.2 SQLite tables
+`schema.sql` has 13 tables:
 
 | Table | Purpose |
 | :--- | :--- |
-| `fake_rail_scenarios` | Persisted per-rail chaos configuration |
-| `fake_transactions` | Emulated payment records |
-| `fake_step_events` | Wire request/response journal |
-| `fake_webhook_deliveries` | Durable outbound webhook queue |
-| `fake_statements` | Generated statement metadata |
-| `fake_portal_audit` | Tester action audit |
+| `fake_rail_scenarios` | Per-rail persisted chaos configuration. |
+| `fake_transactions` | Emulated payment records (wire/normalized amount, env, references, status, fate, account binding, webhook/redirect URLs). |
+| `fake_step_events` | Wire request/response journal (redacted headers, raw body, response, fault, duration). |
+| `fake_webhook_deliveries` | Durable outbound queue (attempts, state, schedule, signature-valid flag, response). |
+| `fake_statements` | Generated statement metadata. |
+| `fake_portal_audit` | Tester action audit. |
+| `fake_accounts` | v2 test customers (5 personas × 20 rails, per-merchant copies, balances/limits/status/OTP/fault). |
+| `fake_account_holds` | Atomic reservations with expiry. |
+| `fake_account_movements` | Ledger of holds/captures/releases/refunds. |
+| `fake_merchant_clearing_pools` | Per-merchant/rail clearing pools. |
+| `fake_clearing_entries` | Clearing lines with statement run/include markers. |
+| `fake_account_resets` | Reset audit. |
+| `fake_schema_version` | Store schema version. |
 
-### 5.3 Environment surface
+Money is stored and calculated as decimal strings/integer micros (`1 LYD = 10 000`), never floating point.
 
-The deployment-facing keys are in `deploy/deploy.env.example` section 7 and mapped by `deploy/lib/hostPlanner.ts` into the `pg-fake-rails-back` service environment. The service-level schema is authoritative for defaults and validation.
+### 3.4 HTTP composition
+
+`src/http.rs` routes:
+
+- `GET /health`, `GET /hosted/health`;
+- `GET /sdk` (script list + SRI) and `GET /sdk/{moamalat-lightbox.js|mpgs-session.js}`;
+- `/rails/{gatewayCode}/...` — the 20-rail protocol dispatcher;
+- `/portal-api/...` — the tester portal (JSON/form/multipart-text body parsing);
+- `/control/...` — the Sandbox control plane (same handlers, control token instead of tester JWT).
+
+The TCP peer is checked against `FAKE_RAILS_ALLOWED_CIDRS` **before** routing; forwarded headers never widen or narrow that network boundary. The trusted-proxy client IP (`FAKE_RAILS_TRUST_PROXY`) is used only for login limiting and audit identity. Body parsing supports JSON/`+json`, form-urlencoded and a minimal text-part multipart parser (no file parts).
+
+Errors are `{code, message, details?}` (no wrapper): a parse failure is `400 INVALID_BODY` with `details:[{path,message}]`, a missing route `404 NOT_FOUND`, an unexpected failure `500 SERVER_ERROR` with no stack trace.
+
+### 3.5 Authentication surfaces
+
+| Surface | Credential |
+| :--- | :--- |
+| `POST /portal-api/auth/login` | Tester username/password; constant-time SHA-256 comparison; per-IP and per-account failure windows; account lockout. |
+| `/portal-api/*` | HS256 JWT (`role=FAKE_RAILS_TESTER`, 12 h) signed with `FAKE_RAILS_JWT_SECRET`. |
+| `GET /portal-api/transactions/stream` | A single-use 30 s SSE ticket (`POST /transactions/stream-ticket`) in `?ticket=`; the tester token is never accepted in the query string. |
+| `/portal-api/hosted/*` | Public; the session read returns a 15-minute transaction-bound `action_token`; the action POST requires `x-hosted-action-token`. |
+| `/portal-api/internal/*` | `x-fake-rails-seeder-token` or a valid `x-fake-rails-seeder-signature`. |
+| `/control/*` | `x-fake-rails-control-token` or a valid `x-fake-rails-control-signature`; an unset token is refused in production. |
+
+Request signatures (`S-SEC-10`) use:
+
+```text
+t=<unix-seconds>,v1=<hex HMAC-SHA256(secret, "{t}.{METHOD}.{path}.{query-json}.{sha256(body)}")>
+```
+
+`query-json` is the sorted query map (`{}` when empty), the body hash is lowercase hex and `t` must be within 300 s. A present signature is authoritative: an invalid/stale signature fails closed even when a valid bearer token is also present. Both shared secrets are compared through fixed-length SHA-256 digests, so the comparison does not leak length.
+
+`/hosted/session/:reference` returns a public projection with no `expected_otp` and no `webhook_url`; testers read the OTP on authenticated portal routes.
+
+### 3.6 Portal routers, SSE and SDK
+
+`src/portal.rs` mounts hosted, auth, transactions, scenarios, webhooks, statements, accounts, checkout-helper, clearing and internal seeder routes. `GET /portal-api/transactions/stream` is a real streamed `text/event-stream` (ready frame, events, 15 s ping comments). `src/events.rs` fans out to every connected tester; there is no replay cursor or client count.
+
+`src/sdk.rs` serves the two generated scripts:
+
+- `/sdk/moamalat-lightbox.js` — `window.Lightbox.Checkout.configure()/open()`;
+- `/sdk/mpgs-session.js` — `window.PaymentSession.configure()/showLightbox()`.
+
+Both build an iframe against `FAKE_RAILS_PUBLIC_BASE_URL/hosted/widget-frame`, pass configuration as query params and bridge `fake-rails:complete|error|cancel` messages. `GET /sdk` returns the scripts with a `sha384-<base64>` SRI hash; the seeded widget definitions still store an empty SRI array (see `fake-rails.integration`).
+
+### 3.7 Redaction, metrics and observability
+
+`src/redact.rs` replaces credential-bearing header values (`authorization`, `cookie`, `x-api-key`, `*-token`, the Fake Rails control/seeder tokens and signatures) with `[REDACTED]` when a step event is written and when it is read, so pre-existing rows are hidden too. `src/crypto.rs` never logs a secret or private key.
+
+With `METRICS_BIND`, a loopback Prometheus endpoint serves `pg_fake_rails_http_*`, `pg_fake_rails_rail_requests_total` and `pg_fake_rails_socket_resets_total`. The access layer observes status/duration for every request.
+
+## 4. Contracts and invariants
+
+1. **No gateway database access.** No PostgreSQL/sqlx pool exists in the crate.
+2. **One writable SQLite file.** The default is `FAKE_RAILS_DATA_DIR/fake-rails.sqlite`; WAL allows readers while a write is active, but the process assumes a single writer.
+3. **Reference identity.** A transaction is resolved by gateway code plus our/provider/network reference, or by internal id; provider references are unique by schema.
+4. **Money is exact.** Wire and normalized amounts are decimal strings backed by integer micros; no float arithmetic.
+5. **Status vocabulary.** Rail rows use `INITIATED`, `AWAITING_ACTION`, `PAID`, `FAILED`, `CANCELLED`, `REFUNDED`; the core's attempt state machine is not mirrored.
+6. **Deterministic OTP.** `derive_otp(seeder_token, rail_code, reference, length)` returns the same OTP for the same transaction; a static account OTP overrides it.
+7. **Deterministic webhook secrets.** `derive_secret(seeder_token, gateway_code, purpose)` is shared with `core-rs seed fake-rails`.
+8. **No implicit authentication of rails.** The emulator accepts any route-matching rail request (a documented protocol-fidelity gap).
+
+## 5. Data / API / config / deployment surface
+
+| Group | Base path | Notes |
+| :--- | :--- | :--- |
+| Rail emulation | `/rails/:gatewayCode/*` | 20 descriptors/22 gateway codes + aliases. |
+| SDK | `/sdk`, `/sdk/{script}` | Generated scripts and SRI. |
+| Tester portal | `/portal-api/*` | Tester JWT, hosted public subset, seeder token. |
+| Control plane | `/control/*` | Sandbox control token/signature. |
+| Health | `/health`, `/hosted/health` | Public. |
+
+The deployment-facing keys are rendered by `pg-deploy-plan` from `services.fake_rails`; the crate's own schema is authoritative for defaults and validation.
 
 ## 6. Operational usage
 
 ```bash
-cd fake-rails-back
-bun install
-FAKE_RAILS_ADMIN_USER=tester_admin \
-FAKE_RAILS_ADMIN_PASSWORD='Strong-Tester-Pass-2026!' \
-FAKE_RAILS_JWT_SECRET='0123456789abcdef0123456789abcdef' \
-FAKE_RAILS_SEEDER_TOKEN='0123456789abcdef0123456789abcdef' \
-bun run start
+cd backend-rs
+cargo run -p fake-rails-rs -- serve
+cargo run -p fake-rails-rs -- db migrate
+cargo run -p fake-rails-rs -- db reset
+cargo test -p fake-rails-rs
 ```
 
 - Health: `curl http://127.0.0.1:4104/health`.
-- Login: `POST /portal-api/auth/login`.
-- The portal SPA is served by `fake-rails-front` on port 5104 in development or by the Nginx vhost in deployment.
-- Delete the SQLite file (and its `-wal`/`-shm` siblings) to reset state. The schema is applied idempotently.
-- If the process is behind Nginx, forward `/portal-api`, `/rails`, `/sdk` and `/hosted` to the backend port and keep the backend bound to loopback.
+- Login: `POST /portal-api/auth/login`; then use the returned JWT on `/portal-api/*`.
+- The tester SPA is `fake-rails-front` on port 5104 in development or the Nginx vhost in deployment.
+- Delete the SQLite file (and `-wal`/`-shm`) or run `db reset` to start clean.
+- Behind Nginx, forward `/rails`, `/portal-api`, `/sdk` and `/health` to the backend and keep the backend loopback-only. `/hosted/*` pages are served by the SPA; `/control/*` must not be exposed on a public vhost (core reaches it directly).
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Standalone Express service with no gateway-database dependency.
-- SQLite WAL schema, transactions, step events, webhook deliveries, statements and portal audit.
-- Zod environment validation with three startup guards.
-- Single-user login, rate limiting, HS256 JWT and portal guard.
-- Seeder handshake and transactional bulk seed endpoint.
-- SSE event hub with heartbeat.
-- Request logging, error envelope and raw-body capture.
-- Generated Moamalat and MPGS SDK scripts.
+- Standalone ntex service with no gateway-database dependency.
+- SQLite WAL store with 13 tables, v2 accounts/holds/clearing and schema versioning.
+- Rust environment validation with production/weak-credential/IANA-zone/TLS guards.
+- Single-tester login, lockout, HS256 JWT, single-use SSE tickets, hosted action tokens, seeder/control shared secrets with optional HMAC request signatures.
+- Seeder handshake/bulk seed; SSE hub; request redaction; error envelope.
+- Generated Moamalat/MPGS SDK scripts with SRI.
+- Optional TLS 1.3 listener and mTLS client verification.
+- Stateful accounts/capture/release/refund/clearing, auto-approval and hold sweep.
+- Loopback Prometheus metrics.
 
 ### Partial
 
-- The service records requests and responses but does not authenticate inbound rail calls, despite the design's protocol-fidelity claim.
+- Rail requests are not authenticated, despite the design's protocol-fidelity claim.
 - Portal rate limiting and JWT revocation are process-local and restart-scoped.
-- SQLite is a single-process writer; horizontal scaling is not supported.
-- TLS is terminated by Nginx; the Bun listener has no certificate configuration.
-- The SSE hub has no replay, resume cursor or client limit.
+- SQLite is a single-process writer.
+- HTTPS webhook delivery and RSA signing depend on external `curl`/`openssl`.
+- SSE has no replay or client count.
 
 ### Missing / deferred
 
-- Direct HTTPS listener in `fake-rails-back`.
-- Persistent tester session/revocation store.
-- Structured request redaction before storing wire logs.
-- A formal migration mechanism for the SQLite schema beyond idempotent `CREATE TABLE IF NOT EXISTS`.
+- A persistent tester session/revocation store.
+- A formal SQLite migration framework beyond idempotent schema + `fake_schema_version`.
 - Multi-instance/shared state.
+- File-part multipart parsing (text parts only).
 
-### Known bugs / risks
+### Known risks
 
-- **Code gap:** raw request headers and bodies, including tester credentials and generated OTPs, are stored in `fake_step_events` without redaction. This is acceptable only because the service is a test emulator and must remain isolated.
-- **Code gap:** the login limiter trusts `request.ip` with `trust proxy` enabled; a misconfigured proxy chain can collapse or spoof client addresses.
-- **Documentation gap:** the historical design says all nine modes and ten phases are emulated; the actual protocol coverage is narrower and is documented in `fake-rails.protocol`.
-- **Design gap:** there is no state-machine enforcement beyond direct status updates; a rail handler can move a row from any status to any status.
+- A tester can approve a transaction without a real payment — intentional for spoof testing, but the control plane and portal must never be reachable from an untrusted network.
+- The login limiter trusts the resolved client only from a configured trusted proxy; a bad proxy chain can collapse or spoof limiter identity (the CIDR allowlist still uses the real peer).
+- Raw request bodies are stored (headers are redacted) in `fake_step_events`; the service must remain isolated.
+- A rail handler can move a row between statuses directly; there is no state-machine enforcement beyond the route logic.
 
 ## 8. Verification and tests
 
-- `fake-rails-back/test/api.test.ts` (11 tests) starts the real Express app on an ephemeral port with a throw-away SQLite file and covers health, seeder handshake, login, protected routes, OTP initiate/confirm/inquiry, wrong OTP, chaos persistence, bulk seed, statement anomaly injection, SDK serving and hosted approval.
-- `fake-rails-back/test/crypto.test.ts` (5 tests) covers canonicalisation, HMAC sign/verify, timestamp-dot-raw-body and deterministic secret/OTP derivation.
-- `fake-rails-back/test/exhaustive/05-api-matrix/fake-rails-portal-and-chaos-api.test.ts` (30 tests) covers auth, the 20-rail scenario matrix, transaction actions, webhooks and statement formats.
-- These tests use in-memory or `/tmp` SQLite and do not need PostgreSQL or Redis.
-- No test starts the service behind Nginx, over TLS, or with a second process sharing the database file.
+```bash
+cd backend-rs
+cargo fmt -p fake-rails-rs -- --check
+cargo clippy -p fake-rails-rs --all-targets -- -D warnings
+cargo test -p fake-rails-rs
+```
+
+Coverage:
+
+- `tests/http.rs` (35 ntex integration tests, fresh `:memory:` store plus a real temp-file restart): health, login/lockout/tickets, trusted-proxy limiter identity, seeder handshake + JSON/NDJSON bulk seed, Edfali/Sadad OTP (invoice_no, `x-pg-environment: LIVE`, wrong OTP, static account OTP, magic faults), 20-rail scenario catalogue/presets, transaction actions, webhook duplicate/tamper/dispute, SSRF target refusal, statements CSV/JSON/XLSX, hosted token flow, accounts CRUD/restore/reset, clearing, checkout-helper simulation, control token, a real-TCP socket-reset abort, metrics, redirect/embedded/push/wallet protocol shapes, unknown gateway/endpoint errors and SQLite persistence.
+- In-file unit tests: PRNG/chaos/magic values (8), crypto canonicalisation/SRI/JWT (8), CIDR/trust-proxy (9), money (3), accounts ledger (9), webhook allowlist/dispatch (3), statements (6), TLS material (4), redaction (3), schema/db (4), config guards (5), SDK (3), routes/portal/http (~20).
+- `tests/golden_prng.rs` (2): the committed TypeScript PRNG stream is reproduced bit-for-bit.
+- `scripts/codespaces-smoke.ts` and `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` exercise the live binary when the stack is running.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` sections 1, 2 and 3.
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 5.3 for the SQLite schema intent.
+- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 5.3 for the SQLite intent.
 - `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 8 for the implementation checklist.
 
 ### Code paths
 
-- `fake-rails-back/index.ts`
-- `fake-rails-back/lib/env/index.ts`
-- `fake-rails-back/engine/db/index.ts`
-- `fake-rails-back/engine/db/schema.sql`
-- `fake-rails-back/api/index.ts`
-- `fake-rails-back/api/middleware/portalAuthGuard.ts`
-- `fake-rails-back/api/portal/auth.ts`
-- `fake-rails-back/api/portal/eventHub.ts`
-- `fake-rails-back/api/sdk/index.ts`
-- `fake-rails-back/lib/jwt.ts`
-- `fake-rails-back/lib/rawBody/index.ts`
-- `fake-rails-back/lib/error/index.ts`
-- `fake-rails-back/lib/requestLogger/index.ts`
+- `backend-rs/bins/fake-rails-rs/src/{main,http,state,config,db}.rs`
+- `backend-rs/bins/fake-rails-rs/src/schema.sql`
+- `backend-rs/bins/fake-rails-rs/src/{portal,events,sdk,tls,net,redact,error}.rs`
+- `backend-rs/bins/fake-rails-rs/src/{rails,accounts,chaos,webhook,statements,automation,money,crypto}.rs`
 
 ### Generated appendices
 
@@ -275,49 +281,40 @@ bun run start
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part. Verified against `5a24f6f+working-tree`.
-
-## Security hardening (2026-11-05)
-
-- The JWT secret and seeder token must be at least 32 characters and pass the same weak-secret checks as deploy. The seeder token compare is constant-time. The session token is never accepted from the query string; `/transactions/stream` takes a single-use `?ticket=` instead (GAP-024).
-- `FAKE_RAILS_ALLOWED_CIDRS` is enforced against `socket.remoteAddress` (not `X-Forwarded-For`); behind nginx the real allowlist is the nginx `allow`/`deny` block. `FAKE_RAILS_TRUST_PROXY` defaults to loopback. `FAKE_RAILS_PORTAL_ACCOUNT_LOCKOUT` (default 5 per username) locks repeated failed portal logins.
-- **Hosted action token and stream ticket (GAP-024, RESOLVED 2026-11-05).** `GET /hosted/session/:reference` now returns `action_token`, a JWT bound to that transaction id with the purpose role `FAKE_RAILS_HOSTED_ACTION` (15 minutes); the approve/decline action POST must send it in `X-Hosted-Action-Token` or gets `401 HOSTED_ACTION_TOKEN_REQUIRED`. `POST /portal-api/transactions/stream-ticket` (tester session required) issues a `FAKE_RAILS_SSE_TICKET` JWT (30 seconds, unique `jti`); `portalAuthGuard` accepts it only on `/transactions/stream` and consumes it once (`consumeSseTicket`; replay is `401`). Both tokens are signed with the portal JWT secret but carry their own `role` (helpers in `fake-rails-back/lib/tickets.ts`), so neither works as a tester session and a tester session works as neither. The used-ticket map is in-process and pruned on use. `/hosted/*` session reads remain public. Since 2026-11-08 they no longer include `expected_otp` or `webhook_url` (`publicHostedTransaction`, applied to both the session read and the action response); the token itself is still issued by the public session read, so it proves knowledge of the reference, not authority. Testers read the OTP on the authenticated portal routes. The rails initiate response still returns the OTP by design (automated sandbox runner).
-- **Residual.** `fake-rails-front` still keeps the tester token in localStorage (GAP-019 does not cover this portal).
-
-## v2 stateful accounts (2026-11-13)
-
-The emulator is no longer stateless. v2.1 adds merchant-owned copies: shared presets remain read-only and a merchant edits a clone (`merchant_id`), so two merchants can hold the same identifier without colliding; partial unique indexes replace the old global `(rail_code, identifier)` constraint. Daily limits reset on the Tripoli business date (`daily_spent_date`), holds carry `expires_at` and are swept, and every clearing entry records `statement_run_id`/`statement_included_at` plus settlement and provider reference so a generated statement can be ingested and marked included. `fake_accounts`, `fake_account_holds`, `fake_account_movements`, `fake_merchant_clearing_pools` and `fake_clearing_entries` store controllable test customers, atomic holds, captures, releases, refunds and per-rail clearing pools. Five personas are seeded per rail (high balance, standard, low 5 LYD, daily-limit-exhausted, frozen); an unknown identifier is auto-enrolled with 2,500 LYD. INITIATE reserves, SUBMIT captures, decline/cancel releases, refund credits back and refuses an over-refund. `/control/*` is the core-facing control plane (`x-fake-rails-control-token` when configured); `/portal-api/accounts*` and `/portal-api/checkout-helper/*` serve the tester portal.
+- 2026-11-03: initial canonical part (TypeScript `fake-rails-back`).
+- 2026-11-13: v2 stateful accounts, holds, clearing and control plane.
+- 2026-12-02: rewritten for `fake-rails-rs` (Rust/ntex): SQLite/rusqlite store, TLS listener, request signatures, redaction, auto-approval, metrics, real Rust tests and current gaps.
 
 ## Fake Rails Protocol Matrix
 
-> Status: `partial` · Last verified: 2026-11-03
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part defines what the emulator actually speaks: the twenty rail descriptors, their aliases, collection modes, wire routes, amount handling, OTP generation, phase coverage and the places where the emulated protocol diverges from the gateway blueprints seeded into `core-back`.
+This part defines what the emulator actually speaks: the twenty rail descriptors, their aliases, collection modes, wire routes, amount handling, OTP generation, phase coverage and the places where the emulated protocol diverges from the gateway blueprints seeded into core.
 
-It does not repeat the backend process model (`fake-rails.backend`), the tester UI (`fake-rails.chaos`) or the seeding/SSRF wiring (`fake-rails.integration`).
+It does not repeat the backend process model (`fake-rails.backend`), the tester UI (`fake-rails.chaos`) or the seeding/deployment wiring (`fake-rails.integration`).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The historical design requires protocol-accurate emulation of all twenty gateways and all nine collection modes. The emulator should honour:
+The historical design requires protocol-accurate emulation of all twenty gateways and all nine collection modes, including:
 
-- The exact endpoint paths used by the seeded flow steps.
-- Content types: JSON, form-urlencoded, multipart/form-data and XML/SOAP.
-- Amount scales: integer dirhams for Moamalat, three-decimal strings for LYPay/NeomPay, two-decimal strings for most other rails.
-- Authentication shapes: Bearer, API key, Basic, OAuth token endpoint, mutual TLS and request signatures.
-- Inbound signature verification using the same canonicalisation recipes as the gateway.
-- Idempotency and duplicate-reference behaviour.
-- Hosted redirect and embedded widget flows, including success, decline, cancel, tampered return and dropped-webhook variants.
-- Settlement statement endpoints for every gateway.
+- the exact endpoint paths used by the seeded flow steps;
+- content types: JSON, form-urlencoded, multipart/form-data and XML/SOAP;
+- amount scales (integer dirhams for Moamalat, three-decimal strings for LYPay/NeomPay, two-decimal strings for most others);
+- authentication shapes (Bearer, API key, Basic, OAuth token endpoint, mutual TLS, request signatures);
+- inbound signature verification using the same canonicalisation recipes as the gateway;
+- idempotency and duplicate-reference behaviour;
+- hosted redirect/embedded widget flows with success, decline, cancel, tampered return and dropped-webhook variants;
+- settlement statement endpoints for every gateway.
 
-The intent is not merely to return success. It is to make `core-back` exercise its real URL compiler, transform pipeline, crypto profiles, status rules and reconciliation paths.
+The intent is not merely to return success. It is to make core exercise its real URL compiler, transform pipeline, crypto profiles, status rules and reconciliation paths.
 
 ## 3. As-built architecture
 
 ### 3.1 Descriptor catalogue
 
-`fake-rails-back/engine/chaos/DefaultRailScenarios.ts` defines `RAIL_DESCRIPTORS`, with twenty entries. `resolveRail(code)` matches the rail code, gateway code and every alias case-insensitively. `canonicalRailCode(code)` returns the rail code.
+`chaos.rs` defines `RAIL_DESCRIPTORS` with 20 entries. `resolve_rail(code)` matches the rail code, gateway code and every alias case-insensitively; `canonical_rail_code` returns the rail code.
 
 | Rail code | Gateway code | Name | Collection modes | Aliases | OTP length |
 | :--- | :--- | :--- | :--- | :--- | ---: |
@@ -342,247 +339,218 @@ The intent is not merely to return success. It is to make `core-back` exercise i
 | `evopay` | `evo_pay` | Evo Pay | `QR_DISPLAY`, `PUSH_APPROVAL` | `evopay`, `evo_pay` | 6 |
 | `neompay` | `neompay` | NeomPay | `HYBRID` | `neompay`, `neompay_wallet` | 6 |
 
+The `default_otp` field is informational; expected OTPs always come from `derive_otp()` or a static account OTP.
+
 ### 3.2 Route definition model
 
-`api/rails/types.ts` defines `RailRouteDefinition` with `gatewayCodes`, `method` (`GET` or `POST`), `path`, `phase` and `handler`. Router files export arrays:
+`rails.rs` defines `RailRoute { gateway_codes, method, path, phase, handler }`; `RAIL_ROUTES` concatenates the OTP-pull, embedded, QR/push, redirect, NeomPay and statement route groups per gateway code. `create_rails_router` (the dispatcher) resolves the gateway, matches method and path segment-by-segment (`:param` accepted) and then:
 
-- `otpPullRouter.ts` for Edfali, Sadad and MobiCash.
-- `embeddedRouter.ts` for Moamalat and MPGS.
-- `qrAndPushRouter.ts` for LYPay, OnePay, hybrid wallets, push wallets and Evo Pay.
-- `redirectRouter.ts` for T-LYNC, MyPay, DPay and Plutu.
-- `internalNeomPayRouter.ts` for NeomPay.
-- `statementRouter.ts` for the per-gateway statement route.
+1. resolves or creates a `fake_transactions` row;
+2. normalizes the amount/customer and evaluates chaos;
+3. binds/reserves a stateful account when the rail is in the account ledger;
+4. records a redacted step event and broadcasts `rail.request`;
+5. runs the handler and serializes the protocol response.
 
-`api/rails/index.ts` concatenates them into `RAIL_ROUTES`. `createRailsRouter()` resolves `:gatewayCode`, matches method and path segment by segment (`:param` and `*` accepted), creates or finds a transaction, evaluates chaos, records the event and sends the handler response.
+Two historical route-key mismatches are fixed: `cbl_lypay` and `evo_pay` routes accept both the seeded gateway code and the descriptor rail code, and `STATEMENT_CODE_SETS` includes both. A seeded `/rails/cbl_lypay/...` or `/rails/evo_pay/...` therefore resolves instead of answering `404 UNKNOWN_RAIL_ENDPOINT`.
 
 ### 3.3 Mode coverage
 
-| Collection mode | Emulated? | Actual evidence |
+| Collection mode | Emulated? | Evidence |
 | :--- | :--- | :--- |
-| `OTP_PULL` | Yes, partial | Edfali, Sadad, MobiCash, OnePay, DPay, Plutu, hybrid/push rails |
-| `REDIRECT` | Yes, partial | T-LYNC, MyPay, DPay, Plutu, Moamalat, MPGS hosted redirect |
-| `EMBEDDED` | Yes, partial | Moamalat and MPGS SDK plus `/hosted/widget-frame` |
-| `PUSH_APPROVAL` | Yes, generic | Push rails expose `/request`, `/confirm`, `/cancel`, `/status/:ref` |
-| `QR_DISPLAY` | Yes, generic | `asyncInitiate` returns `qr_code`/`qr_payload` |
-| `PAY_CODE` | Yes, generic | OnePay `/paycode`; `pay_code` uses the derived OTP |
-| `DEEP_LINK` | Yes, generic | Push rails return `deep_link` to the hosted redirect page |
-| `HYBRID` | Label only | Mode is advertised; routing is still a fixed set of generic routes |
-| `MANUAL` | No | No descriptor uses it and no route implements it |
-
-The descriptor catalogue contains eight of the nine modes. `MANUAL` exists in the core vocabulary but is not represented.
+| `OTP_PULL` | Yes (partial) | Edfali, Sadad, MobiCash, OnePay, DPay, Plutu, hybrid/push rails. |
+| `REDIRECT` | Yes (partial) | T-LYNC, MyPay, DPay, Plutu, Moamalat/MPGS hosted redirect. |
+| `EMBEDDED` | Yes (partial) | Moamalat/MPGS SDK + `/hosted/widget-frame`. |
+| `PUSH_APPROVAL` | Yes (generic) | Push rails expose `/request`, `/confirm`, `/cancel`, `/status/:ref`. |
+| `QR_DISPLAY` | Yes (generic) | `AsyncInitiate` returns `qr_code`/`qr_payload`. |
+| `PAY_CODE` | Yes (generic) | OnePay `/paycode`; `pay_code` uses the derived OTP. |
+| `DEEP_LINK` | Yes (generic) | Push rails return `deep_link` to the hosted page. |
+| `HYBRID` | Label only | Advertised; routing is the generic async route set. |
+| `MANUAL` | No | No descriptor uses it and no route implements it. |
 
 ### 3.4 Phase coverage
 
-The core design names ten declarative phases. The fake backend uses the five-value `FailPhase` union `INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK`, `REFUND` for chaos decisions, while routes carry the first four plus `REFUND`.
+The emulator's `FailPhase` union is `INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK`, `REFUND`. The core's declarative phase set is larger (it also has `CREDENTIAL_CHECK`, `PRE_INITIATE`, `CANCEL`, `VOID`, `CAPTURE`, `SETTLEMENT_FETCH`).
 
-| Declarative phase | Fake coverage | Notes |
+| Core phase | Fake coverage | Notes |
 | :--- | :--- | :--- |
-| `CREDENTIAL_CHECK` | Missing | No credential probe endpoint |
-| `PRE_INITIATE` | Missing | No pre-initiate route or validation |
-| `INITIATE` | Implemented | OTP, QR, push, redirect, token and payment creation |
-| `SUBMIT` | Implemented | OTP confirm, async confirm, wallet confirm |
-| `VERIFY` | Implemented | Inquiry, status, enquiry, receipt and ledger export |
-| `CANCEL` | Partial | Push wallets have `/cancel`; hosted UI has a cancel action; no generic engine cancel route |
-| `REFUND` | Partial | Moamalat, MPGS, T-LYNC, DPay and NeomPay only |
-| `VOID` | Missing | No void endpoint |
-| `CAPTURE` | Missing | No separate capture endpoint |
-| `SETTLEMENT_FETCH` | Missing | Statement GET exists but is not a core flow |
+| `CREDENTIAL_CHECK` | Missing | No credential probe endpoint. |
+| `PRE_INITIATE` | Missing | No pre-initiate route/validation. |
+| `INITIATE` | Implemented | OTP, QR, push, redirect, token and payment creation. |
+| `SUBMIT` | Implemented | OTP confirm, async confirm, wallet confirm; captures the account hold. |
+| `VERIFY` | Implemented | Inquiry/status/enquiry/receipt/ledger export. |
+| `CANCEL` | Partial | Push wallets have `/cancel`; hosted UI has a cancel action; no generic engine cancel route. |
+| `REFUND` | Partial | Moamalat, MPGS, T-LYNC, DPay and NeomPay (credits the account ledger). |
+| `VOID` | Missing | No void endpoint. |
+| `CAPTURE` | Missing as a phase | Capture is the account effect of a successful `SUBMIT`, not a separate wire call. |
+| `SETTLEMENT_FETCH` | Missing as a rail phase | A statement `GET` exists; no core flow consumes it. |
 
 ### 3.5 Per-gateway route map
 
-| Gateway code | Routes implemented in the emulator |
+| Gateway code(s) | Routes implemented in the emulator |
 | :--- | :--- |
 | `edfali` | `POST /verify`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
 | `sadad` | `POST /verify`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
 | `mobicash` | `POST /open`, `POST /confirm`, `POST /qr`, `GET /status/:ref`, `GET /statement` |
 | `moamalat` | `POST /FilterTransactions`, `POST /refund`, `POST /confirm`, `GET /statement` |
-| `ly_pay` | `POST /api/v1/auth/token`, `POST /api/v1/payments/funds-transfers`, `POST /api/v1/payments/funds-transfers/:uuid/confirm`, `GET /api/v1/payments/funds-transfers/enquiry`, `GET /statement` |
+| `ly_pay` / `cbl_lypay` | `POST /api/v1/auth/token`, `POST /api/v1/payments/funds-transfers`, `POST /api/v1/payments/funds-transfers/:uuid/confirm`, `GET /api/v1/payments/funds-transfers/enquiry`, `GET /statement` |
 | `onepay` | `POST /qr`, `POST /paycode`, `POST /verify`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
 | `tlync` | `POST /payment/create`, `POST /receipt/transaction`, `POST /refund`, `GET /statement` |
 | `mypay` | `POST /auth/token`, `POST /payment/create`, `GET /statement` |
 | `dpay` | `POST /sessions/open`, `POST /sessions/:id/verify`, `GET /sessions/:id`, `POST /refund`, `GET /statement` |
 | `plutu` | `POST /edfali/verify`, `POST /edfali/confirm`, `POST /sadad/verify`, `POST /sadad/confirm`, `POST /tlync/create`, `GET /statement` |
-| `yussor` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
-| `sahara` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
-| `masrefy` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
-| `hawelli` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
-| `gpay_libya` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
-| `numo_pay` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
-| `libyana` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
+| `yussor`, `sahara`, `masrefy` | `POST /initiate`, `POST /confirm`, `GET /status/:ref`, `GET /statement` |
+| `hawelli`, `gpay_libya`, `numo_pay`, `libyana` | `POST /request`, `POST /confirm`, `POST /cancel`, `GET /status/:ref`, `GET /statement` |
 | `mpgs` | `POST /session`, `GET /order/:id`, `POST /order/:id/refund`, `POST /order/:id/confirm`, `GET /statement` |
-| `evopay` | `POST /Payment`, `GET /Payment/:id`, `GET /statement` |
+| `evopay` / `evo_pay` | `POST /Payment`, `GET /Payment/:id`, `GET /statement` |
 | `neompay` | `POST /payments/requests`, `POST /payments/:id/confirm`, `GET /payments/by-reference/:ref`, `POST /payments/:id/refund`, `GET /ledger-export`, `GET /statement` |
+
+The statement route is present for 22 gateway codes (`edfali`, `sadad`, `mobicash`, `moamalat`, `ly_pay`, `cbl_lypay`, `onepay`, `tlync`, `mypay`, `dpay`, `plutu`, `yussor`, `sahara`, `masrefy`, `hawelli`, `gpay_libya`, `numo_pay`, `libyana`, `mpgs`, `evopay`, `evo_pay`, `neompay`) and returns CSV or JSON from the last 1 000 transactions in the window. It is unauthenticated and offers no XLSX on this route.
 
 ### 3.6 Amount and customer handling
 
-`api/rails/common.ts` extracts references from a large recursive key list (`reference`, `merchant_reference`, `order_id`, `idempotency_key`, `ref`, and others), then from `idempotency-key` or `x-request-id`, then generates `FK-<timestamp>-<random>`. The descriptor `defaultOtp` field is never read; the expected OTP always comes from `deriveOtp()`.
+`money.rs` parses decimals into scaled integers and never uses floating point:
 
-`normalizeAmount()` implements:
+- `moamalat`: integer dirhams (`LYD × 1000`), wire string integer;
+- `ly_pay`/`cbl_lypay`/`neompay`: four-decimal LYD, scale 1000;
+- default: four-decimal LYD, scale 100.
 
-- `moamalat`: integer dirhams, `LYD * 1000`, wire string integer.
-- `ly_pay` and `neompay`: string decimal with four-decimal normalisation and scale `1000`.
-- Everything else: string decimal with four-decimal normalisation and scale `100`.
-
-`maskCustomer()` masks cards for Moamalat/MPGS, wallets for NeomPay and phones otherwise. `extractOtp()` accepts common OTP key names. `deriveOtp()` hashes the seeder token, rail code and reference and truncates to the descriptor length.
-
-`phaseForPath()` exists but the dispatcher uses the route's declared phase rather than inferring from the path.
+References are extracted from a long recursive key list (`reference`, `merchant_reference`, `order_id`, `invoice_no`, `merchantRef`, `idempotency_key`, `x-request-id`, …), then generated as `FK-<timestamp>-<random>`. `mask_customer` masks cards for Moamalat/MPGS, wallets for NeomPay and phones otherwise. `derive_otp(seeder_token, rail_code, reference, length)` is deterministic; `extract_otp` accepts the common OTP key names.
 
 ### 3.7 Wire shapes
 
-`successBase()` returns our reference, provider reference, transaction id, network reference, amount, currency and process id. `successResponse()` adds `status`, `success` and `ActionCode`. `failureBody()` adds a stable error code and action code.
+`successBase` returns our/provider/network reference, transaction id, amount, currency and process id. `successResponse` adds `status`, `success` and `ActionCode`; `failureBody` adds a stable error code and action code. The transaction environment is echoed as `env` and `environment` in success, awaiting and inquiry bodies, and is selected from the `x-pg-environment` header (preferred) or the body `env` field.
 
 Handlers return protocol-shaped payloads:
 
-- `otpInitiate`: `AWAITING_CUSTOMER`, `process_id`, OTP, expiry.
-- `otpConfirm`: `PAID` or retryable wrong OTP.
-- `asyncInitiate`: QR payload, deep link, push reference, pay code and expiry.
-- `redirectInitiate`: hosted `redirect_url`, return/cancel URLs and expiry.
-- `inquiry`: `PAID`, `FAILED` or `PENDING` with a nested `payment.status`.
-- `refund`: `REFUNDED` or `NOT_REFUNDABLE`.
-- `cancel`: `CANCELLED`.
+- `otpInitiate`: `AWAITING_CUSTOMER`, `process_id`, OTP, expiry;
+- `otpConfirm`: `PAID` or a retryable wrong-OTP failure;
+- `asyncInitiate`: QR payload, deep link, push reference, pay code and expiry;
+- `redirectInitiate`: hosted `redirect_url`, return/cancel URLs and expiry;
+- `inquiry`: `PAID`, `FAILED` or `PENDING` with a nested `payment.status`;
+- `refund`: `REFUNDED` or `NOT_REFUNDABLE`;
+- `cancel`: `CANCELLED`;
 - `tokenEndpoint`: fake Bearer token with gateway-dependent expiry.
 
-### 3.8 Actual route mismatches
+### 3.8 Default webhook URL
 
-Two gateway codes are seeded into `core-back` but are not the codes used by the route definitions:
-
-1. **`cbl_lypay`.** The blueprint seeds the gateway as `cbl_lypay` and the flow URL template as `{api}/api/v1/payments/funds-transfers`, where `{api}` becomes `FAKE_RAILS_PUBLIC_BASE_URL/rails/cbl_lypay`. The descriptor resolves `cbl_lypay` to gateway code `cbl_lypay`, but `qrAndPushRouter.ts` registers those paths under `gatewayCodes: ["ly_pay"]`. `matchRailRoute()` therefore returns no route and the request gets `404 UNKNOWN_RAIL_ENDPOINT`. Calling `/rails/ly_pay/...` works, but the seeded gateway never uses that URL.
-2. **`evo_pay`.** The blueprint seeds `evo_pay` with `POST /Payment` and `GET /Payment/:id`. The descriptor's gateway code is `evo_pay`, but the routes are registered under `gatewayCodes: ["evopay"]`. The seeded URL `/rails/evo_pay/Payment` therefore returns `404 UNKNOWN_RAIL_ENDPOINT`.
-
-The clean fix is to make route definitions use descriptor `gatewayCode` values, or make the dispatcher match `descriptor.railCode` as well as `descriptor.gatewayCode`. Until then, the four affected core flows cannot run against the emulator.
-
-A related mismatch exists in `statementRouter.ts`: `STATEMENT_GATEWAYS` lists `ly_pay` and `evopay`, not `cbl_lypay` and `evo_pay`, so those two seeded gateways also lack a statement route.
-
-### 3.9 Default webhook path bug
-
-`WebhookDispatcher.defaultUrlFor()` builds:
+`webhook.rs::default_url` now builds exactly:
 
 ```text
-${CORE_INBOUND_BASE_URL}/webhook/${gateway_code}/${env.toLowerCase()}/${gateway_code}-webhook
+{CORE_INBOUND_BASE_URL}/{gateway_code}/{env.lowercase}/{gateway_code}-webhook
 ```
 
-With the default base `http://127.0.0.1:4103/api/v1/inbound`, this becomes `/api/v1/inbound/webhook/...`. The actual checkout route is `POST /api/v1/inbound/:gateway/:env/:pathToken`. The literal `webhook` segment is interpreted as `:gateway`, so every default webhook is routed to the wrong handler/404 path.
+The old extra `/webhook/` segment is gone. The third segment is still hard-coded as `<gateway_code>-webhook`; `core-rs seed fake-rails` rewrites the first webhook confirmation channel per gateway to that token, so the default works after the seed pass. Per-transaction `webhook_url` (when supplied) wins and is allowlisted at accept and send time.
 
-The third segment is also hard-coded as `${gateway_code}-webhook`. Blueprint channel tokens are not uniformly that string: examples include `cbl-lypay-webhook` and `evo-pay-webhook`. `seedFakeRails.ts` rewrites the first webhook channel per gateway code to `${code}-webhook`, which masks the token problem only when that pass has run; it does not fix the extra path segment.
+### 3.9 Missing inbound verification
 
-### 3.10 Missing inbound signature verification
+The design says the emulator verifies gateway auth and crypto recipes. It does not:
 
-The design says the emulator verifies the gateway auth and crypto recipes. The implementation does not:
+- no rail route checks `Authorization`, `X-API-KEY`, `Basic`, `Secret-Key`, `X-Store-Token` or `X-Store-Id`;
+- no rail route verifies HMAC/RSA/SecureHash/timestamp tolerance/canonical string;
+- an existing reference is silently reused; no `422` duplicate-reference response exists;
+- no source-IP allowlist is applied to rail routes (the service-wide peer CIDR is checked before routing).
 
-- No route checks `Authorization`, `X-API-KEY`, `Basic`, `Secret-Key`, `X-Store-Token` or `X-Store-Id`.
-- No route verifies HMAC, RSA, `SecureHash`, timestamp tolerance or canonical string.
-- No idempotency conflict is refused; an existing reference is silently reused.
-- No source-IP allowlist is applied to rail routes.
-- No `422` duplicate-reference response exists.
+Only outbound webhook signing implements the six explicit profiles plus a generic fallback.
 
-Only the outbound webhook path computes signatures (`FakeCryptoSigner` plus six gateway profiles). Inbound verification is therefore a protocol-fidelity gap, not just a missing test.
+### 3.10 Auto-approval
 
-### 3.11 Dead auto-approve
+`autoApproveAsyncAfterSec` is now implemented: `automation.rs::run_auto_approval_tick` scans `AWAITING_ACTION`/`INITIATED` rows every `FAKE_RAILS_AUTO_APPROVE_INTERVAL_MS`, captures the account hold, moves the row to `PAID`, dispatches `payment.paid` with the scenario webhook behavior and lets the hold sweep release expired holds. The TypeScript dead field is therefore closed.
 
-`RailChaosScenarioConfig.autoApproveAsyncAfterSec` is defined, persisted, merged by `PUT /portal-api/scenarios/:railCode`, and returned to the UI. Nothing reads it. No timer, worker or request path schedules an automatic approval after the configured number of seconds. Async rails only settle when a caller hits `/confirm`, the hosted page approves, or the tester approves a transaction.
+### 3.11 Statement route and core fetch
 
-### 3.12 Statement route mismatch
-
-`GET /rails/:gateway/statement` is implemented for every descriptor code. It filters the last 1,000 transactions by gateway and date window and returns CSV or JSON. There is no auth and no XLSX on this route.
-
-`core-back` has no `SETTLEMENT_FETCH` engine flow. The seeded statement channels are inbound channel records with `pathToken = <code>-statement`; reconciliation is driven by uploaded files through the admin reconciliation route, not by fetching `/statement`. The emulator's statement endpoint is therefore a tester convenience, not part of the automated core lifecycle.
+`GET /rails/:gateway/statement` generates CSV/JSON for the tester. Core has a `SETTLEMENT_FETCH` flow phase (`pg-flow-engine`) and a staff inquiry route, but no seeded blueprint step uses it and no automated core flow calls `/statement`; reconciliation remains an uploaded statement. The fake statement endpoint is a tester convenience, not part of the automated lifecycle.
 
 ## 4. Contracts and invariants
 
-1. **Alias resolution is case-insensitive.** `cbl_lypay`, `ly_pay` and `lypay` all resolve to the same descriptor.
-2. **Route matching is exact after alias resolution.** Path segment count must match; `:param` matches one segment.
+1. **Alias resolution is case-insensitive.** `cbl_lypay`, `ly_pay` and `lypay` resolve to the same descriptor; likewise `evo_pay`/`evopay`.
+2. **Route matching is exact after alias resolution.** The path segment count must match; `:param` matches one segment.
 3. **A transaction reference is created once and reused.** Subsequent requests with the same reference do not create a second row.
-4. **Amount normalisation is gateway-specific and text-only.** No floating-point arithmetic is used to store money.
-5. **OTP generation is deterministic per transaction.** The portal exposes the current expected OTP.
-6. **Successful confirmation generates a webhook.** Confirmation handlers call `dispatchSuccessWebhook`, except where a fault suppresses or delays it.
-7. **Webhook signatures are derived from the seeder token.** The signature profile depends on the gateway code, with a generic fallback.
+4. **Amount normalisation is gateway-specific and text/integer only.** No floating-point money.
+5. **OTP generation is deterministic per transaction.** The portal exposes the expected OTP; a static account OTP overrides it.
+6. **Successful confirmation captures the account hold and generates a webhook**, except where a fault suppresses/delays it.
+7. **Webhook signatures are derived from the seeder token.** The profile depends on the gateway code, with a generic fallback; targets are allowlisted at create and send time.
+8. **Collection/phase coverage is explicitly narrower than the design** and is listed in 3.3/3.4.
 
 ## 5. Data / API / config / deployment surface
 
-- Descriptors: `RAIL_DESCRIPTORS` and `resolveRail()` in `DefaultRailScenarios.ts`.
-- Route arrays: `RAIL_ROUTES` in `api/rails/index.ts`.
-- Dispatcher: `createRailsRouter()`.
-- Amount, reference, OTP and masking helpers: `api/rails/common.ts`.
-- Handlers: `api/rails/handlers.ts`.
-- Statement route: `api/rails/statementRouter.ts`.
-- Core URL source: `core-back/prisma/seedBlueprints.ts` `urlTemplate` values.
-- Core base URL rewrite: `core-back/prisma/seedFakeRails.ts` `gatewayBaseUrl()`.
+- Descriptors: `RAIL_DESCRIPTORS`, `resolve_rail`, `canonical_rail_code` in `chaos.rs`.
+- Route arrays/handlers: `rails.rs` (`RAIL_ROUTES`, `handle_rails`, `Handler`).
+- Amount/reference/masking: `money.rs` and `rails.rs`.
+- Statements: `statements.rs`, `GET /statement`.
+- Webhook URL/signing: `webhook.rs`.
+- Core URL source: `backend-rs/bins/core-rs/src/seed/data/blueprints.json` and `seed/fake_rails.rs`.
 
 ## 6. Operational usage
 
-- Test one rail directly: `curl -X POST http://127.0.0.1:4104/rails/edfali/verify -H 'content-type: application/json' -d '{"reference":"R-1","amount":"10.00","phone":"0911234567"}'`.
-- Complete OTP: use the returned `otp` against `/rails/edfali/confirm`.
-- List transactions: `GET /portal-api/transactions` with a tester JWT.
-- Inspect wire calls: `GET /portal-api/transactions/:id`.
-- Generate a statement: `POST /portal-api/statements/generate` with `{ gatewayCode, format }`.
-- For seeded gateways, verify the actual base URL in `gateway_environments.base_urls`; do not assume the descriptor code is the URL code.
+```bash
+# One rail directly
+curl -X POST http://127.0.0.1:4104/rails/edfali/verify \
+  -H 'content-type: application/json' \
+  -d '{"reference":"R-1","amount":"10.00","phone":"0911234567"}'
+
+# Complete the OTP
+curl -X POST http://127.0.0.1:4104/rails/edfali/confirm \
+  -H 'content-type: application/json' \
+  -d '{"reference":"R-1","otp":"<otp>"}'
+```
+
+- A successful confirm also records a step event and queues the webhook; inspect it in the portal.
+- For seeded gateways, verify the actual base URL in `gateway_environments.base_urls`; do not assume the descriptor rail code is the URL code (both are accepted now).
+- `GET /portal-api/transactions/:id` shows the wire journal; `GET /portal-api/scenarios` shows the per-rail chaos config.
 
 ## 7. Status and deviations
 
 ### Implemented
 
 - Twenty descriptors with aliases and collection-mode labels.
-- Generic route implementations for OTP, QR/push, redirect, embedded and internal wallet patterns.
-- Moamalat and MPGS SDK scripts.
-- Per-rail statement endpoint.
-- Amount-scale handling for Moamalat, LYPay/NeomPay and the default rails.
-- Deterministic OTP and provider references.
+- Generic OTP, QR/push, redirect, embedded and wallet patterns.
+- Moamalat/MPGS SDK scripts.
+- Per-gateway statement endpoint (22 codes).
+- Gateway-specific amount scales and deterministic OTP/references.
+- Dual gateway/rail code resolution for `cbl_lypay` and `evo_pay`.
+- Correct webhook URL shape and auto-approval.
 
 ### Partial
 
-- Mode coverage: eight of nine labels; `HYBRID` is a label rather than a distinct protocol.
-- Phase coverage: four phases plus refund; cancel/void/capture/settlement fetch absent.
-- Protocol shape: handlers return a generic envelope rather than gateway-specific XML/SOAP or exact partner payloads.
+- Mode coverage: eight of nine labels; `HYBRID` is a label.
+- Phase coverage: four phases plus refund; credential check, pre-initiate, void, capture and settlement fetch absent.
+- Protocol shape: generic envelopes rather than gateway-specific XML/SOAP/exact partner payloads.
 - Auth: outbound signing exists; inbound verification does not.
-- Statements: route exists, but no core fetch flow uses it.
+- Statements: route exists; no core fetch flow consumes it.
 
 ### Missing / deferred
 
-- Inbound signature verification and idempotency conflict handling.
-- `CREDENTIAL_CHECK`, `PRE_INITIATE`, `VOID`, `CAPTURE` and `SETTLEMENT_FETCH` routes.
-- Real XML/SOAP envelopes for any gateway that requires them.
+- Inbound signature verification and idempotency-conflict handling.
+- `CREDENTIAL_CHECK`, `PRE_INITIATE`, `VOID`, `CAPTURE` and `SETTLEMENT_FETCH` rail routes.
+- XML/SOAP envelopes.
 - Per-gateway error catalogues and status-rule parity.
-- Automatic async approval.
-- Route definitions using canonical descriptor gateway codes.
 
-### Known bugs / risks
+### Known risks
 
-- **Code bug:** `cbl_lypay` and `evo_pay` seeded URLs do not match route keys.
-- **Code bug:** default webhook URL has an extra `/webhook` segment.
-- **Code gap:** inbound requests can claim any amount, reference or provider state without authentication.
-- **Code gap:** statement routes are not keyed to the canonical gateway codes for the two mismatched rails.
-- **Documentation gap:** historical claims of "all 20 gateways, all modes, all phases" are false.
+- A rail request can claim any amount/reference/provider state without authentication; keep the emulator isolated.
+- `SETTLEMENT_FETCH` exists in core but is not exercised by a seeded rail, so a regression there would not be caught by the fake rails tests.
 
 ## 8. Verification and tests
 
-- `fake-rails-back/test/chaos.test.ts` asserts twenty descriptors and alias resolution, including `cbl_lypay -> ly_pay` and `evo_pay -> evopay`, but does not request their seeded URLs.
-- `fake-rails-back/test/api.test.ts` drives Edfali OTP, T-LYNC redirect/hosted approval and the Moamalat SDK script.
-- The suite-05 fake-rails test drives the scenario API for all twenty rail codes, not the rail protocol routes.
-- There is no HTTP matrix test that calls every route with the gateway code used by `core-back`.
-- No test asserts the webhook URL shape, inbound auth, duplicate-reference refusal or statement parity.
+- `tests/http.rs`: Edfali/Sadad OTP initiate/confirm/inquiry (including `invoice_no`, `x-pg-environment` LIVE, wrong OTP, static account OTP, magic faults), redirect/embedded/push/wallet protocol shapes, unknown gateway/endpoint errors.
+- `tests/http.rs` scenario tests: all twenty rails and presets, no per-route matrix for the exact seeded URLs.
+- `src/rails.rs` unit tests: route matching, percent decoding, amount/reference extraction helpers, `cbl_lypay`/`evo_pay` aliases.
+- `src/chaos.rs` unit tests: descriptor count/aliases, magic triggers, deterministic fate, outage.
+- `src/webhook.rs` unit tests: target allowlist, duplicate/out-of-order/delay, signature profiles.
+- No test asserts inbound auth (it is absent), duplicate-reference refusal, or statement parity for every gateway.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 4 and 4.1.
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 4.2.
+- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 4, 4.1 and 4.2.
 - `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 5 for chaos phase intent.
 
 ### Code paths
 
-- `fake-rails-back/engine/chaos/DefaultRailScenarios.ts`
-- `fake-rails-back/api/rails/index.ts`
-- `fake-rails-back/api/rails/common.ts`
-- `fake-rails-back/api/rails/handlers.ts`
-- `fake-rails-back/api/rails/otpPullRouter.ts`
-- `fake-rails-back/api/rails/embeddedRouter.ts`
-- `fake-rails-back/api/rails/qrAndPushRouter.ts`
-- `fake-rails-back/api/rails/redirectRouter.ts`
-- `fake-rails-back/api/rails/internalNeomPayRouter.ts`
-- `fake-rails-back/api/rails/statementRouter.ts`
-- `core-back/prisma/seedBlueprints.ts`
-- `core-back/prisma/seedFakeRails.ts`
+- `backend-rs/bins/fake-rails-rs/src/{rails,chaos,money,webhook,statements,accounts}.rs`
+- `backend-rs/bins/core-rs/src/seed/fake_rails.rs`
+- `backend-rs/bins/core-rs/src/seed/data/blueprints.json`
 
 ### Generated appendices
 
@@ -591,15 +559,13 @@ Only the outbound webhook path computes signatures (`FakeCryptoSigner` plus six 
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part. Verified against `5a24f6f+working-tree`.
-
-## v2 account outcomes (2026-11-13)
-
-Every rail route now consults the stateful account ledger: INITIATE reserves, SUBMIT captures, CANCEL/DECLINE releases and REFUND credits back. The raw customer identifier (not the masked one) binds the transaction to the account; a frozen, expired or blocked account declines before the gateway handler runs with `ACCOUNT_FROZEN`/`ACCOUNT_EXPIRED`/`ACCOUNT_BLOCKED`, and the low-balance/limit personas return `INSUFFICIENT_FUNDS`/`LIMIT_EXCEEDED`. A static OTP on the account overrides the deterministic OTP.
+- 2026-11-03: initial canonical part (TypeScript emulator).
+- 2026-11-13: v2 account effects on rail outcomes.
+- 2026-12-02: rewritten for `fake-rails-rs`; fixed route-key and webhook-URL claims, documented auto-approval, Rust amount/OTP/reference paths, the 22 statement codes and the real test coverage.
 
 ## Fake Rails Chaos Engine and Tester Portal
 
-> Status: `partial` · Last verified: 2026-11-09
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
@@ -618,12 +584,12 @@ The design requires a tester to answer four questions at any moment:
 
 The intended failure controls are:
 
-- A per-rail `overallFailureChancePercent` from 0 to 100.
-- Weighted phase choice across `INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK` and `REFUND`.
-- Weighted failure modes: insufficient funds, customer ceiling, wrong OTP, HTTP 500, timeout/hang, socket reset, malformed 200 body, HTTP 429, amount mismatch and conflicting webhook versus inquiry.
-- Latency range.
-- Async auto-approval after N seconds.
-- Webhook delay, duplicate count, out-of-order PENDING-after-PAID and corrupt-signature chance.
+- a per-rail `overallFailureChancePercent` from 0 to 100;
+- weighted phase choice across `INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK`, `REFUND`;
+- weighted failure modes (insufficient funds, customer ceiling, wrong OTP, HTTP 500, timeout/hang, socket reset, malformed 200 body, HTTP 429, amount mismatch, conflicting webhook vs inquiry);
+- a latency range;
+- async auto-approval after N seconds;
+- webhook delay, duplicate count, out-of-order PENDING-after-PAID and corrupt-signature chance.
 
 The intended portal has a live SSE feed, an OTP/action banner, a pending-action queue, a transaction/wire inspector, a chaos matrix, a statement generator and hosted redirect/widget pages.
 
@@ -631,55 +597,46 @@ The intended portal has a live SSE feed, an OTP/action banner, a pending-action 
 
 ### 3.1 Scenario model
 
-`engine/chaos/DefaultRailScenarios.ts` defines:
+`chaos.rs` defines `Scenario`:
 
-```ts
-interface RailChaosScenarioConfig {
-  railCode: string;
-  gatewayCode: string;
-  enabled: boolean;
-  overallFailureChancePercent: number;
-  phaseBreakdown: {
-    initiateFailWeight: number;
-    submitFailWeight: number;
-    verifyFailWeight: number;
-    webhookFailWeight: number;
-    refundFailWeight: number;
-  };
-  failureModeWeights: Record<FailureMode, number>;
-  latencyMs: { min: number; max: number };
-  autoApproveAsyncAfterSec: number | null;
-  webhookBehavior: {
-    delaySeconds: number;
-    duplicateCount: number;
-    outOfOrderPendingAfterPaid: boolean;
-    corruptSignatureChancePercent: number;
-  };
+```rust
+struct Scenario {
+    rail_code: String,
+    gateway_code: String,
+    enabled: bool,
+    overall_failure_chance_percent: f64,
+    phase_breakdown: PhaseBreakdown, // initiate/submit/verify/webhook/refund weights
+    failure_mode_weights: BTreeMap<FailureMode, f64>,
+    latency_ms: LatencyRange,
+    auto_approve_async_after_sec: Option<f64>,
+    webhook_behavior: WebhookBehavior {
+        delay_seconds, duplicate_count,
+        out_of_order_pending_after_paid,
+        corrupt_signature_chance_percent,
+    },
 }
 ```
 
-The healthy baseline is `enabled=true`, `overallFailureChancePercent=0`, latency 40-250 ms, one webhook copy and no corruption. `defaultScenario()` gives one configuration per descriptor. Defaults are inserted into `fake_rail_scenarios` on first access.
-
-`FailureMode` has ten values exactly matching the design. `FailPhase` has five values (`INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK`, `REFUND`). The core's ten declarative phases are not the same type.
+The healthy baseline is `enabled=true`, 0 % failure, 40–250 ms latency, one webhook copy, no corruption. `default_scenario()` gives one configuration per descriptor; `ensure_default_scenarios` inserts them on first access. `FailureMode` has the ten design values; `FailPhase` has five (`INITIATE`, `SUBMIT`, `VERIFY`, `WEBHOOK`, `REFUND`).
 
 ### 3.2 Deterministic PRNG
 
-`engine/chaos/prng.ts` implements mulberry32 plus FNV-1a string hashing, `int`, `pick`, `chance(percent)` and `weighted(record)`. A scenario seed is `${railCode}:${reference}` for transaction fate and `${transactionId}:${phase}` for latency, so repeated runs with the same reference are reproducible.
+`chaos.rs` implements mulberry32 with FNV-1a string hashing, `int`, `pick`, `chance(percent)` and `weighted(record)`; `tests/golden_prng.rs` pins the TypeScript draw stream. A scenario seed is `${rail_code}:${reference}` for transaction fate and `${transaction_id}:${phase}` for latency, so repeated runs with the same reference are reproducible.
 
 ### 3.3 Evaluation priority
 
-`ChaosEvaluator.evaluate()` applies this order:
+`evaluate` applies this order:
 
-1. **Magic input** in the current phase. It wins over everything.
-2. **Disabled rail.** `enabled=false` produces `HTTP_500_GATEWAY_FAULT` with source `OUTAGE`; `applyFault` maps that source to HTTP 503.
-3. **Pinned transaction fate.** When the transaction row has `assigned_failure_mode` and `assigned_fail_phase` equal to the current phase.
+1. **Magic input** in the current phase wins over everything.
+2. **Disabled rail** → `HTTP_500_GATEWAY_FAULT` with `source=OUTAGE`; the fault layer maps it to HTTP 503.
+3. **Pinned transaction fate** — `assigned_failure_mode` and `assigned_fail_phase` equal to the current phase.
 4. **No failure.**
 
-`assignFate()` runs once when a new transaction row is created. It rolls `overallFailureChancePercent`; if it fails, it samples a phase from `phaseBreakdown` and a mode from `failureModeWeights`, then persists both on `fake_transactions`.
+`assign_fate()` runs once when a new transaction row is created. It rolls `overall_failure_chance_percent`; on failure it samples a phase from `phase_breakdown` and a mode from `failure_mode_weights`, then persists both on `fake_transactions`.
 
 ### 3.4 Magic inputs
 
-`detectMagicTrigger()` flattens body values and the raw body text, then checks:
+`detect_magic_trigger` flattens body values and raw text:
 
 | Trigger | Failure mode | Phase |
 | :--- | :--- | :--- |
@@ -693,113 +650,106 @@ The healthy baseline is `enabled=true`, `overallFailureChancePercent=0`, latency
 | Phone ending `9906` | `TIMEOUT_HANG_ABOVE_STEP_TTL` | `SUBMIT` |
 | Phone ending `9907` | `MALFORMED_OR_UNMAPPED_200_BODY` | `SUBMIT` |
 
-OTP detection is exact per flattened value and also regex-scans the joined text. Phone detection strips non-digits and checks the suffix.
+OTP detection is exact per flattened value and also regex-scans the joined text; phone detection strips non-digits and checks the suffix.
 
 ### 3.5 Fault application
 
-`api/rails/common.ts` splits faults into hard transport faults and business faults.
+`rails.rs` splits faults into transport and business faults.
 
-Hard faults (`applyFault`):
+Transport faults (`apply_fault`):
 
-- `TIMEOUT_HANG_ABOVE_STEP_TTL`: sleeps `FAKE_RAILS_TIMEOUT_HANG_MS` (default 20,000 ms) then returns 504.
-- `SOCKET_RESET_MID_STREAM`: destroys the socket and returns a 499 sentinel without recording a response.
-- `HTTP_500_GATEWAY_FAULT`: 503 for outage, 500 otherwise.
-- `RATE_LIMIT_HTTP_429`: 429.
+- `TIMEOUT_HANG_ABOVE_STEP_TTL`: sleep `FAKE_RAILS_TIMEOUT_HANG_MS` (20 s default), then 504;
+- `SOCKET_RESET_MID_STREAM`: terminate the accepted TCP connection (ntex `IoRef::terminate`, a transport abort/RST); no HTTP response; the in-process route tests see the 499 marker;
+- `HTTP_500_GATEWAY_FAULT`: 503 for outage, 500 otherwise;
+- `RATE_LIMIT_HTTP_429`: 429;
 - `MALFORMED_OR_UNMAPPED_200_BODY`: 200 with `{ unexpected_schema: true, data: null, code: "??" }`.
 
-Business faults (`finalizeFault`):
+Business faults (`finalize_fault`):
 
-- `TERMINAL_DECLINE_INSUFFICIENT_FUNDS`: row `FAILED`, failure body.
-- `LIMIT_EXCEEDED_CUSTOMER_CEILING`: row `FAILED`, limit body.
-- `WRONG_OTP_RETRYABLE`: row `AWAITING_ACTION`, retryable response.
-- `AMOUNT_ROUNDING_MISMATCH`: row `PAID`, settled amount +0.05.
+- `TERMINAL_DECLINE_INSUFFICIENT_FUNDS`: row `FAILED`, failure body;
+- `LIMIT_EXCEEDED_CUSTOMER_CEILING`: row `FAILED`, limit body;
+- `WRONG_OTP_RETRYABLE`: row `AWAITING_ACTION`, retryable response;
+- `AMOUNT_ROUNDING_MISMATCH`: row `PAID`, settled amount +0.0500;
 - `CONFLICTING_WEBHOOK_VS_INQUIRY`: row `PAID`, inquiry override `FAILED`, success webhook fired.
 
-Latency is drawn from the scenario range using `latencyFor()` and awaited before the handler.
+Latency is drawn from the scenario range and awaited before the handler.
 
 ### 3.6 Scenario persistence and API
 
-`engine/chaos/scenarioStore.ts` stores the full config as JSON in `fake_rail_scenarios`, keyed by canonical rail code. `listScenarios()`, `getScenario()`, `saveScenario()` and `resetAllScenarios()` keep the config in sync with the descriptor list.
-
-Portal endpoints in `api/portal/scenarios.ts`:
+`Scenario` rows live in `fake_rail_scenarios` keyed by canonical rail code. Portal endpoints in `portal.rs`:
 
 | Method | Path | Behaviour |
 | :--- | :--- | :--- |
-| `GET` | `/portal-api/scenarios` | Returns descriptors and all scenarios |
-| `GET` | `/portal-api/scenarios/:railCode` | One scenario |
-| `PUT` | `/portal-api/scenarios/:railCode` | Merge a partial patch and persist |
-| `POST` | `/portal-api/scenarios/preset/:railCode/:preset` | Apply one preset |
-| `POST` | `/portal-api/scenarios/global/:preset` | Apply to all rails |
-| `POST` | `/portal-api/scenarios/reset` | Restore defaults |
-| `GET` | `/portal-api/scenarios/:railCode/audit` | Read portal audit rows for the rail |
+| GET | `/portal-api/scenarios` | Descriptors + all scenarios |
+| GET | `/portal-api/scenarios/:rail` | One scenario |
+| PUT | `/portal-api/scenarios/:rail` | Merge a partial patch and persist |
+| POST | `/portal-api/scenarios/preset/:rail/:preset` | Apply one preset |
+| POST | `/portal-api/scenarios/global/:preset` | Apply to all rails |
+| POST | `/portal-api/scenarios/reset` | Restore defaults |
+| GET | `/portal-api/scenarios/:rail/audit` | Portal audit rows |
 
-Presets are `healthy`, `flaky` (25 percent), `timeout_on_confirm` (100 percent submit timeout) and `outage` (`enabled=false`). Global preset application iterates every descriptor.
+Presets are `healthy`, `flaky` (25 %), `timeout_on_confirm` (100 % submit timeout) and `outage` (`enabled=false`).
 
 ### 3.7 Outbound webhook anomalies
 
-`engine/webhooks/WebhookDispatcher.ts` persists every delivery in `fake_webhook_deliveries` before scheduling it. It supports:
+`webhook.rs` persists every delivery in `fake_webhook_deliveries` before scheduling it. It supports:
 
-- `delaySeconds` before the first attempt.
-- `duplicateCount` 1-5 copies.
-- `outOfOrderPendingAfterPaid`: after a paid/success/captured event, queue a `transaction.pending` copy two seconds later.
-- `corruptSignatureChancePercent`: use a tampered secret for the signature.
+- `delaySeconds` before the first attempt;
+- `duplicateCount` 1–5;
+- `outOfOrderPendingAfterPaid`: after a paid event, queue a `transaction.pending` copy two seconds later;
+- `corruptSignatureChancePercent`: sign with a tampered secret.
 
-Signature profiles exist for `dpay` (timestamp dot raw body, hex lower), `mypay` (raw body, hex lower), `ly_pay` (sorted key/value, hex upper), `plutu` (sorted values, hex upper), `moamalat` (sorted key/value with hex-decoded secret) and `mpgs` (raw body). Every other gateway uses a generic sorted-key/value HMAC-SHA256 profile.
+Signature profiles: `dpay` (timestamp.raw body, hex lower), `mypay` (raw body, hex lower), `ly_pay`/`cbl_lypay` (sorted key/value, hex upper), `plutu` (sorted values, hex upper), `moamalat` (sorted key/value, hex-decoded secret, `SecureHash`), `mpgs` (raw body, `X-Notification-Secret`) and a generic sorted-key/value HMAC-SHA256 fallback. `evo_pay` maps to the generic profile (its blueprint declares RSA, but the emulator's explicit profile set is HMAC).
 
 Delivery semantics:
 
-- Timeout is `FAKE_RAILS_WEBHOOK_TIMEOUT_MS`.
-- `ok` responses move to `SENT`.
-- Failures retry with exponential backoff `1s, 2s, 4s` up to three attempts, then `FAILED`.
-- Queued deliveries are resumed on process start.
-- `replay(deliveryId, tamper)` resets state and optionally forges every signature-like header.
-- The dispatcher emits `webhook.queued`, `webhook.sent` and `webhook.failed` to the SSE sink.
-
-The default URL construction has a path bug documented in `fake-rails.protocol`.
+- timeout `FAKE_RAILS_WEBHOOK_TIMEOUT_MS`;
+- `ok` → `SENT`; failures retry with 1 s/2 s/4 s backoff up to three attempts, then `FAILED`;
+- queued deliveries resume on process start;
+- `replay(deliveryId, tamper)` resets state and optionally forges signature-like headers;
+- the dispatcher emits `webhook.queued`, `webhook.sent` and `webhook.failed` to SSE;
+- hosts are allowlisted at create and send time and redirects are not followed (`allowed_webhook_hosts` = `CORE_INBOUND_BASE_URL` host + `FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS`).
 
 ### 3.8 Statement generation
 
-`api/portal/statements.ts` and `engine/statements/xlsx.ts` implement the tester statement generator.
+`statements.rs` + `POST /portal-api/statements/generate` implement the tester generator.
 
 Inputs: `gatewayCode`, optional `from`/`to`, `format` (`csv`, `json`, `xlsx`) and anomalies:
 
-- `feeVariancePercent` 0-100 with `feeVarianceAmount` added to matching rows.
-- `omitOne`: drop the last line.
-- `addUnrecorded`: append a synthetic `UNRECORDED-<timestamp>` line.
+- `feeVariancePercent` 0–100 with `feeVarianceAmount` added to matching rows;
+- `omitOne`: drop the last line;
+- `addUnrecorded`: append `UNRECORDED-<timestamp>`.
 
-The generator filters `PAID`, `SUCCEEDED`, `REFUNDED` and `PARTIALLY_REFUNDED` rows, writes a `fake_statements` metadata row, broadcasts `statement.generated` and returns CSV, JSON or a dependency-free XLSX built from store-only ZIP parts and OOXML.
+The generator filters paid/succeeded/refunded rows, writes a `fake_statements` row, broadcasts `statement.generated` and returns CSV, JSON or a dependency-free XLSX (ZIP/OOXML, numeric amount/fee cells). It does not push the file to core.
 
-This is a download generator. It does not push the file to `core-back`, and the core reconciliation path remains an admin upload.
-
-### 3.9 Tester portal API
+### 3.9 Tester portal API and hosted flow
 
 | Router | Endpoints | Notes |
 | :--- | :--- | :--- |
-| `transactions.ts` | list, stream, summary, detail, action, events | Actions: `APPROVE`, `REJECT`, `APPROVE_MISMATCH`, `APPROVE_LATE`, `FORCE_OUTCOME`, `CANCEL` |
-| `scenarios.ts` | list/get/put/presets/reset/audit | Full config persisted |
-| `webhooks.ts` | list, fire, replay, send-now, dispute | Fire accepts delay/duplicates/out-of-order/corruption |
-| `statements.ts` | list, generate | CSV/JSON/XLSX |
-| `seederSync.ts` | handshake, bulk seed | Shared seeder token |
-| `hosted.ts` | session read, session action | Public hosted flow |
+| `transactions` | list, stream, ticket, summary, detail, action, events | Actions `APPROVE`, `REJECT`, `APPROVE_MISMATCH`, `APPROVE_LATE`, `FORCE_OUTCOME`, `CANCEL`; audit rows; pending actions in summary. |
+| `scenarios` | list/get/put/presets/reset/audit | Full config persisted. |
+| `webhooks` | list, fire, replay, send-now, dispute | Fire accepts delay/duplicates/out-of-order/corruption. |
+| `statements` | list, generate | CSV/JSON/XLSX. |
+| `accounts` | list/create/get/patch/movements/holds/restore/reset | v2 test customers. |
+| `checkout-helper` | read, simulate-action | Push/QR approve/decline/variance/duplicate/tampered. |
+| `clearing` | pools, generate-statement, mark-included, settle | Tester clearing lifecycle. |
+| `seederSync` | handshake, bulk seed | Shared seeder token or signature. |
+| `hosted` | session read/action | Public hosted flow. |
 
-`transactions.ts` writes `fake_portal_audit` for actions and broadcasts `transaction.action`. `summary` returns grouped status counts, per-rail counts and up to fifty pending actions. The `sseClients` field is currently `undefined`.
+Hosted actions are `APPROVE`, `APPROVE_TAMPERED`, `DROP_WEBHOOK`, `ABANDON`, `DECLINE`, `CANCEL`:
 
-Hosted actions are `APPROVE`, `APPROVE_TAMPERED`, `DROP_WEBHOOK`, `ABANDON`, `DECLINE` and `CANCEL`:
-
-- `APPROVE` sets `PAID` and fires a webhook.
-- `APPROVE_TAMPERED` sets `PAID`, fires a webhook, then appends `status=failed&amount=0.01` to the redirect.
-- `DROP_WEBHOOK` leaves the row awaiting action and fires nothing.
-- `ABANDON` fires a paid webhook after 30 seconds while leaving the row awaiting action.
-- `DECLINE` sets `FAILED`, fires a failure webhook and redirects to `cancel_url`.
+- `APPROVE` sets `PAID` and fires a webhook;
+- `APPROVE_TAMPERED` sets `PAID`, fires a webhook and appends `status=failed&amount=0.01` to the redirect;
+- `DROP_WEBHOOK` leaves the row awaiting action and fires nothing;
+- `ABANDON` fires a paid webhook after 30 s while leaving the row awaiting action;
+- `DECLINE` sets `FAILED`, fires a failure webhook and redirects to `cancel_url`;
 - `CANCEL` sets `CANCELLED` and redirects to `cancel_url`.
 
-The hosted router is public by design because the payer is not a tester.
+The hosted router is public by design because the payer is not a tester; the session read returns a 15-minute transaction-bound action token and never the OTP/webhook URL.
 
 ### 3.10 SSE
 
-The only stream is `GET /portal-api/transactions/stream`, authenticated by a query-string JWT because `EventSource` cannot set headers. It emits `ready`, `rail.request`, `webhook.queued`, `webhook.sent`, `webhook.failed`, `transaction.action`, `scenario.updated`, `scenario.reset`, `statement.generated`, `hosted.action`, `seeder.bulk` and `webhook.replayed`.
-
-There is no per-replay cursor. A reconnecting client loses events that occurred while disconnected.
+`GET /portal-api/transactions/stream` is authenticated by a single-use 30 s ticket (`POST /transactions/stream-ticket`), never by the session token in the query. It emits `ready`, then `rail.request`, `webhook.queued`, `webhook.sent`, `webhook.failed`, `transaction.action`, `scenario.updated`, `scenario.reset`, `statement.generated`, `hosted.action`, `seeder.bulk`, `webhook.replayed` with 15 s ping comments. There is no per-client cursor and no multi-instance fan-out; `sseClients` is omitted from the summary (matching the TypeScript JSON drop).
 
 ### 3.11 Tester SPA
 
@@ -807,40 +757,35 @@ There is no per-replay cursor. A reconnecting client loses events that occurred 
 
 | Route | Page | Purpose |
 | :--- | :--- | :--- |
-| `/login` | `pages/login/index.tsx` | Single tester login |
-| `/dashboard` | `pages/dashboard/index.tsx` | KPIs, live feed, pending actions |
-| `/transactions` | `pages/transactions/index.tsx` | Filter, inspect, compose webhooks |
-| `/chaos-matrix` | `pages/chaos-matrix/index.tsx` | Per-rail cards and global presets |
-| `/statements` | `pages/statements/index.tsx` | Generate CSV/XLSX/JSON with anomalies |
-| `/hosted/redirect/:sessionId` | `pages/hosted/redirect/[sessionId].tsx` | Interactive hosted checkout |
-| `/hosted/widget-frame` | `pages/hosted/widget-frame.tsx` | Moamalat/MPGS iframe content |
+| `/login` | `pages/login/index` | Single tester login |
+| `/dashboard` | `pages/dashboard/index` | KPIs, live feed, pending actions |
+| `/transactions` | `pages/transactions/index` | Filter, inspect, compose webhooks |
+| `/chaos-matrix` | `pages/chaos-matrix/index` | Per-rail cards and global presets |
+| `/statements` | `pages/statements/index` | Generate CSV/XLSX/JSON with anomalies |
+| `/hosted/redirect/:sessionId` | `pages/hosted/redirect/[sessionId]` | Interactive hosted checkout |
+| `/hosted/widget-frame` | `pages/hosted/widget-frame` | Moamalat/MPGS iframe content |
 
-The router guard redirects unauthenticated non-hosted routes to `/login` and keeps the attempted path in `?redirect=`. Tokens live in `localStorage` under `fake-rails-token` and user info under `fake-rails-user`.
-
-The portal layout has four navigation links and an environment badge. `LiveTransactionFeed` opens the SSE stream with the query token and listens for a subset of event names. `WireInspectorDrawer` shows transaction fields, step events and webhook deliveries. `WebhookComposerModal` fires or disputes a webhook. `RailChaosCard` edits failure chance, latency, primary failure mode, duplicates, out-of-order and corruption.
-
-The SPA has light and dark vael-ui themes and an explicit System/Light/Dark theme menu in the portal app bar and the login card. `main.ts` calls `initTheme()` before mount and `state/theme.ts` applies `data-theme`, so the login page follows `prefers-color-scheme` on first paint; System mode tracks OS changes live. The theme mode is persisted in localStorage under `theme`. The SPA does not have the admin/merchant i18n catalogue. `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` visits `/login` across three viewports, two locales and two themes while mocking every portal API; it asserts shell geometry, no `#app` transform and no horizontal overflow.
+The guard redirects unauthenticated non-hosted routes to `/login`. Tokens remain in localStorage (`fake-rails-token`), a documented GAP-019 residual. The portal uses the shared `@pg/ui` design system (`PgProvider`, `PgApp`, `PgPage`, `PgCard`, `PgTable`, `PgButton`, `PgTextField`, `PgAutocomplete`, `PgCheckbox`, `PgAlert`, `PgStatusBadge`, `PgDialog`, `PgDrawer`) with System/Light/Dark themes; the i18n catalogue is a minimal English placeholder (`ar` is empty). `LiveTransactionFeed` opens the SSE stream with a fresh single-use ticket per reconnect. `WireInspectorDrawer` shows transaction fields, step events and webhook deliveries. `WebhookComposerModal` fires or disputes a webhook. `RailChaosCard` edits failure chance, latency, one primary failure mode, duplicates/out-of-order and corrupt signature; the phase/mode weight objects are preserved but not exposed as a matrix.
 
 ## 4. Contracts and invariants
 
-1. **Scenario state is durable.** Every scenario update survives a restart because it is written to SQLite.
-2. **Failure fate is pinned per transaction.** A transaction that is assigned a `SUBMIT` timeout will not fail at `INITIATE`.
-3. **Magic inputs are phase-scoped.** The trigger is ignored when its phase differs from the current route phase.
+1. **Scenario state is durable.** Every update survives a restart in SQLite.
+2. **Failure fate is pinned per transaction.** A transaction assigned `SUBMIT` timeout will not fail at `INITIATE`.
+3. **Magic inputs are phase-scoped.** A trigger is ignored when its phase differs from the route phase.
 4. **Disabled means outage.** `enabled=false` always yields the 503 outage path.
-5. **Webhook delivery is at-least-once with bounded retries.** Duplicates and tampering are deliberate test features.
-6. **Hosted approval is a tester action, not a trusted payment signal.** The core must still verify any resulting webhook or inquiry.
-7. **Statement anomalies are deterministic for a given window.** `feeVariancePercent` uses a PRNG seeded by gateway and window.
+5. **Webhook delivery is at-least-once with bounded retries.** Duplicates/tampering are deliberate test features.
+6. **Hosted approval is a tester action, not a trusted payment signal.** Core must verify any resulting webhook/inquiry.
+7. **Statement anomalies are deterministic for a given window.** `feeVariancePercent` uses the gateway/window seed.
 8. **The portal never claims to be a real switch.** It is a test surface and must remain isolated.
 
 ## 5. Data / API / config / deployment surface
 
-- Scenario fields and failure modes: `DefaultRailScenarios.ts`.
-- Magic triggers, fate assignment, latency: `ChaosEvaluator.ts`.
-- Persistent config: `scenarioStore.ts` plus `fake_rail_scenarios`.
-- Webhook queue and signature profiles: `WebhookDispatcher.ts`.
-- Statement generator: `api/portal/statements.ts`, `engine/statements/xlsx.ts`.
-- Portal routes: `api/portal/**`.
-- SPA routes and components: `fake-rails-front/src/**`.
+- Scenario fields/failure modes: `chaos.rs`.
+- Magic triggers/fate/latency: `chaos.rs`.
+- Persistent config: `fake_rail_scenarios` + portal routes.
+- Webhook queue/profiles: `webhook.rs`.
+- Statement generator: `statements.rs`, `portal.rs`.
+- Portal routes: `portal.rs`; SPA routes/components: `fake-rails-front/src/**`.
 
 ## 6. Operational usage
 
@@ -860,74 +805,67 @@ curl -X POST http://127.0.0.1:4104/portal-api/webhooks/$TX_ID/fire \
   -d '{"event":"payment.paid","duplicateCount":3}'
 ```
 
-- Use the transaction detail endpoint before replaying a webhook so the target URL and signature profile are known.
-- Reset all scenarios after a chaos test. The default row persists otherwise.
-- The hosted page is intentionally public; do not expose the portal port outside the test network.
+- Use the transaction detail endpoint before replaying a webhook so the target URL/signature profile are known.
+- Reset all scenarios after a chaos test; the default row persists otherwise.
+- The hosted page is intentionally public; never expose the portal port outside the test network.
 
 ## 7. Status and deviations
 
 ### Implemented
 
 - Ten failure modes, probability assignment, pinned fate, magic triggers and latency.
-- SQLite-backed scenario store and four presets.
-- Webhook delay, duplicates, out-of-order PENDING and corrupt signatures.
-- Webhook replay, tamper, send-now and dispute.
-- CSV/JSON/XLSX statement generation with fee variance, omission and unrecorded-line anomalies.
-- Seven-route tester SPA with SSE feed, pending actions, wire inspector and hosted pages.
+- SQLite-backed scenarios and four presets.
+- Webhook delay, duplicates, out-of-order PENDING, corrupt signatures, replay/tamper/send-now/dispute and target allowlist.
+- CSV/JSON/XLSX statements with fee variance, omission and unrecorded-line anomalies.
+- Seven-route tester SPA with SSE feed, pending actions, wire inspector, accounts/checkout helper and hosted pages.
 - Portal audit rows for transaction actions.
+- Timer-driven async auto-approval and expired-hold sweep.
 
 ### Partial
 
-- `autoApproveAsyncAfterSec` is dead.
-- The UI exposes failure chance and a single primary failure mode; the full `phaseBreakdown` and all mode weights can only be changed through the raw API.
-- The webhook dispatcher does not consult `assignedFailPhase=WEBHOOK` or mode weights; webhook anomalies are controlled separately.
-- The dashboard's `sseClients` field is `undefined`; there is no connection count.
+- The UI exposes one primary failure mode; full phase/mode weights require the raw API.
+- The webhook dispatcher does not consult the pinned `WEBHOOK` fate; webhook anomalies are separate.
+- SSE has no replay/resume or multi-instance fan-out.
 - Statement generation is download-only and not linked to core reconciliation.
+- The tester token remains in localStorage.
 
 ### Missing / deferred
 
-- Timer-driven async auto-approval.
 - Per-phase UI weight controls.
-- SSE replay/resume and multi-instance event fan-out.
-- Server-side statement push to `core-back`.
-- A real protocol-level chaos matrix (the portal edits scenario config rather than individual gateway wire failures).
+- Server-side statement push to core.
+- A protocol-level per-gateway chaos matrix (the portal edits generic scenario config).
+- SSE connection count/metrics.
 
-### Known bugs / risks
+### Known risks
 
-- **Code gap:** the tester can approve a transaction with no server-side payment, which is intentional for spoof testing but must never be reachable from an untrusted network.
-- **Code gap:** `ABANDON` leaves the row in `AWAITING_ACTION` while a paid webhook is sent after 30 seconds, producing a deliberate state conflict.
-- **Code gap:** the query-string JWT is visible to access logs and browser history.
-- **Documentation gap:** the design describes a 20-rail phase-perfect chaos matrix; the implementation is a smaller generic chaos layer.
+- A tester can approve a transaction with no real payment; intentional for spoof testing, but never reachable from an untrusted network.
+- `ABANDON` leaves the row in `AWAITING_ACTION` while a paid webhook is sent after 30 s, producing a deliberate conflict.
+- Statement anomalies can look like real reconciliation breaks; keep the emulator isolated and reset scenarios/statements after tests.
 
 ## 8. Verification and tests
 
-- `fake-rails-back/test/chaos.test.ts` (7 tests) covers descriptor count, aliases, magic OTP/phone triggers, reproducible fate, zero-percent health, magic-over-pinned priority, outage and PRNG determinism.
-- `fake-rails-back/test/api.test.ts` (11 tests) covers persisted scenarios driving the next confirm, hosted approval and statement anomalies.
-- `fake-rails-back/test/exhaustive/05-api-matrix/fake-rails-portal-and-chaos-api.test.ts` (30 tests) covers scenario CRUD for all twenty rails, global presets, reset, audit, actions, webhooks and statement formats.
-- `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts` (12 generated tests) only covers `/login` geometry with every API mocked. It does not exercise the dashboard, chaos matrix, transactions, statements or hosted pages.
-- No test opens an SSE stream and asserts event delivery.
+- `tests/http.rs` chaos/scenario tests: twenty-rail catalogue and presets, persisted scenario driving the next confirm, magic values/faults, transaction lifecycle actions, webhook duplicate/tamper/dispute, statement CSV/JSON/XLSX, hosted token flow and accounts/clearing/checkout-helper.
+- `src/chaos.rs` unit tests (8): descriptor count/aliases, magic triggers, reproducible fate, zero-percent health, magic-over-pinned priority, outage, PRNG determinism.
+- `src/statements.rs` (6): anomaly injection, empty windows, CSV/JSON/XLSX shapes.
+- `src/automation.rs`: auto-approval timing and expired-hold sweep.
+- `tests/e2e/exhaustive/exhaustive-fake-rails-surface.spec.ts`: 12 generated `/login` geometry checks with every API mocked; it does not exercise the dashboard, chaos matrix, transactions, statements or hosted pages.
+- `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` (live only): portal/backend health and the Fake Rails scenario guard (200 when authenticated, 401 otherwise).
+
+No test opens an SSE stream and asserts event delivery end to end.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 5.
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 5.1, 5.2 and 5.3.
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 6 and 6.1.
+- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` sections 5, 5.1, 5.2, 5.3, 6 and 6.1.
 
 ### Code paths
 
-- `fake-rails-back/engine/chaos/DefaultRailScenarios.ts`
-- `fake-rails-back/engine/chaos/ChaosEvaluator.ts`
-- `fake-rails-back/engine/chaos/scenarioStore.ts`
-- `fake-rails-back/engine/chaos/prng.ts`
-- `fake-rails-back/engine/webhooks/WebhookDispatcher.ts`
-- `fake-rails-back/engine/statements/xlsx.ts`
-- `fake-rails-back/api/portal/**`
+- `backend-rs/bins/fake-rails-rs/src/{chaos,automation,webhook,statements,portal,events}.rs`
+- `backend-rs/bins/fake-rails-rs/src/{accounts,rails}.rs`
 - `fake-rails-front/src/router/index.ts`
 - `fake-rails-front/src/pages/**`
-- `fake-rails-front/src/components/LiveTransactionFeed.tsx`
-- `fake-rails-front/src/components/WireInspectorDrawer.tsx`
+- `fake-rails-front/src/components/{LiveTransactionFeed,WireInspectorDrawer,WebhookComposerModal,RailChaosCard}.tsx`
 
 ### Generated appendices
 
@@ -936,41 +874,24 @@ curl -X POST http://127.0.0.1:4104/portal-api/webhooks/$TX_ID/fire \
 
 ## 10. Change history
 
-- 2026-11-09: added light/dark themes and the System/Light/Dark theme menu to the tester SPA and login card; the theme follows `prefers-color-scheme` on first paint and tracks OS changes in System mode. See `TRACKER.md`.
-- 2026-11-03: initial canonical part. Verified against `5a24f6f+working-tree`.
-
-## Security hardening (2026-11-05)
-
-fake-rails-front: the postMessage target is `VITE_CHECKOUT_ORIGIN`, otherwise the embedding parent's origin, never `*`; `redirect_url` is validated as http(s) without credentials. The live feed opens its EventSource with a 30-second single-use ticket obtained from `POST /portal-api/transactions/stream-ticket` (`streamUrl()` is now async), never the session token, and the hosted redirect page and widget frame post approve/decline with the session-bound `X-Hosted-Action-Token` (`postHostedAction`) (GAP-024, resolved 2026-11-05). The tester token itself remains in localStorage. New env: `VITE_CHECKOUT_ORIGIN`.
-
-## Dark teleported overlays (2026-11-10)
-
-The Fake Rails tester portal applies the same overlay text-color rule as the other portals, fixing black-on-dark custom dialog/drawer content in dark mode.
-
-## v2 tester surfaces (2026-11-13)
-
-The portal gains account and checkout-helper routes: `GET/POST/PATCH /portal-api/accounts*`, `GET /portal-api/checkout-helper/:reference` and `POST /portal-api/checkout-helper/:reference/simulate-action`. They expose balances, holds, daily limits, statuses, OTPs and the push/QR approve/decline/variance/duplicate/tampered actions. The same routes are mounted at `/control/*` for the Sandbox core, protected by `x-fake-rails-control-token` when configured; production refuses the control plane without the token.
-
-## 2026 Fintech Vapor design system (`@pg/ui`)
-
-The tester portal consumes the shared `@pg/ui` primitives through `src/uiConfig.tsx` (`PgProvider`, `PgApp`,
-`PgPage`, `PgCard`, `PgTable`, `PgButton`, `PgTextField`, `PgAutocomplete`, `PgCheckbox`, `PgAlert`,
-`PgStatusBadge`, `PgDialog`, `PgDrawer`). The local shim/provider, `ui/*`, `ScreenContainer`, `SectionFields`,
-`ThemeMenu` and legacy stylesheets are deleted. The UI gate (`bun run ui:audit`) passes with zero violations.
+- 2026-11-03: initial canonical part (TypeScript emulator).
+- 2026-11-09: light/dark themes and the System/Light/Dark menu.
+- 2026-11-13: v2 tester account/checkout-helper surfaces.
+- 2026-12-02: rewritten for `fake-rails-rs` and the `@pg/ui` SPA; auto-approval is now implemented; recorded the remaining UI/webhook/SSE gaps and the real Rust test paths.
 
 ## Core Integration and Deployment
 
-> Status: `partial` · Last verified: 2026-11-26
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part describes how `core-back`, the synthetic seeder and `deploy/` connect to the fake rails tier:
+This part describes how `core-rs`, the synthetic seeder and `pgctl` connect to the Fake Rails tier:
 
-- `seedFakeRails.ts` rewrites gateway environments, widget definitions, webhook channel tokens and credential secrets.
-- The scoped SSRF allowlist permits a private fake rails host without opening private-address SSRF generally.
-- The synthetic seeder requires fake rails and performs a handshake plus bulk sync.
-- The deploy engine plans a sixth `fake-rails` role, generates a certificate, opens the portal port, renders an Nginx vhost and optionally seeds the blueprints.
-- The checkout frontend must be able to load the fake widget scripts and message origins.
+- `core-rs seed fake-rails` rewrites gateway environments, widget definitions, webhook channel tokens and credential secrets.
+- The scoped egress allowlist permits a private Fake Rails host without opening private-address SSRF generally; the Sandbox plane pins every outbound step to a Fake Rails host.
+- The synthetic seeder requires Fake Rails and performs a handshake plus bulk sync.
+- The deploy plan (`pg-deploy-config`/`pg-deploy-plan`) renders a Fake Rails role, systemd units, Nginx vhost, TLS material, firewall rules and optional seeding.
+- The checkout frontend must be able to load the Fake Rails SDK scripts and message origins.
 
 It does not document the emulator internals (`fake-rails.backend`), the rail protocol (`fake-rails.protocol`) or the tester portal (`fake-rails.chaos`).
 
@@ -982,58 +903,41 @@ The integration is designed to make the platform work out of the box with the em
 2. Moamalat and MPGS widget definitions load the emulator's SDK scripts.
 3. Inbound-verify crypto secrets are derived from a shared seeder token, so signatures produced by the emulator verify with real cryptography and no bypassed checks.
 4. `ALLOW_FAKE_RAILS_HOSTS` relaxes the private-IP guard only when the target host is in both `FAKE_RAILS_ALLOWED_HOSTS` and the gateway version's own `allowed_hosts`.
-5. The deployment engine adds an optional `fake-rails` host role with its own backend port, Nginx port, TLS mode, certificate SAN, firewall scope and PM2 process.
-6. The synthetic seeder refuses to run unless it is a declared test server, fake rails is enabled, production is explicitly opted in, every gateway host is fake, and the handshake succeeds.
-7. The synthetic seeder bulk-syncs its historical transactions and step events into the emulator so the tester portal shows the same history as the gateway.
+5. The deploy plan adds an optional `fake-rails` role with its own backend port, Nginx port, TLS mode, certificate SAN, firewall scope and systemd unit.
+6. The synthetic seeder refuses to run unless it is a declared test server, Fake Rails is enabled, production is explicitly opted in, every gateway host is fake, and the handshake succeeds.
+7. The seeder bulk-syncs historical transactions and step events so the tester portal shows the same history as the gateway.
 
 ## 3. As-built architecture
 
-### 3.1 `seedFakeRails.ts`
+### 3.1 `core-rs seed fake-rails`
 
-`core-back/prisma/seedFakeRails.ts` requires `FAKE_RAILS_SEEDER_TOKEN`. It then runs four update passes and one setting upsert.
+`backend-rs/bins/core-rs/src/seed/fake_rails.rs` replaces `seedFakeRails.ts`. It requires `FAKE_RAILS_SEEDER_TOKEN` and runs:
 
-**Environments.** `updateEnvironments()` loads every `gatewayVersion` with its gateway and environments. For each environment:
+**Environments.** `update_environments` loads every gateway version/environment, preserves the existing base-url keys (or uses `api`), sets every key to `${FAKE_RAILS_PUBLIC_BASE_URL}/rails/${gateway.code}`, unions `allowed_hosts` with the fake host, extra `FAKE_RAILS_ALLOWED_HOSTS`, `127.0.0.1` and `localhost`, and sets `enabled=true`.
 
-- It reads existing `baseUrls` and preserves the keys (or uses `api`).
-- It sets every key to `${FAKE_RAILS_PUBLIC_BASE_URL}/rails/${gateway.code}`.
-- It unions the environment's existing `allowedHosts` with the fake base host, optional `FAKE_RAILS_ALLOWED_HOSTS`, `127.0.0.1` and `localhost`.
-- It sets `enabled=true`.
+**Widgets.** `update_widgets` loads widget definitions through their route/gateway. For `moamalat` and `mpgs` it sets `script_urls = [<browser base>/sdk/...]`, `script_sri_hashes = []` and `allowed_origins = [<browser base>]`. `FAKE_RAILS_BROWSER_BASE_URL` (default `FAKE_RAILS_PUBLIC_BASE_URL`) is the browser-facing origin, so core can call the emulator on a private address while a payer's browser loads the SDK from a forwarded URL.
 
-**Widgets.** `updateWidgets()` loads widget definitions through their route and gateway. For `moamalat` and `mpgs` it sets:
+**Webhook channels.** `update_webhook_channels` scans `WEBHOOK` confirmation channels and assigns `pathToken = ${code}-webhook` to the first channel per gateway code. It does not change the channel's verification method, signature header, source-IP allowlist or crypto profile.
 
-- `scriptUrls = [<base>/sdk/moamalat-lightbox.js]` or `[<base>/sdk/mpgs-session.js]`.
-- `scriptSriHashes = []`.
-- `allowedOrigins = [<base>]`.
-
-No other widget is changed.
-
-**Webhook channels.** `updateWebhookChannels()` scans `confirmationChannel` rows of type `WEBHOOK`. The first channel per gateway code receives `pathToken = ${code}-webhook`; later versions keep the existing token. It does not change the channel's verification method, signature header, IP allowlist or crypto-profile reference.
-
-**Credential secrets.** `updateCredentialSecrets()` returns zero if the seeder token is empty. Otherwise, for every `PLATFORM` credential set, it walks existing entries. When an entry key matches a crypto profile `secretKeyRef`, it derives:
+**Credential secrets.** `update_credential_secrets` derives:
 
 ```text
-HMAC-SHA256(seederToken, "fake-rails:<gatewayCode>:<purpose>")
+hex(HMAC-SHA256(seeder_token, "fake-rails:<gatewayCode>:<purpose>"))
 ```
 
-where purpose is `webhook` if any matching profile is `INBOUND_VERIFY`, otherwise `sign`. The derived value is encrypted through `Vault.encryptSecret(secret, "credential-set")`, the entry is marked secret, its `secretVersion` is incremented and the set is marked `VERIFIED`. Entries with no matching profile are left untouched.
+where purpose is `webhook` when a matching crypto profile is `INBOUND_VERIFY`, otherwise `sign`. The value is sealed with the Vault under `credential-set` (`SEED_PLAINTEXT_SECRETS=true` writes a plain local entry), the entry is marked secret and the set `VERIFIED`.
 
-**Demo credential manifest (2026-11-26).** A freshly seeded platform credential set has `entriesCiphertext = []` (real secrets are only written through the credential API), so every emulated gateway failed at the first authenticated step with `API_KEY credential is missing`. When a `PLATFORM` set for a `VERIFIED`/`UNTESTED` status is empty, `updateCredentialSecrets()` now creates entries `apiKey`, `token`, `username`, `password`, `secret`, `clientId`, `clientSecret` (HMAC-derived, vault-encrypted, `secretVersion` 1) plus one entry per distinct crypto-profile `secretKeyRef` (key = the ref verbatim, derived with the same `webhook`/`sign` purpose rule). The emulator never checks key values, so this is sufficient for the test tier. MUTUAL_TLS sets are left empty because the manifest cannot invent a client certificate. Sets that already have entries are not touched except for the crypto-profile secrets above.
+**Demo credential manifest.** A freshly seeded `PLATFORM` credential set has no entries (real secrets are only written through the credential API), so the emulator would fail the first authenticated step with `API_KEY credential is missing`. When a `PLATFORM` set with `VERIFIED`/`UNTESTED` status is empty, the seeder creates `apiKey`, `token`, `username`, `password`, `secret`, `clientId`, `clientSecret` plus one entry per distinct crypto-profile `secretKeyRef`. The emulator never checks the values, so this is sufficient for the test tier. `MUTUAL_TLS` sets stay empty (the manifest cannot invent a client certificate); sets with entries are not rewritten except for crypto-profile secrets.
 
-**Browser-facing base URL.** `FAKE_RAILS_BROWSER_BASE_URL` (default `FAKE_RAILS_PUBLIC_BASE_URL`) is used only for widget script URLs and widget allowed origins. It lets core keep calling the emulator on a private address (`http://127.0.0.1:4104`) while a payer's browser loads the SDK from a forwarded URL (GitHub Codespaces).
-
-**Attempt environment.** `StepExecutor` adds `x-pg-environment: <attempt.env>` only when the target is the allow-listed Fake Rails host. `resolveOrCreateTransaction()` prefers that header over the body `env` field and defaults to `SANDBOX`; the stored value is echoed as `env`/`environment` in the confirm, success, awaiting and **inquiry** bodies. Without the header a LIVE attempt was stored as SANDBOX, so both the trusted-success environment fact and the webhook `/live` path were wrong.
-
-**Environment mode.** `ensureEnvironmentSetting()` upserts `server.environment_mode = { mode: "TEST_SANDBOX" }`.
-
-The script prints environment, widget, channel and credential counts and exits non-zero if the token is missing.
+**Environment mode and plane.** `server.environment_mode` becomes `{mode:"TEST_SANDBOX"}` for the synthetic seeder's gate. An explicitly sandbox database is stamped `SANDBOX`; a Live development database is allowed to run Fake Rails only with `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true`. The seeder prints environment/widget/channel/credential counts and never logs the token, ciphertext or derived values.
 
 ### 3.2 Seeded gateway count
 
-`core-back/prisma/seedBlueprints.ts` creates thirteen distinct gateway codes:
+`backend-rs/bins/core-rs/src/seed/data/blueprints.json` contains 7 blueprints and 13 gateway codes:
 
 `edfali`, `sadad`, `moamalat`, `cbl_lypay`, `mypay`, `tlync`, `mobicash`, `onepay`, `yussor`, `sahara`, `mpgs`, `evo_pay`, `neompay`.
 
-The fake descriptor catalogue has twenty rail codes. Seven fake descriptors have no core gateway blueprint:
+The fake descriptor catalogue has 20 rails. Seven descriptors have no core gateway blueprint:
 
 - `dpay`
 - `plutu`
@@ -1043,230 +947,202 @@ The fake descriptor catalogue has twenty rail codes. Seven fake descriptors have
 - `numo_pay`
 - `libyana`
 
-Conversely, the core uses `cbl_lypay` and `evo_pay`, while the fake routes use `ly_pay` and `evopay`. The counts therefore agree only in spirit: 13 core gateways versus 20 fake descriptors, with two code mismatches inside the overlap.
+The two historical URL-code mismatches (`cbl_lypay`/`ly_pay` and `evo_pay`/`evopay`) are resolved by the emulator accepting both codes, so the 13 seeded gateways can call their URLs. The remaining seven simply have no seeded core gateway.
 
-### 3.3 Scoped SSRF allowlist
+### 3.3 Scoped SSRF and Sandbox pinning
 
-`core-back/engine/apiConsumer/fakeRailsAllowlist.ts` implements `isFakeRailsHostAllowed(hostname, gatewayAllowedHosts)`:
+`pg-flow-engine::StepExecutor` resolves the target host and calls `is_fake_rails_host(host)`: the normalized hostname must be in `StepExecutorOptions.fake_rails_hosts` **and** in the gateway version's `allowed_hosts`. The runtime builds `fake_rails_hosts` from `FAKE_RAILS_ALLOWED_HOSTS`; if that variable is unset it falls back to `ALLOW_FAKE_RAILS_HOSTS` and parses its value as a comma-separated host list (a parity defect: the historical name is a boolean). The flow executor does not consult the boolean gate; the merchant credential-test path (`merchant/account_writes.rs`) still requires `ALLOW_FAKE_RAILS_HOSTS=true`.
 
-1. `env.ALLOW_FAKE_RAILS_HOSTS` must be `true`.
-2. The normalized hostname must appear in `FAKE_RAILS_ALLOWED_HOSTS`.
-3. The same hostname must appear in the caller's `gatewayAllowedHosts`.
-4. Trailing dots are stripped; comparison is lowercase.
+When it is a Fake Rails host:
 
-`ApiConsumer.ts` and `StepExecutor.ts` call this check before URL validation. When true, `requireHttps` is set to false, allowing the private/loopback fake host over plain HTTP. The general SSRF guard still rejects `169.254.169.254`, unrelated private addresses, redirects, userinfo, fragments, CRLF and path traversal.
+- `require_https` is disabled and `allow_private_hosts` is enabled for that target only;
+- `x-pg-environment` (`LIVE`/`SANDBOX`), `x-pg-merchant-id` and `x-pg-credential-set-id` are added from the attempt context;
+- the emulator prefers `x-pg-environment` over the body `env`, so a Live attempt is stored and echoed as `LIVE` and the webhook uses the `/live` inbound path.
 
-The allowlist test proves:
+For every other host the general egress policy applies. `pg-egress` still rejects metadata addresses, redirects, userinfo, fragments, CRLF and path traversal; a plain-HTTP target must be the scoped Fake Rails host.
 
-- Closed unless explicitly enabled.
-- Both environment and gateway list must match.
-- An empty gateway list never matches.
-- A metadata address is refused even if listed.
+On the Sandbox plane `sandbox_plane_pinned=true`: any outbound HTTP step whose host is not a scoped Fake Rails host fails with `SANDBOX_TARGET_NOT_FAKE_RAILS`. This prevents a Sandbox attempt from calling a live bank.
+
+The scoped tests cover the Sandbox refusal (`SANDBOX_TARGET_NOT_FAKE_RAILS`) and the scoped header injection in `pg-flow-engine/tests/step_executor.rs`; `pg-egress` covers metadata/redirect/userinfo/traversal refusals. The retired TypeScript `fake-rails-allowlist.test.ts` no longer exists.
 
 ### 3.4 Synthetic seeder integration
 
-`core-back/prisma/syntheticSeeder/SeederSafetyGate.ts` enforces five gates:
+`src/synthetic_seed/safety.rs` enforces five gates:
 
-1. `IS_TEST_SERVER=true`.
-2. `FAKE_RAILS_ENABLED=true` and a public base URL.
-3. Production requires `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`.
-4. At least one allowed host; every configured gateway environment URL must point at an allowed fake host, not an external host or metadata address.
-5. The `POST /portal-api/internal/seeder-handshake` call must succeed with the seeder token.
+1. `IS_TEST_SERVER=true`;
+2. `FAKE_RAILS_ENABLED=true` and `FAKE_RAILS_PUBLIC_BASE_URL`;
+3. production requires `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`;
+4. `FAKE_RAILS_ALLOWED_HOSTS` is non-empty, at least one gateway is seeded, and every gateway environment URL points at an allowed fake host (not an external/metadata address);
+5. `POST /portal-api/internal/seeder-handshake` succeeds with the seeder token.
 
-`sync/fakeRailsBulkSyncClient.ts` posts transactions and step events to `/portal-api/internal/bulk-seed` with `x-fake-rails-seeder-token`. The emulator inserts both batches in one `BEGIN IMMEDIATE` transaction and broadcasts `seeder.bulk`.
+`src/synthetic_seed/sync.rs` posts transactions and step events to `/portal-api/internal/bulk-seed` with `x-fake-rails-seeder-token` (or signature). The emulator inserts batches in one transaction and broadcasts `seeder.bulk`. The gate still does not inspect `DATABASE_URL`/host names (the TypeScript gap is preserved).
 
-### 3.5 Deployment configuration
+### 3.5 Deployment plan
 
-`deploy/lib/configSchema.ts` defines the fake rails keys and validates:
-
-- Host, key path and private IP when enabled.
-- Tester username/password/JWT/seeder token.
-- Production opt-in.
-- Password length and non-collision of backend/Nginx ports with every other role and public port.
-- `RUN_SYNTHETIC_HISTORY_SEED` requires an enabled test server and fake rails.
-
-`deploy/lib/hostPlanner.ts` maps the role to:
-
-- Service `pg-fake-rails-back`, source `fake-rails-back`, port `FAKE_RAILS_BACK_PORT`.
-- Environment with `NODE_ENV`, `HOST`, `PORT`, `FAKE_RAILS_ENABLED`, `FAKE_RAILS_ALLOW_IN_PRODUCTION`, public base URL, data directory, admin credentials, secrets, CIDRs and `CORE_INBOUND_BASE_URL`.
-- Nginx site `fake-rails` on `FAKE_RAILS_NGINX_PORT` with `FAKE_RAILS_SSL`, domain, certificate paths and static root `current/fake-rails-front/dist`.
-- Certificate bundle `fake-rails-server`.
-- Firewall rules for SSH and the portal port restricted to `FAKE_RAILS_ALLOWED_CIDRS` plus core/checkout private IPs.
-
-`deploy/lib/pkiManager.ts` includes `fakeRails` in the PKI bundle with SAN `DNS:<domain>`, `IP:<private-ip>` and `IP:127.0.0.1`. `deploy/deploy.ts` builds the SPA, deploys backend plus `dist`, renders the vhost and optionally runs `bun run seed-fake-rails` on the core host.
-
-`deploy/templates/nginx.fakerails.conf.tpl` proxies `/rails`, `/sdk`, `/portal-api` and `/hosted` to the backend and serves the SPA. Its CSP allows `script-src 'self' 'unsafe-inline'` and `frame-ancestors 'self' *`.
-
-### 3.6 Embedded widget and CSP block
-
-The embedded flow cannot currently load the emulator widget end to end:
-
-1. `checkout-front/src/components/renderers/EmbeddedWidgetRenderer.tsx` hard-codes `SCRIPT_ALLOWLIST_HOSTS` to public HTTPS partners (`payments.moamalat.ly`, `secure.moamalat.ly`, `test.mpgmerchant.test`, `pay.evowallet.net`, `js.numo-pay.com`). A fake URL such as `http://127.0.0.1:8444/sdk/moamalat-lightbox.js` fails `isAllowlistedScript()` for both protocol and host.
-2. Even if the renderer allowed it, the checkout Nginx templates set `script-src 'self'` with no fake origin.
-3. The seeded widget `cspAdditions` remain `frame-src https://*.moamalat.example.ly` and `frame-src https://*.mpgs.example.ly`; `seedFakeRails.ts` does not rewrite them.
-4. `seedFakeRails.ts` writes an empty SRI array, so `EmbeddedWidgetRenderer` cannot apply an integrity hash.
-
-The redirect flow is unaffected because it uses a browser navigation to the hosted URL, subject to the checkout redirect allowlist.
-
-### 3.7 Webhook and callback gaps
-
-- **Wrong path.** `WebhookDispatcher.defaultUrlFor()` inserts `/webhook/` between the inbound base and `:gateway`, while the checkout route is `/api/v1/inbound/:gateway/:env/:pathToken`.
-- **Token mismatch.** The default token is `${gateway_code}-webhook`. Blueprint tokens are not uniformly that string (for example `cbl-lypay-webhook`); `seedFakeRails.ts` rewrites the first webhook channel per code to `${code}-webhook`, so the default works only after that pass and only for the rewritten channel.
-- **No fake-side verification.** The emulator signs outbound webhooks but never verifies core-originated requests.
-- **Credential coverage.** (Partly closed 2026-11-26: empty platform sets get a demo manifest, see section 3.1.) For sets that already have entries, `updateCredentialSecrets()` still only updates entries whose key matches a crypto profile. A gateway with no secret entry or a different key shape remains unconfigured.
-- **Crypto-profile mismatch.** The emulator has six explicit webhook signature profiles plus a generic fallback. `evo_pay`'s blueprint declares RSA-SHA256 with a private key, but the fake profile for `evo_pay` is not defined, so it falls back to HMAC.
-- **Statement channels.** The core seeds statement channel rows with `<code>-statement` tokens but has no `SETTLEMENT_FETCH` flow and no fetch URL. The fake `/statement` endpoint is not consumed automatically.
-
-### 3.8 Deploy environment keys
+`pg-deploy-config` defines `services.fake_rails`:
 
 | Key | Meaning |
 | :--- | :--- |
-| `FAKE_RAILS_ENABLED` | Build and deploy the tier |
-| `FAKE_RAILS_ALLOW_IN_PRODUCTION` | Explicit production opt-in |
-| `IS_TEST_SERVER` | Enables fake rails and synthetic seeding |
-| `FAKE_RAILS_SSH_HOST` / `_PORT` / `_USER` / `_KEY_PATH` / `_SUDO_PASSWORD` | Host access |
-| `FAKE_RAILS_PRIVATE_IP` | Internal address and SAN |
-| `FAKE_RAILS_BACK_PORT` | Express port, default 4104 |
-| `FAKE_RAILS_NGINX_PORT` | Public portal/API port, default 8444 |
-| `FAKE_RAILS_SSL` / `_SSL_MODE` / `_DOMAIN` | TLS and vhost identity |
-| `FAKE_RAILS_PUBLIC_BASE_URL` | Rewritten into gateway base URLs |
-| `FAKE_RAILS_REMOTE_DIR` | Release and data root |
-| `FAKE_RAILS_ALLOWED_CIDRS` | Firewall and service CIDR contract |
-| `FAKE_RAILS_ALLOWED_HOSTS` | Scoped SSRF allowlist |
-| `FAKE_RAILS_ADMIN_USER` / `_PASSWORD` | Tester login |
-| `FAKE_RAILS_JWT_SECRET` / `_SEEDER_TOKEN` | Signing and seeder auth |
-| `SEED_FAKE_RAILS_BLUEPRINTS` | Run `seed-fake-rails` after deploy |
+| `enabled` / `impl` | Deploy the role (`rs`; `ts`/`both` are historical). |
+| `port` / `nginx_port` | Backend (4104) and portal (8444) ports. |
+| `replicas` / `workers` | Instances per host; worker list unused. |
+| `allow_in_production` | Required even outside production because the emulator must never be exposed by a production deployment. |
+| `public_host` / `remote_dir` / `ssl` / `ssl_mode` | Vhost identity, release path and TLS. |
+| `public_base_url` | Rewritten into gateway base URLs. |
+| `allowed_cidrs` / `allowed_hosts` | Firewall and SSRF/host-header contract. |
+| `admin_user` / `admin_password` / `jwt_secret` / `seeder_token` / `control_token` | Tester/seeder/control credentials (secret references). |
+| `ssh_*` / `private_ip` | Legacy single-host access/SAN fields. |
 
-`deploy/deploy.env.example` keeps `FAKE_RAILS_ENABLED="false"` by default. The example sets `FAKE_RAILS_SSL="false"` and an HTTP public base URL; enabling TLS requires staging verification.
+Validation refuses a disabled-but-required Fake Rails role when the Sandbox plane or the synthetic seeder is enabled, a production deploy without `allow_in_production`, an unsafe `remote_dir`, port collisions and a certbot vhost without `public_host`.
 
-### 3.9 Local all-in-one path
+`pg-deploy-plan::plan_fake_rails` emits:
 
-`scripts/deploy-localhost.sh` reads `deploy/deploy.env` when present, otherwise uses local defaults. It starts:
+- `pg-fake-rails-back` (systemd, user `pgfakerails`, writable `/var/lib/pg-fake-rails`, port 4104);
+- `pg-fake-rails-nginx` (Nginx vhost on 8444, proxy to the backend, static SPA root);
+- PKI material for the Fake Rails host/domain and localhost;
+- firewall rules for the backend port from local Nginx and the portal port from the management/LAN allowlist (core and the portals reach the emulator through its public base URL);
+- optional blueprint seeding after the core migration/seed.
 
-- `pg-fake-rails-back` on port 4104 with `FAKE_RAILS_ALLOW_IN_PRODUCTION=true`.
-- `CORE_INBOUND_BASE_URL=http://127.0.0.1:4103/api/v1/inbound`.
-- `FAKE_RAILS_DATA_DIR` under `.local/fake-rails-data` unless a deployed data directory exists.
-- `pg-fake-rails-front` preview on 5104.
+`pg-deploy-plan::systemd` gives the unit the internal CA plus the `FAKE_RAILS_JWT_SECRET` and `FAKE_RAILS_SEEDER_TOKEN` systemd credentials, the SQLite writable directory and no database URL; the tester password and control token are delivered through the deploy secret store/`pgctl local up` environment (`fake_rails_*` credential mappings).
 
-It then runs `seedFakeRails.ts` with `FAKE_RAILS_ALLOWED_HOSTS=127.0.0.1,localhost`.
+The Nginx vhost proxies `/rails/`, `/portal-api/` (with a dedicated unbuffered SSE location), `/sdk/` and `/health` to the backend and serves the SPA for `/hosted/*`; `/control/*` is not exposed on the public vhost (core reaches the backend through `FAKE_RAILS_CONTROL_URL` or the configured public base). Its CSP is `script-src 'self'`; `frame-ancestors` lists the merchant/checkout public origins (plus loopback).
+
+### 3.6 Embedded widget, CSP and SRI
+
+The embedded flow is only fully usable in a development setup:
+
+1. `checkout-front/src/utils/security/embedPolicy.ts` now treats a loopback HTTP origin (`http://127.0.0.1:*` / `http://localhost:*`) as a valid script/iframe origin, and SRI is optional for that loopback origin. A forwarded HTTPS Codespace origin is still not in the allow-list.
+2. The deployed checkout Nginx vhost still sets `Content-Security-Policy ... script-src 'self' ...`; it does not include the Fake Rails origin. Loading the SDK from Fake Rails in a deployed vhost is therefore blocked even when the renderer would accept it.
+3. The seeded widget `cspAdditions` remain placeholder domains (`frame-src https://*.moamalat.example.ly` / `https://*.mpgs.example.ly`); `core-rs seed fake-rails` does not rewrite them.
+4. The seeder writes `script_sri_hashes = []`, so the renderer cannot apply an integrity hash (it does not require one for loopback).
+
+The redirect flow is unaffected because it uses browser navigation to the hosted URL, subject to the checkout redirect allow-list.
+
+### 3.7 Webhook and callback integration
+
+- **Path fixed.** The emulator's default URL is `{CORE_INBOUND_BASE_URL}/{gateway}/{env}/{gateway}-webhook`, matching `POST /api/v1/inbound/:gateway/:env/:pathToken`.
+- **Token rewritten.** `core-rs seed fake-rails` assigns `${code}-webhook` to the first webhook channel per gateway; blueprint tokens that differed are overwritten, so the default matches.
+- **No fake-side verification.** The emulator signs outbound webhooks but never verifies core-originated requests (core verifies Fake Rails signatures/callbacks on the inbound leg).
+- **Credential coverage.** Empty platform sets get the demo manifest; MUTUAL_TLS gateways remain unconfigured; a set with different key shapes is not rewritten except for crypto-profile secrets.
+- **Crypto-profile profile.** The emulator has six explicit webhook profiles plus a generic HMAC fallback. `evo_pay`'s blueprint declares RSA-SHA256; the emulator uses the generic HMAC profile for `evo_pay` (a documented mismatch).
+- **Statements.** Statement channel rows are seeded (`<code>-statement`), but no seeded flow performs `SETTLEMENT_FETCH`; `/statement` is not consumed automatically.
+
+### 3.8 Local and Codespaces paths
+
+- `scripts/deploy-localhost.sh` builds the Rust binaries, runs `core-rs seed base` + `core-rs seed fake-rails`, starts the stack via `pgctl local up --profile full`, and starts the four portal previews (Fake Rails tester on 5104). It generates local secrets (including Fake Rails/control tokens) in `.local/secrets.env`.
+- `scripts/codespaces-start.sh` starts the same Rust stack through `pgctl`; `scripts/codespaces-smoke.ts` performs a real Edfali initiate → OTP confirm → merchant-visible `SUCCEEDED` flow on the Sandbox plane with a wrong-OTP negative control.
+- The Codespaces browser origin for the Fake Rails SDK is not allow-listed by the checkout renderer unless it is loopback; OTP/redirect rails are unaffected.
 
 ## 4. Contracts and invariants
 
-1. **The SSRF relaxation is triple-gated.** Environment flag, environment host list and gateway host list must all agree.
+1. **The Fake Rails relaxation is two-listed.** The host must be in the resolved `fake_rails_hosts` list and in the gateway version's `allowed_hosts`; the historical `ALLOW_FAKE_RAILS_HOSTS=true` boolean is not required by the flow executor (and is parsed as a host list only when the list variable is absent).
 2. **The fake host never becomes a general private-address exception.** Metadata and unrelated private ranges remain blocked.
 3. **Derived secrets must match on both sides.** Both implementations hash `fake-rails:<gatewayCode>:<purpose>` with the seeder token.
 4. **Seeded environments are enabled and point only at the fake base URL.** The pass overwrites every existing base-url key.
 5. **The synthetic seeder cannot run against real gateways.** Gate 4 rejects any non-fake host.
 6. **Deployment production mode requires an explicit opt-in at both config and process level.**
-7. **The fake rails host exposes only its portal/Nginx port.** Backend port stays loopback.
+7. **A Sandbox attempt may only call a scoped Fake Rails host** (`SANDBOX_TARGET_NOT_FAKE_RAILS` otherwise).
+8. **The Fake Rails host exposes only its portal/Nginx port.** The backend port stays loopback.
 
 ## 5. Data / API / config / deployment surface
 
-- Core seeding: `seedFakeRails.ts`, `seedBlueprints.ts`.
-- Core URL validation: `fakeRailsAllowlist.ts`, `ApiConsumer.ts`, `StepExecutor.ts`.
-- Core seeder gate: `SeederSafetyGate.ts`, `fakeRailsBulkSyncClient.ts`.
-- Deploy schema/planner: `configSchema.ts`, `hostPlanner.ts`.
-- Deploy PKI/firewall: `pkiManager.ts`, `firewallConfigurator.ts`.
-- Deploy pipeline/template: `deploy.ts`, `templates/nginx.fakerails.conf.tpl`.
-- Checkout renderer: `EmbeddedWidgetRenderer.tsx`.
-- Local stack: `scripts/deploy-localhost.sh`.
+- Core seeding: `backend-rs/bins/core-rs/src/seed/{fake_rails,blueprints}.rs` and `seed/data/blueprints.json`.
+- Core URL validation: `crates/pg-egress/**`, `crates/pg-flow-engine/src/step.rs`, `crates/pg-domain-flow/src/phase.rs`.
+- Core seeder gate/sync: `bins/core-rs/src/synthetic_seed/{safety,sync}.rs`.
+- Deploy config/plan: `crates/pg-deploy-config/src/{model,validate}.rs`, `crates/pg-deploy-plan/src/{plan,systemd,nginx,firewall}.rs`, `bins/pgctl/src/**`.
+- Checkout renderer: `checkout-front/src/utils/security/embedPolicy.ts`, `checkout-front/src/components/renderers/EmbeddedWidgetRenderer.tsx`.
+- Local stack: `scripts/deploy-localhost.sh`, `scripts/codespaces-start.sh`, `scripts/codespaces-smoke.ts`.
 
 ## 6. Operational usage
 
 ```bash
-# Seed the fake gateway catalog in core-back
-cd core-back
+# Seed the fake gateway catalog in core
+cd backend-rs
 FAKE_RAILS_PUBLIC_BASE_URL=http://127.0.0.1:8444 \
 FAKE_RAILS_SEEDER_TOKEN='0123456789abcdef0123456789abcdef' \
 FAKE_RAILS_ALLOWED_HOSTS=127.0.0.1,localhost \
-bun run seed-fake-rails
+cargo run -p core-rs -- seed fake-rails
 
-# Check the scoped allowlist test
-bun test test/fake-rails-allowlist.test.ts
+# Run the scoped allowlist / egress tests
+cargo test -p pg-flow-engine
+cargo test -p pg-egress
 
-# Deploy only the fake rails role
-cd deploy
-bun run deploy.ts --only=fake-rails
+# Print the desired-state plan (includes the fake-rails service and vhost)
+cargo run -p pgctl -- plan --file pgctl.toml
+
+# Plan the Nginx tier (fake-rails vhost)
+cargo run -p pgctl -- provision plan --file pgctl.toml --target nginx
 ```
 
-- If the seeded base URL is wrong, rerun `seed-fake-rails`; it overwrites existing keys.
-- If core cannot reach fake rails, check `ALLOW_FAKE_RAILS_HOSTS`, both host lists and the gateway environment's `allowed_hosts`.
-- If the embedded widget does not load, inspect the checkout CSP, the renderer allowlist and `cspAdditions` before debugging the emulator.
-- If the seeder blocks, read the gate name in the error; each gate has a stable prefix.
+- If the seeded base URL is wrong, rerun `core-rs seed fake-rails`; it overwrites existing keys.
+- If core cannot reach Fake Rails, check `ALLOW_FAKE_RAILS_HOSTS`, both host lists and the gateway environment's `allowed_hosts`.
+- If the embedded widget does not load, inspect the checkout CSP, the renderer allow-list and `cspAdditions` before debugging the emulator.
+- If the seeder blocks, read the gate name in the error; each gate has a stable `SEEDER_BLOCKED_*` prefix.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- `seedFakeRails.ts` updates environments, widget URLs, webhook tokens and credential secrets, and creates the demo credential manifest on empty platform sets.
-- Fake Rails recognises `invoice_no` and `merchantRef` as reference keys (the names the OTP-pull and one hosted blueprint send) and echoes `env`/`environment` in every success body, which core's trusted-success check requires.
-- `scripts/codespaces-smoke.ts` performs a real initiate -> OTP confirm -> merchant-visible `SUCCEEDED` flow through the seeded Edfali gateway on the Sandbox plane, plus a wrong-OTP negative control.
+- `core-rs seed fake-rails` updates environments, widget URLs, webhook tokens and credential secrets, and creates the demo credential manifest on empty platform sets.
+- Fake Rails recognises `invoice_no`/`merchantRef` as reference keys and echoes `env`/`environment`, which core's trusted-success check requires.
+- `scripts/codespaces-smoke.ts` performs a real Edfali OTP flow on the Sandbox plane, plus a wrong-OTP negative control.
 - Deterministic HMAC secret derivation shared by both sides.
-- Triple-gated SSRF allowlist with tests.
-- Five synthetic-seeder safety gates.
-- Deploy schema, host planning, certificate SAN, firewall rules, Nginx template and optional seeding.
-- Local all-in-one script that starts and seeds the emulator.
+- Scoped SSRF allowlist with tests and Sandbox-plane pinning.
+- Five synthetic-seeder safety gates and bulk sync.
+- Deploy config validation, systemd/Nginx planning, PKI/firewall/portal ports and optional seeding.
+- Local all-in-one script that seeds and starts the emulator.
 
 ### Partial
 
 - Thirteen seeded core gateways versus twenty fake descriptors.
-- `cbl_lypay` and `evo_pay` URL mismatches.
-- Webhook token/path mismatch.
-- Embedded widget blocked by CSP and renderer allowlist.
+- Embedded widget blocked by the deployed checkout CSP/renderer origin policy.
+- Webhook token/path are fixed but only for the first channel per gateway; inbound Fake Rails requests are unverified.
 - Credential coverage: demo manifest on empty sets only; MUTUAL_TLS gateways unconfigured.
-- Only OTP-pull rails verified to settle; the initiate response omits the hosted redirect URL (`clientAction` has `kind: HTTP_REDIRECT` without `url`) and several rails fail at initiate (GAP-080).
-- Fake inbound requests are not verified.
-- Statement channels not connected to a fetch flow.
+- Only OTP-pull rails are proven to settle end to end; several redirect/QR/push/embedded rails need tester/hosted actions (GAP-080).
+- Statement channels are not connected to a fetch flow.
 
 ### Missing / deferred
 
 - Core blueprints for the seven unseeded fake rails.
 - Automatic reconciliation pull from `/rails/:gateway/statement`.
-- SRI generation and propagation for fake SDK scripts.
-- A deployment smoke test for every rail and for the webhook leg (the OTP-pull confirm leg is now covered by `scripts/codespaces-smoke.ts`).
-- TLS verification of the fake rails certificate from core in the local script.
+- SRI generation/propagation for fake SDK scripts.
+- A deployment smoke test for every rail and the webhook leg (the OTP-pull confirm leg is covered).
+- TLS trust verification of the Fake Rails certificate from core in the local script.
 
-### Known bugs / risks
+### Known risks
 
-- **Code bug:** `cbl_lypay` and `evo_pay` cannot call their fake URLs.
-- **Code bug:** default webhook URL path is invalid.
-- **Code bug:** embedded widget loads are filtered out before CSP is even evaluated.
-- **Security risk:** `ALLOW_FAKE_RAILS_HOSTS=true` plus a broad `FAKE_RAILS_ALLOWED_HOSTS` value weakens SSRF protection for every gateway that also lists the host. Keep the list to the fake host only.
-- **Deployment risk:** the example uses HTTP; enabling HTTPS requires certificate trust in core.
+- **Security:** `ALLOW_FAKE_RAILS_HOSTS=true` plus a broad `FAKE_RAILS_ALLOWED_HOSTS` weakens SSRF protection for every gateway that also lists the host. Keep the list to the fake host only.
+- **Deployment:** the example uses HTTP for the public base URL; enabling HTTPS requires certificate trust in core and a browser origin in the renderer allow-list.
+- **Correctness:** the seeded `cspAdditions` are placeholders; an embedded widget in a deployed stack fails before the emulator is reached.
 
 ## 8. Verification and tests
 
-- `core-back/test/fake-rails-allowlist.test.ts` covers the triple gate, metadata refusal and empty-list refusal.
-- `core-back/test/exhaustive/10-seeder-and-deploy/synthetic-seeder-safety-and-audit.test.ts` covers all five seeder gates, handshake failure and the 3.5-year timeline audit.
-- `deploy/test/fakeRails.test.ts` covers host planning, production guard, credential requirement, port collision, synthetic-seed requirement, Arch/localhost support.
-- `deploy/test/exhaustive-deploy-matrix.test.ts` covers one-, two-, five- and six-host topologies, firewall unions, PKI SANs and Nginx rendering.
-- `core-back/test/engine/multipart-and-content-type.test.ts` pins the content-type mapping at the flow-provider boundary and the `FormData` pass-through in `ApiConsumer` (both defects made Edfali's multipart request arrive empty).
-- `scripts/codespaces-smoke.ts` is the only full-flow check through a seeded core gateway (live stack required). There is still no unit test for `seedFakeRails.ts` itself and no test that the embedded widget scripts load under the checkout CSP.
+- `backend-rs/bins/core-rs/src/seed/fake_rails.rs` in-file tests: secret derivation parity, base-URL/trailing-slash rules, allowed-host dedupe, environment mode/plane stamp, summary redaction.
+- `src/synthetic_seed/safety.rs` tests and `synthetic_seed/db_tests.rs`: all five gates, handshake failure, timeline audit (DB-gated).
+- `pg-flow-engine/tests/step_executor.rs`: scoped Fake Rails host detection, `SANDBOX_TARGET_NOT_FAKE_RAILS`, environment/merchant/credential headers, private-host relaxation only for Fake Rails.
+- `pg-egress` tests: metadata/redirect/userinfo/traversal refusals and the pinned/allowlisted path.
+- `pg-deploy-config`/`pg-deploy-plan` tests: Fake Rails enable/validation, credential environment keys, port collisions, systemd/writable path, Nginx frame-ancestors and firewall rules, sandbox dependency on `pg-fake-rails-back`.
+- `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` (live only): portal/backend health and Fake Rails scenario guard.
+- `scripts/codespaces-smoke.ts` (live stack): Edfali initiate → OTP → `SUCCEEDED` and wrong-OTP negative control.
+- No unit test for the embedded widget loading under the checkout CSP; no automated statement-fetch test.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 2.
-- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 2.3 and 2.4.
+- `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 2, 2.3 and 2.4.
 - `design/04-fake-rails-and-seeder/fake_payment_rails_service_architecture.md` section 7.
 
 ### Code paths
 
-- `core-back/prisma/seedFakeRails.ts`
-- `core-back/prisma/seedBlueprints.ts`
-- `core-back/engine/apiConsumer/fakeRailsAllowlist.ts`
-- `core-back/engine/apiConsumer/ApiConsumer.ts`
-- `core-back/engine/flow/StepExecutor.ts`
-- `core-back/prisma/syntheticSeeder/SeederSafetyGate.ts`
-- `core-back/prisma/syntheticSeeder/sync/fakeRailsBulkSyncClient.ts`
-- `deploy/lib/configSchema.ts`
-- `deploy/lib/hostPlanner.ts`
-- `deploy/lib/pkiManager.ts`
-- `deploy/deploy.ts`
-- `deploy/templates/nginx.fakerails.conf.tpl`
-- `checkout-front/src/components/renderers/EmbeddedWidgetRenderer.tsx`
-- `scripts/deploy-localhost.sh`
+- `backend-rs/bins/core-rs/src/seed/fake_rails.rs`, `seed/blueprints.rs`, `seed/data/blueprints.json`
+- `backend-rs/crates/pg-flow-engine/src/step.rs`, `crates/pg-egress/src/**`
+- `backend-rs/bins/core-rs/src/synthetic_seed/{safety,sync}.rs`
+- `backend-rs/crates/pg-deploy-config/src/{model,validate}.rs`
+- `backend-rs/crates/pg-deploy-plan/src/{plan,systemd,nginx,firewall}.rs`
+- `backend-rs/bins/pgctl/src/**`
+- `checkout-front/src/utils/security/embedPolicy.ts`, `checkout-front/src/components/renderers/EmbeddedWidgetRenderer.tsx`
+- `scripts/deploy-localhost.sh`, `scripts/codespaces-start.sh`, `scripts/codespaces-smoke.ts`
 
 ### Generated appendices
 
@@ -1276,16 +1152,6 @@ bun run deploy.ts --only=fake-rails
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part. Verified against `5a24f6f+working-tree`.
-
-## Security hardening (2026-11-05)
-
-Core's outbound URL compile now fails closed on an empty `allowed_hosts` (`HOST_ALLOWLIST_EMPTY`) unless `ALLOW_EMPTY_OUTBOUND_HOST_ALLOWLIST=true`, and blocks private/loopback/link-local literals unless `allowPrivateHosts`; the Fake Rails exception (three-part allowlist) is unchanged. Seed blueprints for generic `input.code`, `mpgs` and `mypay` set `timestampToleranceSec = 0` because they carry no timestamp field. In production deploys `FAKE_RAILS_ENABLED`, `IS_TEST_SERVER`, `FAKE_RAILS_ALLOW_IN_PRODUCTION=true` and the synthetic seeder are refused.
-
-## Remediation round 2 (2026-11-08): webhook target allowlist
-
-`webhook_url` is validated at accept time and again at send time against `lib/webhookTarget.ts` (`allowedWebhookHosts`: the host of `CORE_INBOUND_BASE_URL` plus `FAKE_RAILS_WEBHOOK_ALLOWED_HOSTS`; no credentials in the URL, http/https only) and the dispatcher no longer follows redirects (GAP-059). Test: `fake-rails-back/test/webhook-target.test.ts`.
-
-## v2 sandbox control integration (2026-11-13)
-
-`core-back` reaches the emulator through `FakeRailsControlClient` (`FAKE_RAILS_CONTROL_URL`, optional `FAKE_RAILS_CONTROL_TOKEN`). The sandbox core uses it for the Sandbox Studio account list/edit/reset and the checkout inspector. The Live core never mounts these routes and has no control URL. The synthetic clearing statement is generated and can be settled, but is not yet ingested by sandbox reconciliation (GAP-071).
+- 2026-11-03: initial canonical part (TypeScript `seedFakeRails.ts` + `deploy/`).
+- 2026-11-26: browser base URL, Live environment header, demo credential manifest, Codespaces smoke.
+- 2026-12-02: rewritten for `core-rs seed fake-rails` and `pgctl` deployment; route-key and webhook-path gaps closed; Sandbox host pinning, embedded-widget CSP block and remaining gateway/statement gaps recorded.

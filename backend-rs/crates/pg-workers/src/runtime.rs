@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures_util::FutureExt;
+use sqlx::{PgPool, Row};
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -136,12 +137,42 @@ pub struct WorkerContext {
     pub leader: Arc<dyn LeaderLock>,
     pub tick: u64,
     pub shutdown: watch::Receiver<bool>,
+    /// The `worker_controls` row of this tick, when the runtime has a control pool and the row
+    /// matches the worker. Workers that own a `batch_size`/`concurrency`/`dry_run` knob read it
+    /// here instead of querying the table themselves (`F2.3`).
+    pub control: Option<WorkerControlSnapshot>,
 }
 
 impl WorkerContext {
     #[must_use]
     pub fn shutting_down(&self) -> bool {
         *self.shutdown.borrow()
+    }
+
+    /// The configured `batch_size`, clamped to `1..=max`.
+    #[must_use]
+    pub fn batch_size(&self, fallback: i64, max: i64) -> i64 {
+        self.control
+            .as_ref()
+            .and_then(|control| control.batch_size)
+            .unwrap_or(fallback)
+            .clamp(1, max.max(1))
+    }
+
+    /// The configured `concurrency`, clamped to `1..=max`.
+    #[must_use]
+    pub fn concurrency(&self, fallback: usize, max: usize) -> usize {
+        self.control
+            .as_ref()
+            .and_then(|control| control.concurrency)
+            .unwrap_or(fallback)
+            .clamp(1, max.max(1))
+    }
+
+    /// Whether the admin asked for a dry run of this worker.
+    #[must_use]
+    pub fn dry_run(&self) -> bool {
+        self.control.as_ref().is_some_and(|control| control.dry_run)
     }
 }
 
@@ -153,6 +184,8 @@ pub struct WorkerRuntimeConfig {
     pub slow_tick_warning: Duration,
     /// `WORKER_DISABLED` (comma list), P0-T03 on both implementations.
     pub disabled: Vec<String>,
+    /// Optional DB pool for `worker_controls` dynamic hot-reload (`E-F03`).
+    pub control_pool: Option<PgPool>,
 }
 
 impl Default for WorkerRuntimeConfig {
@@ -161,6 +194,136 @@ impl Default for WorkerRuntimeConfig {
             jitter_ms: 1_000,
             slow_tick_warning: Duration::from_secs(30),
             disabled: Vec::new(),
+            control_pool: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct WorkerControlOverride {
+    stored_name: String,
+    enabled: bool,
+    interval_ms: Option<u64>,
+    paused_until: Option<DateTime<Utc>>,
+    batch_size: Option<i64>,
+    concurrency: Option<usize>,
+    dry_run: bool,
+    version: i32,
+}
+
+/// The `worker_controls` row a worker sees on its tick (`F2.3`).
+///
+/// `name` is the stored name (normally `Worker::name()`, or a legacy slug that
+/// [`worker_control_names`] mapped to this worker).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerControlSnapshot {
+    pub name: String,
+    pub enabled: bool,
+    pub interval_ms: Option<u64>,
+    pub batch_size: Option<i64>,
+    pub concurrency: Option<usize>,
+    pub dry_run: bool,
+    pub paused: bool,
+    pub version: i32,
+}
+
+/// The pre-rename `worker_controls` slugs and the runtime worker each one means.
+///
+/// The admin seed writes the runtime names; an older deployment can still hold these slugs, and the
+/// runtime keeps honouring them so a control never becomes silently inert. `pg-config` carries the
+/// same table for the money-critical approval guard (the two crates cannot share a constant).
+pub const WORKER_CONTROL_ALIASES: [(&str, &str); 9] = [
+    ("outbox-relay", "OutboxRelayWorker"),
+    ("ledger-checkpoint", "LedgerCheckpoint"),
+    ("ledger-invariants", "LedgerInvariant"),
+    ("expiry-sweeper", "ExpirySweeper"),
+    ("poll-worker", "Poll"),
+    ("merchant-webhook", "MerchantWebhookWorker"),
+    ("reconciliation-worker", "BackgroundJobWorker"),
+    ("notification-worker", "OutboxNotificationWorker"),
+    ("retention-worker", "RetentionWorker"),
+];
+
+/// Every stored name that identifies `worker` (its runtime name, its TS class name and any legacy
+/// slug).
+#[must_use]
+pub fn worker_control_names(name: &str, leader_key: &str) -> Vec<String> {
+    let mut names = vec![name.to_owned(), leader_key.to_owned()];
+    for (slug, worker) in WORKER_CONTROL_ALIASES {
+        if worker == name || worker == leader_key {
+            names.push(slug.to_owned());
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// The runtime worker a legacy slug means.
+#[must_use]
+pub fn canonical_control_name(name: &str) -> Option<&'static str> {
+    WORKER_CONTROL_ALIASES
+        .iter()
+        .find(|(slug, _)| slug.eq_ignore_ascii_case(name.trim()))
+        .map(|(_, worker)| *worker)
+}
+
+async fn read_worker_control(
+    pool: &PgPool,
+    name: &str,
+    leader_key: &str,
+) -> Option<WorkerControlOverride> {
+    let names = worker_control_names(name, leader_key);
+    let row = sqlx::query(
+        "SELECT name, enabled, interval_ms, batch_size, concurrency, dry_run, paused_until, version
+           FROM worker_controls
+          WHERE lower(name) = ANY($1)
+          ORDER BY CASE WHEN name = $2 THEN 0 ELSE 1 END
+          LIMIT 1",
+    )
+    .bind(
+        names
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect::<Vec<_>>(),
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let enabled: bool = row.try_get("enabled").ok()?;
+    let stored_name: String = row.try_get("name").ok()?;
+    let interval_ms: Option<i32> = row.try_get("interval_ms").ok();
+    let batch_size: Option<i32> = row.try_get("batch_size").ok();
+    let concurrency: Option<i32> = row.try_get("concurrency").ok();
+    let paused_until: Option<DateTime<Utc>> = row.try_get("paused_until").ok().flatten();
+    Some(WorkerControlOverride {
+        stored_name,
+        enabled,
+        interval_ms: interval_ms
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|v| *v >= 100),
+        paused_until,
+        batch_size: batch_size.map(i64::from).filter(|v| *v > 0),
+        concurrency: concurrency
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|v| *v > 0),
+        dry_run: row.try_get("dry_run").unwrap_or(false),
+        version: row.try_get("version").unwrap_or(1),
+    })
+}
+
+impl WorkerControlOverride {
+    fn snapshot(&self, stored_name: &str, now: DateTime<Utc>) -> WorkerControlSnapshot {
+        WorkerControlSnapshot {
+            name: stored_name.to_owned(),
+            enabled: self.enabled,
+            interval_ms: self.interval_ms,
+            batch_size: self.batch_size,
+            concurrency: self.concurrency,
+            dry_run: self.dry_run,
+            paused: self.paused_until.is_some_and(|until| until > now),
+            version: self.version,
         }
     }
 }
@@ -242,6 +405,36 @@ impl WorkerRuntime {
                     if *shutdown.borrow() {
                         break;
                     }
+                    let control = match &config.control_pool {
+                        Some(pool) => {
+                            read_worker_control(pool, worker.name(), worker.leader_key()).await
+                        }
+                        None => None,
+                    };
+                    let override_interval = control
+                        .as_ref()
+                        .and_then(|c| c.interval_ms)
+                        .map(Duration::from_millis);
+                    let mut snapshot_control = None;
+                    if let Some(ref ctrl) = control {
+                        let now = Utc::now();
+                        let paused = ctrl.paused_until.is_some_and(|until| until > now);
+                        snapshot_control = Some(ctrl.snapshot(&ctrl.stored_name, now));
+                        if !ctrl.enabled || paused {
+                            snapshot.set_running(worker.name(), false);
+                            // Re-read a paused/disabled control promptly even when the row carries a
+                            // long interval: a 24 h worker must resume within seconds of an admin
+                            // re-enable, not after its next scheduled run.
+                            let sleep_for = override_interval
+                                .unwrap_or_else(|| worker.interval())
+                                .min(Duration::from_secs(1));
+                            if sleep_or_shutdown(&mut shutdown, sleep_for).await {
+                                break;
+                            }
+                            continue;
+                        }
+                        snapshot.set_running(worker.name(), true);
+                    }
                     tick += 1;
                     let leader_key = worker.leader_key();
                     if worker.singleton() {
@@ -284,6 +477,7 @@ impl WorkerRuntime {
                         leader: leader.clone(),
                         tick,
                         shutdown: shutdown.clone(),
+                        control: snapshot_control.clone(),
                     };
                     let result = std::panic::AssertUnwindSafe(worker.tick(&ctx))
                         .catch_unwind()
@@ -327,7 +521,16 @@ impl WorkerRuntime {
                             error!(worker = worker.name(), "worker tick panicked");
                         }
                     }
-                    let delay = next_tick_delay(worker.as_ref(), tick);
+                    let delay = match worker.next_delay() {
+                        Some(delay) => delay,
+                        None => match override_interval {
+                            Some(base) => Duration::from_millis(jitter_delay_ms(
+                                base.as_millis() as u64,
+                                worker_seed(worker.name()) ^ tick,
+                            )),
+                            None => next_tick_delay(worker.as_ref(), tick),
+                        },
+                    };
                     if sleep_or_shutdown(&mut shutdown, delay).await {
                         break;
                     }
@@ -547,6 +750,187 @@ mod tests {
         }
         async fn tick(&self, _ctx: &WorkerContext) -> Result<WorkerOutcome, WorkerError> {
             Ok(WorkerOutcome::Skipped)
+        }
+    }
+
+    #[test]
+    fn the_control_alias_table_maps_every_legacy_slug_to_a_runtime_worker() {
+        for (slug, worker) in WORKER_CONTROL_ALIASES {
+            assert_eq!(canonical_control_name(slug), Some(worker));
+            let names = worker_control_names(worker, worker);
+            assert!(names.iter().any(|name| name == slug), "{worker} -> {slug}");
+            assert!(names.iter().any(|name| name == worker));
+        }
+        assert_eq!(canonical_control_name("OutboxRelayWorker"), None);
+        // A worker without a legacy slug still matches its own name once.
+        let names = worker_control_names("AmlMonitoringWorker", "AmlMonitoringWorker");
+        assert_eq!(names, vec!["AmlMonitoringWorker".to_owned()]);
+    }
+
+    #[test]
+    fn the_control_snapshot_exposes_the_admin_knobs() {
+        let override_row = WorkerControlOverride {
+            stored_name: "MerchantWebhookWorker".to_owned(),
+            enabled: true,
+            interval_ms: Some(5_000),
+            paused_until: None,
+            batch_size: Some(250),
+            concurrency: Some(16),
+            dry_run: true,
+            version: 7,
+        };
+        let snapshot = override_row.snapshot(&override_row.stored_name, Utc::now());
+        assert_eq!(snapshot.name, "MerchantWebhookWorker");
+        assert_eq!(snapshot.interval_ms, Some(5_000));
+        assert_eq!(snapshot.batch_size, Some(250));
+        assert_eq!(snapshot.concurrency, Some(16));
+        assert!(snapshot.dry_run);
+        assert!(!snapshot.paused);
+        assert_eq!(snapshot.version, 7);
+    }
+
+    #[test]
+    fn the_context_clamps_the_control_knobs() {
+        let (_shutdown_tx, shutdown) = watch::channel(false);
+        let ctx = WorkerContext {
+            snapshot: WorkerSnapshot::new(),
+            leader: Arc::new(LocalLeaderLock),
+            tick: 1,
+            shutdown,
+            control: Some(WorkerControlSnapshot {
+                name: "TestWorker".to_owned(),
+                enabled: true,
+                interval_ms: None,
+                batch_size: Some(0),
+                concurrency: Some(0),
+                dry_run: false,
+                paused: false,
+                version: 1,
+            }),
+        };
+        // A zero is not a usable batch size: the fallback is used and the max is enforced.
+        assert_eq!(ctx.batch_size(50, 1_000), 1, "clamped to the minimum");
+        assert_eq!(ctx.concurrency(8, 64), 1);
+        assert!(!ctx.dry_run());
+        let bare = WorkerContext {
+            snapshot: WorkerSnapshot::new(),
+            leader: Arc::new(LocalLeaderLock),
+            tick: 1,
+            shutdown: watch::channel(false).1,
+            control: None,
+        };
+        assert_eq!(bare.batch_size(50, 1_000), 50);
+        assert_eq!(bare.concurrency(8, 64), 8);
+        assert!(!bare.dry_run());
+    }
+
+    /// The control hot-reload contract: a row seeded under a runtime/legacy name pauses the worker
+    /// and its `interval_ms` is honoured.
+    ///
+    /// Skipped without a database; `REQUIRE_DB_TESTS=1` turns the skip into a failure.
+    #[tokio::test]
+    async fn a_worker_control_row_pauses_the_worker_and_changes_its_interval() {
+        let Some(pool) = control_test_pool().await else {
+            return;
+        };
+        let control_name = "TestControlWorker".to_owned();
+        let _ = sqlx::query("DELETE FROM worker_controls WHERE name = $1")
+            .bind(&control_name)
+            .execute(&pool)
+            .await;
+        let inserted = sqlx::query(
+            "INSERT INTO worker_controls (name, enabled, interval_ms, batch_size, concurrency, dry_run, version)
+             VALUES ($1, false, 1000000, 10, 1, false, 1)",
+        )
+        .bind(&control_name)
+        .execute(&pool)
+        .await;
+        if inserted.is_err() {
+            // The shared test database may predate the Evolution migration.
+            eprintln!("skip: worker_controls is not available");
+            return;
+        }
+
+        let ticks = Arc::new(AtomicU64::new(0));
+        let runtime = WorkerRuntime::new(
+            vec![Arc::new(CountingWorker {
+                name: "TestControlWorker",
+                ticks: ticks.clone(),
+            })],
+            Arc::new(LocalLeaderLock),
+            WorkerRuntimeConfig {
+                jitter_ms: 0,
+                control_pool: Some(pool.clone()),
+                ..WorkerRuntimeConfig::default()
+            },
+        );
+        let handle = runtime.spawn();
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            0,
+            "a disabled control row must pause the worker"
+        );
+
+        // Enabled with a short interval: the admin interval overrides the worker's 10 ms default
+        // on the next control read.
+        let _ = sqlx::query(
+            "UPDATE worker_controls SET enabled = true, interval_ms = 100 WHERE name = $1",
+        )
+        .bind(&control_name)
+        .execute(&pool)
+        .await;
+        // The control is re-read on a one-second poll while disabled, so allow two poll
+        // windows plus the 100 ms tick interval.
+        tokio::time::sleep(Duration::from_millis(2400)).await;
+        let after_enable = ticks.load(Ordering::SeqCst);
+        assert!(
+            after_enable >= 1,
+            "the worker must resume when its control row is enabled (observed {after_enable})"
+        );
+
+        // Disabled again: the tick count must freeze.
+        let _ = sqlx::query("UPDATE worker_controls SET enabled = false WHERE name = $1")
+            .bind(&control_name)
+            .execute(&pool)
+            .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let frozen = ticks.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            frozen,
+            "a disabled control row must pause the worker again"
+        );
+        handle.shutdown().await;
+        let _ = sqlx::query("DELETE FROM worker_controls WHERE name = $1")
+            .bind(&control_name)
+            .execute(&pool)
+            .await;
+    }
+
+    async fn control_test_pool() -> Option<PgPool> {
+        let url = std::env::var("DATABASE_URL").ok();
+        let Some(url) = url else {
+            eprintln!("skip: DATABASE_URL is not set");
+            assert_ne!(
+                std::env::var("REQUIRE_DB_TESTS").as_deref(),
+                Ok("1"),
+                "REQUIRE_DB_TESTS=1 but DATABASE_URL is unset"
+            );
+            return None;
+        };
+        match PgPool::connect(&url).await {
+            Ok(pool) => Some(pool),
+            Err(error) => {
+                eprintln!("skip: cannot connect to the test database: {error}");
+                assert_ne!(
+                    std::env::var("REQUIRE_DB_TESTS").as_deref(),
+                    Ok("1"),
+                    "REQUIRE_DB_TESTS=1 but the database is unreachable"
+                );
+                None
+            }
         }
     }
 

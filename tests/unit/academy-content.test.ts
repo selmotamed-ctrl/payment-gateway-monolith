@@ -15,18 +15,18 @@ const GUIDE_ARTICLES = join(REPO_ROOT, "admin-front/src/content/guide/generated/
 
 const EXPECTED_COUNTS = {
     tracks: 8,
-    modules: 11,
-    lessons: 51,
-    lessonChecks: 102,
-    examPoolQuestions: 224,
-    examPoolSingle: 209,
+    modules: 12,
+    lessons: 58,
+    lessonChecks: 116,
+    examPoolQuestions: 242,
+    examPoolSingle: 227,
     examPoolNumber: 13,
     examPoolOrder: 2,
-    criticalExamPoolQuestions: 44,
-    labs: 16,
-    labTasks: 92,
+    criticalExamPoolQuestions: 49,
+    labs: 18,
+    labTasks: 104,
     exams: 8,
-    drills: 11,
+    drills: 13,
     pages: 7,
 };
 
@@ -98,18 +98,18 @@ describe("academy content extractor output", () => {
         const meta = readJson<{ counts: typeof EXPECTED_COUNTS }>("meta.json");
         expect(meta.counts).toEqual(EXPECTED_COUNTS);
         expect(tracks.length).toBe(8);
-        expect(modules.length).toBe(11);
-        expect(lessons.length).toBe(51);
-        expect(checks.length).toBe(102);
-        expect(labs.length).toBe(16);
-        expect(labs.reduce((sum, lab) => sum + lab.tasks.length, 0)).toBe(92);
-        expect(bank.questions.length).toBe(224);
-        expect(bank.questions.filter((q) => q.type === "single").length).toBe(209);
+        expect(modules.length).toBe(12);
+        expect(lessons.length).toBe(58);
+        expect(checks.length).toBe(116);
+        expect(labs.length).toBe(18);
+        expect(labs.reduce((sum, lab) => sum + lab.tasks.length, 0)).toBe(104);
+        expect(bank.questions.length).toBe(242);
+        expect(bank.questions.filter((q) => q.type === "single").length).toBe(227);
         expect(bank.questions.filter((q) => q.type === "number").length).toBe(13);
         expect(bank.questions.filter((q) => q.type === "order").length).toBe(2);
-        expect(bank.questions.filter((q) => q.critical).length).toBe(44);
+        expect(bank.questions.filter((q) => q.critical).length).toBe(49);
         expect(bank.blueprints.length).toBe(8);
-        expect(readJson<unknown[]>("drills.en.json").length).toBe(11);
+        expect(readJson<unknown[]>("drills.en.json").length).toBe(13);
         // 6 pages in pages.en.json + lab-vectors.json
         const pages = readJson<{ id: string }[]>("pages.en.json");
         expect(pages.length).toBe(6);
@@ -221,7 +221,7 @@ describe("academy content extractor output", () => {
 
     test("key-leak guard: no exam-pool question id or exam key under generated/", () => {
         const examIds = bank.questions.map((q) => q.id);
-        expect(examIds.length).toBe(224);
+        expect(examIds.length).toBe(242);
         for (const file of readdirSync(GENERATED_DIR)) {
             const text = readFileSync(join(GENERATED_DIR, file), "utf8");
             for (const id of examIds) expect(text.includes(id), `${file} leaks ${id}`).toBe(false);

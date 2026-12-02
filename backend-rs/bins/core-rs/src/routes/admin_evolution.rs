@@ -37,22 +37,145 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::common::{database_error, json_body, json_ok, Query};
-use super::write_support::{write_audit_on, AuditActor};
+use super::write_support::{checklist_from_body, create_approval_on, write_audit_on, AuditActor};
 use super::{Handler, HandlerFuture, MountedRoute, PrincipalGuard};
 use crate::http::error_response;
 use crate::state::AppState;
 
+/// The default `worker_controls` row of every production worker, keyed by the **runtime**
+/// `Worker::name()`.
+///
+/// The runtime matches `worker_controls.name` against `Worker::name()`/`leader_key()`; the first
+/// Evolution seed used friendly slugs (`outbox-relay`) that never matched, so every hot-reload edit
+/// was inert. These names are the real ones; [`LEGACY_WORKER_CONTROL_NAMES`] migrates the old rows.
 const WORKER_DEFAULTS: &[(&str, i32, i32, i32)] = &[
-    ("outbox-relay", 500, 100, 2),
-    ("ledger-checkpoint", 30_000, 500, 1),
-    ("ledger-invariants", 60_000, 200, 1),
-    ("expiry-sweeper", 15_000, 250, 1),
-    ("poll-worker", 5_000, 100, 4),
-    ("merchant-webhook", 2_000, 100, 4),
-    ("reconciliation-worker", 10_000, 50, 2),
-    ("notification-worker", 2_000, 100, 4),
-    ("retention-worker", 300_000, 500, 1),
+    ("OutboxRelayWorker", 500, 100, 2),
+    ("AuditShipperWorker", 500, 100, 1),
+    ("ExpirySweeper", 5_000, 50, 1),
+    ("Poll", 5_000, 50, 4),
+    ("InboundInbox", 2_000, 50, 1),
+    ("LedgerInvariant", 60_000, 32, 1),
+    ("LedgerCheckpoint", 30_000, 50, 1),
+    ("LedgerShardScaler", 30_000, 64, 1),
+    ("JoinRequestExpiryWorker", 5_000, 50, 1),
+    ("RetentionWorker", 3_600_000, 500, 1),
+    ("JournalPartitionWorker", 21_600_000, 100, 1),
+    ("ExpiryHousekeepingWorker", 900_000, 200, 1),
+    ("StatementScheduleWorker", 300_000, 50, 1),
+    ("ConsistencyAuditWorker", 3_600_000, 50, 1),
+    ("ObjectStorageMaintenance", 60_000, 25, 1),
+    ("GatewayHealth", 60_000, 100, 1),
+    ("PlatformMonitor", 60_000, 100, 1),
+    ("PeriodicScreeningWorker", 5_000, 200, 1),
+    ("KybExpiryWorker", 21_600_000, 200, 1),
+    ("KybScanWorker", 60_000, 20, 1),
+    ("RegulatoryReportWorker", 3_600_000, 100, 1),
+    ("AuditChainAnchorWorker", 86_400_000, 100, 1),
+    ("CommissionNettingWorker", 60_000, 100, 1),
+    ("AmlMonitoringWorker", 86_400_000, 200, 1),
+    ("OutboxNotificationWorker", 5_000, 100, 1),
+    ("BackgroundJobWorker", 2_000, 10, 1),
+    ("ExpiryNoticeWorker", 3_600_000, 100, 1),
+    ("DeadlineWorker", 300_000, 100, 1),
+    ("MerchantWebhookWorker", 2_000, 50, 8),
 ];
+
+/// The pre-rename `worker_controls` slugs and the runtime worker each one means.
+///
+/// A row is copied to the runtime name (keeping `enabled`, `interval_ms`, `batch_size`,
+/// `concurrency`, `dry_run`, `paused_until` and `version`) and the slug row is removed, so an edit
+/// an operator made before the rename survives and the runtime starts honouring it.
+const LEGACY_WORKER_CONTROL_NAMES: &[(&str, &str)] = &[
+    ("outbox-relay", "OutboxRelayWorker"),
+    ("ledger-checkpoint", "LedgerCheckpoint"),
+    ("ledger-invariants", "LedgerInvariant"),
+    ("expiry-sweeper", "ExpirySweeper"),
+    ("poll-worker", "Poll"),
+    ("merchant-webhook", "MerchantWebhookWorker"),
+    ("reconciliation-worker", "BackgroundJobWorker"),
+    ("notification-worker", "OutboxNotificationWorker"),
+    ("retention-worker", "RetentionWorker"),
+];
+
+/// The runtime name a control name means (legacy slug or runtime name).
+fn canonical_worker_name(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    if let Some((_, worker)) = LEGACY_WORKER_CONTROL_NAMES
+        .iter()
+        .find(|(slug, _)| slug.eq_ignore_ascii_case(name))
+    {
+        return Some(*worker);
+    }
+    WORKER_DEFAULTS
+        .iter()
+        .find(|(worker, _, _, _)| worker.eq_ignore_ascii_case(name))
+        .map(|(worker, _, _, _)| *worker)
+}
+
+/// The runtime evaluation of one flag: the same `evaluate_flag` the admin list uses, over the
+/// stored rules (`F2.3`).
+///
+/// A missing table (a database older than the Evolution migration) evaluates to `false`; any other
+/// database error is returned so a broken deployment is visible.
+pub async fn feature_flag_enabled(
+    pool: &PgPool,
+    key: &str,
+    plane: &str,
+    merchant_id: Option<&str>,
+) -> Result<bool, ApiError> {
+    let row = sqlx::query(
+        "SELECT description, enabled, rules_json, version FROM feature_flags WHERE key = $1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await;
+    let row = match row {
+        Ok(row) => row,
+        Err(error) if sqlstate_of(&error).as_deref() == Some("42P01") => return Ok(false),
+        Err(error) => return Err(database_error(error)),
+    };
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let rules: FlagRules =
+        serde_json::from_value(row.get::<Value, _>("rules_json")).unwrap_or_default();
+    let flag = FeatureFlag {
+        key: key.to_owned(),
+        description: row.get("description"),
+        enabled: row.get("enabled"),
+        rules,
+        version: row.get("version"),
+    };
+    Ok(evaluate_flag(&flag, plane, merchant_id, Utc::now()).enabled)
+}
+
+/// The `Err` arm of [`feature_flag_enabled`] for a table that does not exist.
+fn sqlstate_of(error: &sqlx::Error) -> Option<String> {
+    match error {
+        sqlx::Error::Database(database) => database.code().map(|code| code.into_owned()),
+        _ => None,
+    }
+}
+
+/// A pending approval of one subject, if any, so a repeated `proposeApproval` does not queue a
+/// second identical request.
+async fn pending_approval_id(
+    pool: &PgPool,
+    subject_type: &str,
+    subject_id: &str,
+) -> Result<Option<Uuid>, ApiError> {
+    sqlx::query_scalar(
+        "SELECT id FROM approval_requests
+          WHERE subject_type = $1 AND subject_id = $2
+            AND state = 'PENDING_REVIEW'::\"ApprovalState\"
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(subject_type)
+    .bind(subject_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)
+}
 
 /// Routes owned by this module.
 #[must_use]
@@ -297,6 +420,32 @@ async fn ensure_evolution_seeded(pool: &PgPool) -> Result<(), ApiError> {
         .execute(pool)
         .await
         .map_err(database_error)?;
+    }
+
+    // Migrate the pre-rename slug rows to the runtime names FIRST, so the defaults below do not
+    // win over an operator's settings. The row is copied (keeping enabled/interval/batch/
+    // concurrency/dry_run/paused_until/version) and the slug row is removed, so the runtime starts
+    // honouring an edit made before the rename.
+    for (slug, worker) in LEGACY_WORKER_CONTROL_NAMES {
+        sqlx::query(
+            "INSERT INTO worker_controls
+                 (name, enabled, interval_ms, batch_size, concurrency, dry_run, paused_until,
+                  version, updated_by, updated_at)
+             SELECT $2, enabled, interval_ms, batch_size, concurrency, dry_run, paused_until,
+                    version, updated_by, updated_at
+               FROM worker_controls WHERE name = $1
+             ON CONFLICT (name) DO NOTHING",
+        )
+        .bind(*slug)
+        .bind(*worker)
+        .execute(pool)
+        .await
+        .map_err(database_error)?;
+        sqlx::query("DELETE FROM worker_controls WHERE name = $1")
+            .bind(*slug)
+            .execute(pool)
+            .await
+            .map_err(database_error)?;
     }
 
     for (name, interval_ms, batch_size, concurrency) in WORKER_DEFAULTS {
@@ -646,17 +795,79 @@ fn put_config_value<'a>(
             let value_json = body.get("value").cloned().ok_or_else(|| {
                 ApiError::new(400, "CONFIG_VALUE_REQUIRED", "JSON value is required")
             })?;
-            let effective_from = body
-                .get("effectiveFrom")
-                .and_then(Value::as_str)
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(Utc::now);
-            let effective_to = body
-                .get("effectiveTo")
-                .and_then(Value::as_str)
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&Utc));
+            // A malformed window must be refused, not silently replaced by `now()`: the writer
+            // would otherwise store a setting at the wrong instant (and the approval payload would
+            // disagree with the stored row).
+            let effective_from = match body.get("effectiveFrom") {
+                None | Some(Value::Null) => Utc::now(),
+                Some(Value::String(raw)) => DateTime::parse_from_rfc3339(raw.trim())
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .map_err(|_| {
+                        ApiError::new(
+                            400,
+                            "VALIDATION_FAILED",
+                            "effectiveFrom must be an RFC 3339 timestamp",
+                        )
+                        .with_details(json!([{
+                            "path": ["effectiveFrom"],
+                            "code": "invalid_string",
+                            "message": "Invalid ISO 8601 datetime",
+                        }]))
+                    })?,
+                Some(_) => {
+                    return Err(ApiError::new(
+                        400,
+                        "VALIDATION_FAILED",
+                        "effectiveFrom must be an RFC 3339 timestamp",
+                    )
+                    .with_details(json!([{
+                        "path": ["effectiveFrom"],
+                        "code": "invalid_type",
+                        "message": "Expected string",
+                    }])))
+                }
+            };
+            let effective_to = match body.get("effectiveTo") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(raw)) if raw.trim().is_empty() => None,
+                Some(Value::String(raw)) => Some(
+                    DateTime::parse_from_rfc3339(raw.trim())
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .map_err(|_| {
+                            ApiError::new(
+                                400,
+                                "VALIDATION_FAILED",
+                                "effectiveTo must be an RFC 3339 timestamp",
+                            )
+                            .with_details(json!([{
+                                "path": ["effectiveTo"],
+                                "code": "invalid_string",
+                                "message": "Invalid ISO 8601 datetime",
+                            }]))
+                        })?,
+                ),
+                Some(_) => {
+                    return Err(ApiError::new(
+                        400,
+                        "VALIDATION_FAILED",
+                        "effectiveTo must be an RFC 3339 timestamp or null",
+                    )
+                    .with_details(json!([{
+                        "path": ["effectiveTo"],
+                        "code": "invalid_type",
+                        "message": "Expected string or null",
+                    }])))
+                }
+            };
+            if let Some(to) = effective_to {
+                if to <= effective_from {
+                    return Err(ApiError::new(
+                        400,
+                        "CONFIG_EFFECTIVE_WINDOW_INVALID",
+                        "effectiveTo must be later than effectiveFrom",
+                    ));
+                }
+            }
 
             let registry = ConfigRegistry::builtin();
             let def = registry.get(&key).ok_or_else(|| {
@@ -674,6 +885,103 @@ fn put_config_value<'a>(
                 ));
             }
             validate_config_against_schema(&def.schema_json, &value_json)?;
+
+            let propose_approval = body
+                .get("proposeApproval")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // A definition that names an approver role (or a money-critical override) must not be
+            // applied directly: the caller has to propose it.
+            if !propose_approval {
+                if let Some(role) = def.requires_approval.as_deref() {
+                    return Err(ApiError::new(
+                        409,
+                        "CONFIG_APPROVAL_REQUIRED",
+                        format!(
+                            "'{key}' requires maker-checker approval (approver role {role}); set proposeApproval: true"
+                        ),
+                    )
+                    .with_details(json!({ "key": key, "approverRole": role })));
+                }
+            }
+            if propose_approval {
+                let subject_id = if scope_id.is_empty() {
+                    format!("{}:", scope.as_str())
+                } else {
+                    format!("{}:{}", scope.as_str(), scope_id)
+                };
+                // One pending request per subject: a repeated click must not queue two decisions.
+                if let Some(existing) =
+                    pending_approval_id(&state.pools.main, "CONFIG_DEFINITION_OVERRIDE", &subject_id)
+                        .await?
+                {
+                    return Ok(json!({
+                        "pendingApproval": true,
+                        "approvalRequestId": existing.to_string(),
+                        "idempotent": true,
+                        "key": key,
+                        "scopeType": scope.as_str(),
+                        "scopeId": scope_id,
+                    }));
+                }
+                let reason = body
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+                let approval_id = create_approval_on(
+                    &mut tx,
+                    actor.id,
+                    "CONFIG_DEFINITION_OVERRIDE",
+                    &subject_id,
+                    json!({
+                        "key": key,
+                        "scopeType": scope.as_str(),
+                        "scopeId": scope_id,
+                        "value": value_json,
+                        // The window is part of the decision: the checker must see exactly when the
+                        // override starts and (optionally) ends.
+                        "effectiveFrom": effective_from,
+                        "effectiveTo": effective_to,
+                        "definitionVersion": def.definition_version,
+                        "approverRole": def.requires_approval,
+                        "invalidationTopic": ConfigRegistry::invalidation_topic(&key),
+                        "checklist": checklist_from_body(&body, "checklist"),
+                    }),
+                    reason,
+                    "STANDARD",
+                    def.definition_version.into(),
+                    Some(Utc::now() + chrono::Duration::hours(72)),
+                    "PENDING_REVIEW",
+                )
+                .await?;
+                write_audit_on(
+                    &mut tx,
+                    &actor,
+                    state.pools.audit.is_some(),
+                    "CONFIG_OVERRIDE_APPROVAL_PROPOSED",
+                    "ApprovalRequest",
+                    &approval_id.to_string(),
+                    json!({ "key": key, "scopeType": scope.as_str(), "scopeId": scope_id }),
+                    json!({
+                        "approvalRequestId": approval_id.to_string(),
+                        "effectiveFrom": effective_from,
+                        "effectiveTo": effective_to,
+                    }),
+                )
+                .await?;
+                tx.commit().await.map_err(database_error)?;
+                return Ok(json!({
+                    "pendingApproval": true,
+                    "approvalRequestId": approval_id.to_string(),
+                    "key": key,
+                    "scopeType": scope.as_str(),
+                    "scopeId": scope_id,
+                    "effectiveFrom": effective_from,
+                    "effectiveTo": effective_to,
+                }));
+            }
 
             let mut tx = state.pools.main.begin().await.map_err(database_error)?;
             let prev = sqlx::query(
@@ -768,6 +1076,55 @@ fn put_config_value<'a>(
     })
 }
 
+/// The keyset cursor of the config history: `v<version>|<rfc3339>|<uuid>`.
+///
+/// The history is ordered by `(version DESC, created_at DESC, id DESC)`, so the cursor must carry
+/// the whole tuple: filtering on `created_at` alone (the previous cursor) skipped or repeated rows
+/// whenever two versions shared a `created_at`.
+fn parse_history_cursor(raw: &str) -> (Option<i32>, Option<chrono::NaiveDateTime>, Option<Uuid>) {
+    let mut parts = raw.split('|');
+    let first = parts.next().unwrap_or_default();
+    match (
+        first.strip_prefix('v'),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (Some(version), Some(created), Some(id), None) => (
+            version.parse::<i32>().ok(),
+            DateTime::parse_from_rfc3339(created)
+                .ok()
+                .map(|dt| dt.naive_utc()),
+            Uuid::parse_str(id).ok(),
+        ),
+        // A pre-tuple cursor (a bare timestamp) keeps working for one page.
+        _ => (
+            None,
+            DateTime::parse_from_rfc3339(raw)
+                .ok()
+                .map(|dt| dt.naive_utc()),
+            None,
+        ),
+    }
+}
+
+/// The next cursor of one history page, or `None` when the page is the last one.
+fn history_next_cursor(rows: &[sqlx::postgres::PgRow], limit: i64) -> Option<String> {
+    if i64::try_from(rows.len()).unwrap_or(0) < limit {
+        return None;
+    }
+    rows.last().map(|row| {
+        format!(
+            "v{}|{}|{}",
+            row.get::<i32, _>("version"),
+            row.get::<chrono::NaiveDateTime, _>("created_at")
+                .and_utc()
+                .to_rfc3339(),
+            row.get::<Uuid, _>("id")
+        )
+    })
+}
+
 fn get_config_history<'a>(
     state: &'a AppState,
     request: &'a HttpRequest,
@@ -783,6 +1140,15 @@ fn get_config_history<'a>(
             let key = q.get("key").map(str::to_owned);
             let scope_type = q.get("scopeType").map(|s| s.to_ascii_uppercase());
             let scope_id = q.get("scopeId").map(str::to_owned);
+            let limit = q
+                .get("limit")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(100)
+                .clamp(1, 500);
+            let (cursor_version, cursor_ts, cursor_id) = q
+                .get("cursor")
+                .map(parse_history_cursor)
+                .unwrap_or((None, None, None));
 
             let rows = sqlx::query(
                 "SELECT id, key, scope_type, scope_id, version, value_json, effective_from,
@@ -791,16 +1157,26 @@ fn get_config_history<'a>(
                   WHERE ($1::text IS NULL OR key = $1)
                     AND ($2::text IS NULL OR scope_type = $2)
                     AND ($3::text IS NULL OR scope_id = $3)
-                  ORDER BY version DESC, created_at DESC
-                  LIMIT 100",
+                    AND (
+                      ($4::int IS NULL AND ($5::timestamp IS NULL OR created_at < $5))
+                      OR ($4::int IS NOT NULL
+                          AND (version, created_at, id) < ($4::int, $5::timestamp, $6::uuid))
+                    )
+                  ORDER BY version DESC, created_at DESC, id DESC
+                  LIMIT $7",
             )
             .bind(key.as_deref())
             .bind(scope_type.as_deref())
             .bind(scope_id.as_deref())
+            .bind(cursor_version)
+            .bind(cursor_ts)
+            .bind(cursor_id)
+            .bind(limit)
             .fetch_all(&state.pools.main)
             .await
             .map_err(database_error)?;
 
+            let next_cursor = history_next_cursor(&rows, limit);
             let history: Vec<Value> = rows
                 .into_iter()
                 .map(|r| {
@@ -818,7 +1194,7 @@ fn get_config_history<'a>(
                 })
                 .collect();
 
-            Ok(json!({ "history": history }))
+            Ok(json!({ "history": history, "nextCursor": next_cursor }))
         },
     ))
 }
@@ -992,8 +1368,11 @@ fn get_workers_v1<'a>(
                 .into_iter()
                 .map(|r| {
                     let name: String = r.get("name");
+                    // A row that still carries a pre-rename slug is reported with the runtime name
+                    // it controls, so the admin UI and the runtime always agree.
+                    let canonical = canonical_worker_name(&name).unwrap_or(name.as_str());
                     let ctrl = WorkerControl {
-                        name: name.clone(),
+                        name: canonical.to_owned(),
                         enabled: r.get("enabled"),
                         interval_ms: r.get("interval_ms"),
                         batch_size: r.get("batch_size"),
@@ -1004,9 +1383,11 @@ fn get_workers_v1<'a>(
                     };
                     let live = live_views
                         .iter()
-                        .find(|v| v.name.eq_ignore_ascii_case(&name));
+                        .find(|v| v.name.eq_ignore_ascii_case(canonical));
                     json!({
                         "name": name,
+                        "runtimeName": canonical,
+                        "alias": (canonical != name).then_some(canonical),
                         "enabled": ctrl.enabled,
                         "paused": ctrl.is_paused_at(now),
                         "isMoneyCritical": ctrl.is_money_critical(),
@@ -1046,9 +1427,22 @@ fn put_worker_v1<'a>(
         }
         let result = async {
             ensure_evolution_seeded(&state.pools.main).await?;
-            let worker_name = path_segment("/internal/admin/workers/v1/:name", request.path(), "name")
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| ApiError::new(400, "WORKER_NAME_REQUIRED", "Worker name missing"))?;
+            let requested =
+                path_segment("/internal/admin/workers/v1/:name", request.path(), "name")
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ApiError::new(400, "WORKER_NAME_REQUIRED", "Worker name missing")
+                    })?;
+            // A legacy slug keeps working: the row it names is the runtime worker's row.
+            let worker_name = canonical_worker_name(&requested)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        404,
+                        "WORKER_NOT_FOUND",
+                        format!("Unknown worker control '{requested}'"),
+                    )
+                })?
+                .to_owned();
             let body = json_body(payload, MAX_JSON_BODY_BYTES_DEFAULT).await?;
 
             let mut tx = state.pools.main.begin().await.map_err(database_error)?;
@@ -1112,10 +1506,38 @@ fn put_worker_v1<'a>(
                     .unwrap_or(current.dry_run),
                 paused_until: match body.get("pausedUntil") {
                     Some(Value::Null) => None,
-                    Some(Value::String(s)) => DateTime::parse_from_rfc3339(s)
-                        .map(|d| d.with_timezone(&Utc))
-                        .ok(),
-                    _ => current.paused_until,
+                    Some(Value::String(s)) if s.trim().is_empty() => None,
+                    None => current.paused_until,
+                    Some(Value::String(s)) => Some(
+                        DateTime::parse_from_rfc3339(s.trim())
+                            .map(|d| d.with_timezone(&Utc))
+                            .map_err(|_| {
+                                // Silently falling back to `current.paused_until` (or `None`) could
+                                // resume a worker an operator paused; refuse the request instead.
+                                ApiError::new(
+                                    400,
+                                    "VALIDATION_FAILED",
+                                    "pausedUntil must be an RFC 3339 timestamp or null",
+                                )
+                                .with_details(json!([{
+                                    "path": ["pausedUntil"],
+                                    "code": "invalid_string",
+                                    "message": "Invalid ISO 8601 datetime",
+                                }]))
+                            })?,
+                    ),
+                    Some(_) => {
+                        return Err(ApiError::new(
+                            400,
+                            "VALIDATION_FAILED",
+                            "pausedUntil must be an RFC 3339 timestamp or null",
+                        )
+                        .with_details(json!([{
+                            "path": ["pausedUntil"],
+                            "code": "invalid_type",
+                            "message": "Expected string or null",
+                        }])))
+                    }
                 },
                 version: current.version.saturating_add(1),
             };
@@ -1500,6 +1922,76 @@ fn put_feature_flag<'a>(
                 )
             })?;
             let normalized_rules = serde_json::to_value(&parsed_rules).unwrap_or(json!({}));
+            if body
+                .get("proposeApproval")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                // One pending request per flag: the rules (including `startsAt`/`endsAt` and the
+                // rollout) travel in the payload, so the checker decides the exact change.
+                if let Some(existing) =
+                    pending_approval_id(&state.pools.main, "FEATURE_FLAG", key.as_str()).await?
+                {
+                    tx.rollback().await.ok();
+                    return Ok(json!({
+                        "pendingApproval": true,
+                        "approvalRequestId": existing.to_string(),
+                        "idempotent": true,
+                        "key": key,
+                    }));
+                }
+                let reason = body
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let approval_id = create_approval_on(
+                    &mut tx,
+                    actor.id,
+                    "FEATURE_FLAG",
+                    key.as_str(),
+                    json!({
+                        "key": key,
+                        "description": description,
+                        "enabled": enabled,
+                        "rules": normalized_rules,
+                        // The window is explicit in the payload as well as inside the rules.
+                        "startsAt": parsed_rules.starts_at,
+                        "endsAt": parsed_rules.ends_at,
+                        "rolloutPercent": parsed_rules.rollout_percent,
+                        "currentVersion": cur_ver,
+                        "checklist": checklist_from_body(&body, "checklist"),
+                    }),
+                    reason,
+                    "STANDARD",
+                    Some(cur_ver),
+                    Some(Utc::now() + chrono::Duration::hours(24)),
+                    "PENDING_REVIEW",
+                )
+                .await?;
+                write_audit_on(
+                    &mut tx,
+                    &actor,
+                    state.pools.audit.is_some(),
+                    "FEATURE_FLAG_APPROVAL_PROPOSED",
+                    "ApprovalRequest",
+                    &approval_id.to_string(),
+                    before_json,
+                    json!({
+                        "approvalRequestId": approval_id.to_string(),
+                        "key": key,
+                        "startsAt": parsed_rules.starts_at,
+                        "endsAt": parsed_rules.ends_at,
+                    }),
+                )
+                .await?;
+                tx.commit().await.map_err(database_error)?;
+                return Ok(json!({
+                    "pendingApproval": true,
+                    "approvalRequestId": approval_id.to_string(),
+                    "key": key,
+                }));
+            }
             let next_ver = cur_ver.saturating_add(1);
 
             sqlx::query(
@@ -1542,12 +2034,33 @@ fn put_feature_flag<'a>(
 
             tx.commit().await.map_err(database_error)?;
 
+            // The response carries the runtime evaluation of the stored flag, so the caller sees
+            // whether the change is active right now (windows, plane, allow/deny lists).
+            let stored = FeatureFlag {
+                key: key.clone(),
+                description: description.clone(),
+                enabled,
+                rules: parsed_rules.clone(),
+                version: next_ver,
+            };
+            let evaluation = evaluate_flag(
+                &stored,
+                body.get("plane")
+                    .and_then(Value::as_str)
+                    .unwrap_or(state.config.execution_plane.as_str()),
+                body.get("merchantId").and_then(Value::as_str),
+                Utc::now(),
+            );
             Ok(json!({
                 "key": key,
                 "description": description,
                 "enabled": enabled,
                 "rules": parsed_rules,
                 "version": next_ver,
+                "evaluation": {
+                    "enabled": evaluation.enabled,
+                    "reason": evaluation.reason,
+                },
             }))
         }
         .await;
@@ -1889,16 +2402,35 @@ fn get_sandbox_sync<'a>(
         principal,
         &["settings:read", "system:read", "sandbox:read"],
         async {
+            let q = Query::parse(request.query_string());
+            let limit = q
+                .get("limit")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(50)
+                .clamp(1, 200);
+            let cursor_ts = q
+                .get("cursor")
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.naive_utc());
+
             let rows = sqlx::query(
                 "SELECT id, sync_type, actor_id, actor_role, blueprint_revision, summary_json, created_at
                    FROM sandbox_sync_audits
+                  WHERE ($1::timestamp IS NULL OR created_at < $1)
                   ORDER BY created_at DESC
-                  LIMIT 50",
+                  LIMIT $2",
             )
+            .bind(cursor_ts)
+            .bind(limit)
             .fetch_all(&state.pools.main)
             .await
             .map_err(database_error)?;
 
+            let next_cursor = rows.last().map(|r| {
+                r.get::<chrono::NaiveDateTime, _>("created_at")
+                    .and_utc()
+                    .to_rfc3339()
+            });
             let audits: Vec<Value> = rows
                 .into_iter()
                 .map(|r| {
@@ -1919,6 +2451,7 @@ fn get_sandbox_sync<'a>(
                 "safeTables": SANDBOX_SYNC_SAFE_TABLES,
                 "forbiddenTables": SANDBOX_SYNC_FORBIDDEN_TABLES,
                 "audits": audits,
+                "nextCursor": next_cursor,
             }))
         },
     ))
@@ -2102,4 +2635,102 @@ fn post_sandbox_sync<'a>(
             Err(e) => error_response(request, e),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_seeded_worker_control_matches_a_runtime_worker_name() {
+        // The seed must use the names the runtime matches; a friendly slug would make every
+        // hot-reload edit inert (the original defect).
+        let mut names: Vec<&str> = WORKER_DEFAULTS.iter().map(|(name, ..)| *name).collect();
+        let seeded = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), seeded, "no worker is seeded twice");
+        assert_eq!(seeded, 29, "17 base + 7 compliance + 5 lifecycle workers");
+        for expected in [
+            "OutboxRelayWorker",
+            "LedgerCheckpoint",
+            "LedgerInvariant",
+            "ExpirySweeper",
+            "Poll",
+            "MerchantWebhookWorker",
+            "AmlMonitoringWorker",
+            "BackgroundJobWorker",
+            "OutboxNotificationWorker",
+        ] {
+            assert!(
+                WORKER_DEFAULTS.iter().any(|(name, ..)| *name == expected),
+                "{expected} is not seeded"
+            );
+        }
+        // No row is seeded under a legacy slug.
+        for (slug, _) in LEGACY_WORKER_CONTROL_NAMES {
+            assert!(
+                !WORKER_DEFAULTS.iter().any(|(name, ..)| name == slug),
+                "{slug} must be migrated, not seeded"
+            );
+        }
+    }
+
+    #[test]
+    fn the_legacy_slugs_resolve_to_their_runtime_worker() {
+        for (slug, worker) in LEGACY_WORKER_CONTROL_NAMES {
+            assert_eq!(canonical_worker_name(slug), Some(*worker), "{slug}");
+            assert_eq!(canonical_worker_name(worker), Some(*worker));
+            assert!(
+                WORKER_DEFAULTS.iter().any(|(name, ..)| name == worker),
+                "{worker} is not seeded"
+            );
+        }
+        assert_eq!(
+            canonical_worker_name("outbox-relay"),
+            Some("OutboxRelayWorker")
+        );
+        assert_eq!(
+            canonical_worker_name("MerchantWebhookWorker"),
+            Some("MerchantWebhookWorker")
+        );
+        assert_eq!(canonical_worker_name("not-a-worker"), None);
+        // Every money-critical name is seeded and canonical.
+        for worker in pg_config::MONEY_CRITICAL_WORKERS {
+            assert_eq!(canonical_worker_name(worker), Some(worker));
+        }
+    }
+
+    #[test]
+    fn the_history_cursor_round_trips_the_whole_tuple() {
+        let id = Uuid::nil();
+        let cursor = format!("v7|2026-12-02T10:11:12+00:00|{id}");
+        let (version, created, parsed_id) = parse_history_cursor(&cursor);
+        assert_eq!(version, Some(7));
+        assert_eq!(
+            created,
+            Some(
+                DateTime::parse_from_rfc3339("2026-12-02T10:11:12+00:00")
+                    .expect("instant")
+                    .naive_utc()
+            )
+        );
+        assert_eq!(parsed_id, Some(id));
+    }
+
+    #[test]
+    fn a_legacy_timestamp_cursor_still_parses() {
+        let (version, created, id) = parse_history_cursor("2026-12-02T10:11:12+00:00");
+        assert_eq!(version, None, "a bare timestamp filters on created_at only");
+        assert!(created.is_some());
+        assert_eq!(id, None);
+        // Garbage degrades to "no cursor" instead of an error page.
+        assert_eq!(parse_history_cursor("nonsense"), (None, None, None));
+    }
+
+    #[test]
+    fn the_next_cursor_is_only_emitted_for_a_full_page() {
+        // A page shorter than the limit is the last page: no cursor is returned.
+        assert_eq!(history_next_cursor(&[], 100), None);
+    }
 }

@@ -2377,12 +2377,15 @@ mod tests {
                 "missing {name}"
             );
         }
-        // They are third-party binaries, not Rust services: no unit is rendered by `systemd.rs`.
+        // They are third-party binaries, not release services: no unit is rendered by
+        // `systemd.rs` because `runtime_for` has no entry for them. The plan marks them with the
+        // Rust engine (the only implementation the deploy engine ships) so no `ts` default
+        // survives anywhere in the plan.
         assert_eq!(
             desired
                 .service("pg-prometheus")
                 .map(|service| service.impl_),
-            Some(ImplKind::Ts)
+            Some(ImplKind::Rs)
         );
     }
 

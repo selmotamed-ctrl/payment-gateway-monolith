@@ -9,7 +9,7 @@ const EN: Record<string, string> = {
   navStory: "Story Mode",
   navDataLab: "Data Lab",
   navCoverage: "Coverage",
-  navExport: "Parity & Export",
+  navExport: "Compare & Export",
   searchTrigger: "Search Acts, Steps, Workers, Bugs…",
   themeDark: "Dark",
   themeLight: "Light",
@@ -25,7 +25,7 @@ const EN: Record<string, string> = {
   probeLiveStack: "Probe Live Stack",
   probing: "Probing…",
   notProbedYet: "Click “Probe Live Stack” to test real-time latency across Core, BFFs, Fake Rails, Object Storage, Backup Daemon, Maildev, Postgres 18 & Redis.",
-  storyRoadmap: "16-Act Story Roadmap",
+  storyRoadmap: "17-Act Story Roadmap",
   activeDefects: "Active Run Defects",
   knownBugsWatchlist: "Known Codebase Bugs Watchlist",
   noDefectsYet: "No defects logged in this run yet. Use “+ Log Defect” inside any Story step to capture findings.",
@@ -33,7 +33,7 @@ const EN: Record<string, string> = {
   openRoute: "Open Route ↗",
 
   // Story View
-  filterByAct: "All 16 Acts",
+  filterByAct: "All 17 Acts",
   searchSteps: "Filter steps, routes, APIs…",
   actPrologue: "Act Prologue",
   actEpilogue: "Act Epilogue — Chapter Complete",
@@ -73,10 +73,11 @@ const EN: Record<string, string> = {
   tabTranscripts: "Transcripts & Schemas",
   tabSafeguards: "Safeguard Cards",
   tabBugs: "Known Bugs",
-  tabRustParity: "Rust Parity Matrix",
+  tabEvolution: "Evolution v2 Features",
+  tabRustParity: "Deviations & 501 Boundaries",
 
-  // Export & Parity
-  parityComparator: "TS vs Rust Side-by-Side Parity Comparator",
+  // Export & run comparison
+  parityComparator: "Baseline vs Candidate Run Comparator",
   compareRuns: "Compare Runs",
   exportsAndBackup: "Reports, Exports & Snapshot Backup/Restore",
   downloadMarkdown: "Download Markdown Sign-Off Report",
@@ -92,7 +93,7 @@ const AR: Record<string, string> = {
   navStory: "وضع القصة",
   navDataLab: "مختبر البيانات",
   navCoverage: "التغطية الشاملة",
-  navExport: "التكافؤ والتصدير",
+  navExport: "المقارنة والتصدير",
   searchTrigger: "ابحث في الفصول والخطوات والعمليات والأخطاء…",
   themeDark: "داكن",
   themeLight: "فاتح",
@@ -107,14 +108,14 @@ const AR: Record<string, string> = {
   probeLiveStack: "فحص الخدمات الحية",
   probing: "جارٍ الفحص…",
   notProbedYet: "اضغط «فحص الخدمات الحية» لقياس زمن الاستجابة عبر النواة وواجهات BFF والسكك الوهمية والتخزين وقاعدة البيانات.",
-  storyRoadmap: "خارطة طريق القصة (16 فصلاً)",
+  storyRoadmap: "خارطة طريق القصة (17 فصلاً)",
   activeDefects: "عيوب التشغيل النشط",
   knownBugsWatchlist: "قائمة الأخطاء البرمجية المعروفة",
   noDefectsYet: "لم تُسجَّل أي عيوب في هذا التشغيل بعد. استخدم «+ تسجيل عيب» داخل أي خطوة.",
   openPortal: "فتح البوابة ↗",
   openRoute: "فتح المسار ↗",
 
-  filterByAct: "جميع الفصول (16)",
+  filterByAct: "جميع الفصول (17)",
   searchSteps: "تصفية الخطوات والمسارات والواجهات…",
   actPrologue: "مقدمة الفصل",
   actEpilogue: "خاتمة الفصل — اكتمل المشهد",
@@ -152,9 +153,10 @@ const AR: Record<string, string> = {
   tabTranscripts: "النصوص والمخططات",
   tabSafeguards: "بطاقات الحماية",
   tabBugs: "الأخطاء المعروفة",
-  tabRustParity: "مصفوفة تكافؤ Rust",
+  tabEvolution: "ميزات التطور v2",
+  tabRustParity: "الانحرافات وحدود 501",
 
-  parityComparator: "مقارن التكافؤ بين TypeScript و Rust",
+  parityComparator: "مقارنة التشغيل المرجعي بالتشغيل المرشح",
   compareRuns: "مقارنة التشغيلين",
   exportsAndBackup: "التقارير والتصدير والنسخ الاحتياطي",
   downloadMarkdown: "تنزيل تقرير الاعتماد (Markdown)",
@@ -179,7 +181,7 @@ export function verdictLabel(v: StepVerdict): string {
     case "BLOCKED":
       return "Blocked";
     case "RUST_501_EXPECTED":
-      return "Rust 501";
+      return "501 Expected";
     case "SKIPPED":
       return "Skipped";
     default:
@@ -224,11 +226,11 @@ export function verdictDotClass(v: StepVerdict): string {
 export function rustParityBadge(status: RustParityStatus): { label: string; cls: string } {
   switch (status) {
     case "EXACT":
-      return { label: "Rust: EXACT", cls: "pill-pass" };
+      return { label: "EXACT", cls: "pill-pass" };
     case "KNOWN_DEVIATION":
-      return { label: "Rust: DEVIATION", cls: "pill-warn" };
+      return { label: "ACCEPTED NOTE", cls: "pill-warn" };
     case "RUST_501_DEFERRED":
-      return { label: "Rust: 501 DEFERRED", cls: "pill-rust" };
+      return { label: "501 BOUNDARY", cls: "pill-rust" };
     case "CLI_GATE":
       return { label: "CLI / GATE", cls: "pill-info" };
   }

@@ -1609,7 +1609,16 @@ async fn case_propose_impl(
     let principal = aml_write(principal)?;
     let id = path_id(request, "/internal/admin/aml/cases/", 0)?;
     let body = require_object(read_json(payload).await?)?;
-    reject_unknown(&body, &["action", "notes", "checklist"])?;
+    reject_unknown(
+        &body,
+        &[
+            "action",
+            "notes",
+            "severity",
+            "reportingRuleId",
+            "checklist",
+        ],
+    )?;
     require_enum(&body, "action", &["HOLD", "RELEASE", "REJECT", "ESCALATE"])?;
     optional_str(&body, "notes", 0, MAX_NOTE_CHARS)?;
     let _ = enum_checklist(&body, "checklist", &CASE_PROPOSAL_CHECKLIST)?;
@@ -1623,6 +1632,44 @@ async fn case_propose_impl(
         .ok_or_else(|| not_found("AML_CASE_NOT_FOUND", "The AML case does not exist"))?;
     let case_id: Uuid = get(&case_row, "id")?;
 
+    // `severity`/`reportingRuleId` have no `aml_cases` columns; they persist on the approval
+    // payload so the checker sees the proposed escalation/report and the executor can consume them.
+    let mut payload = Value::Object(body.clone());
+    if let Some(map) = payload.as_object_mut() {
+        if let Some(severity) = body.get("severity") {
+            let allowed = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
+            let Some(value) = severity.as_str() else {
+                return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+            };
+            if !allowed.contains(&value) {
+                return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+            }
+        }
+        if let Some(value) = body.get("reportingRuleId") {
+            let Some(rule) = value.as_str() else {
+                return Err(ApiError::new(400, "INVALID_BODY", "Invalid request data"));
+            };
+            let rule_id = Uuid::parse_str(rule.trim())
+                .map_err(|_| ApiError::new(400, "INVALID_BODY", "Invalid request data"))?;
+            let exists: Option<Uuid> =
+                sqlx::query_scalar("SELECT id FROM reporting_rules WHERE id = $1::uuid")
+                    .bind(rule_id)
+                    .fetch_optional(&state.pools.main)
+                    .await
+                    .map_err(crate::routes::common::database_error)?;
+            if exists.is_none() {
+                return Err(not_found(
+                    "REPORTING_RULE_NOT_FOUND",
+                    "The reporting rule does not exist",
+                ));
+            }
+            map.insert(
+                "reportingRuleId".to_owned(),
+                Value::String(rule_id.to_string()),
+            );
+        }
+    }
+
     let mut transaction = state
         .pools
         .main
@@ -1634,7 +1681,7 @@ async fn case_propose_impl(
         actor.id,
         "AML_CASE",
         &case_id.to_string(),
-        body.clone().into(),
+        payload,
         None,
         "STANDARD",
         None,
@@ -5487,13 +5534,14 @@ struct ReportDb {
     submitted_at: Option<NaiveDateTime>,
     approval_request_id: Option<Uuid>,
     report_code: Option<String>,
+    corrected_from_report_id: Option<Uuid>,
 }
 
 const REPORT_PROJECTION: &str = "id, report_type::text AS report_type, authority, subject_type, \
     subject_id, aml_case_id, period_start, period_end, period_key, due_at, \
     required_output_formats::text[] AS required_output_formats, status::text AS status, \
     payload_ciphertext, payload_sha256, submission_ref, submitted_at, approval_request_id, \
-    report_code";
+    report_code, corrected_from_report_id";
 
 fn report_from_row(row: &PgRow) -> Result<ReportDb, ApiError> {
     Ok(ReportDb {
@@ -5515,6 +5563,7 @@ fn report_from_row(row: &PgRow) -> Result<ReportDb, ApiError> {
         submitted_at: opt_get(row, "submitted_at")?,
         approval_request_id: opt_get(row, "approval_request_id")?,
         report_code: opt_get(row, "report_code")?,
+        corrected_from_report_id: opt_get(row, "corrected_from_report_id")?,
     })
 }
 
@@ -5541,6 +5590,7 @@ struct ReportInput {
     subject_type: String,
     subject_id: String,
     aml_case_id: Option<Uuid>,
+    corrected_from_report_id: Option<Uuid>,
     payload: Value,
     checklist: Vec<String>,
 }
@@ -5613,10 +5663,10 @@ async fn create_report_via_approval(
         "INSERT INTO regulatory_reports \
          (id, created_at, updated_at, report_type, authority, subject_type, subject_id, \
           aml_case_id, period_start, period_end, payload_ciphertext, payload_sha256, status, \
-          confidential, report_code, period_key, due_at, required_output_formats) \
+          confidential, report_code, period_key, due_at, required_output_formats, corrected_from_report_id) \
          VALUES ($1::uuid, $2, $2, $3::text::\"ReportingType\", $4, $5, $6, $7::uuid, $8, $9, $10, \
                  $11, 'PENDING_CHECKER'::\"RegulatoryReportStatus\", true, $12, $13, $14, \
-                 $15::text[]::\"ReportOutputFormat\"[])",
+                 $15::text[]::\"ReportOutputFormat\"[], $16::uuid)",
     )
     .bind(report_id)
     .bind(now_naive())
@@ -5633,6 +5683,7 @@ async fn create_report_via_approval(
     .bind(&period_key)
     .bind(due_at)
     .bind(&required_output_formats)
+    .bind(input.corrected_from_report_id)
     .execute(&mut *transaction)
     .await
     .map_err(crate::routes::common::database_error)?;
@@ -6080,6 +6131,7 @@ async fn report_create_impl(
             "subjectType",
             "subjectId",
             "amlCaseId",
+            "correctedFromReportId",
             "payload",
             "checklist",
         ],
@@ -6098,6 +6150,12 @@ async fn report_create_impl(
                 .map_err(|_| invalid_field("amlCaseId", "invalid_format", "Invalid UUID"))?,
         ),
     };
+    let corrected_from_report_id = match optional_str(&body, "correctedFromReportId", 1, 64)? {
+        None => None,
+        Some(value) => Some(Uuid::parse_str(&value).map_err(|_| {
+            invalid_field("correctedFromReportId", "invalid_format", "Invalid UUID")
+        })?),
+    };
     let report_payload = body
         .get("payload")
         .filter(|value| value.is_object())
@@ -6114,6 +6172,7 @@ async fn report_create_impl(
             subject_type,
             subject_id,
             aml_case_id,
+            corrected_from_report_id,
             payload: report_payload,
             checklist,
         },

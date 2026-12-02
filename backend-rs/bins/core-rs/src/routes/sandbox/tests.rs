@@ -227,13 +227,14 @@ fn static_paths_win_over_parameter_templates() {
             .path,
         "/internal/sandbox/admin/fake-rails/accounts/summary"
     );
-    // The merchant-side accounts route has no `summary` variant, so the template owns that path.
+    // The merchant-side accounts route now has its own summary variant (system finalization B4):
+    // a static path always wins over the `:accountId` template.
     assert_eq!(
         find("GET", "/internal/sandbox/fake-rails/accounts/summary")
-            .expect("merchant account template")
+            .expect("merchant account summary")
             .policy
             .path,
-        "/internal/sandbox/fake-rails/accounts/:accountId"
+        "/internal/sandbox/fake-rails/accounts/summary"
     );
     assert_eq!(
         find("GET", "/internal/sandbox/merchant/studio/tokens/summary")

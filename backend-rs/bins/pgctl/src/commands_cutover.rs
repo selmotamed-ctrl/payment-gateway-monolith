@@ -1,4 +1,11 @@
-//! `pgctl cutover plan|preflight|status|apply|rollback` (D6).
+//! `pgctl cutover plan|preflight|status|apply|rollback` (D6) — **retired**.
+//!
+//! The one-shot TypeScript → Rust cutover is complete and the TypeScript stack (PM2
+//! `pg-core-back` and the `*-back` edges) no longer ships. `plan`, `preflight` and `status` stay
+//! available read-only so historical cutover state can still be inspected; `apply` (without
+//! `--dry-run`) and `rollback` drive PM2 on a TypeScript core and are refused unless the operator
+//! sets `PGCTL_ALLOW_RETIRED_CUTOVER=1` (see [`retired_gate`]). Rust-to-Rust releases use
+//! `pgctl deploy` (zero-downtime handoff) and `pgctl rollback`.
 //!
 //! Wiring (coordinator):
 //! - `main.rs`: `mod cutover;` and `mod commands_cutover;`
@@ -42,9 +49,9 @@ pub enum CutoverCommand {
     Preflight(CutoverArgs),
     /// Print the persisted cutover state.
     Status(CutoverArgs),
-    /// Apply the plan (see --dry-run).
+    /// Apply the plan (see --dry-run). Retired: a real apply needs PGCTL_ALLOW_RETIRED_CUTOVER=1.
     Apply(CutoverArgs),
-    /// Move traffic back to the TypeScript stack.
+    /// Retired: move traffic back to the TypeScript stack (needs PGCTL_ALLOW_RETIRED_CUTOVER=1).
     Rollback(CutoverArgs),
 }
 
@@ -139,7 +146,36 @@ pub fn run_blocking(cli: &Cli, command: &CutoverCommand) -> Report {
     }
 }
 
+/// Environment switch that re-enables the retired TS → Rust cutover mutations.
+pub const ALLOW_RETIRED_CUTOVER_ENV: &str = "PGCTL_ALLOW_RETIRED_CUTOVER";
+
+/// Refuse the retired, host-mutating cutover subcommands (a real `apply` and `rollback`) unless
+/// `allow` is set. Read-only subcommands and `apply --dry-run` always pass.
+#[must_use]
+pub fn retired_gate(command: &CutoverCommand, allow: bool) -> Option<Report> {
+    let mutating = match command {
+        CutoverCommand::Apply(args) => !args.dry_run,
+        CutoverCommand::Rollback(_) => true,
+        CutoverCommand::Plan(_) | CutoverCommand::Preflight(_) | CutoverCommand::Status(_) => false,
+    };
+    if !mutating || allow {
+        return None;
+    }
+    Some(Report {
+        exit: EXIT_PRECONDITION,
+        stdout: Vec::new(),
+        stderr: vec![format!(
+            "pgctl cutover apply/rollback is retired: the TypeScript (PM2) stack it hands over from no longer ships. \
+             Use `pgctl deploy` / `pgctl rollback` for Rust releases, or set {ALLOW_RETIRED_CUTOVER_ENV}=1 to replay a historical cutover; nothing was changed"
+        )],
+    })
+}
+
 fn execute(cli: &Cli, command: &CutoverCommand) -> Report {
+    let allow = std::env::var(ALLOW_RETIRED_CUTOVER_ENV).ok().as_deref() == Some("1");
+    if let Some(report) = retired_gate(command, allow) {
+        return report;
+    }
     match command {
         CutoverCommand::Status(args) => run_status(cli, args),
         CutoverCommand::Plan(args) => run_plan(cli, args),
@@ -1105,6 +1141,25 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&report.stdout[0]).expect("json");
         assert_eq!(parsed["dry_run"], true);
         assert!(!CutoverState::exists(&dir.path().join("state")));
+    }
+
+    #[test]
+    fn retired_cutover_mutations_are_gated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = args(dir.path());
+        let mut dry = base.clone();
+        dry.dry_run = true;
+        let mut real = base.clone();
+        real.dry_run = false;
+        assert!(retired_gate(&CutoverCommand::Plan(base.clone()), false).is_none());
+        assert!(retired_gate(&CutoverCommand::Preflight(base.clone()), false).is_none());
+        assert!(retired_gate(&CutoverCommand::Status(base.clone()), false).is_none());
+        assert!(retired_gate(&CutoverCommand::Apply(dry), false).is_none());
+        let refused = retired_gate(&CutoverCommand::Apply(real.clone()), false).expect("gated");
+        assert_eq!(refused.exit, EXIT_PRECONDITION);
+        assert!(refused.stderr[0].contains("retired"));
+        assert!(retired_gate(&CutoverCommand::Rollback(base), false).is_some());
+        assert!(retired_gate(&CutoverCommand::Apply(real), true).is_none());
     }
 
     #[test]

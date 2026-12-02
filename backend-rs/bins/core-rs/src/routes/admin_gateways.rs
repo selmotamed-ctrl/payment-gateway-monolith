@@ -115,6 +115,12 @@ pub fn routes() -> Vec<MountedRoute> {
             gateways::versions,
         ),
         get(
+            "/internal/admin/gateways/:id/wire-logs",
+            &["gateway:read"],
+            "core-back/api/internal/admin.ts:13360",
+            gateways::wire_logs,
+        ),
+        get(
             "/internal/admin/gateway-versions/:vid",
             &["gateway:read"],
             "core-back/api/internal/admin.ts:14141",

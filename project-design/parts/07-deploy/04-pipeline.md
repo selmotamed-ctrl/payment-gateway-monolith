@@ -3,359 +3,391 @@ id: deploy.pipeline
 title: Deployment Pipeline
 status: partial
 confidence: high
-last_verified: 2026-11-12
-verified_against: 19d6a54+working-tree
+last_verified: 2026-12-02
+verified_against: rust-deploy-engine-pgctl+working-tree
 code:
-  - backend-rs/bins/pgctl/src/**
-  - backend-rs/crates/pg-deploy-plan/src/**
+  - backend-rs/bins/pgctl/src/cli.rs
+  - backend-rs/bins/pgctl/src/commands_release.rs
+  - backend-rs/bins/pgctl/src/commands_provision.rs
+  - backend-rs/bins/pgctl/src/commands_ops.rs
+  - backend-rs/bins/pgctl/src/commands_local.rs
+  - backend-rs/bins/pgctl/src/release/mod.rs
+  - backend-rs/bins/pgctl/src/release/build.rs
+  - backend-rs/bins/pgctl/src/release/handoff.rs
+  - backend-rs/bins/pgctl/src/release/manifest.rs
+  - backend-rs/bins/pgctl/src/release/sign.rs
+  - backend-rs/bins/pgctl/src/state.rs
+  - backend-rs/bins/pgctl/src/watch.rs
+  - backend-rs/crates/pg-deploy-plan/src/systemd.rs
+  - backend-rs/crates/pg-deploy-plan/src/diff.rs
+  - backend-rs/bins/core-rs/src/migrate/**
+  - backend-rs/bins/core-rs/src/seed/**
+  - backend-rs/bins/core-rs/src/cli/admin.rs
+  - backend-rs/bins/core-rs/src/cli/cases.rs
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#2-complete-deploy-directory-structure
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#61-upgraded-deploydeployenvexample-horizontal-node-arrays--individual-storage-solutions
+  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-plan/tests/**
-  - backend-rs/bins/pgctl/src/**
+  - backend-rs/bins/pgctl/src/release/**
+  - backend-rs/bins/pgctl/src/commands_release.rs
+  - backend-rs/bins/pgctl/src/commands_ops.rs
+  - backend-rs/bins/pgctl/src/lab/**
   - backend-rs/bins/pgctl/src/stress/**
+  - backend-rs/crates/pg-deploy-plan/tests/**
 gaps:
-  - The deployment guide says pruning happens in step 13 and in step 11; the code prunes inside deployService and step 13 only logs the retained count.
-  - deploy/templates/pm2.core.config.cjs.tpl and pm2.edge.config.cjs.tpl are dead; PM2 config is generated inline.
-  - The pre-migration backup runs pg_dump on the core host, but the fresh bootstrap installs no PostgreSQL client package (the dump now authenticates through a PGPASSFILE rather than PGPASSWORD; see Security hardening).
-  - There is no automatic rollback after a failed batch or failed verification; earlier batches remain on the new release.
-  - Single-node services restart with pm2 delete + pm2 start, so a single-node edge or core restart is not zero-downtime.
-  - The deployment guide's DEPLOY_MODE=auto description does not match the code.
+  - "There is no single all-in-one orchestrator: a deployment is a sequence of `pgctl` commands, and an operator (or the lab bootstrap) must keep the order and stop on the first failure."
+  - "A remote release upload is not a first-class command: the upload/unpack code exists in `pgctl lab bootstrap` and the historical cutover executor, while `pgctl deploy` records state and executes the local handoff only."
+  - "`pgctl service install` installs the unit and the `LoadCredential` files but does not render `/etc/pg/<service>/config.env`; `pgctl local up` renders it for local runs and the handoff writes only `current.env`."
+  - "Release manifests do not populate `schema_min`/`schema_max`, so `pgctl rollback --current-schema` has nothing to compare and cannot refuse an incompatible target."
+  - "There is no automatic rollback action: `pgctl watch` returns a rollback decision and a non-zero exit, but the operator runs `pgctl rollback`."
+  - "`pgctl deploy --execute` refuses a remote host by design; zero-downtime handoff is local to one machine."
+  - "Migrations are forward-only; the engine no longer takes a pre-migration dump (the backup daemon owns PITR)."
 ---
 
 # Deployment Pipeline
 
 ## 1. Purpose and scope
 
-This part documents the actual `deploy/deploy.ts` pipeline: step order, source synchronization, release layout, PM2 and Nginx activation, rolling batches, seeding, verification, pruning, the pre-migration backup and the backup-daemon source deployment.
+This part documents the actual deployment pipeline of the Rust engine: the order in which the `pgctl` and `core-rs` commands are run, what each stage reads and writes, the release layout, the systemd handoff, migrations and seeding, the post-deploy watch and rollback.
 
-It does not own configuration validation (`deploy.topology`), planning (`deploy.planner`), PKI (`deploy.pki`), firewall policy (`deploy.firewall`), storage provisioning (`deploy.storage`) or the backup daemon internals (`deploy.backup`).
+The TypeScript pipeline (`deploy/deploy.ts`, 14 numbered steps, PM2, rsync, `deploy/templates/**`, the pre-migration `pg_dump`) is removed. Storage provisioning has its own part (`deploy.storage`), certificates `deploy.pki`, firewall `deploy.firewall`, health `deploy.health` and the backup daemon `deploy.backup`.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The design requires a strictly ordered deployment so storage and migrations are live before edge traffic switches: validate and plan; build SPAs; ensure PKI; bootstrap hosts and firewall; provision storage and take a pre-migration backup; deploy core; optionally Fake Rails; admin; merchant; checkout; seed; verify; prune; audit summary.
+The design requires a strictly ordered deployment so storage and migrations are live before edge traffic switches:
 
-It also requires atomic releases, a symlinked `current`, least-privilege environment/certificate delivery, rolling batches with health checks and a clean rollback path. The code follows this order but differs in several operational details recorded below.
+1. validate and plan;
+2. ensure PKI;
+3. provision the storage tiers and the object vault;
+4. migrate and seed the database;
+5. install and start core;
+6. Fake Rails, admin, merchant, checkout;
+7. firewall;
+8. verify;
+9. watch and roll back if the release misbehaves.
+
+It also requires atomic releases, a versioned archive, least-privilege credentials, zero-downtime handoff for stateless services and an explicit, reversible release pointer.
 
 ## 3. As-built architecture
 
-### 3.1 Step 1: validate and plan
+### 3.1 Stages
 
-`main()` parses CLI options, checks that `deploy.env` exists, loads and validates it, runs `findSshConflicts()`, calls `planHosts()`, prints `renderTopology()` and creates an `SshRunner` with `verbose: true`.
+A deployment is composed of these commands. Each prints what it will do and only changes a host with `--execute` (provision/service/firewall/deploy) or a non-dry-run flag.
 
-`--force-restart` and `--rebuild` are the two engine-level overrides of the convergence and build-cache behaviour. After loading the config, the runner registers every credential value (any key matching PASSWORD/SECRET/TOKEN/MASTER_KEY/ACCESS_KEY/ENCRYPTION_KEY/JWT/SEED_KEY with a value of at least 8 characters) and masks it **wherever it appears** in logs, the timing report, thrown error messages, the verification report and the final failure line. `redactSecrets` alone only recognised `NAME=value`; the health verifier's pgpass lines (`host:port:db:user:PASSWORD`) and connection URLs were printed in clear before this change.
+| # | Stage | Command | Where it runs |
+| :--- | :--- | :--- | :--- |
+| 1 | Validate | `pgctl config validate --file pgctl.toml` | control host |
+| 2 | Plan | `pgctl plan --file pgctl.toml [--json]` | control host |
+| 3 | PKI | `pgctl pki init` / `pki issue --file pgctl.toml` / `pki verify` | control host |
+| 4 | Storage | `pgctl provision apply --file pgctl.toml --target postgres\|pgbouncer\|redis\|audit-log\|clamav` | target hosts |
+| 5 | Vault | `pgctl provision apply --target object-storage` | vault host |
+| 6 | Backup | `pgctl provision apply --target minio` (managed S3) then `--target backup-daemon` | backup host |
+| 7 | Nginx | `pgctl provision apply --target nginx` | edge hosts |
+| 8 | Monitoring | `pgctl provision apply --target observability` | monitor host |
+| 9 | Migrate | `core-rs migrate deploy` (owner/session URL) | core host |
+| 10 | Seed | `core-rs seed base`, `seed fake-rails`, `seed synthetic` | core host |
+| 11 | Release | `pgctl release build --out <dir> --bin-dir target/release --file pgctl.toml`; `pgctl release sign` | build host |
+| 12 | Distribute | archive upload + unpack under `/opt/pg/releases/<release-id>` (see gaps) | each host |
+| 13 | Install | `pgctl service install <service> --file pgctl.toml --execute` (dependency order) | each host |
+| 14 | Release switch | `pgctl deploy --archive <archive> --file pgctl.toml [--execute]` | each host |
+| 15 | Firewall | `pgctl firewall apply --execute`, then `pgctl firewall verify` | each host |
+| 16 | Verify | `pgctl plan --json` verification list, `pgctl local smoke`, service probes (see `deploy.health`) | control host |
+| 17 | Watch | `pgctl watch --file pgctl.toml --samples samples.json` | control host |
+| 18 | Rollback | `pgctl rollback [--to <release>] [--current-schema N]` | each host |
 
-A missing file, schema error, cross-field error or SSH credential conflict aborts before any remote command. With `--dry-run`, every later command is logged instead of executed. Every logged command line passes through `redactSecrets` (`deploy/lib/sshRunner.ts`), which masks the value of any `NAME=value` whose name contains PASSWORD, PASSWD, SECRET, TOKEN, AUTH, API_KEY, ACCESS_KEY or MASTER_KEY (for example `PGPASSWORD=`, `REDISCLI_AUTH=`); before 2026-11-04 these were printed in the clear.
+`pgctl provision plan --target all` prints every storage and service plan in one document; it is plan-only because each target keeps its own apply path (secret resolution, credential uploads, health probes), so converging them from one command would hide which target failed after a partial run.
 
-### 3.1a Step 1b: read-only preflight
+### 3.1a Read-only preflight
 
-After the host plan is built (and before step 2), `runPreflight()` executes a read-only check of only the selected `--only`/`--nodes` parts and their required dependencies. `--preflight-only` runs this phase and exits without building or touching a host; `--skip-preflight` bypasses it with a warning.
+`pgctl cutover preflight --file pgctl.toml [--release <archive|dir|manifest>] [--bin-dir target/release] [--probe-timeout-ms N]` is the only preflight command today. It reads the operator filesystem and, with a non-zero probe timeout, the configured endpoints, and reports named checks:
 
-The preflight checks SSH reachability, key validity and sudo on every selected host; OS/tool readiness (missing bootstrap packages are informational in fresh/auto mode and blocking in update mode); disk, memory and clock skew; service ports and Nginx ports; current Nginx configuration; PM2 state; and the dependency paths (edge-to-core mTLS, core-to-database/PgBouncer, and storage prerequisites). Database/object-storage/backup probes are read-only and reuse the health verifier.
+- the release archive exists and matches its `.sha256`; the manifest parses and its identity matches;
+- the Rust binaries exist (staged `bin/` or archive);
+- the database schema is inside the release's `schema_min`/`schema_max` when known;
+- PostgreSQL, PgBouncer, Redis, backup and object storage are reachable when configured;
+- the `LoadCredential` material the units need exists, and private keys are not world-readable;
+- the parity ledger has no `todo`/`scaffold` routes (when a ledger is present);
+- disk (2 GiB hard, 5 GiB warning) and memory (256 MiB hard, 1 GiB warning) leave headroom.
 
-Port ownership is classified as `free`, `managed-current` (the current PM2 app for the planned service), `managed-orphan` (an old same-tier PM2 app), `managed-service` (the expected Nginx/PostgreSQL/Redis/PgBouncer/systemd daemon), `unmanaged-same-repo` (a non-PM2 Bun/Node dev process whose cwd/package matches the service), or `foreign`. Only `managed-*` and `free` pass. `unmanaged-same-repo` fails by default and can be stopped with `--stop-unmanaged`, but only after every other blocking check passes; the stop uses a PID/cwd re-check, SIGTERM, and a post-stop port re-read. Foreign processes, databases, Redis, Nginx and systemd services are never stopped.
+The report is a blocker list; `--probe-timeout-ms 0` skips the network probes. `pgctl cutover apply` and `rollback` are retired: the TypeScript (PM2) stack they hand over from no longer ships, so only `plan`, `preflight` and `status` remain, and a mutating call is refused unless `PGCTL_ALLOW_RETIRED_CUTOVER=1` is set for a historical replay. Rust-to-Rust releases use `pgctl deploy` and `pgctl rollback`.
 
-`--only` accepts the backend aliases `core-back`, `admin-back`, `merchant-back`, `checkout-back` and `fake-rails-back` in addition to the canonical tier names. The selection helpers are shared with the deployment loop, so an admin-only deploy checks `4101`/`8080` and the core dependency but never core's `4000`.
+### 3.2 Release build
 
-A blocking preflight result aborts with "Nothing was built or changed". The final verification and the rolling batch probes also assert the new release identity (`APP_RELEASE`/`APP_COMMIT` in `/health`), so a stale listener cannot satisfy verification even if PM2 reports the new app online. On a partial run (`--only` or `--nodes`), release identity is enforced on every deployed unit in the rolling batch; the final cross-tier verification still health-checks the unchanged tiers but does not require them to advertise the new global release (they intentionally remain on their previous release).
-
-### 3.2 Step 2: build SPAs locally (background, cached)
-
-`startFrontendBuilds()` (`deploy/lib/frontendBuild.ts`) starts `bun run build` for the SPAs of the **selected roles** (`admin-front`, `merchant-front`, `checkout-front`, and `fake-rails-front` when enabled; an `--only=core` run builds none) and **returns immediately**: at most `ceil(cores/2)` (max 4) run at once, output goes to a log file (never a pipe, so a parent blocked in a synchronous ssh call cannot stall a build), and the main loop `await`s each SPA right before the tier that ships it, so the builds overlap with storage provisioning (step 5). A failing build rejects with its log tail where it is awaited; on a failed deploy the remaining builds are killed. Admin builds receive `VITE_SHOW_CHECKLISTS`, `VITE_SHOW_SNAPSHOT_EXPORT_CHECKLIST` and `VITE_SHOW_HELP_PANELS`; merchant and Fake Rails builds receive their checkout origin.
-
-**Build cache:** the fingerprint is the SHA-256 of the frontend's source tree (file paths and bytes; `node_modules`, `dist`, `.vite`, coverage and `*.log` excluded; `.env*` included) plus the sorted deploy-injected build environment. A build is skipped when `dist/index.html` exists and `dist/.pg-build-stamp` equals the fingerprint. The stamp records the **post-build** state, because some builds rewrite tracked sources (`unplugin-vue-components` regenerates `src/components.d.ts`), which made a pre-build stamp miss on every run. `--rebuild` ignores the cache; `--skip-build` and `--dry-run` skip the step. `.pg-build-stamp` is excluded from the rsync of `dist`.
-
-### 3.3 Step 3: PKI
-
-`buildPki()` creates missing material, reuses valid SAN-covering material, or re-signs leaves on SAN drift. `verifyPki()` prints every certificate and remaining days. `uploadStorageCertificates()` writes storage/backup certificate material to `/etc/pg-deploy/certs` or `BACKUP_DAEMON_CERT_DIR` for hosts that carry a storage role.
-
-See `deploy.pki` for certificate roles, distribution and the known storage/backup ownership gaps.
-
-### 3.4 Step 4: bootstrap and firewall
-
-`fresh` is computed as:
-
-```text
-options.fresh || (options.update ? false : config.DEPLOY_MODE === "fresh")
-```
-
-It is **not** `auto` detection of a missing remote directory.
-
-For every host, when `fresh` or `--enforce-firewall`:
-
-- assert the SSH key exists (unless dry-run);
-- run `true` to prove connectivity;
-- if fresh, detect the OS, install `nginx rsync ufw curl ca-certificates nodejs` (or the Arch equivalent), install Bun if absent, symlink Bun/bunx into `/usr/local/bin`, install PM2 if absent and best-effort register `pm2 startup systemd`. For local targets the symlink and `pm2 startup` paths use the orchestrator's OS user/home, not the configured SSH name, which may not exist on the machine;
-- apply UFW, print the command count and read back `ufw status verbose`.
-
-The firewall is only applied in fresh or enforce mode. An ordinary `--update` does not reconcile it.
-
-### 3.5 Step 5: storage and pre-migration backup
-
-The step requires a core host in the plan.
-
-Provisioning **converges** rather than restarts (see `deploy.storage` section 16): a second run with unchanged configuration leaves PostgreSQL, PgBouncer, Redis and the backup daemon running and the step takes seconds (it took 4m53s when every service was restarted and PgBouncer waited out three 90 s stop timeouts). Each provisioner reports `started` / `restarted` / `reloaded` / `unchanged` per service on a `services:` line; `--force-restart` restarts them regardless.
-
-Provisioning is gated by `--only` and by the management flags:
-
-- PostgreSQL 18 primary/replicas/PgBouncer when `PG_MANAGE_VIA_SSH` and the relevant `--only` selection;
-- Redis when `REDIS_MANAGE_VIA_SSH`;
-- audit/log databases when either management flag is set;
-- backup engine plus daemon when `BACKUP_ENABLED`.
-
-The legacy path creates the database/role when `DB_MANAGE_VIA_SSH` and no PG tier is configured. Before any fresh provisioning, the deploy probes the selected storage engines (Live and sandbox PostgreSQL, audit/log databases, Redis, the object-storage vault and the Fake Rails SQLite data directory). If any contains data, `--fresh` refuses and asks for `--force-fresh`; `--force-fresh` takes a pre-clean Live PostgreSQL dump (when the Live database exists), then drops the Live/sandbox/audit/log databases, flushes managed Redis, clears the object-storage vault and removes the Fake Rails SQLite files before the provisioners/services recreate them. Backup repositories are deliberately preserved. The PG path still takes the normal pre-migration dump from the primary's direct port when an update run is non-empty; the legacy path takes it after database provisioning.
-
-#### Pre-migration backup details
-
-`preMigrationBackup()` resolves the primary direct port (never PgBouncer) and the PG or legacy credentials, then builds `PGPASSFILE=<private passfile> pg_dump -h <host> -p <port> -U <user> -Fc <db> > <target>.dump`. `backupDatabase()` creates `<CORE_REMOTE_DIR>/shared/backups`, chowns it to the effective target user (the SSH user for a remote host, the orchestrator's OS user for a local target), and runs the command on the **core host** as that user. The file is `pre-migrate-<releaseTimestamp>.dump`.
-
-On a genuinely empty fresh install no dump is needed. `--fresh --force-fresh` takes a pre-clean Live dump before removing the databases, because the normal pre-migration hook runs later. `pg_dump` must already exist (the bootstrap package list omits `postgresql-client`), the password no longer appears on the command line (PGPASSFILE), and the dump is not automatically verified or restored.
-
-#### Backup daemon source deployment
-
-After `provisionBackupEngine()`, `deployBackupDaemon()`:
-
-- creates `/opt/pg-backup-daemon` owned by the effective target user (the SSH user remotely, the orchestrator's OS user locally) and hands the source tree (not `node_modules`) to that user for the rsync;
-- rsyncs `deploy/backup-daemon` with `--delete`, excluding `node_modules`, `.git`, `dist`, `test`, `*.log` and `.env`;
-- hands the source tree back to `postgres:postgres` (the daemon's service user);
-- ensures Bun exists and installs a real copy at `/usr/local/bin/bun` (not a symlink through the SSH user's home, which may not be traversable by `postgres`);
-- runs `bun install --frozen-lockfile` as `postgres` only when the rsync changed something or `node_modules` is missing;
-- chowns the source tree and `/var/lib/pg-backup/.bun-cache` to the daemon account (`backupDaemonUser()`: `postgres` only for WAL-G co-located with the primary, else `pgbackup`) and runs `bun install` as that account with `HOME` and `BUN_INSTALL_CACHE_DIR` set;
-- runs `systemctl daemon-reload && systemctl enable pg-backup-daemon`, then **starts the unit if it is down and restarts it only if the source, env, unit or archive environment changed** (or `--force-restart`), logging `backup daemon started|restarted|unchanged`.
-
-After the start/restart decision the same remote script runs `daemonReadinessWait()`: it polls up to 10 s for the unit to be active and to stay active for one more second (so `Restart=always` cannot hide a crash loop), and on failure prints `journalctl -u pg-backup-daemon -n 40 --no-pager` to stderr and exits 1, so a startup failure surfaces in step 5 instead of at the first health probe.
-
-The dependency tree is reused across deploys, but a tree owned by a different account (for example after switching from WAL-G's `postgres` to pg-native's `pgbackup`) is removed and reinstalled as the current account instead of failing with `Failed to link <pkg>: EEXIST`. The restart decision also compares the running process account with `backupDaemonUser()` and honours `systemd`'s `NeedDaemonReload`, so a deploy that failed after writing the unit but before restarting cannot leave the old engine running.
-
-The systemd unit and `/etc/pg-backup/backup.env` are written by the provisioner, not by `deployBackupDaemon()`. If `BACKUP_ENABLED` is true but the plan has no backup host, the deploy warns and skips the daemon; validation normally prevents that.
-
-### 3.6 Steps 6-10: service deployment
-
-The role order is fixed:
-
-| Step | Role | Title |
-| :--- | :--- | :--- |
-| 6 | core | Deploy core-back to CORE_HOST |
-| 7 | fake-rails | Deploy fake-rails-back + fake-rails-front (only when enabled) |
-| 8 | admin | Deploy admin-back + admin-front |
-| 9 | merchant | Deploy merchant-back + merchant-front |
-| 10 | checkout | Deploy checkout-back + checkout-front |
-
-For each role, the pipeline skips excluded roles, collects units for that role (filtered by `--nodes`), splits them into batches of `--rolling-batch` or `ROLLING_BATCH_SIZE` (default 1), deploys each batch sequentially, then probes every unit in the batch. The first failure throws and later batches do not run. A `--nodes` filter that matches nothing skips the role. Units without a node id never match a node filter.
-
-### 3.7 Per-service release procedure
-
-`deployService()`:
-
-1. Creates the timestamped release and `shared/{certs,backups,pm2,data}` directories and chowns the remote tree.
-2. Syncs the backend source with rsync, excluding `node_modules`, `.git`, `dist`, `generated`, `test`, `certs`, `.certs`, `*.log` and `.env`; syncs the locally built frontend `dist` for edge roles and writes admin `runtime-config.js`.
-3. Writes the host's certificate set and the 0600 per-node environment (`shared/.env` for a single node, `shared/.env.<nodeId>` for a multi-node tier), then symlinks it to `.env` in the release app directory.
-4. Runs `bun install --frozen-lockfile`; for core also `bunx prisma generate`, `bun run migrate-deploy` and optional `db-seed`. Migrations run on the first core node in every mode (fresh and update), after step 5's pre-migration dump; other core nodes in a multi-node tier skip them. Migrations and seeders run as the database owner through a temporary `.env.owner` whenever that session-safe URL differs from the runtime one. The URL follows an explicit `LEADER_ELECTION_DATABASE_URL` when set, otherwise the deploy-managed `pgw_session` alias, otherwise the direct primary. This applies in the legacy single-role mode too, because Prisma Migrate's `pg_advisory_lock(72707369)` cannot survive transaction pooling (it would leave a stale lock and the next run fails with P1002). An externally managed pooler must provide the same session route; the deploy warns if `LEADER_ELECTION_DATABASE_URL` is omitted. The same temporary file sets `WORKER_ENABLED=false`: migrations and seeders do not start workers, and the core loader would otherwise reject the session-pooled owner `DATABASE_URL` for sharing the leader-election endpoint.
-5. Switches `current` with `ln -sfn`, writes the inline PM2 ecosystem, runs `pm2 delete`, `pm2 start --update-env` and `pm2 save`.
-6. Renders the Nginx sites for that role, symlinks them, removes the default site, runs `nginx -t` and reloads.
-7. Prunes with `ls -1dt <remote>/releases/*/ | tail -n +<keep+1> | xargs -r rm -rf`.
-
-The PM2 config uses `pm2-compatible-start.js`, the `/usr/local/bin/bun` interpreter, the absolute release app directory as `cwd`, one fork instance, autorestart with 10 restarts, a 3-second delay and a 15-second kill timeout. There is no cluster mode and no connection draining.
-
-### 3.8 Release layout
+`pgctl release build` produces:
 
 ```text
-<REMOTE_DIR>/
-├── releases/<TIMESTAMP>/{<backend>/,<frontend>/dist/}
-├── shared/{.env,certs/,backups/,pm2/,data/}
-└── current -> releases/<TIMESTAMP>
+<out>/
+├── pg-release-<version>-<commit>.tar.zst
+├── pg-release-<version>-<commit>.tar.zst.sha256
+├── pg-release-<version>-<commit>.tar.zst.minisig   # pgctl release sign
+├── manifest.json
+└── deploy-plan.json                                # sidecar for the handoff diff
 ```
 
-The timestamp is generated once per run and reused across services and hosts. Releases are immutable; `current` is the only mutable pointer.
+The archive contains:
 
-### 3.9 Step 11: seed
+- `bin/`: `core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`, `pgctl`, `wal-fetch` (mode 0755);
+- `share/db/`: the Prisma-compatible migrations and the SQL allowlist assets, so `core-rs migrate deploy` works from the release tree;
+- `rendered/plan.json`: the full `Plan`;
+- `rendered/route-table.json`: the edge route table (`pgctl route-table`);
+- `rendered/workers.json`: the worker ownership document (`pgctl workers handover`);
+- `rendered/units/**`: one systemd unit per Rust service, plus the `@next` template and drop-ins for handoff-capable services;
+- `sbom.json`, `manifest.json`.
 
-When Fake Rails is enabled and core is selected:
+The archive is deterministic (fixed timestamp from `SOURCE_DATE_EPOCH`/`--epoch`, no host names). `pgctl release verify` checks the minisign signature; `pgctl deploy` also verifies the `<archive>.sha256` sidecar when it exists. `--workers ts|rs` only exists to replay a historical archive; the default is `rs`.
 
-- `bun run seed-fake-rails` in `<CORE_REMOTE_DIR>/current/core-back` when `SEED_FAKE_RAILS_BLUEPRINTS` is true, with a 30-minute timeout;
-- `bun run seed-synthetic-history` when `RUN_SYNTHETIC_HISTORY_SEED` is true, with a 60-minute timeout, and a log summary.
-
-The synthetic seed requires `IS_TEST_SERVER=true` and Fake Rails enabled at config validation. The step is skipped in dry-run, when Fake Rails is disabled, or when `--only` excludes core.
-
-### 3.10 Step 12: verify
-
-`verifyDeployment()` collects:
-
-- every core node `/health` over mTLS from that core host (loopback);
-- every edge backend `/health` over loopback;
-- each edge host's `admin-back`, `merchant-back` and `checkout-back` client certificate against every derived core URL on its channel health endpoint;
-- public merchant/checkout vhosts from the host itself (admin LAN vhost skipped);
-- Fake Rails backend and vhost when enabled;
-- PostgreSQL primary/replicas with `pg_isready` and `psql SELECT 1`;
-- PgBouncer `SELECT 1` when enabled, through both the application database and the `pgw_session` leader-election alias;
-- Redis `PING` with `REDISCLI_AUTH`;
-- audit/log `SELECT 1`;
-- backup-daemon `/health` over mTLS when configured.
-
-The run throws if any probe fails. With `--skip-verify` or `--dry-run`, the step is skipped and the deploy can report success without a live probe.
-
-### 3.11 Step 13: prune
-
-Step 13 only logs:
+### 3.3 Release layout and units
 
 ```text
-Prune old releases
-  kept the last <N> release(s) per host
+/opt/pg/
+├── releases/<release-id>/              # immutable tree unpacked from the archive
+└── services/<service>/
+    ├── current -> /opt/pg/releases/<release-id>
+    └── next    -> /opt/pg/releases/<release-id>    # only during a handoff
+
+/etc/pg/<service>/
+├── config.env                          # service environment, 0600 (see gaps)
+├── current.env                         # APP_RELEASE/PGCTL_INSTANCE/readiness, written by deploy
+└── next.env                            # staged instance, only during a handoff
+
+/etc/pg/credentials/<service>/          # LoadCredential files, 0400, root-owned
 ```
 
-Actual pruning already happened inside each `deployService()` call. The guide's statements that pruning is step 13 or step 11 are historical/wrong. Because pruning is per service, a host with several services prunes each service's release tree separately.
+The base unit runs the binary from `/opt/pg/current` with `EnvironmentFile=/etc/pg/<service>/config.env` and `EnvironmentFile=-/etc/pg/<service>/current.env`, a hardened profile (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, a service account, `ReadWritePaths`, `SystemCallFilter=@system-service`) and `LoadCredential=` entries from `pg-deploy-plan::systemd::credentials_for`. A handoff-capable service's drop-in replaces `ExecStart` with its per-service `/opt/pg/services/<service>/current` link.
 
-### 3.11a Runner behaviour and the timing report
+A slow Redis/PostgreSQL restart is not part of this step: provisioner-managed units are rendered and converged by `pgctl provision`, and the release archive never contains their binaries.
 
-- **Timings:** every command and write is timed (secrets scrubbed). A command that takes 30 s or more is flagged as it finishes (`! slow command`). After step 14 the deploy prints wall-clock per step and the slowest commands over 1 s.
-- **Change detection:** `writeRemoteFile()` returns whether the content changed; `sync()` returns `{ changed, files }` from `rsync --itemize-changes` (directory mtime touches do not count).
-- **Multiplexing:** remote targets share one ssh connection per host (`ControlMaster=auto`, `ControlPersist=120`, sockets in a private 0700 `mkdtemp` directory, closed by `SshRunner.close()` at the end or on failure). `PG_DEPLOY_SSH_MUX=0` disables it. Local targets and dry runs never use it.
+### 3.4 Zero-downtime handoff
 
-### 3.12 Step 14: audit summary
+`pgctl deploy --archive <archive> [--execute]`:
 
-The final step prints:
+1. Loads and validates the manifest and the archive checksum.
+2. Loads the desired plan (`deploy-plan.json` next to the manifest, else `--file`/the global `--config`; with neither, handoff planning is skipped and the release is only recorded).
+3. Compares the new plan and binary hashes with the previous release's sidecar (`plan_diff_with_artifacts`) and selects changed services.
+4. Prints the switch steps and, when `--execute` is given (or `PGCTL_DEPLOY_EXECUTE=1`), runs the local handoff for every changed service that supports it.
 
-- short git commit, if `git` is available;
-- release timestamp;
-- topology and host count;
-- every host and its roles;
-- certificate expiry for every PKI certificate, unless dry-run.
+The handoff (`release/handoff.rs`, `pg-deploy-plan::systemd`):
 
-It then prints `Deployment complete.` There is no post-deploy state file and no automatic notification.
+1. Refuses a remote host, a missing systemd, a second `@next`, or a release already current.
+2. Installs the `@next` template and drop-in, writes `next.env`, points the per-service `next` link at the new release.
+3. Starts `pg-<service>@next.service`; the unit has `ExecStartPost` probing `http://127.0.0.1:<port+40001>/health` and `pgctl` compares the reported release with the requested one.
+4. Switches the per-service `current` link atomically, writes `current.env`, then starts/refreshes the main unit from the new link.
+5. Drains the old instance with `SIGTERM` (bounded by `TimeoutStopSec=15`), then stops `@next` and verifies `systemctl is-active` and the link.
 
-### 3.13 Dead PM2 templates
+`SO_REUSEPORT` lets both processes bind the same port, so there is no window without a listener. Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted instead; the plan lists them under "not handoff-eligible". The state file (`$XDG_STATE_HOME/pgctl/state.json`, else `~/.local/state/pgctl/state.json`) records history and the current release; `--dry-run` prints the plan without recording or executing.
 
-`deploy/templates/pm2.core.config.cjs.tpl` and `deploy/templates/pm2.edge.config.cjs.tpl` exist in the repository but are not read by any code path. `deploy.ts` generates the ecosystem file inline in `pm2Ecosystem()`. Treat the templates as dead/deprecated.
+### 3.5 Migrations and schema
+
+Migrations are part of the release tree and are applied by the Rust runtime, not by `pgctl`:
+
+- `core-rs migrate deploy` applies the Prisma-compatible migrations under `share/db/migrations` (schema 48, 59 migrations at the time of writing) through the session-safe owner URL (PgBouncer `pgw_session` alias or a direct primary), never the transaction pool.
+- `core-rs migrate lint` checks the migration set; `core-rs migrate status` reports applied/pending; `core-rs migrate resolve`/`reset` handle a failed or reset database.
+- `core-rs schema snapshot --check`, `schema codegen --check` and `schema check-sql-objects --strict` keep the SQL-only objects and the report catalog in sync with the migrations.
+
+Migrations are forward-only. The release manifest defines `schema_min`/`schema_max` so an old release cannot run against a newer schema, and `pgctl rollback --current-schema N` refuses a target whose `schema_max` is below the live schema. The Rust manifests do not populate those fields yet (see gaps), so today the guard is inert; an operator must check compatibility before rolling back.
+
+There is no pre-migration `pg_dump`: the backup daemon is the PITR mechanism (`deploy.backup`). A backup before a risky migration is an operator step, not an engine step.
+
+### 3.6 Seeding and bootstrap CLIs
+
+`core-rs` provides the data commands the old `bun run db-seed`/`seed-*` scripts used:
+
+| Command | Effect |
+| :--- | :--- |
+| `core-rs seed base` | Platform reference data: settings, gateways/rails/routes, templates, blueprints. |
+| `core-rs seed fake-rails` | Fake Rails bridge and demo catalog. |
+| `core-rs seed synthetic --profile compact\|standard\|stress` | Multi-year synthetic history (test server only). |
+| `core-rs admin create` | First administrator (password/phone rules apply; MFA aware). |
+| `core-rs admin dev-users` | Development users with the documented authorities. |
+| `core-rs cases backfill` | Operator-case metadata and append-only timeline backfill. |
+| `core-rs comms bootstrap` | Copy the deployment communication settings into Platform Settings on first run. |
+| `core-rs audit legacy-evidence` / `currency-mismatch` / `spec-hashes` / `scrub-legacy-notifications` | Read-only audits and the one-off notification payload scrub. |
+
+Seeding is idempotent per command and refuses production for the synthetic profile. `SEED_PRODUCTION_GUARD` is validated before `pgctl plan`, so a production document cannot request it.
+
+### 3.7 Sandbox sync
+
+After a Live release (or a reference-data change), `pgctl sandbox sync [--execute]` copies the allowlisted reference tables into the Sandbox database with a plane-fenced upsert merge and an audit row (`deploy.topology` section 3.9). It is deliberately a separate command: a Live deploy never writes Sandbox data implicitly.
+
+### 3.8 Provisioning order
+
+Within `pgctl provision`, targets are independent, but the dependency order is fixed:
+
+1. `postgres`, then `pgbouncer`;
+2. `redis`;
+3. `audit-log` (audit and log clusters);
+4. `clamav` (beside core, only in `clamd` mode);
+5. `object-storage`;
+6. `minio` when the backup store is managed;
+7. `backup-daemon`;
+8. `nginx`;
+9. `observability`.
+
+Each target plans, resolves secrets on the control host, uploads credentials with mode 0400, writes only changed files, restarts/reloads only when a restart-only setting changed or the unit was down, and verifies its own listener.
+
+### 3.9 Watch and rollback
+
+`pgctl watch --file pgctl.toml --samples samples.json` evaluates the post-deploy window configured in `[deployment.watch]`:
+
+| Setting | Default |
+| :--- | ---: |
+| `enabled` | `true` |
+| `window_minutes` | 10 |
+| `max_error_bps` | 500 (5%) |
+| `max_p95_ms` | 1500 |
+| `max_worker_errors` | 50 |
+| `auto_rollback` | `true` |
+
+Samples carry `at_unix`, `requests`, `errors`, `p95_ms` and `worker_errors`. The decision is `healthy`, `continue` or `rollback`; a breached threshold without `auto_rollback` exits non-zero (alert), and `rollback` exits with the precondition code and prints the recommended release. The engine does not call `pgctl rollback` itself.
+
+`pgctl rollback [--to <version-commit>] [--current-schema N] [--dry-run]`:
+
+- picks the requested release or the previous one from the state file;
+- refuses when `--current-schema` is supplied and the target's `schema_max` is lower (migrations are not rolled back);
+- prints the same switch steps as `deploy` and updates the state when not `--dry-run`;
+- does not move database data. Recovery from a bad migration is a restore drill (`deploy.backup`), not a rollback.
+
+### 3.10 Lab and stress harness
+
+- `pgctl lab validate|plan|bootstrap|run|teardown` drives a multi-machine laboratory from a lab document: it provisions machines, storage, the object vault, installs a release archive (`/opt/pg/releases/<id>`) and the units, runs the gates and produces a report. `LAB_*` environment variables gate the manual run.
+- `pgctl stress run --scenario <name> [--destructive] [--intensity N]` exercises the real commands (provision/deploy/service/firewall) against the local stack and writes a redacted report. Scenarios include no-op redeploy, PgBouncer restart under load, rolling deploy, chaos recovery and fresh-database seeding.
+
+Both are manual; CI runs the unit and plan tests, not the machines.
 
 ## 4. Contracts and invariants
 
-- Steps run in dependency order: storage before core, core before edges.
-- A release is assembled in a timestamped directory; `current` switches only after dependencies and env are in place.
-- Environment and key material are written with mode 0600.
-- Edge `.env` files never contain database or KMS secrets.
-- Core migrations run before the core process starts on the new release.
-- A failed batch stops later batches.
-- Pruning keeps the configured number of most recent release directories per service.
-- No deploy step restores the pre-migration dump automatically.
+- Validate and plan before touching a host; every apply/provision/service/firewall/deploy command is a dry run without `--execute`.
+- Storage and migrations are live before core starts; core before the edges.
+- A release is immutable; only the per-service `current` link (and legacy `/opt/pg/current`) is mutable.
+- A handoff never has a window without a listener; a stateful service is restarted instead.
+- Credentials are uploaded 0400 and referenced through `LoadCredential`; no secret is in argv, a rendered file or a log.
+- Migrations are forward-only; no automatic schema rollback.
+- A failed step stops the sequence; no later stage runs on a half-updated fleet.
+- Rollback restores binaries and the release pointer, not the database.
+- `pgctl deploy` never switches `/opt/pg/current` on a remote host; the local executor must run there.
 
 ## 5. Data / API / config / deployment surface
 
-### CLI flags
+### CLI flags that matter to the pipeline
 
-| Flag | Pipeline effect |
+| Flag | Effect |
 | :--- | :--- |
-| `--env=<path>` | Select the environment file. |
-| `--only=<roles>` | Skip roles and storage provisioners. |
-| `--nodes=<ids>` | Filter compute units by node id. |
-| `--rolling-batch=<n>` | Batch size. |
-| `--keep=<n>` | Release retention override. |
-| `--fresh` | Bootstrap packages/Bun/PM2 and apply firewall. |
-| `--update` | Do not bootstrap; disables `fresh`. |
-| `--enforce-firewall` | Apply firewall without full bootstrap. |
-| `--skip-build` | Reuse existing SPA dist. |
-| `--skip-verify` | Skip live probes. |
-| `--rotate-certs` | Rotate CA and leaves. |
-| `--dry-run` | Log commands; no remote execution. |
+| `--file <toml>` / global `--config` | The desired state. |
+| `--execute` | Actually connect/apply (provision, service, firewall, deploy). |
+| `--dry-run` (deploy) | Print the handoff and switch steps; no state change. |
+| `--json` | Machine-readable output on every command that supports it. |
+| `--out <path>` (release) | Output directory for archive, manifest, checksum and sidecar. |
+| `--bin-dir <path>` | Compiled binaries (`target/release`). |
+| `--epoch`, `--version`, `--commit` | Deterministic release identity. |
+| `--samples <json>` / `--now` (watch) | Watch input and evaluation instant. |
+| `--to`, `--current-schema` (rollback) | Target release and schema guard. |
+| `--secrets`, `--known-hosts`, `--state-dir`, `--sudo-password-env` | Connection and resolution inputs (provision/service/firewall). |
 
-### Files and commands
+### Files
 
-- `deploy/deploy.sh`: Bun/env preflight and `exec bun run deploy.ts`.
-- `deploy/deploy.ts`: pipeline.
-- `deploy/lib/sshRunner.ts`: SSH/sudo/rsync/file streaming. A sudo `writeRemoteFile` to a remote host reads the password line in a small remote script and installs a 0600 temp copy with `sudo install`, so the password can never be written into the file (2026-11-04 fix: the previous `sudo -S bash -c 'cat > file'` wrote the password as line 1 when sudo was NOPASSWD or had a cached timestamp). `capture()` now forwards `timeoutMs`.
-- `deploy/lib/healthVerifier.ts`: probes.
-- `deploy/templates/**`: live Nginx templates and dead PM2 templates.
-- Generated release tree on each host.
+- `<out>/manifest.json`, `deploy-plan.json`, `pg-release-*.tar.zst`, `*.sha256`, `*.minisig`.
+- `$XDG_STATE_HOME/pgctl/state.json` (release history).
+- `/opt/pg/releases/<id>/` and `/opt/pg/services/<service>/{current,next}` on hosts.
+- `/etc/pg/<service>/{config.env,current.env,next.env}` and `/etc/pg/credentials/<service>/`.
 
 ## 6. Operational usage
 
 ```bash
-./deploy/deploy.sh --dry-run
-./deploy/deploy.sh --fresh
-./deploy/deploy.sh --update
-./deploy/deploy.sh --only=core --nodes=core-1
-./deploy/deploy.sh --only=checkout --rolling-batch=1
-./deploy/deploy.sh --update --skip-verify
+# 1-3. Validate, plan, PKI
+pgctl config validate --file pgctl.toml
+pgctl plan --file pgctl.toml --json > plan.json
+pgctl pki issue --file pgctl.toml && pgctl pki verify --file pgctl.toml
+
+# 4-8. Provision storage, vault, backup, Nginx, monitoring
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target postgres
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target object-storage
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target backup-daemon
+PGCTL_SECRETS_FILE=secrets.env pgctl provision apply --file pgctl.toml --target nginx
+
+# 9-10. Migrate and seed
+core-rs migrate deploy
+core-rs seed base
+
+# 11. Build and sign
+pgctl release build --out /tmp/release --bin-dir target/release --file pgctl.toml
+pgctl release sign --file /tmp/release/pg-release-*.tar.zst
+
+# 12-14. Distribute, install, switch (on the target host)
+pgctl service install pg-core-back --file pgctl.toml --execute --secrets secrets.env
+pgctl deploy --archive /opt/pg/releases/<id>/pg-release-*.tar.zst --file pgctl.toml --execute
+
+# 15-17. Firewall, verify, watch
+pgctl firewall apply --file pgctl.toml --execute && pgctl firewall verify --file pgctl.toml
+pgctl local smoke --file pgctl.toml
+pgctl watch --file pgctl.toml --samples samples.json
+
+# 18. Roll back the binaries
+pgctl rollback --to <version-commit> --dry-run
 ```
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Ordered 14-step pipeline with optional Fake Rails step.
-- Strict config/plan validation before SSH.
-- Local SPA builds.
-- PKI generation/verification and host-level distribution.
-- Fresh bootstrap and UFW application.
-- Storage provisioning hooks and pre-migration dump.
-- Atomic release directories and `current` symlink.
-- PM2 inline ecosystem, delete/start/save.
-- Nginx template rendering and reload.
-- Rolling batches and post-batch probes.
-- Fake Rails and synthetic seed hooks.
-- End-to-end mTLS/HTTP/storage verification.
-- Release pruning per service.
-- Audit summary.
+- Deterministic, signed release archive with binaries, migrations, rendered plan/routes/workers/units and SBOM.
+- Manifest + checksum + sidecar verification and a local release state.
+- Zero-downtime `SO_REUSEPORT` handoff for stateless Rust services, with readiness and release identity.
+- Plan-based changed-service selection and restart/handoff classification.
+- Systemd units with `LoadCredential`, hardening and per-service release links.
+- Provisioning stages with convergence and credential upload.
+- Post-deploy watch decision and a release rollback with a schema guard.
+- Lab and stress harnesses.
 
 ### Partial
 
-- `--skip-verify` allows an unverified success.
-- Nginx is re-rendered and reloaded once per service role on a multi-service host.
-- The local build always builds all SPAs, even for a single-role `--only` run.
-- The pre-migration dump is taken but not verified.
+- The pipeline is a documented sequence of commands; there is no one-command orchestrator that enforces it across hosts.
+- Remote archive distribution is exercised by the lab bootstrap and the historical cutover executor, not by a dedicated production command.
+- `service install` does not render `config.env`.
+- Release manifests leave `schema_min`/`schema_max` unset.
+- Rollback is an operator action; watch does not execute it.
 
 ### Missing / deferred
 
-- Automatic rollback on a failed batch or failed verification.
-- Connection draining or blue/green switching for a single-node edge.
-- Migration rollback or automatic restore from the pre-migration dump.
-- A machine-readable deployment state/audit artifact.
-- Pre-migration dump encryption or off-host copying.
+- Automatic rollback, canary/weighted rollout and progressive batches across several hosts.
+- Migration down paths.
+- A built-in pre-migration backup trigger.
+- A release-archive garbage collector on hosts (`keep_releases` is declared but not enforced by `pgctl`).
 
-### Known bugs / risks
+### Known risks
 
-- The pre-migrate dump uses a PGPASSFILE (no PGPASSWORD on the command line). Credential handling of the health-step storage probes was not re-audited in this change.
-- The pre-migration dump can fail on a minimal core host without PostgreSQL client tools.
-- A rolling batch failure leaves earlier batches on the new release and later batches untouched; there is no automatic compensation.
-- `pm2 delete` + `pm2 start` creates a restart gap for a single-node service; the deploy itself does not provide zero downtime.
-- A core batch size greater than 1 can take multiple core nodes down before the post-batch check, reducing failover capacity.
-- The guide's `DEPLOY_MODE=auto` and prune-step descriptions are stale.
-- The PM2 templates are dead code and should not be used as a reference.
+- Running `pgctl deploy --execute` on a host without `deploy-plan.json`/`--file` skips the handoff and only records the release; the services keep serving the previous release.
+- A `pgctl deploy` run that records the release before the archive is unpacked on every host creates a state that does not match reality.
+- A migration applied while an old release is still running can make the old release fail; the rollback guard depends on a manifest field that is currently empty.
+- A handoff-capable service that was not started with `SO_REUSEPORT` cannot hand off and is refused.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test
+cd backend-rs
+cargo test -p pgctl --lib release
+cargo test -p pgctl --lib deploy
+cargo test -p pg-deploy-plan
+cargo test -p core-rs --lib migrate
 ```
 
-Relevant suites:
-
-- `deploy/test/pipeline.test.ts`: 14-step presence, pg_dump path and backup-daemon deployment ordering.
-- `deploy/test/rollingDeploy.test.ts`: batch splitting.
-- `deploy/test/templates.test.ts`: environment rendering, PM2 generator, Nginx template rendering.
-- `deploy/test/provisioners.test.ts`: provisioner command builders.
-- `deploy/test/exhaustive-deploy-matrix.test.ts`: broad plan behavior.
-
-The unit tests mock the runner. `deploy/stress` (see `testing.deploy-stress`) drives the real engine against real services on the dev box, including the real ssh transport (via `127.0.0.2`), PM2 restarts, Nginx reloads and multi-node rolling deploys; a genuinely separate-machine run is still the job of the multi-machine matrix.
+Covered: release build determinism, manifest/checksum validation, sidecar loading and release mismatch, handoff planning (changed services, restart classification, refusal cases), local handoff execution with fake runners, rollback selection and the schema guard, watch policy evaluation, unit rendering and credential lists. Not covered: a real multi-host install, a remote archive upload (only the lab harness), or a migration against a live database in CI.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6, 14-step pipeline.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 2, directory structure.
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.1, horizontal deployment.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 2 and 6.
+- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.1.
+- `design/14-rust-port/07_deploy_engine_v2.md` (release, diff, handoff, watch).
 
 ### Code paths
 
-- `deploy/deploy.sh`: entrypoint.
-- `deploy/deploy.ts`: all steps, PM2 generator, pre-migration backup and daemon deployment.
-- `deploy/lib/sshRunner.ts`: SSH, sudo, rsync and file streaming.
-- `deploy/lib/healthVerifier.ts`: verification.
-- `deploy/templates/**`: Nginx templates and dead PM2 templates.
-- `deploy/DEPLOYMENT_GUIDE.md`: operator manual with stale sections.
+- `backend-rs/bins/pgctl/src/release/{build.rs,manifest.rs,handoff.rs,sign.rs}`.
+- `backend-rs/bins/pgctl/src/commands_release.rs`, `commands_ops.rs`, `state.rs`, `watch.rs`.
+- `backend-rs/crates/pg-deploy-plan/src/{systemd.rs,diff.rs}`.
+- `backend-rs/bins/core-rs/src/migrate/**`, `bins/core-rs/src/seed/**`, `bins/core-rs/src/cli/**`.
 
 ### Generated appendices
 
@@ -364,53 +396,5 @@ The unit tests mock the runner. `deploy/stress` (see `testing.deploy-stress`) dr
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Per-node release isolation (2026-11-03)
-
-`deployService()` now writes `shared/.env.<nodeId>` and points the release's `.env` symlink at it. Releases live under `releases/<nodeId>/<timestamp>` and the atomic switch updates `current-<nodeId>`. The prune command is scoped to that node's release root, so deploying `core-2` cannot delete `core-1`'s current release. Nginx is rendered with the plan's upstream list rather than a single loopback backend port.
-
-## 12. Single-machine ownership and migration fixes (2026-11-04)
-
-- `effectiveTargetUser()`/`effectiveTargetHome()` were added to `deploy/lib/sshRunner.ts`. Release trees, pre-migration backup directories, the backup-daemon install tree and bootstrap Bun/PM2 paths now use the orchestrator's OS user when the target is local, instead of a configured SSH name that may not exist on the machine.
-- The backup daemon installs a real `/usr/local/bin/bun` copy so the `postgres` service user can execute it even when the orchestrator's home is not world-traversable.
-- Core migrations now run on the first core node in `auto`/`update` mode as well as `fresh` mode. Previously `RUN_PRISMA_SEED=true` could run the seed against a database whose migrations had never been applied.
-- The deploy no longer trips over a stale empty migration directory; only committed `migration.sql` files are applied.
-- A real single-machine run completed all 14 steps, including core/admin/merchant/checkout releases, Nginx, PM2, storage probes and final verification.
-
-## 13. Backup object store, ownership, orphaned apps (2026-11-04)
-
-Found by deploying the single-machine `deploy/deploy.env` repeatedly until it completed (14/14, Verification OK):
-
-- **Object store**: see `05-storage-provisioners.md` ("Object store provisioning"). The engine installs/starts MinIO when the S3 endpoint is the backup host. MinIO no longer publishes binaries (`dl.min.io` returns 410), so the install uses an existing binary, `BACKUP_MINIO_BINARY_URL`, or a Go source build (~6 min). The install script now fails loudly (an earlier version used `[ -x ] || { a && b; }` under `set -e`, which silently continued past a failed download and started a unit with no binary). Buckets are created with a SigV4-signed `curl`; `mc` is not needed.
-- **Database ownership**: `primaryBootstrapSql` ends with `ownershipReconcileSql`: `ALTER DATABASE ... OWNER TO <PG_DB_USER>` and `REASSIGN OWNED` for any non-superuser role owning `public` objects. A database created by an earlier deploy under another role (`core_user` vs `gw_core_user`) otherwise fails the pre-migration `pg_dump` with `permission denied for table _prisma_migrations`.
-- **Orphaned PM2 apps**: `retireOrphanedPm2Apps` runs before each service start and deletes same-tier PM2 apps (`<base>` or `<base>-*`) that are not in the plan. Leftover `pg-core-back-core-1/2` and `pg-checkout-back-chk-1/2` from an earlier two-instance topology kept ports 4000/4001 bound with stale credentials, so the new core died with `EADDRINUSE` while `/health` probes hit the stale process and reported `QUEUE_HEALTH_UNAVAILABLE`.
-- **Synthetic seed**: an already-seeded database under another seed key is skipped instead of failing (see `01-core-back/10-synthetic-seeder.md` §3.10); the deploy log reports it as skipped.
-
-## Security hardening (2026-11-05)
-
-- **Quoting.** `deploy/lib/quoting.ts` is the single helper set (`shellQuote`, `sqlLiteral`, `sqlIdent`, `dollarTag`, `pgbouncerQuoted`, `pgpassField`, `assertSingleLine`, `envAssign`). Paths are shell-quoted in rm/chown/mkdir/ln/xargs/pm2 commands.
-- **Pre-migrate dump.** `pg_dump` uses `PGPASSFILE` (never `PGPASSWORD`), runs under `umask 077` into a 0700 backups directory, and only the newest `KEEP_RELEASES` dumps are kept. The earlier statements in this part that the dump embeds `PGPASSWORD` are superseded.
-- **Migrations.** `planMigrations()` is exported; only the first core node migrates. `--fresh` against a non-empty database is refused unless `--force-fresh` or `DEPLOY_FORCE_FRESH=1`; since 2026-11-08 it is refused as well when the emptiness probe FAILED (no PostgreSQL client on the core host, refused connection: `databaseNonEmpty` unknown is no longer treated as empty), except in `--dry-run`. The frontend builds started in step 2 are all awaited (`builds.waitAll()`) before the first service is deployed, so a failed SPA build aborts before the database is migrated and core is switched. Update deploys run `migrate deploy` when migrations are pending or unknown. The dump is taken before migrating in both modes when the database is non-empty or unknown.
-- **sshRunner** local-sudo writes use an `mkdtemp` 0700 directory removed in `finally`.
-- **Bun** is installed from a pinned download verified against `BUN_SHA256` (no `curl | bash`); the fresh-host bootstrap installs `unzip`, and an existing `/usr/local/bin/bun` or `~/.bun/bin/bun` is reused.
-- **Frontend build env**: the deploy injects `VITE_CHECKOUT_BASE_URL` into merchant-front and `VITE_CHECKOUT_ORIGIN` into fake-rails-front from `CHECKOUT_DOMAIN`/ports, so checkout links and hosted-widget postMessage targets do not fall back to the wrong origin.
-- **nginx templates**: `server_tokens off` and `limit_req` (with `limit_req_status 429`) in all six; the fakerails vhost gets `allow`/`deny` from `FAKE_RAILS_ALLOWED_CIDRS`, `script-src 'self'`, `object-src 'none'`, and a computed `frame-ancestors` list (self + merchant/checkout origins + loopback) so the hosted widget can still be embedded; the checkout CSP is unchanged.
-- **scripts/deploy-localhost.sh** refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`, no longer falls back to default secrets (random secrets via `openssl rand` go to a 0600 `.local/secrets.env` or `LOCAL_SECRETS_FILE`), and requires `DB_PASSWORD`.
-- **CI and legacy deploy workflows (GAP-014, RESOLVED 2026-11-05).** `.github/workflows/ci.yml` (jobs `design`, `core-back`, `backend`, `frontend`; triggers push to `master` (the default branch; `main` and `ayoub` are kept), pull requests and manual dispatch; `contents: read`; concurrency-cancelled per ref) runs the AGENTS.md gate: `bun scripts/project-design/build.ts --check`, then for `deploy`, `deploy/backup-daemon`, `admin-back`, `merchant-back`, `checkout-back` and `fake-rails-back` a frozen-lockfile install, typecheck and `bun test`, and for `admin-front`, `merchant-front`, `checkout-front` and `fake-rails-front` a frozen-lockfile install and `bun run build`. **Update 2026-11-08:** the workflow used to list `main`/`ayoub` only, so a push to `master` never ran CI, and it had no database, so every PostgreSQL/Redis suite skipped itself and a ledger regression could pass green. `core-back` now has its own job with `postgres:18` and `redis:7` service containers on the harness ports (`55432`, `56379`), generates the Prisma client and the mTLS test certificates, checks `server_version_num >= 180000`, applies the migrations to the test database, typechecks, runs `bun test` and then FAILS the job when bun reports any skipped test (the full suite reports 0 skips with the services present). The `backend` matrix no longer contains `core-back`. The companion workflow (`companion.yml`) only receives `ANDROID_KEYSTORE_BASE64` and `COMPANION_CONTENT_SIGNING_KEY` on the default branch (job-level `env` is empty elsewhere, so every `if: env.X != ''` step skips): a feature-branch push touching `companion-app/**` can no longer produce a production-signed APK, a signed content update or a release. The per-service `*/.github/workflows/deploy.yml` workflows are now legacy and manual only (`workflow_dispatch` with a typed `deploy` confirmation): they run the service typecheck/tests first, run the deploy job in the `legacy-deploy` environment, use `StrictHostKeyChecking=yes` with a pinned `known_hosts` taken from the **`SSH_KNOWN_HOSTS` secret (which operators must now create, with the server's verified host key lines)**, sync additively (no `rsync --delete`) and never scan the host key on first use. The supported deploy path remains the multi-host engine in `deploy/`. Tests: `deploy/test/ci-workflows.test.ts` (matrix, `master` trigger, the `core-back` job with services and the skip guard, companion secret gating, legacy deploy workflows).
-- **Replica pgpass (GAP-028, RESOLVED).** The replica `.pgpass` is streamed over stdin; see `deploy.storage`.
-- **Still open.** GAP-023: real WAL-G/bun/barman SHA256 values must be supplied by the operator.
-
-## Remediation round 2 (2026-11-08): auto probe, preflight and step order
-
-`DEPLOY_MODE=auto` now probes every host read-only in step 4 (`lib/hostProbe.ts`, a pure `bootstrapGaps()` over the probe output) and resolves each host to fresh, update or refuse (an edge host whose core has not been migrated is refused before anything changes). A resource preflight warns when PostgreSQL sizing (`PG_RAM_GB`) exceeds the host's memory. Verification (formerly step 12) now runs before the long seed (formerly step 11). `runAsDatabaseOwner` runs migrations and seeders with the owner URL. Tests: `deploy/test/hostProbe.test.ts`, `pipeline.test.ts`.
-
-## Object storage step
-
-Step 5 provisions the shared object-storage tier before the backup engine:
-`provisionObjectStorageEngine` validates the node/KEK, then
-`deployObjectStorageDaemon` syncs and starts the daemon. Health verification
-probes `systemctl is-active pg-object-storage-daemon` on the storage host and
-`GET /v1/health` over mTLS from every core host and the backup host. The deploy
-fails before any core is touched when multiple core nodes or a separate backup
-host are configured without `OBJECT_STORAGE_NODE`.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust release/handoff/pgctl pipeline; PM2, rsync, `deploy/templates/**` and the 14-step TypeScript script are retired.

@@ -9,6 +9,7 @@ export const urlsMap = {
     authAcceptInvitation: "v1/admin/auth/accept-invitation",
     authPasswordForgot: "v1/admin/auth/password/forgot",
     authPasswordReset: "v1/admin/auth/password/reset",
+    authChangePassword: "v1/admin/auth/change-password",
     profileMe: "v1/admin/auth/me",
     auditLogs: "v1/admin/audit-logs",
     auditClientExport: "v1/admin/audit/client-export",
@@ -27,7 +28,6 @@ export const urlsMap = {
     dashboardExportAudit: "v1/admin/stats/export-audit",
     dashboardRecentActivity: "v1/admin/stats/recent-activity",
     dashboardRecentActivityExport: "v1/admin/stats/recent-activity/export",
-    statsMetric: "v1/admin/stats/metrics/:mk",
 
     joinRequestsList: "v1/admin/join-requests",
     joinRequestsExport: "v1/admin/join-requests/export",
@@ -114,6 +114,7 @@ export const urlsMap = {
     approvalDetail: (id: string) => `v1/admin/approvals/${id}`,
     approvalApprove: (id: string) => `v1/admin/approvals/${id}/approve`,
     approvalReject: (id: string) => `v1/admin/approvals/${id}/reject`,
+    approvalWithdraw: (id: string) => `v1/admin/approvals/${id}/withdraw`,
     approvalsBulkReject: "v1/admin/approvals/bulk-reject",
     approvalsExport: "v1/admin/approvals/export",
 
@@ -232,6 +233,7 @@ export const urlsMap = {
     adjustmentsSummary: "v1/admin/adjustments/summary",
     adjustmentsSummaryExport: "v1/admin/adjustments/summary/export",
     adjustmentDetail: (id: string) => `v1/admin/adjustments/${id}`,
+    adjustmentReverse: (id: string) => `v1/admin/adjustments/${id}/reverse`,
     cashoutsList: "v1/admin/cashouts",
     cashoutsExport: "v1/admin/cashouts/export",
     cashoutsSummary: "v1/admin/cashouts/summary",
@@ -350,9 +352,6 @@ export const urlsMap = {
     assetsUpload: "v1/admin/assets/upload",
     assetContent: (id: string) => `v1/admin/assets/${encodeURIComponent(id)}/content`,
     assetDelete: (id: string) => `v1/admin/assets/${encodeURIComponent(id)}`,
-
-    branchListAll: "v1/admin/reference/branches",
-    currenciesList: "v1/admin/reference/currencies",
 
     academyProgress: "v1/admin/academy/progress",
     academyTeam: "v1/admin/academy/team",

@@ -1,4 +1,5 @@
-//! Ordered, idempotent cutover plan (D6).
+//! Ordered, idempotent cutover plan (D6) — historical TS → Rust cutover (TS stack retired;
+//! see `commands_cutover::retired_gate`).
 //!
 //! The plan is rendered from `pgctl.toml`, the release identity and the parity ledger. It never
 //! contains a secret: unit files carry paths, route tables carry URLs, and worker names are public.
@@ -192,9 +193,10 @@ pub struct CutoverPlan {
     pub edge_services: Vec<CutoverService>,
     /// Rust daemons already deployed (staged but not switched by this plan).
     pub daemon_services: Vec<CutoverService>,
-    /// TypeScript core services (worker disable/rollback).
+    /// Retired: TypeScript core services (worker disable/rollback of a historical cutover).
     pub ts_cores: Vec<CutoverService>,
-    /// PM2 application name used by the TypeScript core.
+    /// Retired: PM2 application name of the historical TypeScript core. Only used by the gated
+    /// `cutover apply|rollback` replay; Rust releases never touch PM2.
     pub ts_pm2_name: String,
     /// Worker names the Rust core owns after the handover.
     pub workers: Vec<String>,

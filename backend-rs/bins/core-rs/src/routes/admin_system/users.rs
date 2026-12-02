@@ -106,8 +106,18 @@ fn user_row(row: &sqlx::postgres::PgRow) -> Result<Value, ApiError> {
     let updated_at: NaiveDateTime = row
         .try_get("updated_at")
         .map_err(crate::routes::common::database_error)?;
+    // Optimistic-concurrency token for USER edits (`baseVersion` on PATCH; `users` has no
+    // version column, so this is a fingerprint of the governed state).
+    let version = pg_gov_exec::commerce::user_state_version(
+        &role,
+        &status,
+        &authorities_map,
+        is_maker,
+        is_checker,
+    );
     Ok(json!({
         "id": id,
+        "version": version,
         "email": email,
         "phone": phone,
         "role": role,
@@ -512,9 +522,17 @@ pub async fn user_detail(state: &AppState, request: &HttpRequest) -> Result<Valu
         }));
     }
 
+    let version = pg_gov_exec::commerce::user_state_version(
+        &role,
+        &status,
+        &authorities_map,
+        is_maker,
+        is_checker,
+    );
     Ok(json!({
         "user": {
             "id": user_id,
+            "version": version,
             "createdAt": iso(created_at),
             "updatedAt": iso(updated_at),
             "merchantId": merchant_id,

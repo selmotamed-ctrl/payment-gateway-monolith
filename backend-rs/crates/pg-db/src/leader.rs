@@ -35,6 +35,7 @@ pub const EXPECTED_SINGLETON_KEYS: &[&str] = &[
     "ConsistencyAuditWorker",
     "ObjectStorageMaintenanceWorker",
     "GatewayHealthWorker",
+    "AmlMonitoringWorker",
 ];
 
 /// The SQL key expression, copied verbatim.

@@ -3,291 +3,296 @@ id: edge.merchant
 title: Merchant Edge BFF
 status: partial
 confidence: high
-last_verified: 2026-12-01
-verified_against: ts-retirement+evolution
+last_verified: 2026-12-02
+verified_against: system-finalization-f1-f5
 code:
   - backend-rs/bins/merchant-edge/src/**
-  - backend-rs/crates/pg-config/src/**
-  - backend-rs/crates/pg-http/src/**
   - backend-rs/crates/pg-edge/src/**
   - backend-rs/crates/pg-upstream/src/**
+  - backend-rs/crates/pg-http/src/**
 design_sources:
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#21-service-roles-boundaries-and-security-constraints
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#162-merchant-back-public-api-apiv1merchant--apiv1external---forwards-to-core-back-internalmerchant
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#5-host-aware-ufw-firewall--network-isolation-provisioning
 tests:
   - backend-rs/bins/merchant-edge/tests/**
-  - backend-rs/crates/pg-db/tests/**
-  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/bins/merchant-edge/src/contract.rs
+  - backend-rs/bins/merchant-edge/src/schemas.rs
+  - backend-rs/bins/merchant-edge/src/validate.rs
 gaps:
-  - The edge checks the session/JWT shape and principal type; core-back verifies the signature, expiry, user status, authorities and session revoke list. Per-call MFA state is still not asserted.
-  - The external merchant API validates the `pg_live_` token format and applies per-token/IP limits; the token hash, revocation, expiry and IP allowlist are enforced by core-back.
-  - POST /merchant/auth/google always returns 501 because core has no configured OIDC provider.
-  - The options router is implemented but not mounted anywhere.
-  - Merchant report routes proxy the runner and the merchant Studio (transcript, verify, save, publish, archive, versions, usage, template clone); staff platform-chrome management remains admin-only; merchant-owned chrome uses the separate merchant routes.
-  - The POS SSE stream has a fixed configured timeout and no resume, replay or polling fallback at the edge.
+  - The edge checks the session token shape and `aud` from unsigned claims; core verifies the signature, expiry, user/merchant status, authorities, session revocation and MFA.
+  - The external API validates the `pg_live_`/`pg_test_` token shape (v1 or v2) and applies per-token/IP limits; the token hash, revocation, expiry, scopes and IP allowlist are enforced by core.
+  - The POS SSE stream has no `Last-Event-ID` replay; a reconnect starts from the current state.
+  - Sandbox Studio is served by the same binary through a wildcard route; it is not a separate process, so Sandbox isolation is enforced by the core pool/database, not by the edge process.
+  - Signed report/asset downloads are unauthenticated by design and rely on the core-signed URL plus a per-address rate limit.
 ---
 
 # Merchant Edge BFF
 
 ## 1. Purpose and scope
 
-`merchant-back` is the public merchant edge. One Bun/Express process serves two audiences:
+`merchant-edge` is the public merchant edge. One Rust/ntex process serves:
 
 - the authenticated merchant portal under `/api/v1/merchant/*`;
-- the merchant server API under `/api/v1/external/*`, authenticated by a `pg_live_` bearer token and a core-side IP allowlist.
+- the merchant server API under `/api/v1/external/*`, authenticated by a `pg_live_`/`pg_test_` bearer token;
+- the Sandbox Studio wildcard under `/api/v1/merchant/sandbox/*`;
+- public read-only reports/events metadata under `/api/v1/external/*`.
 
-It owns request validation, edge translation to the canonical core contract, upload verification, rate limiting, the public merchant API shape and mTLS forwarding to `/internal/merchant/*`. It owns no database connection, no Prisma client, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no authority decisions.
+It owns request validation, edge translation to the canonical core contract, upload verification, rate limiting, the public merchant API shape and mTLS forwarding to `/internal/merchant/*`. It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no authority decisions.
 
-The merchant vhost serves the SPA through Nginx. The backend itself binds to loopback in deployment.
+The route table has **125 routes**: the 106 rows of the generated inventory (105 API + `GET /health`) plus 19 post-retirement additions (Evolution, refunds, webhooks, reports, refresh, POS cancel). Group counts are asserted by `routes.rs`:
+
+| Group | Count |
+| :--- | ---: |
+| Public (`/health`, external event schema/OpenAPI, report asset download) | 4 |
+| Auth | 17 |
+| Onboarding | 9 |
+| Protected portal | 81 (80 forwards/raw + the sandbox wildcard) |
+| External API | 14 |
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The design splits the merchant experience into a portal API and a server-to-server API. The portal covers registration, identity verification, login/MFA, KYB onboarding, wallets, applications, links, POS terminals and cashier screens, payments, disputes, cash-outs, API tokens, credential sets, team users and overview statistics. The external API covers link creation/inspection/cancellation and payment lookup using a long-lived merchant token.
+The design splits the merchant experience into a portal API and a server-to-server API. The portal covers registration, identity verification, login/MFA, KYB onboarding, wallets, applications, links, POS terminals and cashier screens, payments, disputes, cash-outs, API tokens, credential sets, team users, webhooks and overview statistics. The external API covers link creation/inspection/cancellation, payment lookup/refund, webhook endpoints and report execution using a long-lived merchant token.
 
-All operations are forwarded over mTLS 1.3 with `CN=merchant-back`. The edge validates multipart KYB documents for MIME type, magic bytes and size before forwarding raw bytes to core. The portal may accept amounts and currencies when the merchant owns link creation; the edge never performs money arithmetic and core re-validates every monetary field. The external API is meant to enforce a `pg_live_` bearer token and an IP allowlist, with core as the authority.
+All operations are forwarded over mTLS 1.3 with `CN=merchant-back`. The edge validates multipart KYB/evidence files for MIME type, magic bytes and size before forwarding raw bytes to core. The portal may accept decimal-string amounts when the merchant owns link creation; the edge never performs money arithmetic and core re-validates every monetary field. The external API enforces a `pg_live_`/`pg_test_` bearer token and an IP allowlist, with core as the authority.
 
 ## 3. As-built architecture
 
 ### 3.1 Process, listener and middleware
 
-`merchant-back/index.ts`:
+`merchant-edge` is an ntex binary (`serve`, `config validate`, `routes`):
 
-- disables `x-powered-by`;
-- sets `trust proxy` to false;
-- emits no CORS headers unless `CORS_ALLOWED_ORIGINS` is set (no credentials), plus hand-written security headers;
-- installs request logging;
-- serves unauthenticated `GET /health`;
-- parses JSON and URL-encoded bodies with `MAX_JSON_BODY_BYTES`;
-- mounts `/api/v1`;
-- adds the shared 404 and error handlers.
-
-The listener binds to `BIND_HOST` (default `0.0.0.0` in the service schema). The deploy engine overrides this to `127.0.0.1`; direct exposure of port 4102 is a configuration error.
+- binds `BIND_HOST:PORT` (default `0.0.0.0:4102`; deployment overrides to `127.0.0.1`);
+- plain HTTP; TLS is terminated by Nginx;
+- `GET /health` returns `{status, service:"merchant-back", release, commit, uptime, implementation:"rust"}`;
+- structured access logs with redacted paths (`pg_live_`/token/OTP/cookie values masked) and `x-pg-served-by`;
+- security headers and an exact-origin CORS allow-list (credentials disabled);
+- optional loopback Prometheus metrics via `METRICS_BIND`.
 
 Middleware layers:
 
-| Layer | Behavior |
+| Layer | Behaviour |
 | :--- | :--- |
-| `authLimiter` | Fixed 15-minute window, `AUTH_RATE_LIMIT_MAX` (default 20), on `/api/v1/merchant/auth`. |
-| `onboardingLimiter` | 60-second window, `API_RATE_LIMIT_MAX` (default 300), on `/api/v1/merchant/onboarding`. |
-| `apiLimiter` | 60-second window, `API_RATE_LIMIT_MAX` (default 300), on the protected merchant router. |
-| `externalLimiter` | 60-second window, `EXTERNAL_RATE_LIMIT_MAX` (default 120), on `/api/v1/external`. |
-| `requirePgLiveToken` | Requires `Authorization: Bearer pg_live_...` by prefix only. Applied to the whole external router. |
-| `coreForward` `requireAuth` | Rejects a missing `Authorization` header for protected portal routes. Defaults to required; auth/onboarding routes opt out with `requireAuth: false`. |
-| `requireBearer` | Helper used by dispute evidence and merchant user routes to require a header before multipart work. |
-| `requireAuthHeader` | Exported from `api/public/auth.ts` but a no-op; it is not a security control. |
+| Cookie session | `pg_edge::cookie_session_decision` converts `pg_merchant_session` to a bearer when cookie mode is on (unsafe methods need `x-pg-csrf: 1`); login/MFA are exempt. |
+| Audience | `pg_edge::require_audience` checks the token's `aud` is `payment-gateway-merchant` on protected routes; a missing/foreign audience fails closed. |
+| Auth limiters | 20/15 min per address, plus per-account failure buckets with a 5× account-wide ceiling; successful logins release the failure count. |
+| Portal API limiter | 300/60 s on `/api/v1/merchant/*` and onboarding. |
+| External limiters | 600/60 s per client (5× the token budget) and 120/60 s per token+IP. |
+| External token shape | `valid_external_token` accepts legacy v1 `pg_<plane>_<43 base64url>` and v2 `pg_<plane>_<publicId 8-32>_<secret 32-96>`; `pg_test_` pins Sandbox, `pg_live_`/configured prefix pins Live. |
+| Upload preflight | `preflight_upload` checks the per-address upload budget, live session shape, merchant audience and declared `Content-Length` before the multipart parser runs. |
+| Signed downloads | The unauthenticated `/reports/assets/download` route has its own per-address budget; the signed asset URLs under an authenticated report route use that route's limiter. The core-signed token is the credential. |
 
-There is no edge session parser, role guard or token verifier in `merchant-back`. An arbitrary non-empty bearer token reaches core for every protected portal route.
+The edge does not verify the session HMAC; it rejects malformed tokens and wrong audiences at the edge and lets core verify the signature, expiry, user/merchant status and authorities.
 
-### 3.2 Forwarding behavior
+### 3.2 Forwarding and translation
 
-`merchant-back/api/forward.ts` implements a stricter forwarder than admin's:
+`forward::deliver`:
 
-1. Requires `Authorization` unless `requireAuth === false`.
-2. Validates route params and query with Zod.
-3. Validates the public body with `schema`.
-4. Applies `bodyMapper()` to translate product vocabulary into the core body.
-5. Applies `bodyFrom()` when the route replaces the body entirely.
-6. Re-validates the translated body with `coreSchema` when configured, so a request that core would reject is stopped at the edge.
-7. Calls `callCoreResponse()` with request id, resolved client IP, user agent and the bearer token.
-8. Returns the core body with the declared status, or the core status when `relayStatus: true`.
+1. requires `Authorization` unless the route is public (`requireAuth: false`);
+2. validates path params and query strictly;
+3. validates the public body with the route schema and applies `mapper`/`bodyFrom` where the public vocabulary differs;
+4. re-validates the translated body against the canonical core schema when one is configured;
+5. renders the core path with URI-encoded params and scalar query values only;
+6. calls the core with request id, resolved client IP, user agent and bearer token;
+7. relays core's status or the declared status (201 for creates, 202 for approval submissions), preserving the error envelope and rate-limit headers.
 
-The external router also has its own PG-live prefix check. It does not hash or validate the token; core does the authoritative token lookup and IP check.
+`contract.rs` and `schemas.rs` hold the public→core translation and strict input schemas; `validate.rs` provides the strict-schema primitives (strict objects, `unrecognized_keys`, enum/cidr/money checks). `contract.rs` has 16 unit tests covering translation of onboarding, wallets, applications, cash-outs, credential sets, POS terminals, users, commissions and token scopes.
 
-### 3.3 Uploads
+### 3.3 Uploads and attachments
 
-`merchant-back/api/upload.ts` uses Multer memory storage with `MAX_UPLOAD_BYTES`, one file and at most 32 fields. `forwardUpload()` and the dispute route call `assertAllowedUpload()`:
+`multipart.rs` implements a bounded multipart scanner (parts, header bytes, file size). `MAX_UPLOAD_BYTES` defaults to 10 MiB; the edge refuses an oversized declared length before reading, enforces the limit while scanning, validates the declared MIME against `UPLOAD_ALLOWED_MIME` (default PNG/JPEG/PDF), checks PNG/JPEG/PDF magic bytes and computes SHA-256. Raw bytes are forwarded with `x-upload-filename`, `x-upload-content-type`, `x-upload-sha256`, `x-upload-size` and base64url `x-upload-metadata`.
 
-- checks the declared MIME type against `UPLOAD_ALLOWED_MIME`;
-- checks magic bytes for PNG (`89 50 4E 47 0D 0A 1A 0A`), JPEG (`FF D8 FF`) and PDF (`25 50 44 46 2D`);
-- enforces the size cap;
-- computes SHA-256;
-- forwards raw bytes with `x-upload-filename`, `x-upload-content-type`, `x-upload-sha256`, `x-upload-size` and base64url `x-upload-metadata`.
-
-Dispute evidence is converted into a canonical JSON body (`toCoreDisputeEvidence`) rather than raw bytes. The max evidence size is defined in `merchant-back/api/contract.ts`.
+Dispute evidence and dispute attachments are forwarded as raw bytes/streams; attachment content is proxied with the streaming relay and core refuses a quarantined object.
 
 ### 3.4 Route map
 
-Portal auth is mounted under `/api/v1/merchant/auth`:
+Auth (`/api/v1/merchant/auth`): `POST /logout`, `/register`, `/verify-identity` (retired: core answers `410`), `/accept-invitation`, `/login`, `/refresh`, `/google/start`, `/google` (alias), `GET /google/callback`, `POST /google/exchange`, `/email/verify`, `/email/resend`, `/password/forgot`, `/password/reset`, `/mfa/verify`, `/mfa/resend`, `GET /me`. Google is available when `auth.google`/communication settings configure it; otherwise the public status disables it.
 
-| Method | Path |
-| :--- | :--- |
-| POST | `/register`, `/verify-identity`, `/accept-invitation`, `/login`, `/google`, `/mfa/verify` |
-| GET | `/me` |
+Onboarding: `GET|PUT /join-request`, `POST /join-request/withdraw`, `GET /kyb-revalidations`, `POST /kyb-documents` (multipart), `GET|POST /beneficial-owners`, `DELETE /beneficial-owners/:id`, `POST /submit`.
 
-Onboarding is mounted under `/api/v1/merchant/onboarding`:
-
-| Method | Path |
-| :--- | :--- |
-| GET, PUT | `/join-request` |
-| GET | `/kyb-revalidations`, `/beneficial-owners` |
-| POST | `/kyb-documents` (multipart), `/beneficial-owners`, `/submit` |
-| DELETE | `/beneficial-owners/:id` |
-
-The protected portal API is mounted under `/api/v1/merchant`:
+Portal routes (public exceptions noted):
 
 | Area | Routes |
 | :--- | :--- |
-| Wallets | `GET, POST /wallets`, `GET /wallets/:id`, `GET /wallets/:id/balance`, `GET /wallets/:id/statements`, `GET /wallets/:id/statements/:month/export` |
+| Wallets | `GET, POST /wallets`, `GET /wallets/:id`, `/:id/balance`, `/:id/statements`, `/:id/statements/:month/export` |
 | Applications | `GET, POST /applications`, `GET, PATCH /applications/:id` |
 | Links | `GET, POST /links`, `GET /links/:id`, `POST /links/:id/cancel`, `GET /links/:id/attempts` |
-| POS | `GET, POST /pos/terminals`, `GET, PATCH /pos/terminals/:id`, `POST /pos/terminals/:id/screens`, `GET /pos/screens/:screenCode/stream` (SSE) |
-| Payments | `GET /payments` |
-| Disputes | `GET /disputes`, `GET /disputes/:id`, `POST /disputes/:id/evidence` (multipart) |
-| Cash-outs | `GET, POST /cashouts` |
-| Tokens | `GET, POST /tokens`, `PUT /tokens/:id/ips`, `DELETE /tokens/:id` |
-| Credential sets | `GET, POST /credential-sets`, `GET, PUT /credential-sets/:id` |
-| Team | `GET, POST, PATCH /users`, `PATCH /users/:id` |
-| Stats | `GET /stats/overview` |
+| POS | `GET, POST /pos/terminals`, `PATCH /pos/terminals/:id`, `GET /pos/terminals/:id`, `POST /pos/terminals/:id/screens`, `GET /pos/screens/:screenCode/stream` (SSE), `POST /pos/screens/:screenCode/cancel` |
+| Payments / disputes | `GET /payments`; `GET /disputes`, `GET /disputes/:id`, `POST /disputes/:id/evidence`, `GET, POST /disputes/:id/attachments`, `GET, DELETE /disputes/:id/attachments/:attachmentId` (+ `/content`) |
+| Cash-outs / tokens | `GET, POST /cashouts`; `GET, POST /tokens`, `PUT /tokens/:id/ips`, `DELETE /tokens/:id` |
+| Credential sets / team | `GET, POST /credential-sets`, `GET, PUT /credential-sets/:id`; `GET, POST, PATCH /users`, `PATCH /users/:id` |
+| Webhooks | `GET /webhooks/event-types`, `GET, POST /webhooks/endpoints`, `PATCH /webhooks/endpoints/:id`, `POST /webhooks/endpoints/:id/rotate-secret`, `POST /webhooks/endpoints/:id/test`, `GET /webhooks/deliveries`, `POST /webhooks/deliveries/:id/redeliver`, `GET /webhooks/deliveries/:id/attempts` |
+| Reports | `GET /report-engine/catalog`, `GET /report-engine/autocomplete/:sourceKey`, `POST /report-engine/catalog/:code/execute`; Studio: specs/chrome/preview/transcript/verify/usage/template clone/needs-migration; `GET /events`, `GET /reports/bundles/:bundleId/assets/:assetKey/signed-url` |
+| Stats / sandbox | `GET /stats/overview`; `/sandbox/*` wildcard |
+| Public | `GET /external/events/schema`, `GET /external/openapi.json`, `GET /reports/assets/download` |
 
-`merchant-back/api/protected/options.ts` exports `optionsRouter` for `GET /options/:kind`, but the router is not imported by `api/protected/index.ts` and has no live mount.
+External (`/api/v1/external`):
 
-The external merchant server API is mounted under `/api/v1/external`:
+| Method | Path | Notes |
+| :--- | :--- | :--- |
+| GET | `/links/:key` | link inspection |
+| POST | `/links` | create link (idempotency key supported) |
+| POST | `/links/:key/cancel` | cancel |
+| GET | `/payments/:reference` | payment lookup |
+| POST | `/payments/:reference/refund` | refund by attempt reference (F1) |
+| GET | `/events` | merchant event feed |
+| GET | `/events/schema` | public event catalogue |
+| GET | `/openapi.json` | public OpenAPI 3.1 document |
+| GET, POST | `/webhooks/endpoints` | list/create |
+| PATCH, DELETE | `/webhooks/endpoints/:id` | update/disable |
+| POST | `/webhooks/deliveries/:id/redeliver` | redelivery |
+| GET | `/reports/catalog` | report catalogue |
+| POST | `/reports/:code/execute` | run report |
+| GET | `/reports/bundles/:bundleId/assets/:assetKey/signed-url` | signed asset link |
 
-| Method | Path |
-| :--- | :--- |
-| POST | `/links`, `/links/:key/cancel` |
-| GET | `/links/:key`, `/payments/:reference` |
+Core stamps the application/merchant scope on every external route; the edge never chooses it and a client-supplied merchant id is rejected/overwritten.
 
-### 3.5 Authentication behavior and the Google gap
+### 3.5 Sandbox Studio and plane isolation
 
-Portal auth routes are public at the edge (`requireAuth: false`) and forward to `/internal/merchant/auth/*`:
+`/api/v1/merchant/sandbox/{*rest}` is the last registered route and forwards only to `SANDBOX_CORE_BACK_URLS`:
 
-- `POST /register` validates phone/email, password, name and optional identity fields, then creates a registration.
-- `POST /verify-identity` is retired: core always answers `410 IDENTITY_VERIFICATION_RETIRED`.
-- `POST /accept-invitation` validates an invitation token and password.
-- `POST /login` validates an identifier and password.
-- `POST /google` validates a Google `idToken` shape and forwards it, but `core-back` answers `501 NOT_IMPLEMENTED` with `Google sign-in requires a configured OIDC provider` (`core-back/api/internal/merchant.ts:853`). The capability is not implemented at the core.
-- `GET /me` and `POST /mfa/verify` forward the supplied bearer/challenge state to core.
+- control calls (`/overview`, `/seed-demo`, `/seed-history`, `/reset`, `/wallets/:id/*`, `/payments/:id/*`, `/disputes/:id/resolve`, `/reconciliation/*`, `/fake-rails/*`, `/webhooks/test-ping`) map to `/internal/sandbox/merchant|admin/...`;
+- Studio resource lists/creates (`wallets`, `applications`, `links`, `payments`, `tokens`, `accounts`) use the sandbox core's `/internal/merchant/*` (same router, separate database);
+- `/mirror/*` raw-forwards to `/internal/merchant/*` for Live-parity pages, including dispute evidence (multipart), report-engine bodies (24 MB) and the POS SSE stream;
+- `pg_test_*` external tokens select the Sandbox pool; the client keeps one pool per URL set, so failover never crosses planes;
+- an unconfigured Sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`.
 
-The merchant portal session is a core-issued token. The edge never verifies its signature, expiry, revocation, MFA state or merchant status. Core verifies the signature, expiry, user status and authorities; it does not re-check MFA or a session revocation list on every call.
+### 3.6 POS stream
+
+`GET /pos/screens/:screenCode/stream` validates the screen code, requires a bearer (or accepted cookie), acquires a per-IP stream slot, opens the core stream with `POS_STREAM_TIMEOUT_MS` and disables buffering. Client disconnect aborts the upstream call and frees the slot. The stream does not accept `Last-Event-ID`; a reconnect gets the current screen state, not missed events. `POST /pos/screens/:screenCode/cancel` cancels the screen's pending attempt.
 
 ## 4. Contracts and invariants
 
-- All portal business routes require an `Authorization` header at the edge; its validity is decided by core.
-- The external API requires a `pg_live_` prefix at the edge; access-token validity, revocation and source-IP allowlist are decided by core.
-- Every forwarded path stays under `/internal/merchant`; the shared client enforces this and core re-checks `CN=merchant-back`.
+- All portal business routes require an `Authorization` header at the edge; validity is decided by core.
+- The external API requires a `pg_live_`/`pg_test_` token shape at the edge; access-token validity, revocation, scope and source-IP allowlist are decided by core.
+- Every forwarded path stays under `/internal/merchant` (or `/internal/sandbox`); core re-checks `CN=merchant-back`.
 - The edge never accepts arbitrary core paths.
-- Link creation accepts decimal-string amounts and ISO 4217 currencies; the edge does not do arithmetic and core re-validates amount, currency and fee model.
-- Checkout money semantics do not apply here: merchant link creation is an owning operation.
-- Uploaded KYB and dispute files are validated for MIME, magic bytes and size before the core call.
-- Team/user and credential-set operations are forwarded with the caller's bearer token; the core enforces merchant roles and maker-checker where applicable.
-- The POS SSE route requires a bearer header, then proxies the core stream.
-- List queries accept any positive `page` (no arbitrary upper bound) and cap `pageSize` at 200, so deep pages on large merchant datasets are forwarded rather than rejected with `400 VALIDATION_FAILED`; deep offset pages remain an offset-pagination cost (GAP-006).
+- Link creation accepts decimal-string amounts and ISO 4217 currencies; the edge does no arithmetic and core re-validates amount, currency and fee model.
+- Uploaded KYB/evidence files are validated for MIME, magic bytes and size before the core call.
+- Team/user, credential-set and token operations are forwarded with the caller's bearer token; core enforces merchant roles and maker-checker where applicable.
+- List queries accept any positive `page` (no upper bound) and cap `pageSize` at 200.
+- A public signed asset link is accepted only on its dedicated route; the regular report/asset routes remain session-scoped.
 
-## 5. Data / API / config / deployment surface
+## 5. Configuration and deployment surface
 
 ### Environment
 
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
-| `NODE_ENV` | `development` | Runtime mode. |
-| `PORT` | `4102` | Backend listener port. |
-| `BIND_HOST` | `0.0.0.0` | Bind address; deploy overrides to `127.0.0.1`. |
-| `CORE_BACK_URL` | required | First core node, absolute HTTPS. |
-| `CORE_BACK_URLS` | optional | Core pool. |
+| `NODE_ENV` | `development` | `development`/`test`/`production`. |
+| `PORT` | `4102` | Listener port. |
+| `BIND_HOST` | `0.0.0.0` | Bind address; deploy overrides to loopback. |
+| `CORE_BACK_URL` / `CORE_BACK_URLS` | required | Live core node(s), absolute HTTPS. |
+| `SANDBOX_CORE_BACK_URL(S)` | optional | Sandbox core node(s); unset = `503`. |
 | `MTLS_CLIENT_CERT_PATH`, `MTLS_CLIENT_KEY_PATH`, `MTLS_CA_CERT_PATH` | required | Edge mTLS material. |
-| `CORE_REQUEST_TIMEOUT_MS` | `30000` | Core request timeout. |
-| `TRUSTED_PROXY_CIDRS` | loopback only (`127.0.0.0/8,::1/128`) | Trusted forwarded-IP peers. |
-| `MAX_JSON_BODY_BYTES` | `2097152` | JSON limit. |
-| `MAX_UPLOAD_BYTES` | `10485760` | Multipart limit. |
-| `UPLOAD_ALLOWED_MIME` | `image/png,image/jpeg,application/pdf` | Allowed upload MIME types. |
-| `PG_LIVE_TOKEN_PREFIX` | `pg_live_` | External API bearer prefix. |
-| `AUTH_RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_WINDOW_MS` | `20`, `900000` | Auth limiter maximum and configured window (window is not used; 15 minutes is fixed). |
-| `API_RATE_LIMIT_MAX`, `API_RATE_LIMIT_WINDOW_MS` | `300`, `60000` | Portal/onboarding limiter. |
-| `EXTERNAL_RATE_LIMIT_MAX`, `EXTERNAL_RATE_LIMIT_WINDOW_MS` | `120`, `60000` | External API limiter. |
-| `POS_STREAM_TIMEOUT_MS` | `900000` | POS SSE proxy timeout. |
+| `CORE_REQUEST_TIMEOUT_MS` | `30000` | Per-attempt timeout (1 s–300 s). |
+| `CORE_TOTAL_DEADLINE_MS` | `300000` | Whole-call deadline. |
+| `CORE_MAX_RESPONSE_BYTES` | `67108864` | Buffered response cap. |
+| `TRUSTED_PROXY_CIDRS` | loopback | Trusted forwarded-IP peers. |
+| `CORS_ALLOWED_ORIGINS` | empty | Exact origin allow-list; no credentials. |
+| `MAX_JSON_BODY_BYTES` | `2097152` | JSON limit (1 KiB–10 MiB). |
+| `MAX_UPLOAD_BYTES` | `10485760` | Multipart file limit (1 KiB–25 MiB). |
+| `UPLOAD_ALLOWED_MIME` | `image/png,image/jpeg,application/pdf` | Allowed upload types. |
+| `UPLOAD_RATE_LIMIT_MAX` | `10` | Uploads per API window. |
+| `PG_LIVE_TOKEN_PREFIX` | `pg_live_` | Live external token prefix (4–32 chars). |
+| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `20` / `900000` | Auth limiter. |
+| `API_RATE_LIMIT_MAX` / `_WINDOW_MS` | `300` / `60000` | Portal/onboarding limiter. |
+| `EXTERNAL_RATE_LIMIT_MAX` / `_WINDOW_MS` | `120` / `60000` | External token limiter. |
+| `TOKEN_DEFAULT_TTL_DAYS` / `TOKEN_MAX_TTL_DAYS` / `TOKEN_MAX_SCOPES` | `90` / `365` / `20` | Token create policy. |
+| `SESSION_COOKIE_MODE` / `SESSION_COOKIE_SECURE` | `false` / `true` | Cookie mode and Secure flag. |
+| `MAX_STREAMS_PER_IP` | `5` | Concurrent SSE streams per address. |
+| `POS_STREAM_TIMEOUT_MS` | `900000` | POS stream timeout. |
 
-### Deployment surface
+The report-engine mirror body uses a 24 MB JSON budget selected by the same path regex as the TypeScript edge (`/api/v1/merchant/sandbox/mirror/report-engine(/|$)`).
 
-`deploy/lib/hostPlanner.ts` writes `BIND_HOST=127.0.0.1`, `PG_LIVE_TOKEN_PREFIX=pg_live_`, the core URL list and mTLS paths. The public merchant vhost proxies `/api/` to `127.0.0.1:4102` with `client_max_body_size` sized for KYB uploads and buffering disabled for the POS stream. The edge `.env` has no database or KMS secret.
+### Deployment
+
+The deployment path (`pgctl local up`/service install) writes `BIND_HOST=127.0.0.1`, `PG_LIVE_TOKEN_PREFIX`, both core pools, mTLS paths and the edge credential set; `pg-deploy-plan` renders the Nginx vhost and unit. The merchant vhost proxies `/api/` to the loopback port, sizes `client_max_body_size` for KYB uploads and disables buffering on the POS stream. The edge unit never receives a database URL or KMS key.
 
 ## 6. Operational usage
 
 ```bash
-cd merchant-back
-bun install
-bun run start
-bun run dev
-bun test
-bun run typecheck
+cd backend-rs
+cargo run -p merchant-edge -- config validate
+cargo run -p merchant-edge -- serve
+cargo run -p merchant-edge -- routes
+cargo test -p merchant-edge
+cargo clippy -p merchant-edge --all-targets -- -D warnings
 ```
 
-- Public reachability is through `https://merchant.<domain>/api`; the backend port must stay loopback-only.
-- For POS issues, verify the Nginx stream route disables buffering and the proxy read timeout exceeds the cashier idle window.
-- For upload failures, check `UPLOAD_ALLOWED_MIME`, magic bytes, `MAX_UPLOAD_BYTES` and the core-side upload limits.
-- For external API `401 INVALID_API_TOKEN`, the edge did not see a `pg_live_` bearer; for a core rejection, inspect the core token/IP state.
-- Google login currently returns 501 by design of the core; use password or invitation flows.
+- Public reachability is `https://merchant.<domain>/api`; the backend port stays loopback-only.
+- For POS issues, verify the Nginx stream route disables buffering and its read timeout exceeds `POS_STREAM_TIMEOUT_MS`.
+- For upload failures, check `UPLOAD_ALLOWED_MIME`, magic bytes, `MAX_UPLOAD_BYTES` and the core-side object-storage limits.
+- For external API `401`, the edge did not see a well-formed `pg_live_`/`pg_test_` token; a core rejection means invalid/revoked token or IP.
+- Google sign-in is disabled unless the communication `auth.google` settings are complete.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Two-audience routing with separate rate limits and external token prefix gate.
-- Full portal and external route surface, including multipart KYB and evidence uploads.
-- Public-to-core schema validation and canonical body mapping.
+- Two-audience routing with separate limiters, token shape checks and plane selection.
+- Full portal, onboarding, external, webhook, report and sandbox route surface.
+- Strict public schemas, canonical body translation and re-validation.
 - MIME/magic-byte/size validation and hashed raw upload forwarding.
-- mTLS pool, retries, LSN header propagation and channel confinement.
-- POS SSE proxy with buffering disabled.
+- mTLS pool, retries, trace/identity headers and channel confinement.
+- POS SSE with per-IP slots and client-disconnect abort.
+- Sandbox wildcard/mirror with fail-closed plane selection.
+- Signed report/asset download route.
 
 ### Partial
 
-- Portal authentication is only a presence check at the edge; all session and authority enforcement is in core.
-- External token validation is prefix-only at the edge.
-- Google sign-in is exposed but not implemented by core.
+- Portal authentication is a shape/audience check at the edge; all signature, expiry, status and authority enforcement is in core.
+- External token validation is a shape check; core owns the hash, revocation and allowlist.
+- POS SSE has no replay/resume.
+- Platform-wide merchant reporting policy (enabled/assets) is enforced in core, not the edge.
 
 ### Missing / deferred
 
-- Google OIDC provider integration in core.
-- Edge session revocation/MFA cache.
-- Route-level merchant role guards at the edge.
-- A live `GET /options/:kind` mount for the merchant portal.
-- SSE resume/replay or polling fallback at the edge.
+- Edge-side revocation/MFA cache (deliberately avoided).
+- Per-route merchant role guards at the edge.
+- SSE resume for POS.
 
-### Known bugs / risks
+### Known risks
 
-- `requireAuthHeader` is a no-op and should not be mistaken for a guard.
-- The auth limiter uses a hard-coded 15-minute window; `AUTH_RATE_LIMIT_WINDOW_MS` has no effect.
-- (Superseded) `resolveClientIp` now honours forwarded headers only from trusted peers, requires a single valid IP and prefers `x-real-ip` over `x-real-client-ip`; the edge always overwrites `x-real-client-ip` towards core. Historical note: `x-real-client-ip` was preferred over `x-real-ip` in `merchant-back/lib/net/index.ts`. When the backend is loopback-bound this is safe; if it is ever exposed and a direct peer is inside `TRUSTED_PROXY_CIDRS`, the peer can spoof its client IP.
-- The options router is dead code; a frontend calling `/api/v1/merchant/options/:kind` receives a 404.
-- The external prefix check is not a credential check; do not log or expose token values.
+- The edge accepts any structurally valid bearer on protected portal routes; core is the only authentication authority, so an edge-only deployment must never be exposed without core.
+- `pg_test_`/`pg_live_` prefix selection is not a credential; log redaction must remain in place.
+- The Sandbox Studio wildcard is broad; the core plane fence and database separation are the isolation boundary, not the edge process.
+- Public signed asset links are bearer-like URLs; they are rate-limited but must remain short-lived and unlogged.
 
 ## 8. Verification and tests
 
 ```bash
-cd merchant-back && bun run typecheck && bun test
+cd backend-rs
+cargo test -p merchant-edge
+cargo clippy -p merchant-edge --all-targets -- -D warnings
 ```
 
 Key suites:
 
-- `merchant-back/test/core-forwarding.test.ts`: forwarding, status relay and body handling.
-- `merchant-back/test/core-contract.test.ts`: public-to-core mappers and canonical schemas.
-- `merchant-back/test/core-internal-client.test.ts`: pool and consistency behavior.
-- `merchant-back/test/mtls-client.test.ts`: channel confinement and error mapping.
-- `merchant-back/test/merchant-kyb-and-external.test.ts`: upload validation and external API behavior.
-- `merchant-back/test/env-isolation.test.ts`: no database/KMS material at the edge.
-
-These suites do not require PostgreSQL or Redis. The Google route is expected to forward and surface core's 501; a successful Google login has no implementation to test.
+- `tests/inventory.rs`: every inventory route registered, only the documented Sandbox wildcard plus eighteen named post-inventory additions are extra, and the 125/124 counts.
+- `tests/core_forwarding.rs`: auth/onboarding translation, applications re-validation, users bulk patch, credential sets, cash-outs, POS terminals, dispute evidence, deep pagination, report engine/studio routes, webhook routes, KYB raw upload and health — all against a recording fake core.
+- `tests/security_and_sandbox.rs`: external token shapes, token-create policy, unauthenticated/malformed/oversized upload refusal, magic bytes, upload budget, website/cash-out idempotency, header spoofing, CORS, logout/cookie/CSRF, audience refusal, rate-limit headers, sandbox control/mirror/plane selection, POS stream relay and per-address stream limits.
+- `tests/mtls_handshake.rs` + `tests/client_build.rs`: real TLS 1.3 mTLS against an in-test core, CA rejection, startup material validation, Sandbox plane reporting.
+- `tests/http_server.rs`: real HTTP stack, health headers, the `NOT_FOUND` envelope and login.
+- In-file tests: `app.rs` (cookie/audience, per-address budgets, signed download routes), `contract.rs` (16), `schemas.rs`/`validate.rs` (25), `routes.rs` (11), `access_log.rs` (10), `http.rs` (9), `multipart.rs`/`limits.rs`/`config.rs`/`error.rs`/`handlers.rs`/`server.rs`/`upstream.rs` (single-digit each).
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, service boundaries.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.2, merchant API surface.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall policy.
+- `design/14-rust-port/02_contracts_reference.md`, edge contracts.
 
 ### Code paths
 
-- `merchant-back/index.ts`: app composition.
-- `merchant-back/api/index.ts`: auth, onboarding, protected and external mounts.
-- `merchant-back/api/forward.ts`: forwarding contract and stream proxy.
-- `merchant-back/api/upload.ts`: multipart validation and forwarding.
-- `merchant-back/api/protected/**`: portal routes.
-- `merchant-back/api/external/index.ts`: external token gate and routes.
-- `merchant-back/lib/coreInternalClient.ts`: shared mTLS pool.
-- `merchant-back/lib/env/index.ts`: environment contract.
-- `core-back/api/internal/merchant.ts:853`: Google 501.
+- `backend-rs/bins/merchant-edge/src/main.rs`, `lib.rs`, `server.rs` — binary, listener, readiness.
+- `backend-rs/bins/merchant-edge/src/routes.rs` — 125-route table.
+- `backend-rs/bins/merchant-edge/src/{schemas,contract,validate}.rs` — input and translation.
+- `backend-rs/bins/merchant-edge/src/{app,handlers,forward,upstream,multipart}.rs` — pipeline, forwarding, transport, uploads.
+- `backend-rs/bins/merchant-edge/src/{access_log,limits,config,error,http}.rs`.
+- `backend-rs/crates/pg-upstream/**`, `backend-rs/crates/pg-edge/**` — shared rules.
 
 ### Generated appendices
 
@@ -296,61 +301,5 @@ These suites do not require PostgreSQL or Redis. The Google route is expected to
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-- 2026-11-06: removed the arbitrary `page <= 10000` cap from `zListQuery` and the five list query schemas that duplicated it (`payments`, `links`, `cashouts`, `disputes`, wallet statements); `pageSize` stays capped at 200. Regression tests forward page 23397 on all six merchant list routes.
-
-## 11. Cross-node POS updates (2026-11-03)
-
-The core POS SSE stream now subscribes to the Redis-backed `realtime:attempt` and `realtime:pos` topics. A cashier request processed by a merchant-back/core pair on one host reaches a paired screen whose stream is held by a merchant-back node on the other host. The existing 3-second database poll remains as a fallback.
-
-## Security hardening (2026-11-05)
-
-- **Token creation.** Malformed CIDRs and ranges broader than /8 (IPv4) or /32 (IPv6) are rejected. Scopes are lowercase `resource:action`, unique, at most `TOKEN_MAX_SCOPES` (20); core restricts them further to `link:write`, `link:read`, `payment:read`. `expiresAt` must be a future ISO date within `TOKEN_MAX_TTL_DAYS` (365); default `TOKEN_DEFAULT_TTL_DAYS` (90). `pg_live_` tokens must be `pg_live_` plus 43 base64url characters.
-- **External limiter** keys on token hash plus IP.
-- **Uploads** require a bearer token and Content-Length (`411`) and are size-checked (`413`) before buffering; `UPLOAD_RATE_LIMIT_MAX` applies. Website fields accept http(s) only.
-- **Cash-out create** keeps and forwards `idempotencyKey` (body or `Idempotency-Key` header) to core.
-- **Auth** POSTs have a per-account limiter in addition to the per-IP limiter. `/verify-identity` is retired (410).
-- Redaction and `redactUrl` cover PII keys and path tokens.
-
-## Gap resolutions (2026-11-05)
-
-- **Logout and session cookie (GAP-019, RESOLVED).** `POST /api/v1/merchant/auth/logout` forwards to core `POST /internal/merchant/auth/logout` (session `jti` revocation) and clears the cookie. `SESSION_COOKIE_MODE` (default `false`) and `SESSION_COOKIE_SECURE` (default `true`) are validated in `merchant-back/lib/env`; in cookie mode the token is set as the `pg_merchant_session` HttpOnly, `SameSite=Strict` cookie (path `/api/v1/merchant`, 12 h), the body carries `sessionCookie: true`, and cookie-authenticated writes require `x-pg-csrf: 1`. The cookie is ignored when the mode is off; login/MFA are exempt from the CSRF conversion so a stale cookie cannot block sign-in. The mode is off by default.
-- **Audience and breaker (GAP-020, GAP-021).** Merchant sessions carry `aud=payment-gateway-merchant`; a session minted for another channel is refused by core (`401 SESSION_AUDIENCE_INVALID`). The upstream client uses `CORE_FAILURE_THRESHOLD = 3`.
-
-## Remediation round 2 (2026-11-08): limiters and session shape
-
-`lib/authLimiters.ts` mirrors the admin account limiters; `lib/security/sessionCookie.ts` exports `assertMerchantSessionShape`, which `api/upload.ts` applies (with the existing limiter and size cap) before any body is buffered.
-
-## 8. Merchant report proxy (2026-11-10)
-
-`merchant-back/api/protected/reportEngine.ts` is mounted at `/report-engine` and forwards:
-
-- `GET /catalog` to `/internal/merchant/report-engine/catalog`, forwarding `page`, `pageSize`, `search`, `sortKey` and `sortDirection`;
-- `GET /autocomplete/:sourceKey` to the merchant autocomplete route;
-- `POST /catalog/:code/execute` to the merchant execute route.
-
-The edge validates the catalog query shape and the public execute shape (`inputs`, `locale`, `renderMode`). Core enforces the merchant authority, audience scope, forced merchant ID and report safety. A client-supplied merchant ID is rejected by the strict edge schema and would be overwritten by core even if it reached it.
-
-
-## Dispute attachments
-
-`GET/POST /api/v1/merchant/disputes/:id/attachments`, `GET .../:attachmentId/content` and `DELETE .../:attachmentId` proxy the shared-vault evidence routes. Uploads use the raw-byte forwarder; content uses the streaming proxy. Downloads are refused by core while the object is quarantined.
-
-## v38-v39 sandbox namespace (2026-11-13)
-
-`/api/v1/merchant/sandbox/*` is a dedicated namespace forwarded only to `SANDBOX_CORE_BACK_URLS`. `/overview`, `/seed-demo`, `/seed-history`, `/reset`, `/wallets/:id/*`, `/payments/:id/*`, `/disputes/:id/resolve`, `/reconciliation/*`, `/fake-rails/*` and `/webhooks/test-ping` map to the sandbox control routes; list/create resources (`/wallets`, `/applications`, `/links`, `/payments`, `/tokens`) map to the sandbox core's `/internal/merchant/*` (same router, separate database). `/mirror/*` raw-forwards to `/internal/merchant/*` for Live-parity pages, including a dedicated multipart dispute-evidence route and the POS SSE stream. `/api/external/v1/*` accepts `pg_live_*` and `pg_test_*` and selects the Live or Sandbox pool from the prefix. The client keeps one pool per URL set, so failover cannot cross planes.
-
-## v46 merchant auth forwarding (2026-11-26)
-
-The public auth router adds `/auth/google/start`, `GET /auth/google/callback`
-(proxies the core result and redirects the browser to `redirectPath` or
-`errorPath`), `/auth/google/exchange`, `/auth/email/verify`,
-`/auth/email/resend`, `/auth/password/forgot`, `/auth/password/reset` and
-`/auth/mfa/resend`. The register body is email + password + full name; the
-legacy `/auth/google` path is an alias for the start endpoint. `/auth/me`
-continues to be public and now carries the maintenance/communication block.
-
-## Track E Evolution forwards and v2 tokens (2026-12-01)
-
-- `merchant-edge/src/routes.rs` adds 7 Evolution routes (114 total routes, tracked via `EVOLUTION_ROUTE_ADDITIONS` in `tests/inventory.rs`): `GET /api/v1/merchant/events`, `GET /api/v1/merchant/webhooks/deliveries/:id/attempts`, `GET /api/v1/merchant/reports/bundles/:bundleId/assets/:assetKey/signed-url`, `GET /api/v1/merchant/reports/assets/download`, `GET /api/v1/external/events`, `GET /api/v1/external/events/schema`, and `GET /api/v1/external/openapi.json`.
-- Token schemas accept optional `tokenVersion` (`1..=2`), and `valid_external_token` accepts both legacy v1 (`pg_<plane>_<43-base64url>`) and Evolution v2 (`pg_<plane>_<publicId>_<secret>`) bearer credentials before core HMAC verification.
+- 2026-11-03: initial canonical part (TypeScript `merchant-back`).
+- 2026-12-02: rewritten for `merchant-edge` (Rust/ntex): 125-route table, strict Rust schemas/contract, shared `pg-upstream` client, external v2 tokens, POS cancel/stream, webhook/report/Evolution/sandbox routes, real Rust tests and current gaps.

@@ -269,6 +269,12 @@ const router = createRouter({
                     meta: { sandboxMirror: true },
                 },
                 {
+                    path: "sandbox/mirror/developers/events",
+                    name: "SandboxMirrorDeveloperEvents",
+                    component: () => import("@/pages/developers/events/index"),
+                    meta: { sandboxMirror: true },
+                },
+                {
                     path: "sandbox/mirror/statements",
                     name: "SandboxMirrorStatements",
                     component: () => import("@/pages/statements/index"),

@@ -1,11 +1,11 @@
-import { computed, onMounted, ref, type PropType } from "vue";
+import { computed, onMounted, ref, watch, type PropType } from "vue";
 import { defineComponent } from "@/utils/dc";
 import { useRoute, useRouter } from "vue-router";
 import {PgAlert, PgButton, PgNavigationDrawer, PgStatusBadge} from "@pg/ui";
 import {
-    loadArticles,
     loadCards,
     loadContextMap,
+    loadGuideArticleSet,
     loadPlaybook,
     type Article,
     type Card,
@@ -16,6 +16,7 @@ import {
 import { MarkdownView } from "./MarkdownView";
 import { useContextHelp } from "./useContextHelp";
 import { resolveGuideScreenForPath } from "./resolveGuideScreen";
+import { useGuideLocale } from "./widgets/useGuideLocale";
 
 export const ContextHelpDrawer = defineComponent({
     name: "ContextHelpDrawer",
@@ -38,6 +39,7 @@ export const ContextHelpDrawer = defineComponent({
     setup(props, { emit }) {
         const route = useRoute();
         const router = useRouter();
+        const { L, isArabic } = useGuideLocale();
         const { open, routeName, closeContextHelp } = useContextHelp();
         const contextMap = ref<ContextMap | null>(null);
         const cards = ref<Card[]>([]);
@@ -100,21 +102,28 @@ export const ContextHelpDrawer = defineComponent({
         const riskStatus = (risk: Card["risk"]): string =>
             risk === "HIGH" ? "HIGH_RISK" : risk;
 
-        onMounted(async () => {
+        const load = async () => {
             try {
-                const [map, loadedCards, loadedSituations, loadedArticles] = await Promise.all([
+                const [map, loadedCards, loadedSituations, articleSet] = await Promise.all([
                     loadContextMap(),
                     loadCards(),
                     loadPlaybook(),
-                    loadArticles("en"),
+                    loadGuideArticleSet(isArabic.value),
                 ]);
                 contextMap.value = map;
                 cards.value = loadedCards;
                 situations.value = loadedSituations;
-                articles.value = loadedArticles;
+                articles.value = articleSet.articles;
             } finally {
                 loading.value = false;
             }
+        };
+
+        onMounted(() => {
+            void load();
+        });
+        watch(isArabic, () => {
+            void load();
         });
 
         const go = (name: string, params?: Record<string, string>) => {
@@ -147,36 +156,36 @@ export const ContextHelpDrawer = defineComponent({
                 width={420}
                 scrim={false}
                 class="guide-context-drawer"
-                aria-label="How this page works"
+                aria-label={L("How this page works", "كيف تعمل هذه الصفحة")}
             >
                 <div class="guide-context-drawer__header">
                     <div class="guide-context-drawer__heading">
-                        <p class="guide-context-drawer__eyebrow">Help for this screen</p>
-                        <h2>{screen.value?.screenId ?? "General"}</h2>
+                        <p class="guide-context-drawer__eyebrow">{L("Help for this screen", "مساعدة هذه الشاشة")}</p>
+                        <h2>{screen.value?.screenId ?? L("General", "عام")}</h2>
                     </div>
                     <PgButton
                         class="guide-context-drawer__close"
                         icon="mdi-close"
                         variant="text"
                         size="sm"
-                        ariaLabel="Close help"
+                        ariaLabel={L("Close help", "إغلاق المساعدة")}
                         onClick={close}
                     />
                 </div>
                 <div class="guide-context-drawer__body">
                     {loading.value ? (
-                        <p>Loading help…</p>
+                        <p>{L("Loading help…", "جارٍ تحميل المساعدة…")}</p>
                     ) : !screen.value ? (
-                        <p>No help is mapped to this screen yet. Open the full guide to search.</p>
+                        <p>{L("No help is mapped to this screen yet. Open the full guide to search.", "لا توجد مساعدة مرتبطة بهذه الشاشة بعد. افتح الدليل الكامل للبحث.")}</p>
                     ) : (
                         <>
                             <section>
-                                <h3>What this screen is for</h3>
+                                <h3>{L("What this screen is for", "الغرض من هذه الشاشة")}</h3>
                                 <p>{screen.value.summary}</p>
                             </section>
                             {screenCards.value.length > 0 ? (
                                 <section>
-                                    <h3>Before you act</h3>
+                                    <h3>{L("Before you act", "قبل أن تتصرف")}</h3>
                                     <div class="guide-context-cards">
                                         {screenCards.value.map((card) => (
                                             <details key={card.id} class="guide-context-card">
@@ -192,7 +201,7 @@ export const ContextHelpDrawer = defineComponent({
                                                     <MarkdownView source={card.body} compact disableGlossaryLinks />
                                                     {card.irreversible ? (
                                                         <PgAlert tone="danger" density="compact">
-                                                            This action cannot be undone.
+                                                            {L("This action cannot be undone.", "لا يمكن التراجع عن هذا الإجراء.")}
                                                         </PgAlert>
                                                     ) : null}
                                                 </div>
@@ -203,7 +212,7 @@ export const ContextHelpDrawer = defineComponent({
                             ) : null}
                             {screenSituations.value.length > 0 ? (
                                 <section>
-                                    <h3>Common problems</h3>
+                                    <h3>{L("Common problems", "مشكلات شائعة")}</h3>
                                     <ul class="guide-context-list">
                                         {screenSituations.value.map((situation) => (
                                             <li key={situation.id}>
@@ -221,7 +230,7 @@ export const ContextHelpDrawer = defineComponent({
                             ) : null}
                             {screenArticles.value.length > 0 ? (
                                 <section>
-                                    <h3>Learn more</h3>
+                                    <h3>{L("Learn more", "اعرف المزيد")}</h3>
                                     <ul class="guide-context-list">
                                         {screenArticles.value.map((article) => (
                                             <li key={article.id}>
@@ -242,9 +251,9 @@ export const ContextHelpDrawer = defineComponent({
                 </div>
                 <div class="guide-context-drawer__footer">
                     <button type="button" class="guide-primary-button" onClick={openFullGuide}>
-                        Open the whole guide
+                        {L("Open the whole guide", "افتح الدليل كاملاً")}
                     </button>
-                    <small>Opening help never closes or resets this form.</small>
+                    <small>{L("Opening help never closes or resets this form.", "فتح المساعدة لا يغلق هذا النموذج ولا يعيد ضبطه أبداً.")}</small>
                 </div>
             </PgNavigationDrawer>
         );

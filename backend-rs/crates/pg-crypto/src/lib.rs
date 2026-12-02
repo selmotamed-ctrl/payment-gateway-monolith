@@ -45,10 +45,14 @@ pub use pii::{
 };
 pub use redact::{looks_like_pan, redact_payload, redact_text, REDACTED_VALUE};
 pub use rsa_sign::{rsa_sha256_sign, rsa_sha256_verify, RsaError};
-pub use vault::{assert_valid_key_id, Vault, VaultError, VAULT_KEY_ID_REGEX};
+pub use vault::{
+    assert_valid_key_id, Vault, VaultError, VaultV2Settings, UNBOUND_AAD, VAULT_KEY_ID_REGEX,
+    VAULT_V2_ACTIVE_VERSIONS_ENV, VAULT_V2_BOUND_AAD_ENABLED_ENV, VAULT_V2_WRITE_ENABLED_ENV,
+};
 pub use vault_v2::{
-    VaultAadContext, VaultV2, VaultV2Header, VersionedVaultKeyRing, KEY_CLASS_GATEWAY_CREDENTIALS,
-    KEY_CLASS_PII_BLIND_INDEX, KEY_CLASS_PII_ENC, KEY_CLASS_WEBHOOK_SECRETS,
+    VaultAadContext, VaultRewrapBatch, VaultV2, VaultV2Header, VersionedVaultKeyRing,
+    ENVELOPE_PREFIX, KEY_CLASS_GATEWAY_CREDENTIALS, KEY_CLASS_PII_BLIND_INDEX, KEY_CLASS_PII_ENC,
+    KEY_CLASS_WEBHOOK_SECRETS,
 };
 pub use webhooks::{
     sign_standard_webhook, standard_webhook_secret, verify_standard_webhook, WebhookSignatureError,

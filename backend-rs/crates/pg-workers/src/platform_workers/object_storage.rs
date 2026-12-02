@@ -47,8 +47,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use pg_objstore::{
     decrypt_pgos1, gc_decision, gc_eligible_after_release, is_executable, orphan_sweep_allowed,
-    BlobStore, BucketTier, GcCandidate, GcDecision, KekKeyring, ObjectCryptoMetadata,
-    StorageNamespace, StorageObjectStatus,
+    rewrap_pgos1_dek, BlobStore, BucketTier, GcCandidate, GcDecision, KekKeyring,
+    ObjectCryptoMetadata, StorageNamespace, StorageObjectStatus,
 };
 use sqlx::{PgPool, Row};
 use tracing::{error, info, warn};
@@ -294,6 +294,50 @@ pub trait DekRewrapper: Send + Sync {
         from_version: u32,
         target_version: u32,
     ) -> Result<RewrappedDek, String>;
+}
+
+/// [`DekRewrapper`] backed by [`pg_objstore::rewrap_pgos1_dek`] and an active [`KekKeyring`].
+#[derive(Clone)]
+pub struct Pgos1DekRewrapper {
+    keyring: Arc<KekKeyring>,
+}
+
+impl Pgos1DekRewrapper {
+    #[must_use]
+    pub fn new(keyring: Arc<KekKeyring>) -> Self {
+        Self { keyring }
+    }
+}
+
+#[async_trait]
+impl DekRewrapper for Pgos1DekRewrapper {
+    fn active_version(&self) -> u32 {
+        self.keyring.active_version()
+    }
+
+    async fn rewrap_dek(
+        &self,
+        object_id: Uuid,
+        wrapped_dek: &[u8],
+        dek_nonce: &[u8],
+        from_version: u32,
+        target_version: u32,
+    ) -> Result<RewrappedDek, String> {
+        let (kek_key_version, wrapped_dek, dek_nonce) = rewrap_pgos1_dek(
+            object_id,
+            wrapped_dek,
+            dek_nonce,
+            from_version,
+            target_version,
+            &self.keyring,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(RewrappedDek {
+            kek_key_version,
+            wrapped_dek,
+            dek_nonce,
+        })
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -649,7 +693,7 @@ impl ObjectStorageMaintenanceWorker {
         decrypt_pgos1(object.id, &sealed, keyring, &metadata).map_err(|error| error.to_string())
     }
 
-    async fn av_scan_batch(&self, batch: i64) -> Result<u64, WorkerError> {
+    pub async fn av_scan_batch(&self, batch: i64) -> Result<u64, WorkerError> {
         if self.crypto_ready().is_none() {
             self.warn_once(
                 "av_scan",
@@ -1168,7 +1212,7 @@ impl ObjectStorageMaintenanceWorker {
         Ok(true)
     }
 
-    async fn rewrap_batch(&self, batch: i64) -> Result<u64, WorkerError> {
+    pub async fn rewrap_batch(&self, batch: i64) -> Result<u64, WorkerError> {
         let Some(rewrapper) = self.rewrapper.clone() else {
             self.warn_once(
                 "rewrap",

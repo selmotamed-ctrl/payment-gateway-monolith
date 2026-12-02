@@ -2,6 +2,7 @@ import { dc } from "@/utils/dc";
 import { computed, ref, watch } from "vue";
 import { useLocale } from "@/utils/vael-compat";
 import { useRoute } from "vue-router";
+import { hasOneOfAuthorities } from "@/state/user";
 import {PgButton, PgStack} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
@@ -27,30 +28,36 @@ type Wallet = {
     currency: string;
 };
 
-type Statement = {
-    walletId: string;
-    walletName: string;
-    currency: string;
-    month: string;
-    openingBalance: string;
-    closingBalance: string;
-    grossCredits: string;
-    commission: string;
-    netCredits: string;
-    adjustments: string;
-    cashouts: string;
-    snapshotHash: string;
-    lines: {
-        id: string;
-        occurredAt: string;
-        type: string;
-        description: string;
-        gross: string;
-        commission: string;
-        net: string;
-        balance: string;
-    }[];
+type StatementLine = {
+    id?: string | null;
+    occurredAt?: string | null;
+    createdAt?: string | null;
+    type?: string | null;
+    description?: string | null;
+    gross?: string | null;
+    commission?: string | null;
+    net?: string | null;
+    balance?: string | null;
 };
+
+type Statement = {
+    walletId?: string | null;
+    walletName?: string | null;
+    currency?: string | null;
+    month?: string | null;
+    openingBalance?: string | null;
+    closingBalance?: string | null;
+    grossCredits?: string | null;
+    commission?: string | null;
+    netCredits?: string | null;
+    adjustments?: string | null;
+    cashouts?: string | null;
+    snapshotHash?: string | null;
+    lines?: StatementLine[];
+};
+
+const textOrDash = (value: unknown): string =>
+    typeof value === "string" && value.trim().length > 0 ? value : "—";
 
 const monthOptions = () => {
     const months: { title: string; value: string }[] = [];
@@ -67,6 +74,7 @@ const monthOptions = () => {
 
 const StatementsPage = dc(() => {
     const { t } = useLocale();
+    const canExport = computed(() => hasOneOfAuthorities(["statements.export"]));
     const route = useRoute();
     const wallets = ref<Wallet[]>([]);
     const walletId = ref<string | null>((route.query.walletId as string) ?? null);
@@ -225,35 +233,35 @@ const StatementsPage = dc(() => {
         />
     );
 
-    const headers: TableHeader<any>[] = [
-        { key: "occurredAt", label: "Created At", value: (row) => row.occurredAt },
-        { key: "type", label: "Type", value: (row) => row.type },
-        { key: "description", label: "Description", value: (row) => row.description },
+    const headers: TableHeader<StatementLine>[] = [
+        { key: "occurredAt", label: "Created At", value: (row) => textOrDash(row.occurredAt ?? row.createdAt) },
+        { key: "type", label: "Type", value: (row) => textOrDash(row.type) },
+        { key: "description", label: "Description", value: (row) => textOrDash(row.description) },
         {
             key: "gross",
             label: "Gross",
-            Value: ({ row }: { row: Statement["lines"][number] }) => (
+            Value: ({ row }: { row: StatementLine }) => (
                 <MoneyDisplay amount={row.gross} currency={currency.value} size="sm" />
             ),
         },
         {
             key: "commission",
             label: "Commission",
-            Value: ({ row }: { row: Statement["lines"][number] }) => (
+            Value: ({ row }: { row: StatementLine }) => (
                 <MoneyDisplay amount={row.commission} currency={currency.value} size="sm" />
             ),
         },
         {
             key: "net",
             label: "Net",
-            Value: ({ row }: { row: Statement["lines"][number] }) => (
+            Value: ({ row }: { row: StatementLine }) => (
                 <MoneyDisplay amount={row.net} currency={currency.value} size="sm" colorSign />
             ),
         },
         {
             key: "balance",
             label: "Closing Balance",
-            Value: ({ row }: { row: Statement["lines"][number] }) => (
+            Value: ({ row }: { row: StatementLine }) => (
                 <MoneyDisplay amount={row.balance} currency={currency.value} size="sm" colorSign />
             ),
         },
@@ -263,9 +271,11 @@ const StatementsPage = dc(() => {
         <ScreenContainer>
             <PgStack gap="lg">
                 <PageHeader title={t("Statements")} subtitle={t("Settlement statements and downloadable reconciliation records.")}>
+                    {canExport.value && (
                         <PgButton variant="tonal" disabled={!walletId.value} onClick={() => void exportStatement()}>
                             {t("Export")}
                         </PgButton>
+                    )}
                 </PageHeader>
 
                 {error.value ? (
@@ -273,7 +283,7 @@ const StatementsPage = dc(() => {
                 ) : (
                     <>
                         {statement.value && (
-                            <SurfaceCard title={`${statement.value.walletName} · ${statement.value.month}`}>
+                            <SurfaceCard title={`${textOrDash(statement.value.walletName)} · ${textOrDash(statement.value.month)}`}>
                                 <DescriptionList items={summaryItems.value} columns={2} />
                             </SurfaceCard>
                         )}

@@ -2,8 +2,10 @@ import { ACTS_01_04 } from "./acts-01-04.ts";
 import { ACTS_05_08 } from "./acts-05-08.ts";
 import { ACTS_09_12 } from "./acts-09-12.ts";
 import { ACTS_13_16 } from "./acts-13-16.ts";
+import { ACT_17_EVOLUTION } from "./acts-17-evolution.ts";
 import {
   DATA_LAB_ACTIONS,
+  EVOLUTION_COVERAGE,
   KNOWN_BUGS,
   PORTAL_ROUTE_COVERAGE,
   RUST_DEVIATIONS,
@@ -23,8 +25,10 @@ export { ACTS_01_04 } from "./acts-01-04.ts";
 export { ACTS_05_08 } from "./acts-05-08.ts";
 export { ACTS_09_12 } from "./acts-09-12.ts";
 export { ACTS_13_16 } from "./acts-13-16.ts";
+export { ACT_17_EVOLUTION } from "./acts-17-evolution.ts";
 export {
   DATA_LAB_ACTIONS,
+  EVOLUTION_COVERAGE,
   KNOWN_BUGS,
   PORTAL_ROUTE_COVERAGE,
   RUST_DEVIATIONS,
@@ -38,6 +42,7 @@ export const STORY_ACTS: StoryAct[] = [
   ...ACTS_05_08,
   ...ACTS_09_12,
   ...ACTS_13_16,
+  ...ACT_17_EVOLUTION,
 ];
 
 export const ALL_STEPS: UatStep[] = STORY_ACTS.flatMap((act) => act.steps);
@@ -72,6 +77,7 @@ export function getCatalogSummary(): UatCatalogSummary {
     totalKnownBugs: KNOWN_BUGS.length,
     totalRustDeviations: RUST_DEVIATIONS.length,
     totalDataActions: DATA_LAB_ACTIONS.length,
+    totalEvolutionFeatures: EVOLUTION_COVERAGE.length,
     estimatedTotalMinutes,
   };
 }
@@ -86,5 +92,6 @@ export const UAT_CATALOG = {
   knownBugs: KNOWN_BUGS,
   rustDeviations: RUST_DEVIATIONS,
   dataActions: DATA_LAB_ACTIONS,
+  evolution: EVOLUTION_COVERAGE,
   summary: getCatalogSummary(),
 } as const;

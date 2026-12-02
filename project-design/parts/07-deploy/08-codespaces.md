@@ -2,9 +2,9 @@
 id: deploy.codespaces
 title: GitHub Codespaces and One-Command Local Launcher
 status: partial
-confidence: medium
-last_verified: 2026-11-26
-verified_against: efb90c8+working-tree
+confidence: high
+last_verified: 2026-12-02
+verified_against: rust-deploy-engine-pgctl+working-tree
 code:
   - .devcontainer/devcontainer.json
   - .devcontainer/docker-compose.yml
@@ -14,41 +14,50 @@ code:
   - scripts/codespaces-start.sh
   - scripts/codespaces-smoke.ts
   - scripts/deploy-localhost.sh
-  - backend-rs/bins/core-rs/src/seed/**
-  - backend-rs/bins/core-rs/src/cli/**
-  - fake-rails-front/vite.config.ts
+  - backend-rs/bins/pgctl/src/commands_local.rs
+  - backend-rs/bins/pgctl/src/pki/commands.rs
+  - backend-rs/bins/core-rs/src/migrate
+  - backend-rs/bins/core-rs/src/seed
+  - backend-rs/bins/core-rs/src/cli/admin.rs
+  - backend-rs/pgctl.dev.toml.example
   - .github/workflows/ci.yml
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md
+  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
   - scripts/codespaces-smoke.ts
+  - backend-rs/bins/pgctl/src/commands_local.rs
   - backend-rs/bins/core-rs/tests/**
   - .github/workflows/ci.yml
 gaps:
-  - The dev container itself (image build, compose services, port forwarding) has only been statically validated in CI; it was not exercised inside a real Codespace by the authors of this part (TRACKER GAP-079).
-  - Only the OTP-pull rails (Edfali, Sadad) were verified end to end through the launcher; the other seeded rails initiate but do not all settle against Fake Rails (see TRACKER GAP-080).
-  - The launcher supervises plain background processes; it is not a production process manager and does not restart a crashed service.
-  - The launcher does not run the shared object-storage daemon; object-storage operations fail closed (TRACKER GAP-083).
+  - "The dev container (image build, compose services, port forwarding) is statically validated in CI; it has not been exercised inside a real GitHub Codespace by the authors of this part (TRACKER GAP-079)."
+  - "Only the OTP-pull rails (Edfali, Sadad) were verified end to end through the launcher; the other seeded rails may still have contract drift (TRACKER GAP-080)."
+  - "The launcher supervises plain child processes through `pgctl local up`; it is not a production process manager and does not restart a crashed service."
+  - "The default `merchant-demo` profile does not start the object-storage vault; object-storage operations there fail closed. The `full` profile starts it when the document enables it (TRACKER GAP-083 narrowed)."
+  - "`scripts/codespaces-start.sh` and `scripts/deploy-localhost.sh` still pass `--unscoped` to `core-rs admin dev-users`, which the Rust CLI does not accept; `DEV_MERCHANT_UNSCOPED=true` is the implemented switch."
+  - "Docker is required for the devcontainer; the launcher itself only needs PostgreSQL 18, Rust, Bun and OpenSSL."
 ---
 
 # GitHub Codespaces and One-Command Local Launcher
 
 ## 1. Purpose and scope
 
-This part documents the **development / demonstration** environment that lets a contributor open the repository in GitHub Codespaces (or any Linux/macOS/WSL host that already has PostgreSQL 18, Bun, Node and OpenSSL) and start a working stack with **one command**:
+This part documents the **development / demonstration** environment that lets a contributor open the repository in GitHub Codespaces (or any Linux/macOS/WSL host with PostgreSQL 18, the Rust toolchain, Bun and OpenSSL) and start a working Rust stack with **one command**:
 
 ```bash
 ./scripts/codespaces-start.sh            # default profile: merchant-demo
 ```
 
-It is **not** a deployment path. Nothing is published outside the machine; production and multi-host deployment remain the job of `deploy/` (see `deploy.topology`, `deploy.pipeline`). `scripts/deploy-localhost.sh` (PM2, Arch Linux workstation) is unchanged in purpose; the launcher exists because Codespaces has no systemd, does not run PM2, and reaches every portal through *forwarded* URLs instead of loopback. It deliberately does not require root or a process manager: each service is a plain background process with a pid file and a log.
+It is not a deployment path. Nothing is published outside the machine; production and multi-host deployment remain `pgctl` (`deploy.topology`, `deploy.pipeline`). `scripts/deploy-localhost.sh` is the equivalent for a workstation (Rust binaries, `pgctl local up --profile full`, portal previews).
+
+The launcher exists because Codespaces has no systemd, reaches every portal through *forwarded* URLs and cannot run the production systemd units. It builds the Rust binaries, runs the same `core-rs`/`pgctl` commands, and supervises `pgctl local up` instead of systemd.
 
 ## 2. Design intent
 
-- **One clear command.** Idempotent: a second run reuses the database, secrets, certificates and portal builds and only starts what is not running.
-- **Nothing drops the database by default.** Seeds are individually guarded (baseline seed when the settings/gateways are missing or its completion marker is absent; dev users only when missing; Fake Rails re-pointing only when the forwarded URL or the seeder script changed). Re-pointing overwrites gateway base URLs/widgets/webhook tokens and refreshes crypto-profile secrets, so export developer-customised gateway config before changing the forwarded URL. The only command that drops data is `reset-db --yes-delete-dev-database`, which refuses `*_test` databases (including the sandbox database), and removes the matching object-storage and Fake Rails state so the next seed starts clean.
-- **No hard-coded secrets.** `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, the development password, the Fake Rails admin password, JWT secret, seeder token and control token are generated with `openssl rand` into `.local/codespaces/secrets.env` (mode 0600, git-ignored). The development password satisfies the `create-dev-users` policy (12+ characters with lowercase, uppercase and a digit). It is shown only by `./scripts/codespaces-start.sh credentials`.
-- **Security posture unchanged.** mTLS (TLS 1.3, one client common name per namespace) stays enforced between edges and cores; the launcher only generates the same local CA/certificates as `bun run generate-mtls-certs`. `core-back`, `core-sandbox`, PostgreSQL and Redis are never forwarded; every service binds to `127.0.0.1`; edges never receive `DATABASE_URL` or `KMS_MASTER_KEY`.
+- **One clear command.** Idempotent: a second run reuses the database, secrets, certificates, releases and portal builds and only starts what is not running.
+- **Nothing drops the database by default.** Seeds are individually guarded; the only destructive command is `reset-db --yes-delete-dev-database`.
+- **No hard-coded secrets.** `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, the development password, the Fake Rails admin password/JWT/seed/control tokens are generated with `openssl rand` into `.local/codespaces/secrets.env` (0600, git-ignored). The password satisfies the `core-rs admin dev-users` policy.
+- **Security posture unchanged.** mTLS (TLS 1.3, one client CN per namespace) stays enforced; core, the sandbox core, PostgreSQL and Redis are never forwarded; every service binds loopback; edges never receive `DATABASE_URL` or `KMS_MASTER_KEY`.
 
 ## 3. As-built architecture
 
@@ -56,12 +65,12 @@ It is **not** a deployment path. Nothing is published outside the machine; produ
 
 | File | Role |
 | :--- | :--- |
-| `devcontainer.json` | Compose-based container, Node 22 feature, `hostRequirements` 4 CPU / 8 GB, `forwardPorts` and labels, VS Code extensions, `postCreateCommand`. |
-| `docker-compose.yml` | `app` (workspace), `db` (`postgres:18`, named volume `pg18-data` at `/var/lib/postgresql`), `redis` (`redis:7`). `db` and `redis` publish no ports; trust authentication is therefore reachable only from `app` on the private compose network. |
-| `Dockerfile` | `devcontainers/base:ubuntu-24.04` + `postgresql-client`, `redis-tools`, `openssl`, `curl`, Bun (pinned `BUN_VERSION`, tested with 1.4.2). |
-| `post-create.sh` | Waits for PostgreSQL, creates `payment_gateway_monolith` and `payment_gateway_monolith_test`, installs all Bun workspaces except the offline `companion-app` with `--frozen-lockfile`, fails loudly if an install fails, migrates/generates the test database schema, generates the internal mTLS certificates, and copies the portals' `.env.example`. It starts nothing and seeds nothing. |
+| `devcontainer.json` | Compose-based container, Node 22 + Rust 1.100.1 features, 4 CPU / 8 GB `hostRequirements`, `forwardPorts` 5101-5104 and 4102, `postCreateCommand`. |
+| `docker-compose.yml` | `app` (workspace), `db` (`postgres:18`, named volume), `redis` (`redis:7`). `db` and `redis` publish no ports; trust auth is reachable only from `app` on the private network. |
+| `Dockerfile` | `devcontainers/base:ubuntu-24.04` + `postgresql-client`, `redis-tools`, `openssl`, `curl`, `jq`, `unzip`, Bun (pinned, tested with 1.4.2; the launcher uses the host toolchain's Bun for portals). |
+| `post-create.sh` | Waits for PostgreSQL, creates `payment_gateway_monolith`, `_test` and `_sandbox`, installs the JS workspaces with frozen lockfiles, builds `core-rs` + `pgctl`, migrates the **test** database, runs `pgctl pki dev`, copies portal `.env.example` files. It starts nothing and seeds nothing. |
 
-The compose environment sets `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATABASE_URL` and `EXHAUSTIVE_DATABASE_URL` to an isolated `payment_gateway_monolith_test` database (never the development database); `core-back/test/setup.ts` prefers `POSTGRES_TEST_DATABASE_URL` over `DATABASE_URL`, and `post-create.sh` migrates that database and generates the Prisma client before the Codespace reports ready. The launcher keeps its own `DATABASE_URL` on the development database in the same container.
+The compose environment points `POSTGRES_TEST_DATABASE_URL`, `STORAGE_TEST_DATABASE_URL` and `EXHAUSTIVE_DATABASE_URL` at the isolated test database, so a Rust test run never touches the launcher's development database.
 
 ### 3.2 Launcher (`scripts/codespaces-start.sh`)
 
@@ -69,82 +78,152 @@ Commands: `start [core|merchant-demo|full] [--rebuild]`, `stop`, `status`, `urls
 
 | Profile | Services |
 | :--- | :--- |
-| `core` | `core-back` |
-| `merchant-demo` (default) | `core-back`, `core-sandbox`, `fake-rails-back`, `merchant-back`, `checkout-back`, merchant / checkout / Fake Rails portals |
-| `full` | `merchant-demo` + `admin-back` + admin portal |
+| `core` | `core-rs` |
+| `merchant-demo` (default) | `core-rs`, `core-sandbox`, `fake-rails-rs`, `merchant-edge`, `checkout-edge`, merchant/checkout/Fake Rails portals |
+| `full` | `merchant-demo` + `admin-edge` + admin portal + the object-storage vault (and the backup daemon when `[services.backup].enabled` is true) |
 
-Start sequence: tool check → secrets → PostgreSQL 18 version gate (`server_version_num >= 180000`) → database(s) → dependencies → mTLS certificates → `prisma generate` + `migrate deploy` → guarded seeds → portal builds → services → health checks (core cores probed over mTLS with Bun, because some curl builds cannot present a PEM client key).
+Start sequence:
 
-**Ports** (schema defaults): core 4000, sandbox core 4005, admin-back 4101, merchant-back 4102, checkout-back 4103, Fake Rails 4104, portals 5101-5104.
+1. tool check, secrets (`init_secrets`), database names validated and created;
+2. `cargo build -p core-rs -p pgctl -p admin-edge -p merchant-edge -p checkout-edge -p fake-rails-rs -p object-storage-daemon-rs` when a binary is missing or `--rebuild`;
+3. PostgreSQL 18 readiness gate;
+4. `pgctl pki dev --dir .local/certs` when the core leaf is missing;
+5. `core-rs migrate deploy` on the Live and Sandbox databases (the Sandbox URL carries the plane option);
+6. guarded `core-rs seed base` on both databases, `core-rs admin dev-users` with the development password (`DEV_MERCHANT_UNSCOPED=true` for the unrestricted demo merchant), `core-rs seed fake-rails`;
+7. portal `bun install`/`bun run build` (only when `dist` is missing or `--rebuild`), then `vite preview` per portal with the proxy target;
+8. `pgctl local up --profile <profile> --config .local/codespaces/pgctl.toml` with `PGCTL_SECRETS_FILE=.local/codespaces/secrets.env`.
 
-**Portals reach their edge through the Vite preview proxy.** Production builds call a relative `/api`; `vite preview` proxies it to `VITE_API_URL` (`http://127.0.0.1:<edge port>`), so the browser only ever talks to the portal's own forwarded origin: no CORS, no cookies across origins, and edge ports need no forwarding. Vite blocks unknown `Host` headers, so each portal is started with `VITE_MY_TAILSCALE=<its forwarded host>` (the existing allowed-hosts hook); `fake-rails-front` gained the same hook.
+**Ports** (schema defaults): core 4000, sandbox core 4005, admin-back 4101, merchant-back 4102, checkout-back 4103, Fake Rails 4104, portals 5101-5104 (preview).
 
-**URLs baked at build time.** `VITE_CHECKOUT_BASE_URL` (merchant portal link generator) and `VITE_CHECKOUT_ORIGIN` (Fake Rails portal) depend on the Codespace name, so portals are rebuilt only when that URL set changes (`build.stamp`) or with `--rebuild`.
+**Portals reach their edge through the Vite preview proxy.** Production builds call a relative `/api`; `vite preview` proxies it to the edge, so the browser only talks to the portal's forwarded origin: no CORS, no cross-origin cookies, and edge ports need no forwarding. Vite blocks unknown `Host` headers, so each portal is started with its forwarded host through the existing allowed-hosts hook.
 
-**Forwarded URL derivation.** `https://${CODESPACE_NAME}-<port>.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}`; outside Codespaces `http://127.0.0.1:<port>`.
+**Forwarded URLs.** `https://${CODESPACE_NAME}-<port>.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}` inside Codespaces; `http://127.0.0.1:<port>` elsewhere.
 
-### 3.3 Why a Sandbox plane
+### 3.3 `pgctl local up`
 
-Fake Rails defaults an unlabelled transaction to `env: "SANDBOX"` and the engine's trusted-success check requires the response environment to equal the attempt's. The core now sends `x-pg-environment` (the attempt's `LIVE`/`SANDBOX`) on every Fake-Rails-targeted request; the emulator persists and echoes it in success **and inquiry** bodies, so a LIVE attempt in the local stack can also settle. The normal demo still exercises the **Sandbox plane** (`sbx_*` links), as designed in `platform.sandbox`. The `merchant-demo` and `full` profiles start a second `core-back` (`EXECUTION_PLANE=SANDBOX`, port 4005) on its own database `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise v38 stamps the database LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true` (a development deployment only) and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` unconditionally: the launcher has no shared object-storage daemon, and a plane-local sweep must never touch a vault another plane may use.
+The launcher delegates supervision to `pgctl local up` (`commands_local.rs`):
 
-### 3.4 Fake Rails wiring specific to this launcher
+- renders `/etc/pg`-style `config.env` for each planned Rust service into a private per-run state directory (`.local/pgctl` by default), resolving every `secret:<name>` through `pgctl secrets`;
+- only starts services whose `impl = "rs"` and whose planned host is loopback;
+- preflights the listeners and never kills an unknown process;
+- starts in dependency order, waits for each listener (default 60 s), records pids and logs and supervises them; on Ctrl-C, SIGTERM or SIGHUP it stops every child in reverse order;
+- trusts a pid file only when the process command line matches the recorded binary, so a recycled pid is cleaned without being signalled;
+- a second `up` for a running profile reports the running services and exits 0.
 
-- Core reaches the emulator at `http://127.0.0.1:4104` (seeded as the gateway base URL, `FAKE_RAILS_PUBLIC_BASE_URL` of the core), while the payer's browser uses the forwarded Fake Rails *portal* origin: `fake-rails-back` is started with `FAKE_RAILS_PUBLIC_BASE_URL=<forwarded 5104>` (hosted redirect pages live in the portal) and `seedFakeRails.ts` accepts `FAKE_RAILS_BROWSER_BASE_URL` for widget SDK script URLs / allowed origins.
-- `seedFakeRails.ts` now creates a demo credential manifest (`apiKey`, `token`, `username`, `password`, `secret`, `clientId`, `clientSecret`, plus every crypto profile `secretKeyRef`) on **empty** platform credential sets, values derived from the seeder token. The emulator never checks key values; entries whose key matches a crypto profile are refreshed with the derived signing/webhook secret, and mutual-TLS gateways are left empty because the manifest cannot invent a client certificate.
-- `FAKE_RAILS_CONTROL_TOKEN` is generated and shared by the sandbox core and `fake-rails-back` (required in production mode by the control plane).
-- The dev merchant is created with `DEV_MERCHANT_UNSCOPED=true` so it is not restricted to the single Live application and can use Sandbox Studio.
+`pgctl local status` prints the loopback listener table with the supervised pid state; `pgctl local smoke` fails on a down listener; `pgctl local down` stops everything it started.
+
+### 3.4 Sandbox plane
+
+Fake Rails defaults an unlabelled transaction to `env: "SANDBOX"`, and the engine's trusted-success check requires the response environment to equal the attempt's. The core sends `x-pg-environment` (the attempt's `LIVE`/`SANDBOX`) on every Fake-Rails-targeted request, and the emulator echoes it in success and inquiry bodies, so a Live attempt in the local stack can settle too.
+
+The `merchant-demo` and `full` profiles start a second `core-rs` (`EXECUTION_PLANE=SANDBOX`, port 4005) on `<DB_NAME>_sandbox`, migrated with `?options=-c app.execution_plane=SANDBOX` (otherwise the plane stamp says LIVE), and give the edges `SANDBOX_CORE_BACK_URL`. The Live core runs with `PLANE_FENCE_ALLOW_FAKE_RAILS_ON_LIVE=true` (a development-only flag) and `OBJECT_STORAGE_ORPHAN_SWEEP_ENABLED=false` unconditionally: a `merchant-demo` run has no vault, and when `full` starts one, a plane-local sweep must never touch a vault another plane may use. The demo normally exercises the Sandbox plane (`sbx_*` links).
+
+### 3.5 Fake Rails wiring
+
+- Core reaches the emulator at `http://127.0.0.1:4104` (seeded gateway base URL); the payer's browser uses the forwarded Fake Rails *portal* origin (`FAKE_RAILS_BROWSER_BASE_URL`), because hosted redirect pages live in the portal.
+- `core-rs seed fake-rails` creates the demo credential manifest on empty credential sets (API key, token, username/password, secret, client id/secret plus crypto profile refs); values derive from the seeder token. The emulator does not check key values; mutual-TLS gateways stay empty.
+- `FAKE_RAILS_CONTROL_TOKEN` is generated and shared by the Sandbox core and `fake-rails-rs` (the control plane requires it in production mode).
 
 ## 4. Contracts and invariants
 
-- The launcher refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`.
+- `scripts/deploy-localhost.sh` refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`; the Codespaces launcher is development-only by construction (loopback, generated secrets).
 - Before starting, every port in the chosen profile is checked; a foreign listener stops the run with a clear message instead of an `EADDRINUSE` crash after seeding.
-- A pid file is trusted only while the process still runs in that service's workspace directory (`/proc`, or `lsof` on macOS). A recycled pid is forgotten, never signalled.
-- Every service log is `.local/codespaces/logs/<service>.log`; pids in `.local/codespaces/pids`.
-- Changing the key material after seeding is refused: `.local/codespaces/kms.fingerprint` records the key identity, and a database with data but no matching fingerprint/key stops the launcher with instructions to restore the secrets or reset. Ambient secrets supplied in the environment are persisted into `secrets.env` so a later run cannot generate a different key.
-- `.gitattributes` forces LF for `*.sh`, `.devcontainer/**` and `project-design/**` so a Windows checkout with `core.autocrlf=true` does not break the scripts or the design generator.
+- A pid file is trusted only while the process runs in that service's workspace directory (or matches its binary), so a recycled pid is never signalled.
+- Service logs live under `.local/codespaces/logs/`; pids under `.local/codespaces/pids/`.
+- Changing key material after seeding is refused: `.local/codespaces/kms.fingerprint` records the key identity, and a database with data but no matching key stops the launcher with instructions to restore the secrets or reset.
+- `reset-db --yes-delete-dev-database` refuses `*_test` databases (including the sandbox database) and removes the matching object-storage/Fake Rails state.
+- `.gitattributes` forces LF for `*.sh`, `.devcontainer/**` and `project-design/**` so a Windows checkout does not break the scripts or the design generator.
 
 ## 5. Data / API / config / deployment surface
 
 | Variable | Used by | Meaning |
 | :--- | :--- | :--- |
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | launcher | PostgreSQL connection (compose sets `db:5432`, trust auth, `payment_gateway_monolith`). |
-| `SANDBOX_DB_NAME` | launcher | Sandbox plane database (default `<DB_NAME>_sandbox`). |
-| `CODESPACES_SECRETS_FILE` | launcher | Override of `.local/codespaces/secrets.env`. |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | launcher | PostgreSQL connection (compose: `db:5432`, trust auth). |
+| `SANDBOX_DB_NAME` | launcher | Sandbox database (default `<DB_NAME>_sandbox`). |
+| `CODESPACES_SECRETS_FILE` / `LOCAL_SECRETS_FILE` | launcher / deploy-localhost | Secret store override. |
+| `PGCTL_CONFIG` | launcher | Generated `pgctl.toml` (default `.local/codespaces/pgctl.toml`, copied from `backend-rs/pgctl.dev.toml.example`). |
+| `PGCTL_SECRETS_FILE` | `pgctl local up` | Resolves `secret:<name>`; set to the launcher's `secrets.env`. |
+| `PGCTL_LOCAL_BIN_DIR`, `PGCTL_LOCAL_STATE_DIR`, `PGCTL_LOCAL_READY_TIMEOUT_MS`, `PGCTL_LOCAL_STOP_TIMEOUT_MS` | `pgctl local` | Binary/state roots and timeouts. |
 | `REDIS_URL` | core | Optional cache/velocity store (compose sets `redis://redis:6379`). |
-| `FAKE_RAILS_BROWSER_BASE_URL` | `seedFakeRails.ts` | Browser-reachable origin for SDK script URLs; defaults to `FAKE_RAILS_PUBLIC_BASE_URL`. |
-| `DEV_MERCHANT_UNSCOPED` | `create-dev-users` | `true` leaves the dev merchant unrestricted (all applications). |
+| `FAKE_RAILS_BROWSER_BASE_URL` | `core-rs seed fake-rails` | Browser-reachable origin for SDK script URLs. |
+| `DEV_MERCHANT_UNSCOPED` | `core-rs admin dev-users` | `true` leaves the dev merchant unrestricted (all applications). |
 
-Forwarded ports (private by default): 5102 merchant portal, 5103 checkout, 5104 Fake Rails portal, 4102 merchant API (`pg_live_` / `pg_test_` tokens), 5101 admin portal (`full` only). Port visibility cannot be set from `devcontainer.json`; make a port public only from the Ports tab, and only the one you intend to demonstrate.
+Forwarded ports (private by default): 5102 merchant portal, 5103 checkout, 5104 Fake Rails portal, 4102 merchant API (`pg_live_`/`pg_test_` tokens), 5101 admin portal (`full` only). Port visibility is set from the Ports tab, not `devcontainer.json`.
 
 ## 6. Operational usage
 
 ```bash
-./scripts/codespaces-start.sh               # start
-./scripts/codespaces-start.sh smoke         # 18 real HTTP checks incl. a simulated payment, mTLS enforcement and the portal proxy
+./scripts/codespaces-start.sh               # start (merchant-demo)
+./scripts/codespaces-start.sh start full    # admin + every portal
+./scripts/codespaces-start.sh smoke         # 17 real HTTP checks incl. mTLS and a Sandbox payment
 ./scripts/codespaces-start.sh credentials   # development logins
 ./scripts/codespaces-start.sh stop
+./scripts/codespaces-start.sh reset-db --yes-delete-dev-database
 ```
+
+The smoke test (`scripts/codespaces-smoke.ts`) checks edge/daemon health, the three portal listeners, the portal→edge proxy, mTLS refusal without a client certificate, unauthenticated and invalid-token refusal, merchant login, Sandbox demo data, a `sbx_` link, the payer page with the Edfali rail, a full OTP payment reaching `SUCCEEDED`, the merchant seeing it and a wrong OTP not completing.
 
 Codespaces stop after inactivity: processes die, the PostgreSQL volume and `.local/` survive; run the start command again. Deleting the Codespace deletes both.
 
-CI (`codespaces` job) validates the shell syntax, parses `devcontainer.json`, validates the compose file, boots the `core` profile against a PostgreSQL 18 service container, proves `core-back` rejects a client without a certificate, and runs the start command a second time to prove idempotence.
+CI (`codespaces` job) validates shell syntax, parses `devcontainer.json` and the compose file, boots the `core` profile against a PostgreSQL 18 service, proves `core-rs` rejects a client without a certificate, and runs the start command twice to prove idempotence.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Dev container, launcher with three profiles, Sandbox plane wiring, guarded seeds, generated secrets, mTLS probes, smoke test, CI job.
-- Verified locally (Windows host, WSL PostgreSQL 18.6, Bun 1.4.2): fresh first start of `merchant-demo`, idempotent restart, the 17-check smoke test, an Edfali and a Sadad OTP payment settling `SUCCEEDED`.
-- Re-verified 2026-11-26 on Linux (Bun 1.4.4, PostgreSQL 18.6): fresh `merchant-demo` start, 18/18 smoke checks including the portal proxy, a **Live** Edfali payment settling `SUCCEEDED` through Fake Rails (env header), a second start with no reseed/rebuild, KMS-fingerprint refusal and port-conflict refusal.
+- Dev container, launcher with three profiles, `pgctl local up` supervision, Sandbox plane wiring, guarded seeds, generated secrets, mTLS probes, smoke test, CI job.
+- Verified on Linux (Bun 1.4.4, PostgreSQL 18.6, before the `admin dev-users --unscoped` regression): fresh `merchant-demo`, 17/17 smoke checks, a Live Edfali payment through Fake Rails, a second start with no reseed/rebuild, KMS-fingerprint refusal and port-conflict refusal.
+- `scripts/deploy-localhost.sh` performs the workstation equivalent with `pgctl local up --profile full`.
 
 ### Partial
 
 - Not exercised inside a real Codespace (no Docker on the verifying host).
-- Only OTP-pull rails settle; other rails initiate (redirect, QR, embedded) but settlement needs tester actions or hits seeded-blueprint gaps.
+- Only OTP-pull rails settle; redirect/QR/embedded rails need tester actions or hit seeded-blueprint gaps.
 
-### Known bugs / risks
+### Missing / deferred
 
-- The launcher does not start the shared object-storage daemon. Core boots with `OBJECT_STORAGE_KEK_KEYRING` (required in production mode) but every object-storage operation fails closed (`UnavailableBlobStore`); KYB uploads and report asset bundles need the real deploy stack (TRACKER GAP-083).
-- `FAKE_RAILS_BROWSER_BASE_URL` fixes the widget script origin, but the emitted Fake Rails SDK has no SRI hash and the checkout embed policy only exempts loopback HTTP. An embedded widget loaded from a forwarded HTTPS Codespace origin is therefore still rejected; OTP-pull/redirect rails are unaffected (TRACKER GAP-080).
-- Code gap: Windows Bun 1.4.2 hangs in `test/automation/audit-chain-anchor.test.ts` and intermittently segfaults in `test/storage-engine/audit-chain.test.ts`; the suites are verified on Linux (CI) only.
-- Documentation gap closed in this change: `deploy-localhost.sh` could not start core (missing `OBJECT_STORAGE_KEK_KEYRING`, plane-fence flag) and its dev password never satisfied the user policy. It now generates a compliant password, regenerates an existing policy-invalid `DEV_PASSWORD` once, and refuses to generate a new KEK when object-storage data already exists.
+- A shared object-storage vault in the default `merchant-demo` profile (the `full` profile starts it; GAP-083).
+- A crash-restart supervisor (the launcher is not systemd).
+- Real Codespace port-visibility automation.
+
+### Known risks
+
+- `merchant-demo` has no object vault, so KYB uploads, dispute evidence and report asset bundles need `full` or the real deploy stack.
+- A fresh launcher run stops at `admin dev-users` until the script's `--unscoped` flag is replaced by `DEV_MERCHANT_UNSCOPED=true` (see the gaps).
+- The Fake Rails SDK has no SRI hash and the checkout embed policy only exempts loopback HTTP, so an embedded widget from a forwarded HTTPS Codespace origin is rejected; OTP-pull/redirect rails are unaffected.
+- The generated `pgctl.toml` is a copy of `pgctl.dev.toml.example`; editing it changes only the local run, not the deployed document.
+- The launcher builds Rust binaries with the host toolchain; a missing `cargo` fails before anything starts.
+
+## 8. Verification and tests
+
+```bash
+bash -n scripts/codespaces-start.sh scripts/deploy-localhost.sh .devcontainer/post-create.sh
+./scripts/codespaces-start.sh smoke
+```
+
+CI parses the devcontainer/compose files, boots the `core` profile, runs the smoke test and the idempotence check. The launcher itself is covered by those checks and by `pgctl local` unit tests (profile parsing, env rendering, pid/binary matching, stop order).
+
+## 9. Source references
+
+### Design sections
+
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md`.
+- `design/14-rust-port/07_deploy_engine_v2.md` (local supervisor).
+
+### Code paths
+
+- `.devcontainer/{devcontainer.json,docker-compose.yml,Dockerfile,post-create.sh}`.
+- `scripts/{codespaces-start.sh,codespaces-smoke.ts,deploy-localhost.sh}`.
+- `backend-rs/bins/pgctl/src/commands_local.rs`, `bins/pgctl/src/pki/commands.rs`.
+- `backend-rs/bins/core-rs/src/{migrate/**,seed/**,cli/admin.rs}`.
+- `backend-rs/pgctl.dev.toml.example`.
+- `.github/workflows/ci.yml`.
+
+### Generated appendices
+
+- `project-design/appendices/design-source-map.md`
+
+## 10. Change history
+
+- 2026-11-26: initial canonical part (Bun/PM2 launcher).
+- 2026-12-02: rewritten for the Rust stack (`core-rs`, `pgctl pki dev`, `pgctl local up`); the launcher no longer starts Bun backends with `bun run`.

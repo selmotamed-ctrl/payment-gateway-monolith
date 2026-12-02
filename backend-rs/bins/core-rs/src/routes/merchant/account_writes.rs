@@ -977,6 +977,46 @@ fn session_merchant(
     Ok((merchant_id, scope, role))
 }
 
+fn principal_merchant(
+    principal: Option<&Principal>,
+    required: &[&str],
+) -> Result<(Uuid, Option<Vec<Uuid>>, String), ApiError> {
+    let (principal, merchant_id) = super::require_merchant_principal(principal)?;
+    assert_merchant_authority(principal, required)?;
+    let scope = application_scope(principal);
+    let role = principal.role.clone().unwrap_or_default();
+    Ok((merchant_id, scope, role))
+}
+
+async fn validate_app_scope_ids(
+    pool: &sqlx::PgPool,
+    merchant_id: Uuid,
+    actor_scope: Option<&[Uuid]>,
+    requested: &[Uuid],
+) -> Result<(), ApiError> {
+    if requested.is_empty() {
+        return Ok(());
+    }
+    if let Some(scope) = actor_scope {
+        if !requested.iter().all(|id| scope.contains(id)) {
+            return Err(ApiError::new(403, "APP_SCOPE_VIOLATION", APP_SCOPE_MESSAGE));
+        }
+    }
+    let found: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM applications WHERE merchant_id = $1 AND id = ANY($2::uuid[])",
+    )
+    .bind(merchant_id)
+    .bind(requested)
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)?;
+    let unique: std::collections::BTreeSet<Uuid> = requested.iter().copied().collect();
+    if found != i64::try_from(unique.len()).unwrap_or(i64::MAX) {
+        return Err(application_not_found());
+    }
+    Ok(())
+}
+
 fn principal_user(principal: &Principal) -> Option<Uuid> {
     principal
         .user_id
@@ -1113,7 +1153,7 @@ struct TokenCreateBody {
     allowed_cidrs: Option<Vec<String>>,
     application_id: Option<String>,
     expires_at: Option<DateTime<Utc>>,
-    token_version: i16,
+    token_version: Option<i16>,
 }
 
 fn parse_token_create_body(body: Option<&Value>) -> Result<TokenCreateBody, ApiError> {
@@ -1174,13 +1214,13 @@ fn parse_token_create_body(body: Option<&Value>) -> Result<TokenCreateBody, ApiE
         }
     });
     let token_version = match map.get("tokenVersion") {
-        None | Some(Value::Null) => 1_i16,
+        None | Some(Value::Null) => None,
         Some(value) => match value.as_i64() {
-            Some(1) => 1_i16,
-            Some(2) => 2_i16,
+            Some(1) => Some(1_i16),
+            Some(2) => Some(2_i16),
             _ => {
                 issues.at(&["tokenVersion"], "custom", "tokenVersion must be 1 or 2");
-                1_i16
+                Some(1_i16)
             }
         },
     };
@@ -1238,10 +1278,21 @@ pub fn create_token<'a>(
                 "event:read" | "payment:write" | "webhook:manage" | "report:read"
             )
         });
-        let effective_version = if body.token_version == 2 || has_v2_only_scope {
+        let default_v2 = sqlx::query_scalar::<_, bool>(
+            "SELECT enabled FROM feature_flags WHERE key = 'api_tokens_v2_default' LIMIT 1",
+        )
+        .fetch_optional(&state.pools.main)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+        let effective_version = if has_v2_only_scope
+            || body.token_version == Some(2)
+            || (body.token_version.is_none() && default_v2)
+        {
             2_i16
         } else {
-            1_i16
+            body.token_version.unwrap_or(1_i16)
         };
         let merchant_principal = principal.as_merchant_principal();
         if effective_version == 2 {
@@ -2756,6 +2807,30 @@ struct UserCreateBody {
     password: String,
     role: String,
     authorities: Vec<String>,
+    app_scope_ids: Option<Vec<Uuid>>,
+}
+
+fn parse_uuid_list_field(
+    map: &Map<String, Value>,
+    key: &str,
+    issues: &mut Issues,
+) -> Option<Vec<Uuid>> {
+    let items = string_list(map, key, None, Some(100), Some(32), Some(40), issues)?;
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        match Uuid::parse_str(item.trim()) {
+            Ok(id) => {
+                if !parsed.contains(&id) {
+                    parsed.push(id);
+                }
+            }
+            Err(_) => {
+                issues.at(&[key], "invalid_string", "Invalid application uuid");
+                return None;
+            }
+        }
+    }
+    Some(parsed)
 }
 
 fn parse_user_create_body(body: Option<&Value>) -> Result<UserCreateBody, ApiError> {
@@ -2765,7 +2840,14 @@ fn parse_user_create_body(body: Option<&Value>) -> Result<UserCreateBody, ApiErr
     };
     reject_unknown(
         map,
-        &["email", "phone", "password", "role", "authoritiesMap"],
+        &[
+            "email",
+            "phone",
+            "password",
+            "role",
+            "authoritiesMap",
+            "appScopeIds",
+        ],
         &mut issues,
     );
     let email = required_string(map, "email", &mut issues).filter(|value| {
@@ -2799,17 +2881,24 @@ fn parse_user_create_body(body: Option<&Value>) -> Result<UserCreateBody, ApiErr
             &mut issues,
         ),
     };
+    let app_scope_ids = match map.get("appScopeIds") {
+        None => Some(None),
+        Some(_) => parse_uuid_list_field(map, "appScopeIds", &mut issues).map(Some),
+    };
     if !issues.items.is_empty() {
         return Err(issues.into_error());
     }
-    match (email, password, role, authorities) {
-        (Some(email), Some(password), Some(role), Some(authorities)) => Ok(UserCreateBody {
-            email,
-            phone,
-            password,
-            role,
-            authorities,
-        }),
+    match (email, password, role, authorities, app_scope_ids) {
+        (Some(email), Some(password), Some(role), Some(authorities), Some(app_scope_ids)) => {
+            Ok(UserCreateBody {
+                email,
+                phone,
+                password,
+                role,
+                authorities,
+                app_scope_ids,
+            })
+        }
         _ => Err(issues.into_error()),
     }
 }
@@ -2820,6 +2909,7 @@ struct UserPatchBody {
     authorities: Option<Vec<String>>,
     role: Option<String>,
     status: Option<String>,
+    app_scope_ids: Option<Vec<Uuid>>,
 }
 
 fn parse_user_patch_body(
@@ -2830,7 +2920,7 @@ fn parse_user_patch_body(
     let Some(map) = object_field(body, &mut issues) else {
         return Err(issues.into_error());
     };
-    let mut allowed = vec!["authoritiesMap", "role", "status"];
+    let mut allowed = vec!["authoritiesMap", "role", "status", "appScopeIds"];
     if with_id {
         allowed.push("id");
     }
@@ -2876,16 +2966,21 @@ fn parse_user_patch_body(
         )
         .map(Some),
     };
+    let app_scope_ids = match map.get("appScopeIds") {
+        None => Some(None),
+        Some(_) => parse_uuid_list_field(map, "appScopeIds", &mut issues).map(Some),
+    };
     if !issues.items.is_empty() {
         return Err(issues.into_error());
     }
-    match (authorities, role, status) {
-        (Some(authorities), Some(role), Some(status)) => Ok((
+    match (authorities, role, status, app_scope_ids) {
+        (Some(authorities), Some(role), Some(status), Some(app_scope_ids)) => Ok((
             id,
             UserPatchBody {
                 authorities,
                 role,
                 status,
+                app_scope_ids,
             },
         )),
         _ => Err(issues.into_error()),
@@ -2973,6 +3068,26 @@ pub fn create_user<'a>(
             Ok(hash) => hash,
             Err(error) => return error_response(request, error),
         };
+        let effective_scope = match body.app_scope_ids.as_ref() {
+            Some(requested) => {
+                if let Err(error) = validate_app_scope_ids(
+                    &state.pools.main,
+                    merchant_id,
+                    creator_scope.as_deref(),
+                    requested,
+                )
+                .await
+                {
+                    return error_response(request, error);
+                }
+                if requested.is_empty() {
+                    creator_scope.clone()
+                } else {
+                    Some(requested.clone())
+                }
+            }
+            None => creator_scope.clone(),
+        };
         let phone = body.phone.as_deref().map(normalize_phone);
         let user_id = pg_types::new_v7();
         let now = Utc::now().naive_utc();
@@ -3003,7 +3118,7 @@ pub fn create_user<'a>(
                 .map(Value::String)
                 .collect(),
         ))
-        .bind(creator_scope.as_ref().map(|scope| {
+        .bind(effective_scope.as_ref().map(|scope| {
             Value::Array(
                 scope
                     .iter()
@@ -3030,7 +3145,7 @@ pub fn create_user<'a>(
             ),
         );
         after.insert("status".to_owned(), Value::String("INVITED".to_owned()));
-        if let Some(scope) = &creator_scope {
+        if let Some(scope) = &effective_scope {
             after.insert(
                 "appScopeIds".to_owned(),
                 Value::Array(
@@ -3227,6 +3342,14 @@ async fn apply_user_patch(
         }
     }
 
+    if let Some(requested_scope) = &patch.app_scope_ids {
+        if let Err(error) =
+            validate_app_scope_ids(&state.pools.main, merchant_id, scope, requested_scope).await
+        {
+            return error_response(request, error);
+        }
+    }
+
     let now = Utc::now().naive_utc();
     let next_role = patch.role.clone().unwrap_or_else(|| previous_role.clone());
     let next_status = patch
@@ -3238,6 +3361,10 @@ async fn apply_user_patch(
         .as_ref()
         .map(|values| Value::Array(values.iter().cloned().map(Value::String).collect()))
         .unwrap_or_else(|| previous_authorities.clone());
+    let next_app_scope = match &patch.app_scope_ids {
+        Some(ids) => Value::Array(ids.iter().map(|id| Value::String(id.to_string())).collect()),
+        None => user_scope.clone(),
+    };
 
     let mut tx = match state.pools.main.begin().await {
         Ok(tx) => tx,
@@ -3245,12 +3372,13 @@ async fn apply_user_patch(
     };
     if let Err(error) = sqlx::query(
         "UPDATE users SET role = $2::\"UserRole\", status = $3::\"UserStatus\", \
-                authorities_map = $4::jsonb, updated_at = $5 WHERE id = $1",
+                authorities_map = $4::jsonb, app_scope_ids = $5::jsonb, updated_at = $6 WHERE id = $1",
     )
     .bind(user_id)
     .bind(next_role.as_str())
     .bind(next_status.as_str())
     .bind(next_authorities.clone())
+    .bind(next_app_scope.clone())
     .bind(now)
     .execute(&mut *tx)
     .await
@@ -3270,11 +3398,13 @@ async fn apply_user_patch(
             "role": previous_role,
             "status": previous_status,
             "authoritiesMap": previous_authorities,
+            "appScopeIds": user_scope,
         }),
         json!({
             "role": next_role.clone(),
             "status": next_status.clone(),
             "authoritiesMap": next_authorities,
+            "appScopeIds": next_app_scope,
         }),
     )
     .await
@@ -3959,8 +4089,32 @@ pub fn create_webhook_endpoint<'a>(
     principal: Option<&'a Principal>,
     payload: Payload,
 ) -> HandlerFuture<'a> {
+    create_webhook_endpoint_impl(state, request, principal, payload, false)
+}
+
+pub(crate) fn create_webhook_endpoint_for_principal<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    create_webhook_endpoint_impl(state, request, principal, payload, true)
+}
+
+fn create_webhook_endpoint_impl<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+    allow_api_token: bool,
+) -> HandlerFuture<'a> {
     Box::pin(async move {
-        let (merchant_id, scope, _) = match session_merchant(principal, &["application:manage"]) {
+        let auth = if allow_api_token {
+            principal_merchant(principal, &["application:manage", "webhook:manage"])
+        } else {
+            session_merchant(principal, &["application:manage", "webhook:manage"])
+        };
+        let (merchant_id, scope, _) = match auth {
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
@@ -4101,8 +4255,34 @@ pub fn update_webhook_endpoint<'a>(
     principal: Option<&'a Principal>,
     payload: Payload,
 ) -> HandlerFuture<'a> {
+    update_webhook_endpoint_impl(state, request, principal, payload, false)
+}
+
+/// `PATCH /internal/merchant/external/webhooks/endpoints/:id`: the same update for a session or
+/// an API token holding `webhook:manage`/`application:manage` (token application scope applies).
+pub(crate) fn update_webhook_endpoint_for_principal<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    update_webhook_endpoint_impl(state, request, principal, payload, true)
+}
+
+fn update_webhook_endpoint_impl<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+    allow_api_token: bool,
+) -> HandlerFuture<'a> {
     Box::pin(async move {
-        let (merchant_id, scope, _) = match session_merchant(principal, &["application:manage"]) {
+        let auth = if allow_api_token {
+            principal_merchant(principal, &["application:manage", "webhook:manage"])
+        } else {
+            session_merchant(principal, &["application:manage"])
+        };
+        let (merchant_id, scope, _) = match auth {
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
@@ -4116,7 +4296,8 @@ pub fn update_webhook_endpoint<'a>(
                 ),
             );
         };
-        let endpoint_id = match uuid_param(request, 5) {
+        let id_index = if allow_api_token { 6 } else { 5 };
+        let endpoint_id = match uuid_param(request, id_index) {
             Ok(id) => id,
             Err(error) => return error_response(request, error),
         };
@@ -4470,10 +4651,43 @@ pub fn redeliver_webhook<'a>(
     state: &'a AppState,
     request: &'a HttpRequest,
     principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    redeliver_webhook_impl(state, request, principal, payload, 5, false)
+}
+
+pub(crate) fn redeliver_webhook_for_principal<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+    delivery_segment_idx: usize,
+) -> HandlerFuture<'a> {
+    redeliver_webhook_impl(
+        state,
+        request,
+        principal,
+        payload,
+        delivery_segment_idx,
+        true,
+    )
+}
+
+fn redeliver_webhook_impl<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
     _payload: Payload,
+    delivery_segment_idx: usize,
+    allow_api_token: bool,
 ) -> HandlerFuture<'a> {
     Box::pin(async move {
-        let (merchant_id, scope, _) = match session_merchant(principal, &["application:manage"]) {
+        let auth = if allow_api_token {
+            principal_merchant(principal, &["application:manage", "webhook:manage"])
+        } else {
+            session_merchant(principal, &["application:manage", "webhook:manage"])
+        };
+        let (merchant_id, scope, _) = match auth {
             Ok(value) => value,
             Err(error) => return error_response(request, error),
         };
@@ -4487,7 +4701,7 @@ pub fn redeliver_webhook<'a>(
                 ),
             );
         };
-        let delivery_id = match uuid_param(request, 5) {
+        let delivery_id = match uuid_param(request, delivery_segment_idx) {
             Ok(id) => id,
             Err(error) => return error_response(request, error),
         };

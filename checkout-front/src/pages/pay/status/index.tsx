@@ -1,0 +1,171 @@
+import { dc } from "@/utils/dc";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useLocale } from "@/utils/vael-compat";
+import { useRoute } from "vue-router";
+import {PgAlert, PgButton, PgSpinner} from "@pg/ui";
+import CheckoutLayout from "@/layouts/checkout";
+import {MonoRef, StatusBadge, SurfaceCard} from "@pg/ui";
+import { api } from "@/state/api";
+import { extractApiError } from "@/utils/errors/extractor";
+import { errorKeyForCode } from "@/utils/security/errorMessages";
+
+type ReturnedStatus = {
+    attemptId: string;
+    reference: string;
+    status: string;
+    redirect?: string;
+};
+
+/** Refunded/disputed attempts are settled for the hosted-return leg too. */
+const SETTLED_STATUSES = new Set([
+    "SUCCEEDED",
+    "FAILED",
+    "EXPIRED",
+    "CANCELLED",
+    "BLOCKED",
+    "REFUNDED",
+    "PARTIALLY_REFUNDED",
+    "DISPUTED",
+]);
+
+const POLL_INTERVAL_MS = 6_000;
+const MAX_POLLS = 15;
+
+/**
+ * The hosted-return landing page (`CHECKOUT_FRONT_STATUS_PATH`, default
+ * `/pay/status`). The checkout edge redirects the payer here with
+ * `?attempt_token=<reference>[&reference=<reference>]`; the public return
+ * endpoint performs the cooldown-guarded provider inquiry.
+ */
+const PayStatusPage = dc(() => {
+    const { t } = useLocale();
+    const route = useRoute();
+
+    const loading = ref(true);
+    const error = ref<string | null>(null);
+    const snapshot = ref<ReturnedStatus | null>(null);
+    let timer: number | null = null;
+    let polls = 0;
+
+    const attemptToken = computed(() =>
+        String(route.query.attempt_token ?? route.query.attemptToken ?? route.query.reference ?? ""),
+    );
+    const reference = computed(() => snapshot.value?.reference ?? String(route.query.reference ?? ""));
+    const settled = computed(() => Boolean(snapshot.value && SETTLED_STATUSES.has(snapshot.value.status)));
+
+    const cancelTimer = () => {
+        if (timer !== null) {
+            window.clearTimeout(timer);
+            timer = null;
+        }
+    };
+
+    const scheduleNext = () => {
+        cancelTimer();
+        if (!snapshot.value || settled.value || polls >= MAX_POLLS) {
+            return;
+        }
+        polls += 1;
+        timer = window.setTimeout(() => void load(true), POLL_INTERVAL_MS);
+    };
+
+    const load = async (silent = false) => {
+        cancelTimer();
+        if (!silent) {
+            loading.value = true;
+            error.value = null;
+            polls = 0;
+        }
+        if (!attemptToken.value) {
+            loading.value = false;
+            error.value = t("The return link is incomplete");
+            return;
+        }
+        try {
+            const response = await api.get(`v1/return/${encodeURIComponent(attemptToken.value)}`);
+            snapshot.value = (response.data?.data ?? response.data) as ReturnedStatus;
+            error.value = null;
+        } catch (e) {
+            const extracted = extractApiError(e);
+            error.value =
+                extracted?.status === 404
+                    ? t("This Payment Link Is No Longer Available")
+                    : t(errorKeyForCode(extracted?.code, extracted?.status));
+        } finally {
+            loading.value = false;
+            scheduleNext();
+        }
+    };
+
+    onMounted(() => {
+        void load();
+    });
+
+    onBeforeUnmount(cancelTimer);
+
+    const outcomeTitle = computed(() => {
+        const status = snapshot.value?.status;
+        if (status === "SUCCEEDED") return t("Payment Complete");
+        if (status === "EXPIRED") return t("Payment Expired");
+        if (status === "CANCELLED") return t("Payment Cancelled");
+        if (status === "FAILED" || status === "BLOCKED") return t("Payment Failed");
+        return t("Your payment is still being processed");
+    });
+
+    return () => (
+        <CheckoutLayout title={t("Returning from the payment provider")}>
+            <SurfaceCard style={{ width: "100%", maxWidth: "560px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "16px", alignItems: "center", minWidth: 0 }}>
+                    {loading.value ? (
+                        <PgSpinner indeterminate size={42} color="primary" />
+                    ) : error.value ? (
+                        <>
+                            <PgAlert tone="danger" density="compact">
+                                {error.value}
+                            </PgAlert>
+                            <PgButton variant="tonal" onClick={() => void load()}>
+                                {t("Try again")}
+                            </PgButton>
+                        </>
+                    ) : snapshot.value ? (
+                        <>
+                            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
+                                <span style={{ fontSize: "18px", fontWeight: 600, textAlign: "center" }}>
+                                    {outcomeTitle.value}
+                                </span>
+                                <StatusBadge status={snapshot.value.status} />
+                            </div>
+                            {reference.value && (
+                                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px" }}>
+                                    <span style={{ fontSize: "12px", color: "var(--pg-ink-muted)" }}>
+                                        {t("Payment Reference")}
+                                    </span>
+                                    <div style={{ maxWidth: "100%", overflowX: "auto" }}>
+                                        <MonoRef value={reference.value} />
+                                    </div>
+                                </div>
+                            )}
+                            {settled.value && (
+                                <span
+                                    style={{
+                                        fontSize: "13px",
+                                        color: "var(--pg-ink-muted)",
+                                        textAlign: "center",
+                                        maxWidth: "42ch",
+                                    }}
+                                >
+                                    {t("You can close this page and return to the merchant.")}
+                                </span>
+                            )}
+                            <PgButton variant="tonal" onClick={() => void load()}>
+                                {t("Check status now")}
+                            </PgButton>
+                        </>
+                    ) : null}
+                </div>
+            </SurfaceCard>
+        </CheckoutLayout>
+    );
+});
+
+export default PayStatusPage;

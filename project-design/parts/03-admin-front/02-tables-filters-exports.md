@@ -3,302 +3,226 @@ id: admin-ui.tables
 title: Tables Filters and Exports
 status: partial
 confidence: high
-last_verified: 2026-11-23
-verified_against: 53afea5+working-tree
+last_verified: 2026-12-02
+verified_against: system-finalization-f1-f5+working-tree
 code:
-  - admin-front/src/tables/**
-  - admin-front/src/utils/xlsx/**
+  - packages/ui/src/data/table/**
   - packages/ui/src/data/PgSummaryExportCard.tsx
   - packages/ui/src/data/PgFormChecklist.tsx
-  - admin-front/src/constants/env/index.ts
-  - admin-front/src/pages/**
+  - admin-front/src/tables/**
   - admin-front/src/tables/registry/**
+  - admin-front/src/utils/xlsx/**
+  - admin-front/src/constants/env/index.ts
+  - admin-front/src/constants/urlsMap/index.ts
+  - admin-front/src/pages/**
 design_sources:
   - design/90-archive/superseded-ui/portal_ui_abstraction_and_modern_fintech_redesign.md
   - design/06-ui/portal_ui_abstraction_and_modern_fintech_redesign_2.md
   - design/06-ui/portal_ui_implementation_plan.md
+  - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
+  - packages/ui/test/governanceAudit.test.ts
+  - packages/ui/test/table-page-swap.test.tsx
   - tests/e2e/admin/table-and-padding-geometry.spec.ts
   - tests/e2e/admin/table-row-context-menu.spec.ts
-  - tests/e2e/admin/create.spec.ts
-  - packages/ui/test/governanceAudit.test.ts
+  - tests/e2e/admin/ui-polish.spec.ts
+  - tests/e2e/admin/jobs-outbox.spec.ts
+  - tests/unit/report-ui-styles.test.ts
+  - tests/unit/system-finalization.test.ts
 gaps:
-  - DataTable "server" mode fetches the first 200 rows with page=1 and pageSize=200, then paginates in the browser; it is not true server-side pagination for larger result sets.
+  - DataTable "server" mode fetches the first 200 rows (page=1, pageSize=200) and paginates locally; it is not true server-side pagination for larger sets.
   - ApiTable and DataTable XLSX export only the currently rendered page, not the full filtered result set.
-  - ApiTable does not persist search, filter or sort state across navigation; only DataTable server mode persists session state.
-  - Filter state is split between page-owned values and table-owned values, so pages that implement custom filter surfaces can drift from registry definitions.
+  - ApiTable does not persist search/filter/sort across navigation; only DataTable server mode persists session state.
+  - Filter state is split between page-owned values and registry definitions, so custom filter surfaces can drift.
 ---
 
 # Tables Filters and Exports
 
 ## 1. Purpose and scope
 
-The table primitives (`Table`, `TableFilters`, `TableRowActions`, `HeaderFooter`, `ApiTable`, filter types, status tone and the table CSS) live in `packages/ui/src/data/table/**` and are shared by every portal. This part owns the admin table layer built on them: `DataTable`, `tableRegistry`, `referenceOptions`, the admin XLSX/export and summary-export cards, and the runtime checklist flags that gate export/action checklists.
+The table primitives (`PgTable`, `PgApiTable`, `PgTableFilters`, `PgTableRowActions`, `PgTableHeader`, `PgTableFooter`, filter types, status tone and table CSS) live in `packages/ui/src/data/table/**` and are shared by every portal. This part owns the admin layer built on them: `DataTable`, `tableRegistry`, `referenceOptions`, the XLSX pipeline, summary-export cards and the runtime checklist flags.
 
-It does not own the business meaning of each column or the backend list endpoints. Those belong to the page and API parts. It also does not claim that every portal uses the same table features: merchant and Fake Rails reuse the shared primitives on their own registry-like pages, while checkout uses only a minimal subset.
+It does not own column business meaning or the backend list endpoints. Merchant and Fake Rails reuse the shared primitives on their own pages; checkout uses only a minimal subset.
 
-## 2. Design intent (extracted and synthesized from ./design)
+## 2. Design intent
 
-The v2 design intends tables to look operational rather than decorative:
-
-1. **Compact single-line rows.** Approximately 40 px tall, 16 px horizontal cell padding, 20 px on first/last cells, text truncation around 240 px, no wrapped action stacks.
-2. **No semantic row paint.** Status is expressed by `StatusBadge` pills and small dots, not full-row rainbow tints.
-3. **One action hierarchy.** A single 26 px primary action plus a 26 px overflow menu. Action columns must not stack multiple `VBtn` elements.
-4. **Collapsible filters.** Filters live in a padded surface under the toolbar, with an active-filter count and removable chips, rather than in an always-open gradient box.
-5. **Stable chrome.** Toolbar, filters, table card, and footer use explicit padding tokens and the `.pg-table-card` class.
-6. **Predictable exports.** Every spreadsheet export goes through the shared XLSX pipeline, with translated headers, styled header rows, frozen header row, widths, and a stable title.
-7. **Human checklist before risky exports.** Summary/export cards can require checklist items; deploy flags can hide checklists without changing behavior.
-8. **Actions are always reachable.** The action column is sticky to the inline end, so the visible primary action and the overflow trigger never require horizontal scrolling. A row-level context menu offers the same actions at the pointer (right-click) and from the keyboard (`Shift+F10`); the menu lists the primary action first, then the overflow items. The sticky trigger remains the touch path and the accessible baseline; links and form fields keep their native context menu.
+1. **Compact single-line rows.** 48 px rows with 16 px cell padding and truncation; no wrapped action stacks.
+2. **No semantic row paint.** Status is a `PgStatusBadge` pill or dot, never a full-row tint.
+3. **One action hierarchy.** One primary action plus an overflow menu, with the same menu on right-click and `Shift+F10`.
+4. **Collapsible filters.** A padded surface under the toolbar with an active-filter count and removable chips.
+5. **Stable chrome.** Toolbar, filters, table card and footer share the layout tokens; the table card is flat.
+6. **Predictable exports.** Every spreadsheet export uses the shared XLSX pipeline with translated headers, a styled frozen header row and stable widths.
+7. **Human checklist before risky exports.** Summary/export cards can require checklist items; a deploy flag can hide the checklist without changing behavior.
+8. **Actions are always reachable.** The action column is sticky to the inline end; the visible overflow trigger is the touch/accessible baseline.
 
 ## 3. As-built architecture
-
-- The shared `MonitorTable` used by Jobs & Outbox declares every prop it reads in its `dc(...)` call (`title`, `url`, `listKey`, `headers`, `filters`, `initialFilters`, `refreshSignal`, `rowColor`, `searchable`) and uses `props.filters ?? []` before `buildFilterQuery`; a missing props declaration previously made `filters` undefined and crashed the page with `undefined.reduce`. The contract is pinned by `admin-front/src/pages/system/jobs-outbox/components/__tests__/MonitorTable.test.ts` and `tests/e2e/admin/jobs-outbox.spec.ts`.
 
 ### 3.1 Components
 
 | Component | File | Responsibility |
 | :--- | :--- | :--- |
-| `ApiTable` / `PgApiTable` | `packages/ui/src/data/table/PgApiTable.tsx` | Page-driven server fetch. The parent supplies `onRefresh`, data/total extractors, headers and optional filters. Supports local search suppression, refresh hooks, and XLSX export of the rendered page. |
-| `DataTable` | `admin-front/src/tables/DataTable.tsx` | Either local data mode or "server" mode driven by a `server` prop or `tableRegistry[route.name]`. Server mode fetches one page of up to 200 rows and paginates locally. Persists server search/filter/sort state in `sessionStorage`. |
-| `Table` / `PgTable` | `packages/ui/src/data/table/Table.tsx` | Renders the table, compact row styling, selection, column filters, row tone, and cell rendering. |
-| `TableFilters` | `packages/ui/src/data/table/TableFilters.tsx` | Renders filter controls by type, active chips, summary text, a mobile/desktop surface, and an injection key so the toolbar can toggle filters. |
-| `TableRowActions` | `packages/ui/src/data/table/TableRowActions.tsx` | One optional primary action plus a right-aligned overflow menu. Supports danger/disabled/hidden items and dividers. It also binds the row context menu (`contextmenu` + `Shift+F10`), shares the menu panel with the overflow trigger, and owns the one-open-menu coordinator. |
-| `HeaderFooter` | `packages/ui/src/data/table/HeaderFooter.tsx` | Desktop/mobile toolbar and pagination, search, refresh, filter trigger, record count, XLSX button, and `useTableXlsx`. |
-| `tableRegistry` | `admin-front/src/tables/tableRegistry.ts` | Maps a route name to a URL, list key, filters, default sort, optional storage key, params, and row mapper. |
-| `filters` | `packages/ui/src/data/table/filters.ts` | Filter union type, active-state detection, query mapping, and server config type. |
+| `PgApiTable` (`ApiTable` alias) | `packages/ui/src/data/table/PgApiTable.tsx` | Page-driven server fetch with parent data/total extractors, optional filters, refresh and page-only XLSX export. |
+| `DataTable` | `admin-front/src/tables/DataTable.tsx` | Local data or "server" mode from a `server` prop or `tableRegistry[route.name]`; persists state; paginates the fetched page locally. |
+| `PgTable` (`Table` alias) | `packages/ui/src/data/table/Table.tsx` | Renders rows, selection, column filters, tone and cell content. |
+| `PgTableFilters` | `packages/ui/src/data/table/TableFilters.tsx` | Filter controls by type, active chips, mobile/desktop surface and toolbar toggle injection. |
+| `PgTableRowActions` | `packages/ui/src/data/table/TableRowActions.tsx` | One primary action plus overflow; row context menu (`contextmenu`, `Shift+F10`), one-open-menu coordinator, focus return. |
+| `PgTableHeader`/`PgTableFooter` | `packages/ui/src/data/table/HeaderFooter.tsx` | Toolbar, search, refresh, filter trigger, record count, XLSX button and pagination. |
+| `tableRegistry` | `admin-front/src/tables/tableRegistry.ts` | Route name → URL, list key, filters, default sort, optional storage key, params and row mapper; spreads `registry/{commerce,ledgerOps,forms}.ts`. |
+| `filters` | `packages/ui/src/data/table/filters.ts` | Filter union, active detection, query mapping and server config types. |
 | `referenceOptions` | `admin-front/src/tables/referenceOptions.ts` | Cached `/options/:kind` loaders for merchant/rail/gateway/user/wallet filters. |
-| `statusTone` | `packages/ui/src/data/table/statusTone.ts` | Status-to-tone mapping used by filters and status pills. |
+| `statusTone` | `packages/ui/src/data/table/statusTone.ts` | Status-to-tone mapping. |
 
-### 3.1.1 Row context menu and sticky action column (2026-11-07)
+### 3.2 Row context menu and sticky action column
 
-- **Sticky action column.** `.table-wrapper .pg-col-actions` is `position: sticky; inset-inline-end: 0` with an opaque surface background, a header above the body cells, and the hover surface on `tr:hover`. Removing `.modern-table { overflow: hidden }` was required so the sticky cell resolves against `.table-wrapper` (the actual horizontal scroll container).
-- **One integration point.** `TableRowActions` finds its row (`root.closest("tr")`) on mount, marks it with `data-pg-row-actions-bound="true"`, and binds `contextmenu` and `keydown`. No page changes are needed; `MiniTable` rows that use the same component are covered too. The first action cell in a row owns the binding.
-- **Context menu semantics.** Right-click opens the shared menu at the pointer through a hidden fixed activator; Vuetify flips it near the viewport edge and handles RTL. The activator's element ref MUST be composed with the one Vuetify passes in `activatorProps.ref` (`composeActivatorRef`): a second `ref` on the same element, before or after the spread, replaces Vuetify's and the menu then has no anchor and opens at the top-left of the page (found and fixed 2026-11-08; the same applies to the overflow button, whose focus return depends on its own ref). The e2e specs assert the menu position against the pointer. The menu always contains the primary action first (disabled/loading respected), a divider, then the visible overflow items. `hidden`/`disabled`/`dividerBefore` behave exactly as in the overflow menu.
-- **Native exclusions.** `a`, inputs, text areas, selects, contenteditable fields, `@pg/ui` field/checkbox/switch/choice controls and `[data-no-row-context-menu]` keep the browser menu. Right-clicking a button (including the action buttons) opens the row menu.
-- **Keyboard and focus.** `Shift+F10`/the ContextMenu key on any focused, non-editable element in the row opens the menu anchored at the action cell. Opening moves focus to the first enabled item; `Escape` is handled by a capture-phase window listener (so it also works when another overlay owns the global-top flag and when focus stayed on the row) and `restoreFocus()` returns focus to the overflow/primary button. The visible action button remains the accessible baseline.
-- **One menu at a time.** A module-level closer is registered when either the overflow or the context menu opens; opening another row's menu closes the previous one. The button and context menus share the same panel renderer (max-height `min(70vh, 420px)`, internal scrolling).
-- **Scope.** Admin shared tables (`ApiTable`/`DataTable`/`DataPage`) and `TableRowActions` used inside `MiniTable` rows. Custom inline action cells that do not use `TableRowActions` are not covered. The merchant portal uses the same `packages/ui` component, so both get the behaviour from one implementation.
+- The action cell (`.pg-col-actions`) is `position: sticky; inset-inline-end: 0` with an opaque surface, a header above the body cells and the hover surface on `tr:hover`. `PgTable` does not hide overflow on the table itself, so the sticky cell resolves against the real scroll container.
+- `PgTableRowActions` finds its row on mount, marks it, and binds `contextmenu` and `keydown`. The first action cell in a row owns the binding; `MiniTable` rows using the component are covered.
+- Right-click opens the shared menu at the pointer through a hidden fixed activator; the panel is adopted into a body-level `.pg-floating-layer` so a sticky cell's stacking context cannot trap it. It flips at viewport edges and works in RTL.
+- Native context menus are preserved on links, inputs, text areas, selects, contenteditable, `@pg/ui` field/checkbox/switch/choice controls and `[data-no-row-context-menu]`. Right-clicking a button (including row actions) opens the row menu.
+- The panel lists the primary action first, then a divider and visible overflow items; `hidden`, `disabled` and `dividerBefore` behave as in the overflow menu. Opening via keyboard focuses the first item; capture-phase `Escape` closes even when another overlay owns the global-top flag and returns focus.
+- A module-level coordinator keeps one row menu open across the table.
 
-### 3.2 Filter types
-
-`filters.ts` supports six filter types:
+### 3.3 Filter types
 
 | Type | UI | Query behavior |
 | :--- | :--- | :--- |
 | `text` | Text input | `[query ?? key]=value` |
 | `data-autocomplete` | Local options, optional multi-select | Comma-joined values under `query ?? key` |
-| `api-autocomplete` | Debounced option loader, optional multi-select | Comma-joined values under `query ?? key` |
-| `boolean` | True/false option set | String `true`/`false` under `query ?? key` |
-| `number-range` | Min/max number inputs | `<key>Min`/`<key>Max` unless `queryMin`/`queryMax` override |
+| `api-autocomplete` | Debounced loader, optional multi-select | Comma-joined values under `query ?? key` |
+| `boolean` | True/false options | String `true`/`false` |
+| `number-range` | Min/max | `<key>Min`/`<key>Max` unless `queryMin`/`queryMax` override |
 | `date` | Date range | `from`/`to` unless `queryFrom`/`queryTo` override |
 
-`filterToQuery` ignores inactive values. `activeFilterCount` powers the toolbar badge. `isFilterActive` treats arrays as active only when non-empty, and objects as active only when at least one nested value is set.
+`filterToQuery` ignores inactive values. `activeFilterCount` powers the toolbar badge. Arrays are active only when non-empty; nested objects only when a value is set. Narrow columns show one full chip plus `+N`.
 
-### 3.3 Registry coverage (19 configurations)
+### 3.4 Registry coverage (19 configurations)
 
-| Registry key | List key | Filters |
+| Registry key | List key | Notes |
 | :--- | :--- | :--- |
-| `Gateways` | `gateways` | 6 |
-| `AuditLogs` | `auditLogs` | 4 |
-| `Users` | `users` | 3 |
-| `Rails` | `rails` | 5 |
-| `GatewayRoutes` | `routes` | 6 |
-| `Merchants` | `merchants` | 13 |
-| `JoinRequests` | `joinRequests` | 6 |
-| `KybReview` | `kybDocuments` | 12 |
-| `Approvals` | `approvals` | 9 |
-| `AmlCases` | `cases` | 6 |
-| `AmlScreenings` | `screenings` | 6 |
-| `AmlRules` | `rules` | 5 |
-| `AmlReports` | `reports` | 5 |
-| `Adjustments` | `adjustments` | 6 |
-| `CashOuts` | `cashouts` | 5 |
-| `Disputes` | `disputes` | 8 |
-| `OperatorCases` | `cases` | 9 (including `caseType`) |
-| `GatewayInquiries` | `schedules` | 8 |
-| `Reconciliation` | `sources` | 1, with storage key `pg.admin.reconciliation.sources` |
+| `Gateways` | `gateways` | Status, kind, dates. |
+| `AuditLogs` | `auditLogs` | Actor, action, entity, date. |
+| `Users` | `users` | Role, status, search. |
+| `Rails` | `rails` | Gateway, collection mode, status. |
+| `GatewayRoutes` | `routes` | Gateway, rail, environment, health. |
+| `Merchants` | `merchants` | Widest filter set (status, risk, KYB, dates, text). |
+| `JoinRequests` | `joinRequests` | Status, channel, SLA, dates. |
+| `KybReview` | `kybDocuments` | Document type/status/AV/subject, expiry. |
+| `Approvals` | `approvals` | State, domain, subject type incl. `BACKUP_POLICY`, `STORAGE_LEGAL_HOLD`, `GL_SHARD_REPAIR`, maker, dates. |
+| `AmlCases` | `cases` | Status, priority, type, dates. |
+| `AmlScreenings` | `screenings` | Outcome, source, dates. |
+| `AmlRules` | `rules` | Type, status, version. |
+| `AmlReports` | `reports` | Type (incl. `INCIDENT`), status, period. |
+| `Adjustments` | `adjustments` | Status, type, currency, dates. |
+| `CashOuts` | `cashouts` | Status, wallet, currency, dates. |
+| `Disputes` | `disputes` | Status, source, reason, evidence state, `attemptId` (`Attempt ID`, placeholder `Attempt UUID`), `merchantId`. |
+| `OperatorCases` | `cases` | Status, priority, type, assignee, SLA, dates. |
+| `GatewayInquiries` | `schedules` | Gateway, route, state, next run. |
+| `Reconciliation` | `sources` | Storage key `pg.admin.reconciliation.sources`. |
 
-`referenceOptions.ts` caches option lookups per `kind:search` key and requests `/options/:kind` with a search string and `limit=50`.
+The attempt drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All, keeps that scope across Open/Resolved/All, and clears the route scope when filters are cleared.
 
-`Disputes` also exposes the `attemptId` text filter (`Attempt ID`, placeholder `Attempt UUID`). The attempt detail drawer deep-links `/disputes?attemptId=…&merchantId=…`; the page starts on All with those filters, keeps the attempt/merchant scope when switching Open/Resolved, and removes the route scope when filters are cleared.
+### 3.5 Session persistence and server mode
 
-### 3.4 Session persistence
+Only `DataTable` server mode persists state: `pg.table.<route.name>` (or `server.storageKey`), storing search, filter values, sort key and direction in `sessionStorage`. Restoration is best-effort; storage errors are swallowed. `ApiTable` and local `DataTable` mode do not persist.
 
-Only `DataTable` server mode persists state:
+Server-mode flow:
 
-- Default key: `pg.table.<route.name>`.
-- Override key: `server.storageKey` (used by `Reconciliation`).
-- Persisted fields: search, filter values, sort key, sort direction.
-- Restored on component initialization; writes are best-effort and swallow storage errors.
-- Local `DataTable` mode and `ApiTable` do not persist table state.
+1. Restore state.
+2. Call the URL with `page=1`, `pageSize=200`, optional `search`, `sortKey`, `sortDirection`, `buildFilterQuery(...)` and configured params.
+3. Unwrap `payload.data ?? payload`, then read `payload[listKey] ?? payload.rows ?? payload.items ?? []`.
+4. Read `payload.total`, apply the optional mapper and paginate the fetched rows locally.
+5. Debounce fetches by 300 ms after search/filter/sort changes.
 
-### 3.5 Server-mode data flow
-
-`DataTable` chooses its server config from `props.server` or `tableRegistry[String(route.name)]`. When server mode is active:
-
-1. It restores persisted state from `sessionStorage`.
-2. It calls the configured URL with `page=1`, `pageSize=200`, optional `search`, `sortKey`, `sortDirection`, `buildFilterQuery(...)`, and any configured params.
-3. It reads rows from `payload[listKey] ?? payload.rows ?? payload.items ?? []` after unwrapping `payload.data ?? payload`.
-4. It reads `payload.total`, applies an optional mapper, then paginates the fetched rows locally.
-5. It schedules fetches with a 300 ms debounce after search/filter/sort changes.
-
-This is a hybrid: the first fetch is server-side, but pagination beyond the fetched 200 rows is not.
-
-`ApiTable` instead delegates paging to the parent's `onRefresh` callback. It sends the configured API request for the page and uses the parent-provided data/total extractors. It can filter the already-fetched page locally unless `localSearch={false}`.
+`ApiTable` delegates paging to the parent's `onRefresh` and uses the parent's extractors; it may filter the fetched page locally unless `localSearch={false}`.
 
 ### 3.6 XLSX pipeline
 
-`admin-front/src/utils/xlsx/templateDownload.ts` is the shared spreadsheet engine. It uses `exceljs` for styled workbooks and `xlsx` (SheetJS 0.20.3, installed from `cdn.sheetjs.com` since GAP-029) for reading/upload and CSV conversion.
+`admin-front/src/utils/xlsx/templateDownload.ts` is the shared engine: `exceljs` for styled workbooks and `xlsx` (SheetJS 0.20.3 from `cdn.sheetjs.com`) for reading/uploads and CSV conversion. `xlsxUIPipeline` exposes `downloadXlsxFromHeadersAndData`, `downloadXlsxFromCsvText`, `downloadXlsxFromCsvLines` and `uploadXlsxFromHeadersAndData` (header mapping, validation and valid/invalid rows).
 
-`xlsxUIPipeline` exposes:
+Table exports use `useTableXlsx`: headers with a `value` accessor are translated and exported, headers without one are skipped, values come from the accessor or an empty string, the title is the translated table title normalized to `.xlsx`, and the export covers the rendered page only.
 
-- `downloadXlsxFromHeadersAndData` — styled workbook from typed headers and rows.
-- `downloadXlsxFromCsvText` — parses CSV text and converts it into the same styled workbook.
-- `downloadXlsxFromCsvLines` — joins CSV lines and delegates to the text path.
-- `uploadXlsxFromHeadersAndData` — reads the first sheet, maps header text to keys, applies validation rules, and returns valid/invalid rows.
+Summary exports run through `PgSummaryExportCard` on about 20 pages (adjustments, AML cases/reports/rules/screenings, approvals, audit logs, cash outs, disputes, gateways, join requests, KYB, merchants, operator cases, rails, reconciliation, routes, checkout help, platform settings, users, transactions, journal entries, gateway inquiries, incidents, academy team) plus direct `downloadXlsxFromCsvLines` calls on academy, dashboard and finance pages. Server endpoints return summary JSON or metric rows; the client converts them to the same workbook.
 
-Table exports use `useTableXlsx` in `HeaderFooter.tsx`:
+### 3.7 Checklists
 
-- Headers with a `value` accessor are translated and exported; headers without `value` are skipped.
-- Cell values come from the header accessor or an empty string.
-- The workbook title is the translated table title and is normalized to `.xlsx`.
-- The export covers the currently rendered page only.
+`PgSummaryExportCard` renders a title, optional export button, optional `PgFormChecklist`, a `PgMetricStrip` and a default slot. The export button is usually disabled until the checklist is complete; audited endpoints also receive the checked keys as a comma-separated `checklist` query and filter/record them server-side.
 
-Summary exports occur on 20 pages via `SummaryExportCard` and on additional pages via direct `downloadXlsxFromCsvLines` calls (academy, dashboard, finance, merchant detail and others). The server endpoints return summary JSON or CSV-like metric rows; the client converts them to the same styled workbook.
+`admin-front/src/constants/env/index.ts` resolves visibility:
 
-### 3.7 Summary export cards and checklists
+- `areChecklistsVisible()`: `window.__PG_RUNTIME_CONFIG__.showChecklists` (boolean) → legacy `showSnapshotExportChecklist` → `VITE_SHOW_CHECKLISTS` → legacy alias → `true`.
+- `areHelpPanelsVisible()`: `showHelpPanels` → `VITE_SHOW_HELP_PANELS` → `true`.
 
-`SummaryExportCard` renders:
+When checklists are hidden, pages treat completeness as true and send no keys; the underlying action/export path is unchanged. Visibility is never authorization.
 
-- A title and optional export button.
-- An optional `FormChecklist`.
-- A `MetricStrip` of headline metrics.
-- A default slot for extra content.
+### 3.8 Currency and format-aware tables
 
-Pages that use it include adjustments, AML cases/reports/rules/screenings, approvals, audit logs, cashouts, disputes, gateways, join requests, KYB, merchants, operator cases, rails, reconciliation, routes, checkout help, platform settings, and users. The export button is typically disabled until the checklist is complete, and some pages also send the checked keys to the backend for audit.
-
-### 3.8 Checklist and help-panel flags
-
-`admin-front/src/constants/env/index.ts` controls visibility:
-
-- `areChecklistsVisible()`:
-  1. `window.__PG_RUNTIME_CONFIG__.showChecklists` when boolean.
-  2. `showSnapshotExportChecklist` when boolean (legacy).
-  3. `VITE_SHOW_CHECKLISTS`, then `VITE_SHOW_SNAPSHOT_EXPORT_CHECKLIST`.
-  4. Default `true`.
-- `areHelpPanelsVisible()`:
-  1. `window.__PG_RUNTIME_CONFIG__.showHelpPanels` when boolean.
-  2. `VITE_SHOW_HELP_PANELS`.
-  3. Default `true`.
-
-When checklists are hidden, page-side completeness computations generally become `true` and the checklist component returns `null`. This keeps the underlying action/export path unchanged.
-
-`deploy/deploy.ts` writes both build-time Vite values and `runtime-config.js`; the runtime object wins at boot. `ADMIN_SHOW_CHECKLISTS` falls back to the legacy `ADMIN_SHOW_SNAPSHOT_EXPORT_CHECKLIST`.
+Disputes/adjustments/cash-outs summaries and finance profitability/liquidity accept `?currency=`. Reconciliation uploads send `currency` and `autoPost` and show the statement currency. Statement sources now carry a format (`CSV`, MT940, camt.053) and metadata; the page previews `:61:` MT940 lines and ISO 20022 `camt.053` `<Ntry>` records before upload. These are page-level features, not table filters.
 
 ## 4. Contracts and invariants
 
-1. **Money is never formatted with floating point.** Table money cells use `MoneyDisplay` or decimal-backed utilities.
-2. **Server table responses are envelope-shaped.** The shared code unwraps `data` and then the configured list key; pages must keep the list key current.
-3. **Filters map to explicit query names.** Custom query names are declared in the filter definition, not hard-coded in pages.
-4. **Table header exports use the rendered column accessors.** A column without `value` is not exported.
-5. **All spreadsheet exports use the shared XLSX pipeline.** CSV-producing endpoints are converted client-side into the same workbook style.
-6. **Export checklists are advisory UI gates.** The backend may also audit the submitted checklist keys, but the UI flag controls visibility only.
-7. **Action columns use `TableRowActions`.** The compliance test fails a page action column that stacks multiple `VBtn` elements without it.
-8. **Full-row semantic tints are not allowed.** The v2 table styling keeps neutral rows and a status badge.
+1. **Money is never formatted with floating point.** Money cells use `PgMoneyText` or decimal-backed utilities.
+2. **Server responses are envelope-shaped.** The shared code unwraps `data` then the configured list key; pages keep the list key current.
+3. **Filters map to explicit query names.** Custom names are declared in the filter definition, never hard-coded in pages.
+4. **Header exports use rendered column accessors.** A column without `value` is not exported.
+5. **All spreadsheet exports use the shared XLSX pipeline.**
+6. **Export checklists are advisory UI gates.** The backend may audit the submitted keys.
+7. **Action columns use `PgTableRowActions`.** The compliance test fails stacked action buttons.
+8. **Full-row semantic tints are not allowed.**
 
-## 5. Data / API / config / deployment surface
+## 5. Surface
 
 | Surface | Location |
 | :--- | :--- |
 | Shared table primitives | `packages/ui/src/data/table/**` |
-| App table registry and DataTable | `admin-front/src/tables/**` |
-| Table registry | `admin-front/src/tables/tableRegistry.ts` |
-| Filter types and query mapping | `admin-front/src/tables/filters.ts` |
+| App table registry and `DataTable` | `admin-front/src/tables/**` |
+| Filter types and query mapping | `packages/ui/src/data/table/filters.ts` |
 | XLSX engine | `admin-front/src/utils/xlsx/**` |
-| Summary export card | `packages/ui/src/data/PgSummaryExportCard.tsx` |
-| Checklist component | `packages/ui/src/data/PgFormChecklist.tsx` |
+| Summary export card / checklist | `packages/ui/src/data/{PgSummaryExportCard,PgFormChecklist}.tsx` |
 | Visibility flags | `admin-front/src/constants/env/index.ts` |
-| Deploy flags | `admin-front/deploy` schema and `deploy/deploy.ts` |
+| URL map | `admin-front/src/constants/urlsMap/index.ts` |
 
-Common export endpoints include `*/export` and `*/summary/export` routes in `admin-front/src/constants/urlsMap/index.ts`, for example:
-
-- `v1/admin/users/export`, `v1/admin/users/summary/export`
-- `v1/admin/merchants/export`, `v1/admin/merchants/summary/export`
-- `v1/admin/approvals/export`, `v1/admin/approvals/summary/export`
-- `v1/admin/operator-cases/export`, `v1/admin/operator-cases/summary/export`
-- `v1/admin/settings/summary/export`, `v1/admin/settings/checkout-support/summary/export`
-- The Academy team view has no server export; it exports the visible rows as CSV client-side (`TeamTable`, formula-injection guarded).
+Common export endpoints are `*/export` and `*/summary/export` in `urlsMap` (users, merchants, approvals, operator cases, settings, transactions, journal entries, gateway inquiries, incidents). The Academy team export is server-side (`/academy/team/export`); the in-table CSV remains client-side and formula-injection guarded.
 
 ## 6. Operational usage
 
-- Add a new server table: add a `tableRegistry` entry keyed by the route name, define the list key and filters, and ensure the page uses `DataTable` (not `ApiTable`) if it wants registry-driven server mode.
-- Add a filter: prefer a registry definition so the filter surface and query mapping stay together; use `query`/`queryFrom`/`queryTo` when the API name differs from the UI key.
-- Add a row action: use one primary action plus `TableRowActions` items; do not add two or three `VBtn` elements to the action cell.
-- Add a summary export: use `SummaryExportCard` and `FormChecklist`, and route the download through `xlsxUIPipeline.downloadXlsxFromCsvLines` or the shared typed workbook function.
-- Change checklist visibility: set `ADMIN_SHOW_CHECKLISTS`/`ADMIN_SHOW_HELP_PANELS` in deploy config; do not remove checklist controls from the page.
-- Debug a missing export: confirm the header has a `value` accessor, the current page has rows, and the XLSX pipeline received a non-empty title.
+- **Add a server table:** add a `tableRegistry` entry keyed by route name; use `DataTable` for registry-driven server mode or `ApiTable` for parent-driven fetch.
+- **Add a filter:** prefer a registry definition; use `query`/`queryFrom`/`queryTo` when the API name differs.
+- **Add a row action:** one primary action plus `PgTableRowActions`; never stacked buttons.
+- **Add a summary export:** `PgSummaryExportCard` + `PgFormChecklist`, routed through `xlsxUIPipeline`.
+- **Change checklist visibility:** set `ADMIN_SHOW_CHECKLISTS`/`ADMIN_SHOW_HELP_PANELS`; do not remove the controls.
+- **Debug a missing export:** confirm the header has `value`, rows exist and the title is non-empty.
 
 ## 7. Status and deviations
 
-### Implemented
+Implemented: shared table family, 19 registry configurations, row context menu and sticky actions, six filter types, server-mode persistence, styled XLSX/CSV export and upload, summary cards, audited checklist keys and runtime flags.
 
-- Shared `ApiTable`, `DataTable`, `TableFilters`, `TableRowActions`, table chrome and filter query mapping.
-- 19 registry configurations.
-- Server-mode state persistence for `DataTable`.
-- Styled XLSX export, CSV-to-XLSX conversion, and XLSX upload parsing.
-- Summary export cards and audit-aware checklist keys.
-- Runtime checklist/help-panel flags with deploy precedence.
+Partial: DataTable server mode is limited to the first 200 rows; table XLSX exports the current page; only DataTable persists state; custom filter surfaces can duplicate registry definitions; no generic column visibility or saved views.
 
-### Partial
-
-- "Server" mode is limited to the first 200 rows and local pagination.
-- Table XLSX export is current-page only; full-result exports are not wired into the table header.
-- Only `DataTable` server mode persists state; `ApiTable` re-fetches from its parent defaults after navigation.
-- Filter state ownership is split: pages with custom filter surfaces can bypass registry definitions or duplicate them.
-
-### Missing / deferred
-
-- No shared keyset/server export endpoint used directly by the table toolbar.
-- No automatic test that every registry `listKey`/filter matches its backend API.
-- No generic column-visibility or saved-view system.
-
-### Known bugs / risks
-
-- **Data gap:** a result set larger than 200 rows paginates only within the first 200 fetched rows in `DataTable` server mode.
-- **Export gap:** users may expect the XLSX button to export the full filtered result, but it exports only the current page.
-- **Consistency risk:** `ApiTable` and `DataTable` have different persistence and search behavior, so two pages with similar tables can behave differently.
-- **Documentation gap:** older design prose implies fully server-side pagination and all-dashboard replica reads; neither is true for this table subsystem.
+Known risks: large result sets page only within the first 200 rows in DataTable mode; users may expect a full-result export; ApiTable and DataTable behave differently; older design prose implies fully server-side pagination and replica reads that are not implemented here.
 
 ## 8. Verification and tests
 
-- `tests/e2e/admin/table-and-padding-geometry.spec.ts` checks compact rows, row-action discipline, filter padding, toolbar/table padding, and expanded filters.
-- `tests/e2e/admin/create.spec.ts` checks table search behavior on gateway data.
-- `packages/ui/test/governanceAudit.test.ts` checks `TableRowActions` existence, action-column discipline, no rainbow tints, no gradients, and the presence of the unified table components.
-- `tests/e2e/admin/a11y.spec.ts` covers table accessibility basics.
+- `packages/ui/test/governanceAudit.test.ts` checks row-action discipline, no rainbow tints, no gradients and the unified table components.
+- `packages/ui/test/table-page-swap.test.tsx` pins stable row keys across pagination.
+- `tests/e2e/admin/table-and-padding-geometry.spec.ts` checks compact rows, action discipline, filter padding and expanded filters.
+- `tests/e2e/admin/table-row-context-menu.spec.ts` checks right-click, sticky geometry, one menu at a time, keyboard, native exclusions, RTL and phone viewport.
+- `tests/e2e/admin/{ui-polish,jobs-outbox}.spec.ts` cover the flat chrome, checklist geometry and the `MonitorTable` prop contract.
+- `tests/unit/{report-ui-styles,system-finalization}.test.ts` pin styling and contract strings.
 
-No database is required for the unit/static compliance checks; the Playwright geometry suite requires the live stack.
+The geometry Playwright suites require the preview stack; the package/unit checks do not.
 
 ## 9. Source references
 
-### Old design sections
+### Design
 
-- `design/90-archive/superseded-ui/portal_ui_abstraction_and_modern_fintech_redesign.md` — v1 table, status, row-action and export intent.
-- `design/06-ui/portal_ui_abstraction_and_modern_fintech_redesign_2.md` — v2 40 px rows, filter drawer/chips, summary export cards, checklist flags.
+- `design/06-ui/portal_ui_abstraction_and_modern_fintech_redesign_2.md` — table, filter and export intent.
 - `design/06-ui/portal_ui_implementation_plan.md` — as-built table and CSV-to-XLSX rollout.
 
-### Code paths
+### Code
 
-- `admin-front/src/tables/ApiTable.tsx`
-- `admin-front/src/tables/DataTable.tsx`
-- `admin-front/src/tables/TableFilters.tsx`
-- `admin-front/src/tables/TableRowActions.tsx`
-- `admin-front/src/tables/tableRegistry.ts`
-- `admin-front/src/tables/filters.ts`
-- `admin-front/src/tables/HeaderFooter.tsx`
-- `packages/ui/src/data/PgSummaryExportCard.tsx`
-- `packages/ui/src/data/PgFormChecklist.tsx`
+- `packages/ui/src/data/table/**`, `packages/ui/src/data/{PgSummaryExportCard,PgFormChecklist}.tsx`
+- `admin-front/src/tables/{DataTable.tsx,tableRegistry.ts,referenceOptions.ts,registry/**}`
 - `admin-front/src/utils/xlsx/**`
-- `admin-front/src/constants/env/index.ts`
+- `admin-front/src/constants/env/index.ts`, `admin-front/src/constants/urlsMap/index.ts`
 
 ### Generated appendices
 
@@ -308,17 +232,7 @@ No database is required for the unit/static compliance checks; the Playwright ge
 
 ## 10. Change history
 
-- 2026-11-03 — Initial canonical table/export part. Records the 19 registry configurations, hybrid 200-row server mode, current-page-only XLSX export, summary export surfaces, and runtime checklist flags.
-
-## Registry slices (2026-11-06)
-
-`components/Table/tableRegistry.ts` (keyed by ROUTE NAME) now spreads three area slices, `registry/commerce.ts`, `registry/ledgerOps.ts` and `registry/forms.ts`, so independent areas add filter configs without editing one shared literal. The approvals subject-type filter lists the new `WALLET` and `POS_TERMINAL` subjects. Pages with several tables (Applications: applications / API tokens / payment links / POS terminals; Transactions: attempts / inbound events; Jobs & Outbox) pass their filters explicitly to `ApiTable`. The API-tokens registry filters by lifecycle status, environment, IP-allowlist state, merchant, application and creation date.
-
-## Safeguard/export extension (2026-11-23)
-
-- **Summary exports added:** `GET /v1/admin/transactions/summary/export`, `/finance/journal-entries/summary/export`, `/gateway-inquiries/summary/export`, `/aml/incidents/summary/export`, `/aml/incidents/export` and `/academy/team/export` (the last is the first server-side Academy export; the old Academy CSV path remains client-side). The incidents export is capped at 5,000 rows and the UI warns when `truncated` is true.
-- **Checklists on list exports:** every audited list export now receives the checked keys as a comma-separated `checklist` query; the backend allow-lists and audits them. Summary export cards keep the same contract.
-- **Client-side exports/copies:** user access record, KYB review record, merchant execution history, report migration queue and sandbox summaries are generated client-side through the shared XLSX pipeline. Their checklists are UI-only and they write no server audit. Clipboard summaries mask email identifiers; object-storage copies omit the bucket/key path. These remain explicit residuals (GAP-073).
-- **Hidden mode:** `ADMIN_SHOW_CHECKLISTS=false` hides the checklists, forces completeness true and sends an empty/absent checklist; core accepts the action and records an empty list. Visibility is not authorization.
-
-- **Currency filters (2026-11-24).** Disputes/adjustments/cashouts summaries and finance profitability/liquidity accept `?currency=`. Reconciliation uploads send `currency`/`autoPost` and show the statement currency.
+- 2026-12-02 — Current document: shared package paths, 19 registries, row menu/sticky actions, checklist flags, currency/format notes and the F1–F3 fixes.
+- 2026-11-27 — Flat table chrome, checklist geometry and filter stability fixes.
+- 2026-11-07 — Row context menu and sticky action column.
+- 2026-11-03 — Initial canonical table/export part.

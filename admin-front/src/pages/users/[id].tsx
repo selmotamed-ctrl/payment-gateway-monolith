@@ -41,6 +41,8 @@ const RESEND_INVITATION_CHECKS = [
 
 type UserDetail = {
     id: string;
+    /** Optimistic-concurrency fingerprint (`baseVersion` on PATCH). */
+    version: number;
     createdAt: string;
     updatedAt: string;
     merchantId: string | null;
@@ -183,6 +185,7 @@ const UserDetailPage = dc(() => {
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
             const rows: Array<[string, unknown]> = [
                 ["user_id", entry.id],
+                ["version", entry.version],
                 ["email", entry.email],
                 ["phone", entry.phone ?? ""],
                 ["role", entry.role],
@@ -224,6 +227,7 @@ const UserDetailPage = dc(() => {
         if (!entry) return;
         const summary = {
             userId: entry.id,
+            version: entry.version,
             email: maskEmail(entry.email),
             role: entry.role,
             status: entry.status,
@@ -300,6 +304,7 @@ const UserDetailPage = dc(() => {
         if (!entry) return [];
         return [
             { label: t("User ID"), value: <MonoRef value={entry.id} /> },
+            { label: t("Version"), value: entry.version === undefined ? "—" : `v${entry.version}` },
             { label: t("Email"), value: entry.email },
             { label: t("Phone"), value: entry.phone ?? "—" },
             { label: t("Role"), value: entry.role },

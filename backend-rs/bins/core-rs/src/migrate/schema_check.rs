@@ -2060,7 +2060,7 @@ mod tests {
             expected.tables.len(),
             pg_types::generated::meta::TABLES.len()
         );
-        assert_eq!(expected.tables.len(), 151);
+        assert_eq!(expected.tables.len(), 153);
         assert_eq!(expected.enums.len(), 131);
         for table in &expected.tables {
             let meta = pg_types::generated::meta::TABLES

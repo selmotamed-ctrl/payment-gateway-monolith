@@ -421,7 +421,7 @@ export function computeRunMetrics(store: UatStore, runId: string): RunMetrics {
   };
 }
 
-// ── Parity Comparison ────────────────────────────────────────────────────────
+// ── Run Comparison (baseline vs candidate) ────────────────────────────────────────────────────────
 
 function isPendingVerdict(v: StepVerdict): boolean {
   return v === "NOT_STARTED" || v === "IN_PROGRESS";
@@ -628,11 +628,11 @@ export function renderMarkdownSignOffReport(
     "| Metric | Value |",
     "| :--- | ---: |",
     `| **Overall Step Completion** | ${metrics.overall.completedSteps} / ${metrics.overall.totalSteps} (${metrics.overall.completionPercent}%) |`,
-    `| **Pass + Expected Rust 501 Rate** | ${metrics.overall.passed + metrics.overall.rust501Expected} / ${metrics.overall.totalSteps} (${metrics.overall.passRatePercent}%) |`,
+    `| **Pass + 501 Boundary Rate** | ${metrics.overall.passed + metrics.overall.rust501Expected} / ${metrics.overall.totalSteps} (${metrics.overall.passRatePercent}%) |`,
     `| **Passed** | ${metrics.overall.passed} |`,
     `| **Failed** | ${metrics.overall.failed} |`,
     `| **Blocked** | ${metrics.overall.blocked} |`,
-    `| **Expected Rust 501** | ${metrics.overall.rust501Expected} |`,
+    `| **501 Boundary** | ${metrics.overall.rust501Expected} |`,
     `| **Skipped** | ${metrics.overall.skipped} |`,
     `| **In Progress / Not Started** | ${metrics.overall.inProgress} / ${metrics.overall.notStarted} |`,
     `| **Subchecks Verified** | ${metrics.checks.checkedChecks} / ${metrics.checks.totalChecks} (${metrics.checks.completionPercent}%) |`,
@@ -648,7 +648,7 @@ export function renderMarkdownSignOffReport(
   lines.push(
     "## Act-by-Act Results",
     "",
-    "| Act | Title | Steps | Passed | Failed | Blocked | Rust 501 | Subchecks | Defects | Completion |",
+    "| Act | Title | Steps | Passed | Failed | Blocked | 501 Boundary | Subchecks | Defects | Completion |",
     "| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   );
 
@@ -696,15 +696,15 @@ export function renderMarkdownSignOffReport(
     lines.push("");
   }
 
-  // Rust Parity Summary
+  // Run Comparison Summary
   if (parity) {
     lines.push(
-      `## Stack Parity Summary (${mdEscape(parity.runA.name)} vs ${mdEscape(parity.runB.name)})`,
+      `## Run Comparison Summary (${mdEscape(parity.runA.name)} vs ${mdEscape(parity.runB.name)})`,
       "",
       "| Classification | Count |",
       "| :--- | ---: |",
       `| **Match Pass** | ${parity.summaryCounts.matchPass} |`,
-      `| **Expected Rust 501** | ${parity.summaryCounts.expectedRust501} |`,
+      `| **501 Boundary** | ${parity.summaryCounts.expectedRust501} |`,
       `| **Known Deviation Diff** | ${parity.summaryCounts.knownDeviationDiff} |`,
       `| **Regressions in ${mdEscape(parity.runB.stackProfile)} (Run B)** | ${parity.summaryCounts.regressionInB} |`,
       `| **Fixed in ${mdEscape(parity.runB.stackProfile)} (Run B)** | ${parity.summaryCounts.fixedInB} |`,
@@ -721,9 +721,9 @@ export function renderMarkdownSignOffReport(
     );
     if (diffs.length > 0) {
       lines.push(
-        "### Parity Exceptions & Regressions",
+        "### Run Comparison Exceptions & Regressions",
         "",
-        "| Step ID | Title | Run A | Run B | Classification | Rust Parity Note |",
+        "| Step ID | Title | Run A | Run B | Classification | Contract Status Note |",
         "| :--- | :--- | :--- | :--- | :--- | :--- |",
       );
       for (const r of diffs) {

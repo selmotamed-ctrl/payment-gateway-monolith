@@ -82,5 +82,11 @@
     "title": "Reference",
     "audience": "Everyone, when looking something up",
     "summary": "Statuses, codes, roles, gates, situations and quick answers."
+  },
+  {
+    "id": "14",
+    "title": "Evolution: Configuration, Flags & Runtime",
+    "audience": "Security admins, gateway admins, compliance, finance and operators who run the platform",
+    "summary": "The newer controls that change the platform without a release: the configuration registry, feature flags, policies and calendars, worker controls, sandbox reference sync, v2 API tokens, the event feed and webhooks, MT940 and camt.053 statements, Ed25519 sessions and Vault v2 with row-level security."
   }
 ]

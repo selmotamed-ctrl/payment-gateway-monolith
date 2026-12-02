@@ -1249,7 +1249,7 @@ mod tests {
         );
         assert!(unit
             .contains("LoadCredential=tls-ca:/etc/pg/credentials/pg-core-back-rs/internal-ca.crt"));
-        assert!(unit.contains("LoadCredential=kms-master-key"));
+        assert!(unit.contains("LoadCredential=KMS_MASTER_KEY"));
         let upload = steps
             .iter()
             .find(|step| step.id == "upload-unit")
@@ -1440,11 +1440,9 @@ mod tests {
     fn service_install_refuses_a_typescript_service() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config_path = dir.path().join("pgctl.toml");
-        std::fs::write(
-            &config_path,
-            toml::to_string_pretty(&config()).expect("toml"),
-        )
-        .expect("config");
+        let mut cfg = config();
+        cfg.services.edges.implementation = pg_deploy_config::ImplKind::Ts;
+        std::fs::write(&config_path, toml::to_string_pretty(&cfg).expect("toml")).expect("config");
         let report = crate::commands::execute(&cli(&[
             "pgctl",
             "service",

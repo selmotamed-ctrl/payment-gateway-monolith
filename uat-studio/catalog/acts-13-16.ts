@@ -6,12 +6,12 @@ export const ACTS_13_16: StoryAct[] = [
     number: 13,
     title: "Dynamic Report Engine SDK, Studio, Institutional Chrome & AI Transcripts",
     subtitle:
-      "Declarative bilingual reporting, 5-layer offline verification, A4 Paged.js vector output, institutional chrome, and merchant self-service parity",
+      "Declarative bilingual reporting, 5-layer offline verification, A4 Paged.js vector output, institutional chrome, and merchant self-service reporting",
     chapterTag: "Chapter XIII · Dynamic Reporting",
     storyPrologue:
-      "Finance, Risk, and Merchants all demand custom institutional reports without handing raw SQL to humans or LLMs. In this act you run catalog reports through the read-only PostgreSQL executor, author and 5-layer-verify AI-generated ReportDescriptorSpec v1.0 bundles in Admin Studio, manage CBL institutional headers/footers and migration queues, and prove tenant-isolated Merchant Studio parity down to the last byte of all 31 report-transcript golden artefacts.",
+      "Finance, Risk, and Merchants all demand custom institutional reports without handing raw SQL to humans or LLMs. In this act you run catalog reports through the read-only PostgreSQL executor, author and 5-layer-verify AI-generated ReportDescriptorSpec v1.0 bundles in Admin Studio, manage CBL institutional headers/footers and migration queues, and prove tenant-isolated Merchant Studio output down to the last byte of all 31 report-transcript golden artefacts.",
     storyEpilogue:
-      "You have verified the entire declarative reporting lifecycle across both portals: zero raw SQL, strict REPEATABLE READ READ ONLY execution, 5-layer verification with deterministic AI repair prompts, institutional A4 Paged.js pagination, multi-dataset XLSX exports, merchant 6-model isolation, and byte-exact TS-vs-Rust transcript parity.",
+      "You have verified the entire declarative reporting lifecycle across both portals: zero raw SQL, strict REPEATABLE READ READ ONLY execution, 5-layer verification with deterministic AI repair prompts, institutional A4 Paged.js pagination, multi-dataset XLSX exports, merchant 6-model isolation, and byte-exact frozen transcript snapshots.",
     personas: [
       "FINANCE_ANALYST (Admin Catalog Runner)",
       "REPORT_AUTHOR / SECURITY_ADMIN (Admin Report Studio & Chrome)",
@@ -41,7 +41,7 @@ export const ACTS_13_16: StoryAct[] = [
             "assertPureSelectSql blocks INSERT/UPDATE/DELETE/DDL/COPY/DO/pg_sleep before execution",
             "Every execution runs inside REPEATABLE READ READ ONLY and rolls back cleanly",
             "Every rendered report carries a deterministic verificationSha256 hash over spec, inputs, and dataset rows",
-            "SERVER_PDF is unconfigured by design and returns 501 SERVER_PDF_NOT_CONFIGURED on both TS and Rust",
+            "SERVER_PDF is unconfigured by design and returns 501 SERVER_PDF_NOT_CONFIGURED on core-rs",
           ],
           guideRefs: [
             "project-design/parts/01-core-back/12-report-engine-sdk.md",
@@ -124,7 +124,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Call POST /api/v1/report-engine/execute with renderMode: 'SERVER_PDF' (via API client or dev tools).",
             expectedOutcome:
-              "Server responds HTTP 501 with error code SERVER_PDF_NOT_CONFIGURED on both TS and Rust stacks, directing clients to the Paged.js vector path.",
+              "Server responds HTTP 501 with error code SERVER_PDF_NOT_CONFIGURED on the Rust stack, directing clients to the Paged.js vector path.",
           },
         ],
         apis: [
@@ -140,7 +140,7 @@ export const ACTS_13_16: StoryAct[] = [
         dataActionIds: ["cli-seed-synthetic-compact"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "pg-report-engine matches AST SQL compilation, 39 transforms, REPEATABLE READ READ ONLY execution, and verificationSha256; SERVER_PDF returns 501 on both stacks, while host chrome resolution & .zip asset bundles remain deferred in Rust (DEV-085).",
+          note: "pg-report-engine matches AST SQL compilation, 39 transforms, REPEATABLE READ READ ONLY execution, verificationSha256, host chrome resolution and .zip asset bundles; only SERVER_PDF returns the intentional 501.",
           deviationIds: ["RUST-501-SERVER-PDF"],
         },
       },
@@ -179,7 +179,7 @@ export const ACTS_13_16: StoryAct[] = [
           academyRefs: ["track-security-admin", "track-aml-compliance"],
           watchOutFor: [
             "Raw body limit for .zip asset bundle uploads is 24 MiB (25,165,824 bytes)",
-            "In Rust, .zip asset bundle persistence returns 501 NOT_IMPLEMENTED_ROUTE (DEV-085/DEV-089)",
+            ".zip asset bundle persistence is native in Rust (`pg-report-engine`), with ZIP-bomb and traversal guards.",
           ],
         },
         checks: [
@@ -264,8 +264,8 @@ export const ACTS_13_16: StoryAct[] = [
         safeguardCards: [],
         dataActionIds: ["cli-verify-transcripts"],
         rustParity: {
-          status: "KNOWN_DEVIATION",
-          note: "Admin report & chrome transcripts are byte-exact in Rust (pg-report-engine::transcript); 5-layer verify/save/publish/archive are wired, while .zip asset bundle persistence answers 501 NOT_IMPLEMENTED_ROUTE (DEV-085/DEV-089).",
+          status: "EXACT",
+          note: "Admin report & chrome transcripts are byte-exact in Rust (pg-report-engine::transcript); 5-layer verify/save/publish/archive and .zip asset bundle persistence are wired.",
         },
       },
       {
@@ -383,8 +383,8 @@ export const ACTS_13_16: StoryAct[] = [
       {
         id: "act13-s04",
         actId: "act-13",
-        sceneTitle: "Scene 13.4 — Merchant Self-Service Reporting & Byte-Exact Transcript Parity",
-        title: "Merchant Report Runner, Merchant Report Studio & Byte-Exact Transcript Parity",
+        sceneTitle: "Scene 13.4 — Merchant Self-Service Reporting & Byte-Exact Transcript Snapshots",
+        title: "Merchant Report Runner, Merchant Report Studio & Byte-Exact Transcript Snapshots",
         narrative:
           "Switch to the Merchant Portal to run MERCHANT_FACING templates, clone a template into Merchant Report Studio, verify strict 6-model tenant isolation and hourly rate quotas (30 verify/h, 60 exec/h), manage merchant chrome with fallback to platform chrome, inspect the 3 merchant golden transcripts, and run the automated 31-artefact byte-exact transcript parity check.",
         portal: "merchant-front",
@@ -401,7 +401,7 @@ export const ACTS_13_16: StoryAct[] = [
             "Only 6 allow-listed models exist in the merchant catalog; any reference to gl_accounts, users, aml_cases, or audit_log fails Layer 2 immediately",
             "Every executed query is unconditionally scoped to the authenticated merchant_id",
             "Per-merchant quotas enforce max 30 verify/hour and max 60 execute/hour (429 on breach)",
-            "bun backend-rs/tools/report-transcripts/gen.ts --check verifies all 31 TS-vs-Rust transcript and prompt artefacts are byte-identical",
+            "cargo test -p core-rs --test report_transcripts verifies all 31 frozen transcript and prompt artefacts are byte-identical",
           ],
           guideRefs: [
             "project-design/parts/01-core-back/12-report-engine-sdk.md",
@@ -469,9 +469,9 @@ export const ACTS_13_16: StoryAct[] = [
             kind: "PARITY",
             label: "Run cli-verify-transcripts gate (31 byte-exact artefacts)",
             detail:
-              "Execute bun backend-rs/tools/report-transcripts/gen.ts --check via Data Lab or CLI.",
+              "Execute `cd backend-rs && cargo test -p core-rs --test report_transcripts` via Data Lab or CLI.",
             expectedOutcome:
-              "Command exits 0 with 'report-transcript artefacts up to date (31 files)' confirming byte-for-byte TS-vs-Rust parity.",
+              "Test binary passes, confirming every frozen transcript/prompt artefact is reproduced byte-for-byte (released snapshots are never overwritten).",
           },
         ],
         apis: [
@@ -532,7 +532,7 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Automates point-in-time recovery for PostgreSQL 18 core, dedicated audit DB, Redis, and object storage while proving backup recoverability through regular scratch restore drills rather than hope.",
           underTheHood:
-            "core-back calls pg-backup-daemon / backup-daemon-rs on :4090 over TLS 1.3 mTLS, syncing daemon catalog JSON into backup_catalog_runs and backup_restore_drills. RestoreDrillRunner restores latest base backup + WAL into scratch instances and verifies double-entry zero drift, shard balance parity, audit hash chain, and object storage parity. Policy changes go through 202 BACKUP_POLICY maker-checker with atomic claim-before-apply.",
+            "core-rs calls backup-daemon-rs on :4090 over TLS 1.3 mTLS, syncing daemon catalog JSON into backup_catalog_runs and backup_restore_drills. RestoreDrillRunner restores latest base backup + WAL into scratch instances and verifies double-entry zero drift, shard balance parity, audit hash chain, and object storage parity. Policy changes go through 202 BACKUP_POLICY maker-checker with atomic claim-before-apply.",
           keyInvariants: [
             "walArchiveHealthy requires healthy daemon AND archiveLagSeconds <= alertLagSeconds",
             "Triggering backups accepts Idempotency-Key and targets all/postgres_core/audit_db/redis without blocking request threads",
@@ -549,7 +549,7 @@ export const ACTS_13_16: StoryAct[] = [
           academyRefs: ["track-platform-ops", "track-security-admin"],
           watchOutFor: [
             "All backup scheduler cron expressions are evaluated in UTC, not Africa/Tripoli",
-            "sg-trigger-backup, sg-run-restore-drill, and sg-update-backup-policy exist in the Guide catalog but are not yet wired into /system/backups UI modals",
+            "sg-trigger-backup, sg-run-restore-drill, and sg-update-backup-policy are wired into the /system/backups modals",
           ],
         },
         checks: [
@@ -601,11 +601,11 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act14-s01-c6",
             kind: "PARITY",
-            label: "Verify Rust DEV-049 & DEV-050 fail-closed behavior",
+            label: "Verify Rust backup destinations and continuous WAL streaming",
             detail:
-              "On Rust backup-daemon-rs, inspect handling of s3:// or ssh:// tiers and continuous WAL streaming status.",
+              "On Rust backup-daemon-rs, inspect handling of s3:// and ssh:// tiers, continuous WAL streaming status, and object-storage blob copy.",
             expectedOutcome:
-              "S3/SSH tiers fail closed with explicit S3_NOT_CONFIGURED / SSH_VAULT_NOT_PORTED (DEV-049); archive push + wal-fetch work while continuous pg_receivewal supervision is documented as DEV-050.",
+              "Configured S3/SSH tiers work; an unconfigured tier fails closed with a typed error. Continuous pg_receivewal supervision and object-storage copy/KEK escrow are implemented.",
           },
         ],
         apis: [
@@ -620,9 +620,8 @@ export const ACTS_13_16: StoryAct[] = [
         safeguardCards: ["sg-trigger-backup", "sg-run-restore-drill", "sg-update-backup-policy"],
         dataActionIds: [],
         rustParity: {
-          status: "KNOWN_DEVIATION",
-          note: "backup-daemon-rs ports mTLS control/WAL planes, queue/idempotency, PGBKv2, pg-native full/delta/WAL and PITR drills, but S3/SSH destinations fail closed (DEV-049) and continuous pg_receivewal / object-storage blob copy are not ported yet (DEV-050).",
-          deviationIds: ["DEV-049", "DEV-050"],
+          status: "EXACT",
+          note: "backup-daemon-rs implements mTLS control/WAL planes, queue/idempotency, PGBKv2, pg-native full/delta/WAL and PITR drills, S3/SigV4 and SSH/rclone tiers, continuous pg_receivewal and object-storage blob copy/KEK escrow.",
         },
       },
       {
@@ -646,7 +645,7 @@ export const ACTS_13_16: StoryAct[] = [
             "pgos1 framing uses plaintextLength in the 4-byte length prefix (validated by golden vector suite pgos1)",
             "storage_objects_guard_trg and storage_object_locks_guard_trg block DELETE and retention shortening with zero GUC backdoors",
             "Every readAuthorized attempt (allowed or denied) appends an immutable row to storage_object_access_logs",
-            "Place Legal Hold applies immediately (security:write); Lift Legal Hold requires 202 STORAGE_LEGAL_HOLD maker-checker (Rust returns 501 APPROVAL_SUBJECT_NOT_PORTED on execute)",
+            "Place Legal Hold applies immediately (security:write); Lift Legal Hold requires 202 STORAGE_LEGAL_HOLD maker-checker and executes natively in `pg-gov-exec::storage`.",
           ],
           guideRefs: [
             "project-design/parts/01-core-back/13-object-storage.md",
@@ -654,8 +653,8 @@ export const ACTS_13_16: StoryAct[] = [
           ],
           academyRefs: ["track-security-admin", "track-platform-ops"],
           watchOutFor: [
-            "In Rust core-rs, executing a STORAGE_LEGAL_HOLD approval returns 501 APPROVAL_SUBJECT_NOT_PORTED (one of the 8 deferred subjects)",
-            "sg-place-legal-hold is defined in the Guide catalog but not yet wired into the /system/object-storage modal",
+            "In Rust core-rs, executing a STORAGE_LEGAL_HOLD lift approval is native and audited; a second checker is still required.",
+            "sg-place-legal-hold is wired into the /system/object-storage legal-hold flow.",
           ],
         },
         checks: [
@@ -711,7 +710,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Place a legal hold on an active object (reviewing sg-place-legal-hold) confirming immediate effect and GC immunity, then request Lift Legal Hold.",
             expectedOutcome:
-              "Place Legal Hold activates immediately and blocks GC purge; Lift Legal Hold returns 202 STORAGE_LEGAL_HOLD approval (executes in TS with distinct checker; returns 501 APPROVAL_SUBJECT_NOT_PORTED in Rust).",
+              "Place Legal Hold activates immediately and blocks GC purge; Lift Legal Hold returns 202 STORAGE_LEGAL_HOLD and executes natively after a second checker approves.",
           },
           {
             id: "act14-s02-c7",
@@ -742,9 +741,8 @@ export const ACTS_13_16: StoryAct[] = [
         safeguardCards: ["sg-place-legal-hold"],
         dataActionIds: [],
         rustParity: {
-          status: "RUST_501_DEFERRED",
-          note: "object-storage-daemon-rs (:4095), pgos1 framing, all 6 maintenance jobs, and immediate Place Legal Hold are ported; executing a STORAGE_LEGAL_HOLD lift approval returns 501 APPROVAL_SUBJECT_NOT_PORTED in Rust.",
-          deviationIds: ["RUST-501-APPROVAL-8"],
+          status: "EXACT",
+          note: "object-storage-daemon-rs (:4095), pgos1 framing, all 6 maintenance jobs, immediate Place Legal Hold and the STORAGE_LEGAL_HOLD lift approval are native in Rust.",
         },
       },
       {
@@ -776,8 +774,8 @@ export const ACTS_13_16: StoryAct[] = [
           ],
           academyRefs: ["track-platform-ops"],
           watchOutFor: [
-            "In Rust (DEV-039), cert_expiry/Redis/backup/communication/object-storage probes are trait-injected and communication readiness does not yet fan out COMMUNICATION_ALERT notices",
-            "In TS, only admin merchant list, global search, and 3 merchant list routes currently emit x-pg-served-by from PostgresReplicaReadStore",
+            "In Rust (DEV-039), cert_expiry/Redis/backup/communication/object-storage probes are trait-injected and communication readiness fans out COMMUNICATION_ALERT notices",
+            "Only replica-routed read paths emit x-pg-served-by; core-rs read routes use the replica-aware read pool (`routes::common::read_pool`, DEV-076)",
           ],
         },
         checks: [
@@ -860,7 +858,7 @@ export const ACTS_13_16: StoryAct[] = [
         dataActionIds: ["cli-seed-case-showcase"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "PlatformMonitorWorker is ported in pg-workers with trait-injected probes (DEV-039; no COMMUNICATION_ALERT fan-out yet); Rust P4 read routes currently use pools.main until replica routing is wired (DEV-076).",
+          note: "PlatformMonitorWorker is native in pg-workers with trait-injected probes; Rust read routes use the replica-aware read pool (`routes::common::read_pool`, DEV-076).",
           deviationIds: ["DEV-076"],
         },
       },
@@ -872,7 +870,7 @@ export const ACTS_13_16: StoryAct[] = [
         narrative:
           "Run and audit the deterministic multi-year synthetic seeder (COMPACT profile) from the Data Lab / CLI, verify every layer of the 5-layer SeederSafetyGate fails closed when misconfigured, trace all 9 chronological generators across Libyan market seasonality, validate 78 FK edges and 0.0000 ledger drift via postSeedAudit, and prove idempotent skip via the platform_settings completion marker.",
         portal: "cli-backend",
-        routePath: "core-back/prisma/syntheticSeeder",
+        routePath: "backend-rs/bins/core-rs/src/synthetic_seed",
         persona: "PLATFORM_SRE / QA_LEAD (Local CLI)",
         requiredAuthorities: ["CLI_LOCAL_OPERATOR"],
         estimatedMinutes: 12,
@@ -1002,7 +1000,7 @@ export const ACTS_13_16: StoryAct[] = [
           whyItExists:
             "Embeds canonical, versioned domain documentation, pre-action safeguard checklists, and interactive math/crypto/state-machine sandboxes directly inside the admin portal.",
           underTheHood:
-            "Compiled content JSON under admin-front/src/content/guide/generated/ drives 14 books, 137 articles, 154 glossary terms, 32 playbooks, 25 safeguard cards (111 items), and 140 edge cases. All 5 simulators run locally in the browser using decimal.js (zero floating-point drift) mirroring core-back's exact transform, crypto, ledger, visible-rails, and attempt-state rules.",
+            "Compiled content JSON under admin-front/src/content/guide/generated/ drives 14 books, 137 articles, 154 glossary terms, 32 playbooks, 25 safeguard cards (111 items), and 140 edge cases. All 5 simulators run locally in the browser using decimal.js (zero floating-point drift) mirroring core-rs's exact transform, crypto, ledger, visible-rails, and attempt-state rules.",
           keyInvariants: [
             "Exact compiled corpus counts: 14 books, 137 articles, 154 glossary terms, 32 playbooks, 25 safeguard cards (111 checks), 140 edge cases",
             "All money calculations inside LedgerExplorer and TransformSandbox use decimal.js, never IEEE-754 floats",
@@ -1114,7 +1112,7 @@ export const ACTS_13_16: StoryAct[] = [
           keyInvariants: [
             "8 tracks, 11 modules, 51 lessons (102 checks), 16 labs (92 tasks across 6 kinds), 8 exams, 11 live staging drills",
             "PUT /academy/progress enforces optimistic concurrency via baseRev (409 on stale revision)",
-            "Official 224-question exam bank never leaves core-back before POST .../start and answer keys are never sent to the browser",
+            "Official 224-question exam bank never leaves core-rs before POST .../start and answer keys are never sent to the browser",
             "Passing an exam requires score >= 80% AND criticalMissed === 0; failure imposes a 30-minute cooldown",
           ],
           guideRefs: [
@@ -1318,7 +1316,7 @@ export const ACTS_13_16: StoryAct[] = [
             "merchant-front ships M-01..M-10 and D-01..D-05 chapters plus browser-side decimal.js fee calculators and Standard Webhooks verifiers. companion-app compiles a signed canonical content snapshot from admin-front content, strictly stripping the 224-question official exam pool (keeping only practice questions), and supports Ed25519-verified OTA content updates.",
           keyInvariants: [
             "MerchantFeeCalculator computes exact LYD commission and net settlement via decimal.js (no floating point)",
-            "Code Generator produces valid TypeScript, PHP, Python, and cURL requests matching live merchant-back contracts",
+            "Code Generator produces valid TypeScript, PHP, Python, and cURL requests matching live merchant-edge contracts",
             "Standard Webhooks workbench verifies all 6 checks (headers, base64 secret, timestamp skew, HMAC-SHA256 signature, constant-time compare, multi-signature rotation)",
             "companion-app bun run content:check proves snapshot SHA-256 parity and ZERO presence of the 224-question official exam bank",
           ],
@@ -1400,16 +1398,16 @@ export const ACTS_13_16: StoryAct[] = [
   {
     id: "act-16",
     number: 16,
-    title: "The Rust/ntex Parity Crucible — Dual-Stack Verification, Golden Vectors & Shadow Replay",
+    title: "The Rust/ntex Crucible — Stack Verification, Golden Vectors & Go-Live Sign-Off",
     subtitle:
-      "Automated codegen & 610-route inventory gates, 148 cryptographic/decimal golden vectors, Profile A/B/C coexistence replay, and full deviation & 501 sign-off",
-    chapterTag: "Chapter XVI · Rust Parity Crucible",
+      "Automated codegen & route-policy gates, frozen cryptographic/decimal golden vectors, pgctl-managed deploy with live-shadow smoke, and full deviation & SERVER_PDF boundary sign-off",
+    chapterTag: "Chapter XVI · Rust Stack Crucible",
     storyPrologue:
-      "Track P demands mathematical proof—not guesswork—that the Rust/ntex backend (core-rs, 3 edges, backup-daemon-rs, object-storage-daemon-rs, fake-rails-rs) matches the TypeScript monolith byte-for-byte on money, cryptography, routing, and persistence. In this final act you run every automated codegen, route-inventory, golden-vector, and transcript gate; execute dual-stack coexistence and HTTP/DB parity replay across Profiles A, B, and C; and conduct the formal audit sign-off across all 9 behavioral deviations and deferred 501 surfaces.",
+      "Go-live demands mathematical proof—not guesswork—that the Rust/ntex backend (core-rs, 3 edges, backup-daemon-rs, object-storage-daemon-rs, fake-rails-rs) honours its documented contracts byte-for-byte on money, cryptography, routing, and persistence. In this final act you run every automated codegen, route-policy, golden-vector, and transcript gate; validate the single pgctl-managed Rust deployment and its live-shadow smoke run; and conduct the formal audit sign-off across all 9 accepted behavioral notes and the single intentional SERVER_PDF 501 boundary.",
     storyEpilogue:
-      "Congratulations—you have completed the full 16-act Payment Gateway UAT journey! Every portal route, 33 background workers/timers, 26 AI/regulatory transcripts, 25 safeguard cards, 148 golden vectors, 10 documented codebase bugs, and all Rust/ntex deviations have been systematically verified and captured in your final Parity Sign-Off Report.",
+      "Congratulations—you have completed the full 17-act Payment Gateway UAT journey! Every portal route, 70 story steps, 485 sub-checks, 33 background workers/timers, 26 AI/regulatory transcripts, 25 safeguard cards, 27 Data Lab actions, 9 Evolution v2 features, 148 golden vectors, and 10 documented codebase bugs have been systematically verified and captured in your final UAT Sign-Off Report.",
     personas: [
-      "PRINCIPAL_ENGINEER (TS-vs-Rust Parity Auditor)",
+      "PRINCIPAL_ENGINEER (Rust Stack Verification Auditor)",
       "RELEASE_MANAGER (Go-Live Sign-Off Authority)",
     ],
     estimatedMinutes: 45,
@@ -1420,7 +1418,7 @@ export const ACTS_13_16: StoryAct[] = [
         sceneTitle: "Scene 16.1 — Automated Codegen, Route Inventory & 148 Golden Vector Gates",
         title: "Automated Codegen, Route Inventory & 148 Golden Vector Gates",
         narrative:
-          "Run all four deterministic parity verification gates from the Data Lab / CLI: Prisma-to-Rust codegen check (123 models / 131 enums), route inventory check (610 unique core routes + 544 edge routes + 605 error groups), all 148 TS-generated golden vectors across 8 suites, and all 31 byte-exact report transcript artefacts, alongside workspace clippy and cargo test.",
+          "Run all four deterministic verification gates from the Data Lab / CLI: `core-rs schema codegen --check` against live PostgreSQL 18, `core-rs routes check` against routes-policy.json, the SHA-256 golden-vector manifest, and the byte-exact report transcript test, alongside workspace fmt, clippy and cargo test.",
         portal: "cli-backend",
         routePath: "backend-rs/tools",
         persona: "PRINCIPAL_ENGINEER (Local CLI)",
@@ -1428,13 +1426,13 @@ export const ACTS_13_16: StoryAct[] = [
         estimatedMinutes: 15,
         learning: {
           whyItExists:
-            "Catches silent drift between TypeScript and Rust at build time—from FNV-1a UTF-16 shard routing and HALF_UP Money4 rounding to pgos1 AES-GCM framing and JS object key enumeration order.",
+            "Catches silent drift from the frozen contracts at build time—from FNV-1a UTF-16 shard routing and HALF_UP Money4 rounding to pgos1 AES-GCM framing and canonical JSON key order.",
           underTheHood:
-            "Four dedicated Bun check scripts compare committed Rust artefacts against live TypeScript outputs, and Rust integration tests replay all 148 TS-generated JSON vectors directly through pg-types, pg-crypto, and pg-objstore.",
+            "core-rs CLI gates compare generated pg-types metadata against live PostgreSQL introspection and the mounted router against routes-policy.json; backend-rs/tests/golden-vectors/MANIFEST.sha256 pins every frozen JSON vector, and Rust integration tests (inventory_parity, report_transcripts) replay them through pg-types, pg-crypto, and pg-objstore.",
           keyInvariants: [
-            "Codegen matches all 123 Prisma models, 131 enums, metadata, and report catalog",
-            "Route inventory tracks 610 unique core routes (+1 historical duplicate), 544 edge routes (19 checkout + 107 merchant + 418/419 admin), and 605 error groups",
-            "All 148 golden vectors pass across 8 suites: fnv-shares, money-decimal, js-key-order, js-dates, vault, webhooks, canonical, pgos1",
+            "Generated models, sqlx enums, metadata, and report catalog match live PostgreSQL 18 introspection",
+            "Every mounted core-rs route has a routes-policy.json entry and the frozen route inventory (golden-vectors/route-inventory/routes.json) is never contradicted",
+            "Every file listed in golden-vectors/MANIFEST.sha256 verifies OK (canonical, money, webhooks, vault, pgos1, cursor, api-token, audit-hash, and more)",
             "All 31 report-transcript artefacts match byte-for-byte",
           ],
           guideRefs: [
@@ -1447,36 +1445,36 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act16-s01-c1",
             kind: "PARITY",
-            label: "Run cli-verify-codegen (123 models / 131 enums)",
+            label: "Run cli-verify-codegen (pg-types vs live PostgreSQL)",
             detail:
-              "Execute bun backend-rs/tools/codegen/gen.ts --check.",
+              "Execute `cd backend-rs && cargo run -p core-rs -- schema codegen --check`.",
             expectedOutcome:
-              "Exits 0 confirming Rust generated models, quoted sqlx enum types, metadata, and report catalog are 100% in sync with schema.prisma.",
+              "Exits 0 confirming Rust generated models, quoted sqlx enum types, metadata, and report catalog are 100% in sync with the migrated PostgreSQL 18 schema.",
           },
           {
             id: "act16-s01-c2",
             kind: "PARITY",
-            label: "Run cli-verify-route-inventory (610 core + 544 edge routes + 605 error groups)",
+            label: "Run cli-verify-route-inventory (routes-policy.json coverage)",
             detail:
-              "Execute bun backend-rs/tools/route-inventory/index.ts --check.",
+              "Execute `cd backend-rs && cargo run -p core-rs -- routes check`.",
             expectedOutcome:
-              "Exits 0 confirming every TS core/edge route, error group, and env schema matches the committed inventory and bins/core-rs/routes-policy.json.",
+              "Exits 0 confirming every mounted core-rs route carries a policy entry in bins/core-rs/routes-policy.json (authority, guard, audit class).",
           },
           {
             id: "act16-s01-c3",
             kind: "PARITY",
-            label: "Run cli-verify-golden (148 vectors across all 8 suites)",
+            label: "Run cli-verify-golden (SHA-256 manifest of frozen vectors)",
             detail:
-              "Execute bun backend-rs/tools/golden/check.ts covering fnv-shares, money-decimal, js-key-order, js-dates, vault, webhooks, canonical, and pgos1.",
+              "Execute `cd backend-rs && sha256sum -c tests/golden-vectors/MANIFEST.sha256`.",
             expectedOutcome:
-              "All 148 golden vectors pass with zero mismatches (including Money4 HALF_UP, -0 normalization, JS integer-key order, and pgos1 plaintextLength framing).",
+              "Every manifest entry reports OK with zero mismatches; the Rust suites consuming them (Money4 HALF_UP, -0 normalization, canonical key order, pgos1 plaintextLength framing) stay green.",
           },
           {
             id: "act16-s01-c4",
             kind: "PARITY",
             label: "Run cli-verify-transcripts (31 byte-exact artefacts)",
             detail:
-              "Execute bun backend-rs/tools/report-transcripts/gen.ts --check.",
+              "Execute `cd backend-rs && cargo test -p core-rs --test report_transcripts`.",
             expectedOutcome:
               "All 31 report/chrome transcripts, catalog JSONs, and migration prompt fixtures verify byte-identical.",
           },
@@ -1487,7 +1485,7 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Confirm cd backend-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace passes cleanly.",
             expectedOutcome:
-              "Zero compiler/clippy warnings and 100% passing workspace test binaries (3,600+ tests including golden suites and inventory_parity).",
+              "Zero compiler/clippy warnings and 100% passing workspace test binaries (including golden suites, inventory_parity, and DB-gated suites when PostgreSQL 18 + Redis are available).",
           },
           {
             id: "act16-s01-c6",
@@ -1517,31 +1515,31 @@ export const ACTS_13_16: StoryAct[] = [
         ],
         rustParity: {
           status: "CLI_GATE",
-          note: "Primary automated CI parity gate suite for Track P.",
+          note: "Primary automated CI verification gate suite for the Rust stack.",
         },
       },
       {
         id: "act16-s02",
         actId: "act-16",
-        sceneTitle: "Scene 16.2 — Dual-Stack Coexistence & HTTP/DB Shadow Replay",
-        title: "Dual-Stack Coexistence & HTTP Parity Replay",
+        sceneTitle: "Scene 16.2 — pgctl Deployment, Worker Controls & Live-Shadow Smoke",
+        title: "pgctl Deployment & Live-Shadow Smoke",
         narrative:
-          "Validate all three deployment topologies—Profile A (TS full stack), Profile B (Rust full stack), and Profile C (Hybrid coexistence with TS core on :4000/:4005 and Rust core on :4010/:4015)—verify worker handover controls (WORKER_DISABLED and WORKER_BACKGROUND_JOBS_DRAINED_EXTERNALLY=true), and execute the HTTP parity replay and dual-DB semantic diff.",
+          "Validate the single Rust deployment managed by `pgctl` (`pgctl config validate`, `pgctl release build/verify`, `pgctl local up` + `pgctl local smoke`), verify worker controls (WORKER_DISABLED and the Workers Ops pause/resume surface), and execute the live-shadow smoke runner `bun backend-rs/tools/live/run.ts` against release binaries on a scratch PostgreSQL 18 + Redis.",
         portal: "cli-backend",
-        routePath: "backend-rs/tools/parity/replay.ts",
+        routePath: "backend-rs/tools/live/run.ts",
         persona: "PRINCIPAL_ENGINEER (Local CLI)",
         requiredAuthorities: ["CLI_LOCAL_OPERATOR"],
         estimatedMinutes: 15,
         learning: {
           whyItExists:
-            "Enables zero-big-bang migration: TS and Rust core nodes can run side-by-side against the same PostgreSQL 18 cluster while edges shift traffic route-by-route and workers hand over one loop at a time.",
+            "Proves the exact release artefacts behave as documented before go-live: one signed, minisign-verified release per host, rendered from pgctl.toml, smoke-tested end to end over the real mTLS channels.",
           underTheHood:
-            "Profile C runs TS core on 4000/4005 and Rust core on 4010/4015 (DEV-033). WORKER_DISABLED disables selected workers on one stack while WORKER_BACKGROUND_JOBS_DRAINED_EXTERNALLY=true relaxes TS's boot guard when Rust drains background_jobs (P0-T03). tools/parity/replay.ts replays scripted HTTP journeys against both stacks with response normalization and db-diff.ts compares gl_account_shards, journal_totals, and outbox_events semantically.",
+            "pgctl renders configuration from pgctl.toml, builds/signs/verifies the tar.zst release, and supervises core-rs (Live :4000 / Sandbox :4005), the three edges, fake-rails-rs, object-storage-daemon-rs and backup-daemon-rs. WORKER_DISABLED removes selected core-rs workers at boot. tools/live/run.ts creates pgw_shadow* databases, applies the Rust migrators, generates an internal CA with openssl, starts the release binaries, waits for /health and drives collection.ts through the edges and internal mTLS channels, writing report.json / report.md.",
           keyInvariants: [
-            "Coexistence ports never collide: TS core 4000/4005, Rust core 4010/4015",
-            "WORKER_DISABLED removes listed workers from /health.workers; WORKER_BACKGROUND_JOBS_DRAINED_EXTERNALLY=true allows safe single-drainer handover",
-            "Normalized HTTP responses match status codes, error envelopes, and Decimal money strings across TS and Rust",
-            "db-diff.ts proves identical gl_account_shards balances, journal_totals, and outbox_events semantics",
+            "One core-rs per plane: Live :4000 and Sandbox :4005; edges on :4101/:4102/:4103",
+            "WORKER_DISABLED removes listed workers from /health.workers; singleton workers hold a cluster lease so background_jobs drain exactly once",
+            "Live-shadow responses match documented status codes, error envelopes, and Decimal money strings",
+            "After the smoke run the ledger invariant holds: zero drift across gl_account_shards and balanced journal totals",
           ],
           guideRefs: [
             "backend-rs/IMPLEMENTATION_TRACKER.md",
@@ -1553,56 +1551,56 @@ export const ACTS_13_16: StoryAct[] = [
           {
             id: "act16-s02-c1",
             kind: "PARITY",
-            label: "Verify Profile A (TS) vs Profile B (Rust) baseline health",
+            label: "Verify pgctl local up / local smoke baseline health",
             detail:
-              "Confirm health endpoints on core (:4000/:4005), edges (:4101/:4102/:4103), fake-rails (:4104), backup (:4090), and object storage (:4095) under both stacks.",
+              "Run `cargo run -p pgctl -- local up --profile full` then `cargo run -p pgctl -- local smoke`; confirm core (:4000/:4005), edges (:4101/:4102/:4103), fake-rails (:4104), backup (:4090), and object storage (:4095).",
             expectedOutcome:
-              "Both profiles answer 200 OK with expected service identity and PostgreSQL/Redis readiness.",
+              "Every listener answers 200 OK with expected service identity and PostgreSQL/Redis readiness; local smoke exits 0.",
           },
           {
             id: "act16-s02-c2",
             kind: "PARITY",
-            label: "Verify Profile C Hybrid Coexistence (:4000/:4005 TS + :4010/:4015 Rust)",
+            label: "Verify signed release build & config validation",
             detail:
-              "Confirm TS core and Rust core coexist simultaneously on separate ports (:4000/:4005 vs :4010/:4015) behind least-in-flight edge upstream pools.",
+              "Run `cargo run -p pgctl -- config validate`, then `pgctl release build --out <dir>`, `pgctl release sign` and `pgctl release verify` on the produced archive.",
             expectedOutcome:
-              "Edge pools route cleanly without port collisions, mTLS CN mismatches, or schema-version conflicts.",
+              "Config validation reports zero findings; the archive, manifest, SBOM and minisign signature verify cleanly.",
           },
           {
             id: "act16-s02-c3",
             kind: "WORKER",
-            label: "Verify WORKER_DISABLED & WORKER_BACKGROUND_JOBS_DRAINED_EXTERNALLY=true handover",
+            label: "Verify WORKER_DISABLED & Workers Ops pause controls",
             detail:
-              "Boot TS core with WORKER_DISABLED=BackgroundJobWorker and WORKER_BACKGROUND_JOBS_DRAINED_EXTERNALLY=true while Rust drains background_jobs.",
+              "Boot one core-rs node with WORKER_DISABLED=BackgroundJobWorker and pause/resume a worker (pausedUntil) from System → Jobs & Outbox → Runtime Workers.",
             expectedOutcome:
-              "TS core boots cleanly (relaxing assertBackgroundJobQueueDrainable), omits BackgroundJobWorker from /health.workers, and Rust drains queued jobs exactly once.",
+              "The node omits BackgroundJobWorker from /health.workers, another node drains queued jobs exactly once, and the paused worker resumes at pausedUntil.",
           },
           {
             id: "act16-s02-c4",
             kind: "PARITY",
-            label: "Execute HTTP Parity Replay via cli-parity-replay",
+            label: "Execute live-shadow smoke (cli-live-shadow-smoke)",
             detail:
-              "Run bun backend-rs/tools/parity/replay.ts to execute side-by-side HTTP journeys and compare normalized responses.",
+              "Run `bun backend-rs/tools/live/run.ts` (optionally `--only health,guards,admin,merchant,checkout,object-storage`) against release binaries in backend-rs/target/release.",
             expectedOutcome:
-              "Replay passes with zero unexpected status, error-code, header, or JSON payload diffs.",
+              "report.md shows every request in the matrix green with zero unexpected status, error-code, header, or JSON payload failures.",
           },
           {
             id: "act16-s02-c5",
             kind: "PARITY",
-            label: "Verify Dual-DB Semantic Diff (gl_account_shards, journal_totals, outbox)",
+            label: "Verify post-smoke ledger & outbox invariants (gl_account_shards, journal totals, outbox)",
             detail:
-              "Inspect db-diff.ts semantic comparison across gl_account_shards balances, journal_entries/journal_lines totals, and outbox_events topics/payloads.",
+              "With `--keep-db`, inspect the pgw_shadow* databases: gl_account_shards balances, journal_entries/journal_lines totals, and outbox_events topics/payloads.",
             expectedOutcome:
-              "Zero balance drift, identical journal posting templates/lines, and matching outbox event envelopes across TS and Rust databases.",
+              "Zero balance drift, journal postings matching the documented templates, and outbox event envelopes matching the documented event catalogue.",
           },
           {
             id: "act16-s02-c6",
             kind: "INVARIANT",
-            label: "Confirm non-money and money-path mTLS & error-redaction parity",
+            label: "Confirm non-money and money-path mTLS & error-redaction boundaries",
             detail:
-              "Verify both stacks reject unauthenticated/wrong-CN mTLS requests with 403 and strip PAN/CVV/secrets from error envelopes and logs.",
+              "Verify core-rs and the edges reject unauthenticated/wrong-CN mTLS requests with 403 and strip PAN/CVV/secrets from error envelopes and logs.",
             expectedOutcome:
-              "Both TS and Rust fail closed identically on security boundaries.",
+              "Every service fails closed on security boundaries with no secret material in responses or logs.",
           },
         ],
         apis: [
@@ -1612,19 +1610,19 @@ export const ACTS_13_16: StoryAct[] = [
         workers: ["BackgroundJobWorker", "OutboxRelayWorker"],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-parity-replay"],
+        dataActionIds: ["cli-live-shadow-smoke"],
         rustParity: {
           status: "CLI_GATE",
-          note: "Verified by backend-rs/tools/parity/replay.ts and db-diff.ts across TS, Rust, and Hybrid coexistence profiles.",
+          note: "Verified by pgctl local smoke and the live-shadow runner backend-rs/tools/live/run.ts against the release binaries.",
         },
       },
       {
         id: "act16-s03",
         actId: "act-16",
-        sceneTitle: "Scene 16.3 — Complete Deviation, Deferred-501 Audit & Final UAT Sign-Off",
-        title: "Full Deviation & Deferred-501 Audit Sign-Off",
+        sceneTitle: "Scene 16.3 — Complete Deviation & 501 Boundary Audit & Final UAT Sign-Off",
+        title: "Full Deviation & 501 Boundary Sign-Off",
         narrative:
-          "Conduct the formal go-live audit reviewing every documented behavioral deviation (DEV-019, DEV-037, DEV-046, DEV-047, DEV-049, DEV-050, DEV-053, DEV-063, DEV-076) and all deferred 501 surfaces (8 approval subjects, AI Spec Importer, Regulatory Studio stored-template/XSD/DOCX legs, and SERVER_PDF), then export the final UAT Studio TS-vs-Rust Parity Sign-Off Report.",
+          "Conduct the formal go-live audit reviewing every accepted behavioral note (DEV-019, DEV-037, DEV-046, DEV-047, DEV-049, DEV-050, DEV-053, DEV-063, DEV-076) and the single intentional SERVER_PDF 501 boundary, then export the final UAT Studio Sign-Off Report.",
         portal: "cli-backend",
         routePath: "backend-rs/DEVIATIONS.md",
         persona: "PRINCIPAL_ENGINEER + RELEASE_MANAGER",
@@ -1632,14 +1630,14 @@ export const ACTS_13_16: StoryAct[] = [
         estimatedMinutes: 15,
         learning: {
           whyItExists:
-            "Ensures zero surprises in production cutover: every intentional Rust behavioral difference and every deferred 501 endpoint is explicitly acknowledged, verified to fail closed safely, and signed off in the exported UAT report.",
+            "Ensures zero surprises in production cutover: every accepted Rust behavioral note and the single intentional SERVER_PDF 501 boundary are explicitly acknowledged, verified to fail closed safely, and signed off in the exported UAT report.",
           underTheHood:
-            "backend-rs/DEVIATIONS.md documents every Track P deviation while pg-gov-exec, admin_writes/aml.rs, admin_writes/catalog.rs, and admin_report_engine explicitly return 501 rather than silently pretending to execute unported features.",
+            "backend-rs/DEVIATIONS.md documents every accepted Rust behavioral note. Every approval subject, the AI Spec Importer, Regulatory Studio authoring and the report engine are implemented natively; only SERVER_PDF intentionally returns 501.",
           keyInvariants: [
-            "All 9 behavioral deviations (DEV-019, DEV-037, DEV-046, DEV-047, DEV-049, DEV-050, DEV-053, DEV-063, DEV-076) are reviewed with known mitigations",
-            "All 8 deferred approval subjects answer 501 APPROVAL_SUBJECT_NOT_PORTED (never silently marking executed)",
-            "AI Spec Importer, Regulatory Studio stored-template legs, and SERVER_PDF fail closed with typed 501 responses",
-            "Final UAT Studio report captures verdicts across all 16 Acts, 63 steps, 33 workers/timers, 26 transcripts, 25 safeguard cards, and 10 known bugs",
+            "All 9 accepted behavioral notes (DEV-019, DEV-037, DEV-046, DEV-047, DEV-049, DEV-050, DEV-053, DEV-063, DEV-076) are reviewed with known mitigations",
+            "Every approval subject executes natively in pg-gov-exec; unknown subjects fail closed with 409 NO_EXECUTABLE_SUBJECT",
+            "AI Spec Importer and Regulatory Studio authoring are native; only SERVER_PDF fails closed with a typed 501",
+            "Final UAT Studio report captures verdicts across all 17 Acts, 70 steps, 485 checks, 33 workers/timers, 26 transcripts, 25 safeguard cards, 27 Data Lab actions, 9 Evolution features, and 10 known bugs",
           ],
           guideRefs: [
             "backend-rs/DEVIATIONS.md",
@@ -1653,45 +1651,45 @@ export const ACTS_13_16: StoryAct[] = [
             kind: "PARITY",
             label: "Audit routing, read-model & ledger deviations (DEV-019, DEV-037, DEV-063)",
             detail:
-              "Review DEV-019 (VisibleRails weight+id ordering only; EFFECTIVE_COST/STRICT_PRIORITY pending), DEV-037 (OutboxRelayWorker acknowledges attempt.transitioned without rm_* SQL projection), and DEV-063 (raw-SQL-only ledger, always currency-scoped, CAS shard repair).",
+              "Review DEV-019 (mounted resolver supports EFFECTIVE_COST/STRICT_PRIORITY/WEIGHTED; the pure crate stays weight+id), DEV-037 (OutboxRelayWorker writes the rm_* projection in the relay transaction), and DEV-063 (raw-SQL-only ledger, always currency-scoped, CAS shard repair).",
             expectedOutcome:
-              "Risk assessment confirmed: money integrity is preserved and gaps are tracked for post-parity phase.",
+              "Risk assessment confirmed: money integrity is preserved and the accepted implementation notes are documented.",
           },
           {
             id: "act16-s03-c2",
             kind: "PARITY",
             label: "Audit Fake Rails & Backup Daemon deviations (DEV-046, DEV-047, DEV-049, DEV-050)",
             detail:
-              "Review DEV-046 (Fake Rails plain HTTP webhooks, RSA 501, 499 close), DEV-047 (Fake Rails XLSX inline strings), DEV-049 (Backup S3/SSH fail closed), and DEV-050 (no continuous pg_receivewal supervisor).",
+              "Review DEV-046 (Fake Rails real TCP reset, optional TLS/mTLS, HMAC control auth), DEV-047 (numeric XLSX amount/fee cells), DEV-049 (backup engines and S3/SSH tiers implemented), and DEV-050 (continuous pg_receivewal and object-storage copy/KEK escrow implemented).",
             expectedOutcome:
-              "All four operational boundaries are confirmed fail-closed and acceptable for staged rollout.",
+              "All four operational boundaries are confirmed working as documented and acceptable for staged rollout.",
           },
           {
             id: "act16-s03-c3",
             kind: "PARITY",
             label: "Audit Edge & Input-Validation deviations (DEV-053, DEV-076)",
             detail:
-              "Review DEV-053 (admin-edge byte-for-byte relay, flat query parsing, post-auth multipart) and DEV-076 (malformed UUIDs return typed 404/400 instead of Prisma 500; read routes use pools.main).",
+              "Review DEV-053 (admin-edge byte-for-byte relay, flat query parsing, post-auth multipart) and DEV-076 (malformed UUIDs return typed 404/400 instead of an untyped 500; replica-safe reads use the read pool).",
             expectedOutcome:
-              "Confirmed safe improvements or benign edge differences covered by parity normalizer.",
+              "Confirmed safe, documented behaviors covered by the edge contract tests.",
           },
           {
             id: "act16-s03-c4",
             kind: "PARITY",
-            label: "Audit all 8 deferred 501 APPROVAL_SUBJECT_NOT_PORTED subjects",
+            label: "Audit native approval execution across every subject family",
             detail:
-              "Confirm REGULATORY_REPORT, FILING_ADAPTER, REPORTING_RULE_SCHEMA_BINDING, REPORTING_RULE, REGULATORY_REPORT_SCHEMA, AML_RULE, STORAGE_LEGAL_HOLD, and GATEWAY_VERSION all return 501 APPROVAL_SUBJECT_NOT_PORTED in Rust without mutating approval state.",
+              "Approve representative commerce, finance, compliance, storage, gateway and Evolution subjects in Rust and inspect the resulting entity states, audit rows and approval rows.",
             expectedOutcome:
-              "Zero silent partial executions; TS core remains designated executor for these 8 subjects in Hybrid Profile C.",
+              "Every subject executes atomically with maker ≠ checker enforcement; an unknown subject returns 409 NO_EXECUTABLE_SUBJECT with zero mutation.",
           },
           {
             id: "act16-s03-c5",
             kind: "PARITY",
-            label: "Audit AI Spec Importer, Regulatory Studio & SERVER_PDF 501 groups",
+            label: "Audit AI Spec Importer, Regulatory Studio & SERVER_PDF boundaries",
             detail:
-              "Confirm RUST-501-AI-IMPORTER (gateway AI transcript/verify/import), RUST-501-REG-STUDIO (XSD authoring/compile/simulate & custom XML/XLSX/DOCX output routes), and RUST-501-SERVER-PDF (both stacks) fail closed cleanly.",
+              "Confirm the gateway AI transcript/verify/import routes, Regulatory Studio XSD/XLSX/DOCX authoring and output routes, and RUST-501-SERVER-PDF behave as documented.",
             expectedOutcome:
-              "Every deferred authoring route returns 501 with explicit { artifact, dependency } metadata and zero state corruption.",
+              "The importer and Regulatory Studio are native; only SERVER_PDF returns 501 SERVER_PDF_NOT_CONFIGURED with zero state corruption.",
           },
           {
             id: "act16-s03-c6",
@@ -1700,12 +1698,12 @@ export const ACTS_13_16: StoryAct[] = [
             detail:
               "Review the UAT Studio Coverage Matrix Known Bugs tab to confirm each documented codebase defect was observed/accounted for rather than misdiagnosed as a test failure.",
             expectedOutcome:
-              "All 10 real codebase bugs are documented with stack impact (BOTH / TS_ONLY / RUST_ONLY).",
+              "All 10 real codebase bugs are documented with stack impact (BOTH / BACKEND_ONLY / FRONTEND_ONLY).",
           },
           {
             id: "act16-s03-c7",
             kind: "UI_BUTTON",
-            label: "Export Final UAT Studio TS-vs-Rust Parity Sign-Off Report",
+            label: "Export Final UAT Studio Sign-Off Report",
             detail:
               "Click Export Sign-Off Report in UAT Studio to generate the complete JSON/Markdown UAT dossier for this session.",
             expectedOutcome:
@@ -1719,11 +1717,11 @@ export const ACTS_13_16: StoryAct[] = [
         dataActionIds: [
           "cli-verify-route-inventory",
           "cli-verify-golden",
-          "cli-parity-replay",
+          "cli-live-shadow-smoke",
         ],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Final governance sign-off step explicitly auditing all 9 Track P behavioral deviations and all 4 deferred 501 route/subject groups.",
+          note: "Final governance sign-off step explicitly auditing all 9 accepted Rust behavioral notes and the single intentional SERVER_PDF 501 boundary.",
           deviationIds: [
             "DEV-019",
             "DEV-037",
@@ -1734,9 +1732,6 @@ export const ACTS_13_16: StoryAct[] = [
             "DEV-053",
             "DEV-063",
             "DEV-076",
-            "RUST-501-AI-IMPORTER",
-            "RUST-501-APPROVAL-8",
-            "RUST-501-REG-STUDIO",
             "RUST-501-SERVER-PDF",
           ],
         },

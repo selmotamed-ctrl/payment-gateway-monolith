@@ -42,6 +42,7 @@
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/webhooks/event-types` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/webhooks/endpoints` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/webhooks/deliveries` |
+| `core-rs` | `merchant` | `GET` | `/internal/sandbox/fake-rails/accounts/summary` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/report-engine/studio/specs` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/report-engine/studio/needs-migration` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/report-engine/studio/specs/:id` |
@@ -105,6 +106,7 @@
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/webhooks/endpoints/:id/test` |
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/webhooks/deliveries/:id/redeliver` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/pos/screens/:screenCode/stream` |
+| `core-rs` | `merchant` | `POST` | `/internal/merchant/pos/screens/:screenCode/cancel` |
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/report-engine/studio/verify` |
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/report-engine/studio/preview` |
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/report-engine/studio/specs` |
@@ -115,6 +117,8 @@
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/report-engine/studio/chrome/:id/archive` |
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/report-engine/studio/chrome/:id/set-default` |
 | `core-rs` | `merchant` | `POST` | `/internal/merchant/report-engine/catalog/:code/execute` |
+| `core-rs` | `merchant` | `POST` | `/internal/merchant/auth/refresh` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/auth/refresh` |
 | `core-rs` | `internal` | `GET` | `/internal/auth/jwks.json` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/events` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/webhooks/deliveries/:id/attempts` |
@@ -123,6 +127,15 @@
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/external/events` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/external/events/schema` |
 | `core-rs` | `merchant` | `GET` | `/internal/merchant/external/openapi.json` |
+| `core-rs` | `merchant` | `POST` | `/internal/merchant/external/payments/:reference/refund` |
+| `core-rs` | `merchant` | `GET` | `/internal/merchant/external/webhooks/endpoints` |
+| `core-rs` | `merchant` | `POST` | `/internal/merchant/external/webhooks/endpoints` |
+| `core-rs` | `merchant` | `PATCH` | `/internal/merchant/external/webhooks/endpoints/:id` |
+| `core-rs` | `merchant` | `DELETE` | `/internal/merchant/external/webhooks/endpoints/:id` |
+| `core-rs` | `merchant` | `POST` | `/internal/merchant/external/webhooks/deliveries/:id/redeliver` |
+| `core-rs` | `merchant` | `GET` | `/internal/merchant/external/reports/catalog` |
+| `core-rs` | `merchant` | `POST` | `/internal/merchant/external/reports/:code/execute` |
+| `core-rs` | `merchant` | `GET` | `/internal/merchant/external/reports/bundles/:bundleId/assets/:assetKey/signed-url` |
 | `core-rs` | `checkout` | `GET` | `/internal/checkout/academy/certificates/:publicId` |
 | `core-rs` | `checkout` | `GET` | `/internal/checkout/pay/:linkKey` |
 | `core-rs` | `checkout` | `GET` | `/internal/checkout/pay/:linkKey/logs/:attemptId` |
@@ -135,6 +148,8 @@
 | `core-rs` | `checkout` | `POST` | `/internal/checkout/pay/:linkKey/logs/:attemptId/confirm` |
 | `core-rs` | `checkout` | `POST` | `/internal/checkout/pay/:linkKey/logs/:attemptId/resend` |
 | `core-rs` | `checkout` | `POST` | `/internal/checkout/pay/:linkKey/logs/:attemptId/cancel` |
+| `core-rs` | `checkout` | `POST` | `/internal/checkout/pay/:linkKey/logs/:attemptId/capture` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/checkout/pay/:linkKey/logs/:attemptId/settlement-fetch` |
 | `core-rs` | `checkout` | `POST` | `/internal/checkout/pay/:linkKey/logs/:attemptId/client-event` |
 | `core-rs` | `checkout` | `POST` | `/internal/checkout/return/:attemptToken` |
 | `core-rs` | `checkout` | `POST` | `/internal/checkout/pay/:linkKey/logs/:attemptId/sandbox-simulate` |
@@ -250,6 +265,7 @@
 | `core-rs` | `admin` | `POST` | `/internal/admin/approvals/:id/approve` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/approvals/:id/reject` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/approvals/:id/extend-emergency` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/approvals/:id/withdraw` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/stats/recent-activity` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/stats/overview` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/options/:kind` |
@@ -353,6 +369,7 @@
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateways/summary` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateways/:id` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateways/:id/versions` |
+| `core-rs` | `admin` | `GET` | `/internal/admin/gateways/:id/wire-logs` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/gateway-versions/:vid` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/credential-sets` |
 | `core-rs` | `admin` | `GET` | `/internal/admin/credential-sets/:id` |
@@ -535,6 +552,7 @@
 | `core-rs` | `admin` | `POST` | `/internal/admin/incidents/:id/communications` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/incidents/:id/report` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/adjustments` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/adjustments/:id/reverse` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/cashouts/:id/process` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/disputes` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/disputes/:id/evidence` |
@@ -633,6 +651,7 @@
 | `core-rs` | `admin` | `POST` | `/internal/admin/auth/password/forgot` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/auth/password/reset` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/auth/logout` |
+| `core-rs` | `admin` | `POST` | `/internal/admin/auth/change-password` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/auth/accept-invitation` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/users` |
 | `core-rs` | `admin` | `POST` | `/internal/admin/users/:id/invite` |

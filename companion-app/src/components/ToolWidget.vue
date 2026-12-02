@@ -5,6 +5,7 @@ import CryptoLab from "@/features/tools/CryptoLab.vue";
 import LedgerExplorer from "@/features/tools/LedgerExplorer.vue";
 import VisibleRailsExplainer from "@/features/tools/VisibleRailsExplainer.vue";
 import AttemptStateExplorer from "@/features/tools/AttemptStateExplorer.vue";
+import EvolutionPolicyLab from "@/features/tools/EvolutionPolicyLab.vue";
 
 const props = defineProps<{ tool: string }>();
 
@@ -20,6 +21,8 @@ const component = computed(() => {
             return VisibleRailsExplainer;
         case "attempt-states":
             return AttemptStateExplorer;
+        case "evolution-policy":
+            return EvolutionPolicyLab;
         default:
             return null;
     }

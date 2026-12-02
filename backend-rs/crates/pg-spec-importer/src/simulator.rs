@@ -566,6 +566,7 @@ async fn simulate_vector(
             default_timeout_ms: 15_000,
             egress_policy: None,
             resolver: None,
+            sandbox_plane_pinned: false,
         })
         .with_compute(compute)
         .with_crypto_profiles(Arc::new(SimulationProfiles { by_id: profiles }))

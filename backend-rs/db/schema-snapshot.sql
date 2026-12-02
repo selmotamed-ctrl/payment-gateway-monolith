@@ -3377,7 +3377,8 @@ CREATE TABLE public.gateway_settings (
     concurrency_cap integer,
     timeout_ms integer DEFAULT 15000 NOT NULL,
     max_response_bytes integer DEFAULT 2097152 NOT NULL,
-    gateway_timezone text DEFAULT 'Africa/Tripoli'::text NOT NULL
+    gateway_timezone text DEFAULT 'Africa/Tripoli'::text NOT NULL,
+    otp_resend_max_attempts integer DEFAULT 3 NOT NULL
 );
 
 --
@@ -3410,6 +3411,28 @@ CREATE TABLE public.gateway_versions (
     approval_request_id uuid,
     change_note text,
     rollback_version_id uuid
+);
+
+--
+-- Name: gateway_wire_logs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.gateway_wire_logs (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
+    attempt_id uuid,
+    gateway_id uuid,
+    route_id uuid,
+    phase text NOT NULL,
+    method text NOT NULL,
+    url text NOT NULL,
+    request_headers_json jsonb DEFAULT '{}'::jsonb NOT NULL,
+    request_body_redacted text,
+    response_status integer,
+    response_headers_json jsonb,
+    response_body_redacted text,
+    latency_ms integer,
+    error_code text
 );
 
 --
@@ -3529,6 +3552,18 @@ CREATE TABLE public.idempotency_records (
 );
 
 --
+-- Name: inbound_event_dedupe; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.inbound_event_dedupe (
+    gateway_code text NOT NULL,
+    dedupe_key text NOT NULL,
+    event_id bigint NOT NULL,
+    claimed_by text,
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: inbound_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3567,7 +3602,9 @@ CREATE TABLE public.inbound_events_v2 (
     status text DEFAULT 'RECEIVED'::text NOT NULL,
     processed_at timestamp(3) with time zone,
     last_error text,
-    created_at timestamp(3) with time zone DEFAULT now() NOT NULL
+    created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
+    claimed_at timestamp(3) with time zone,
+    claimed_by text
 )
 PARTITION BY RANGE (created_at);
 
@@ -3585,7 +3622,9 @@ CREATE TABLE public.inbound_events_v2_default (
     status text DEFAULT 'RECEIVED'::text CONSTRAINT inbound_events_v2_status_not_null NOT NULL,
     processed_at timestamp(3) with time zone,
     last_error text,
-    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT inbound_events_v2_created_at_not_null NOT NULL
+    created_at timestamp(3) with time zone DEFAULT now() CONSTRAINT inbound_events_v2_created_at_not_null NOT NULL,
+    claimed_at timestamp(3) with time zone,
+    claimed_by text
 )
 WITH (autovacuum_vacuum_scale_factor='0.01', fillfactor='80');
 
@@ -6012,7 +6051,10 @@ CREATE TABLE public.payment_attempt_details (
     device_fingerprint_bidx bytea,
     device_fingerprint_enc text,
     created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp(3) with time zone DEFAULT now() NOT NULL
+    updated_at timestamp(3) with time zone DEFAULT now() NOT NULL,
+    client_action jsonb,
+    public_outputs jsonb,
+    rail_metadata jsonb
 );
 
 --
@@ -6073,7 +6115,8 @@ CREATE TABLE public.payment_attempts (
     wallet_gl_account_id uuid,
     created_at_tz timestamp(3) with time zone,
     updated_at_tz timestamp(3) with time zone,
-    terminal_at_tz timestamp(3) with time zone
+    terminal_at_tz timestamp(3) with time zone,
+    otp_resend_attempts integer DEFAULT 0 NOT NULL
 );
 
 --
@@ -6393,7 +6436,10 @@ CREATE TABLE public.refresh_token_families (
     revoked boolean DEFAULT false NOT NULL,
     expires_at timestamp(3) with time zone NOT NULL,
     created_at timestamp(3) with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp(3) with time zone DEFAULT now() NOT NULL
+    updated_at timestamp(3) with time zone DEFAULT now() NOT NULL,
+    mfa_completed boolean DEFAULT false NOT NULL,
+    last_used_at timestamp(3) with time zone,
+    user_agent text
 );
 
 --
@@ -6499,7 +6545,8 @@ CREATE TABLE public.regulatory_reports (
     filing_channel text,
     acknowledged_at timestamp(3) without time zone,
     rejection_reason text,
-    supersedes_id uuid
+    supersedes_id uuid,
+    corrected_from_report_id uuid
 );
 
 --
@@ -7161,7 +7208,9 @@ CREATE TABLE public.webhook_delivery_attempts (
     duration_ms integer DEFAULT 0 NOT NULL,
     status_code integer,
     error_class text,
-    response_snippet_enc text
+    response_snippet_enc text,
+    request_id text,
+    error_message text
 );
 
 --
@@ -8128,6 +8177,13 @@ ALTER TABLE ONLY public.gateway_versions
     ADD CONSTRAINT gateway_versions_pkey PRIMARY KEY (id);
 
 --
+-- Name: gateway_wire_logs gateway_wire_logs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.gateway_wire_logs
+    ADD CONSTRAINT gateway_wire_logs_pkey PRIMARY KEY (id);
+
+--
 -- Name: gateways gateways_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8168,6 +8224,13 @@ ALTER TABLE ONLY public.gl_shard_repairs
 
 ALTER TABLE ONLY public.idempotency_records
     ADD CONSTRAINT idempotency_records_pkey PRIMARY KEY (scope_key, idempotency_key);
+
+--
+-- Name: inbound_event_dedupe inbound_event_dedupe_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.inbound_event_dedupe
+    ADD CONSTRAINT inbound_event_dedupe_pkey PRIMARY KEY (gateway_code, dedupe_key);
 
 --
 -- Name: inbound_events inbound_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -10126,6 +10189,24 @@ CREATE UNIQUE INDEX gateway_versions_gateway_id_version_number_key ON public.gat
 CREATE INDEX gateway_versions_state_idx ON public.gateway_versions USING btree (state);
 
 --
+-- Name: gateway_wire_logs_attempt_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gateway_wire_logs_attempt_created_idx ON public.gateway_wire_logs USING btree (attempt_id, created_at DESC);
+
+--
+-- Name: gateway_wire_logs_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gateway_wire_logs_created_idx ON public.gateway_wire_logs USING btree (created_at DESC);
+
+--
+-- Name: gateway_wire_logs_gateway_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX gateway_wire_logs_gateway_created_idx ON public.gateway_wire_logs USING btree (gateway_id, created_at DESC);
+
+--
 -- Name: gateways_active_version_id_key; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10442,6 +10523,12 @@ CREATE INDEX idx_storage_objects_staging_gc ON public.storage_objects USING btre
 --
 
 CREATE INDEX idx_storage_objects_status_created ON public.storage_objects USING btree (status, created_at DESC);
+
+--
+-- Name: inbound_event_dedupe_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX inbound_event_dedupe_created_idx ON public.inbound_event_dedupe USING btree (created_at);
 
 --
 -- Name: inbound_events_attempt_id_received_at_idx; Type: INDEX; Schema: public; Owner: -
@@ -13264,6 +13351,12 @@ CREATE INDEX reconciliation_runs_trgm_file_name_idx ON public.reconciliation_run
 CREATE UNIQUE INDEX redirect_definitions_route_id_key ON public.redirect_definitions USING btree (route_id);
 
 --
+-- Name: refresh_token_families_expiry_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX refresh_token_families_expiry_idx ON public.refresh_token_families USING btree (expires_at) WHERE (revoked = false);
+
+--
 -- Name: refresh_token_families_user_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13610,6 +13703,12 @@ CREATE INDEX wallets_merchant_id_idx ON public.wallets USING btree (merchant_id)
 --
 
 CREATE INDEX wallets_merchant_id_status_idx ON public.wallets USING btree (merchant_id, status);
+
+--
+-- Name: webhook_delivery_attempts_delivery_attempt_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX webhook_delivery_attempts_delivery_attempt_key ON public.webhook_delivery_attempts USING btree (delivery_id, attempt_no);
 
 --
 -- Name: webhook_delivery_attempts_delivery_idx; Type: INDEX; Schema: public; Owner: -

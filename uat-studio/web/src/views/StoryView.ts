@@ -53,7 +53,7 @@ const VERDICT_OPTIONS: Array<{ value: StepVerdict; label: string }> = [
   { value: "PASSED", label: "Pass" },
   { value: "FAILED", label: "Fail" },
   { value: "BLOCKED", label: "Blocked" },
-  { value: "RUST_501_EXPECTED", label: "Rust 501 Expected" },
+  { value: "RUST_501_EXPECTED", label: "501 Expected" },
   { value: "SKIPPED", label: "Skip" },
 ];
 
@@ -342,7 +342,7 @@ export function renderStoryView(params: StoryViewParams): string {
             step.rustParity.note
               ? `
             <div class="rust-callout">
-              <strong>Rust/ntex Parity (${esc(step.rustParity.status)}):</strong> ${esc(step.rustParity.note)}
+              <strong>Rust Contract Status (${esc(step.rustParity.status)}):</strong> ${esc(step.rustParity.note)}
               ${
                 step.rustParity.deviationIds && step.rustParity.deviationIds.length > 0
                   ? `<span style="margin-inline-start: 8px;">${step.rustParity.deviationIds
@@ -583,7 +583,7 @@ export function renderStoryView(params: StoryViewParams): string {
               <textarea
                 id="step-notes-input"
                 class="textarea"
-                placeholder="Paste response snippets, correlation IDs, screenshots refs, or Rust parity observations…"
+                placeholder="Paste response snippets, correlation IDs, screenshots refs, or contract observations…"
                 data-action="step-notes-input"
                 data-step-id="${esc(step.id)}"
               >${esc(stepState.notes)}</textarea>

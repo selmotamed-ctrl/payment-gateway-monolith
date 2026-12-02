@@ -11,9 +11,9 @@ export const ACTS_01_04: StoryAct[] = [
     subtitle: "Zero-trust topology, mTLS 1.3 CN binding, admin MFA authentication, shell telemetry, and maker-checker staff governance",
     chapterTag: "Act 1 · Foundation & Zero-Trust Entry",
     storyPrologue:
-      "Dawn breaks over Tripoli as Al-Noor Tech prepares to become the first flagship institutional merchant on Libya's National Payment Gateway. Before a single dirham moves or a merchant application is opened, Platform Lead Tariq Al-Mansouri and Security Admin Salma Ben-Ali must awaken the zero-trust cluster, verify schema v46 boot gates and mTLS boundaries, establish authenticated MFA sessions, master the Admin Portal shell telemetry, and govern staff access under strict four-eyes maker-checker controls.",
+      "Dawn breaks over Tripoli as Al-Noor Tech prepares to become the first flagship institutional merchant on Libya's National Payment Gateway. Before a single dirham moves or a merchant application is opened, Platform Lead Tariq Al-Mansouri and Security Admin Salma Ben-Ali must awaken the zero-trust Rust/ntex cluster, verify Schema v48 + Evolution v2 boot gates and mTLS boundaries, establish authenticated MFA sessions, master the Admin Portal shell telemetry, and govern staff access under strict four-eyes maker-checker controls.",
     storyEpilogue:
-      "The cluster is awake and proven zero-trust: both Live and Sandbox execution planes enforce their PostgreSQL 18 schema v46 fences, mTLS 1.3 edge CN bindings hold, staff authenticate through cookie-scoped MFA sessions with JTI revocation, global search and invariant telemetry are live, and staff access changes obey the asymmetric maker-checker governance model. Tariq and Salma are ready to lock in the house rules in Act 2.",
+      "The cluster is awake and proven zero-trust: both Live and Sandbox execution planes enforce their PostgreSQL 18 Schema v48 fences, mTLS 1.3 edge CN bindings hold, staff authenticate through cookie-scoped MFA sessions with JTI revocation, global search and invariant telemetry are live, and staff access changes obey the asymmetric maker-checker governance model. Tariq and Salma are ready to lock in the house rules in Act 2.",
     personas: [
       "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform Maker)",
       "Salma Ben-Ali (SECURITY_ADMIN / Security Checker)",
@@ -27,7 +27,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 1.1 · Zero-Trust Topology & Boot Gates",
         title: "Zero-Trust Boot Gates, mTLS 1.3 CN Binding & Health Verification",
         narrative:
-          "Tariq starts the Live core (`:4000`), Sandbox core (`:4005`), and the three edge BFFs (`admin-back :4101`, `merchant-back :4102`, `checkout-back :4103`), alongside the Rust coexistence nodes (`core-rs` Live `:4010`, Sandbox `:4015`) when validating dual-stack parity. Before opening any browser, he proves every boot invariant: PostgreSQL 18 schema v46 verification, `EXECUTION_PLANE` fencing, drainable background job queues, and mTLS 1.3 client-certificate Common Name (CN) isolation so no edge ever sees `DATABASE_URL` or `KMS_MASTER_KEY`.",
+          "Tariq starts the Live core (`core-rs :4000`), Sandbox core (`core-rs :4005`), and the three Rust edge BFFs (`admin-edge :4101`, `merchant-edge :4102`, `checkout-edge :4103`). Before opening any browser, he proves every boot invariant: PostgreSQL 18 Schema v48 verification, `EXECUTION_PLANE` fencing, drainable background job queues, and mTLS 1.3 client-certificate Common Name (CN) isolation so no edge ever sees `DATABASE_URL` or `KMS_MASTER_KEY`.",
         portal: "cli-backend",
         routePath: "/health",
         persona: "Tariq Al-Mansouri (GATEWAY_ADMIN / Platform SRE)",
@@ -37,19 +37,19 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "A payment gateway cannot silently boot on a half-migrated database, a crossed Live/Sandbox connection string, or an unauthenticated internal link. Fail-closed boot gates stop catastrophic cross-plane contamination before the first HTTP socket accepts traffic.",
           underTheHood:
-            "On boot, `core-back` (and `core-rs`) verifies PostgreSQL 18 migration state up to schema v46, validates that `EXECUTION_PLANE` (`LIVE` vs `SANDBOX`) matches the database's plane marker triggers, executes `assertBackgroundJobQueueDrainable()` to confirm required worker handlers exist for pending jobs, and binds its internal API to mTLS 1.3 where each edge BFF presents a distinct client certificate CN (`admin-edge`, `merchant-edge`, `checkout-edge`). Edge BFFs maintain a least-in-flight `CORE_BACK_URLS` pool and hold zero direct database or KMS credentials.",
+            "On boot, `core-rs` verifies PostgreSQL 18 migration state up to Schema v48, validates that `EXECUTION_PLANE` (`LIVE` vs `SANDBOX`) matches the database's plane marker triggers, confirms required worker handlers exist for pending jobs, and binds its internal API to mTLS 1.3 where each edge BFF presents a distinct client certificate CN (`admin-edge`, `merchant-edge`, `checkout-edge` preserved on the wire). Edge BFFs maintain a least-in-flight `CORE_BACK_URLS` pool and hold zero direct database or KMS credentials.",
           keyInvariants: [
-            "PostgreSQL 18 is the sole runtime database; booting against a schema below v46 or mismatched plane aborts immediately.",
-            "Edge BFFs (`admin-back`, `merchant-back`, `checkout-back`) never receive `DATABASE_URL`, `KMS_MASTER_KEY`, or another host's mTLS client private key.",
+            "PostgreSQL 18 is the sole runtime database; booting against a schema below expected version or mismatched plane aborts immediately.",
+            "Edge BFFs (`admin-edge`, `merchant-edge`, `checkout-edge`) never receive `DATABASE_URL`, `KMS_MASTER_KEY`, or another host's mTLS client private key.",
             "mTLS 1.3 CN binding enforces that `checkout-edge` cannot invoke `/internal/admin/*` endpoints even on the internal network.",
             "`assertBackgroundJobQueueDrainable` prevents a node from starting if queued background jobs lack registered consumers.",
-            "TS (`:4000`/`:4005`) and Rust (`:4010`/`:4015`) cores can coexist side-by-side behind the edge pool without schema drift.",
+            "Live (`:4000`) and Sandbox (`:4005`) Rust cores isolate planes cleanly behind edge routing on `:4101`, `:4102`, and `:4103`.",
           ],
           guideRefs: ["book-1-chapter-1.1", "book-1-chapter-1.2"],
           academyRefs: ["FOUNDATION", "SECURITY_ADMIN"],
           watchOutFor: [
             "In Rust (`core-rs`), `MTLS_REQUIRED=false` is a local dev/test knob only (`DEV-041`); production deployments always keep `MTLS_REQUIRED=true`.",
-            "TS/Rust side-by-side coexistence applies to the core tier (`:4000/:4010` Live, `:4005/:4015` Sandbox) per `DEV-033`; edge ports remain `:4101`, `:4102`, `:4103`.",
+            "Only the Rust/ntex stack runs: `core-rs` Live on `:4000` and Sandbox on `:4005`; edge ports remain `:4101`, `:4102`, `:4103` (the former `:4010/:4015` coexistence ports of `DEV-033` are retired).",
           ],
         },
         checks: [
@@ -58,7 +58,7 @@ export const ACTS_01_04: StoryAct[] = [
             kind: "API",
             label: "Core Live & Sandbox `/health` probes",
             detail:
-              "Call `GET /health` against Core Live (`:4000`, or `:4010` on Rust) and Core Sandbox (`:4005`, or `:4015` on Rust).",
+              "Call `GET /health` against Core Live (`:4000`) and Core Sandbox (`:4005`).",
             expectedOutcome:
               "HTTP 200 on both nodes with `status: \"ok\"`, distinct `executionPlane` values (`LIVE` vs `SANDBOX`), and healthy DB/Redis connectivity indicators.",
           },
@@ -67,18 +67,18 @@ export const ACTS_01_04: StoryAct[] = [
             kind: "API",
             label: "Three edge BFF `/health` probes",
             detail:
-              "Call `GET /health` on `admin-back` (`:4101`), `merchant-back` (`:4102`), and `checkout-back` (`:4103`).",
+              "Call `GET /health` on `admin-edge` (`:4101`), `merchant-edge` (`:4102`), and `checkout-edge` (`:4103`).",
             expectedOutcome:
               "All three return HTTP 200 reporting upstream core pool readiness without exposing `DATABASE_URL` or `KMS_MASTER_KEY` in environment or health payloads.",
           },
           {
             id: "act01-s01-c3",
             kind: "INVARIANT",
-            label: "Schema v46 boot gate verification",
+            label: "Schema v48 & Evolution v2 boot gate verification",
             detail:
-              "Inspect core startup logs (and run schema verification / migration status) to confirm the v46 storage schema gate executed and passed before HTTP listening began.",
+              "Inspect `core-rs` startup logs (and run schema verification / migration status) to confirm the Schema v48 + Evolution v2 migration gate executed and passed before HTTP listening began.",
             expectedOutcome:
-              "Startup logs confirm PostgreSQL 18 schema version v46 satisfied; no pending destructive migrations or bypass flags.",
+              "Startup logs confirm PostgreSQL 18 Schema v48 satisfied; no pending destructive migrations or bypass flags.",
           },
           {
             id: "act01-s01-c4",
@@ -110,18 +110,16 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act01-s01-c7",
             kind: "PARITY",
-            label: "TS vs Rust coexistence ports & route inventory gate",
+            label: "Rust core ports & route inventory gate",
             detail:
-              "Verify Rust core coexistence ports (`:4010` Live, `:4015` Sandbox) and run the CLI route-inventory & codegen checks (`cli-verify-route-inventory`, `cli-verify-codegen`).",
+              "Verify `core-rs` listens on `:4000` (Live) and `:4005` (Sandbox) and run the CLI route-inventory & codegen checks (`cli-verify-route-inventory`, `cli-verify-codegen`).",
             expectedOutcome:
-              "Both TS and Rust cores serve `/health` on their respective ports, `MTLS_REQUIRED` behavior matches `DEV-041`, and route-inventory/codegen gates exit 0.",
+              "Both `core-rs` planes serve `/health` on their ports, `MTLS_REQUIRED` behavior matches `DEV-041`, and route-inventory/codegen gates exit 0.",
           },
         ],
         apis: [
           "GET :4000/health",
           "GET :4005/health",
-          "GET :4010/health",
-          "GET :4015/health",
           "GET :4101/health",
           "GET :4102/health",
           "GET :4103/health",
@@ -137,7 +135,7 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Rust core binds coexistence ports `:4010` (Live) and `:4015` (Sandbox) (`DEV-033`) and supports the dev-only `MTLS_REQUIRED=false` toggle (`DEV-041`); daemon/edge CN check happens in the HTTP handler after TLS peer extraction (`DEV-003`).",
+          note: "`core-rs` binds `:4000` (Live) and `:4005` (Sandbox) — the `DEV-033` coexistence ports are retired with the TypeScript backend — and supports the dev-only `MTLS_REQUIRED=false` toggle (`DEV-041`); daemon/edge CN check happens in the HTTP handler after TLS peer extraction (`DEV-003`).",
           deviationIds: ["DEV-003", "DEV-033", "DEV-041"],
         },
       },
@@ -157,7 +155,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Admin staff hold keys to national payment routing, KYB approvals, and ledger adjustments. Every public auth surface must enforce phishing-resistant MFA, prevent account enumeration on password recovery, bind browser cookies with explicit CSRF headers, and guarantee instant server-side revocation on sign-out.",
           underTheHood:
-            "`POST /auth/login` verifies bcrypt credentials and issues a short-lived MFA challenge token rather than a full session. `POST /auth/mfa` validates the 6-digit OTP (with `POST /auth/mfa/resend` throttled by a 30-second cooldown) and mints a JWT containing a unique `jti`. Under `SESSION_COOKIE_MODE`, `admin-back` sets an `HttpOnly; SameSite` cookie and requires `x-pg-csrf: 1` on mutating requests. `POST /auth/logout` records the token's `jti` in the revocation store so replaying the old cookie/JWT fails immediately.",
+            "`POST /auth/login` verifies bcrypt credentials and issues a short-lived MFA challenge token rather than a full session. `POST /auth/mfa` validates the 6-digit OTP (with `POST /auth/mfa/resend` throttled by a 30-second cooldown) and mints a JWT containing a unique `jti`. Under `SESSION_COOKIE_MODE`, `admin-edge` sets an `HttpOnly; SameSite` cookie and requires `x-pg-csrf: 1` on mutating requests. `POST /auth/logout` records the token's `jti` in the revocation store so replaying the old cookie/JWT fails immediately.",
           keyInvariants: [
             "A valid password alone never grants an Admin Portal session; 6-digit SMS MFA verification is mandatory.",
             "Under `SESSION_COOKIE_MODE`, state-changing requests without `x-pg-csrf: 1` are rejected.",
@@ -168,7 +166,7 @@ export const ACTS_01_04: StoryAct[] = [
           guideRefs: ["book-1-chapter-1.2", "book-2-chapter-2.1"],
           academyRefs: ["FOUNDATION", "SECURITY_ADMIN"],
           watchOutFor: [
-            "Check `DEV-040` on Rust core: internal `admin/auth/me` probe behavior differs slightly in pre-auth state vs TS; end-to-end browser login through `admin-back` behaves identically.",
+            "Check `DEV-040` on Rust core: internal `admin/auth/me` probe behavior in pre-auth state is documented; end-to-end browser login through `admin-edge` follows the documented session contract.",
             "Check `DEV-014`: under `pg-edge` cookie mode, explicit `Authorization` headers are forwarded verbatim.",
           ],
         },
@@ -225,7 +223,7 @@ export const ACTS_01_04: StoryAct[] = [
             detail:
               "Inspect browser DevTools Network tab on a mutating admin call to confirm cookie transport and `x-pg-csrf: 1` header; replay a POST without `x-pg-csrf: 1`.",
             expectedOutcome:
-              "Authorized requests include `x-pg-csrf: 1` and succeed; omitting `x-pg-csrf: 1` under `SESSION_COOKIE_MODE` is rejected by `admin-back`.",
+              "Authorized requests include `x-pg-csrf: 1` and succeed; omitting `x-pg-csrf: 1` under `SESSION_COOKIE_MODE` is rejected by `admin-edge`.",
           },
           {
             id: "act01-s02-c7",
@@ -262,7 +260,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-dev-users"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Login, MFA, cookie mode, and logout match TS; note `DEV-014` (`pg-edge` cookie forwarding), `DEV-015` (UUID v4 MFA/token entropy), and `DEV-040` (`admin/auth/me` authenticated probe in `core-rs`).",
+          note: "Login, MFA, cookie mode, and logout conform to the documented contract; note `DEV-014` (`pg-edge` cookie forwarding), `DEV-015` (UUID v4 MFA/token entropy), and `DEV-040` (`admin/auth/me` authenticated probe in `core-rs`).",
           deviationIds: ["DEV-014", "DEV-015", "DEV-040"],
         },
       },
@@ -293,7 +291,7 @@ export const ACTS_01_04: StoryAct[] = [
           academyRefs: ["FOUNDATION", "OPERATOR"],
           watchOutFor: [
             "**Known Bug (`BUG-10`):** Clicking a `payment_attempt` hit in `Ctrl+K` Global Search routes to `MerchantDetail` (`?tab=transactions&reference=...`) via `targets.ts` and returns `null` (dead click) if `merchantId` is missing, rather than opening `/transactions` directly.",
-            "Rust parity (`DEV-021`): Both TS and Rust wire 21 search providers (including report definitions), not the older 20-provider count.",
+            "`DEV-021`: `core-rs` wires 21 search providers (including report definitions), not the older 20-provider count.",
           ],
         },
         checks: [
@@ -363,9 +361,9 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act01-s03-c8",
             kind: "PARITY",
-            label: "TS vs Rust `POST /search` provider parity (`DEV-021`)",
+            label: "Rust `POST /search` provider contract conformance (`DEV-021`)",
             detail:
-              "Run an identical `POST /search` query against TS and Rust stacks and compare provider groups and total count.",
+              "Run a `POST /search` query against `core-rs` and compare provider groups and total count with the documented 21-provider registry.",
             expectedOutcome:
               "Both stacks query all 21 search providers and return structurally matching typed hit payloads.",
           },
@@ -380,10 +378,10 @@ export const ACTS_01_04: StoryAct[] = [
         workers: ["LedgerInvariantWorker"],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-seed-synthetic-compact", "cli-parity-replay"],
+        dataActionIds: ["cli-seed-synthetic-compact", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Dashboard stats, export audit, and all 21 search providers (`DEV-021`) are ported in `core-rs`; `BUG-10` is a frontend `admin-front` `targets.ts` routing defect affecting both stacks.",
+          note: "Dashboard stats, export audit, and all 21 search providers (`DEV-021`) are ported in `core-rs`; `BUG-10` is a frontend `admin-front` `targets.ts` routing defect independent of the backend.",
           deviationIds: ["DEV-021"],
         },
         knownBugIds: ["BUG-10"],
@@ -402,12 +400,12 @@ export const ACTS_01_04: StoryAct[] = [
         estimatedMinutes: 14,
         learning: {
           whyItExists:
-            "Privilege creep and insider collusion are existential threats in a payment processor. Enforcing invite-only onboarding, blocking self-escalation at `core-back`, and requiring a second pair of eyes for privilege grants while allowing instant emergency lockouts balances security with incident response speed.",
+            "Privilege creep and insider collusion are existential threats in a payment processor. Enforcing invite-only onboarding, blocking self-escalation at `core-rs`, and requiring a second pair of eyes for privilege grants while allowing instant emergency lockouts balances security with incident response speed.",
           underTheHood:
-            "Staff accounts use one of 7 backend roles (`GATEWAY_ADMIN`, `SECURITY_ADMIN`, `FINANCE`, `OPERATOR`, `COMPLIANCE`, `MLRO`, `SUPPORT`) plus fine-grained `resource:action` authorities projected to the UI via `buildUiAuthoritiesMap`. `core-back` enforces the asymmetry rule: `PATCH /users/:id` for role, authority, or activation upgrades returns `202 Accepted` creating an `ApprovalRequest` (`subjectType: USER`) where `makerId !== checkerId` is enforced server-side, while `SUSPEND`/`DISABLE` takes effect immediately with audit logging.",
+            "Staff accounts use one of 7 backend roles (`GATEWAY_ADMIN`, `SECURITY_ADMIN`, `FINANCE`, `OPERATOR`, `COMPLIANCE`, `MLRO`, `SUPPORT`) plus fine-grained `resource:action` authorities projected to the UI via `buildUiAuthoritiesMap`. `core-rs` enforces the asymmetry rule: `PATCH /users/:id` for role, authority, or activation upgrades returns `202 Accepted` creating an `ApprovalRequest` (`subjectType: USER`) where `makerId !== checkerId` is enforced server-side, while `SUSPEND`/`DISABLE` takes effect immediately with audit logging.",
           keyInvariants: [
             "Invite-without-password invariant: `POST /users` and `POST /users/:id/invite` never accept or emit a staff password; staff set their own password via single-use invite token.",
-            "No self-escalation: `core-back` throws `403 AUTHORITY_ESCALATION_FORBIDDEN` if a caller tries to grant an authority they do not hold.",
+            "No self-escalation: `core-rs` throws `403 AUTHORITY_ESCALATION_FORBIDDEN` if a caller tries to grant an authority they do not hold.",
             "Maker ≠ Checker: the staff member who proposes a `202 USER` role/authority/activation change can never approve their own request.",
             "Asymmetry rule: privilege expansion/activation requires four-eyes approval (`202 USER`), while emergency suspend/disable acts immediately.",
           ],
@@ -443,7 +441,7 @@ export const ACTS_01_04: StoryAct[] = [
             detail:
               "Sign in as a user lacking `security:write` or `mlro` authorities and attempt via API (`PATCH /users/:id`) to grant that missing authority to themselves or another user.",
             expectedOutcome:
-              "`core-back` rejects the request with HTTP 403 `AUTHORITY_ESCALATION_FORBIDDEN` and leaves target authorities unchanged.",
+              "`core-rs` rejects the request with HTTP 403 `AUTHORITY_ESCALATION_FORBIDDEN` and leaves target authorities unchanged.",
           },
           {
             id: "act01-s04-c4",
@@ -475,11 +473,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act01-s04-c7",
             kind: "PARITY",
-            label: "TS vs Rust `USER` maker-checker execution parity",
+            label: "Rust `USER` maker-checker execution contract conformance",
             detail:
-              "Approve a pending `202 USER` request as a second checker (`Salma`) and verify the role/authority change commits cleanly on both TS and Rust stacks.",
+              "Approve a pending `202 USER` request as a second checker (`Salma`) and verify the role/authority change commits cleanly on the Rust stack.",
             expectedOutcome:
-              "`pg-gov-exec` (`USER` subject family) applies the exact same role/authority mutation and audit record as TS `core-back`.",
+              "`pg-gov-exec` (`USER` subject family) applies the exact same role/authority mutation and audit record as `core-rs`.",
           },
         ],
         apis: [
@@ -494,7 +492,7 @@ export const ACTS_01_04: StoryAct[] = [
         workers: ["OutboxNotificationWorker"],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-dev-users", "cli-parity-replay"],
+        dataActionIds: ["cli-dev-users", "cli-live-shadow-smoke"],
         rustParity: {
           status: "EXACT",
           note: "Staff CRUD, authority escalation checks, invite dispatch, and `USER` maker-checker execution are fully ported in `core-rs` and `pg-gov-exec`.",
@@ -610,9 +608,9 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act02-s01-c7",
             kind: "PARITY",
-            label: "TS vs Rust settings workbench read/write & restore parity",
+            label: "Rust settings workbench read/write & restore contract conformance",
             detail:
-              "Compare `GET /settings`, `POST /settings/restore-preview`, and `POST /settings/restore-apply` responses across TS and Rust stacks.",
+              "Compare `GET /settings`, `POST /settings/restore-preview`, and `POST /settings/restore-apply` responses against the documented contract.",
             expectedOutcome:
               "Section groupings, secret masking, and restore preview diff semantics match identically.",
           },
@@ -630,7 +628,7 @@ export const ACTS_01_04: StoryAct[] = [
         workers: [],
         transcripts: [],
         safeguardCards: [],
-        dataActionIds: ["cli-db-seed", "cli-parity-replay"],
+        dataActionIds: ["cli-db-seed", "cli-live-shadow-smoke"],
         rustParity: {
           status: "EXACT",
           note: "Platform settings CRUD, history, secret masking, backup export, and two-phase restore preview/apply are ported in `core-rs`.",
@@ -835,11 +833,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act02-s03-c7",
             kind: "PARITY",
-            label: "TS vs Rust checkout support contract parity",
+            label: "Rust checkout support contract contract conformance",
             detail:
-              "Compare `GET /settings/checkout-support` and `/history` payloads between TS and Rust stacks.",
+              "Compare `GET /settings/checkout-support` and `/history` payloads against the documented contract.",
             expectedOutcome:
-              "Exact JSON schema parity so `checkout-front` renders the Help Center identically under either core.",
+              "JSON payloads match the documented schema so `checkout-front` renders the Help Center correctly.",
           },
         ],
         apis: [
@@ -936,11 +934,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act02-s04-c6",
             kind: "PARITY",
-            label: "TS vs Rust outbox/job ops & singleton `AuditShipperWorker` parity",
+            label: "Rust outbox/job ops & singleton `AuditShipperWorker` contract conformance",
             detail:
               "Verify `/system/jobs-outbox/summary` and all four tab endpoints on `core-rs`, plus singleton lease behavior (`DEV-092`).",
             expectedOutcome:
-              "JSON contracts match TS; `AuditShipperWorker` acquires a cluster singleton lease cleanly on Rust.",
+              "JSON contracts conform to the documented contract; `AuditShipperWorker` acquires a cluster singleton lease cleanly on Rust.",
           },
         ],
         apis: [
@@ -1014,12 +1012,12 @@ export const ACTS_01_04: StoryAct[] = [
             "Every `payment_attempts` row pins `gateway_version_id` at creation; rolling back a gateway (`POST /gateways/:id/rollback`) never disrupts in-flight attempts.",
             "AI Spec Importer only creates `DRAFT` versions — drafts must still pass the 15-scenario simulator suite and four-eyes approval before going active.",
             "The closed `TransformPipe[]` library forbids arbitrary JS/eval expressions inside imported specs.",
-            "On Rust (`core-rs`), the AI Spec Importer endpoints intentionally return `501 NOT_IMPLEMENTED_ROUTE` (`DEV-089`) rather than pretending to succeed.",
+            "The AI Spec Importer is implemented natively in `core-rs` (`pg-spec-importer`); it only creates DRAFT versions and never publishes directly to Live.",
           ],
           guideRefs: ["book-3-chapter-3.1", "book-5-chapter-5.1", "book-6-chapter-6.2"],
           academyRefs: ["GATEWAY_ADMIN"],
           watchOutFor: [
-            "**Expected Rust `501` (`RUST_501_DEFERRED`):** On the Rust stack, `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, and `POST /gateways/spec-import` return HTTP `501` with `code: \"NOT_IMPLEMENTED_ROUTE\"` (`DEV-089`). Mark this check `RUST_501_EXPECTED` when testing pure Rust.",
+            "**Native Rust implementation:** `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, and `POST /gateways/spec-import` are served by `core-rs` (`routes/admin_writes/spec_importer.rs`); a verified spec still has to pass the simulator suite and four-eyes approval before activation.",
           ],
         },
         checks: [
@@ -1057,7 +1055,7 @@ export const ACTS_01_04: StoryAct[] = [
             detail:
               "On `/gateways/ai-import`, select and fetch the AI transcript for each of the 8 rail kinds: `embedded`, `generic`, `hybrid`, `otp`, `otp_pull`, `push_approval`, `qr_display`, and `redirect`.",
             expectedOutcome:
-              "All 8 kinds return complete, non-empty canonical markdown transcripts containing valid schema rules and `TransformPipe[]` examples (TS stack).",
+              "All 8 kinds return complete, non-empty canonical markdown transcripts containing valid schema rules and `TransformPipe[]` examples from the native `core-rs` importer.",
           },
           {
             id: "act03-s01-c5",
@@ -1080,11 +1078,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act03-s01-c7",
             kind: "PARITY",
-            label: "Rust `501 NOT_IMPLEMENTED_ROUTE` contract check (`DEV-089`)",
+            label: "Native Rust AI Spec Importer contract check",
             detail:
               "When running against Rust (`core-rs`), invoke `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, and `POST /gateways/spec-import`.",
             expectedOutcome:
-              "Rust core explicitly returns HTTP `501` with `{\"code\":\"NOT_IMPLEMENTED_ROUTE\", ...}` rather than a 404 or fake 200.",
+              "Rust core serves the transcript, verification report, and DRAFT materialization natively (HTTP 200/4xx with the documented envelopes); no 501 fallback is expected.",
           },
         ],
         apis: [
@@ -1110,9 +1108,8 @@ export const ACTS_01_04: StoryAct[] = [
         safeguardCards: ["sg-ai-import-draft"],
         dataActionIds: ["cli-seed-fake-rails", "cli-verify-transcripts"],
         rustParity: {
-          status: "RUST_501_DEFERRED",
-          note: "Gateway registry, health drawer, and rollback are ported, while AI Spec Importer (`GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, `POST /gateways/spec-import`) intentionally returns `501 NOT_IMPLEMENTED_ROUTE` in `core-rs` (`DEV-089`).",
-          deviationIds: ["DEV-089"],
+          status: "EXACT",
+          note: "Gateway registry, health drawer, rollback, and the AI Spec Importer (`GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, `POST /gateways/spec-import`) are served natively by `core-rs` (`routes/admin_writes/spec_importer.rs` on `pg-spec-importer`).",
         },
       },
       {
@@ -1136,7 +1133,7 @@ export const ACTS_01_04: StoryAct[] = [
             "Axis B rule (`Must Inquire`): browser return URLs are untrusted hints — the engine must confirm final payment status via server-to-server inquiry or verified signed webhook.",
             "Moamalat-style hex keys require `secret_key_encoding = HEX` in `CryptoProfile`; `Test Signature` proves canonicalization before runtime.",
             "`Submit For Approval` stays blocked until all 12 Go-Live Gates and the 15-scenario `Run Suite` pass.",
-            "On Rust (`core-rs`), `GATEWAY_VERSION` approval *execution* currently returns `501 APPROVAL_SUBJECT_NOT_PORTED` (`DEV-081`), and `run-suite` uses deterministic fixtures (`DEV-088`).",
+            "On Rust (`core-rs`), `GATEWAY_VERSION` approval execution and `run-suite` (against the real mock-gateway listener) are native and fully wired.",
           ],
           guideRefs: [
             "book-4-chapter-4.2",
@@ -1147,7 +1144,7 @@ export const ACTS_01_04: StoryAct[] = [
           ],
           academyRefs: ["GATEWAY_ADMIN"],
           watchOutFor: [
-            "**Expected Rust `501` (`RUST_501_DEFERRED`):** Submitting a `GATEWAY_VERSION` approval works, but clicking Approve as the Checker on `core-rs` intentionally returns `501 APPROVAL_SUBJECT_NOT_PORTED` (`DEV-081`). Verify full approval activation on TS stack and assert the clean `501` guard on Rust.",
+            "**Native Rust execution:** Submitting a `GATEWAY_VERSION` approval and clicking Approve as the Checker on `core-rs` executes in `pg-gov-exec`; maker ≠ checker and all 12 Go-Live Gates are still enforced server-side.",
           ],
         },
         checks: [
@@ -1217,11 +1214,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act03-s02-c8",
             kind: "PARITY",
-            label: "Rust `501 APPROVAL_SUBJECT_NOT_PORTED` & deterministic suite parity (`DEV-081`, `DEV-088`)",
+            label: "Native Rust run-suite and GATEWAY_VERSION approval execution",
             detail:
-              "On Rust (`core-rs`), run `POST .../run-suite` and attempt to execute approval on the queued `GATEWAY_VERSION` request as Checker Salma.",
+              "On Rust (`core-rs`), run `POST .../run-suite` and execute approval on the queued `GATEWAY_VERSION` request as Checker Salma.",
             expectedOutcome:
-              "Rust `run-suite` returns deterministic fixture verdicts (`DEV-088`), and `GATEWAY_VERSION` approval execution fails closed with HTTP `501 APPROVAL_SUBJECT_NOT_PORTED` (`DEV-081`).",
+              "Rust `run-suite` exercises the mock-gateway listener and returns the 15-scenario verdicts; the `GATEWAY_VERSION` approval activates the version atomically with audit rows and no partial state.",
           },
         ],
         apis: [
@@ -1242,9 +1239,8 @@ export const ACTS_01_04: StoryAct[] = [
         safeguardCards: ["sg-submit-gateway-version"],
         dataActionIds: ["cli-seed-fake-rails"],
         rustParity: {
-          status: "RUST_501_DEFERRED",
-          note: "Wizard editing and deterministic `run-suite` (`DEV-088`) work on `core-rs`, but executing a `GATEWAY_VERSION` approval returns `501 APPROVAL_SUBJECT_NOT_PORTED` (`DEV-081`).",
-          deviationIds: ["DEV-081", "DEV-088"],
+          status: "EXACT",
+          note: "Wizard editing, the 15-scenario `run-suite` (real mock-gateway listener) and `GATEWAY_VERSION` approval execution are native in `core-rs`.",
         },
       },
       {
@@ -1263,7 +1259,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Separating Credential Sets from Gateways lets the gateway share one protocol definition across multiple bank MIDs, rotate secrets with zero downtime, and guarantee that once a bank API key or mTLS certificate is entered, no human or API call can ever read it back in plaintext.",
           underTheHood:
-            "`EntriesEditor` sends secret key/value pairs over TLS to `core-back`, which encrypts them with AES-256-GCM using `KMS_MASTER_KEY` and stores only ciphertext + key metadata. `GET /credential-sets` returns entry names and masked placeholders only. `POST /credential-sets/:id/verify` executes an outbound probe (or dry-run when `CREDENTIAL_REVERIFY_DRY_RUN=true`). `ExpiryNoticeWorker` scans `expires_at` on credentials and certificates, emitting escalating notices at 30d, 7d, and 1d thresholds. On `/rails`, each rail defines one of the 9 Axis A collection modes and binds its brand logo via `POST /assets/upload` -> `GET /assets/:id/content`.",
+            "`EntriesEditor` sends secret key/value pairs over TLS to `core-rs`, which encrypts them with AES-256-GCM using `KMS_MASTER_KEY` and stores only ciphertext + key metadata. `GET /credential-sets` returns entry names and masked placeholders only. `POST /credential-sets/:id/verify` executes an outbound probe (or dry-run when `CREDENTIAL_REVERIFY_DRY_RUN=true`). `ExpiryNoticeWorker` scans `expires_at` on credentials and certificates, emitting escalating notices at 30d, 7d, and 1d thresholds. On `/rails`, each rail defines one of the 9 Axis A collection modes and binds its brand logo via `POST /assets/upload` -> `GET /assets/:id/content`.",
           keyInvariants: [
             "Write-only vault invariant: once saved, secret entries in `credential_sets` can only be overwritten or revoked — never read back in plaintext via UI, API, or logs.",
             "Revoked credential sets (`POST /credential-sets/:id/revoke`) are immediately rejected by the egress flow engine.",
@@ -1335,9 +1331,9 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act03-s03-c7",
             kind: "PARITY",
-            label: "TS vs Rust vault decryption, mTLS trust & asset serving parity",
+            label: "Rust vault decryption, mTLS trust & asset serving contract conformance",
             detail:
-              "Verify credential sets encrypted by TS can be listed/verified by Rust (`core-rs`) and `/assets/:id/content` streams identical bytes and content-type headers.",
+              "Verify existing (including legacy-encrypted) credential sets can be listed/verified by `core-rs` and `/assets/:id/content` streams the stored bytes with the recorded content-type headers.",
             expectedOutcome:
               "Cross-stack AES-256-GCM interoperability holds cleanly (`DEV-055`, `DEV-078`).",
           },
@@ -1359,7 +1355,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["cli-seed-fake-rails", "cli-db-seed"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Vault credentials, rails, customer fields, and assets are ported in `core-rs`; note `DEV-055` (per-credential mTLS CA augmentation) and `DEV-078` (Tripoli UTC+2 offset in `ExpiryNoticeWorker`).",
+          note: "Vault credentials, rails, customer fields, and assets are ported in `core-rs`; note `DEV-055` (per-credential mTLS CA augmentation) and the IANA timezone-aware `ExpiryNoticeWorker` (DEV-078).",
           deviationIds: ["DEV-055", "DEV-078"],
         },
       },
@@ -1460,9 +1456,9 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act03-s04-c8",
             kind: "PARITY",
-            label: "TS vs Rust route health & `ROUTE_HEALTH_OVERRIDE` approval parity",
+            label: "Rust route health & `ROUTE_HEALTH_OVERRIDE` approval contract conformance",
             detail:
-              "Compare `RouteHealthDrawer` endpoints, probe output, and `ROUTE_HEALTH_OVERRIDE` approval execution across TS and Rust stacks.",
+              "Compare `RouteHealthDrawer` endpoints, probe output, and `ROUTE_HEALTH_OVERRIDE` approval execution against the documented contract.",
             expectedOutcome:
               "Both stacks enforce identical asymmetry rules and deterministic visible-rail ordering (`DEV-019`).",
           },
@@ -1479,10 +1475,10 @@ export const ACTS_01_04: StoryAct[] = [
         workers: ["GatewayHealthWorker"],
         transcripts: [],
         safeguardCards: ["sg-edit-route"],
-        dataActionIds: ["cli-seed-fake-rails", "cli-parity-replay"],
+        dataActionIds: ["cli-seed-fake-rails", "cli-live-shadow-smoke"],
         rustParity: {
           status: "KNOWN_DEVIATION",
-          note: "Routes, `RouteHealthDrawer`, active probes, and `ROUTE_HEALTH_OVERRIDE` governance execution are ported in `core-rs`; visible-rails tie-breaking uses `weight + route_id` (`DEV-019`).",
+          note: "Routes, `RouteHealthDrawer`, active probes, and `ROUTE_HEALTH_OVERRIDE` governance execution are ported in `core-rs`; the mounted visible-rails resolver supports EFFECTIVE_COST, STRICT_PRIORITY and WEIGHTED ordering (DEV-019).",
           deviationIds: ["DEV-019"],
         },
       },
@@ -1499,7 +1495,7 @@ export const ACTS_01_04: StoryAct[] = [
     subtitle: "Physical Live/Sandbox isolation, Admin Sandbox Control, 20-protocol Fake Payment Rails simulator, 5 seeded personas, chaos injection, and the 34-route Admin Sandbox Mirror",
     chapterTag: "Act 4 · Parallel Sandbox & Bank Emulation Lab",
     storyPrologue:
-      "Before letting Al-Noor Tech touch real Libyan Dinars, Tariq and Youssef stress-test the gateway's crown jewel for developer and QA safety: the physically isolated Sandbox Execution Plane (`EXECUTION_PLANE=SANDBOX` on `:4005`/`:4015`) paired with the 20-protocol Fake Payment Rails emulator (`fake-rails-back :4104` & `fake-rails-front :5104`). They seed synthetic sandbox history, manipulate payer wallets, clearing pools, chaos matrices, and webhooks from both Admin Control and the standalone Tester Portal, and finally step through the amber-bannered 34-route Admin Sandbox Live Mirror.",
+      "Before letting Al-Noor Tech touch real Libyan Dinars, Tariq and Youssef stress-test the gateway's crown jewel for developer and QA safety: the physically isolated Sandbox Execution Plane (`EXECUTION_PLANE=SANDBOX` on `:4005`) paired with the 20-protocol Fake Payment Rails emulator (`fake-rails-rs :4104` & `fake-rails-front :5104`). They seed synthetic sandbox history, manipulate payer wallets, clearing pools, chaos matrices, and webhooks from both Admin Control and the standalone Tester Portal, and finally step through the amber-bannered 34-route Admin Sandbox Live Mirror.",
     storyEpilogue:
       "The parallel universe is battle-tested: Sandbox operations are hermetically sealed from Live Postgres by database plane triggers, all 20 Libyan and card protocols respond realistically across 5 payer personas and chaos presets, and every admin screen is mirrored safely inside `/sandbox/mirror/*` with one-click return to Live. Al-Noor Tech is ready to apply for merchant onboarding in Act 5.",
     personas: [
@@ -1525,10 +1521,10 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Mixing sandbox test payments with live money inside one database invites accidental ledger corruption, polluted AML screenings, and leaked test settlements. Running an isolated `EXECUTION_PLANE=SANDBOX` database lets merchants and QA reset data freely while Live accounting remains mathematically untouchable.",
           underTheHood:
-            "`admin-back` routes `/v1/admin/sandbox/*` calls to the Sandbox core (`:4005` TS / `:4015` Rust). If the Sandbox core is down, `admin-back` fails closed with HTTP `503 SANDBOX_NODE_UNAVAILABLE` rather than falling back to Live. Inside Postgres, plane-guard triggers enforce that rows written to the Sandbox DB match `EXECUTION_PLANE=SANDBOX`. Destructive controls require explicit confirmation phrases: `\"RESET\"` for single-merchant reset (`POST /sandbox/reset`) and `\"RESET SANDBOX\"` for global reset (`POST /sandbox/global-reset`).",
+            "`admin-edge` routes `/v1/admin/sandbox/*` calls to the Sandbox `core-rs` (`:4005`). If the Sandbox core is down, `admin-edge` fails closed with HTTP `503 SANDBOX_NODE_UNAVAILABLE` rather than falling back to Live. Inside Postgres, plane-guard triggers enforce that rows written to the Sandbox DB match `EXECUTION_PLANE=SANDBOX`. Destructive controls require explicit confirmation phrases: `\"RESET\"` for single-merchant reset (`POST /sandbox/reset`) and `\"RESET SANDBOX\"` for global reset (`POST /sandbox/global-reset`).",
           keyInvariants: [
             "Zero cross-plane leakage: seeding or resetting Sandbox never alters a single row in Live PostgreSQL.",
-            "Fail-closed routing: if Sandbox core (`:4005`/`:4015`) is unreachable, requests return `503 SANDBOX_NODE_UNAVAILABLE` — never rerouted to Live.",
+            "Fail-closed routing: if Sandbox core (`:4005`) is unreachable, requests return `503 SANDBOX_NODE_UNAVAILABLE` — never rerouted to Live.",
             "Merchant reset requires exact phrase `\"RESET\"`; global sandbox reset requires exact phrase `\"RESET SANDBOX\"`.",
             "Database `EXECUTION_PLANE=SANDBOX` triggers reject misaligned writes at the SQL layer.",
           ],
@@ -1591,16 +1587,16 @@ export const ACTS_01_04: StoryAct[] = [
             detail:
               "Verify Sandbox DB plane marker/triggers and (in a controlled stop test) stop the Sandbox core briefly while requesting `/sandbox/overview`.",
             expectedOutcome:
-              "When Sandbox core is offline, `admin-back` returns HTTP `503` with `code: \"SANDBOX_NODE_UNAVAILABLE\"` and never falls back to Live core (`:4000`).",
+              "When Sandbox core is offline, `admin-edge` returns HTTP `503` with `code: \"SANDBOX_NODE_UNAVAILABLE\"` and never falls back to Live core (`:4000`).",
           },
           {
             id: "act04-s01-c7",
             kind: "PARITY",
-            label: "TS vs Rust Sandbox Control endpoints parity",
+            label: "Rust Sandbox Control endpoints contract conformance",
             detail:
-              "Verify `/sandbox/overview`, `/sandbox/merchants`, and seed/reset actions against Sandbox `core-rs` (`:4015`).",
+              "Verify `/sandbox/overview`, `/sandbox/merchants`, and seed/reset actions against Sandbox `core-rs` (`:4005`).",
             expectedOutcome:
-              "Same plane isolation, confirm-phrase enforcement, and response envelopes on both stacks.",
+              "Same plane isolation, confirm-phrase enforcement, and response envelopes on the Rust stack.",
           },
         ],
         apis: [
@@ -1624,7 +1620,7 @@ export const ACTS_01_04: StoryAct[] = [
         ],
         rustParity: {
           status: "EXACT",
-          note: "Sandbox plane control, isolation, seeding, and confirmation-guarded resets are ported in `core-rs` (`:4015`).",
+          note: "Sandbox plane control, isolation, seeding, and confirmation-guarded resets are served by `core-rs` (`:4005`).",
         },
       },
       {
@@ -1643,7 +1639,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Waiting for real Libyan banks to trigger rare failure modes — insufficient funds, 8-second timeouts, settlement statement mismatches, or duplicate webhooks — would make thorough QA impossible. Embedding the Fake Rails Control Center right inside Admin Portal gives operators deterministic, repeatable control over every simulated bank rail.",
           underTheHood:
-            "`admin-back` proxies `/v1/admin/sandbox/fake-rails/*` to `fake-rails-back` (`:4104` TS or `fake-rails-rs` `:4104` per `DEV-045`). Each simulated rail maintains virtual customer accounts, per-rail clearing pools, programmable chaos rules (failure probability, fixed/jitter latency, HTTP 5xx/timeout/socket-reset faults, auto-approval toggles), transaction state machines, and a persistent `fake_webhook_deliveries` queue.",
+            "`admin-edge` proxies `/v1/admin/sandbox/fake-rails/*` to `fake-rails-rs` (`:4104`, `DEV-045`). Each simulated rail maintains virtual customer accounts, per-rail clearing pools, programmable chaos rules (failure probability, fixed/jitter latency, HTTP 5xx/timeout/socket-reset faults, auto-approval toggles), transaction state machines, and a persistent `fake_webhook_deliveries` queue.",
           keyInvariants: [
             "Every simulated payer balance and clearing pool uses exact Decimal arithmetic (no JS float drift).",
             "Chaos rules apply per rail/phase so injecting faults on `sadad` never breaks unrelated `moamalat` tests unless a global preset is selected.",
@@ -1705,11 +1701,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act04-s02-c6",
             kind: "PARITY",
-            label: "TS vs Rust `fake-rails-rs` port & control API parity (`DEV-045`)",
+            label: "Rust `fake-rails-rs` port & control API contract conformance (`DEV-045`)",
             detail:
-              "Verify `/sandbox/fake-rails` operates seamlessly against both TS `fake-rails-back` and Rust `fake-rails-rs` on default port `:4104`.",
+              "Verify `/sandbox/fake-rails` operates against `fake-rails-rs` on default port `:4104`.",
             expectedOutcome:
-              "All 5 tabs load and execute actions cleanly on port `:4104` (`DEV-045`); note `DEV-046`/`DEV-047` differences checked in Scene 4.3.",
+              "All 5 tabs load and execute actions cleanly on port `:4104`; transport, RSA_SHA256 and XLSX contracts are checked in Scene 4.3.",
           },
         ],
         apis: [
@@ -1743,9 +1739,8 @@ export const ACTS_01_04: StoryAct[] = [
           "fr-settle-clearing",
         ],
         rustParity: {
-          status: "KNOWN_DEVIATION",
-          note: "`fake-rails-rs` runs on port `:4104` (`DEV-045`) with full Admin Control parity; see `DEV-046` (plain HTTP webhooks, 501 RSA_SHA256, 499 close instead of TCP RST) and `DEV-047` (XLSX inline strings).",
-          deviationIds: ["DEV-045", "DEV-046", "DEV-047"],
+          status: "EXACT",
+          note: "`fake-rails-rs` runs on port `:4104` with the full Admin Control surface; RSA_SHA256 signing, real TCP reset, optional TLS/mTLS and numeric XLSX amount/fee cells are implemented.",
         },
       },
       {
@@ -1754,7 +1749,7 @@ export const ACTS_01_04: StoryAct[] = [
         sceneTitle: "Scene 4.3 · Standalone Fake Rails Tester Portal, 20 Protocols & Personas",
         title: "Standalone Fake Rails Tester Portal, 20 Protocols & 5 Customer Personas",
         narrative:
-          "Youssef now opens the standalone Fake Rails Tester Portal (`fake-rails-front` on `:5104`), signing into `/login` and touring `/dashboard`, `/transactions`, `/chaos-matrix`, `/statements`, and the simulated payer screens (`/hosted/redirect/:sessionId` and `/hosted/widget-frame`). He audits all 20 emulated protocols and their 5 seeded customer personas per rail (High-Balance 50k, Standard 1.5k, Low Balance 5 LYD, Near Daily Limit 45/50 LYD, Frozen), verifies the 3 hidden background loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`), documents `BUG-09` nuances (`ly_pay`/`cbl_lypay`, `evopay`/`evo_pay`, and default webhook `/webhook/` path segment), and checks Rust `DEV-046`/`DEV-047`.",
+          "Youssef now opens the standalone Fake Rails Tester Portal (`fake-rails-front` on `:5104`), signing into `/login` and touring `/dashboard`, `/transactions`, `/chaos-matrix`, `/statements`, and the simulated payer screens (`/hosted/redirect/:sessionId` and `/hosted/widget-frame`). He audits all 20 emulated protocols and their 5 seeded customer personas per rail (High-Balance 50k, Standard 1.5k, Low Balance 5 LYD, Near Daily Limit 45/50 LYD, Frozen), verifies the 3 hidden background loops (`AutoApprovalScheduler`, `holdSweeper`, `WebhookDispatcher`), documents `BUG-09` nuances (`ly_pay`/`cbl_lypay`, `evopay`/`evo_pay`, and default webhook `/webhook/` path segment), and confirms the native Rust transport, signing and XLSX contracts.",
         portal: "fake-rails-front",
         routePath: "/dashboard",
         persona: "Youssef El-Kikly (GATEWAY_ADMIN / Rails Engineer)",
@@ -1764,7 +1759,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Engineers debugging protocol-level flows (bank redirect pages, embedded widget iframes, 3DS/OTP handshakes, async push-approval timers, and bank statement formats) need a dedicated bank-side simulator UI completely separate from the gateway Admin Portal.",
           underTheHood:
-            "`fake-rails-front` (`:5104`) talks directly to `fake-rails-back` (`:4104`). It emulates 20 realistic payment protocols (including `moamalat`, `sadad`, `edfali`, `mobicash`, `tadawul`, `ly_pay`/`cbl_lypay`, `onepay`, `tlync`, `mypay`, `dpay`, `mpgs`, `evopay`/`evo_pay`, `neompay`, etc.), seeding 5 deterministic customer personas per rail: (1) High-Balance 50,000 LYD, (2) Standard 1,500 LYD, (3) Low Balance 5 LYD, (4) Near Daily Limit 45/50 LYD, and (5) Frozen. Three internal loops keep async rails alive: `AutoApprovalScheduler` auto-approves push/QR txns after configured delay, `holdSweeper` expires stale authorizations/holds, and `WebhookDispatcher` delivers signed callbacks with retries.",
+            "`fake-rails-front` (`:5104`) talks directly to `fake-rails-rs` (`:4104`). It emulates 20 realistic payment protocols (including `moamalat`, `sadad`, `edfali`, `mobicash`, `tadawul`, `ly_pay`/`cbl_lypay`, `onepay`, `tlync`, `mypay`, `dpay`, `mpgs`, `evopay`/`evo_pay`, `neompay`, etc.), seeding 5 deterministic customer personas per rail: (1) High-Balance 50,000 LYD, (2) Standard 1,500 LYD, (3) Low Balance 5 LYD, (4) Near Daily Limit 45/50 LYD, and (5) Frozen. Three internal loops keep async rails alive: `AutoApprovalScheduler` auto-approves push/QR txns after configured delay, `holdSweeper` expires stale authorizations/holds, and `WebhookDispatcher` delivers signed callbacks with retries.",
           keyInvariants: [
             "Every rail ships with all 5 canonical payer personas so happy-path, insufficient-funds, daily-limit-exceeded, and frozen-account declines are reproducible in one click.",
             "`/hosted/redirect/:sessionId` and `/hosted/widget-frame` accurately simulate bank-hosted redirect and embedded widget payer journeys.",
@@ -1774,7 +1769,7 @@ export const ACTS_01_04: StoryAct[] = [
           academyRefs: ["GATEWAY_ADMIN"],
           watchOutFor: [
             "**Known Bug (`BUG-09`):** Watch for gateway code aliasing & webhook URL traps: `ly_pay` vs `cbl_lypay` and `evopay` vs `evo_pay` descriptor/router alignment, plus `WebhookDispatcher.defaultUrlFor()` inserting an extra `/webhook/` segment compared to checkout's `/api/v1/inbound/:gateway/:env/:pathToken` route.",
-            "**Rust Deviations (`DEV-046`, `DEV-047`):** On `fake-rails-rs`, webhook delivery is plain HTTP only, `RSA_SHA256` signing returns 501, `SOCKET_RESET` closes with HTTP 499/`Connection: close` rather than a raw TCP RST, and statement XLSX cells serialize as inline strings.",
+            "**Native Rust implementation:** `fake-rails-rs` supports real TCP reset, optional TLS/mTLS, `RSA_SHA256` signing (requires the openssl CLI) and numeric XLSX amount/fee cells.",
           ],
         },
         checks: [
@@ -1835,11 +1830,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act04-s03-c7",
             kind: "PARITY",
-            label: "Rust `fake-rails-rs` deviations (`DEV-046`, `DEV-047`)",
+            label: "Native `fake-rails-rs` transport, signing & XLSX contract",
             detail:
-              "When running `fake-rails-rs`, test `SOCKET_RESET` chaos mode, check HTTPS/RSA_SHA256 webhook error handling, and inspect generated XLSX statement cell XML.",
+              "When running `fake-rails-rs`, test `SOCKET_RESET` chaos mode, RSA_SHA256 webhook signing, optional TLS/mTLS, and inspect generated XLSX statement cells.",
             expectedOutcome:
-              "Matches documented deviations: `SOCKET_RESET` yields 499/`Connection: close`, `RSA_SHA256` yields 501 (`DEV-046`), and XLSX uses inline strings while CSV/JSON match byte-for-byte (`DEV-047`).",
+              "`SOCKET_RESET` terminates the TCP connection without an HTTP response, `RSA_SHA256` signs and verifies with the openssl CLI, XLSX writes numeric amount/fee cells, and CSV/JSON remain byte-exact.",
           },
         ],
         apis: [
@@ -1861,9 +1856,8 @@ export const ACTS_01_04: StoryAct[] = [
           "fr-generate-statement",
         ],
         rustParity: {
-          status: "KNOWN_DEVIATION",
-          note: "`fake-rails-rs` implements all 20 protocols and 5 personas with documented transport & XLSX formatting deviations (`DEV-045`, `DEV-046`, `DEV-047`).",
-          deviationIds: ["DEV-045", "DEV-046", "DEV-047"],
+          status: "EXACT",
+          note: "`fake-rails-rs` implements all 20 protocols and 5 personas with native transport, RSA_SHA256 signing, real TCP reset and numeric XLSX amount/fee cells.",
         },
         knownBugIds: ["BUG-09"],
       },
@@ -1883,7 +1877,7 @@ export const ACTS_01_04: StoryAct[] = [
           whyItExists:
             "Operators should never have to learn a separate second admin portal just to inspect sandbox merchants, sandbox wallets, sandbox journal entries, or sandbox operator cases. The 34-route Live Mirror reuses the exact same Vue 3.6 screens while visually telegraphing Sandbox mode with an amber banner and automatically prefixing every API call to the isolated Sandbox plane.",
           underTheHood:
-            "`admin-front/src/router/index.ts` mounts 34 `/sandbox/mirror/*` routes (`dashboard`, `merchants`, `merchants/:id`, `wallets`, `wallets/:id`, `applications`, `transactions`, `approvals`, `audit-logs`, `operator-cases`, `operator-cases/:id`, `disputes`, `adjustments`, `cashouts`, `reconciliation`, `finance/{pricing,profitability,liquidity,journal-entries,invariant}`, `credential-sets`, `gateways`, `gateways/wizard/:id`, `rails`, `routes`, `reports/{catalog,studio,chrome,needs-migration,chrome/needs-migration,merchant-reports}`, `settings/platform`, `system/{jobs-outbox,object-storage}`). While active, the Axios interceptor (`admin-front/src/state/sandbox/index.ts`) rewrites `v1/admin/*` URLs to `v1/admin/sandbox/mirror/*`, which `admin-back` forwards to Sandbox core (`:4005`/`:4015`). Clicking `Exit sandbox` clears sandbox mode and navigates to `/dashboard?live=1`.",
+            "`admin-front/src/router/index.ts` mounts 34 `/sandbox/mirror/*` routes (`dashboard`, `merchants`, `merchants/:id`, `wallets`, `wallets/:id`, `applications`, `transactions`, `approvals`, `audit-logs`, `operator-cases`, `operator-cases/:id`, `disputes`, `adjustments`, `cashouts`, `reconciliation`, `finance/{pricing,profitability,liquidity,journal-entries,invariant}`, `credential-sets`, `gateways`, `gateways/wizard/:id`, `rails`, `routes`, `reports/{catalog,studio,chrome,needs-migration,chrome/needs-migration,merchant-reports}`, `settings/platform`, `system/{jobs-outbox,object-storage}`). While active, the Axios interceptor (`admin-front/src/state/sandbox/index.ts`) rewrites `v1/admin/*` URLs to `v1/admin/sandbox/mirror/*`, which `admin-edge` forwards to Sandbox `core-rs` (`:4005`). Clicking `Exit sandbox` clears sandbox mode and navigates to `/dashboard?live=1`.",
           keyInvariants: [
             "Every `/sandbox/mirror/*` route renders the unmistakable amber `SandboxBanner` so an operator can never mistake Sandbox data for Live production.",
             "Axios interceptor rewrites all `v1/admin/*` calls to `v1/admin/sandbox/mirror/*` (never leaking a mutating request into Live core while inside mirror mode).",
@@ -1954,11 +1948,11 @@ export const ACTS_01_04: StoryAct[] = [
           {
             id: "act04-s04-c7",
             kind: "PARITY",
-            label: "TS vs Rust Sandbox Mirror proxy parity",
+            label: "Rust Sandbox Mirror proxy contract conformance",
             detail:
-              "Test `/sandbox/mirror/dashboard`, `/sandbox/mirror/merchants`, and `/sandbox/mirror/transactions` when `admin-back` targets Rust Sandbox core (`:4015`).",
+              "Test `/sandbox/mirror/dashboard`, `/sandbox/mirror/merchants`, and `/sandbox/mirror/transactions` when `admin-edge` targets Sandbox `core-rs` (`:4005`).",
             expectedOutcome:
-              "Mirrored routes behave identically against TS (`:4005`) and Rust (`:4015`) Sandbox cores.",
+              "Mirrored routes return the same screens as their live counterparts, backed by Sandbox `core-rs` (`:4005`) data.",
           },
         ],
         apis: [
@@ -1977,7 +1971,7 @@ export const ACTS_01_04: StoryAct[] = [
         dataActionIds: ["sbx-seed-demo", "sbx-seed-history"],
         rustParity: {
           status: "EXACT",
-          note: "All 34 mirrored routes proxy cleanly through `admin-back` to both TS (`:4005`) and Rust (`:4015`) Sandbox cores.",
+          note: "All 34 mirrored routes proxy cleanly through `admin-edge` to Sandbox `core-rs` (`:4005`).",
         },
       },
     ],

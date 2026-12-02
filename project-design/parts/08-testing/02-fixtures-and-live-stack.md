@@ -3,8 +3,8 @@ id: testing.fixtures
 title: Fixtures, Mock API and Live Stack
 status: partial
 confidence: high
-last_verified: 2026-11-26
-verified_against: efb90c8+working-tree
+last_verified: 2026-12-02
+verified_against: f1-f5-finalization
 code:
   - tests/e2e/fixtures.ts
   - tests/playwright.config.ts
@@ -15,108 +15,99 @@ code:
   - scripts/deploy-localhost.sh
   - scripts/codespaces-start.sh
   - scripts/codespaces-smoke.ts
-  - backend-rs/bins/core-rs/tests/**
-  - backend-rs/crates/pg-db/tests/**
-  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/tools/live
+  - backend-rs/crates/pg-db/tests
 design_sources:
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#10-2-environment
   - design/05-testing/master_exhaustive_test_plan_for_opencode.md#12-suite-11-full-cross-service-end-to-end-journeys-synthetic-seeder-deploy-engine-verification-1200-tests
+  - design/14-rust-port/08_verification_benchmarks_and_cutover.md
+  - design/15-system-finalization/00_full_system_finalization_plan.md
 tests:
   - tests/e2e/fixtures.ts
   - tests/e2e-live/live.spec.ts
   - tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts
   - scripts/codespaces-smoke.ts
-  - backend-rs/bins/core-rs/tests/**
-  - backend-rs/crates/pg-db/tests/**
-  - backend-rs/crates/pg-ledger/tests/**
+  - backend-rs/tools/live
+  - backend-rs/crates/pg-db/tests
 gaps:
-  - tests/e2e-live/live.spec.ts contains hard-coded deployed IPs and default passwords.
-  - The live stack has no automated provisioning for the external host used by e2e-live.
-  - The cross-service journey suite skips unless E2E_LIVE=1 and a payment link key are supplied.
-  - Most UI fixtures mock every API and do not exercise real backends.
-  - `scripts/codespaces-smoke.ts` (18 real HTTP checks incl. a simulated Edfali payment and the portal proxy) needs a running launcher stack and is not part of any workflow that boots the Sandbox plane; the CI `codespaces` job only boots the `core` profile.
+  - `tests/e2e-live/live.spec.ts` still contains committed default hosts, internal e-mail addresses and a password; treat them as compromised test credentials and always override them.
+  - The live stack has no automated provisioning for that external host and creates records (gateway) without cleanup.
+  - The cross-service journey suite is health/link probes; it is not a merchant-onboarding-to-cash-out browser journey.
+  - Most UI fixtures intercept every API and do not exercise real permissions, validation or persistence.
+  - `scripts/codespaces-smoke.ts` needs a running launcher stack and is only exercised by the CI `codespaces` job for the `core` profile; the Sandbox-payment smoke is not in CI.
 ---
 
 # Fixtures, Mock API and Live Stack
 
 ## 1. Purpose and scope
 
-This part documents the environment and fixtures used by the test suites:
+This part documents the environments and fixtures used by the tests:
 
-- The PostgreSQL/Redis test environment and variable precedence.
+- The PostgreSQL/Redis test environment and variable precedence for the Rust suites.
 - The Playwright fixture that fakes admin/merchant sessions and API responses.
 - The exhaustive UI fixture that mocks every API.
-- The local all-in-one stack started by `scripts/deploy-localhost.sh`.
-- The external live-stack spec in `tests/e2e-live/live.spec.ts` and its hard-coded credentials.
-- The opt-in cross-service journey file.
+- The local all-in-one Rust stack (`scripts/deploy-localhost.sh`) and the Codespaces launcher.
+- The external live-stack spec in `tests/e2e-live/live.spec.ts` and its committed defaults.
+- The opt-in cross-service journey and the live-shadow runner.
 
 It does not catalogue the suites (`testing.suites`) or the benchmarks (`testing.benchmarks`).
 
-## 2. Design intent (extracted and synthesized from ./design)
+## 2. Design intent
 
 The design requires two environments:
 
 1. **CI/local correctness environment.** A dedicated PostgreSQL 18 test database, an optional streaming replica, Redis for velocity/cache tests, and skip-with-reason behaviour when a dependency is absent.
-2. **Live deployed environment.** The full stack on the single-node deployment: core over mTLS, three edge BFFs, four portals, fake rails and PostgreSQL. Cross-service journeys should exercise merchant onboarding, checkout, fake-rails approval, ledger posting, reconciliation and cash-out.
+2. **Live deployed environment.** The full Rust stack on one or more nodes: `core-rs` over mTLS, three edge BFFs, four portals, Fake Rails and PostgreSQL. Cross-service journeys should exercise merchant onboarding, checkout, Fake Rails approval, ledger posting, reconciliation and cash-out.
 
-The live environment is expected to be provisioned by the deploy engine, not by the test suite. The test suite should discover URLs and credentials from the environment.
+The live environment is expected to be provisioned by the deploy engine (`pgctl`), not by the test suite. The suite should discover URLs and credentials from the environment.
 
 ## 3. As-built architecture
 
-### 3.1 Database and Redis environment
+### 3.1 Database and Redis environment (Rust)
 
 | Variable | Default / precedence | Consumer |
 | :--- | :--- | :--- |
-| `DATABASE_URL` | fallback (`postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test`) in `test/setup.ts` | Core integration/e2e tests |
-| `POSTGRES_TEST_DATABASE_URL` | preferred by `test/setup.ts` and `core-back/test/e2e/postgres-payment.test.ts`; the dev container sets it so tests never touch the development database | Payment E2E / all DB suites |
-| `EXHAUSTIVE_DATABASE_URL` | preferred; then `POSTGRES_TEST_DATABASE_URL`; then `postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test` | Exhaustive harness |
-| `STORAGE_TEST_DATABASE_URL` | preferred; then `DATABASE_URL`; then `postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test` | Storage helpers |
-| `STORAGE_TEST_REDIS_URL` | `redis://127.0.0.1:56379` | Storage cache/velocity |
-| `REDIS_URL` | `redis://127.0.0.1:56379` | Storage performance, production adapters |
+| `PG_TEST_DATABASE_URL` | preferred by `pg-db`, `pg-ledger`, `pg-workers`, `pg-flow-engine` live suites | Rust DB integration |
+| `DATABASE_URL` | fallback for those suites; also the migration/CI variable | `core-rs` live tests, `REQUIRE_DB_TESTS` guard |
+| `AUDIT_DATABASE_URL` | optional dedicated append-only audit cluster | Audit shipping/migration tests |
+| `LOG_DATABASE_URL` | optional dedicated step/access log cluster | Log sink tests |
+| `STORAGE_TEST_REDIS_URL` | `redis://127.0.0.1:56379` | Redis/cache/velocity suites |
+| `REDIS_URL` | runtime Redis | Workers/live services |
+| `REQUIRE_DB_TESTS` | off locally; `1` in CI | Fails instead of skipping when PostgreSQL/Redis is missing |
+| `SCHEMA_GATE_DB_TESTS` | off locally; `1` in CI | Schema boot-gate test |
+| `KMS_MASTER_KEY` | test value | Vault/crypto tests |
+| `MTLS_CA_CERT_PATH`, `MTLS_SERVER_CERT_PATH`, `MTLS_SERVER_KEY_PATH` | `.local/certs/*` from `pgctl pki dev` | mTLS tests |
 
-`core-back/test/setup.ts` also defaults `KMS_MASTER_KEY`, the mTLS certificate paths and `LOG_LEVEL=error`. The certificate paths point at `core-back/certs/*`; the files must exist or the mTLS tests fail.
-
-**Wait budgets in the test run (2026-11-12).** The preload also sets `PG_POOL_CONNECT_TIMEOUT_MS=20000` and `PG_TX_MAX_WAIT_MS=20000` (unless already set) and raises Bun's per-test limit to 30 s (`setDefaultTimeout`, override with `TEST_TIMEOUT_MS`). Diagnosis: the concurrency suites (`exhaustive/06-concurrency/*`, `storage-engine/uow`, `ledger-shard-*`, `cashout-lock-order`, `storage-engine/ledger-shards`, the multi-node outbox and webhook workers) queue 50 transactions on pools of 10 to 40. On a busy host the single Bun process is starved and the queue wait crosses the production fail-fast budgets (`P2028` after 2 to 2.5 s, "timeout exceeded when trying to connect" after 3 to 5 s) or Bun's 5 s default, while PostgreSQL itself is idle (measured during a failing run: at most 31 connections, fresh connects under 20 ms). Reproduced by saturating the 12 cores with 14 busy processes: 6 of 73 failed before, 79 of 79 pass with the new budgets. The assertions (one winner, no deadlock, gapless sequences, exactly-once delivery) are unchanged; a real hang still fails at 30 s. The absolute performance budgets in `storage-engine/performance/*` are left strict on purpose: they pass with a wide margin on a quiet machine (UoW p95 about 130 ms against 500 ms) and fail on a saturated one, so run them on a quiet machine.
-
-
-The expected local services are PostgreSQL 18 on 55432 and Redis on 56379. The production port (5432) is not assumed by the test harness.
-
-Before a database suite can run, the test database must exist and be migrated:
+The expected local services are PostgreSQL 18 on `55432` and Redis on `56379`. The test database must already be migrated:
 
 ```bash
 createdb -h 127.0.0.1 -p 55432 payment_gateway_monolith_test
-cd core-back
-DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test \
-  bun run migrate-deploy
+cd backend-rs
+cargo run -p core-rs -- migrate deploy
 ```
 
-`_harness.ts` creates a dedicated Prisma client with `@prisma/adapter-pg`. `helpers/db.ts` creates pools and schema-scoped clients for storage tests. Storage files can create and drop schemas under a shared database; the runner forces `--parallel=1` for DB suites.
+`pg-db/tests/require_live_services.rs` is the CI guard: with `REQUIRE_DB_TESTS=1` it connects to `DATABASE_URL`, asserts a migrated `schema_versions` row, and `PING`s Redis. Without the flag it prints a skip, so local work does not need services.
 
 ### 3.2 Skip gates
 
-- `probeDatabase()` caches the first `SELECT 1` result. `databaseIsReachable` is computed at module load.
-- `describeDatabase` is `describe` or `describe.skip`.
-- `probe` in the storage helpers also checks Redis with `PING`.
-- `describeRedis` is `describe` or `describe.skip`.
-- Files register a visible `test.skip("... requires the live database")` placeholder.
-- `postgres-payment.test.ts` uses `test.skipIf(!reachable)`.
-- The cross-service journey file uses `test.skip(!LIVE, ...)`.
-
-Because the skip decision is made at import time, changing `DATABASE_URL` after import does not re-probe.
+- Each live suite prints `SKIP: ...` and returns when the pool cannot connect within its timeout.
+- `REQUIRE_DB_TESTS=1` turns the storage/workers/HTTP live skips into a failure; it does not change pure tests.
+- `SCHEMA_GATE_DB_TESTS=1` enables the schema boot-gate test.
+- Playwright exhaustive/live journeys check `E2E_LIVE === "1"` at module load; the link journey also checks `E2E_LINK_KEY`.
+- `tests/e2e-live/live.spec.ts` has no skip guard; it fails if the host is unreachable.
 
 ### 3.3 Playwright mock fixture
 
 `tests/e2e/fixtures.ts` exports:
 
-- `ADMIN_KEY = "PAYMENT_GATEWAY:ADMIN:USER"` and `MERCHANT_KEY = "PAYMENT_GATEWAY:MERCHANT:USER"`.
-- `adminSession` with token `test-admin-token`, role `GATEWAY_ADMIN`, maker flags and a full UI authority map.
-- `merchantSession` with token `test-merchant-token`, role `MERCHANT_ADMIN`, merchant id, trade name and a full merchant UI authority map.
+- `ADMIN_KEY` (`PAYMENT_GATEWAY:ADMIN:USER`) and `MERCHANT_KEY` (`PAYMENT_GATEWAY:MERCHANT:USER`).
+- `adminSession` with token `test-admin-token`, role `GATEWAY_ADMIN`, maker flags and the UI authority map.
+- `merchantSession` with token `test-merchant-token`, role `MERCHANT_ADMIN`, merchant id/trade name and merchant UI authorities.
 - `seedSession(page, key, session)` injects the locale (`en`) and session into `localStorage` via `addInitScript`.
-- `mockApi(page, overrides)` installs a `page.route("**/api/v1/**")` handler. It returns an override when a path suffix matches, a realistic stats overview for `/stats/overview`, and `{}` otherwise.
-- `geometry(page)` reads `.pg-app-bar`, `.pg-drawer` and `.pg-page` bounding boxes.
-- `noHorizontalOverflow(page)` compares `scrollWidth` and `clientWidth`.
+- `mockApi(page, overrides)` intercepts `**/api/v1/**`, returns a realistic `/stats/overview` payload, a matching override, or `{}`.
+- `geometry(page)` reads the app bar, drawer and page boxes; `noHorizontalOverflow(page)` compares scroll widths.
 
-The fixture does not sign a JWT, contact a backend, or enforce authorities. It only makes the SPA render.
+The fixture does not sign a JWT, contact a backend or enforce authorities. It only makes the SPA render.
 
 ### 3.4 Playwright configs
 
@@ -126,52 +117,41 @@ The fixture does not sign a JWT, contact a backend, or enforce authorities. It o
 | `playwright.exhaustive.config.ts` | `./e2e/exhaustive` | admin, merchant, checkout, fake-rails 5104, live | Four preview servers |
 | `playwright.live.config.ts` | `./e2e-live` | none | None; URLs come from env/defaults |
 
-All configs run headless, one worker, `ignoreHTTPSErrors: true`, `--no-sandbox`, trace off and screenshot only on failure. `PLAYWRIGHT_CHROME_PATH` can override the browser executable. `tests/run-playwright.sh` prepends `/tmp/pwlibs/root/usr/lib/x86_64-linux-gnu` to `LD_LIBRARY_PATH` and calls `bunx playwright test`.
+All configs run headless, one worker, `ignoreHTTPSErrors: true`, `--no-sandbox`, trace off and screenshot only on failure. `PLAYWRIGHT_CHROME_PATH` can override the browser executable, and `reuseExistingServer: true` means a stale preview can serve old assets. `tests/run-playwright.sh` prepends the local library path and calls `bunx playwright test`.
 
-### 3.5 Local all-in-one stack
+### 3.5 Local all-in-one Rust stack
 
-`scripts/deploy-localhost.sh` is the supported way to create a live local stack. It:
+`scripts/deploy-localhost.sh` is the supported local stack:
 
-1. Reads `deploy/deploy.env` if present; explicit environment variables win.
-2. Checks PostgreSQL on `127.0.0.1:5432` and creates `payment_gateway_monolith` if absent.
-3. Generates mTLS certificates if `core-back/certs/core-back.crt` is absent.
-4. Runs `migrate-deploy`, `db-seed`, `create-dev-users` and `seedFakeRails.ts`.
-5. Builds all four portals.
-6. Writes `.local/ecosystem.config.cjs` and starts nine PM2 processes:
-   - `pg-core-back` on 4000 (mTLS)
-   - `pg-fake-rails-back` on 4104
-   - `pg-admin-back` on 4101
-   - `pg-merchant-back` on 4102
-   - `pg-checkout-back` on 4103
-   - `pg-admin-front` on 5101
-   - `pg-merchant-front` on 5102
-   - `pg-checkout-front` on 5103
-   - `pg-fake-rails-front` on 5104
-7. Waits for health endpoints, including core over mTLS with the admin client certificate.
+1. Reads `.local/secrets.env` (created 0600) or generates random `KMS_MASTER_KEY`, `OBJECT_STORAGE_KEK_KEYRING`, `DEV_PASSWORD`, Fake Rails JWT/seeder/control tokens.
+2. Builds the release binaries (`core-rs`, three edges, `fake-rails-rs`, `object-storage-daemon-rs`, `pgctl`).
+3. Generates dev mTLS certificates with `pgctl pki dev --dir .local/certs`.
+4. Runs `core-rs migrate deploy`, `seed base`, `admin dev-users`, `seed fake-rails`.
+5. Builds the four portals (installing `node_modules` if absent) and starts four `vite preview` servers on `5101`-`5104`.
+6. Creates `.local/pgctl.localhost.toml` from `backend-rs/pgctl.dev.toml.example` and starts the Rust backends with `pgctl local up --profile full`.
 
-Development defaults include `DEV_PASSWORD=DevPassword123!`, fake-rails tester `tester_admin` / `Strong-Tester-Pass-2026!`, JWT/seeder secret `0123456789abcdef0123456789abcdef`, and KMS key `local-payment-gateway-master-key-32chars!`.
+The launcher refuses `NODE_ENV=production` unless `LOCAL_TARGET=1`; it no longer ships default secrets. Status/down go through `pgctl local status|down`.
 
-The fake-rails service uses `.local/fake-rails-data/fake-rails.sqlite` unless a deployed `shared/data` directory exists. `CORE_INBOUND_BASE_URL` is set to `http://127.0.0.1:4103/api/v1/inbound`.
+### 3.6 Codespaces launcher
 
-### 3.6 Cross-service journey fixture
+`.devcontainer/` and `scripts/codespaces-start.sh` provide a one-command environment:
 
-`tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` defines URL defaults:
+- Profiles `core`, `merchant-demo`, `full`.
+- Commands `start`, `stop`, `status`, `urls`, `credentials`, `smoke`, `logs`, `reset-db`.
+- Generated secrets and certificates stay in git-ignored `.local/codespaces/` and `.local/certs/`.
+- `scripts/codespaces-smoke.ts` performs real HTTP checks: health, mTLS refusal without a client certificate, unauthenticated refusal, a full Edfali OTP payment on the Sandbox plane and a wrong-OTP negative control.
+- The CI `codespaces` job boots only the `core` profile, validates the shell/devcontainer/compose files, proves the mTLS refusal, and checks that a second start is idempotent.
 
-- Portals: 5101, 5102, 5103, 5104.
-- Backends: 4101, 4102, 4103, 4104.
-- Overrides: `E2E_ADMIN_URL`, `E2E_MERCHANT_URL`, `E2E_CHECKOUT_URL`, `E2E_FAKE_RAILS_URL`, `E2E_ADMIN_BACK_URL`, `E2E_MERCHANT_BACK_URL`, `E2E_CHECKOUT_BACK_URL`, `E2E_FAKE_RAILS_BACK_URL`.
+### 3.7 Cross-service journey fixture
 
-The five tests are:
+`tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` defines:
 
-1. Every portal is served (status below 500 and HTML body).
-2. Every backend health endpoint answers 200.
-3. The fake-rails scenario catalog is refused unauthenticated or returns 200 (401 accepted, proving the guard).
-4. A checkout link journey runs only when `E2E_LINK_KEY` is supplied.
-5. (The file's remaining lifecycle structure is a single describe block; there is no merchant-onboarding-to-cash-out browser journey.)
+- Portals `5101`-`5104`; backends `4101`-`4104`.
+- Overrides `E2E_ADMIN_URL`, `E2E_MERCHANT_URL`, `E2E_CHECKOUT_URL`, `E2E_FAKE_RAILS_URL`, `E2E_ADMIN_BACK_URL`, `E2E_MERCHANT_BACK_URL`, `E2E_CHECKOUT_BACK_URL`, `E2E_FAKE_RAILS_BACK_URL`.
 
-`E2E_LIVE=1` is required for the whole describe. `scripts/run-exhaustive-suite.sh` passes `-g "cross-service lifecycle"` only when `E2E_LIVE=1`.
+The tests check that every portal is served, every backend health endpoint answers 200, the Fake Rails scenario catalog is published/guarded, and an optional checkout link resolves when `E2E_LINK_KEY` is supplied. `E2E_LIVE=1` is required for the whole describe. This is not a full onboarding-to-cash-out journey.
 
-### 3.7 External live-stack spec
+### 3.8 External live-stack spec
 
 `tests/e2e-live/live.spec.ts` targets a deployed host with hard-coded defaults:
 
@@ -180,65 +160,64 @@ The five tests are:
 | Admin URL | `https://10.84.183.205:8443` |
 | Merchant URL | `https://10.84.183.205:8081` |
 | Checkout URL | `https://10.84.183.205:8082` |
-| Admin email | `gateway-admin@payment-gateway.internal` |
-| Merchant email | `merchant@pgtest.lan` |
+| Admin e-mail | `gateway-admin@payment-gateway.internal` |
+| Merchant e-mail | `merchant@pgtest.lan` |
 | Password | `DeployTest!2026` |
-| Finance email | `finance@payment-gateway.internal` |
+| Finance e-mail | `finance@payment-gateway.internal` |
 
-All are overridable by `PG_ADMIN_URL`, `PG_MERCHANT_URL`, `PG_CHECKOUT_URL`, `PG_ADMIN_EMAIL`, `PG_MERCHANT_EMAIL`, `PG_PASSWORD`, `PG_FINANCE_EMAIL`.
+All are overridable by `PG_ADMIN_URL`, `PG_MERCHANT_URL`, `PG_CHECKOUT_URL`, `PG_ADMIN_EMAIL`, `PG_MERCHANT_EMAIL`, `PG_PASSWORD`, `PG_FINANCE_EMAIL`. The spec probes http/https, logs in, asserts the shell below the app bar, opens Disputes as finance, creates a gateway through the UI, opens the mobile drawer and renders the checkout missing-link surface. There is no provisioning, certificate bootstrap or cleanup.
 
-The spec probes http/https for each host, logs in, asserts the shell below the app bar, asserts no scaling transform and no overflow, opens Disputes as finance, creates a gateway through the UI as gateway admin, opens the mobile drawer, and renders the checkout 404 surface.
+### 3.9 Live-shadow runner
 
-There is no CI provisioning script for this host, no certificate bootstrap and no cleanup. The credentials are committed defaults, which violates the "no secrets in source" invariant even though they are test credentials.
+`backend-rs/tools/live/run.ts` is the first backend-real HTTP fixture: it creates scratch `pgw_shadow*` databases, applies the Rust migrators, seeds the minimal fixture, generates an internal CA and service/client certificates with `openssl`, starts the five release binaries and drives a request matrix through internal mTLS and the edge listeners. It writes `report.json`/`report.md` and always stops the children. The 2026-12-01 run served 32/32 requests.
 
-### 3.8 Test data and cleanup
+### 3.10 Test data and cleanup
 
-- Core and storage tests generate unique references with random UUID/run ids and clean their own rows.
-- The storage helpers create dedicated schemas for audit/log sandboxes and drop them.
-- Fake-rails tests use `/tmp/fake-rails-*` SQLite files and remove `-wal`/`-shm` siblings.
-- Playwright tests do not persist data because most APIs are mocked.
-- `tests/.gitignore` ignores `node_modules` only; `tests/test-results/.last-run.json` is present in the working tree.
+- Rust tests create unique IDs/references and clean their own rows; DB-heavy families are serialised by nextest.
+- The backup daemon uses disposable PostgreSQL clusters under `/tmp` for the live PITR tests and drops them.
+- Fake Rails uses temporary SQLite files and removes `-wal`/`-shm` siblings.
+- Playwright tests mostly persist nothing because the APIs are mocked.
+- The live-stack spec creates a gateway and does not delete it.
+- `tests/test-results/` is generated output and is covered by the root ignore rules.
 
 ## 4. Contracts and invariants
 
 1. **The test database is separate from the application database.** Use the `_test` database name.
-2. **DB-backed suites skip only with a named reason.** Do not convert a failed connection into a silent green pass.
+2. **DB-backed suites skip only with a named reason.** CI sets `REQUIRE_DB_TESTS=1`.
 3. **Mock APIs are fixtures, not integration evidence.** A mocked UI suite proves render/layout only.
-4. **Live URLs and credentials must come from the environment.** The hard-coded external defaults are a known violation.
-5. **The local stack must be reproducible from a clean checkout.** `scripts/deploy-localhost.sh` is the reference.
-6. **Fake-rails data is disposable.** Deleting the SQLite file resets the tester catalogue and history.
+4. **Live URLs and credentials must come from the environment.** The committed defaults in `tests/e2e-live/live.spec.ts` are a known violation.
+5. **The local stack must be reproducible from a clean checkout.** `scripts/deploy-localhost.sh` and the Codespaces launcher are the references.
+6. **Fake Rails data is disposable.** Deleting its SQLite store resets the tester catalogue and history.
 7. **Playwright is single-worker in every checked-in config.** Parallel UI runs are not supported.
 
 ## 5. Data / API / config / deployment surface
 
 ### 5.1 Mocked API paths
 
-`mockApi()` intercepts:
+`mockApi()` intercepts `**/api/v1/**`, covering admin, merchant and checkout calls with one handler. Overrides match a path suffix; the default stats payload includes `attemptsByState`, `unknownBacklog`, `unknownOldestAgeSeconds`, `openCircuitBreakers`, `webhookInboxLagSeconds`, `reconciliationMatchRate`, `approvalQueueAgeing`, `joinRequestSlaBreaches`, `amlSlaBreaches`, `merchantsActive` and `merchantsPending`.
 
-- `/api/v1/admin/**`
-- `/api/v1/merchant/**`
-- `/api/v1/pay/**`
-- `/api/v1/**` fallback
-
-The default stats payload includes `attemptsByState`, `unknownBacklog`, `unknownOldestAgeSeconds`, `openCircuitBreakers`, `webhookInboxLagSeconds`, `reconciliationMatchRate`, `approvalQueueAgeing`, `joinRequestSlaBreaches`, `amlSlaBreaches`, `merchantsActive` and `merchantsPending`.
-
-### 5.2 Live stack ports
+### 5.2 Local stack ports
 
 | Service | Port |
 | :--- | ---: |
-| core-back | 4000 (HTTPS/mTLS) |
-| admin-back | 4101 |
-| merchant-back | 4102 |
-| checkout-back | 4103 |
-| fake-rails-back | 4104 |
-| admin-front | 5101 |
-| merchant-front | 5102 |
-| checkout-front | 5103 |
-| fake-rails-front | 5104 |
+| `core-rs` (mTLS) | 4000 |
+| sandbox `core-rs` (mTLS) | 4005 |
+| object-storage daemon | 4095 |
+| backup daemon | 4090 |
+| `admin-edge` | 4101 |
+| `merchant-edge` | 4102 |
+| `checkout-edge` | 4103 |
+| `fake-rails-rs` | 4104 |
+| `admin-front` preview | 5101 |
+| `merchant-front` preview | 5102 |
+| `checkout-front` preview | 5103 |
+| `fake-rails-front` preview | 5104 |
 
-### 5.3 Test environment variables
+PostgreSQL defaults to `5432` for the local stack and `55432` for the test harness; they are separate configurations.
 
-`DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL`, `EXHAUSTIVE_DATABASE_URL`, `STORAGE_TEST_DATABASE_URL`, `STORAGE_TEST_REDIS_URL`, `REDIS_URL`, `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL`, `E2E_LIVE`, `E2E_LINK_KEY`, the `E2E_*_URL` family, the `PG_*` family and `PLAYWRIGHT_CHROME_PATH`.
+### 5.3 Environment variables
+
+`PG_TEST_DATABASE_URL`, `DATABASE_URL`, `AUDIT_DATABASE_URL`, `LOG_DATABASE_URL`, `STORAGE_TEST_REDIS_URL`, `REDIS_URL`, `REQUIRE_DB_TESTS`, `SCHEMA_GATE_DB_TESTS`, `EXECUTION_PLANE`, `E2E_LIVE`, `E2E_LINK_KEY`, the `E2E_*_URL` family, the `PG_*` family, `PLAYWRIGHT_CHROME_PATH`, `BENCHMARK_FILTER`, `FAKE_RAILS_*`, `LAB_*` and `PGCTL_STRESS_*`.
 
 ## 6. Operational usage
 
@@ -247,95 +226,90 @@ The default stats payload includes `attemptsByState`, `unknownBacklog`, `unknown
 createdb -h 127.0.0.1 -p 55432 payment_gateway_monolith_test
 redis-server --port 56379 --daemonize yes
 
-# Migrate and run core
-cd core-back
-DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test \
-  bun run migrate-deploy
-bun test
+# Migrate and run the Rust suites
+cd backend-rs
+PG_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test \
+STORAGE_TEST_REDIS_URL=redis://127.0.0.1:56379 \
+REQUIRE_DB_TESTS=1 cargo nextest run --workspace
 
 # Mocked UI
-cd tests
-bun run test
+(cd tests && bun run test)
 
-# Local deployed stack
+# Local Rust stack
 ./scripts/deploy-localhost.sh
+(cd backend-rs && cargo run -p pgctl -- local status)
 
 # Journeys against the local stack
 E2E_LIVE=1 E2E_LINK_KEY=<seeded-link-key> ./scripts/run-exhaustive-suite.sh
 
 # External live smoke
-cd tests
-PG_ADMIN_URL=... PG_MERCHANT_URL=... PG_CHECKOUT_URL=... \
-PG_ADMIN_EMAIL=... PG_MERCHANT_EMAIL=... PG_PASSWORD=... \
-bun run test:live
+(cd tests && PG_ADMIN_URL=... PG_MERCHANT_URL=... PG_CHECKOUT_URL=... \
+  PG_ADMIN_EMAIL=... PG_MERCHANT_EMAIL=... PG_PASSWORD=... bun run test:live)
 ```
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Dedicated test database defaults and multiple override variables.
-- Database/Redis reachability probes and named skips.
+- Dedicated test database defaults and a CI skip guard.
+- Named Rust skips and a schema boot gate.
 - Admin/merchant session fixture and wildcard API mock.
-- Four Playwright configs and a local wrapper.
-- Local all-in-one deployment script with health checks.
+- Three Playwright configs and a local wrapper.
+- Local all-in-one Rust stack with generated secrets and `pgctl local`.
+- Codespaces launcher and its smoke script.
 - Opt-in cross-service health probes.
+- Live-shadow runner against release binaries.
 - External live smoke spec.
 
 ### Partial
 
-- The live stack uses HTTP for fake rails and internal service links while the documented deployment example can use HTTPS.
-- The cross-service journeys are health probes, not the full onboarding-to-cash-out journey.
-- The UI fixtures mock too much to qualify as behaviour tests.
-- `tests/.gitignore` does not ignore test results.
+- The live stack uses HTTP for Fake Rails and preview servers while production uses TLS.
+- The cross-service journeys are health/link probes, not the full onboarding-to-cash-out journey.
+- UI fixtures mock too much to qualify as behaviour tests.
 
 ### Missing / deferred
 
-- Automated provisioning of the external live host.
-- Environment-only credential enforcement (hard-coded defaults remain).
+- Automated provisioning of the external live host and cleanup of created records.
+- Environment-only credential enforcement (committed defaults remain).
 - A seeded-link fixture generator for `E2E_LINK_KEY`.
 - Real backend data fixtures for browser journeys.
-- Cleanup of live-created gateways.
 
 ### Known bugs / risks
 
-- **Security risk:** `tests/e2e-live/live.spec.ts` commits a default password, host IP and internal email addresses. Treat them as compromised test credentials.
+- **Security risk:** `tests/e2e-live/live.spec.ts` commits a default password, host IP and internal e-mail addresses. Treat them as compromised test credentials.
 - **False-green risk:** `E2E_LIVE` defaults off and `E2E_LINK_KEY` is optional, so the journey suite can be reported as passing with only skipped tests.
-- **Environment drift:** the local script uses PostgreSQL 5432 while the core test harness defaults to 55432. The two are separate setups and can confuse operators.
-- **Data risk:** the local script can use a deployed fake-rails data directory when one exists, which may mix test history with deployment history.
+- **Environment drift:** the local stack uses PostgreSQL 5432 while the Rust test harness defaults to 55432.
+- **Data risk:** the launcher can reuse a deployed Fake Rails data directory when one exists.
 
 ## 8. Verification and tests
 
-- `core-back/test/setup.ts` and `core-back/test/storage-engine/helpers/db.ts` define the DB defaults.
-- `tests/e2e/fixtures.ts` defines the mock session and API fixture.
-- `tests/playwright*.config.ts` define the web servers and projects.
-- `scripts/deploy-localhost.sh` is executable and was read for this part; it was not run.
-- `tests/e2e-live/live.spec.ts` contains the hard-coded defaults.
-- `scripts/codespaces-smoke.ts` (run through `./scripts/codespaces-start.sh smoke`) is the first live check that performs initiate -> OTP confirm -> merchant-visible `SUCCEEDED` through the seeded Edfali gateway, plus mTLS-rejection, unauthenticated-merchant-API, portal-proxy and wrong-OTP negative checks. Verified 18/18 on 2026-11-26 against the `merchant-demo` profile.
+- `tests/e2e/fixtures.ts` defines the mock session/API fixture.
+- `tests/playwright*.config.ts` define the projects and web servers.
+- `backend-rs/crates/pg-db/tests/require_live_services.rs` defines the CI guard.
+- `scripts/deploy-localhost.sh` and `scripts/codespaces-start.sh` were read for this part; the launcher was exercised on 2026-11-28 and the Codespaces smoke on 2026-11-26.
+- `scripts/codespaces-smoke.ts` performed 18 real HTTP checks on the `merchant-demo` profile, including a simulated Edfali payment and a wrong-OTP negative control.
+- `backend-rs/tools/live/run.ts` produced 32/32 served requests on the release binaries on 2026-12-01.
 
-No test in this part verifies the fixture itself. The fixture is exercised indirectly by every mocked Playwright suite.
+No test in this part verifies the fixture itself; the fixture is exercised indirectly by every mocked Playwright suite.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/05-testing/master_exhaustive_test_plan_for_opencode.md` section 10.2.
-- `design/05-testing/master_exhaustive_test_plan_for_opencode.md` section 12.
-- `design/05-testing/master_exhaustive_test_plan_for_opencode.md` section 13.
+- `design/05-testing/master_exhaustive_test_plan_for_opencode.md` section 10.2 and section 12 (historical).
+- `design/14-rust-port/08_verification_benchmarks_and_cutover.md`.
+- `design/15-system-finalization/00_full_system_finalization_plan.md`.
 
 ### Code paths
 
 - `tests/e2e/fixtures.ts`
-- `tests/playwright.config.ts`
-- `tests/playwright.exhaustive.config.ts`
-- `tests/playwright.live.config.ts`
+- `tests/playwright.config.ts`, `playwright.exhaustive.config.ts`, `playwright.live.config.ts`
 - `tests/run-playwright.sh`
 - `tests/e2e-live/live.spec.ts`
 - `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts`
-- `scripts/deploy-localhost.sh`
-- `core-back/test/setup.ts`
-- `core-back/test/exhaustive/_harness.ts`
-- `core-back/test/storage-engine/helpers/db.ts`
+- `scripts/deploy-localhost.sh`, `scripts/codespaces-start.sh`, `scripts/codespaces-smoke.ts`
+- `backend-rs/tools/live/run.ts`
+- `backend-rs/crates/pg-db/tests/require_live_services.rs`
 
 ### Generated appendices
 
@@ -344,5 +318,5 @@ No test in this part verifies the fixture itself. The fixture is exercised indir
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part. Verified against `5a24f6f+working-tree`.
-- 2026-11-26: added the Codespaces launcher and its smoke test (see `deploy.codespaces`).
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust stack; removed the retired backend test variables and deploy-era paths; documented `pgctl local`, the Codespaces launcher, live-shadow and the current Playwright fixtures.

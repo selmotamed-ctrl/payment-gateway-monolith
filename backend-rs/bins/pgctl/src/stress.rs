@@ -57,7 +57,7 @@ pub use transport::{
 pub const DEFAULT_REPORTS_SUBDIR: &str = "backend-rs/tools/lab/stress-reports";
 
 /// Default `deploy.env`, relative to the repository root.
-pub const DEFAULT_ENV_SUBDIR: &str = "deploy/deploy.env";
+pub const DEFAULT_ENV_SUBDIR: &str = "stress.env";
 
 /// A scenario the harness can run.
 ///
@@ -146,7 +146,7 @@ pub struct RunOptions {
     pub seed: Option<u64>,
     /// Reports root (`--out`).
     pub reports_dir: PathBuf,
-    /// Repository root that holds `deploy/deploy.ts`.
+    /// Repository root the `pgctl` stress command runs from.
     pub repo_root: PathBuf,
     /// Print nothing except the final report (JSON mode).
     pub quiet: bool,

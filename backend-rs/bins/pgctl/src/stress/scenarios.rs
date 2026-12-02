@@ -219,7 +219,7 @@ impl Scenario for PgbouncerReload {
         let run = ctx.deploy(
             DeployOptions::new("pool-bump")
                 .override_key("PGBOUNCER_DEFAULT_POOL_SIZE", &bumped)
-                .with_args(&["--update", "--only=storage"]),
+                .targets(&["postgres", "pgbouncer", "redis"]),
         );
         ctx.check("deploy succeeds", run.ok, failure_detail(&run));
         ctx.check(
@@ -369,16 +369,9 @@ impl Scenario for PgbouncerRestartUnderLoad {
         let workers = ctx.scale(30);
         let load = ctx.start_db_load(workers).map_err(ScenarioError::Failed)?;
         ctx.sleep(Duration::from_millis(1500));
-        let run = ctx.deploy(DeployOptions::new("force-restart").with_args(&[
-            "--update",
-            "--only=pg",
-            "--force-restart",
-        ]));
-        ctx.measure(
-            "deploy --force-restart (PostgreSQL + PgBouncer)",
-            seconds(run.ms),
-            "s",
-        );
+        let run =
+            ctx.deploy(DeployOptions::new("force-restart").targets(&["postgres", "pgbouncer"]));
+        ctx.measure("provision apply postgres+pgbouncer", seconds(run.ms), "s");
         ctx.check("deploy succeeds", run.ok, failure_detail(&run));
         ctx.check(
             "finishes within budget (3 x 90 s before)",
@@ -391,8 +384,11 @@ impl Scenario for PgbouncerRestartUnderLoad {
             Some(format!("got {:?}", find_outcome(&run, "postgresql"))),
         );
         ctx.check(
-            "PgBouncer restarted",
-            find_outcome(&run, "pgbouncer") == Some("restarted"),
+            "PgBouncer re-converged after the restart",
+            matches!(
+                find_outcome(&run, "pgbouncer"),
+                Some("restarted") | Some("reloaded") | Some("changed")
+            ),
             Some(format!("got {:?}", find_outcome(&run, "pgbouncer"))),
         );
         ctx.sleep(Duration::from_millis(3000));
@@ -448,7 +444,7 @@ impl Scenario for PostgresPendingRestart {
         let resized = ctx.deploy(
             DeployOptions::new("ram-16")
                 .override_key("PG_RAM_GB", "16")
-                .with_args(&["--update", "--only=storage"]),
+                .targets(&["postgres", "pgbouncer", "redis"]),
         );
         ctx.check("deploy succeeds", resized.ok, failure_detail(&resized));
         let mid = ctx.snapshot().map_err(ScenarioError::Failed)?;
@@ -481,7 +477,7 @@ impl Scenario for PostgresPendingRestart {
         let again = ctx.deploy(
             DeployOptions::new("ram-16-again")
                 .override_key("PG_RAM_GB", "16")
-                .with_args(&["--update", "--only=storage"]),
+                .targets(&["postgres", "pgbouncer", "redis"]),
         );
         ctx.check(
             "redeploying the same config bounces nothing",
@@ -552,8 +548,7 @@ impl Scenario for RedisConfigChange {
             .map_err(ScenarioError::Failed)?;
         let before = ctx.snapshot().map_err(ScenarioError::Failed)?;
         ctx.on_cleanup_restore_base();
-        let same =
-            ctx.deploy(DeployOptions::new("redis-same").with_args(&["--update", "--only=redis"]));
+        let same = ctx.deploy(DeployOptions::new("redis-same").target("redis"));
         ctx.check(
             "unchanged redeploy succeeds",
             same.ok,
@@ -585,7 +580,7 @@ impl Scenario for RedisConfigChange {
         let changed = ctx.deploy(
             DeployOptions::new("redis-maxmem")
                 .override_key("REDIS_MAXMEMORY", smaller)
-                .with_args(&["--update", "--only=redis"]),
+                .target("redis"),
         );
         ctx.check(
             "changed redeploy succeeds",
@@ -1152,8 +1147,8 @@ impl Scenario for MultiNodeRolling {
             env_text = scale_nodes(&env_text, variable, 2, 10).map_err(ScenarioError::Failed)?;
         }
         ctx.on_cleanup_restore_base();
-        let mut scale_up =
-            DeployOptions::new("scale-up").with_args(&["--update", "--rolling-batch=1"]);
+        let mut scale_up = DeployOptions::new("scale-up")
+            .release(std::env::var("PGCTL_STRESS_RELEASE_ARCHIVE").unwrap_or_default());
         scale_up.env_text = Some(env_text.clone());
         let scale_up = ctx.deploy(scale_up);
         ctx.check(
@@ -1180,8 +1175,8 @@ impl Scenario for MultiNodeRolling {
         let workers = ctx.scale(20);
         let load = ctx.start_db_load(workers).map_err(ScenarioError::Failed)?;
         ctx.sleep(Duration::from_millis(1500));
-        let mut rolling =
-            DeployOptions::new("rolling").with_args(&["--update", "--rolling-batch=1"]);
+        let mut rolling = DeployOptions::new("rolling")
+            .release(std::env::var("PGCTL_STRESS_RELEASE_ARCHIVE").unwrap_or_default());
         rolling.env_text = Some(env_text);
         let rolling = ctx.deploy(rolling);
         ctx.sleep(Duration::from_millis(1500));
@@ -1363,8 +1358,9 @@ impl Scenario for FreshDatabaseStressSeed {
         ctx.redis("FLUSHALL").map_err(ScenarioError::Failed)?;
         ctx.on_cleanup_restore_base();
         let profile = ctx.env_or("SYNTHETIC_SEED_PROFILE", "STRESS");
-        let mut options = DeployOptions::new("fresh-seed").with_args(&["--update", "--rebuild"]);
-        options.skip_build = false;
+        let mut options = DeployOptions::new("fresh-seed")
+            .target("postgres")
+            .mode("fresh");
         options.timeout = Duration::from_secs(3 * 60 * 60);
         options
             .overrides

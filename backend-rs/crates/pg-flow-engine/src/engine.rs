@@ -851,9 +851,21 @@ impl RailEngine {
         attempt: &mut Attempt,
         execution: &PhaseExecution,
     ) -> Result<RailResult, EngineError> {
-        let next_attempts = attempt.otp_attempts.saturating_add(1);
+        let counts_toward_lockout = self
+            .store
+            .otp_counts_toward_lockout(
+                attempt.gateway_version_id.as_deref(),
+                execution.canonical_error.as_deref(),
+                execution.substatus.as_deref(),
+            )
+            .await?;
+        let next_attempts = if counts_toward_lockout {
+            attempt.otp_attempts.saturating_add(1)
+        } else {
+            attempt.otp_attempts
+        };
         let maximum = attempt.max_otp_attempts.unwrap_or(3);
-        if next_attempts >= maximum {
+        if counts_toward_lockout && next_attempts >= maximum {
             let mut patch = execution_error_patch(execution);
             patch.otp_attempts = Some(next_attempts);
             self.transition(attempt, PaymentStatus::Failed, patch)
@@ -1261,6 +1273,33 @@ impl RailEngine {
             return Ok(self.success_result(refreshed, execution.outputs.public, slot));
         }
         Ok(self.to_result(&current, &execution))
+    }
+
+    /// Re-run the `INITIATE` phase with `{ "resend": true }` to dispatch a fresh OTP challenge
+    /// without creating a new attempt or re-reserving a slot.
+    pub async fn resend_otp(&self, attempt_id: &str) -> Result<RailResult, EngineError> {
+        let current = self.get_attempt(attempt_id).await?;
+        let steps = self.flow.get_steps(FlowPhase::Initiate, &current).await?;
+        if steps.is_empty() {
+            return Ok(RailResult::persisted(current));
+        }
+        let mut input = Map::new();
+        input.insert("resend".to_owned(), Value::Bool(true));
+        let execution = self
+            .run_phase(FlowPhase::Initiate, &current, &input)
+            .await?;
+        let refreshed = self
+            .store
+            .update_attempt(
+                &current.id,
+                AttemptPatch {
+                    public_outputs: Some(execution.outputs.public.clone()),
+                    ..AttemptPatch::default()
+                },
+            )
+            .await
+            .unwrap_or(current);
+        Ok(self.to_result(&refreshed, &execution))
     }
 
     /// Execute the read-only `SETTLEMENT_FETCH` phase to retrieve gateway settlement statements
@@ -2153,5 +2192,311 @@ mod tests {
         assert_eq!(action["type"], "SHOW_OTP_FORM");
         assert_eq!(action["payload"]["phone"], "09");
         assert!(action["payload"].get("actionType").is_none());
+    }
+
+    // ---- capture / cancel-at-gateway over the in-memory ports -------------------------------
+
+    use std::sync::Mutex;
+
+    use crate::ports::{
+        EgressError, EgressPort, EgressRequest, EgressResponse, StepCursor, StepLogRecord,
+        StoreError,
+    };
+    use crate::schema::{FlowPhase, HttpMethod, SideEffect};
+    use chrono::Utc;
+
+    struct TestStore {
+        attempt: Mutex<Attempt>,
+    }
+
+    impl TestStore {
+        fn new(status: PaymentStatus) -> Arc<Self> {
+            let mut attempt = attempt();
+            attempt.status = status;
+            Arc::new(Self {
+                attempt: Mutex::new(attempt),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl FlowStore for TestStore {
+        async fn load_attempt(&self, _attempt_id: &str) -> Result<Option<Attempt>, StoreError> {
+            Ok(Some(self.attempt.lock().expect("store lock").clone()))
+        }
+
+        async fn update_attempt(
+            &self,
+            _attempt_id: &str,
+            patch: AttemptPatch,
+        ) -> Result<Attempt, StoreError> {
+            let mut attempt = self.attempt.lock().expect("store lock");
+            if let Some(expected) = patch.expected_status {
+                if attempt.status != expected {
+                    return Err(StoreError::StateConflict {
+                        expected: expected.as_str().to_owned(),
+                        observed: attempt.status.as_str().to_owned(),
+                    });
+                }
+            }
+            patch.apply(&mut attempt, Utc::now());
+            Ok(attempt.clone())
+        }
+
+        async fn claim_authorizing(
+            &self,
+            _attempt_id: &str,
+            _idempotency_key_hash: Option<&str>,
+        ) -> Result<bool, StoreError> {
+            Ok(true)
+        }
+
+        async fn load_cursor(
+            &self,
+            _attempt_id: &str,
+            _phase: FlowPhase,
+        ) -> Result<Option<StepCursor>, StoreError> {
+            Ok(None)
+        }
+
+        async fn save_cursor(&self, _cursor: &StepCursor) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        async fn record_step(&self, _record: StepLogRecord) -> Result<(), StoreError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct TestSlots {
+        commits: Mutex<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl SlotStore for TestSlots {
+        async fn reserve(
+            &self,
+            _attempt: &Attempt,
+        ) -> Result<crate::ports::SlotReservation, StoreError> {
+            Ok(crate::ports::SlotReservation {
+                reservation_id: "reservation-1".to_owned(),
+                link_id: None,
+            })
+        }
+
+        async fn release(&self, _attempt: &Attempt, _reason: &str) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        async fn commit(&self, _attempt: &Attempt) -> Result<SlotCommit, StoreError> {
+            *self.commits.lock().expect("slots lock") += 1;
+            Ok(SlotCommit::committed())
+        }
+    }
+
+    struct TestFlow {
+        capture: bool,
+        cancel: bool,
+        settlement: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl FlowProvider for TestFlow {
+        async fn get_steps(
+            &self,
+            phase: FlowPhase,
+            _attempt: &Attempt,
+        ) -> Result<Vec<FlowStep>, EngineError> {
+            let step = match phase {
+                FlowPhase::Capture if self.capture => Some(
+                    FlowStep::json("capture", HttpMethod::Post, "https://api.example/capture")
+                        .side_effect(SideEffect::MovesMoney),
+                ),
+                FlowPhase::Cancel if self.cancel => Some(FlowStep::json(
+                    "cancel",
+                    HttpMethod::Post,
+                    "https://api.example/cancel",
+                )),
+                FlowPhase::SettlementFetch if self.settlement => Some(FlowStep::json(
+                    "statement",
+                    HttpMethod::Get,
+                    "https://api.example/settlement",
+                )),
+                _ => None,
+            };
+            Ok(step.into_iter().collect())
+        }
+    }
+
+    #[derive(Default)]
+    struct TestEgress {
+        requests: Mutex<Vec<EgressRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl EgressPort for TestEgress {
+        async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
+            self.requests
+                .lock()
+                .expect("egress lock")
+                .push(request.clone());
+            Ok(EgressResponse {
+                status: 200,
+                headers: std::collections::BTreeMap::new(),
+                raw_text: "{}".to_owned(),
+                data: json!({}),
+                url: request.url,
+            })
+        }
+    }
+
+    struct TestCredentials;
+
+    impl CredentialResolver for TestCredentials {
+        fn credentials(&self, _attempt: &Attempt) -> Map<String, Value> {
+            Map::new()
+        }
+    }
+
+    fn test_engine(
+        store: Arc<TestStore>,
+        slots: Arc<TestSlots>,
+        flow: TestFlow,
+        egress: Arc<TestEgress>,
+    ) -> RailEngine {
+        let executor = StepExecutor::new(
+            egress,
+            Arc::new(crate::clock::SystemClock),
+            Arc::new(crate::clock::OsRng),
+        )
+        .with_options(crate::step::StepExecutorOptions {
+            allowed_hosts: None,
+            allow_any_host: true,
+            ..crate::step::StepExecutorOptions::default()
+        });
+        RailEngine::new(RailEngineOptions {
+            store,
+            slots,
+            flow: Arc::new(flow),
+            executor: Arc::new(executor),
+            clock: Arc::new(crate::clock::SystemClock),
+            vault: None,
+            ledger: None,
+            credentials: Some(Arc::new(TestCredentials)),
+            transition_sink: None,
+            callback_verifier: None,
+            callback_inbox: None,
+            reconciliation: None,
+            cases: None,
+            reporting: None,
+            pan_field_names: Vec::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn capture_runs_the_capture_phase_and_finalizes() {
+        let store = TestStore::new(PaymentStatus::Authorizing);
+        let slots = Arc::new(TestSlots::default());
+        let egress = Arc::new(TestEgress::default());
+        let engine = test_engine(
+            store.clone(),
+            slots.clone(),
+            TestFlow {
+                capture: true,
+                cancel: false,
+                settlement: false,
+            },
+            egress.clone(),
+        );
+
+        let result = engine.capture("a1").await.expect("capture");
+        assert_eq!(result.status, PaymentStatus::Succeeded);
+        assert_eq!(result.settlement, Some(Settlement::Normal));
+        let requests = egress.requests.lock().expect("egress lock");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, HttpMethod::Post);
+        assert_eq!(requests[0].url, "https://api.example/capture");
+        assert_eq!(*slots.commits.lock().expect("slots lock"), 1);
+        assert_eq!(
+            store.attempt.lock().expect("store lock").status,
+            PaymentStatus::Succeeded
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_at_gateway_runs_the_cancel_phase_before_the_local_cancel() {
+        let store = TestStore::new(PaymentStatus::AwaitingCustomer);
+        let slots = Arc::new(TestSlots::default());
+        let egress = Arc::new(TestEgress::default());
+        let engine = test_engine(
+            store.clone(),
+            slots,
+            TestFlow {
+                capture: false,
+                cancel: true,
+                settlement: false,
+            },
+            egress.clone(),
+        );
+
+        let result = engine.cancel_at_gateway("a1").await.expect("cancel");
+        assert_eq!(result.status, PaymentStatus::Cancelled);
+        assert!(result.released);
+        let requests = egress.requests.lock().expect("egress lock");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url, "https://api.example/cancel");
+        assert_eq!(
+            store.attempt.lock().expect("store lock").status,
+            PaymentStatus::Cancelled
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_at_gateway_falls_back_to_the_local_cancel_without_a_cancel_phase() {
+        let store = TestStore::new(PaymentStatus::AwaitingCustomer);
+        let slots = Arc::new(TestSlots::default());
+        let egress = Arc::new(TestEgress::default());
+        let engine = test_engine(
+            store.clone(),
+            slots,
+            TestFlow {
+                capture: false,
+                cancel: false,
+                settlement: false,
+            },
+            egress.clone(),
+        );
+
+        let result = engine.cancel_at_gateway("a1").await.expect("cancel");
+        assert_eq!(result.status, PaymentStatus::Cancelled);
+        assert!(egress.requests.lock().expect("egress lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn settlement_fetch_runs_the_read_only_phase() {
+        let store = TestStore::new(PaymentStatus::Succeeded);
+        let slots = Arc::new(TestSlots::default());
+        let egress = Arc::new(TestEgress::default());
+        let engine = test_engine(
+            store,
+            slots,
+            TestFlow {
+                capture: false,
+                cancel: false,
+                settlement: true,
+            },
+            egress.clone(),
+        );
+
+        let outputs = engine
+            .fetch_settlement("a1", &Map::new())
+            .await
+            .expect("settlement");
+        assert!(outputs.is_empty());
+        let requests = egress.requests.lock().expect("egress lock");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, HttpMethod::Get);
+        assert_eq!(requests[0].url, "https://api.example/settlement");
     }
 }

@@ -227,6 +227,14 @@ pub fn routes() -> Vec<MountedRoute> {
         ),
         mounted(
             "POST",
+            "/internal/admin/adjustments/:id/reverse",
+            FINANCE_WRITE,
+            BodyRule::Json { limit: JSON_LIMIT },
+            "core-back/api/internal/admin.ts:18450",
+            reverse_adjustment_handler,
+        ),
+        mounted(
+            "POST",
             "/internal/admin/cashouts/:id/process",
             CASHOUT_REVIEW,
             BodyRule::Json { limit: JSON_LIMIT },
@@ -2465,6 +2473,170 @@ async fn create_adjustment(
     ))
 }
 
+async fn reverse_adjustment(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    payload: Payload,
+) -> Result<(u16, Value), ApiError> {
+    let actor = AuditActor::from_request(principal, request)?;
+    let adjustment_id = match param_before(request, 1) {
+        Some(raw) => uuid_or(
+            &raw,
+            "ADJUSTMENT_NOT_FOUND",
+            "The adjustment does not exist",
+        )?,
+        None => {
+            return Err(ApiError::new(
+                404,
+                "ADJUSTMENT_NOT_FOUND",
+                "The adjustment does not exist",
+            ))
+        }
+    };
+    let mut body = Body::new(
+        read_body_or_empty(request, payload).await?,
+        &["reason", "checklist"],
+    )?;
+    let reason = body.text("reason", 2, 1000, true).unwrap_or_default();
+    let body_map = body.finish()?;
+    let checklist =
+        crate::routes::write_support::checklist_from_body(&Value::Object(body_map), "checklist");
+
+    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
+    let original = sqlx::query(
+        "SELECT a.id, a.type::text AS type_name, a.state::text AS state, a.target_gl_account_id,
+                a.source_attempt_id, a.amount, a.reverse_commission, a.external_dispute_ref,
+                g.account_type::text AS account_type
+           FROM adjustments a
+           JOIN gl_accounts g ON g.id = a.target_gl_account_id
+          WHERE a.id = $1::uuid
+          FOR UPDATE",
+    )
+    .bind(adjustment_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| ApiError::new(404, "ADJUSTMENT_NOT_FOUND", "The adjustment does not exist"))?;
+
+    let orig_state: String = original.try_get("state").map_err(database_error)?;
+    if orig_state != "EXECUTED" {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_NOT_EXECUTED",
+            "Only executed adjustments can be reversed",
+        ));
+    }
+    let orig_type: String = original.try_get("type_name").map_err(database_error)?;
+    let account_type: String = original.try_get("account_type").map_err(database_error)?;
+    let reversal_type = match orig_type.as_str() {
+        "MANUAL_CREDIT" => "MANUAL_DEBIT",
+        "MANUAL_DEBIT" | "CASHOUT_SUBTRACTION" | "CHARGEBACK" | "REFUND" => "MANUAL_CREDIT",
+        "CORRECTION" if account_type == "MERCHANT_WALLET" => "MANUAL_DEBIT",
+        _ => {
+            return Err(ApiError::new(
+                409,
+                "ADJUSTMENT_REVERSAL_UNSUPPORTED",
+                "This adjustment type cannot be reversed automatically",
+            ))
+        }
+    };
+
+    let marker_prefix = format!("Reversal of adjustment {adjustment_id}:%");
+    let already_pending: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM adjustments WHERE reason LIKE $1 AND state::text IN ('DRAFT', 'PENDING_REVIEW', 'APPROVED', 'EXECUTING', 'EXECUTED') LIMIT 1",
+    )
+    .bind(&marker_prefix)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if already_pending.is_some() {
+        return Err(ApiError::new(
+            409,
+            "ADJUSTMENT_REVERSAL_EXISTS",
+            "A reversal for this adjustment already exists or is pending review",
+        ));
+    }
+
+    let target_gl_account_id: Uuid = original
+        .try_get("target_gl_account_id")
+        .map_err(database_error)?;
+    let source_attempt_id: Option<Uuid> = original
+        .try_get("source_attempt_id")
+        .map_err(database_error)?;
+    let amount: Decimal = original.try_get("amount").map_err(database_error)?;
+    let reverse_commission: bool = original
+        .try_get("reverse_commission")
+        .map_err(database_error)?;
+    let external_dispute_ref: Option<String> = original
+        .try_get("external_dispute_ref")
+        .map_err(database_error)?;
+    let full_reason = format!("Reversal of adjustment {adjustment_id}: {reason}");
+    let reversal_id = insert_adjustment(
+        &mut tx,
+        reversal_type,
+        target_gl_account_id,
+        source_attempt_id,
+        None,
+        amount,
+        reverse_commission,
+        &full_reason,
+        external_dispute_ref.as_deref(),
+        false,
+        "PENDING_REVIEW",
+    )
+    .await?;
+    let amount_text = money4(amount);
+    let approval_id = create_approval_on(
+        &mut tx,
+        actor.id,
+        "ADJUSTMENT",
+        &reversal_id.to_string(),
+        json!({
+            "reversalOf": adjustment_id,
+            "originalType": orig_type,
+            "type": reversal_type,
+            "amount": amount_text,
+            "reason": reason,
+        }),
+        Some(&reason),
+        "STANDARD",
+        None,
+        Some(Utc::now() + Duration::days(3)),
+        "PENDING_REVIEW",
+    )
+    .await?;
+    write_audit_with_approval_on(
+        &mut tx,
+        &actor,
+        audit_enabled(state),
+        "ADJUSTMENT_REVERSAL_PROPOSED",
+        "ADJUSTMENT",
+        &reversal_id.to_string(),
+        json!({ "reversedAdjustmentId": adjustment_id, "originalType": orig_type }),
+        json!({
+            "type": reversal_type,
+            "state": "PENDING_REVIEW",
+            "amount": amount_text,
+            "approvalRequestId": approval_id,
+            "checklist": checklist,
+        }),
+        Some(approval_id),
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok((
+        201,
+        json!({
+            "id": reversal_id,
+            "reversedAdjustmentId": adjustment_id,
+            "type": reversal_type,
+            "state": "PENDING_REVIEW",
+            "approvalRequestId": approval_id,
+        }),
+    ))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Cash-out decision (`executeCashout`)
 // ---------------------------------------------------------------------------------------------
@@ -3468,7 +3640,7 @@ async fn delete_dispute_attachment(
 async fn create_statement_source(
     state: &AppState,
     request: &HttpRequest,
-    _principal: Option<&Principal>,
+    principal: Option<&Principal>,
     payload: Payload,
 ) -> Result<(u16, Value), ApiError> {
     let value = read_body_or_empty(request, payload).await?;
@@ -3484,6 +3656,10 @@ async fn create_statement_source(
             "currency",
             "env",
             "credentialSetId",
+            "name",
+            "code",
+            "active",
+            "checklist",
         ],
     )?;
     let gateway_id = body.text("gatewayId", 1, 64, true).unwrap_or_default();
@@ -3491,7 +3667,31 @@ async fn create_statement_source(
         .enum_text("type", &STATEMENT_SOURCE_TYPES, true)
         .unwrap_or_default();
     let schedule_cron = body.text("scheduleCron", 1, 120, false);
-    let parser_config = body.record("parserConfig");
+    let mut parser_config = body.record("parserConfig");
+    let name = body.text("name", 2, 160, false);
+    let code = body.text("code", 2, 64, false);
+    if let Some(code) = &code {
+        if !code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        {
+            return Err(ApiError::invalid_body(json!([Issue::custom(
+                vec!["code".to_owned()],
+                "Code must be 2-64 letters, digits, underscores or hyphens"
+            )])));
+        }
+    }
+    let active = match body.raw("active") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => {
+            return Err(ApiError::invalid_body(json!([Issue::invalid_type(
+                vec!["active".to_owned()],
+                "boolean"
+            )])))
+        }
+    };
+    let checklist = body.enum_list("checklist", &PARSER_CHECKLIST);
     let settlement_lag_days = if body.present("settlementLagDays") {
         body.integer("settlementLagDays", 0, 365)
             .unwrap_or_default()
@@ -3518,8 +3718,35 @@ async fn create_statement_source(
         Some(raw) => Some(Uuid::parse_str(&raw).map_err(|_| invalid_uuid("credentialSetId"))?),
         None => None,
     };
+    // `statement_sources` has no name/code/active/format columns: persist the metadata in
+    // `parser_config`, the same place `PATCH` merges it, and keep `format`/`fileType` aligned.
+    if let Some(value) = &name {
+        parser_config.insert("name".to_owned(), Value::String(value.clone()));
+    }
+    if let Some(value) = &code {
+        parser_config.insert("code".to_owned(), Value::String(value.clone()));
+    }
+    if let Some(value) = active {
+        parser_config.insert("active".to_owned(), Value::Bool(value));
+    }
+    let format = parser_config
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            parser_config
+                .get("fileType")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    if let Some(format) = &format {
+        parser_config.insert("format".to_owned(), Value::String(format.clone()));
+        parser_config.insert("fileType".to_owned(), Value::String(format.clone()));
+    }
+    let actor = AuditActor::from_request(principal, request)?;
     let id = pg_types::new_v7();
     let now = now_naive();
+    let mut tx = state.pools.main.begin().await.map_err(database_error)?;
     sqlx::query(
         "INSERT INTO statement_sources
             (id, created_at, updated_at, gateway_id, type, schedule_cron, parser_config,
@@ -3532,15 +3759,35 @@ async fn create_statement_source(
     .bind(gateway_uuid)
     .bind(source_type.as_str())
     .bind(schedule_cron.as_deref())
-    .bind(Value::Object(parser_config))
+    .bind(Value::Object(parser_config.clone()))
     .bind(i32::try_from(settlement_lag_days).unwrap_or_default())
     .bind(dedupe.as_deref())
     .bind(currency.as_deref())
     .bind(env.as_deref())
     .bind(credential_uuid)
-    .execute(&state.pools.main)
+    .execute(&mut *tx)
     .await
     .map_err(database_error)?;
+    write_audit_on(
+        &mut tx,
+        &actor,
+        audit_enabled(state),
+        "RECONCILIATION_SOURCE_CREATED",
+        "STATEMENT_SOURCE",
+        &id.to_string(),
+        json!({}),
+        json!({
+            "gatewayId": gateway_uuid.to_string(),
+            "type": source_type.clone(),
+            "name": name,
+            "code": code,
+            "active": active,
+            "format": format,
+            "checklist": checklist,
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
     Ok((201, json!({ "id": id, "type": source_type })))
 }
 
@@ -4497,6 +4744,7 @@ fn money4(value: Decimal) -> String {
 }
 
 json_handler!(create_adjustment_handler, create_adjustment);
+json_handler!(reverse_adjustment_handler, reverse_adjustment);
 json_handler!(process_cashout_handler, process_cashout);
 json_handler!(create_dispute_handler, create_dispute);
 json_handler!(submit_dispute_evidence_handler, submit_dispute_evidence);
@@ -4518,7 +4766,7 @@ mod tests {
     #[test]
     fn routes_are_admin_session_writes_with_the_typescript_policies() {
         let routes = routes();
-        assert_eq!(routes.len(), 14);
+        assert_eq!(routes.len(), 15, "14 TS writes + F1 adjustment reversal");
         for route in &routes {
             assert_eq!(route.policy.channel, Channel::Admin);
             assert_eq!(route.policy.authn, Authn::Session);

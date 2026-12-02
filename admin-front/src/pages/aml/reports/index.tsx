@@ -52,6 +52,7 @@ type RegulatoryReport = {
     submissionRef: string | null;
     reportCode?: string | null;
     periodKey?: string | null;
+    correctedFromReportId?: string | null;
     dueAt?: string | null;
     requiredOutputFormats?: string[];
     filingChannel?: string | null;
@@ -955,6 +956,7 @@ const AmlReportsPage = dc(() => {
                                     { label: t("Case severity"), value: selected.value.amlCase?.severity || selected.value.amlCaseSeverity || "—" },
                                     { label: t("Return code"), value: selected.value.reportCode || "—" },
                                     { label: t("Period key"), value: selected.value.periodKey || "—" },
+                                    { label: t("Corrects report"), value: selected.value.correctedFromReportId ? <MonoRef value={selected.value.correctedFromReportId} /> : "—" },
                                     { label: t("Due"), value: formatDateTime(selected.value.dueAt) },
                                     { label: t("Period start"), value: formatDateTime(selected.value.periodStart) },
                                     { label: t("Period end"), value: formatDateTime(selected.value.periodEnd) },

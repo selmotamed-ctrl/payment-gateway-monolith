@@ -90,10 +90,15 @@ pub use session::{
     SESSION_SIGNING_FAILED, SESSION_TOKEN_TYPE,
 };
 pub use session_v2::{
-    check_session_liveness, device_fingerprint_hash, sign_session_eddsa, verify_session_eddsa,
-    Ed25519SessionKeyPair, JsonWebKeySet, OkpJwk, RefreshFamilyState, RefreshRotationOutcome,
-    SessionLifecyclePolicy, SessionRotationStore, SessionVerifier, SessionVerifyMode,
-    DEFAULT_MERCHANT_IDLE_TIMEOUT_SECONDS, DEFAULT_STAFF_IDLE_TIMEOUT_SECONDS,
+    check_session_liveness, check_session_liveness_for_claims, device_fingerprint_hash,
+    generate_refresh_token, hash_refresh_token, parse_refresh_token, session_algorithm,
+    sign_session_eddsa, verify_session_eddsa, Ed25519SessionKeyPair, JsonWebKeySet, OkpJwk,
+    RefreshFamilyState, RefreshRotationOutcome, SessionKeyManager, SessionLifecyclePolicy,
+    SessionRotationStore, SessionSigningSettings, SessionVerifier, SessionVerifyMode,
+    DEFAULT_MERCHANT_IDLE_TIMEOUT_SECONDS, DEFAULT_REFRESH_TTL_SECONDS,
+    DEFAULT_STAFF_IDLE_TIMEOUT_SECONDS, REFRESH_TOKEN_PREFIX, SESSION_REFRESH_TOKENS_ENABLED_ENV,
+    SESSION_REFRESH_TTL_SECONDS_ENV, SESSION_SIGNING_ED25519_SEED_ENV, SESSION_SIGNING_KEY_ID_ENV,
+    SESSION_SIGNING_V2_ENABLED_ENV,
 };
 pub use throttle::{
     assert_not_throttled, decision, distinct_keys, login_check_keys, login_failure_keys,

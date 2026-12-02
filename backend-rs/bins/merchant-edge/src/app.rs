@@ -40,6 +40,7 @@ pub struct Limiters {
     pub external_client: WindowLimiter,
     pub external_token: WindowLimiter,
     pub upload: WindowLimiter,
+    pub signed_download: WindowLimiter,
 }
 
 impl Limiters {
@@ -85,6 +86,13 @@ impl Limiters {
             upload: WindowLimiter::new(
                 config.api_rate_limit_window_ms,
                 config.upload_rate_limit_max,
+                MAX_KEYS,
+            ),
+            // Signed asset downloads are unauthenticated: one address may fetch at the ordinary
+            // portal request budget.
+            signed_download: WindowLimiter::new(
+                config.api_rate_limit_window_ms,
+                config.api_rate_limit_max,
                 MAX_KEYS,
             ),
         }
@@ -741,6 +749,9 @@ pub async fn execute(app: &AppState, prepared: &Prepared, req: &IncomingRequest)
         Action::AttachmentContent { path, params } => {
             handlers::attachment_content(app, prepared, req, path, params).await
         }
+        Action::SignedDownload { path } => {
+            handlers::signed_download(app, prepared, path, pg_upstream::Plane::Live).await
+        }
     };
     match outcome {
         Ok(response) => response,
@@ -868,6 +879,13 @@ mod tests {
     impl Harness {
         fn new() -> Self {
             let (app, core) = state();
+            Self { app, core }
+        }
+
+        fn with_sandbox() -> Self {
+            let (app, core) = state_with(|config| {
+                config.pools.sandbox = Some(vec!["https://sandbox.test".to_owned()]);
+            });
             Self { app, core }
         }
 
@@ -1021,7 +1039,12 @@ mod tests {
         let harness = Harness { app, core };
         harness.core.push_json(
             200,
-            json!({ "token": "abcdefghijklmnopqrstuvwx", "userInfo": { "id": "u" } }),
+            json!({
+                "token": "abcdefghijklmnopqrstuvwx",
+                "refreshToken": "rt_keep_me",
+                "refreshTokenExpiresInSeconds": 2_592_000,
+                "userInfo": { "id": "u" }
+            }),
         );
         let response = harness
             .send(
@@ -1033,6 +1056,10 @@ mod tests {
         let body = Harness::body(&response);
         assert_eq!(body["sessionCookie"], json!(true));
         assert!(body.get("token").is_none());
+        // Cookie mode moves only the access token into the cookie; the refresh credential stays in
+        // the JSON body so the portal can rotate it.
+        assert_eq!(body["refreshToken"], json!("rt_keep_me"));
+        assert_eq!(body["refreshTokenExpiresInSeconds"], json!(2_592_000));
         let cookie = response.header("set-cookie").expect("cookie");
         assert!(cookie.starts_with("pg_merchant_session=abcdefghijklmnopqrstuvwx;"));
         assert!(cookie.contains("HttpOnly"));
@@ -1245,5 +1272,183 @@ mod tests {
                 .header("x-real-client-ip"),
             Some("10.1.2.3")
         );
+    }
+
+    #[tokio::test]
+    async fn signed_report_asset_download_forwards_query_without_auth() {
+        let harness = Harness::new();
+        harness.core.push_json(200, json!({ "ok": true }));
+        let response = harness
+            .send(
+                IncomingRequest::synthetic("GET", "/api/v1/merchant/reports/assets/download")
+                    .with_query("bundleId=11111111-1111-4111-8111-111111111111&assetKey=logo.png&expires=9999999999&sig=abc"),
+            )
+            .await;
+        assert_eq!(response.status, 200);
+        let core_call = harness.core.last_call().expect("core call");
+        assert_eq!(core_call.path, "/internal/merchant/reports/assets/download");
+        assert_eq!(core_call.plane, pg_upstream::Plane::Live);
+        assert!(core_call.query.iter().any(|(k, v)| k == "bundleId"
+            && v == &pg_upstream::QueryValue::Text(
+                "11111111-1111-4111-8111-111111111111".to_owned()
+            )));
+        assert!(core_call
+            .query
+            .iter()
+            .any(|(k, v)| k == "sig" && v == &pg_upstream::QueryValue::Text("abc".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn merchant_list_dto_aliases_are_returned_unchanged() {
+        // The portal binds these aliases (`railCode`, `amount`, `balance`, `appScopeIds`, `code`, …).
+        // The edge must never drop or rename a response field.
+        let harness = Harness::new();
+        let body = json!({
+            "payments": [{
+                "railCode": "EDFALI", "amount": "25.0000", "commission": "0.5000",
+                "net": "24.5000", "customerLabel": "A***", "confirmedAt": "2026-12-02T10:00:00.000Z"
+            }],
+            "wallets": [{
+                "balance": "100.0000", "pendingBalance": "5.0000", "negativeBalance": "0.0000",
+                "negativeBalanceCeiling": "0.0000", "lastTransactionAt": Value::Null
+            }],
+            "cashouts": [{ "currency": "LYD", "processedAt": Value::Null, "completedAt": Value::Null }],
+            "credentialSets": [{
+                "label": "EDFALI · LIVE", "hasSecret": true, "checkResult": "ACTIVE",
+                "lastCheckedAt": Value::Null
+            }],
+            "users": [{ "name": "ops", "appScopeIds": ["11111111-1111-4111-8111-111111111111"] }],
+            "terminals": [{
+                "lastSeenAt": Value::Null,
+                "screens": [{ "code": "scr_1", "name": "Till 1", "role": "CASHIER", "pairedAt": Value::Null }]
+            }]
+        });
+        harness.core.push_json(200, body.clone());
+        let response = harness
+            .send(
+                IncomingRequest::synthetic("GET", "/api/v1/merchant/payments")
+                    .with_header("authorization", &session_bearer()),
+            )
+            .await;
+        assert_eq!(response.status, 200);
+        assert_eq!(Harness::body(&response), body);
+    }
+
+    #[tokio::test]
+    async fn the_public_signed_download_is_rate_limited_per_address() {
+        let (app, core) = state_with(|config| config.api_rate_limit_max = 1);
+        let harness = Harness { app, core };
+        harness.core.push_json(200, json!({ "ok": true }));
+        harness.core.push_json(200, json!({ "ok": true }));
+        let request = || {
+            IncomingRequest::synthetic("GET", "/api/v1/merchant/reports/assets/download")
+                .with_query("bundleId=b&assetKey=a.png&expires=9999999999&sig=x")
+        };
+        assert_eq!(harness.send(request()).await.status, 200);
+        assert_eq!(harness.send(request()).await.status, 429);
+    }
+
+    #[tokio::test]
+    async fn the_sandbox_signed_download_reaches_the_sandbox_core_without_a_session() {
+        let harness = Harness::with_sandbox();
+        harness.core.push_json(200, json!({ "ok": true }));
+        let response = harness
+            .send(
+                IncomingRequest::synthetic(
+                    "GET",
+                    "/api/v1/merchant/sandbox/mirror/reports/assets/download",
+                )
+                .with_query("bundleId=b&assetKey=logo.png&expires=9999999999&sig=abc"),
+            )
+            .await;
+        assert_eq!(response.status, 200);
+        let core_call = harness.core.last_call().expect("core call");
+        assert_eq!(core_call.plane, pg_upstream::Plane::Sandbox);
+        assert_eq!(core_call.path, "/internal/merchant/reports/assets/download");
+        assert!(core_call
+            .headers
+            .iter()
+            .all(|(name, _)| name.as_str() != "authorization"));
+    }
+
+    #[tokio::test]
+    async fn refresh_rotation_passes_both_tokens_through() {
+        let harness = Harness::new();
+        harness.core.push_json(
+            200,
+            json!({
+                "token": "jwt-new",
+                "refreshToken": "rt_new_secret",
+                "refreshTokenExpiresInSeconds": 2_592_000,
+                "userInfo": { "id": "u" }
+            }),
+        );
+        let refresh = "rt_0190a4c2-7d6a-7d5e-9c1f-3c0f0e2b7a11_abcdefghijklmnopqrstuvwx";
+        let response = harness
+            .send(
+                IncomingRequest::synthetic("POST", "/api/v1/merchant/auth/refresh")
+                    .with_json(&json!({ "refreshToken": refresh, "allSessions": false })),
+            )
+            .await;
+        assert_eq!(response.status, 200);
+        let body = Harness::body(&response);
+        // The login/refresh mapper must never strip the rotated credential.
+        assert_eq!(body["refreshToken"], json!("rt_new_secret"));
+        assert_eq!(body["refreshTokenExpiresInSeconds"], json!(2_592_000));
+        assert_eq!(body["token"], json!("jwt-new"));
+        let core_call = harness.core.last_call().expect("core call");
+        assert_eq!(core_call.path, "/internal/merchant/auth/refresh");
+        assert_eq!(core_call.method, pg_upstream::CoreMethod::Post);
+        assert_eq!(core_call.json_body()["refreshToken"], json!(refresh));
+    }
+
+    #[tokio::test]
+    async fn pos_cancel_forwards_the_screen_code() {
+        let harness = Harness::new();
+        harness
+            .core
+            .push_json(200, json!({ "cancelled": true, "attemptId": "a" }));
+        let response = harness
+            .send(
+                IncomingRequest::synthetic(
+                    "POST",
+                    "/api/v1/merchant/pos/screens/scr_abc123/cancel",
+                )
+                .with_header("authorization", &session_bearer()),
+            )
+            .await;
+        assert_eq!(response.status, 200);
+        let core_call = harness.core.last_call().expect("core call");
+        assert_eq!(
+            core_call.path,
+            "/internal/merchant/pos/screens/scr_abc123/cancel"
+        );
+        assert_eq!(core_call.method, pg_upstream::CoreMethod::Post);
+        assert_eq!(Harness::body(&response)["cancelled"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn the_sandbox_account_summary_forwards_to_the_control_path() {
+        let harness = Harness::with_sandbox();
+        harness
+            .core
+            .push_json(200, json!({ "summary": { "total": 3 } }));
+        let response = harness
+            .send(
+                IncomingRequest::synthetic(
+                    "GET",
+                    "/api/v1/merchant/sandbox/fake-rails/accounts/summary",
+                )
+                .with_header("authorization", &session_bearer()),
+            )
+            .await;
+        assert_eq!(response.status, 200);
+        let core_call = harness.core.last_call().expect("core call");
+        assert_eq!(core_call.plane, pg_upstream::Plane::Sandbox);
+        assert_eq!(
+            core_call.path,
+            "/internal/sandbox/fake-rails/accounts/summary"
+        );
+        assert_eq!(Harness::body(&response)["summary"]["total"], json!(3));
     }
 }

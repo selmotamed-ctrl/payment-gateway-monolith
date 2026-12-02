@@ -7,12 +7,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use pg_config::{ConfigError, Env};
 use pg_db::{verify_session_safety_error, DatabaseConfig, PoolTuning};
-use pg_domain_auth::ExecutionPlane;
+use pg_domain_auth::{ExecutionPlane, SessionSigningSettings};
 
 /// Default `PORT` (`core-back/lib/env/index.ts:46`).
 pub const DEFAULT_PORT: u16 = 4000;
@@ -60,6 +61,12 @@ pub struct CoreConfig {
     pub log_buffer_max: usize,
     pub log_flush_interval_ms: u64,
     pub database: DatabaseConfig,
+    /// `VAULT_V2_WRITE_ENABLED` / `VAULT_V2_ACTIVE_VERSIONS` (E-SEC-03), read with the same
+    /// parser the Vault resolver uses.
+    pub vault_v2: pg_crypto::VaultV2Settings,
+    /// `SESSION_SIGNING_*` / `SESSION_REFRESH_*` (E-SEC-01/02), validated at boot so a missing seed
+    /// fails startup instead of silently keeping HS256.
+    pub session_signing: SessionSigningSettings,
 }
 
 impl CoreConfig {
@@ -166,7 +173,40 @@ impl CoreConfig {
         )
         .map_err(|error| ConfigError::new("DATABASE_URL", error.to_string()))?;
 
-        Ok(Self {
+        let vault_v2 = pg_crypto::VaultV2Settings::from_map(&configuration_map(
+            env,
+            &[
+                pg_crypto::VAULT_V2_WRITE_ENABLED_ENV,
+                pg_crypto::VAULT_V2_ACTIVE_VERSIONS_ENV,
+                pg_crypto::VAULT_V2_BOUND_AAD_ENABLED_ENV,
+            ],
+        ));
+        if vault_v2.invalid_active_versions() {
+            return Err(ConfigError::new(
+                pg_crypto::VAULT_V2_ACTIVE_VERSIONS_ENV,
+                "must be a JSON object of {\"keyId\": version >= 1}",
+            ));
+        }
+        let session_signing = SessionSigningSettings::from_map(&configuration_map(
+            env,
+            &[
+                pg_domain_auth::SESSION_SIGNING_V2_ENABLED_ENV,
+                pg_domain_auth::SESSION_SIGNING_ED25519_SEED_ENV,
+                pg_domain_auth::SESSION_SIGNING_KEY_ID_ENV,
+                pg_domain_auth::SESSION_REFRESH_TOKENS_ENABLED_ENV,
+                pg_domain_auth::SESSION_REFRESH_TTL_SECONDS_ENV,
+            ],
+        ));
+        if session_signing.eddsa_enabled() {
+            session_signing.load_keypair().map_err(|error| {
+                ConfigError::new(
+                    pg_domain_auth::SESSION_SIGNING_ED25519_SEED_ENV,
+                    error.message,
+                )
+            })?;
+        }
+
+        let config = Self {
             host,
             port,
             mtls_required,
@@ -197,7 +237,23 @@ impl CoreConfig {
                 DEFAULT_LOG_FLUSH_INTERVAL_MS,
             )?,
             database,
-        })
+            vault_v2,
+            session_signing,
+        };
+        if config.session_signing.eddsa_enabled() {
+            tracing::info!(
+                refresh_tokens = config.session_signing.refresh_tokens_enabled(),
+                "Ed25519 session signing enabled"
+            );
+        }
+        if config.vault_v2.write_enabled || config.vault_v2.bound_aad_enabled {
+            tracing::info!(
+                write = config.vault_v2.write_enabled,
+                bound_aad = config.vault_v2.bound_aad_enabled,
+                "Vault v2 writes enabled"
+            );
+        }
+        Ok(config)
     }
 
     /// The release label the TS health payload reports (`process.env.APP_RELEASE ?? null`).
@@ -244,6 +300,8 @@ impl CoreConfig {
             log_flush_interval_ms: DEFAULT_LOG_FLUSH_INTERVAL_MS,
             database: DatabaseConfig::from_values(database_url, "", None, None, None, None, tuning)
                 .expect("the test database URL must parse"),
+            vault_v2: pg_crypto::VaultV2Settings::default(),
+            session_signing: SessionSigningSettings::default(),
         }
     }
 
@@ -283,6 +341,18 @@ impl CoreConfig {
     pub fn acquire_timeout(&self) -> Duration {
         Duration::from_millis(self.database.primary.tuning.acquire_timeout_ms)
     }
+}
+
+/// Read the named keys from the resolved environment (`.env`, process, systemd credentials) into
+/// the map shape of the pure config parsers.
+fn configuration_map(env: &Env, keys: &[&str]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for key in keys {
+        if let Some(value) = env.get(key) {
+            map.insert((*key).to_owned(), value);
+        }
+    }
+    map
 }
 
 /// `REDIS_URL` else `redis://<first REDIS_NODES entry>` (`storageEngine/index.ts:84-90`).
@@ -378,7 +448,9 @@ mod tests {
 
     #[test]
     fn redis_falls_back_to_the_first_node() {
-        let env = Env::process().with_value("REDIS_NODES", " 10.0.0.1:6379 , 10.0.0.2:6379");
+        let env = Env::process()
+            .with_value("REDIS_URL", "")
+            .with_value("REDIS_NODES", " 10.0.0.1:6379 , 10.0.0.2:6379");
         assert_eq!(
             resolve_redis_url(&env),
             Some("redis://10.0.0.1:6379".to_owned())
@@ -400,5 +472,35 @@ mod tests {
             assert_background_job_queue_drainable(false, false, true),
             Ok(())
         );
+    }
+
+    #[test]
+    fn session_signing_v2_is_exposed_and_requires_a_seed() {
+        let seed = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        let env = base_env()
+            .with_value("SESSION_SIGNING_V2_ENABLED", "true")
+            .with_value("SESSION_SIGNING_ED25519_SEED", seed)
+            .with_value("SESSION_SIGNING_KEY_ID", "key-2026-q4");
+        let config = CoreConfig::from_env(&env).expect("valid signing config");
+        assert!(config.session_signing.eddsa_enabled());
+        assert!(config.session_signing.refresh_tokens_enabled());
+
+        let env = base_env().with_value("SESSION_SIGNING_V2_ENABLED", "true");
+        let error = CoreConfig::from_env(&env).expect_err("missing seed");
+        assert_eq!(error.key, "SESSION_SIGNING_ED25519_SEED");
+    }
+
+    #[test]
+    fn vault_v2_settings_are_exposed_to_the_process() {
+        let env = base_env()
+            .with_value("VAULT_V2_WRITE_ENABLED", "true")
+            .with_value("VAULT_V2_ACTIVE_VERSIONS", r#"{"pii-enc":2}"#);
+        let config = CoreConfig::from_env(&env).expect("valid vault config");
+        assert!(config.vault_v2.write_enabled);
+        assert_eq!(config.vault_v2.active_version("pii-enc"), 2);
+
+        let env = base_env().with_value("VAULT_V2_ACTIVE_VERSIONS", "not-json");
+        let error = CoreConfig::from_env(&env).expect_err("invalid versions");
+        assert_eq!(error.key, "VAULT_V2_ACTIVE_VERSIONS");
     }
 }

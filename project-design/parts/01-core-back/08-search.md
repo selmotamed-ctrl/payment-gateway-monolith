@@ -3,49 +3,55 @@ id: core.search
 title: Global Search
 status: partial
 confidence: high
-last_verified: 2026-12-01
-verified_against: ts-retirement+evolution
+last_verified: 2026-12-02
+verified_against: final-audit-2026-12-02
 code:
   - backend-rs/crates/pg-search/src/**
-  - backend-rs/bins/core-rs/src/routes/**
-  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/bins/core-rs/src/routes/search.rs
+  - backend-rs/bins/core-rs/src/routes/search/providers.rs
+  - backend-rs/bins/core-rs/src/routes/admin_evolution.rs
+  - backend-rs/bins/admin-edge/src/dispatch.rs
+  - backend-rs/bins/admin-edge/src/limits.rs
   - admin-front/src/components/search/**
   - admin-front/src/composables/useOpenQuery.ts
+  - admin-front/src/layouts/default.tsx
 tests:
-  - backend-rs/bins/core-rs/tests/**
+  - backend-rs/crates/pg-search/src/**
+  - backend-rs/bins/core-rs/src/routes/search/tests.rs
   - tests/unit/global-search.test.ts
   - tests/e2e/admin/global-search.spec.ts
 gaps:
-  - `supportsTokenKind` is wired into the engine but no built-in provider implements it.
-  - "Arabic normalization and `simple` prefix `tsquery` helpers (`pg_search::fts::{normalize_arabic_fts, build_simple_prefix_tsquery}`) and DB `pgw_normalize_arabic` function + GIN expression indexes are implemented (`E-F15`); some legacy providers still combine ILIKE fallbacks."
-  - Several operator-relevant columns are absent from provider WHERE clauses.
-  - "Distributed sliding-window rate limiting primitives exist in `pg_redis::sliding_window` (`E-SEC-07`); edge default remains local memory when Redis is absent."
-  - There is no deep-search scale or latency benchmark.
-  - The palette sends only query and limit; filter tabs are client-side, not `types` filters.
+  - Providers run sequentially on the main pool; the Rust pool set has no replica router, so the `readThroughReplica` path of the old service is not reproduced.
+  - The audit provider reads the core `audit_log` table; a deployment with a dedicated audit database reports that provider partial instead of querying the dedicated store.
+  - `SearchScope` (`pg-search::scope`) is implemented and unit-tested but no HTTP route uses it yet; merchant-facing search is not mounted.
+  - Token kind is parsed (`SHA256_HEX`, `EMAIL`, `PHONE`, `ID_OR_REF`, `FREE_TEXT`) but no provider narrows on it.
+  - Several operator-relevant columns are absent from provider WHERE clauses (audit request id/client IP, attempt link key, merchant support fields).
+  - The palette sends only query and limit; the All/Records/Pages/Guide tabs are client-side.
+  - There is no deep-search scale, latency or concurrency benchmark.
 ---
 
 # Global Search
 
 ## 1. Purpose and scope
 
-Global search is the admin back-office deep-search feature that finds records across 20 domain groups and links the operator to the canonical page or drawer for the record.
+Global search is the admin back-office deep-search feature that finds records across 21 domain groups and links the operator to the canonical page or drawer for the record.
 
 It owns:
 
-- the server-side provider registry in `core-back/lib/globalSearch.ts`;
-- the query parser, token classification, match scoring and result sanitization in `core-back/lib/search/engine.ts`;
-- the core internal route `POST /internal/admin/search`;
-- the mTLS admin BFF proxy `POST /api/v1/admin/search` with its rate limiter;
+- the pure query/rank/scope library in `pg-search` (`query.rs`, `rank.rs`, `types.rs`, `scope.rs`, `fts.rs`);
+- the provider SQL in `core-rs` (`routes/search/providers.rs`);
+- the core internal route `POST /internal/admin/search` (`routes/search.rs`);
+- the mTLS admin BFF limiter and forwarding in `admin-edge`;
 - the admin-front command palette (`Ctrl+K` / `Cmd+K`), local page/guide search, recent queries and the client-side target registry; the guide-only palette uses `Ctrl+Shift+K` / `Cmd+Shift+K`;
 - the `useOpenQuery` deep-link composable that opens a record from a query parameter.
 
-It does not own domain authorization policy (the providers consume authority helpers but `core-back` remains the enforcement point), the underlying record APIs, or the guide content itself.
+It does not own domain authorization policy (core is the enforcement point), the underlying record APIs, or the guide content itself.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
 The historical deep-search design defines a federated, plugin-based search:
 
-- the server exposes a fixed set of 20 record groups, each with an explicit authority predicate;
+- the server exposes a fixed set of record groups, each with an explicit authority predicate;
 - providers fetch candidates independently and decide whether to appear based on the actor's authorities;
 - a shared parser understands free text, UUID/reference, email, phone variants and scoped tokens such as `type:merchant` and `status:ACTIVE`;
 - ranking is deterministic: exact field matches rank above prefix matches, which rank above substring matches, with recency as a tie-breaker;
@@ -54,18 +60,19 @@ The historical deep-search design defines a federated, plugin-based search:
 - the frontend registry maps each server group to a route/drawer target and enforces the same route visibility on the client;
 - `useOpenQuery` turns a search result into a one-shot deep link (`?open=<id>`) that the destination page opens and then clears.
 
-The design's "20 groups" is implemented. Its stronger claims are not:
+The design's "20 groups" is stale: the working tree registers **21** providers (the `credential_set` group is the 21st). Its stronger claims are not reproduced:
 
-- the search is not full-text and does not use PostgreSQL ranking; it is a set of `contains` filters plus in-memory scoring over a small candidate window;
-- the token-kind hook is present but unused by every built-in provider;
-- the rate limiter is in memory in one admin-back process, not a shared Redis limiter;
+- the search is not full-text across all fields; it is a set of `ILIKE`/`contains` filters with an Arabic-normalised fallback, scored in memory over a small candidate window;
+- providers run sequentially (not concurrently) and only on the main pool;
+- token kind does not narrow the provider set;
+- the rate limiter is per admin-edge process, not a shared Redis limiter;
 - there is no scale, latency or concurrency benchmark for deep search.
 
 ## 3. As-built architecture
 
-### 3.1 The 20 provider groups
+### 3.1 The 21 provider groups
 
-`core-back/lib/search/types.ts:1-22` declares `V1_SEARCH_TYPES` with exactly 20 types. `core-back/lib/globalSearch.ts` defines one provider per type, registers all 20 in `defaultSearchRegistry` and exports `builtinSearchProviders`.
+`pg-search/src/types.rs` declares `SearchType` and `PROVIDERS: [ProviderSpec; 21]`. `core-rs/routes/search/providers.rs` implements SQL for all 21, in the same execution order.
 
 | Order | Type | Aliases | Access predicate |
 | ---: | :--- | :--- | :--- |
@@ -80,57 +87,58 @@ The design's "20 groups" is implemented. Its stronger claims are not:
 | 90 | `adjustment` | `adjustments`, `refund`, `fee_adjustment` | `finance:read` |
 | 100 | `cashout` | `cashouts`, `payout`, `withdrawal` | `cashout:read` |
 | 110 | `reconciliation_run` | `recon`, `reconciliation`, `statement` | `reconciliation:read` |
-| 120 | `aml_case` | `aml` | `hasConfidentialAmlAccess` |
-| 130 | `aml_screening` | `screening` | `hasConfidentialAmlAccess` |
-| 140 | `aml_rule` | `aml_rules` | `hasConfidentialAmlAccess` |
-| 150 | `aml_report` | `str`, `sar`, `regulatory_report` | `hasConfidentialAmlAccess` |
+| 120 | `aml_case` | `aml` | confidential AML (`COMPLIANCE`/`MLRO` role or `aml:read`/`aml:write`) |
+| 130 | `aml_screening` | `screening` | confidential AML |
+| 140 | `aml_rule` | `aml_rules` | confidential AML |
+| 150 | `aml_report` | `str`, `sar`, `regulatory_report` | confidential AML |
 | 160 | `gateway` | `gateways`, `gw` | `gateway:read` |
+| 165 | `credential_set` | `credential_sets`, `credentials`, `credential` | `credential:read`/`credential:write` or `gateway:read`/`gateway:write` |
 | 170 | `rail` | `rails` | `gateway:read` |
 | 180 | `route` | `routes`, `rail_route` | `gateway:read` |
 | 190 | `user` | `users`, `staff`, `admin` | `user:read` or `security:read` |
 | 200 | `audit_log` | `audit`, `logs` | `security:read` |
 
-`hasConfidentialAmlAccess` grants access to `COMPLIANCE` and `MLRO` roles, or to an actor with `aml:read` or `aml:write` (`core-back/lib/auth/confidentialAccess.ts:34-49`). `hasMerchantSensitiveAccess` grants tax/registration fields to non-`SUPPORT` actors with `merchant:write`, `compliance:read` or `compliance:write`; the merchant provider adjusts both its WHERE clause and its ranking signals (`globalSearch.ts:143-165`).
+Merchant tax/registration fields are searchable only for sensitive-access actors; the merchant provider adjusts both its WHERE clause and its ranking signals for the actor, so a non-sensitive actor gets no match rather than a redacted row. The credential-set provider never selects `entriesCiphertext` or the mTLS certificate (a test asserts the projection).
 
 ### 3.2 Registry and execution
 
-`SearchProviderRegistry` (`globalSearch.ts:72-127`) stores providers by type, preserves aliases/order/access/token hooks, and:
+`SearchProviderRegistry` semantics live in `pg-search::types` (`all_ordered`, aliases, `ProviderSpec`). `execute` is `routes/search.rs::search_inner`:
 
-- `getAllOrdered()` sorts by `order` then type;
-- `resolveAliasToTypes()` maps a scoped alias to one or more types;
-- `unregister()` supports tests and future plugins;
-- `registerSearchProvider()` registers against the default registry.
+1. Validates the body against the strict request contract: trimmed query length 2–120, optional `types` array (each 1–64 characters), limit 1–10 default 5; unknown keys are `400 INVALID_BODY`.
+2. Rejects unknown requested types with `400 SEARCH_TYPE_UNSUPPORTED` before any provider runs.
+3. Parses the query (`parse_query_with_limit`) and applies `type:`/`is:`/`kind:` alias scoping. An unknown alias is ignored; a matched alias intersects with any explicit `types` filter.
+4. Iterates providers in registration order, filtering by the explicit set, `can_access` and `implemented`.
+5. Runs each provider with `take = limit * 3`; a provider error marks the response `partial = true` and is logged (the term and results are never logged).
+6. Ranks each provider's candidates and slices to the limit; a group is emitted only when it has at least one item.
+7. Returns `{ query, groups, total, tookMs, partial }` with `Cache-Control: no-store, no-cache, must-revalidate`.
 
-`executeGlobalSearch` (`globalSearch.ts:1679-1814`):
-
-1. Validates the body with a strict Zod schema: trimmed query length 2–120, optional `types` array, limit 1–10 default 5.
-2. Rejects unknown requested types with `SEARCH_TYPE_UNSUPPORTED`.
-3. Parses the query and applies alias scoping.
-4. Filters providers by explicit type filter, `canAccess`, and optional `supportsTokenKind`.
-5. Runs all authorized providers concurrently with `Promise.allSettled`, `take = limit * 3`.
-6. Ranks each provider's candidates and slices to `limit`.
-7. Aggregates non-empty groups, counts returned items and sets `partial = true` when any provider rejects.
-8. Logs a warning when elapsed time exceeds 750 ms (`globalSearch.ts:1796-1807`).
-9. Returns `{ query, groups, total, tookMs, partial }`.
-
-A provider rejection does not fail the request; it removes that group and marks the response partial.
+The staff request needs one of `STAFF_READ_AUTHORITIES` (OR semantics). There is no 750 ms slow-query log in the Rust route.
 
 ### 3.3 Parser and token kinds
 
-`parseSearchQuery` (`core-back/lib/search/engine.ts:80-137`):
+`pg-search::query::parse_query`:
 
-- trims and caps raw input at 120 characters;
+- trims and caps raw input at 120 characters and enforces the 2-character minimum;
 - recognizes `type:`, `is:` and `kind:` aliases for scoped types;
 - recognizes `status:` and `merchant:`;
 - keeps the remaining tokens as the term;
 - builds Libyan phone variants for `+218`, `00218`, leading-zero national numbers and nine-digit local numbers;
 - classifies the term as `SHA256_HEX`, `EMAIL`, `PHONE`, `ID_OR_REF` or `FREE_TEXT`.
 
-The classification is reported in `ParsedSearchQuery.tokenKind`, but no built-in provider supplies `supportsTokenKind`, so classification currently does not narrow the provider set. It is used indirectly by phone-variant generation and by the audit/ID filters.
+`TokenKind` is reported on the parsed query but no provider narrows on it; it is used indirectly by phone-variant generation and id/reference filters. `HARD_LIMIT_CAP` is 50 for the internal parse function; the admin route applies the stricter 1–10 contract so the edge and the core agree.
 
-### 3.4 Ranking and sanitization
+### 3.4 Arabic normalisation and the FTS helper
 
-`computeMatchScore` (`engine.ts:146-197`) scores every candidate from three signal classes:
+`pg-search::fts` mirrors the database function installed by migration `20261201090000_evolution_database_v2`:
+
+- `normalize_arabic_fts` strips tashkeel/tatweel and normalises `أ إ آ ٱ → ا`, `ى → ي`, `ة → ه`, `ؤ → و`, `ئ → ي`, lowercases Latin and collapses whitespace.
+- `build_simple_prefix_tsquery` builds a safe conjunction `token:* & token:*` expression for `to_tsquery('simple', …)`.
+
+Providers do not use `tsvector` ranking. Each provider's text predicates are built by `or_like`, which adds an extra `pgw_normalize_arabic(column) LIKE '%' || normalized || '%'` branch when the term contains Arabic characters and the `arabic_fts_search` feature flag is on. The flag is read per provider run (`admin_evolution::feature_flag_enabled`) and defaults to enabled if the read fails. The database installs the matching GIN expression indexes.
+
+### 3.5 Ranking and sanitization
+
+`pg-search::rank` scores every candidate from three signal classes:
 
 | Signal class | Exact | Prefix | Substring |
 | :--- | ---: | ---: | ---: |
@@ -138,74 +146,71 @@ The classification is reported in `ParsedSearchQuery.tokenKind`, but no built-in
 | `primaryTextFields` | 900 | 650 | 350 |
 | `secondaryTextFields` | 250 | 200 | 150 |
 
-An unmatched candidate still gets 100, so a provider can return a record whose searchable fields are related to the row (for example a nested merchant) even when the direct term does not match. `rankAndSliceCandidates` (`engine.ts:333-389`) deduplicates by result id, sorts by score descending, then timestamp descending, then id ascending, and slices to the limit. It also reports `truncated` when more than the limit survived.
+An unmatched candidate still gets 100, so a provider can return a record whose searchable fields are related (for example a nested merchant) below every real match. `rank_and_slice` deduplicates by result id, sorts by score descending, then timestamp descending, then id ascending, slices to the limit and reports `truncated` when more than the limit survived.
 
-`sanitizeResultItem` (`engine.ts:254-300`) keeps only `id`, `title`, `subtitle`, `reference`, `status`, `merchantId`, `operatorCaseId` and scalar `meta` values. It drops any key matching a forbidden name or fragment:
+`sanitize_hit` keeps only `id`, `title`, `subtitle`, `reference`, `status`, `merchantId`, `operatorCaseId` and scalar `meta` values, and drops any key matching a forbidden name or fragment:
 
 - ciphertext, secret, password, payout, bank, match list, `beforeJson`, `afterJson`, `rawPayload`, tax id, tax number, registration number, commercial registry.
 
-This is a defensive allow-list plus deny-list; it does not redact text inside allowed fields.
+It is a defensive allow-list plus deny-list; it does not redact text inside allowed fields.
 
-### 3.5 Provider query pattern
+### 3.6 Provider query pattern
 
-Every provider uses Prisma `findMany` with a status scoping helper and an `OR` array of `contains` filters, `mode: "insensitive"`, plus exact UUID filters from `idSearchFilter`. Nested relations are searched through `is` filters. Each provider selects a narrow projection, orders by its domain timestamp, and takes `limit * 3` rows.
+Each provider builds parameterised SQL with a status scoping helper and an `OR` array of `ILIKE '%' || $n || '%'` predicates. The term reaches PostgreSQL only as a bind value; wildcards are composed in SQL, never concatenated in Rust. Nested relations are searched with `EXISTS`/joins. Each provider selects a narrow projection, orders by its domain timestamp and limits to `take`.
 
 Examples:
 
-- `merchant` searches id, legal/trade/display name, contact email/phone and (conditionally) tax/registration, plus phone variants.
+- `merchant` searches id, legal/trade/display name, contact email/phone and conditionally tax/registration, plus phone variants.
 - `payment_attempt` searches id, reference, provider/gateway/network reference, idempotency key and nested merchant trade/legal name.
-- `operator_case` and `gateway_inquiry` search attempt references and nested merchant names.
+- `operator_case` searches the case reference/title/summary/subject and nested attempt/merchant references.
 - `join_request`, `kyb_document`, `dispute`, `adjustment` and `cashout` search the relevant references and nested merchant names.
 - `reconciliation_run` searches run references and file names.
 - `approval` searches subject type/id and related references.
-- `gateway`, `rail` and `route` search codes/names/operator, with nested rail/gateway names for routes.
+- `gateway`, `credential_set`, `rail` and `route` search codes/names/operator, with nested rail/gateway names for routes.
 - `user` searches id, email, phone and phone variants.
-- `audit_log` uses `AuditStorePort.queryAuditLogs` when a dedicated audit store is configured, otherwise the compatibility `audit_log` table.
+- `audit_log` reads the core `audit_log` table through the main pool.
 
-### 3.6 Core route and BFF
+### 3.7 Core route and BFF
 
-Core route: `POST /internal/admin/search` (`core-back/api/internal/admin.ts:682-709`). It reads the `x-pg-min-lsn` header, runs through `readThroughReplicaOrPrimary`, passes the actor derived from the internal principal, and sets `Cache-Control: no-store`.
+Core route: `POST /internal/admin/search` (`routes/search.rs`). It requires a staff session and `STAFF_READ_AUTHORITIES`, parses the JSON body with the route's limit, and returns `no-store`.
 
-Admin BFF: `admin-back/api/protected/search.ts`:
+Admin BFF (`admin-edge`):
 
-- strict Zod schema mirrors core (query 2–120, `types` max 30, limit 1–10);
-- `noStore` middleware;
-- per-process rate limiter with a 60,000 ms window and 120 requests per key;
-- key is a SHA-256 of the bearer token (or IP, or `anonymous`) truncated to 32 hex characters;
-- expired buckets are swept when the map exceeds 2,000 entries;
-- `429 SEARCH_RATE_LIMITED` with `Retry-After`;
-- forwards to `/internal/admin/search` with the validated body.
+- forwards `/api/v1/admin/search` to `/internal/admin/search`;
+- applies a sliding-window limiter of 120 requests per 60 s keyed on `sha256(client_ip|subject)`, so token rotation does not create a new bucket;
+- expired buckets are swept; the map refuses new keys rather than growing without bound;
+- answers `429 SEARCH_RATE_LIMITED` with `Retry-After`;
+- access logging redacts query-string credentials and tokens.
 
-Mounted at `/search` under the protected admin router (`admin-back/api/protected/index.ts:44`), so the public portal path is `/api/v1/admin/search`.
-
-### 3.7 Admin palette and local commands
+### 3.8 Admin palette and local commands
 
 `admin-front/src/components/search/GlobalSearchPalette.tsx` implements:
 
-- a `VDialog` palette opened by the app bar trigger and the global `Ctrl+K`/`Cmd+K` shortcut;
+- a dialog palette opened by the app-bar trigger and the global `Ctrl+K`/`Cmd+K` shortcut;
 - a 250 ms debounce before the server call;
 - a minimum of two characters for record search, while page and guide search can run on shorter input;
 - cancellation of the previous request through `AbortController` and a sequence guard;
-- a 60-second in-memory session cache for non-partial responses (`api.ts:14-18`, `api.ts:53-90`);
-- an 8-entry recent-query store in `localStorage` (`recents.ts:2`, `recents.ts:34-55`);
+- a 60-second in-memory session cache for non-partial responses;
+- an 8-entry recent-query store in `localStorage`;
 - tabs for All, Records, Pages and Guide;
 - local page search over navigation items and local guide search via `searchGuideFn`;
 - partial/error banners and keyboard navigation;
 - result rendering through `SearchResultRow` with safe highlighting.
 
-`localCommands.ts` searches the navigation catalogue and guide entries. It does not query the server.
+`localCommands.ts` searches the navigation catalogue and guide entries; it does not query the server. The guide palette is a separate surface bound to `Ctrl+Shift+K`.
 
-### 3.8 Client target registry and access checks
+### 3.9 Client target registry and access checks
 
-`admin-front/src/components/search/targets.ts` registers 20 target plugins, one per server type, with icon, bilingual group/kind labels, a primary route name, optional additional route names and a `resolveTarget` function. Target shapes include:
+`admin-front/src/components/search/targets.ts` registers one target plugin per server type with icon, bilingual group/kind labels, a primary route name, optional additional route names and a `resolveTarget` function. Target shapes include:
 
 - route-param targets such as `MerchantDetail`, `OperatorCaseDetail`, `JoinRequestDetail`, `KybReviewDetail`, `GatewayWizard` and `AdminUserDetail`;
 - drawer targets with `?open=<id>` for approvals, disputes, adjustments, cashouts, reconciliations, AML cases/screenings/rules/reports, rails, routes and audit logs;
+- a `?highlight=<id>` target for credential sets;
 - a search-prefill fallback for gateway inquiries when no operator case is linked.
 
-`filterAndNormalizeServerGroups` (`targets.ts:387-435`) drops any group without a registered plugin, drops groups whose primary/additional route is not visible to the user, resolves each item to a target, validates the target and re-checks the target route. Route visibility checks authorities, roles and the visible route-name set (with parent lineage). This is advisory UI filtering; core remains the authority.
+`filterAndNormalizeServerGroups` drops any group without a registered plugin, drops groups whose primary/additional route is not visible to the user, resolves each item to a target, validates it and re-checks the target route. Route visibility checks authorities, roles and the visible route-name set with parent lineage. This is advisory UI filtering; core remains the authority.
 
-### 3.9 `useOpenQuery`
+### 3.10 `useOpenQuery`
 
 `admin-front/src/composables/useOpenQuery.ts`:
 
@@ -217,11 +222,11 @@ Mounted at `/search` under the protected admin router (`admin-back/api/protected
 - calls `onNotFound` on null or failure;
 - exposes `clearOpenQueryParam()` and `isResolvingOpenQuery`.
 
-It is used by approvals, AML cases/screenings/rules/reports, disputes, adjustments, cashouts, reconciliation, rails, routes and audit logs. The one-shot guard means a page must clear or change the query parameter to re-open the same record.
+It is used by approvals, AML cases/screenings/rules/reports, disputes, adjustments, cashouts, reconciliation, rails, routes, applications and audit logs. The one-shot guard means a page must clear or change the query parameter to re-open the same record.
 
 ## 4. Contracts and invariants
 
-- Request body is strict: no unknown keys. Query is trimmed, 2–120 characters. Limit is 1–10 and defaults to 5. BFF `types` is capped at 30 entries.
+- Request body is strict: no unknown keys. Query is trimmed, 2–120 characters. Limit is 1–10 and defaults to 5.
 - A response group only contains authorized providers. `partial = true` when at least one authorized provider fails.
 - Unknown requested types are rejected in core before any provider runs.
 - Scoped type aliases narrow the requested set only when at least one alias resolves; an unknown alias does not silently disable all search.
@@ -231,7 +236,6 @@ It is used by approvals, AML cases/screenings/rules/reports, disputes, adjustmen
 - `useOpenQuery` opens a record once per id per mount; destinations must fetch the record when it is not in the loaded page.
 - BFF search responses are non-cacheable (`no-store`). The client cache is memory-only and only stores non-partial responses.
 - The BFF limiter is advisory abuse control, not an authority boundary. Core applies its own authentication and provider predicates.
-- Search reads may be served by a replica. The `x-pg-min-lsn` header provides read-after-write consistency when the admin BFF forwards it; the palette does not currently set it.
 
 ## 5. Data / API / config / deployment surface
 
@@ -239,8 +243,8 @@ It is used by approvals, AML cases/screenings/rules/reports, disputes, adjustmen
 
 | Layer | Method and path | Notes |
 | :--- | :--- | :--- |
-| Core | `POST /internal/admin/search` | mTLS internal route, replica-aware, no-store |
-| Admin BFF | `POST /api/v1/admin/search` | mTLS to core, 120 req/min per key, no-store |
+| Core | `POST /internal/admin/search` | mTLS internal route, staff session, `no-store` |
+| Admin BFF | `POST /api/v1/admin/search` | mTLS to core, 120 req/min per `(ip, subject)`, `no-store` |
 | Admin front | `v1/admin/search` | via the shared API client |
 
 Request:
@@ -263,19 +267,19 @@ Response:
 
 ### Data dependencies
 
-- Core OLTP tables: merchants, attempts, links, operator cases, gateway inquiry schedules, approvals, join requests, KYB documents, disputes, adjustments, cashouts, reconciliation runs, AML cases/screenings/rules/reports, gateways, rails, routes, users.
-- Dedicated audit database: `audit_records` through `AuditStorePort` when `AUDIT_DATABASE_URL` is configured.
-- Fallback audit table: `audit_log` in the core database.
-- Trigram indexes from the storage and hardening migrations support the `contains` filters, but they are ordinary GIN trigram indexes, not full-text indexes.
+- Core OLTP tables: merchants, attempts, links, operator cases, gateway inquiry schedules, approvals, join requests, KYB documents, disputes, adjustments, cashouts, reconciliation runs, AML cases/screenings/rules/reports, gateways, credential sets, rails, routes, users.
+- Audit table: `audit_log` in the core database.
+- GIN trigram and Arabic-expression indexes support the `ILIKE` filters; they are not used for `ts_rank`.
 
 ### Configuration
 
 | Key | Purpose |
 | :--- | :--- |
-| `AUDIT_DATABASE_URL` | Enables the dedicated audit provider path |
-| `DATABASE_REPLICA_URLS` | Allows search reads on replicas |
-| `READ_REPLICA_MAX_LAG_MS` | Replica lag ceiling for search |
-| `BACKUP_DAEMON_*` | Unrelated to search; listed here only because the BFF and core share the storage configuration surface |
+| `DATABASE_URL` | Main pool used by every provider |
+| `AUDIT_DATABASE_URL` | Dedicated audit service; not wired to the search provider in this build |
+| `DATABASE_REPLICA_URLS` | Accepted by the pool set, but the search route does not select a replica |
+| `READ_REPLICA_MAX_LAG_MS` | Replica lag ceiling; unused by this route |
+| Feature flag `arabic_fts_search` | Enables the `pgw_normalize_arabic` predicate branch |
 
 ### Frontend routes and components
 
@@ -286,89 +290,87 @@ Response:
 - `admin-front/src/components/search/recents.ts`
 - `admin-front/src/components/search/SearchResultRow.tsx`
 - `admin-front/src/composables/useOpenQuery.ts`
-- `admin-front/src/layouts/default.tsx` (palette wiring and shortcut)
+- `admin-front/src/layouts/default.tsx` (palette wiring and shortcuts)
 
 ## 6. Operational usage
 
-- Use `Ctrl+K`/`Cmd+K` in the admin portal to open the record palette. `?` opens the shortcut help.
+- Use `Ctrl+K`/`Cmd+K` in the admin portal to open the record palette; `Ctrl+Shift+K` opens the guide palette. `?` opens the shortcut help.
 - Type at least two characters for record search. Page and guide results can appear earlier.
 - Use the filter tabs to switch between all results, records, pages and guide entries. Tabs are applied client-side over the returned groups.
-- Use `type:merchant`, `status:ACTIVE` or `merchant:<uuid>` tokens inside the query to scope server-side. The type/status aliases are server-side; the UI does not expose a separate type picker.
+- Use `type:merchant`, `status:ACTIVE` or `merchant:<uuid>` tokens inside the query to scope server-side. The UI does not expose a separate type picker.
 - Results open the canonical detail page or a drawer with the record id. The destination page uses `useOpenQuery` to load the record if it is not in the current page data.
 - If a group is missing from the response, check the actor's authorities and the core log for a provider failure. A `partial: true` response means another group may still be usable.
-- If search returns 429, wait for `Retry-After`. The limiter is per admin-back process; a multi-node deployment can produce inconsistent limits until a shared limiter is introduced.
-- Search reads can hit a replica. If a just-written record is missing, retry from a route that sends the `x-pg-min-lsn` watermark or read the canonical detail endpoint on the primary.
+- If search returns 429, wait for `Retry-After`. The limiter is per admin-edge process; a multi-node deployment can produce inconsistent limits until a shared limiter is introduced.
+- If a just-written record is missing from a list, read the canonical detail endpoint; the search route does not accept the `x-pg-min-lsn` watermark in this build.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- The 20-group server registry with aliases, order and authority predicates.
+- The 21-group server registry with aliases, order and authority predicates.
 - Strict request validation, scoped type/status/merchant tokens and Libyan phone variants.
+- Arabic-aware predicates behind the `arabic_fts_search` feature flag, matching `pgw_normalize_arabic` and its GIN indexes.
 - Deterministic in-memory ranking with exact/prefix/substring weights and recency tie-break.
 - Sensitive-field sanitization and per-provider narrow projections.
-- Concurrent provider execution with partial-result semantics.
-- Replica-aware core search route and `x-pg-min-lsn` support.
-- Admin BFF proxy with per-process hashed-key rate limiting and no-store headers.
+- Partial-result semantics on provider failure.
+- Admin BFF proxy with per-process `(ip, subject)` rate limiting and no-store headers.
 - Frontend palette with debounce, abort, sequence guard, session cache, recents, local pages/guides, keyboard navigation, RTL support and partial/error states.
-- Client target registry for all 20 types and route/drawer deep links.
+- Client target registry for every server type and route/drawer deep links.
 - `useOpenQuery` one-shot deep links across the wired pages.
-- Unit and E2E coverage for parser/ranking/sanitization, client registry, recents, palette behavior and deep links.
+- Unit and E2E coverage for parser/ranking/sanitization, client registry, recents, palette behaviour and deep links.
 
 ### Partial
 
-- Token-kind routing: `supportsTokenKind` exists and is invoked, but every built-in provider omits it. The feature is effectively dormant.
-- Ranking: scoring happens in Node over at most `limit * 3` rows per provider, not in PostgreSQL. A broad query can truncate candidates before the best match is seen.
-- Missing fields: several schema columns are not in any provider WHERE clause. Examples: merchant `supportEmail`, `supportPhone`, `businessCategory` and `country`; payment attempt link key and attempt-group fingerprint; audit `requestId` and `clientIp`; KYB `docType` (used for scoring, not filtering) and `storageKey`.
-- Audit search: the dedicated audit adapter searches action, entity type, entity id and actor email through `ILIKE`; it does not search request id, client IP or before/after JSON, and it has no relevance ranking.
+- Execution model: providers are sequential and main-pool only. A slow provider delays every later group; there is no replica routing.
+- Audit search: the provider reads the core `audit_log` table. A dedicated-audit deployment does not get audit rows here and reports the provider partial.
+- Token kind: `TokenKind` exists but no provider uses it to narrow the set.
+- Missing fields: several schema columns are not in any provider WHERE clause. Examples: merchant `supportEmail`, `supportPhone`, `businessCategory` and `country`; payment attempt link key and attempt-group fingerprint; audit `requestId` and `clientIp`; KYB `docType` (scored, not filtered) and `storageKey`.
 - Frontend types filter: the palette sends only `query` and `limit`. The All/Records/Pages/Guide tabs do not send a `types` array, so server work is not narrowed by tab.
-- Rate limiting: in-memory per process, not shared across admin-back nodes; bucket sweeping is approximate and the key falls back to IP for unauthenticated requests.
+- Rate limiting: in-memory per edge process, not shared across admin-edge nodes.
+- Merchant scope: `pg-search::scope` defines the merchant/attempt/transaction narrowing and is unit-tested, but no merchant search route mounts it.
 
 ### Missing / deferred
 
-- PostgreSQL full-text search (`tsvector`, `websearch_to_tsquery`, `ts_rank`) and SQL-side ranking.
+- SQL-side full-text ranking (`tsvector`, `websearch_to_tsquery`, `ts_rank`).
 - Cursor pagination or "show all" for a group. Each group is capped at 10 and the palette displays at most that slice.
 - Typo tolerance/fuzzy matching beyond trigram-backed substring filters, prefix expansion or synonyms.
 - Cross-group deduplication (the same attempt can appear under multiple groups).
 - A shared/distributed rate limiter.
-- A deep-search scale benchmark with realistic record counts, broad queries, 20 concurrent providers and p95 latency.
-- Search analytics (zero-result queries, slow providers) beyond the 750 ms warning log.
+- A deep-search scale benchmark with realistic record counts, broad queries, 21 providers and p95 latency.
+- Search analytics (zero-result queries, slow providers).
 - Saved searches or per-user search history on the server.
 - Server-side `types` filtering from the UI tabs.
 
 ### Known bugs / risks
 
-- `supportsTokenKind` is dead configuration from the product's point of view. A future provider can use it, but no current provider narrows on token kind, so a SHA256 query still fans out to all authorized providers. Code gap.
-- Candidate truncation: `take = limit * 3` before ranking means a provider with many substring matches can return three mediocre rows and miss the exact match. Code risk.
-- `computeMatchScore` returns 100 for a row with no matching signals; if a provider's fetch filter is broader than its signals (nested relation matches), unrelated-looking rows can survive. Code risk.
-- Merchant tax/registration fields are searchable only for sensitive-access actors, but the fields are also included in the provider's selected projection only for those actors. A non-sensitive actor searching a tax id gets no match rather than a redacted result. Product decision, not a bug.
-- The audit fallback path does not search `requestId` or `clientIp`; dedicated audit search also omits them. Operators must use the audit list endpoint for those fields. Feature gap.
-- The BFF rate limiter keys on the full authorization header hash, so token rotation creates a new bucket. It also uses `request.ip`, which is proxy-dependent. Operational risk.
-- The BFF `types` schema allows up to 30 entries while the server registry has 20. Unknown types are rejected by core, so a stale client list can fail the whole request rather than ignore the unknown entry. Code risk.
-- The palette client cache does not include the actor/authority set in its key. After a role change in the same tab session, a cached group can remain visible until the 60-second TTL expires; the target-route filter still applies. Code risk.
-- `filterAndNormalizeServerGroups` silently drops a group if the client target registry lacks its type, so a server/client version skew hides results without an error. Code risk.
-- `useOpenQuery` marks an id handled before the fetch completes. If the fetch fails transiently, the same id will not retry until the query parameter changes or the component remounts. Code risk.
-- The `route` target uses `?open=<routeId>` but the routes page must implement the drawer lookup; the target registry alone does not guarantee the page supports it. Test coverage is the guard.
-- No test asserts multi-node rate-limit behavior or shared-cache behavior, because neither exists.
+- Candidate truncation: `take = limit * 3` before ranking means a provider with many substring matches can return three mediocre rows and miss the exact match.
+- `compute_match_score` returns 100 for a row with no matching signals; if a provider's fetch filter is broader than its signals (nested relation matches), unrelated-looking rows can survive.
+- Merchant tax/registration fields are searchable only for sensitive-access actors, and only selected for those actors. A non-sensitive actor searching a tax id gets no match rather than a redacted result. Product decision, not a bug.
+- The audit provider does not search `requestId` or `clientIp`. Operators must use the audit list endpoint for those fields.
+- The palette client cache does not include the actor/authority set in its key. After a role change in the same tab session, a cached group can remain visible until the 60-second TTL expires; the target-route filter still applies.
+- `filterAndNormalizeServerGroups` silently drops a group if the client target registry lacks its type, so a server/client version skew hides results without an error.
+- `useOpenQuery` marks an id handled before the fetch completes. If the fetch fails transiently, the same id will not retry until the query parameter changes or the component remounts.
+- No test asserts multi-node rate-limit or shared-cache behaviour, because neither exists.
 
 ## 8. Verification and tests
 
 Relevant test files:
 
-- `core-back/test/globalSearch.test.ts` — parser/token/phone variants, match scoring, sanitization, registry, authority matrix, provider behavior.
+- `backend-rs/crates/pg-search/src/*.rs` — parser, token kinds, phone variants, Arabic normalisation and tsquery, ranking weights, sanitizer, scope helpers.
+- `backend-rs/bins/core-rs/src/routes/search/tests.rs` — DB-gated provider/authority/route tests (skips when PostgreSQL is unreachable) and the request-contract unit tests.
 - `tests/unit/global-search.test.ts` — client target registry, local commands, recent-query storage, highlighting, access filtering.
-- `tests/e2e/admin/global-search.spec.ts` — app-bar trigger vs drawer guide search, `Ctrl+K` on every route (including the guide), `Ctrl+Shift+K` for the guide palette, debounce, Enter-to-open, one-character behavior, mocked API.
-- `tests/e2e/exhaustive/exhaustive-admin-surface.spec.ts` — broader admin surface coverage that includes search interactions.
+- `tests/e2e/admin/global-search.spec.ts` — app-bar trigger vs drawer guide search, `Ctrl+K` on every route (including the guide), `Ctrl+Shift+K` for the guide palette, debounce, Enter-to-open, one-character behaviour, mocked API.
 
 Commands:
 
 ```bash
-cd core-back && bun test test/globalSearch.test.ts
+cd backend-rs && cargo test -p pg-search
+cd backend-rs && cargo test -p core-rs routes::search
 cd tests && bun run test:unit
 cd tests && bunx playwright test -c playwright.config.ts -g "global search"
 ```
 
-The core test is a unit/authority suite and does not require PostgreSQL. The Playwright suite uses mocked API responses and does not need a live core or a populated database. There is no live-stack deep-search scale test and no benchmark. No test run was performed for this documentation change.
+The `pg-search` suite is pure. The core route suite needs PostgreSQL 18 and skips otherwise. The Playwright suite uses mocked API responses. There is no live-stack deep-search scale test and no benchmark.
 
 ## 9. Source references
 
@@ -381,31 +383,20 @@ The core test is a unit/authority suite and does not require PostgreSQL. The Pla
 - `design/02-storage-and-performance/deep_search_plugin_architecture_plan.md#5-admin-bff-layer-admin-back`
 - `design/02-storage-and-performance/deep_search_plugin_architecture_plan.md#6-frontend-plugin-registry--global-command-palette-admin-front`
 - `design/02-storage-and-performance/deep_search_plugin_architecture_plan.md#7-universal-one-shot-deep-link-composable-useopenquery--page-wiring`
-- `design/02-storage-and-performance/deep_search_plugin_architecture_plan.md#9-comprehensive-automated-verification--test-plan`
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#3-2-outbox-driven-read-models--uncompromised-20-group-deep-search-on-replicas`
 
 ### Code paths
 
-- `core-back/lib/search/types.ts`
-- `core-back/lib/search/engine.ts`
-- `core-back/lib/search/uuidSearch.ts`
-- `core-back/lib/globalSearch.ts`
-- `core-back/lib/auth/confidentialAccess.ts`
-- `core-back/api/internal/admin.ts`
-- `core-back/lib/storageEngine/index.ts`
-- `core-back/lib/storageEngine/readStoreAdapter.ts`
-- `admin-back/api/protected/search.ts`
-- `admin-back/api/protected/index.ts`
-- `admin-front/src/components/search/api.ts`
-- `admin-front/src/components/search/targets.ts`
-- `admin-front/src/components/search/localCommands.ts`
-- `admin-front/src/components/search/recents.ts`
-- `admin-front/src/components/search/GlobalSearchPalette.tsx`
-- `admin-front/src/components/search/SearchResultRow.tsx`
+- `backend-rs/crates/pg-search/src/{lib,types,query,rank,scope,fts}.rs`
+- `backend-rs/bins/core-rs/src/routes/search.rs`
+- `backend-rs/bins/core-rs/src/routes/search/providers.rs`
+- `backend-rs/bins/core-rs/src/routes/search/tests.rs`
+- `backend-rs/bins/core-rs/src/routes/admin_evolution.rs` (feature flag read)
+- `backend-rs/bins/admin-edge/src/{dispatch,limits,access_log}.rs`
+- `backend-rs/db/migrations/20261201090000_evolution_database_v2/migration.sql` (`pgw_normalize_arabic`, GIN indexes)
+- `admin-front/src/components/search/**`
 - `admin-front/src/composables/useOpenQuery.ts`
 - `admin-front/src/layouts/default.tsx`
-- `core-back/prisma/migrations/20261103120000_postgres18_storage_engine/migration.sql`
-- `core-back/prisma/migrations/20261103180000_storage_hardening/migration.sql`
 
 ### Generated appendices
 
@@ -415,8 +406,6 @@ The core test is a unit/authority suite and does not require PostgreSQL. The Pla
 
 ## 10. Change history
 
-- 2026-11-03 — Initial canonical extraction. Records the 20 providers, registry, parser, ranking weights, authority predicates, BFF limiter, palette/targets/`useOpenQuery`, and the actual gaps: dormant `supportsTokenKind`, missing fields, no full-text search, per-process limiter and no deep-search scale benchmark. See `project-design/TRACKER.md`.
-
-## Credential set provider (2026-11-06)
-
-`credentialSetProvider` (`type: "credential_set"`, aliases `credential_sets`/`credentials`/`credential`, order 165) is the 21st built-in provider. Access: `credential:read` or `gateway:read` (the same any-of as `GET /credential-sets`). It matches id, `externalMerchantId`, gateway code and gateway name, supports the scoped status filter (`CredentialStatus`), and selects only metadata (gateway, environment, owner type, external merchant id, status): never `entriesCiphertext` or the mTLS certificate (a test asserts the `select`). The admin palette routes these hits to `CredentialSets` with `?highlight=<id>`. Before this change the palette plugin existed in the plan but no backend provider did.
+- 2026-11-03 — Initial canonical extraction. Records the 20 providers, registry, parser, ranking weights, authority predicates, BFF limiter, palette/targets/`useOpenQuery`, and the actual gaps: dormant `supportsTokenKind`, missing fields, no full-text search, per-process limiter and no deep-search scale benchmark.
+- 2026-11-06 — Credential-set provider added (21st group).
+- 2026-12-02 — Rewritten for the Rust implementation: `pg-search` + provider SQL, 21 groups, Arabic FTS flag, sequential/main-pool execution and the missing replica/merchant-scope work. Retired the `core-back`/Prisma paths.

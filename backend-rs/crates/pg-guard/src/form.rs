@@ -38,6 +38,107 @@ pub struct RailField {
     /// `options_json` (`wallet_types`, `wallet_type_offset`, `wallet_type_length`).
     pub options_json: Option<Value>,
     pub required: Option<bool>,
+    /// Optional `rail_fields.normalizer` (`trim`, `digits`, `arabic_digits`, `e164_ly`, `uppercase`, `lowercase`).
+    pub normalizer: Option<Value>,
+}
+
+fn apply_normalizer_step(value: &str, step: &str) -> String {
+    match step.trim().to_ascii_lowercase().as_str() {
+        "trim" => value.trim().to_owned(),
+        "digits" => value.chars().filter(char::is_ascii_digit).collect(),
+        "arabic_digits" => value
+            .chars()
+            .map(|c| match c {
+                '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
+                '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
+                _ => c,
+            })
+            .collect(),
+        "uppercase" => value.to_uppercase(),
+        "lowercase" => value.to_lowercase(),
+        "e164_ly" => {
+            let digits: String = value
+                .chars()
+                .map(|c| match c {
+                    '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
+                    '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
+                    _ => c,
+                })
+                .filter(char::is_ascii_digit)
+                .collect();
+            if let Some(rest) = digits.strip_prefix("00218") {
+                format!("+218{rest}")
+            } else if let Some(rest) = digits.strip_prefix("218") {
+                format!("+218{rest}")
+            } else if let Some(rest) = digits.strip_prefix('0') {
+                format!("+218{rest}")
+            } else if digits.is_empty() {
+                String::new()
+            } else {
+                format!("+218{digits}")
+            }
+        }
+        _ => value.to_owned(),
+    }
+}
+
+/// Apply `rail_fields.normalizer` rules (`trim`, `digits`, `arabic_digits`, `e164_ly`, `uppercase`, `lowercase`).
+#[must_use]
+pub fn normalize_field_value(raw: &str, normalizer: Option<&Value>) -> String {
+    let mut current = raw.to_owned();
+    let Some(spec) = normalizer else {
+        return current;
+    };
+    match spec {
+        Value::String(step) => {
+            current = apply_normalizer_step(&current, step);
+        }
+        Value::Array(steps) => {
+            for step in steps {
+                if let Some(name) = step.as_str() {
+                    current = apply_normalizer_step(&current, name);
+                }
+            }
+        }
+        Value::Object(map) => {
+            if map.get("arabicDigits").and_then(Value::as_bool) == Some(true)
+                || map.get("arabic_digits").and_then(Value::as_bool) == Some(true)
+            {
+                current = apply_normalizer_step(&current, "arabic_digits");
+            }
+            if map.get("trim").and_then(Value::as_bool) == Some(true) {
+                current = apply_normalizer_step(&current, "trim");
+            }
+            if let Some(mode) = map.get("mode").and_then(Value::as_str) {
+                current = apply_normalizer_step(&current, mode);
+            }
+            if map.get("digitsOnly").and_then(Value::as_bool) == Some(true)
+                || map.get("digits").and_then(Value::as_bool) == Some(true)
+            {
+                current = apply_normalizer_step(&current, "digits");
+            }
+            if map.get("e164Ly").and_then(Value::as_bool) == Some(true)
+                || map.get("e164_ly").and_then(Value::as_bool) == Some(true)
+            {
+                current = apply_normalizer_step(&current, "e164_ly");
+            }
+        }
+        _ => {}
+    }
+    current
+}
+
+/// Normalize string fields in `form` according to `fields[].normalizer` before validation/persistence.
+pub fn normalize_rail_fields(fields: &[RailField], form: &mut Map<String, Value>) {
+    for field in fields {
+        if field.normalizer.is_none() {
+            continue;
+        }
+        if let Some(Value::String(raw)) = form.get(&field.key).cloned() {
+            let normalized = normalize_field_value(&raw, field.normalizer.as_ref());
+            form.insert(field.key.clone(), Value::String(normalized));
+        }
+    }
 }
 
 const LUHN: &str = "LUHN";
@@ -150,7 +251,7 @@ pub fn validate_rail_fields(
             None => continue,
         };
         let value = match raw {
-            Value::String(text) => text.clone(),
+            Value::String(text) => normalize_field_value(text, field.normalizer.as_ref()),
             Value::Number(number) => number.to_string(),
             _ => {
                 return Err(rail_field_error(
@@ -353,6 +454,7 @@ mod tests {
             max_length: None,
             options_json: None,
             required: None,
+            normalizer: None,
         }
     }
 

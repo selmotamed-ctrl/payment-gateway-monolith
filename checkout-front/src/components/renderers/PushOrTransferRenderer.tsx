@@ -1,7 +1,7 @@
 import { dc } from "@/utils/dc";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAlert, PgFileUpload} from "@pg/ui";
+import {PgAlert, PgButton, PgFileUpload} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
 import {ThemedText} from "@pg/ui";
 import {DescriptionList, FormField, MonoRef, type DescriptionItem} from "@pg/ui";
@@ -10,6 +10,7 @@ import type { PushOrTransferClientAction } from "./types";
 export type PushOrTransferRendererProps = {
     action: PushOrTransferClientAction;
     error?: string | null;
+    proofUploading?: boolean;
     onProof?: (file: File | null) => void;
     onCancel?: () => void;
 };
@@ -17,10 +18,15 @@ export type PushOrTransferRendererProps = {
 export const PushOrTransferRenderer = dc(
     (props: PushOrTransferRendererProps) => {
         const { t, current } = useLocale();
+        const proofName = ref<string | null>(null);
 
         const instructions = computed(() =>
             current.value === "ar" ? props.action.instructions_ar : props.action.instructions_en,
         );
+        // Never show a control that has nowhere to go: the backend must both
+        // allow uploads and the payer page must supply the upload handler.
+        const canUploadProof = computed(() => Boolean(props.action.proof_upload_allowed && props.onProof));
+        const canCancel = computed(() => props.action.cancel_supported !== false && Boolean(props.onCancel));
 
         return () => {
             const referenceItems: DescriptionItem[] = [
@@ -65,15 +71,24 @@ export const PushOrTransferRenderer = dc(
                         </ThemedText>
                     )}
 
-                    {props.action.proof_upload_allowed && (
+                    {canUploadProof.value && (
                         <FormField label={t("Submit Proof")}>
                             <PgFileUpload
                                 aria-label={t("Submit Proof")}
                                 modelValue={null}
+                                loading={props.proofUploading === true}
+                                disabled={props.proofUploading === true}
                                 onUpdate:modelValue={(v: File | File[] | null) => {
-                                    props.onProof?.(Array.isArray(v) ? (v[0] ?? null) : v);
+                                    const picked = Array.isArray(v) ? (v[0] ?? null) : v;
+                                    proofName.value = picked ? picked.name : null;
+                                    props.onProof?.(picked);
                                 }}
                             />
+                            {proofName.value && (
+                                <PgAlert tone="success" density="compact">
+                                    {t("Proof attached")}: {proofName.value}
+                                </PgAlert>
+                            )}
                         </FormField>
                     )}
 
@@ -82,12 +97,18 @@ export const PushOrTransferRenderer = dc(
                             {t("Expires At")}: {props.action.expires_at}
                         </ThemedText>
                     )}
+
+                    {canCancel.value && (
+                        <PgButton variant="tonal" onClick={() => props.onCancel?.()}>
+                            {t("Cancel")}
+                        </PgButton>
+                    )}
                 </ThemedView>
             );
         };
     },
     {
-        props: ["action", "error", "onProof", "onCancel"],
+        props: ["action", "error", "proofUploading", "onProof", "onCancel"],
     },
 );
 

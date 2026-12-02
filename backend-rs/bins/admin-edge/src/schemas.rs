@@ -139,6 +139,39 @@ pub fn password_reset() -> Schema {
         .build()
 }
 
+pub fn auth_change_password() -> Schema {
+    object()
+        .req("currentPassword", text(1, 128))
+        .req("newPassword", text(12, 128))
+        .strict()
+        .build()
+}
+
+/// `POST /auth/refresh` (E-SEC-02): an opaque refresh token is the credential, so the route is
+/// unauthenticated. An empty body asks for the rotation/bootstrap of the caller's session.
+pub fn auth_refresh() -> Schema {
+    object()
+        .opt("refreshToken", text(16, 512))
+        .opt("allSessions", boolean())
+        .strict()
+        .build()
+}
+
+/* -------------------------------------------------------------------- checkout (staff) */
+
+pub fn checkout_attempt_params() -> Schema {
+    object()
+        .req("linkKey", text(1, 128))
+        .req("attemptId", identifier(64))
+        .strict()
+        .build()
+}
+
+/// The staff `SETTLEMENT_FETCH` inquiry carries only optional partner inputs.
+pub fn settlement_fetch() -> Schema {
+    object().opt("extraInput", json_object()).strict().build()
+}
+
 /* ----------------------------------------------------------------------- applications */
 
 pub fn application_patch() -> Schema {
@@ -260,6 +293,10 @@ pub fn approval_extend_emergency() -> Schema {
         .build()
 }
 
+pub fn approval_withdraw() -> Schema {
+    object().opt("reason", reason()).strict().build()
+}
+
 pub fn approval_id_params() -> Schema {
     object().req("id", identifier(64)).build()
 }
@@ -309,14 +346,14 @@ pub fn user_create() -> Schema {
 }
 
 pub fn user_patch() -> Schema {
+    // `users` has no profile columns, so `fullName`/`locale` are only accepted on create (where
+    // they are recorded on the invitation audit row); do not advertise them on edit.
     object()
-        .opt("fullName", text(2, 120))
         .opt("role", admin_role())
         .opt(
             "status",
             enumeration(&["INVITED", "ACTIVE", "SUSPENDED", "DISABLED", "LOCKED"]),
         )
-        .opt("locale", enumeration(&["ar", "en"]))
         .opt("authorities", authorities_map())
         .opt("baseVersion", base_version())
         .opt("reason", text(3, 500))
@@ -650,7 +687,7 @@ pub fn join_request_document_params() -> Schema {
 pub fn join_request_assign() -> Schema {
     object()
         .req("assigneeUserId", identifier(64))
-        .opt("dueAt", text(0, 64))
+        .opt("dueAt", datetime())
         .opt("note", text(0, 1000))
         .strict()
         .build()
@@ -660,28 +697,24 @@ pub fn join_request_request_info() -> Schema {
     object()
         .req("requestedItems", array_sized(text(1, 160), 1, 50))
         .req("message", text(3, 2000))
-        .opt("dueAt", text(0, 64))
+        .opt("dueAt", datetime())
         .strict()
         .build()
 }
 
 pub fn join_request_decide() -> Schema {
+    // `REQUEST_INFO` and `WITHDRAW` are their own routes; the decide schema only carries the two
+    // decisions core `/join-requests/:id/decide` accepts.
     object()
         .req(
             "decision",
-            enumeration(&[
-                "APPROVE",
-                "REJECT",
-                "APPROVED",
-                "REJECTED",
-                "REQUEST_INFO",
-                "WITHDRAW",
-            ]),
+            enumeration(&["APPROVE", "REJECT", "APPROVED", "REJECTED"]),
         )
         .opt("reason", reason())
         .opt("reasonCode", text(0, 64))
         .opt("notes", text(0, 4000))
-        .opt("checklist", record_of(64, boolean()))
+        // The review checklist is a list of evidence keys; core keeps only its bounded catalogue.
+        .opt("checklist", array_sized(text(1, 80), 0, 10))
         .opt(
             "proposedRiskTier",
             enumeration(&["LOW", "STANDARD", "HIGH"]),
@@ -872,6 +905,8 @@ pub fn gateway_settings() -> Schema {
         .opt("settings", json_object())
         .opt("timeoutMs", integer(100, 120_000))
         .opt("retries", integer(0, 10))
+        // Also accepted at the top level (camelCase) beside the nested `settings` object.
+        .opt("otpResendMaxAttempts", integer(1, 20))
         .passthrough()
         .build()
 }
@@ -1273,7 +1308,7 @@ pub fn rail_id_params() -> Schema {
 pub fn route_create() -> Schema {
     object()
         .req("railId", identifier(64))
-        .opt("gatewayId", identifier(64))
+        .req("gatewayId", identifier(64))
         .req(
             "environment",
             enumeration(&["sandbox", "test", "uat", "live"]),
@@ -1536,19 +1571,39 @@ pub fn operator_id_params() -> Schema {
 
 pub fn reconciliation_source_create() -> Schema {
     object()
-        .req("code", pattern(2, 64, "^[A-Za-z0-9_-]+$"))
-        .req("name", text(2, 160))
-        .opt("gatewayId", identifier(64))
-        .req("fileType", enumeration(&["CSV", "XLSX", "JSON"]))
+        .opt("code", pattern(2, 64, "^[A-Za-z0-9_-]+$"))
+        .opt("name", text(2, 160))
+        .req("gatewayId", identifier(64))
+        .opt(
+            "fileType",
+            enumeration(&["CSV", "XLSX", "JSON", "MT940", "CAMT053"]),
+        )
         .opt("delimiter", enumeration(&[",", ";", "|", "\t"]))
         .opt("hasHeader", boolean())
         .opt("columnMapping", record_of(64, text(0, 64)))
         .opt("dateFormat", text(0, 64))
+        .opt("parserConfig", record_any(64))
+        .null_opt("scheduleCron", text(0, 120))
+        .opt("settlementLagDays", integer(0, 365))
+        .null_opt("dedupeKeyTemplate", text(0, 200))
         .opt("currency", pattern(0, 3, "^[A-Z]{3}$"))
         .opt("env", text(0, 16))
         .opt("credentialSetId", uuid())
         .opt("active", boolean())
         .opt("type", enumeration(&["API", "SFTP", "UPLOAD"]))
+        .opt(
+            "checklist",
+            array_sized(
+                enumeration(&[
+                    "PARSER_CONFIG_REVIEWED",
+                    "SCHEDULE_LAG_VERIFIED",
+                    "DEDUPE_TEMPLATE_REVIEWED",
+                    "SOURCE_IMPACT_REVIEWED",
+                ]),
+                0,
+                10,
+            ),
+        )
         .strict()
         .build()
 }
@@ -1669,6 +1724,7 @@ pub fn adjustment_create() -> Schema {
         .opt("disputeId", identifier(64))
         .opt("merchantId", identifier(64))
         .opt("attemptId", identifier(64))
+        .opt("externalDisputeRef", text(0, 120))
         .req(
             "type",
             enumeration(&[
@@ -1709,6 +1765,14 @@ pub fn adjustment_create() -> Schema {
             "reason",
             "a reason or reasonCode is required",
         )
+        .build()
+}
+
+pub fn adjustment_reverse() -> Schema {
+    object()
+        .req("reason", reason())
+        .opt("checklist", checklist_any(10))
+        .strict()
         .build()
 }
 
@@ -1762,6 +1826,7 @@ pub fn commission_profile_create() -> Schema {
         .opt("currency", currency())
         .opt("active", boolean())
         .opt("railCode", text(1, 64))
+        .opt("proposeApproval", boolean())
         .opt("checklist", checklist_any(10))
         .strict()
         .build()
@@ -1805,6 +1870,7 @@ pub fn velocity_rule_create() -> Schema {
                 "LINK",
             ]),
         )
+        .opt("proposeApproval", boolean())
         .opt("checklist", checklist_any(10))
         .strict()
         .build()
@@ -1918,6 +1984,8 @@ pub fn aml_disposition() -> Schema {
         )
         .req("notes", text(3, 2000))
         .opt("caseId", identifier(64))
+        .opt("suppressFuture", boolean())
+        .opt("suppressUntil", text(0, 64))
         .opt("checklist", aml_confidential())
         .strict()
         .build()

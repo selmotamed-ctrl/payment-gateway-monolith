@@ -1,7 +1,8 @@
 import { dc } from "@/utils/dc";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useLocale } from "@/utils/vael-compat";
-import {PgAutocomplete, PgButton, PgTextField, PgStack, MetaPill} from "@pg/ui";
+import {PgAlert, PgAutocomplete, PgButton, PgSwitch, PgTextField, PgStack, MetaPill} from "@pg/ui";
+import { hasOneOfAuthorities } from "@/state/user";
 import {PgPage as ScreenContainer} from "@pg/ui";
 import {PageHeader} from "@pg/ui";
 import {ThemedView} from "@pg/ui";
@@ -47,7 +48,13 @@ const AVAILABLE_SCOPES = [
 
 const DeveloperTokensPage = dc(() => {
     const { t } = useLocale();
+    // Every token write route (`POST /tokens`, `PUT /tokens/:id/ips`, `DELETE /tokens/:id`)
+    // requires the privileged `token:manage` authority, which the backend grants only to a
+    // MERCHANT_ADMIN (the `tokens.create`/`tokens.revoke` UI projection is broader and would let a
+    // staff member see actions the API rejects).
+    const canManageTokens = computed(() => hasOneOfAuthorities(["token:manage"]));
     const rows = ref<AccessToken[]>([]);
+    const applications = ref<Array<{ id: string; name: string }>>([]);
     const loading = ref(true);
     const error = ref<string | null>(null);
     const search = ref<string | null>(null);
@@ -55,6 +62,7 @@ const DeveloperTokensPage = dc(() => {
     const createOpen = ref(false);
     const form = ref({
         name: "",
+        applicationId: "",
         scopes: ["link:read", "payment:read"] as string[],
         tokenVersion: 2 as 1 | 2,
         ipWhitelistEnabled: false,
@@ -66,17 +74,24 @@ const DeveloperTokensPage = dc(() => {
 
     const ipOpen = ref(false);
     const activeToken = ref<AccessToken | null>(null);
+    const ipModalEnabled = ref(false);
     const ipList = ref("");
 
     const load = async () => {
         loading.value = true;
         error.value = null;
         try {
-            const response = await api.get(urlsMap.tokensList, {
-                params: { search: search.value || undefined },
-            });
+            const [response, appsResponse] = await Promise.all([
+                api.get(urlsMap.tokensList, {
+                    params: { search: search.value || undefined },
+                }),
+                api.get(urlsMap.applicationsList).catch(() => null),
+            ]);
             const payload = response.data?.data ?? response.data ?? {};
             const tokens = payload.tokens ?? payload.rows ?? payload.items ?? [];
+            const appsPayload = appsResponse?.data?.data ?? appsResponse?.data ?? {};
+            const appsList = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
+            applications.value = appsList.map((a: any) => ({ id: a.id, name: a.name }));
             rows.value = tokens.map((token: any) => ({
                 ...token,
                 tokenPrefix: token.tokenPrefix ?? token.lastFour ?? "",
@@ -94,18 +109,32 @@ const DeveloperTokensPage = dc(() => {
     void load();
 
     const createToken = async () => {
-        actionLoading.value = true;
         formError.value = "";
+        if (!canManageTokens.value) {
+            formError.value = t("You do not have permission to manage API tokens.");
+            return;
+        }
+        if (form.value.name.trim().length < 2 || form.value.scopes.length === 0) {
+            formError.value = t("Name and at least one scope are required.");
+            return;
+        }
+        const cidrs = form.value.ipAllowlist
+            .split(",")
+            .map((entry) => entry.trim())
+            .filter((entry) => !!entry);
+        if (form.value.ipWhitelistEnabled && cidrs.length === 0) {
+            formError.value = t("IP allowlist needs at least one CIDR.");
+            return;
+        }
+        actionLoading.value = true;
         try {
-            const cidrs = form.value.ipAllowlist
-                .split(",")
-                .map((entry) => entry.trim())
-                .filter((entry) => !!entry);
             const response = await api.post(urlsMap.tokensList, {
-                name: form.value.name,
+                name: form.value.name.trim(),
                 scopes: form.value.scopes,
                 tokenVersion: form.value.tokenVersion,
-                ...(form.value.ipWhitelistEnabled && cidrs.length ? { allowedCidrs: cidrs } : {}),
+                ...(form.value.applicationId ? { applicationId: form.value.applicationId } : {}),
+                // The allowlist is only sent when the toggle is on; an empty list clears it.
+                ...(form.value.ipWhitelistEnabled ? { allowedCidrs: cidrs } : {}),
             });
             const payload = response.data?.data ?? response.data ?? {};
             createdSecret.value = payload.token ?? payload.secret ?? null;
@@ -122,6 +151,13 @@ const DeveloperTokensPage = dc(() => {
     };
 
     const revoke = async (token: AccessToken) => {
+        if (!canManageTokens.value) {
+            showSnackBar({
+                type: "error",
+                message: t("You do not have permission to manage API tokens."),
+            });
+            return;
+        }
         try {
             await api.delete(urlsMap.tokenDetail(token.id));
             showSnackBar({ type: "success", message: t("Revoke") });
@@ -135,14 +171,25 @@ const DeveloperTokensPage = dc(() => {
         if (!activeToken.value) {
             return;
         }
-        actionLoading.value = true;
         formError.value = "";
+        if (!canManageTokens.value) {
+            formError.value = t("You do not have permission to manage API tokens.");
+            return;
+        }
+        const allowedCidrs = ipModalEnabled.value
+            ? ipList.value
+                  .split(",")
+                  .map((entry) => entry.trim())
+                  .filter((entry) => !!entry)
+            : [];
+        if (ipModalEnabled.value && allowedCidrs.length === 0) {
+            formError.value = t("IP allowlist needs at least one CIDR.");
+            return;
+        }
+        actionLoading.value = true;
         try {
             await api.put(urlsMap.tokenIps(activeToken.value.id), {
-                allowedCidrs: ipList.value
-                    .split(",")
-                    .map((entry) => entry.trim())
-                    .filter((entry) => !!entry),
+                allowedCidrs,
             });
             ipOpen.value = false;
             showSnackBar({ type: "success", message: t("Saved") });
@@ -163,7 +210,7 @@ const DeveloperTokensPage = dc(() => {
             label: "Token Prefix",
             Value: ({ row }: { row: AccessToken }) => (
                 <ThemedView style={{ flexDirection: "row", gap: "6px", alignItems: "center" }}>
-                    <MonoRef value={row.publicId ?? row.tokenPrefix} truncate={16} />
+                    <MonoRef value={row.tokenPrefix || row.publicId || "—"} truncate={22} />
                     <MetaPill size="x-small" color={(row.tokenVersion ?? 1) === 2 ? "info" : "neutral"}>
                         {`v${row.tokenVersion ?? 1}`}
                     </MetaPill>
@@ -217,8 +264,10 @@ const DeveloperTokensPage = dc(() => {
                     primaryAction={{
                         label: t("IP Whitelist"),
                         icon: "mdi-shield-edit-outline",
+                        disabled: !canManageTokens.value,
                         onClick: () => {
                             activeToken.value = row;
+                            ipModalEnabled.value = Boolean(row.ipWhitelistEnabled);
                             ipList.value = (row.ipAllowlist ?? []).join(", ");
                             formError.value = "";
                             ipOpen.value = true;
@@ -230,7 +279,7 @@ const DeveloperTokensPage = dc(() => {
                             label: t("Revoke"),
                             icon: "mdi-key-remove",
                             danger: true,
-                            disabled: !!row.revokedAt,
+                            disabled: !canManageTokens.value || !!row.revokedAt,
                             dividerBefore: true,
                             onClick: () => void revoke(row),
                         },
@@ -244,17 +293,27 @@ const DeveloperTokensPage = dc(() => {
         <ScreenContainer>
             <PgStack gap="lg">
                 <PageHeader title={t("Developer Tokens")} subtitle={t("API credentials and IP allow-lists for integrations.")}>
-                        <PgButton
-                            variant="tonal"
-                            onClick={() => {
-                                form.value = { name: "", scopes: ["link:read", "payment:read"], tokenVersion: 2, ipWhitelistEnabled: false, ipAllowlist: "" };
-                                formError.value = "";
-                                createOpen.value = true;
-                            }}
-                        >
-                            {t("Create Token")}
-                        </PgButton>
+                        {canManageTokens.value ? (
+                            <PgButton
+                                variant="tonal"
+                                onClick={() => {
+                                    form.value = { name: "", applicationId: "", scopes: ["link:read", "payment:read"], tokenVersion: 2, ipWhitelistEnabled: false, ipAllowlist: "" };
+                                    formError.value = "";
+                                    createOpen.value = true;
+                                }}
+                            >
+                                {t("Create Token")}
+                            </PgButton>
+                        ) : (
+                            <></>
+                        )}
                 </PageHeader>
+
+                {!canManageTokens.value && (
+                    <PgAlert tone="info" density="compact">
+                        {t("You do not have permission to manage API tokens.")}
+                    </PgAlert>
+                )}
 
                 {createdSecret.value && (
                     <SurfaceCard title={t("Secret")}>
@@ -305,6 +364,15 @@ const DeveloperTokensPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
+                    <FormField label={t("Application (optional)")}>
+                        <PgAutocomplete
+                            items={applications.value.map((app) => ({ title: app.name, value: app.id }))}
+                            modelValue={form.value.applicationId || null}
+                            onUpdate:modelValue={(v: string | null) => (form.value.applicationId = v ?? "")}
+                            clearable
+                            hideDetails
+                        />
+                    </FormField>
                     <FormField label={t("Token Format")} required>
                         <PgAutocomplete
                             modelValue={String(form.value.tokenVersion)}
@@ -326,13 +394,21 @@ const DeveloperTokensPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
-                    <FormField label={t("IP Whitelist")} hint={t("Comma separated CIDR ranges.")}>
-                        <PgTextField
-                            modelValue={form.value.ipAllowlist}
-                            onUpdate:modelValue={(v: string) => (form.value.ipAllowlist = v)}
-                            hideDetails
-                        />
-                    </FormField>
+                    <PgSwitch
+                        modelValue={form.value.ipWhitelistEnabled}
+                        onUpdate:modelValue={(v: boolean) => (form.value.ipWhitelistEnabled = v)}
+                        label={t("Enable IP allowlist")}
+                        hideDetails
+                    />
+                    {form.value.ipWhitelistEnabled && (
+                        <FormField label={t("IP Whitelist")} hint={t("Comma separated CIDR ranges.")}>
+                            <PgTextField
+                                modelValue={form.value.ipAllowlist}
+                                onUpdate:modelValue={(v: string) => (form.value.ipAllowlist = v)}
+                                hideDetails
+                            />
+                        </FormField>
+                    )}
                 </SectionFields>
             </FormModal>
 
@@ -346,13 +422,23 @@ const DeveloperTokensPage = dc(() => {
                 submitLabel={t("Save")}
                 onSubmit={() => void saveIps()}
             >
-                <FormField label={t("CIDR")} hint={t("Comma separated CIDR ranges.")}>
-                    <PgTextField
-                        modelValue={ipList.value}
-                        onUpdate:modelValue={(v: string) => (ipList.value = v)}
+                <SectionFields title={t("IP Whitelist")}>
+                    <PgSwitch
+                        modelValue={ipModalEnabled.value}
+                        onUpdate:modelValue={(v: boolean) => (ipModalEnabled.value = v)}
+                        label={t("Enable IP allowlist")}
                         hideDetails
                     />
-                </FormField>
+                    {ipModalEnabled.value && (
+                        <FormField label={t("CIDR")} hint={t("Comma separated CIDR ranges.")}>
+                            <PgTextField
+                                modelValue={ipList.value}
+                                onUpdate:modelValue={(v: string) => (ipList.value = v)}
+                                hideDetails
+                            />
+                        </FormField>
+                    )}
+                </SectionFields>
             </FormModal>
         </ScreenContainer>
     );

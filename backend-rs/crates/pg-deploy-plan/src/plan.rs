@@ -143,7 +143,9 @@ pub struct PlannedService {
     pub name: String,
     /// Host name it runs on (`unassigned` when the document has no host).
     pub host: String,
-    /// TS, Rust or both. Storage/nginx services report `ts` (no Rust binary owns them yet).
+    /// Implementation marker: `rs` for every service the Rust engine deploys (including
+    /// provisioner-managed storage and nginx, which have no release binary but are converged by
+    /// the Rust provisioners). The TypeScript application tier is retired.
     #[serde(rename = "impl")]
     pub impl_: ImplKind,
     /// Listener port.
@@ -429,7 +431,7 @@ impl<'a> Builder<'a> {
             };
             for (name, host) in placements {
                 let port = self.port_for(&host, Role::PgPrimary, database_port);
-                self.push(name, host, ImplKind::Ts, port, "postgresql", Vec::new(), 1);
+                self.push(name, host, ImplKind::Rs, port, "postgresql", Vec::new(), 1);
             }
         }
 
@@ -439,7 +441,7 @@ impl<'a> Builder<'a> {
             self.push(
                 format!("pg-postgres-replica-{}", slug(&host)),
                 host,
-                ImplKind::Ts,
+                ImplKind::Rs,
                 port,
                 "postgresql",
                 vec!["pg-postgres-primary".to_owned()],
@@ -470,7 +472,7 @@ impl<'a> Builder<'a> {
                 self.push(
                     name,
                     host,
-                    ImplKind::Ts,
+                    ImplKind::Rs,
                     port,
                     "pgbouncer",
                     vec!["pg-postgres-primary".to_owned()],
@@ -484,7 +486,7 @@ impl<'a> Builder<'a> {
             self.push(
                 "pg-audit-db".to_owned(),
                 host,
-                ImplKind::Ts,
+                ImplKind::Rs,
                 port,
                 "postgresql",
                 Vec::new(),
@@ -496,7 +498,7 @@ impl<'a> Builder<'a> {
             self.push(
                 "pg-log-db".to_owned(),
                 host,
-                ImplKind::Ts,
+                ImplKind::Rs,
                 port,
                 "postgresql",
                 Vec::new(),
@@ -521,7 +523,7 @@ impl<'a> Builder<'a> {
                 } else {
                     "pg-redis".to_owned()
                 };
-                self.push(name, host, ImplKind::Ts, port, "redis", Vec::new(), 1);
+                self.push(name, host, ImplKind::Rs, port, "redis", Vec::new(), 1);
             }
         }
     }
@@ -868,9 +870,10 @@ impl<'a> Builder<'a> {
 
     /// Optional Prometheus + Alertmanager + Grafana stack (D5-T07).
     ///
-    /// Disabled by default. The services are third-party binaries (not `ts`/`rs` release
-    /// artefacts), so they are reported as `ts` and their units are rendered by
-    /// [`crate::observability::render_units`], never by [`crate::systemd`].
+    /// Disabled by default. The services are third-party binaries, not release artefacts: their
+    /// units are rendered by [`crate::observability::render_units`], never by [`crate::systemd`],
+    /// because `runtime_for` has no entry for them. They carry the Rust engine marker so no
+    /// `ts` default survives in the plan.
     fn plan_observability(&mut self) {
         let planned = self.services.clone();
         let monitoring = crate::observability::plan_observability(self.config, &planned);
@@ -881,7 +884,7 @@ impl<'a> Builder<'a> {
             self.push(
                 service.name.clone(),
                 service.host.clone(),
-                ImplKind::Ts,
+                ImplKind::Rs,
                 service.port,
                 &service.unit,
                 Vec::new(),
@@ -1102,6 +1105,39 @@ mod tests {
                 .map(|s| s.systemd_unit.as_str()),
             Some("postgresql")
         );
+    }
+
+    #[test]
+    fn no_default_service_uses_the_retired_typescript_implementation() {
+        let mut config = single_host();
+        config.database.pgbouncer = true;
+        config.redis.enabled = true;
+        config.services.fake_rails.enabled = true;
+        config.services.fake_rails.allow_in_production = true;
+        config.services.backup.enabled = true;
+        config.services.object_storage.enabled = true;
+        config
+            .hosts
+            .push(host("backup-1", Role::Backup, "10.0.0.60"));
+        config
+            .hosts
+            .push(host("obj-1", Role::ObjectStorage, "10.0.0.50"));
+        let desired = plan(&config);
+        let retired: Vec<&str> = desired
+            .services
+            .iter()
+            .filter(|service| service.impl_ != pg_deploy_config::ImplKind::Rs)
+            .map(|service| service.name.as_str())
+            .collect();
+        assert!(
+            retired.is_empty(),
+            "these default services still advertise the retired TypeScript implementation: {retired:?}"
+        );
+        // Provisioner-managed storage is still not rendered as a Rust unit (no binary).
+        assert!(crate::systemd::is_provisioner_managed(
+            "pg-postgres-primary"
+        ));
+        assert!(crate::systemd::binary_for("pg-core-back").is_some());
     }
 
     #[test]

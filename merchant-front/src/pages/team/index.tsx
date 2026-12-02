@@ -19,15 +19,25 @@ import {FormField} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
 type TeamMember = {
     id: string;
-    name: string;
-    username: string;
-    email: string | null;
-    phone: string | null;
-    role: string;
-    appScopeIds: string[];
-    authoritiesMap: Record<string, boolean>;
-    status: string;
-    createdAt: string;
+    name?: string | null;
+    fullName?: string | null;
+    username?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    role?: string | null;
+    appScopeIds?: string[] | null;
+    app_scope_ids?: string[] | null;
+    authoritiesMap?: Record<string, boolean> | string[] | null;
+    status?: string | null;
+    createdAt?: string | null;
+};
+
+const memberName = (member: TeamMember | null): string =>
+    member?.name?.trim() || member?.fullName?.trim() || member?.email?.trim() || "—";
+
+const memberScopeIds = (member: TeamMember | null): string[] => {
+    const raw = member?.appScopeIds ?? member?.app_scope_ids;
+    return Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : [];
 };
 
 const ROLES = ["MERCHANT_ADMIN", "MERCHANT_STAFF", "MERCHANT_CASHIER"];
@@ -60,23 +70,32 @@ const expandAuthorities = (groups: string[]): string[] => [
         groups.flatMap((group) => AUTHORITY_GROUPS[group] ?? (group.includes(":") ? [group] : [])),
     ),
 ];
-const authorityGroups = (authoritiesMap: Record<string, boolean> | undefined): string[] => [
-    ...new Set(
-        Object.entries(authoritiesMap ?? {})
-            .filter(([, enabled]) => !!enabled)
-            .map(([authority]) => AUTHORITY_GROUP_BY_VALUE.get(authority) ?? authority),
-    ),
-];
+const authorityGroups = (
+    authoritiesMap: Record<string, boolean> | string[] | null | undefined,
+): string[] => {
+    const enabled = Array.isArray(authoritiesMap)
+        ? authoritiesMap.filter((authority): authority is string => typeof authority === "string")
+        : Object.entries(authoritiesMap ?? {})
+              .filter(([, value]) => !!value)
+              .map(([authority]) => authority);
+    return [...new Set(enabled.map((authority) => AUTHORITY_GROUP_BY_VALUE.get(authority) ?? authority))];
+};
 
 const TeamPage = dc(() => {
     const { t } = useLocale();
     const rows = ref<TeamMember[]>([]);
+    const applications = ref<Array<{ id: string; name: string }>>([]);
     const loading = ref(true);
     const error = ref<string | null>(null);
     const search = ref<string | null>(null);
 
     const dialogOpen = ref(false);
     const editing = ref<TeamMember | null>(null);
+    // A user row from an older edge does not carry `appScopeIds`. Remembering
+    // whether the row actually had the field lets a save keep the existing
+    // scopes instead of clearing them with an accidental empty array.
+    const scopeLoaded = ref(false);
+    const scopeDirty = ref(false);
     const form = ref({
         name: "",
         username: "",
@@ -95,11 +114,17 @@ const TeamPage = dc(() => {
         loading.value = true;
         error.value = null;
         try {
-            const response = await api.get(urlsMap.usersList, {
-                params: { search: search.value || undefined },
-            });
+            const [response, appsResponse] = await Promise.all([
+                api.get(urlsMap.usersList, {
+                    params: { search: search.value || undefined },
+                }),
+                api.get(urlsMap.applicationsList, { params: { pageSize: 200 } }).catch(() => null),
+            ]);
             const payload = response.data?.data ?? response.data ?? {};
             rows.value = payload.users ?? payload.rows ?? payload.items ?? [];
+            const appsPayload = appsResponse?.data?.data ?? appsResponse?.data ?? {};
+            const appsList = appsPayload.applications ?? appsPayload.rows ?? appsPayload.items ?? [];
+            applications.value = appsList.map((a: any) => ({ id: String(a.id), name: a.name ?? String(a.id) }));
         } catch (e) {
             error.value = extractApiErrorMessage(e);
             rows.value = [];
@@ -113,15 +138,17 @@ const TeamPage = dc(() => {
     const openDialog = (member: TeamMember | null) => {
         editing.value = member;
         formError.value = "";
+        scopeLoaded.value = Array.isArray(member?.appScopeIds ?? member?.app_scope_ids);
+        scopeDirty.value = false;
         form.value = {
-            name: member?.name ?? "",
+            name: memberName(member) === "—" ? "" : memberName(member),
             username: member?.username ?? "",
             email: member?.email ?? "",
             phone: member?.phone ?? "",
             password: "",
             status: member?.status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE",
             role: member?.role ?? "MERCHANT_STAFF",
-            appScopeIds: [...(member?.appScopeIds ?? [])],
+            appScopeIds: memberScopeIds(member),
             authorities: authorityGroups(member?.authoritiesMap),
         };
         dialogOpen.value = true;
@@ -136,12 +163,21 @@ const TeamPage = dc(() => {
                 authoritiesMap[authority] = true;
             }
             if (editing.value) {
-                await api.patch(urlsMap.userDetail(editing.value.id), {
-                    fullName: form.value.name,
+                const payload: Record<string, unknown> = {
                     role: form.value.role,
                     status: form.value.status,
                     authoritiesMap,
-                });
+                };
+                if (form.value.name.trim().length >= 2) {
+                    payload.fullName = form.value.name.trim();
+                }
+                // Only send `appScopeIds` when the field was readable or the
+                // operator changed it; otherwise the PATCH would clear scopes
+                // the list simply did not return.
+                if (scopeLoaded.value || scopeDirty.value || form.value.appScopeIds.length > 0) {
+                    payload.appScopeIds = form.value.appScopeIds;
+                }
+                await api.patch(urlsMap.userDetail(editing.value.id), payload);
             } else {
                 await api.post(urlsMap.usersList, {
                     email: form.value.email,
@@ -150,6 +186,7 @@ const TeamPage = dc(() => {
                     ...(form.value.password ? { password: form.value.password } : {}),
                     role: form.value.role,
                     authoritiesMap,
+                    ...(form.value.appScopeIds.length ? { appScopeIds: form.value.appScopeIds } : {}),
                 });
             }
             dialogOpen.value = false;
@@ -164,22 +201,33 @@ const TeamPage = dc(() => {
         }
     };
 
+    const applicationName = (id: string): string =>
+        applications.value.find((application) => application.id === id)?.name ?? id;
+
+    const scopeLabel = (row: TeamMember): string => {
+        const scopes = memberScopeIds(row);
+        if (!Array.isArray(row.appScopeIds ?? row.app_scope_ids)) {
+            return t("All applications");
+        }
+        return scopes.length ? scopes.map(applicationName).join(", ") : t("All applications");
+    };
+
     const headers: TableHeader<TeamMember>[] = [
-        { key: "name", label: "Full Name", value: (row) => row.name },
-        { key: "username", label: "Username", value: (row) => row.username },
-        { key: "email", label: "Email", value: (row) => row.email ?? "-" },
-        { key: "role", label: "Role", value: (row) => row.role },
-        { key: "appScopeIds", label: "Scopes", value: (row) => (row.appScopeIds ?? []).join(", ") || "-" },
+        { key: "name", label: "Full Name", value: (row) => memberName(row) },
+        { key: "username", label: "Username", value: (row) => row.username?.trim() || "—" },
+        { key: "email", label: "Email", value: (row) => row.email ?? "—" },
+        { key: "role", label: "Role", value: (row) => row.role ?? "—" },
+        { key: "appScopeIds", label: "Scopes", value: (row) => scopeLabel(row) },
         {
             key: "authorities",
             label: "Authorities",
-            value: (row) => authorityGroups(row.authoritiesMap).join(", ") || "-",
+            value: (row) => authorityGroups(row.authoritiesMap).join(", ") || "—",
         },
         {
             key: "status",
             label: "Status",
             Value: ({ row }: { row: TeamMember }) => (
-                <StatusBadge status={row.status} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
+                <StatusBadge status={row.status ?? "—"} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
             ),
         },
         {
@@ -199,7 +247,7 @@ const TeamPage = dc(() => {
     ];
 
     const submitDisabled = () =>
-        !editing.value && (!form.value.email.trim() || form.value.password.trim().length < 10);
+        (!editing.value && (!form.value.email.trim() || form.value.name.trim().length < 2 || form.value.password.trim().length < 10));
 
     return () => (
         <ScreenContainer>
@@ -310,11 +358,14 @@ const TeamPage = dc(() => {
                     </FormField>
                 </SectionFields>
                 <SectionFields title={t("Authorities")}>
-                    <FormField label={t("Scopes")}>
+                    <FormField label={t("Application Scopes")} hint={t("Leave empty for all applications.")}>
                         <PgAutocomplete
-                            items={SCOPES.map((scope) => ({ title: scope, value: scope }))}
+                            items={applications.value.map((app) => ({ title: app.name, value: app.id }))}
                             modelValue={form.value.appScopeIds}
-                            onUpdate:modelValue={(v: string[]) => (form.value.appScopeIds = v)}
+                            onUpdate:modelValue={(v: string[]) => {
+                                form.value.appScopeIds = Array.isArray(v) ? v : [];
+                                scopeDirty.value = true;
+                            }}
                             multiple
                             chips
                             closable-chips

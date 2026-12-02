@@ -2,6 +2,7 @@ import type {
   CheckKind,
   DataActionCategory,
   DataLabAction,
+  EvolutionCoverageItem,
   KnownBugItem,
   PortalId,
   PortalRouteCoverageItem,
@@ -21,6 +22,7 @@ export type {
   CheckKind,
   DataActionCategory,
   DataLabAction,
+  EvolutionCoverageItem,
   KnownBugItem,
   PortalId,
   PortalRouteCoverageItem,
@@ -86,6 +88,7 @@ export interface UatCatalog {
   knownBugs: KnownBugItem[];
   rustDeviations: RustDeviationItem[];
   portalRoutes: PortalRouteCoverageItem[];
+  evolution: EvolutionCoverageItem[];
   appendOnlyTables?: string[];
 }
 
@@ -113,7 +116,7 @@ export interface StepState {
 
 export type DefectSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 export type DefectStatus = "OPEN" | "IN_PROGRESS" | "FIXED" | "WONT_FIX" | "VERIFIED";
-export type DefectStack = "TS" | "RUST" | "BOTH" | "FRONTEND";
+export type DefectStack = "BACKEND" | "FRONTEND" | "BOTH";
 
 export interface UatDefect {
   id: string;
@@ -461,12 +464,25 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+const STACK_PROFILES: readonly StackProfile[] = ["LOCAL", "STAGING", "RELEASE"];
+const DEFECT_STACKS: readonly DefectStack[] = ["BACKEND", "FRONTEND", "BOTH"];
+
+/** Legacy TS/RUST/HYBRID profiles predate the TS backend retirement; treat them as LOCAL. */
+export function normalizeStackProfile(value: unknown): StackProfile {
+  return STACK_PROFILES.includes(value as StackProfile) ? (value as StackProfile) : "LOCAL";
+}
+
+export function normalizeDefectStack(value: unknown): DefectStack {
+  if (DEFECT_STACKS.includes(value as DefectStack)) return value as DefectStack;
+  return value === "TS" || value === "RUST" ? "BACKEND" : "BOTH";
+}
+
 function normalizeRun(raw: Record<string, unknown>): UatRun {
   const urls = (raw.urls ?? raw.serviceUrls ?? raw.service_urls ?? {}) as Partial<ServiceUrls>;
   return {
     id: String(raw.id ?? ""),
     name: String(raw.name ?? "Untitled Run"),
-    stackProfile: (raw.stackProfile ?? raw.stack_profile ?? "TS") as StackProfile,
+    stackProfile: normalizeStackProfile(raw.stackProfile ?? raw.stack_profile),
     testerName: String(raw.testerName ?? raw.tester_name ?? "UAT Team"),
     notes: raw.notes ? String(raw.notes) : "",
     serviceUrls: { ...DEFAULT_SERVICE_URLS, ...urls },
@@ -483,7 +499,7 @@ function normalizeDefect(raw: Record<string, unknown>): UatDefect {
     title: String(raw.title ?? ""),
     severity: (raw.severity ?? "MEDIUM") as DefectSeverity,
     status: (raw.status ?? "OPEN") as DefectStatus,
-    stack: (raw.stack ?? "BOTH") as DefectStack,
+    stack: normalizeDefectStack(raw.stack),
     description: String(raw.reproNotes ?? raw.repro_notes ?? raw.description ?? ""),
     expectedBehavior: raw.expectedBehavior
       ? String(raw.expectedBehavior)
@@ -577,6 +593,7 @@ export async function getCatalog(): Promise<UatCatalog> {
     safeguards: (cov.safeguards ?? raw.safeguards ?? []) as SafeguardCoverageItem[],
     knownBugs: (cov.knownBugs ?? raw.knownBugs ?? []) as KnownBugItem[],
     rustDeviations: (cov.rustDeviations ?? raw.rustDeviations ?? []) as RustDeviationItem[],
+    evolution: (cov.evolution ?? raw.evolution ?? []) as EvolutionCoverageItem[],
   };
 }
 

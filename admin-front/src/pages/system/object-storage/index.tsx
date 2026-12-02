@@ -26,8 +26,9 @@ import { formatDateTime } from "@/components/ledger/format";
 import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
 import { urlsMap } from "@/constants/urlsMap";
-import { extractApiErrorMessage } from "@/utils/errors/extractor";
+import { extractApiErrorMessage, extractApiErrorPayload } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
+import { useSafeguard } from "@/components/guide/useSafeguard";
 
 type StorageHealth = {
   ok: boolean;
@@ -227,6 +228,7 @@ const ObjectStoragePage = dc(() => {
   const maintenanceConfirm = ref(false);
   const maintenanceBusy = ref<string | null>(null);
   const maintenanceResult = ref<unknown>(null);
+  const maintenanceError = ref("");
   const objectsRefresh = ref<null | (() => void)>(null);
   const quarantineRefresh = ref<null | (() => void)>(null);
   const auditRefresh = ref<null | (() => void)>(null);
@@ -306,6 +308,8 @@ const ObjectStoragePage = dc(() => {
     if (open) void loadDetail(open);
   });
 
+  const legalHoldSafeguard = useSafeguard("sg-place-legal-hold");
+
   const openHold = (row: StorageObjectRow, mode: "place" | "lift") => {
     holdTarget.value = row;
     holdMode.value = mode;
@@ -324,6 +328,7 @@ const ObjectStoragePage = dc(() => {
       holdError.value = t("Complete all legal-hold checklist items before submitting");
       return;
     }
+    if (!(await legalHoldSafeguard.confirm())) return;
     holdSaving.value = true;
     holdError.value = "";
     try {
@@ -361,6 +366,7 @@ const ObjectStoragePage = dc(() => {
     maintenanceChecklist.value = {};
     maintenanceConfirm.value = true;
     maintenanceResult.value = null;
+    maintenanceError.value = "";
   };
 
   const runMaintenance = async () => {
@@ -371,6 +377,7 @@ const ObjectStoragePage = dc(() => {
       return;
     }
     maintenanceBusy.value = job;
+    maintenanceError.value = "";
     try {
       const response = await api.post(urlsMap.objectStorageMaintenance(job), {
         checklist: MAINTENANCE_CHECKS.filter((check) => maintenanceChecklist.value[check.key]).map((check) => check.key),
@@ -380,10 +387,16 @@ const ObjectStoragePage = dc(() => {
       showSnackBar({ message: t("Maintenance job completed: {job}", { job: jobLabel(job, t) }), type: "success" });
       await refreshAll();
     } catch (caught) {
-      showSnackBar({ message: extractApiErrorMessage(caught), type: "error" });
+      // The daemon reports capability failures (missing keyring, unreachable vault) as an error payload,
+      // not a fixed status code; surface the server code/message and the reason detail when present.
+      const payload = extractApiErrorPayload(caught) as { reason?: unknown } | null;
+      const reason = payload && typeof payload === "object" && typeof payload.reason === "string" ? payload.reason : "";
+      const message = extractApiErrorMessage(caught);
+      const rendered = reason && !message.includes(reason) ? `${message} — ${reason}` : message;
+      maintenanceError.value = rendered;
+      showSnackBar({ message: rendered, type: "error" });
     } finally {
       maintenanceBusy.value = null;
-      maintenanceJob.value = null;
     }
   };
 
@@ -620,11 +633,14 @@ const ObjectStoragePage = dc(() => {
             )}
             <div class="d-flex flex-wrap ga-2">
               {MAINTENANCE_JOBS.map((job) => (
-                <PgButton key={job} variant="outlined" size="small" disabled={!canAdmin.value} loading={maintenanceBusy.value === job} onClick={() => requestMaintenance(job)}>
+                <PgButton key={job} variant="outlined" size="small" disabled={!canAdmin.value || Boolean(maintenanceBusy.value)} loading={maintenanceBusy.value === job} onClick={() => requestMaintenance(job)}>
                   {jobLabel(job, t)}
                 </PgButton>
               ))}
             </div>
+            {maintenanceError.value && (
+              <PgAlert tone="danger" class="mt-4">{maintenanceError.value}</PgAlert>
+            )}
             {maintenanceResult.value !== null && (
               <div class="mt-4">
                 <ThemedText type="defaultSemiBold" class="mb-1">{t("Last maintenance result")}</ThemedText>
@@ -795,7 +811,7 @@ const ObjectStoragePage = dc(() => {
           )}
         </SlideOverDrawer>
 
-        <FormModal modelValue={Boolean(holdTarget.value)} onUpdate:modelValue={(value: boolean) => { if (!value) holdTarget.value = null; }} title={holdMode.value === "place" ? t("Place a legal hold?") : t("Request a legal-hold lift?")} subtitle={holdTarget.value?.originalFilename ?? holdTarget.value?.id ?? ""} size="sm" submitLabel={holdMode.value === "place" ? t("Place hold") : t("Submit for approval")} loading={holdSaving.value} danger={holdMode.value === "place"} errorMessage={holdError.value} onSubmit={() => void submitHold()}>
+        <FormModal modelValue={Boolean(holdTarget.value)} onUpdate:modelValue={(value: boolean) => { if (!value) { holdTarget.value = null; holdError.value = ""; } }} title={holdMode.value === "place" ? t("Place a legal hold?") : t("Request a legal-hold lift?")} subtitle={holdTarget.value?.originalFilename ?? holdTarget.value?.id ?? ""} size="sm" submitLabel={holdMode.value === "place" ? t("Place hold") : t("Submit for approval")} loading={holdSaving.value} danger={holdMode.value === "place"} errorMessage={holdError.value} onSubmit={() => void submitHold()}>
           <PgTextarea modelValue={holdReason.value} onUpdate:modelValue={(value: string) => { holdReason.value = value; holdError.value = ""; }} label={t("Hold reason (audit trail)")} rows={3} variant="outlined" autofocus />
           {holdMode.value === "lift" && <ThemedText class="text-medium-emphasis mt-2">{t("A different authorized checker must approve the lift.")}</ThemedText>}
           <FormChecklist
@@ -809,7 +825,7 @@ const ObjectStoragePage = dc(() => {
           />
         </FormModal>
 
-        <FormModal modelValue={maintenanceConfirm.value} onUpdate:modelValue={(value: boolean) => (maintenanceConfirm.value = value)} title={t("Run maintenance job?")} subtitle={maintenanceJob.value ? jobLabel(maintenanceJob.value, t) : ""} size="sm" submitLabel={t("Run")} loading={Boolean(maintenanceBusy.value)} danger={maintenanceJob.value === "gc" || maintenanceJob.value === "rewrap"} onSubmit={() => void runMaintenance()}>
+        <FormModal modelValue={maintenanceConfirm.value} onUpdate:modelValue={(value: boolean) => (maintenanceConfirm.value = value)} title={t("Run maintenance job?")} subtitle={maintenanceJob.value ? jobLabel(maintenanceJob.value, t) : ""} size="sm" submitLabel={t("Run")} loading={Boolean(maintenanceBusy.value)} danger={maintenanceJob.value === "gc" || maintenanceJob.value === "rewrap"} errorMessage={maintenanceError.value} onSubmit={() => void runMaintenance()}>
           <ThemedText>{t("This operation runs against the shared vault and will be audited.")}</ThemedText>
           <FormChecklist
             checks={[...MAINTENANCE_CHECKS]}

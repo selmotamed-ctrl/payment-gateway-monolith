@@ -7,7 +7,13 @@
 //! preventing ciphertext substitution across rows, columns, tables, or key versions.
 //!
 //! Backward-compatible reader (`decrypt_any`) accepts both v1 (`<keyId>:<iv>:<tag>:<ct>`) and v2
-//! formats; [`rewrap_to_active`] migrates v1 or older v2 versions to active v2 in batches.
+//! formats; [`VaultV2::rewrap_if_needed`] migrates v1 or older v2 versions to active v2 one row at
+//! a time.
+//!
+//! Envelope-encrypted rows (`v2e:<keyId>:<version>:<iv>:<ct>:<b64(WrappedDek)>`) wrap a random DEK
+//! with a [`crate::key_provider::KeyProvider`] and are handled by
+//! [`VaultV2::encrypt_enveloped`] / [`VaultV2::decrypt_enveloped`]; they bind the same
+//! table/column/row AAD.
 
 #![forbid(unsafe_code)]
 
@@ -21,12 +27,23 @@ use rand::RngCore;
 use zeroize::Zeroizing;
 
 use crate::digest::hkdf_sha256;
+use crate::key_provider::{KeyProvider, KeyProviderError, WrappedDek};
 use crate::vault::{assert_valid_key_id, Vault, VaultError, VaultKey, VaultKeyResolver};
 
 pub const KEY_CLASS_PII_ENC: &str = "pii-enc";
 pub const KEY_CLASS_PII_BLIND_INDEX: &str = "pii-blind-index";
 pub const KEY_CLASS_WEBHOOK_SECRETS: &str = "webhook-secrets";
 pub const KEY_CLASS_GATEWAY_CREDENTIALS: &str = "gateway-credentials";
+
+/// Prefix of the envelope-encrypted Vault v2 wire format (`KeyProvider` DEK wrapper, E-SEC-05).
+pub const ENVELOPE_PREFIX: &str = "v2e";
+
+/// Batch result of [`Vault::rewrap_batch`] (`index` in the input order).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultRewrapBatch {
+    pub rewritten: Vec<(usize, String)>,
+    pub unchanged: usize,
+}
 
 /// Column/row binding context included in Vault v2 AEAD associated data (`E-SEC-03`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +296,10 @@ impl<R: VaultKeyResolver> VaultV2<R> {
     /// active version.
     #[must_use]
     pub fn needs_rewrap(&self, payload: &str, target_key_id: &str) -> bool {
+        if Self::is_enveloped(payload) {
+            // Envelope payloads are rewrapped by rotating the provider KEK, not by this helper.
+            return false;
+        }
         if !Self::is_v2_ciphertext(payload) {
             return true;
         }
@@ -289,6 +310,116 @@ impl<R: VaultKeyResolver> VaultV2<R> {
             Ok(hdr) => hdr.key_id != target_key_id || hdr.key_version != active,
             Err(_) => false,
         }
+    }
+
+    /// `true` for an envelope-encrypted payload (`v2e:...`).
+    #[must_use]
+    pub fn is_enveloped(payload: &str) -> bool {
+        payload.starts_with(ENVELOPE_PREFIX)
+    }
+
+    /// Encrypt with a fresh DEK that is wrapped by a [`KeyProvider`] (`E-SEC-05`).
+    ///
+    /// Wire format:
+    /// `v2e:<keyId>:<keyVersion>:<b64(iv12)>:<b64(ct||tag)>:<b64(json(WrappedDek))>`.
+    /// The AAD still binds table/column/row and the logical key id/version, so a wrapped-DEK row
+    /// cannot be moved to another row either.
+    pub fn encrypt_enveloped(
+        &self,
+        plaintext: &str,
+        key_id: &str,
+        aad_ctx: VaultAadContext<'_>,
+        provider: &dyn KeyProvider,
+    ) -> Result<String, VaultError> {
+        assert_valid_key_id(key_id)?;
+        let version = self
+            .ring
+            .active_version(key_id)
+            .or_else(|| provider.active_version(key_id).ok())
+            .ok_or_else(|| VaultError::KeyNotFound(key_id.to_owned()))?;
+        let (dek, wrapped) = provider
+            .generate_data_key(key_id)
+            .map_err(map_key_provider_error)?;
+        let cipher = Aes256Gcm::new_from_slice(&dek[..]).map_err(|_| VaultError::CryptoLength)?;
+        let mut iv = [0_u8; 12];
+        rand::rng().fill_bytes(&mut iv);
+        let aad = aad_ctx.format_aad(key_id, version);
+        let ct_and_tag = cipher
+            .encrypt(
+                &aes_gcm::aead::Nonce::<Aes256Gcm>::from(iv),
+                Payload {
+                    msg: plaintext.as_bytes(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| VaultError::AuthenticationFailed)?;
+        let wrapped_json = serde_json::to_vec(&wrapped).map_err(|_| {
+            VaultError::InvalidPayload("Vault envelope header could not be serialised")
+        })?;
+        Ok(format!(
+            "{ENVELOPE_PREFIX}:{key_id}:{version}:{}:{}:{}",
+            STANDARD.encode(iv),
+            STANDARD.encode(ct_and_tag),
+            STANDARD.encode(wrapped_json)
+        ))
+    }
+
+    /// Decrypt an envelope-encrypted payload with the provider that owns its wrapped DEK.
+    pub fn decrypt_enveloped(
+        &self,
+        payload: &str,
+        aad_ctx: VaultAadContext<'_>,
+        provider: &dyn KeyProvider,
+    ) -> Result<String, VaultError> {
+        let parts: Vec<&str> = payload.split(':').collect();
+        if parts.len() != 6 || parts[0] != ENVELOPE_PREFIX {
+            return Err(VaultError::InvalidPayload(
+                "Vault envelope payload must have 6 ':' parts",
+            ));
+        }
+        let key_id = parts[1];
+        assert_valid_key_id(key_id)?;
+        let version: u32 = parts[2]
+            .parse()
+            .map_err(|_| VaultError::InvalidPayload("Vault envelope keyVersion invalid"))?;
+        if version == 0 {
+            return Err(VaultError::InvalidPayload(
+                "Vault envelope keyVersion must be >= 1",
+            ));
+        }
+        let iv: [u8; 12] = STANDARD
+            .decode(parts[3])
+            .map_err(|_| VaultError::InvalidPayload("Vault envelope iv invalid"))?
+            .try_into()
+            .map_err(|_| VaultError::CryptoLength)?;
+        let ct_and_tag = STANDARD
+            .decode(parts[4])
+            .map_err(|_| VaultError::InvalidPayload("Vault envelope ciphertext invalid"))?;
+        let wrapped_json = STANDARD
+            .decode(parts[5])
+            .map_err(|_| VaultError::InvalidPayload("Vault envelope header invalid"))?;
+        let wrapped: WrappedDek = serde_json::from_slice(&wrapped_json)
+            .map_err(|_| VaultError::InvalidPayload("Vault envelope header is not a WrappedDek"))?;
+        if wrapped.provider_id != provider.provider_id() {
+            return Err(VaultError::InvalidPayload(
+                "Vault envelope was wrapped by a different key provider",
+            ));
+        }
+        let dek = provider
+            .unwrap_dek(&wrapped)
+            .map_err(map_key_provider_error)?;
+        let cipher = Aes256Gcm::new_from_slice(&dek[..]).map_err(|_| VaultError::CryptoLength)?;
+        let aad = aad_ctx.format_aad(key_id, version);
+        let pt = cipher
+            .decrypt(
+                &aes_gcm::aead::Nonce::<Aes256Gcm>::from(iv),
+                Payload {
+                    msg: &ct_and_tag,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| VaultError::AuthenticationFailed)?;
+        String::from_utf8(pt).map_err(|_| VaultError::InvalidPlaintext)
     }
 
     /// Rewrap one ciphertext from v1 or an old v2 version into the active v2 version of
@@ -305,6 +436,22 @@ impl<R: VaultKeyResolver> VaultV2<R> {
         let plaintext = self.decrypt_any(payload, aad_ctx)?;
         let fresh = self.encrypt(&plaintext, target_key_id, aad_ctx)?;
         Ok(Some(fresh))
+    }
+}
+
+/// Map a [`KeyProvider`] failure onto the Vault error vocabulary.
+///
+/// An unwrap failure is an authentication failure (do not leak whether the KEK or the ciphertext
+/// was wrong); a missing version is reported as such.
+fn map_key_provider_error(error: KeyProviderError) -> VaultError {
+    match error {
+        KeyProviderError::KeyVersionNotFound { key_id, version } => {
+            VaultError::KeyNotFound(format!("{key_id}@v{version}"))
+        }
+        KeyProviderError::UnwrapFailed(_) => VaultError::AuthenticationFailed,
+        KeyProviderError::WrapFailed(message) | KeyProviderError::InvalidConfiguration(message) => {
+            VaultError::InvalidKmsKeys(message)
+        }
     }
 }
 
@@ -354,5 +501,49 @@ mod tests {
             v2.decrypt_v2(&upgraded, ctx_row2),
             Err(VaultError::AuthenticationFailed)
         ));
+    }
+
+    #[test]
+    fn envelope_key_provider_wraps_the_dek_and_binds_the_row() {
+        use crate::key_provider::LocalEnvelopeKeyProvider;
+
+        let provider =
+            LocalEnvelopeKeyProvider::from_master_key(b"envelope-test-master-key-32-bytes!");
+        let mut ring = VersionedVaultKeyRing::default();
+        ring.register_from_master(
+            KEY_CLASS_GATEWAY_CREDENTIALS,
+            1,
+            b"vault-v2-master-secret-v1-32bytes!",
+            true,
+        )
+        .expect("ring");
+        let vault = VaultV2::<EnvironmentKeyResolver>::new(ring, None);
+
+        let row1 = VaultAadContext::new("gateways", "auth_config_enc", "gateway-1");
+        let row2 = VaultAadContext::new("gateways", "auth_config_enc", "gateway-2");
+        let sealed = vault
+            .encrypt_enveloped(
+                "api-key-material",
+                KEY_CLASS_GATEWAY_CREDENTIALS,
+                row1,
+                &provider,
+            )
+            .expect("envelope encrypt");
+        assert!(sealed.starts_with("v2e:gateway-credentials:1:"));
+        assert!(VaultV2::<EnvironmentKeyResolver>::is_enveloped(&sealed));
+        assert_eq!(
+            vault
+                .decrypt_enveloped(&sealed, row1, &provider)
+                .expect("envelope decrypt"),
+            "api-key-material"
+        );
+        // The row binding is part of the AEAD, so a wrapped DEK cannot be moved to another row.
+        assert!(matches!(
+            vault.decrypt_enveloped(&sealed, row2, &provider),
+            Err(VaultError::AuthenticationFailed)
+        ));
+        // A different provider (different KEK) cannot unwrap the DEK.
+        let other = LocalEnvelopeKeyProvider::from_master_key(b"another-master-key-material-32b!");
+        assert!(vault.decrypt_enveloped(&sealed, row1, &other).is_err());
     }
 }

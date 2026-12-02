@@ -2,10 +2,10 @@
 
 <!-- GENERATED FILE. Edit backend-rs/db/report-schema-catalog.json, backend-rs/db/schema-snapshot.sql instead. Do not hand-edit this file. -->
 
-- Models: **151**
+- Models: **153**
 - Enums: **131**
 - Schema version: **48**
-- Migrations: **55**
+- Migrations: **59**
 
 ## Models
 
@@ -160,6 +160,8 @@
 - `SlaPolicy` (`sla_policies`)
 - `WebhookDeliveryAttempt` (`webhook_delivery_attempts`)
 - `WorkerControl` (`worker_controls`)
+- `GatewayWireLog` (`gateway_wire_logs`)
+- `InboundEventDedupe` (`inbound_event_dedupe`)
 
 ## Enums
 
@@ -352,3 +354,7 @@
 - `20261130140000_db_integrity_hardening`
 - `20261201090000_evolution_database_v2`
 - `20261201090100_evolution_v2_concurrent_indexes`
+- `20261202090000_system_finalization_checkout_and_logs`
+- `20261202100000_gateway_wire_logs`
+- `20261203090000_system_finalization_runtime`
+- `20261203100000_finalization_followups`

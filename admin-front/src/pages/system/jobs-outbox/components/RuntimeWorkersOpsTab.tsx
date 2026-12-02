@@ -1,4 +1,5 @@
 import { computed, ref } from "vue";
+import { useRoute } from "vue-router";
 import { defineComponent } from "@/utils/dc";
 import {
     FormField,
@@ -8,8 +9,10 @@ import {
     type MetricItem,
     MonoRef,
     PgAlert,
+    PgAutocomplete,
     PgButton,
     PgCheckbox,
+    PgDateInput,
     PgStack,
     PgSwitch,
     PgTextField,
@@ -28,6 +31,13 @@ import { hasOneOfAuthorities } from "@/state/user";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { useLocale } from "@/utils/vael-compat";
+import {
+    parseOptionalInteger,
+    fromDateTimeParts,
+    toDateTimeParts,
+    timeOptionsWith,
+    type DateTimeParts,
+} from "@/pages/settings/platform/components/evolutionDateTime";
 
 type WorkerControlRow = {
     name: string;
@@ -38,6 +48,7 @@ type WorkerControlRow = {
     batchSize: number;
     concurrency: number;
     dryRun: boolean;
+    pausedUntil: string | null;
     version: number;
     updatedAt: string;
     runtime?: { running?: boolean; ticks?: number; failures?: number; backlog?: number | null } | null;
@@ -79,6 +90,7 @@ export const RuntimeWorkersOpsTab = defineComponent({
     name: "RuntimeWorkersOpsTab",
     setup() {
         const { t } = useLocale();
+        const route = useRoute();
         const canWrite = computed(() => hasOneOfAuthorities(["settings:write", "system:write"]));
 
         const loading = ref(true);
@@ -91,9 +103,19 @@ export const RuntimeWorkersOpsTab = defineComponent({
 
         const editOpen = ref(false);
         const editing = ref<WorkerControlRow | null>(null);
-        const form = ref({ enabled: true, intervalMs: "5000", batchSize: "100", concurrency: "1", dryRun: false, proposeApproval: false });
+        const form = ref({
+            enabled: true,
+            intervalMs: "5000",
+            batchSize: "100",
+            concurrency: "1",
+            dryRun: false,
+            pausedUntil: { date: "", time: "" } as DateTimeParts,
+            proposeApproval: false,
+        });
         const saving = ref(false);
         const formError = ref("");
+        const fieldErrors = ref({ intervalMs: "", batchSize: "", concurrency: "", pausedUntil: "" });
+        let deepLinkOpened = false;
 
         const load = async () => {
             loading.value = true;
@@ -111,6 +133,14 @@ export const RuntimeWorkersOpsTab = defineComponent({
                 metrics.value = mPayload as OpsMetrics;
                 syncAudits.value = sPayload.audits ?? [];
                 safeTables.value = sPayload.safeTables ?? [];
+                const deepLink = typeof route.query.worker === "string" ? route.query.worker : "";
+                if (!deepLinkOpened && deepLink) {
+                    const match = workers.value.find((worker) => worker.name === deepLink);
+                    if (match) {
+                        deepLinkOpened = true;
+                        openEdit(match);
+                    }
+                }
             } catch (e) {
                 error.value = extractApiErrorMessage(e);
             } finally {
@@ -128,30 +158,55 @@ export const RuntimeWorkersOpsTab = defineComponent({
                 batchSize: String(row.batchSize),
                 concurrency: String(row.concurrency),
                 dryRun: row.dryRun,
+                pausedUntil: toDateTimeParts(row.pausedUntil),
                 proposeApproval: false,
             };
+            fieldErrors.value = { intervalMs: "", batchSize: "", concurrency: "", pausedUntil: "" };
             formError.value = "";
             editOpen.value = true;
         };
 
         const saveWorker = async () => {
-            if (!editing.value) return;
-            saving.value = true;
+            if (!editing.value || saving.value) return;
             formError.value = "";
+            fieldErrors.value = { intervalMs: "", batchSize: "", concurrency: "", pausedUntil: "" };
+            const interval = parseOptionalInteger(form.value.intervalMs, 100, 86_400_000);
+            if (interval.error || interval.value === null) {
+                fieldErrors.value = { ...fieldErrors.value, intervalMs: t("Interval must be between 100 and 86400000 ms") };
+                return;
+            }
+            const batch = parseOptionalInteger(form.value.batchSize, 1, 5000);
+            if (batch.error || batch.value === null) {
+                fieldErrors.value = { ...fieldErrors.value, batchSize: t("Batch size must be between 1 and 5000") };
+                return;
+            }
+            const concurrency = parseOptionalInteger(form.value.concurrency, 1, 64);
+            if (concurrency.error || concurrency.value === null) {
+                fieldErrors.value = { ...fieldErrors.value, concurrency: t("Concurrency must be between 1 and 64") };
+                return;
+            }
+            const pausedUntil = fromDateTimeParts(form.value.pausedUntil);
+            if (form.value.pausedUntil.date && !pausedUntil) {
+                fieldErrors.value = { ...fieldErrors.value, pausedUntil: t("Enter a valid pause date") };
+                return;
+            }
+            saving.value = true;
             try {
                 const resp = await api.put(urlsMap.workerV1Detail(editing.value.name), {
                     enabled: form.value.enabled,
-                    intervalMs: Number(form.value.intervalMs),
-                    batchSize: Number(form.value.batchSize),
-                    concurrency: Number(form.value.concurrency),
+                    intervalMs: interval.value,
+                    batchSize: batch.value,
+                    concurrency: concurrency.value,
                     dryRun: form.value.dryRun,
+                    pausedUntil,
                     proposeApproval: form.value.proposeApproval,
                 });
                 const payload = resp.data?.data ?? resp.data ?? {};
+                const pendingApproval = resp.status === 202 || payload.pendingApproval === true;
                 showSnackBar({
-                    type: payload.pendingApproval ? "primary" : "success",
-                    message: payload.pendingApproval
-                        ? t("Approval request created for money-critical worker change")
+                    type: pendingApproval ? "primary" : "success",
+                    message: pendingApproval
+                        ? `${t("Approval request created for money-critical worker change")}${payload.approvalRequestId ? ` · ${payload.approvalRequestId}` : ""}`
                         : t("Worker control updated"),
                 });
                 editOpen.value = false;
@@ -242,6 +297,23 @@ export const RuntimeWorkersOpsTab = defineComponent({
                 Value: ({ row }) => (row.dryRun ? <MetaPill size="x-small" color="info">DRY_RUN</MetaPill> : <span>—</span>),
             },
             {
+                key: "pausedUntil",
+                label: "Paused until",
+                value: (row) => row.pausedUntil ?? "",
+                Value: ({ row }) => {
+                    const parts = toDateTimeParts(row.pausedUntil);
+                    return parts.date ? (
+                        <StatusBadge
+                            status="PAUSED"
+                            label={`${parts.date} ${parts.time}Z`}
+                            toneOverride="warning"
+                        />
+                    ) : (
+                        <ThemedText style={{ fontSize: "11px", opacity: 0.55 }}>—</ThemedText>
+                    );
+                },
+            },
+            {
                 key: "actions",
                 label: "Actions",
                 Value: ({ row }) =>
@@ -274,6 +346,7 @@ export const RuntimeWorkersOpsTab = defineComponent({
                     <>
                         <DataTable
                             title={t("Runtime worker controls")}
+                            serverMode={false}
                             data={workers.value}
                             headers={workerHeaders.value}
                             loading={loading.value}
@@ -305,6 +378,7 @@ export const RuntimeWorkersOpsTab = defineComponent({
                                 </ThemedText>
                                 <DataTable
                                     title={t("Sync audits")}
+                                    serverMode={false}
                                     data={syncAudits.value}
                                     headers={auditHeaders.value}
                                     loading={loading.value}
@@ -335,27 +409,36 @@ export const RuntimeWorkersOpsTab = defineComponent({
                                 hideDetails
                             />
                         </FormField>
-                        <FormField label={t("Interval (ms)")}>
+                        <FormField label={t("Interval (ms)")} error={fieldErrors.value.intervalMs}>
                             <PgTextField
                                 type="number"
                                 modelValue={form.value.intervalMs}
-                                onUpdate:modelValue={(v: string) => (form.value.intervalMs = v)}
+                                onUpdate:modelValue={(v: string) => {
+                                    form.value.intervalMs = v;
+                                    if (fieldErrors.value.intervalMs) fieldErrors.value = { ...fieldErrors.value, intervalMs: "" };
+                                }}
                                 hideDetails
                             />
                         </FormField>
-                        <FormField label={t("Batch size")}>
+                        <FormField label={t("Batch size")} error={fieldErrors.value.batchSize}>
                             <PgTextField
                                 type="number"
                                 modelValue={form.value.batchSize}
-                                onUpdate:modelValue={(v: string) => (form.value.batchSize = v)}
+                                onUpdate:modelValue={(v: string) => {
+                                    form.value.batchSize = v;
+                                    if (fieldErrors.value.batchSize) fieldErrors.value = { ...fieldErrors.value, batchSize: "" };
+                                }}
                                 hideDetails
                             />
                         </FormField>
-                        <FormField label={t("Concurrency")}>
+                        <FormField label={t("Concurrency")} error={fieldErrors.value.concurrency}>
                             <PgTextField
                                 type="number"
                                 modelValue={form.value.concurrency}
-                                onUpdate:modelValue={(v: string) => (form.value.concurrency = v)}
+                                onUpdate:modelValue={(v: string) => {
+                                    form.value.concurrency = v;
+                                    if (fieldErrors.value.concurrency) fieldErrors.value = { ...fieldErrors.value, concurrency: "" };
+                                }}
                                 hideDetails
                             />
                         </FormField>
@@ -365,6 +448,32 @@ export const RuntimeWorkersOpsTab = defineComponent({
                                 onUpdate:modelValue={(v: boolean | null) => (form.value.dryRun = !!v)}
                                 hideDetails
                             />
+                        </FormField>
+                        <FormField label={t("Pause until (UTC, optional)")} hint={t("Leave empty to resume immediately")} error={fieldErrors.value.pausedUntil}>
+                            <ThemedView style={{ flexDirection: "row", gap: "8px", alignItems: "flex-start" }}>
+                                <PgDateInput
+                                    modelValue={form.value.pausedUntil.date}
+                                    onUpdate:modelValue={(v: string | null) => {
+                                        form.value.pausedUntil = { ...form.value.pausedUntil, date: v ?? "" };
+                                        if (fieldErrors.value.pausedUntil) fieldErrors.value = { ...fieldErrors.value, pausedUntil: "" };
+                                    }}
+                                    clearable
+                                    density="compact"
+                                    hideDetails
+                                />
+                                <PgAutocomplete
+                                    modelValue={form.value.pausedUntil.time}
+                                    onUpdate:modelValue={(v: string | null) =>
+                                        (form.value.pausedUntil = { ...form.value.pausedUntil, time: v ?? "" })
+                                    }
+                                    items={timeOptionsWith(form.value.pausedUntil.time)}
+                                    placeholder={t("Time (UTC)")}
+                                    aria-label={t("Time (UTC)")}
+                                    density="compact"
+                                    hideDetails
+                                    clearable
+                                />
+                            </ThemedView>
                         </FormField>
                         {editing.value?.isMoneyCritical && (
                             <PgCheckbox

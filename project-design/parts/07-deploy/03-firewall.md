@@ -1,271 +1,248 @@
 ---
 id: deploy.firewall
 title: Firewall Policy and Application
-status: partial
+status: implemented
 confidence: high
-last_verified: 2026-11-05
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-02
+verified_against: rust-deploy-engine-pgctl+working-tree
 code:
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/firewall.rs
+  - backend-rs/bins/pgctl/src/commands_firewall.rs
+  - backend-rs/bins/pgctl/src/provision_exec.rs
+  - backend-rs/bins/pgctl/src/cli.rs
+  - backend-rs/crates/pg-deploy-config/src/validate.rs
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#5-host-aware-ufw-firewall--network-isolation-provisioning
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#23-reverse-proxy-nginx--caddy-topology
+  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
-  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/src/firewall.rs
+  - backend-rs/bins/pgctl/src/commands_firewall.rs
   - backend-rs/crates/pg-deploy-plan/tests/**
-  - backend-rs/bins/pgctl/src/**
 gaps:
-  - Firewall application is not verified after the fact; the deploy only reads `ufw status verbose` for the log.
-  - If `ufw` cannot be installed, the deploy warns and continues without a firewall.
-  - PgBouncer's isolated role plan has no SSH rule, although the current plan only emits it on a PostgreSQL host that already contributes one.
-  - The Fake Rails allowlist includes the legacy CHECKOUT_PRIVATE_IP but not every CHECKOUT_NODES private IP.
-  - All rules are TCP only; no explicit UDP policy is generated.
+  - "Every rule is TCP; there is no UDP service policy (only ICMPv4/ICMPv6 are admitted)."
+  - "The public 80 rule is hardcoded; a merchant/checkout `http_port` other than 80 is opened by the renderer as 80 instead of the configured port."
+  - "`firewall apply` needs an enrolled host key and sudo; the 60 s auto-revert protects against lock-out but there is no CI test against a real nftables host."
+  - "The ruleset is replaced wholesale; a foreign table or rule outside `table inet pgctl` is left untouched rather than reconciled."
+  - "The Redis storage plan still emits a best-effort `ufw allow` beside the nftables rule (legacy); the two layers are not reconciled."
+  - "LAN allowlists are trusted as written; an over-broad `lan_allowlist` widens SSH, admin and Fake Rails at once."
 ---
 
 # Firewall Policy and Application
 
 ## 1. Purpose and scope
 
-This part owns the host-aware UFW policy: the abstract rules derived by the planner, the merge behavior for co-located roles, the exact `ufw` commands, installation and application order.
+This part owns the host-aware firewall: the abstract rule model derived from the plan, the nftables ruleset renderer, the merge behaviour for co-located roles, the apply path with its lock-out guard and the verification.
 
-It does not own the host plan, the service bind addresses or the Nginx `allow`/`deny` rules, although the two layers share `LAN_ALLOWED_CIDRS` and the same private IPs.
+It does not own the host plan (`deploy.planner`), the Nginx `allow`/`deny` layer or the service bind addresses, although all three share `[network].lan_allowlist` and the same private addresses.
+
+The old deploy-wide UFW path (`deploy/lib/firewallConfigurator.ts`, `ufw --force enable`, OS-aware install) is removed. The Rust engine writes one `table inet pgctl` and loads it atomically with `nft -f`. One legacy remnant remains: the Redis storage plan still emits a best-effort `ufw allow` for its sources, in addition to the nftables rule.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-Every host gets a default-deny inbound policy. Only role-specific ports are opened, and private services are restricted to the private IPs that need them:
+Every host gets a default-deny inbound policy. Only role-specific ports are opened, and private services are restricted to the private addresses that need them:
 
-- database only from core (and replicas/backup);
-- core only from the three edge tiers;
-- admin only from the LAN;
+- database only from core, backup and peers;
+- core only from the three edge tiers (and from the Sandbox host when it is separate);
+- admin only from the LAN allowlist, with its backend reachable only from local Nginx;
 - merchant/checkout public ports open, backends loopback-only;
-- storage services only from core, backup and peer storage nodes;
-- backup daemon only from core and, for WAL ingest (`PUT /v1/wal`), the PostgreSQL primary and dedicated audit hosts.
+- Redis and audit/log only from core and backup;
+- the backup daemon only from core/edges (and database hosts for WAL ingest over the same listener);
+- object storage only from core and backup.
 
-If several roles share a host, the rules are the union of the role rules. The SSH rule is always emitted first and `ufw --force enable` is last, so a failed rule cannot lock the operator out.
+If several roles share a host, the rules are the union. The SSH rule is always present before anything is enforced, and the apply path schedules a 60 s revert so a mistake cannot lock the operator out.
 
 ## 3. As-built architecture
 
-### 3.1 Base policy
+### 3.1 Base ruleset
 
-`baseUfwCommands()` emits, in order:
+`render_ruleset` emits, per host:
 
 ```text
-ufw default deny incoming
-ufw default allow outgoing
-ufw default deny routed
+# pgctl-managed by pgctl, do not edit
+table inet pgctl {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    ip protocol icmp accept
+    ip6 nexthdr ipv6-icmp accept
+    <role rules>
+  }
+  chain forward { type filter hook forward priority filter; policy drop; }
+  chain output  { type filter hook output  priority filter; policy accept; }
+}
 ```
 
-Every rule is `tcp`. No UDP rule is generated. The base policy is applied before role rules.
+Every rule carries the `pgctl-managed` comment. `verify` uses that marker to prove the live table is ours, and `parse_rule_ports` extracts every `tcp|udp dport` for comparison. The table name `pgctl` is fixed; a stale table from another tool is not touched.
 
-### 3.2 Rule model
+### 3.2 Rule model and merging
 
-`FirewallRulePlan` has:
+`FirewallRule { port, proto: Tcp|Udp, from: Vec<Cidr>, comment }`. `from` empty means any source (a deliberate public vhost); otherwise one `ip saddr { ... }` and/or `ip6 saddr { ... }` line per family.
 
-- `port`;
-- `proto: "tcp"`;
-- optional `fromCidrs`;
-- a human-readable comment.
+`normalize()` merges rules by `(port, proto)`:
 
-`ufwCommandsForRule()`:
+- if either side is unrestricted, the merged rule is unrestricted;
+- otherwise the CIDR lists are unioned, sorted and de-duplicated;
+- comments are concatenated with `; `.
 
-- if `fromCidrs` is absent or empty: `ufw allow <port>/tcp comment <comment>`;
-- otherwise one command per CIDR: `ufw allow from <cidr> to any port <port> proto tcp comment <comment>`.
-
-CIDRs are not coalesced or deduplicated at command generation; the planner's union deduplicates source lists.
+The merge is per host, so one public role can widen a shared port for every role on that host. Port collisions across families are rejected by configuration validation before the plan is built.
 
 ### 3.3 Role matrix
 
-`buildComputeFirewall()`:
+`plan_firewall` renders one `FirewallPlan` per host:
 
 | Role | Opened ports | Sources |
 | :--- | :--- | :--- |
-| `db` (legacy) | SSH, `DB_PORT` | DB port only from every core private IP. |
-| `core` | SSH, core service port | Core port only from every admin/merchant/checkout private IP (node arrays or legacy). |
-| `admin` | SSH, `ADMIN_NGINX_LAN_PORT` | Admin vhost only from `LAN_ALLOWED_CIDRS`. Backend `ADMIN_BACK_PORT` is not opened; it binds loopback. |
-| `merchant` | SSH, `MERCHANT_HTTP_PORT`, `MERCHANT_HTTPS_PORT` when SSL, `MERCHANT_LAN_PORT` when > 0 | HTTP/HTTPS unrestricted; LAN port from `LAN_ALLOWED_CIDRS`. Backend port is not opened. |
-| `checkout` | SSH, `CHECKOUT_HTTP_PORT`, `CHECKOUT_HTTPS_PORT` when SSL, `CHECKOUT_LAN_PORT` when > 0 | HTTP/HTTPS unrestricted; LAN port from `LAN_ALLOWED_CIDRS`. Backend port is not opened. |
-| `fake-rails` | SSH, `FAKE_RAILS_NGINX_PORT` | From `FAKE_RAILS_ALLOWED_CIDRS`, every core private IP, and the legacy `CHECKOUT_PRIVATE_IP` when set. |
+| `core` | core port, Sandbox port when `[sandbox].enabled` | every admin/merchant/checkout private address |
+| `admin` | backend port; Nginx LAN port | backend: loopback only; Nginx: `lan_allowlist` |
+| `merchant` | backend port; public 80 and HTTPS port when `public_host` is set | backend: loopback; public: any (warning) |
+| `checkout` | backend port; public 80 and HTTPS port when `public_host` is set | backend: loopback; public: any (warning) |
+| `fake-rails` | backend port; tester portal port | backend: loopback; portal: `lan_allowlist` |
+| `db`, `pg-primary`, `pg-replica` | PostgreSQL port | core, backup, other replicas and loopback |
+| `pgbouncer` | PgBouncer port | core |
+| `redis` | Redis port | core and backup |
+| `audit-db`, `log-db` | PostgreSQL port | core and backup |
+| `backup` | daemon port | core and edge hosts |
+| `object-storage` | vault port | core and backup |
 
-`buildStorageFirewall()`:
+SSH (the host's `ssh_port`) is part of the rendered ruleset before it is loaded and is restricted to `[network].lan_allowlist`; an empty allowlist produces a warning and an unrestricted SSH rule (the engine refuses to guess). Merchant/checkout public ports produce a warning naming the host because they are intentionally open to the world.
 
-| Role | Opened ports | Sources |
-| :--- | :--- | :--- |
-| `pg-primary` | SSH, PostgreSQL port, PgBouncer port when enabled | PostgreSQL from replicas + backup + core (core omitted when PgBouncer is enabled); PgBouncer from core. |
-| `pg-replica` | SSH, PostgreSQL port, PgBouncer port when enabled | PostgreSQL from the other PostgreSQL nodes + backup + core (core omitted when PgBouncer is enabled); PgBouncer from core. |
-| `pgbouncer` | PgBouncer port | Core only. |
-| `redis` | SSH, Redis port | Core + backup. |
-| `audit-db` | SSH, PostgreSQL port | Core + backup. |
-| `log-db` | SSH, PostgreSQL port | Core + backup. |
-| `backup` | SSH, `BACKUP_DAEMON_PORT` | Core only. |
+Hosts with no role still get the base ruleset and the SSH rule; `plan_firewall` never returns an empty plan for a configured host.
 
-The `core` rule does not include Fake Rails or backup IPs: the core initiates backup calls and Fake Rails calls outbound, so neither needs inbound access to core.
+### 3.4 Apply with a lock-out guard
 
-The Fake Rails rule uses `allCorePrivateIps(config)` but only `CHECKOUT_PRIVATE_IP`, not the checkout node-array IPs. On a multi-node checkout tier, additional checkout nodes may not be able to reach Fake Rails unless they are also in `FAKE_RAILS_ALLOWED_CIDRS`.
+`pgctl firewall apply --file pgctl.toml [--execute]`:
 
-### 3.4 Co-located hosts and union
+1. Renders every host's complete ruleset (pure). Without `--execute` it prints the per-host rule counts and warnings and makes no connection.
+2. Resolves the host keys from `--known-hosts` (default `~/.config/pgctl/known_hosts`) and the sudo password from the `--sudo-password-env` variable (default `PGCTL_SUDO_PASSWORD`; never argv).
+3. Requires `nft` on the host; a missing binary fails closed before anything is changed.
+4. Writes the ruleset under `/etc/pgctl`, schedules the transient `pgctl-firewall-revert` unit (60 s) that restores the previous table or deletes `table inet pgctl`, then loads the new table with `nft -f`.
+5. Cancels the revert only after the new ruleset is verified, so a lost connection or a syntax error restores the previous state.
 
-`HostPlan.firewall` starts as the first target's rules and is merged with each additional role's rules by `mergeFirewall()`:
+`--execute` is refused when a host has no pinned key, and every host is processed under a per-host lock so two operators cannot apply at once. `pgctl firewall verify` re-reads `nft list table inet pgctl` and fails (exit 1) when a planned port is missing, an extra managed port is present or the marker is absent.
 
-- same port/proto: union the CIDR lists;
-- if either rule is unrestricted, remove the source restriction so the broader access wins;
-- concatenate comments with `; `.
+### 3.5 Relationship to Nginx and mTLS
 
-Examples:
+The firewall is the outer ring only:
 
-- core + admin on one host: core port restricted to all edge IPs, admin LAN port restricted to the LAN, both SSH rules collapse to one port;
-- merchant + checkout on one host: public HTTP/HTTPS likely produce one unrestricted rule per port after merging; both LAN ports are separate;
-- PostgreSQL primary + audit + log on one host: all three may share port 5432 because they are in the same PostgreSQL family (this is checked by config validation, not by the merge).
-
-The union can widen access. A role that opens a port publicly (merchant/checkout HTTP/HTTPS) makes that port public for the entire host, including any co-located role. Port collisions are rejected before planning when they cross families.
-
-### 3.5 Application
-
-`applyFirewall()`:
-
-1. Builds the complete command list.
-2. Requires an SSH rule whose port equals `host.ssh.port`; otherwise it refuses to enable UFW.
-3. In dry-run, logs every `ufw` command through the runner and returns.
-4. Checks whether `ufw` exists.
-5. If absent, detects the OS (`deploy/lib/osDetector.ts`) and installs `ufw` with `apt-get` or `pacman`.
-6. Re-checks; if still absent, logs a warning and skips firewall application.
-7. Runs every command with sudo in order, with `ufw --force enable` last.
-8. `deploy.ts` reads back `ufw status verbose` and prints the first 12 lines.
-
-The installer supports Debian/Ubuntu-family and Arch-family hosts. Unknown OSes get no automatic install.
-
-### 3.6 When rules are applied
-
-`deploy.ts` applies the firewall only when:
-
-- `--fresh` or `DEPLOY_MODE=fresh`, or
-- `--enforce-firewall`.
-
-`--update` alone skips bootstrap and firewall changes. `--dry-run` prints commands without executing them.
+- Nginx adds its own `allow`/`deny` for the admin LAN vhost and the Fake Rails tester portal from the same `lan_allowlist`/`allowed_cidrs`;
+- mTLS and the core's authority checks are independent inner controls;
+- the backend ports (4101/4102/4103, core 4000, Fake Rails 4104) bind the private address or loopback and are never publicly reachable through the firewall, even when Nginx fronts them.
 
 ## 4. Contracts and invariants
 
-- Default inbound is deny.
-- The SSH port is always allowed before UFW is enabled; enabling without an SSH rule is refused.
-- Only TCP rules are generated.
-- Private services are source-restricted by private IPs or LAN CIDRs.
-- Backend ports (`4101`, `4102`, `4103`, core `4000`) are not publicly opened.
-- An unrestricted rule wins over a restricted rule for the same port on a co-located host.
-- `LAN_ALLOWED_CIDRS` is shared by admin UFW rules, LAN vhost UFW rules and Nginx allow rules.
-- The firewall is the outer network ring; mTLS and core authorization are independent inner controls.
-- `--update` is not a firewall reconciliation mode; use `--enforce-firewall`.
+- Default-deny inbound and forward, allow output.
+- Loopback, established/related and ICMP essentials are always admitted.
+- SSH is always present before the table is loaded; an empty management allowlist is a loud warning, not a silent lock-out.
+- Private services are source-restricted to the private addresses that need them.
+- Backend ports are reachable only from local Nginx (loopback), never from the LAN.
+- An unrestricted rule wins over a restricted one for the same port on a co-located host.
+- The ruleset is replaced atomically and reverts after 60 s unless verified.
+- `firewall apply` never changes a host without `--execute`.
+- No secret (sudo password) appears in argv or output.
 
 ## 5. Data / API / config / deployment surface
+
+### Commands
+
+| Command | Effect |
+| :--- | :--- |
+| `pgctl firewall plan --file <toml> [--out <file>] [--json]` | Render every host's ruleset; no connection. |
+| `pgctl firewall apply --file <toml> [--execute] [--known-hosts] [--state-dir] [--sudo-password-env] [--timeout-seconds]` | Dry-run by default; `--execute` loads with the 60 s revert guard. |
+| `pgctl firewall verify --file <toml>` | Re-read the live table and compare ports/marker; exit 1 on drift. |
 
 ### Inputs
 
 | Key | Meaning |
 | :--- | :--- |
-| `LAN_ALLOWED_CIDRS` | Admin and LAN vhost sources. |
-| `FAKE_RAILS_ALLOWED_CIDRS` | Additional Fake Rails sources. |
-| `CORE_NODES` / `CORE_PRIVATE_IP` | Core sources and core host identity. |
-| `ADMIN_NODES` / `MERCHANT_NODES` / `CHECKOUT_NODES` and legacy private IPs | Edge sources for core. |
-| `PG_PRIMARY_NODE`, `PG_REPLICA_NODES`, `PGBOUNCER_ENABLED`, `BACKUP_NODE` | Storage rule sources. |
-| `REDIS_NODES`, `AUDIT_DB_NODE`, `LOG_DB_NODE` | Storage rule sources. |
-| `BACKUP_DAEMON_PORT` | Backup control-plane port. |
-| `FAKE_RAILS_NGINX_PORT` | Fake Rails ingress port. |
-| `*_HTTP_PORT`, `*_HTTPS_PORT`, `*_LAN_PORT`, `ADMIN_NGINX_LAN_PORT` | Public and LAN listeners. |
+| `[network].lan_allowlist` | SSH, admin Nginx and Fake Rails portal sources. |
+| `[[hosts]].private_ip` / `ssh_port` | Sources and the SSH rule. |
+| `services.core.port` / `sandbox_port` | Core listeners. |
+| `services.edges.*.port` / `.nginx_port` / `.public_host` | Edge backends and public vhosts. |
+| `services.fake_rails.port` / `nginx_port` | Fake Rails listeners. |
+| `database.port` / `pgbouncer_port` | PostgreSQL and pooler. |
+| `redis.port`, `services.backup.port`, `services.object_storage.port` | Storage/daemon listeners. |
+| `[sandbox].enabled` | Adds the Sandbox core rule. |
 
 ### Generated artifacts
 
-- `HostPlan.firewall`: abstract rules used by the deployment audit and the renderer.
-- UFW commands in `deploy/lib/firewallConfigurator.ts`.
-- `ufw status verbose` readback in the deployment log.
+- `FirewallPlan` per host (`host`, `address`, `rules`, `ruleset`, `warnings`).
+- `/etc/pgctl/firewall.nft`, `/etc/pgctl/firewall.previous.nft` and `/etc/pgctl/firewall-revert.sh` on the target host.
+- `pgctl-firewall-revert` transient unit on the target host.
 
 ## 6. Operational usage
 
 ```bash
-# Re-apply the plan after changing private IPs or ports
-./deploy/deploy.sh --update --enforce-firewall
+# Inspect, then apply one host set
+pgctl firewall plan --file pgctl.toml
+sudo -E env PGCTL_SUDO_PASSWORD=... pgctl firewall apply --file pgctl.toml --execute
 
-# Preview without executing
-./deploy/deploy.sh --dry-run
+# Prove the live table matches the rendered one
+pgctl firewall verify --file pgctl.toml
 
-# Inspect a host
-ssh <host> 'sudo ufw status verbose'
+# Inspect a host directly
+ssh <host> 'sudo nft list table inet pgctl'
 ```
 
-If a host becomes unreachable after a firewall change, use the provider console. The SSH rule should prevent lockout, but a wrong `*_SSH_PORT`, an external security group, or a missing route can still block access.
+If a host becomes unreachable after an apply, wait 60 s: the revert unit restores the previous table. Use the provider console if the host is still unreachable; a wrong `ssh_port`, an external security group or a missing route can still block access regardless of the ruleset.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Default-deny inbound, allow outgoing, deny routed.
-- Role-specific source restrictions for compute and storage.
+- Default-deny inbound/forward with loopback, established and ICMP essentials.
+- Per-role source restrictions for compute, storage and daemons.
 - Co-located union with unrestricted-rule precedence.
-- SSH-rule prerequisite before enabling UFW.
-- OS-aware UFW installation.
-- Enable-last ordering.
-- Dry-run command logging.
-- Post-apply status readback.
+- SSH coverage before the table is loaded and an empty-allowlist warning.
+- Atomic `nft -f` apply with a 60 s auto-revert and post-apply verification.
+- Deterministic rendering and a machine-readable plan.
+- Marker-based drift detection.
 
 ### Partial
 
-- Application is best-effort: no firewall is installed if the package manager is unknown or installation fails.
-- Rules are not reconciled or diffed against a previously applied set; a stale rule from an older plan remains.
-- The readback is printed, not parsed as a gate.
+- Only TCP service rules; UDP is not modelled.
+- The public HTTP port is hardcoded to 80 rather than `http_port`.
+- Live apply/verify is covered by unit tests and local runs, not CI.
 
 ### Missing / deferred
 
-- UDP policy.
-- IPv6-specific rules.
-- Automatic removal of obsolete rules.
-- A per-host firewall diff or rollback.
-- An explicit Fake Rails allowlist union for every checkout node.
+- Automatic removal of rules outside `table inet pgctl`.
+- A per-host firewall diff/rollback beyond the 60 s guard.
+- Provider-level security-group reconciliation.
 
-### Known bugs / risks
+### Known risks
 
 - A broad rule from one co-located role widens the same port for every role on that host.
-- Fake Rails may reject checkout traffic from additional `CHECKOUT_NODES` private IPs because only the legacy `CHECKOUT_PRIVATE_IP` is unioned.
-- The isolated `pgbouncer` rule set contains no SSH rule. In the current plan PgBouncer is emitted on a PostgreSQL host, which supplies SSH; a future standalone PgBouncer plan would be refused by `applyFirewall()`.
-- The firewall does not protect against a compromised host on an allowed source CIDR; mTLS and core authorization are still required.
-- `--update` does not enforce the current policy, which can leave an old, wider rule in place.
+- An over-broad `lan_allowlist` opens SSH, admin and Fake Rails together.
+- A host whose SSH port is not the one in `[[hosts]]` can still be locked out although the ruleset contains an SSH rule.
+- `apply` without `verify` leaves the timer to expire; an operator who disconnects immediately gets the old table back.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/hostPlanner.test.ts test/hostPlannerScale.test.ts test/exhaustive-deploy-matrix.test.ts test/fakeRails.test.ts
+cd backend-rs
+cargo test -p pg-deploy-plan firewall
+cargo test -p pgctl --lib firewall
 ```
 
-Covered:
-
-- single-host union includes core, admin and public ports;
-- database port sources are restricted to core;
-- core port sources are the three edge private IPs;
-- merchant public HTTP/HTTPS plus LAN port rules;
-- LAN listeners can be HTTP;
-- Fake Rails sources and ports;
-- exhaustive matrix rule generation.
-
-Not covered:
-
-- a real `ufw` apply on a remote host;
-- rule persistence across reboot;
-- removal of stale rules;
-- provider-level firewall interaction.
+Covered: base ruleset on every host, SSH allowlist restriction and the empty-allowlist warning, per-role sources, public vhost openness and warnings, deterministic de-duplication (`db`+`pg-primary` on one host produces one 5432 rule), and `parse_rule_ports` round-tripping a listing. Not covered: a real nftables apply, rule persistence across reboot, or provider firewalls.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall matrix.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6, step 4.
-- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.3, reverse proxy exposure.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 5-6.
+- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.3.
+- `design/14-rust-port/07_deploy_engine_v2.md`.
 
 ### Code paths
 
-- `deploy/lib/firewallConfigurator.ts`: command building and apply.
-- `deploy/lib/hostPlanner.ts`: role rules and union.
-- `deploy/lib/osDetector.ts`: package-manager detection.
-- `deploy/lib/sshRunner.ts`: sudo command execution.
-- `deploy/deploy.ts`: when the firewall runs and the status readback.
+- `backend-rs/crates/pg-deploy-plan/src/firewall.rs`: rule model, renderer, merge, parser.
+- `backend-rs/bins/pgctl/src/commands_firewall.rs`: plan/apply/verify, revert unit.
+- `backend-rs/bins/pgctl/src/provision_exec.rs`: SSH, sudo, host lock.
+- `backend-rs/crates/pg-deploy-config/src/validate.rs`: collision and CIDR rules.
 
 ### Generated appendices
 
@@ -273,13 +250,5 @@ Not covered:
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## Security hardening (2026-11-05)
-
-The Fake Rails nginx vhost now also applies `allow`/`deny` rules from `FAKE_RAILS_ALLOWED_CIDRS` (the application-level check compares `socket.remoteAddress`, not `X-Forwarded-For`). All six nginx templates set `server_tokens off` and `limit_req` with `limit_req_status 429`. UFW rules are unchanged.
-
-
-## Object storage
-
-TCP 4095 is opened only to core and backup private IPs. The deploy health step probes `/v1/health` over mTLS from every core and backup host.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust nftables engine (`pgctl firewall`); UFW and the OS-aware installer are retired.

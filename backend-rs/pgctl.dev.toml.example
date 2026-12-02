@@ -20,6 +20,15 @@ roles = ["core", "admin", "merchant", "checkout", "fake-rails", "object-storage"
 enabled = true
 impl = "rs"
 kms_master_key = "secret:KMS_MASTER_KEY"
+# kms_keys_json = "secret:KMS_KEYS_JSON"
+session_signing_v2_enabled = false
+# session_signing_ed25519_seed = "secret:SESSION_SIGNING_ED25519_SEED"
+# session_signing_key_id = "key-2026-q4"
+# session_refresh_tokens_enabled = true   # absent follows session_signing_v2_enabled
+session_refresh_ttl_seconds = 2592000
+vault_v2_write_enabled = false
+# vault_v2_active_versions = { "pii-enc" = 2 }
+vault_v2_bound_aad_enabled = false
 storage_shard_count = 16
 kyb_scanner_mode = "eicar"
 is_test_server = true

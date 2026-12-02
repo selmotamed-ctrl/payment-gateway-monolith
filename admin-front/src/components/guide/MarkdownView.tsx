@@ -1,13 +1,14 @@
 import MarkdownIt, { type MarkdownIt as MarkdownItType } from "markdown-it";
-import { computed, onMounted, ref, type PropType, type VNodeChild } from "vue";
+import { computed, onMounted, ref, watch, type PropType, type VNodeChild } from "vue";
 import { defineComponent } from "@/utils/dc";
 import { useRouter } from "vue-router";
 import {
-    loadArticles,
     loadBooks,
     loadCards,
     loadGlossary,
+    loadGuideArticleSet,
     loadPlaybook,
+    localizeBooks,
     type Article,
     type Book,
     type Card,
@@ -26,6 +27,7 @@ import {
     shortTitle,
     type CollectedRef,
 } from "./markdownRefs";
+import { useGuideLocale } from "./widgets/useGuideLocale";
 
 const CALLOUT_TYPES = new Set([
     "note",
@@ -49,6 +51,17 @@ const CALLOUT_LABELS: Record<string, string> = {
     summary: "In plain words",
     refs: "Where to go next",
 };
+const CALLOUT_LABELS_AR: Record<string, string> = {
+    note: "ملاحظة",
+    tip: "تلميح",
+    warning: "تحذير",
+    danger: "خطر",
+    example: "مثال",
+    do: "افعل",
+    dont: "لا تفعل",
+    summary: "بكلمات بسيطة",
+    refs: "إلى أين تذهب بعد ذلك",
+};
 const CALLOUT_ICONS: Record<string, string> = {
     note: "ℹ",
     tip: "★",
@@ -65,6 +78,32 @@ const KIND_BADGES: Record<string, string> = {
     c: "Screen",
     s: "Playbook",
     g: "Term",
+};
+const KIND_BADGES_AR: Record<string, string> = {
+    a: "دليل",
+    c: "شاشة",
+    s: "موقف",
+    g: "مصطلح",
+};
+
+interface RenderLabels {
+    callouts: Record<string, string>;
+    refsTray: string;
+    refsTrayAria: string;
+    kindBadges: Record<string, string>;
+}
+
+const ENGLISH_LABELS: RenderLabels = {
+    callouts: CALLOUT_LABELS,
+    refsTray: "Related",
+    refsTrayAria: "Related guides and screens",
+    kindBadges: KIND_BADGES,
+};
+const ARABIC_LABELS: RenderLabels = {
+    callouts: CALLOUT_LABELS_AR,
+    refsTray: "ذات صلة",
+    refsTrayAria: "أدلة وشاشات ذات صلة",
+    kindBadges: KIND_BADGES_AR,
 };
 
 const WIDGET_IDS = new Set([
@@ -107,6 +146,7 @@ interface RenderEnvironment {
     disableGlossaryLinks: boolean;
     glossaryPageSlug?: string;
     articleId?: string;
+    labels: RenderLabels;
 }
 
 const normalizeKey = (value: string): string => value.trim().toLocaleLowerCase();
@@ -149,7 +189,7 @@ const renderRefTrayHtml = (
         .map((ref) => {
             const link = env.resolveLink(ref.kind, ref.id, ref.label);
             const label = ref.label || shortTitle(link.title || link.label);
-            const badge = KIND_BADGES[ref.kind] ?? "Link";
+            const badge = env.labels.kindBadges[ref.kind] ?? "Link";
             return `<a href="${escapeAttribute(link.href)}" class="guide-ref-pill guide-ref-pill--${escapeAttribute(
                 ref.kind,
             )}" data-guide-link="true" data-ref-kind="${escapeAttribute(
@@ -164,7 +204,11 @@ const renderRefTrayHtml = (
         })
         .join("");
 
-    return `<aside class="guide-section-refs" aria-label="Related guides and screens"><span class="guide-section-refs__title">Related</span><div class="guide-section-refs__list">${pills}</div></aside>`;
+    return `<aside class="guide-section-refs" aria-label="${escapeAttribute(
+        env.labels.refsTrayAria,
+    )}"><span class="guide-section-refs__title">${escapeHtml(
+        env.labels.refsTray,
+    )}</span><div class="guide-section-refs__list">${pills}</div></aside>`;
 };
 
 const createMarkdown = (): MarkdownItType => {    const md = new MarkdownIt({
@@ -412,7 +456,7 @@ const renderSegments = (
                 html: `<aside class="callout callout-${type}" role="note"><div class="callout__header"><span class="callout__icon" aria-hidden="true">${
                     CALLOUT_ICONS[type] ?? ""
                 }</span><span class="callout__label">${escapeHtml(
-                    CALLOUT_LABELS[type] ?? type,
+                    env.labels.callouts[type] ?? type,
                 )}</span>${title ? `<span class="callout__title">${escapeHtml(title)}</span>` : ""}</div><div class="callout__body">${innerHtml}</div></aside>`,
             });
             continue;
@@ -449,6 +493,7 @@ export const MarkdownView = defineComponent({
     },
     setup(props) {
         const router = useRouter();
+        const { L, isArabic } = useGuideLocale();
         const terms = ref<Term[]>([]);
         const articles = ref<Article[]>([]);
         const books = ref<Book[]>([]);
@@ -460,6 +505,10 @@ export const MarkdownView = defineComponent({
         const previewAnchor = ref<DOMRect | null>(null);
 
         const md = createMarkdown();
+
+        const labels = computed<RenderLabels>(() =>
+            isArabic.value ? ARABIC_LABELS : ENGLISH_LABELS,
+        );
 
         const termsBySlug = computed(() => new Map(terms.value.map((term) => [term.slug, term])));
 
@@ -506,20 +555,32 @@ export const MarkdownView = defineComponent({
             };
         });
 
-        onMounted(async () => {
-            const [loadedTerms, loadedArticles, loadedBooks, loadedCards, loadedSituations] =
+        const loadReferences = async () => {
+            const [loadedTerms, articleSet, loadedBooks, loadedCards, loadedSituations] =
                 await Promise.all([
                     loadGlossary().catch(() => []),
-                    loadArticles("en").catch(() => []),
+                    loadGuideArticleSet(isArabic.value).catch(() => ({
+                        articles: [],
+                        english: [],
+                        arabicActive: false,
+                        translatedIds: new Set<string>(),
+                    })),
                     loadBooks().catch(() => []),
                     loadCards().catch(() => []),
                     loadPlaybook().catch(() => []),
                 ]);
             terms.value = loadedTerms;
-            articles.value = loadedArticles;
-            books.value = loadedBooks;
+            articles.value = articleSet.articles;
+            books.value = localizeBooks(loadedBooks, isArabic.value);
             cards.value = loadedCards;
             situations.value = loadedSituations;
+        };
+
+        onMounted(() => {
+            void loadReferences();
+        });
+        watch(isArabic, () => {
+            void loadReferences();
         });
 
         const segments = computed(() => {
@@ -538,6 +599,7 @@ export const MarkdownView = defineComponent({
                 disableGlossaryLinks: props.disableGlossaryLinks,
                 glossaryPageSlug: props.glossaryPageSlug || undefined,
                 articleId: props.articleId || undefined,
+                labels: labels.value,
             };
             return renderSegments(md, props.source, env);
         });
@@ -550,10 +612,10 @@ export const MarkdownView = defineComponent({
                 selectedTerm.value = null;
                 selectedPreview.value = {
                     kindLabel: book
-                        ? `Book ${book.id} · ${book.title}`
-                        : `Book ${article.book}`,
+                        ? `${L("Book", "الكتاب")} ${book.id} · ${book.title}`
+                        : `${L("Book", "الكتاب")} ${article.book}`,
                     title: article.title,
-                    subtitle: `${article.minutes} min read`,
+                    subtitle: `${article.minutes} ${L("min read", "دقيقة قراءة")}`,
                     body: firstProseParagraph(article.plainText || article.body),
                     href,
                 };
@@ -564,9 +626,9 @@ export const MarkdownView = defineComponent({
                 if (!card) return false;
                 selectedTerm.value = null;
                 selectedPreview.value = {
-                    kindLabel: `Screen card · ${card.screen}`,
+                    kindLabel: `${L("Screen card", "بطاقة شاشة")} · ${card.screen}`,
                     title: card.title,
-                    subtitle: `${card.risk} risk${card.irreversible ? " · irreversible" : ""}`,
+                    subtitle: `${card.risk} ${L("risk", "خطورة")}${card.irreversible ? ` · ${L("irreversible", "غير قابل للتراجع")}` : ""}`,
                     body: firstProseParagraph(card.body),
                     href,
                 };
@@ -577,11 +639,9 @@ export const MarkdownView = defineComponent({
                 if (!situation) return false;
                 selectedTerm.value = null;
                 selectedPreview.value = {
-                    kindLabel: "Incident playbook",
+                    kindLabel: L("Incident playbook", "دليل المواقف"),
                     title: situation.title,
-                    subtitle: `${situation.cases.length} linked case${
-                        situation.cases.length === 1 ? "" : "s"
-                    }`,
+                    subtitle: `${situation.cases.length} ${L("linked cases", "حالة مرتبطة")}`,
                     body: firstProseParagraph(situation.body),
                     href,
                 };

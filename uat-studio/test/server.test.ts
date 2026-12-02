@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import path from "node:path";
 import { createUatServer, type UatServerInstance } from "../server/index.ts";
-import { ALL_STEPS, DATA_LAB_ACTIONS } from "../catalog/index.ts";
+import { ALL_STEPS, DATA_LAB_ACTIONS, EVOLUTION_COVERAGE } from "../catalog/index.ts";
 
 describe("UAT Studio Standalone Server API & SPA Serving", () => {
   let instance: UatServerInstance;
@@ -45,31 +45,48 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
     expect(cssRes.headers.get("content-type")).toContain("text/css");
   });
 
-  test("GET /api/catalog returns complete 16-Act story catalog and starter TS + Rust runs", async () => {
+  test("GET /api/catalog returns the complete 17-Act story catalog, Evolution coverage, and LOCAL + STAGING starter runs", async () => {
     const catRes = await fetch(`${baseUrl}/api/catalog`);
     expect(catRes.status).toBe(200);
     const cat = (await catRes.json()) as {
       acts: unknown[];
-      summary: { totalActs: number; totalSteps: number; totalChecks: number };
+      summary: { totalActs: number; totalSteps: number; totalChecks: number; totalEvolutionFeatures: number };
       dataActions: unknown[];
+      coverage: { evolution: unknown[] };
     };
-    expect(cat.acts.length).toBe(16);
+    expect(cat.acts.length).toBe(17);
+    expect(cat.summary.totalActs).toBe(17);
     expect(cat.summary.totalSteps).toBe(ALL_STEPS.length);
+    expect(cat.summary.totalChecks).toBe(485);
+    expect(cat.summary.totalEvolutionFeatures).toBe(EVOLUTION_COVERAGE.length);
     expect(cat.dataActions.length).toBe(DATA_LAB_ACTIONS.length);
+    expect(cat.coverage.evolution.length).toBe(EVOLUTION_COVERAGE.length);
+
+    const evolutionPayload = cat.coverage.evolution as Array<{ stepIds: string[] }>;
+    expect(evolutionPayload.some((feature) => feature.stepIds.includes("act17-s01"))).toBe(true);
 
     const runsRes = await fetch(`${baseUrl}/api/runs`);
     expect(runsRes.status).toBe(200);
-    const runsBody = (await runsRes.json()) as { runs: Array<{ id: string; stackProfile: string }> };
-    expect(runsBody.runs.some((r) => r.id === "run-ts-default" && r.stackProfile === "TS")).toBe(true);
-    expect(runsBody.runs.some((r) => r.id === "run-rust-default" && r.stackProfile === "RUST")).toBe(true);
+    const runsBody = (await runsRes.json()) as {
+      runs: Array<{ id: string; stackProfile: string }>;
+    };
+    expect(
+      runsBody.runs.some((r) => r.id === "run-local-default" && r.stackProfile === "LOCAL"),
+    ).toBe(true);
+    expect(
+      runsBody.runs.some((r) => r.id === "run-staging-default" && r.stackProfile === "STAGING"),
+    ).toBe(true);
   });
 
-  test("persists step verdicts, granular sub-checks, bulk toggles, defects, and TS-vs-Rust parity diff", async () => {
+  test("persists step verdicts, granular sub-checks, bulk toggles, defects, and LOCAL-vs-STAGING comparison", async () => {
     const firstStep = ALL_STEPS[0]!;
-    const deferredStep = ALL_STEPS.find((s) => s.rustParity.status === "RUST_501_DEFERRED")!;
+    // Pick an EXACT step so a PASSED → FAILED change is classified as a regression
+    // rather than a known-deviation difference.
+    const regressionStep = ALL_STEPS.find((s) => s.rustParity.status === "EXACT")!;
+    expect(regressionStep.id).not.toBe(firstStep.id);
 
-    // Update TS run: both steps PASSED
-    const putTs1 = await fetch(`${baseUrl}/api/runs/run-ts-default/steps/${firstStep.id}`, {
+    // LOCAL baseline: the first step and one EXACT step PASSED.
+    const putLocal1 = await fetch(`${baseUrl}/api/runs/run-local-default/steps/${firstStep.id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -79,35 +96,38 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
         durationMinutes: 12,
       }),
     });
-    expect(putTs1.status).toBe(200);
+    expect(putLocal1.status).toBe(200);
 
-    const bulkRes = await fetch(`${baseUrl}/api/runs/run-ts-default/steps/${firstStep.id}/checks/bulk`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ checked: true }),
-    });
+    const bulkRes = await fetch(
+      `${baseUrl}/api/runs/run-local-default/steps/${firstStep.id}/checks/bulk`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ checked: true }),
+      },
+    );
     expect(bulkRes.status).toBe(200);
 
-    await fetch(`${baseUrl}/api/runs/run-ts-default/steps/${deferredStep.id}`, {
+    await fetch(`${baseUrl}/api/runs/run-local-default/steps/${regressionStep.id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ verdict: "PASSED" }),
     });
 
-    // Update Rust run: firstStep PASSED, deferredStep RUST_501_EXPECTED
-    await fetch(`${baseUrl}/api/runs/run-rust-default/steps/${firstStep.id}`, {
+    // STAGING candidate: same first step PASSED, EXACT step FAILED.
+    await fetch(`${baseUrl}/api/runs/run-staging-default/steps/${firstStep.id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ verdict: "PASSED" }),
     });
-    await fetch(`${baseUrl}/api/runs/run-rust-default/steps/${deferredStep.id}`, {
+    await fetch(`${baseUrl}/api/runs/run-staging-default/steps/${regressionStep.id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ verdict: "RUST_501_EXPECTED", observedStatus: "501 NOT_IMPLEMENTED_ROUTE" }),
+      body: JSON.stringify({ verdict: "FAILED", observedStatus: "500 SERVER_ERROR" }),
     });
 
-    // Create a defect with formula-injection payload to test CSV escaping
-    const defRes = await fetch(`${baseUrl}/api/runs/run-ts-default/defects`, {
+    // Create a defect with a formula-injection payload to test CSV escaping.
+    const defRes = await fetch(`${baseUrl}/api/runs/run-local-default/defects`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -120,37 +140,39 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
     });
     expect(defRes.status).toBe(201);
 
-    // Compare TS vs Rust parity
-    const cmpRes = await fetch(`${baseUrl}/api/compare?runA=run-ts-default&runB=run-rust-default`);
+    // Compare the LOCAL baseline against the STAGING candidate.
+    const cmpRes = await fetch(
+      `${baseUrl}/api/compare?runA=run-local-default&runB=run-staging-default`,
+    );
     expect(cmpRes.status).toBe(200);
     const cmp = (await cmpRes.json()) as {
       comparison: {
-        summaryCounts: { matchPass: number; expectedRust501: number; regressionInB: number };
+        summaryCounts: { matchPass: number; regressionInB: number; expectedRust501: number };
       };
     };
     expect(cmp.comparison.summaryCounts.matchPass).toBeGreaterThanOrEqual(1);
-    expect(cmp.comparison.summaryCounts.expectedRust501).toBeGreaterThanOrEqual(1);
-    expect(cmp.comparison.summaryCounts.regressionInB).toBe(0);
+    expect(cmp.comparison.summaryCounts.regressionInB).toBeGreaterThanOrEqual(1);
+    expect(cmp.comparison.summaryCounts.expectedRust501).toBe(0);
 
-    // Markdown Sign-Off Report
+    // Markdown Sign-Off Report.
     const mdRes = await fetch(
-      `${baseUrl}/api/runs/run-ts-default/export/markdown?compareWith=run-rust-default`,
+      `${baseUrl}/api/runs/run-local-default/export/markdown?compareWith=run-staging-default`,
     );
     expect(mdRes.status).toBe(200);
     const md = await mdRes.text();
     expect(md).toContain("UAT Sign-Off Report");
     expect(md).toContain("Act-by-Act Results");
-    expect(md).toContain("Stack Parity Summary");
+    expect(md).toContain("Run Comparison Summary");
     expect(md).toContain(firstStep.id);
 
-    // CSV Defect Export formula-injection neutralised
-    const csvRes = await fetch(`${baseUrl}/api/runs/run-ts-default/export/defects.csv`);
+    // CSV Defect Export formula-injection neutralised.
+    const csvRes = await fetch(`${baseUrl}/api/runs/run-local-default/export/defects.csv`);
     expect(csvRes.status).toBe(200);
     const csv = await csvRes.text();
     expect(csv).toContain("'=CMD");
 
-    // JSON Backup & Restore Import round-trip
-    const jsonRes = await fetch(`${baseUrl}/api/runs/run-ts-default/export/json`);
+    // JSON Backup & Restore Import round-trip.
+    const jsonRes = await fetch(`${baseUrl}/api/runs/run-local-default/export/json`);
     expect(jsonRes.status).toBe(200);
     const snapshot = await jsonRes.json();
 
@@ -163,8 +185,8 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
   });
 
   test("Data Lab enforces dry-run previews and confirmation phrase guard on destructive resets", async () => {
-    // Dry-run works for destructive action without confirmation phrase
-    const dryRes = await fetch(`${baseUrl}/api/runs/run-ts-default/actions/sbx-reset-global`, {
+    // Dry-run works for destructive action without confirmation phrase.
+    const dryRes = await fetch(`${baseUrl}/api/runs/run-local-default/actions/sbx-reset-global`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ dryRun: true }),
@@ -174,22 +196,28 @@ describe("UAT Studio Standalone Server API & SPA Serving", () => {
     expect(dryBody.ok).toBe(true);
     expect(dryBody.dryRun).toBe(true);
 
-    // Executing destructive action without exact confirmation phrase returns 400 CONFIRMATION_REQUIRED
-    const blockedRes = await fetch(`${baseUrl}/api/runs/run-ts-default/actions/sbx-reset-global`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ dryRun: false, confirmPhrase: "WRONG" }),
-    });
+    // Executing destructive action without exact confirmation phrase returns 400 CONFIRMATION_REQUIRED.
+    const blockedRes = await fetch(
+      `${baseUrl}/api/runs/run-local-default/actions/sbx-reset-global`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ dryRun: false, confirmPhrase: "WRONG" }),
+      },
+    );
     expect(blockedRes.status).toBe(400);
     const blocked = (await blockedRes.json()) as { code: string };
     expect(blocked.code).toBe("CONFIRMATION_REQUIRED");
 
-    // PG scoped reset dry-run explicitly shows append-only protection note
-    const pgDryRes = await fetch(`${baseUrl}/api/runs/run-ts-default/actions/pg-reset-onboarding`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ dryRun: true }),
-    });
+    // PG scoped reset dry-run explicitly shows append-only protection note.
+    const pgDryRes = await fetch(
+      `${baseUrl}/api/runs/run-local-default/actions/pg-reset-onboarding`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ dryRun: true }),
+      },
+    );
     expect(pgDryRes.status).toBe(200);
     const pgDry = (await pgDryRes.json()) as {
       ok: boolean;

@@ -85,7 +85,7 @@ export const LANDING_RAIL_MODES: { mode: LandingRailMode; label: string; icon: s
     { mode: "CARD", label: "Card form", icon: "mdi-credit-card-outline", experience: "card-form" },
 ];
 
-/** Attempt statuses used by the simulator, in order. They are real core-back statuses. */
+/** Attempt statuses used by the simulator, in order. They are real core-rs statuses. */
 export type LandingDemoStatus = "AWAITING_CUSTOMER" | "VERIFYING" | "SUCCEEDED";
 
 export type LandingDemoStep = {
@@ -141,13 +141,13 @@ export const journalImbalance = (lines: LandingJournalLine[]): Decimal =>
 export const nextDemoStep = (index: number): number => (index + 1) % LANDING_DEMO_STEPS.length;
 
 /* -------------------------------------------------------------------------- */
-/* Developer snippet: matches core-back linkCreateSchema (strict)             */
+/* Developer snippet: matches core-rs link_create schema (strict)          */
 /* -------------------------------------------------------------------------- */
 
 export type LandingSnippetLanguage = "curl" | "typescript" | "python";
 
 /**
- * Field names here MUST stay inside core-back `linkCreateSchema` (it is `.strict()`):
+ * Field names here MUST stay inside core-rs `link_create` validation:
  * title (required), amount, currency, applicationId and maxUses are all accepted.
  */
 export const LANDING_SNIPPET_REQUEST_FIELDS = ["title", "amount", "currency", "applicationId", "maxUses"];
@@ -192,7 +192,7 @@ const link = await res.json(); // { key, amount, state, visibleRails }`,
 link = res.json()  # { key, amount, state, visibleRails }`,
 };
 
-/** Shape of the real `201` body returned by core-back for `POST /external/links`. */
+/** Shape of the real `201` body returned by core-rs for `POST /external/links`. */
 export const LANDING_SNIPPET_RESPONSE = `{
   "key": "lnk_…",
   "amount": "250.0000",

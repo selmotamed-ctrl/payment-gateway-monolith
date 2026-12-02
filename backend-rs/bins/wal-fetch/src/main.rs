@@ -2,6 +2,11 @@
 //!
 //! See [`fetch`] for the restore_command contract. This file only parses arguments, maps outcomes
 //! to exit codes and writes diagnostics to stderr.
+//!
+//! This is the **standalone** helper: it reads plaintext WAL from a directory or an `s3://` prefix.
+//! The pg-native encrypted repository (`wal/<target>/<file>.zst.enc`) is replayed by
+//! `backup-daemon-rs wal-fetch <postgres_core|audit_db> %f %p`; the argument lists are not
+//! interchangeable, and the deploy plan sets `WAL_FETCH_BIN` to the daemon binary for that reason.
 
 #![forbid(unsafe_code)]
 
@@ -24,7 +29,7 @@ use fetch::{parse_target, success_line, FetchError, FetchOutcome, Target};
 #[command(
     name = "wal-fetch",
     version,
-    about = "Fetch a WAL segment from the archive (restore_command compatible)"
+    about = "Fetch a plaintext WAL segment from a directory or s3:// archive (restore_command compatible)"
 )]
 struct Cli {
     /// Archive target: a directory, a file:// URL, or s3://bucket/prefix.

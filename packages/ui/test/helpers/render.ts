@@ -28,5 +28,7 @@ export const mount = (component: Component, props: Record<string, any> = {}): Mo
     };
 };
 
-export const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+// jsdom may pause `requestAnimationFrame` for a hidden document; a macrotask tick gives Vapor the
+// same "one frame later" boundary without depending on the rendering loop.
+export const nextFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 export const wait = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));

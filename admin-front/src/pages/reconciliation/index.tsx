@@ -17,12 +17,14 @@ import {TableFilters} from "@pg/ui";
 import {buildFilterQuery, type FilterValues, type TableFilter} from "@pg/ui";
 import type { TableHeader } from "@pg/ui";
 import { api } from "@/state/api";
+import { hasOneOfAuthorities } from "@/state/user";
 import { useOpenQuery } from "@/composables/useOpenQuery";
 import { urlsMap } from "@/constants/urlsMap";
 import { xlsxUIPipeline } from "@/utils/xlsx";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { useSafeguard } from "@/components/guide/useSafeguard";
+import { loadCards } from "@/content/guide";
 import { formatPlainNumber } from "@/utils/money";
 
 import {FormModal} from "@pg/ui";
@@ -76,6 +78,7 @@ const SOURCE_EDIT_CHECKS = [
 type StatementSource = {
     id: string;
     name: string;
+    code?: string | null;
     gatewayId: string;
     gatewayCode: string;
     type: string;
@@ -154,6 +157,18 @@ const badgeTone = (value: string): BadgeTone => {
     return tone === "error" ? "danger" : tone === "primary" ? "info" : tone;
 };
 
+/** The source list also carries the stored metadata in parserConfig before the API projects it. */
+const sourceDisplayName = (source: StatementSource): string => {
+    const stored = source.parserConfig?.name;
+    return typeof stored === "string" && stored.trim() ? stored : source.name;
+};
+
+const sourceCode = (source: StatementSource): string => {
+    const stored = source.parserConfig?.code;
+    if (typeof stored === "string" && stored.trim()) return stored;
+    return source.code || source.gatewayCode;
+};
+
 const formatDateTime = (value: string | null | undefined): string => {
     if (!value) return "—";
     const date = new Date(value);
@@ -192,6 +207,12 @@ const parseCsvPreview = (text: string, delimiter = ","): { columns: string[]; ro
     return { columns, rows };
 };
 
+/** Safeguard cards are optional content: only open the dialog when the card exists. */
+const hasSafeguardCard = async (id: string): Promise<boolean> => {
+    const cards = await loadCards().catch(() => []);
+    return cards.some((card) => card.id === id);
+};
+
 const ReconciliationPage = dc(() => {
     const { t } = useLocale();
     const showChecklists = areChecklistsVisible();
@@ -215,6 +236,24 @@ const ReconciliationPage = dc(() => {
     const uploadCurrency = ref("");
     const uploadAutoPost = ref(true);
     const preview = ref<{ columns: string[]; rows: string[][] } | null>(null);
+    const canWrite = computed(() => hasOneOfAuthorities(["reconciliation:write"]));
+    const gateways = ref<Array<{ id: string; title: string }>>([]);
+    const sourceCreateOpen = ref(false);
+    const sourceCreating = ref(false);
+    const sourceCreateError = ref<string | null>(null);
+    const sourceCreateChecklist = ref<Record<string, boolean>>({});
+    const createSourceForm = ref({
+        name: "",
+        code: "",
+        gatewayId: "",
+        type: "UPLOAD",
+        currency: "LYD",
+        scheduleCron: "",
+        settlementLagDays: "1",
+        dedupeKeyTemplate: "",
+        active: true,
+    });
+    const createParserState = ref<ParserConfigState>(parseParserConfig({}));
 
     const runFilters = ref<FilterValues>({});
     const runPageSize = ref(20);
@@ -239,6 +278,8 @@ const ReconciliationPage = dc(() => {
     const editingSource = ref<StatementSource | null>(null);
     const sourceEditChecklist = ref<Record<string, boolean>>({});
     const sourceForm = ref({
+        name: "",
+        code: "",
         scheduleCron: "",
         settlementLagDays: "0",
         dedupeKeyTemplate: "",
@@ -263,7 +304,7 @@ const ReconciliationPage = dc(() => {
             key: "sourceId",
             label: "Statement source",
             type: "data-autocomplete",
-            options: sources.value.map((source) => ({ title: source.name, value: source.id })),
+            options: sources.value.map((source) => ({ title: sourceDisplayName(source), value: source.id })),
         },
         { key: "from", label: "Created", type: "date", queryFrom: "from", queryTo: "to" },
     ]);
@@ -284,11 +325,29 @@ const ReconciliationPage = dc(() => {
         sources.value = payload.sources ?? payload.rows ?? [];
     };
 
+    const loadGateways = async () => {
+        try {
+            // `/options/gateways` accepts any staff read authority (reconciliation:read), unlike the
+            // full `/gateways` list which requires gateway:read.
+            const response = await api.get(urlsMap.options("gateways"), { params: { limit: 100 } });
+            const payload = response.data?.data ?? response.data ?? {};
+            const list = (payload.items ?? []) as Array<{ value?: string; title?: string }>;
+            gateways.value = list
+                .filter((item) => typeof item.value === "string" && item.value)
+                .map((item) => ({
+                    id: String(item.value),
+                    title: String(item.title ?? item.value ?? ""),
+                }));
+        } catch {
+            gateways.value = [];
+        }
+    };
+
     const load = async () => {
         loading.value = true;
         error.value = null;
         try {
-            await Promise.all([loadSources(), loadSummary()]);
+            await Promise.all([loadSources(), loadSummary(), loadGateways()]);
         } catch (e) {
             error.value = extractApiErrorMessage(e);
         } finally {
@@ -304,20 +363,24 @@ const ReconciliationPage = dc(() => {
         if (!file.value) return;
         const source = sources.value.find((entry) => entry.id === selectedSourceId.value);
         const lowerName = file.value.name.toLowerCase();
-        const fmt = source?.format?.toUpperCase() ?? "";
+        // The list returns `format` from parserConfig; fall back to the parser config itself for older rows.
+        const rawFormat = source?.format ?? source?.parserConfig?.format ?? "";
+        const fmt = String(rawFormat).trim().toUpperCase();
+        const compactFormat = fmt.replace(/[^A-Z0-9]/g, "");
+        const delimiter = String(source?.delimiter ?? source?.parserConfig?.delimiter ?? ",") || ",";
         try {
             const text = await file.value.text();
-            if (fmt.includes("MT940") || lowerName.endsWith(".mt940") || lowerName.endsWith(".sta") || text.trimStart().startsWith(":20:") || text.trimStart().startsWith("{1:")) {
+            if (compactFormat.includes("MT940") || lowerName.endsWith(".mt940") || lowerName.endsWith(".sta") || text.trimStart().startsWith(":20:") || text.trimStart().startsWith("{1:")) {
                 const lines = text.split(/\r?\n/).filter((l) => l.startsWith(":61:")).slice(0, 8);
                 preview.value = { columns: ["MT940 :61: Line"], rows: lines.map((l) => [l]) };
-            } else if (fmt.includes("CAMT053") || lowerName.endsWith(".xml") || text.includes("<BkToCstmrStmt") || text.includes("<Ntry>")) {
+            } else if (compactFormat.includes("CAMT053") || lowerName.endsWith(".xml") || text.includes("<BkToCstmrStmt") || text.includes("<Ntry>")) {
                 const matches = Array.from(text.matchAll(/<Ntry>[\s\S]*?<\/Ntry>/g)).slice(0, 8);
                 preview.value = {
                     columns: ["camt.053 <Ntry> Entry"],
                     rows: matches.map((m) => [m[0].replace(/\s+/g, " ").slice(0, 120)]),
                 };
-            } else if (fmt.includes("CSV") || lowerName.endsWith(".csv")) {
-                preview.value = parseCsvPreview(text, source?.delimiter || ",");
+            } else if (compactFormat.includes("CSV") || lowerName.endsWith(".csv")) {
+                preview.value = parseCsvPreview(text, delimiter);
             }
         } catch {
             preview.value = null;
@@ -490,7 +553,12 @@ const ReconciliationPage = dc(() => {
 
     const openSourceEdit = (source: StatementSource) => {
         editingSource.value = source;
+        const meta = source.parserConfig ?? {};
+        const metaName = typeof meta.name === "string" ? meta.name : "";
+        const metaCode = typeof meta.code === "string" ? meta.code : "";
         sourceForm.value = {
+            name: metaName || source.name,
+            code: source.code ?? metaCode,
             scheduleCron: source.scheduleCron ?? "",
             settlementLagDays: String(source.settlementLagDays),
             dedupeKeyTemplate: source.dedupeKeyTemplate ?? "",
@@ -503,15 +571,123 @@ const ReconciliationPage = dc(() => {
     };
 
     const sourceEditChecklistComplete = computed(() => !showChecklists || SOURCE_EDIT_CHECKS.every((check) => sourceEditChecklist.value[check.key] === true));
+    const sourceCreateChecklistComplete = computed(() => !showChecklists || SOURCE_EDIT_CHECKS.every((check) => sourceCreateChecklist.value[check.key] === true));
+    const sourceCreateSafeguard = useSafeguard("sg-create-statement-source");
+
+    const openSourceCreate = () => {
+        createSourceForm.value = {
+            name: "",
+            code: "",
+            gatewayId: gateways.value[0]?.id ?? "",
+            type: "UPLOAD",
+            currency: "LYD",
+            scheduleCron: "",
+            settlementLagDays: "1",
+            dedupeKeyTemplate: "",
+            active: true,
+        };
+        createParserState.value = parseParserConfig({});
+        sourceCreateError.value = null;
+        sourceCreateChecklist.value = {};
+        sourceCreateOpen.value = true;
+    };
+
+    const createStatementSource = async () => {
+        if (sourceCreating.value) return;
+        const f = createSourceForm.value;
+        if (!f.name.trim()) {
+            sourceCreateError.value = t("Source name is required.");
+            return;
+        }
+        if (f.name.trim().length < 2 || f.name.trim().length > 160) {
+            sourceCreateError.value = t("Source name must be between 2 and 160 characters.");
+            return;
+        }
+        if (!f.gatewayId.trim()) {
+            sourceCreateError.value = t("Gateway is required.");
+            return;
+        }
+        if (f.code.trim() && !/^[A-Za-z0-9_-]{2,64}$/.test(f.code.trim())) {
+            sourceCreateError.value = t("Code must be 2-64 letters, digits, underscores or hyphens.");
+            return;
+        }
+        const lag = Number(f.settlementLagDays);
+        if (!Number.isInteger(lag) || lag < 0 || lag > 365) {
+            sourceCreateError.value = t("Settlement lag must be between 0 and 365 days.");
+            return;
+        }
+        const parserError = firstParserError(createParserState.value.form, t);
+        if (parserError) {
+            sourceCreateError.value = parserError;
+            return;
+        }
+        if (!sourceCreateChecklistComplete.value) {
+            sourceCreateError.value = t("Complete all source checklist items before saving.");
+            return;
+        }
+        // The Guide card may not be deployed yet: keep the inline checklist as the fallback.
+        if (showChecklists && (await hasSafeguardCard("sg-create-statement-source")) && !(await sourceCreateSafeguard.confirm())) {
+            return;
+        }
+        sourceCreating.value = true;
+        sourceCreateError.value = null;
+        try {
+            const name = f.name.trim();
+            const code = f.code.trim();
+            const format = createParserState.value.form.format;
+            const parserConfig = {
+                ...serializeParserConfig(createParserState.value),
+                name,
+                ...(code ? { code } : {}),
+                active: f.active,
+                format,
+            };
+            await api.post(urlsMap.reconciliationSources, {
+                name,
+                ...(code ? { code } : {}),
+                gatewayId: f.gatewayId.trim(),
+                type: f.type,
+                currency: (f.currency.trim() || "LYD").toUpperCase(),
+                active: f.active,
+                settlementLagDays: lag,
+                ...(f.scheduleCron.trim() ? { scheduleCron: f.scheduleCron.trim() } : {}),
+                ...(f.dedupeKeyTemplate.trim() ? { dedupeKeyTemplate: f.dedupeKeyTemplate.trim() } : {}),
+                // `format` travels inside parserConfig, the canonical key the source list and preview read;
+                // the legacy `fileType` field is not sent.
+                parserConfig,
+                checklist: SOURCE_EDIT_CHECKS.filter((check) => sourceCreateChecklist.value[check.key]).map((check) => check.key),
+            });
+            showSnackBar({ type: "success", message: t("Statement source created") });
+            sourceCreateOpen.value = false;
+            await load();
+        } catch (e) {
+            sourceCreateError.value = extractApiErrorMessage(e);
+        } finally {
+            sourceCreating.value = false;
+        }
+    };
 
     const saveSourceEdit = async () => {
         if (!editingSource.value || sourceSaving.value) return;
+        if (!sourceForm.value.name.trim()) {
+            sourceError.value = t("Source name is required.");
+            return;
+        }
+        if (sourceForm.value.name.trim().length < 2 || sourceForm.value.name.trim().length > 160) {
+            sourceError.value = t("Source name must be between 2 and 160 characters.");
+            return;
+        }
+        if (sourceForm.value.code.trim() && !/^[A-Za-z0-9_-]{2,64}$/.test(sourceForm.value.code.trim())) {
+            sourceError.value = t("Code must be 2-64 letters, digits, underscores or hyphens.");
+            return;
+        }
         const parserError = firstParserError(parserState.value.form, t);
         if (parserError) {
             sourceError.value = parserError;
             return;
         }
-        // The API merges parserConfig shallowly, so the complete object is always sent; skip it when nothing changed.
+        // The API merges parserConfig shallowly: send the full parser object only when it changed, and
+        // always include the metadata keys so older rows gain name/code/active/format.
         const parserConfig = serializeParserConfig(parserState.value);
         const parserChanged = !isParserConfigUnchanged(parserState.value, editingSource.value.parserConfig);
         const lag = Number(sourceForm.value.settlementLagDays);
@@ -526,12 +702,23 @@ const ReconciliationPage = dc(() => {
         sourceSaving.value = true;
         sourceError.value = null;
         try {
+            const name = sourceForm.value.name.trim();
+            const code = sourceForm.value.code.trim();
+            const format = parserState.value.form.format;
             await api.patch(urlsMap.reconciliationSourceUpdate(editingSource.value.id), {
                 scheduleCron: sourceForm.value.scheduleCron.trim() || null,
                 settlementLagDays: lag,
                 dedupeKeyTemplate: sourceForm.value.dedupeKeyTemplate.trim() || null,
                 active: sourceForm.value.active,
-                ...(parserChanged ? { parserConfig } : {}),
+                checklist: SOURCE_EDIT_CHECKS.filter((check) => sourceEditChecklist.value[check.key]).map((check) => check.key),
+                // name/code/active/format are stored in parserConfig, the metadata bag the patch contract accepts.
+                parserConfig: {
+                    ...(parserChanged ? parserConfig : {}),
+                    name,
+                    ...(code ? { code } : {}),
+                    active: sourceForm.value.active,
+                    format,
+                },
             });
             showSnackBar({ type: "success", message: t("Statement source updated") });
             sourceEditOpen.value = false;
@@ -651,12 +838,12 @@ const ReconciliationPage = dc(() => {
         {
             key: "name",
             label: "Source",
-            value: (row) => row.name,
+            value: (row) => sourceDisplayName(row),
             Value: ({ row }: { row: StatementSource }) => (
                 <ThemedView style={{ gap: "2px" }}>
-                    <ThemedText style={{ fontSize: "12px", fontWeight: 600 }}>{row.name}</ThemedText>
+                    <ThemedText style={{ fontSize: "12px", fontWeight: 600 }}>{sourceDisplayName(row)}</ThemedText>
                     <ThemedView style={{ flexDirection: "row", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                        <MonoRef value={row.gatewayCode} copyable={false} />
+                        <MonoRef value={sourceCode(row)} copyable={false} truncate={14} />
                         <ThemedText style={{ fontSize: "10px", opacity: 0.55 }}>· {row.type}</ThemedText>
                     </ThemedView>
                 </ThemedView>
@@ -840,7 +1027,7 @@ const ReconciliationPage = dc(() => {
                                     <SectionFields title={t("Statement upload")}>
                                         <FormField label={t("Statement source")} required>
                                             <PgAutocomplete
-                                                items={sources.value.map((source) => ({ title: source.name, value: source.id }))}
+                                                items={sources.value.map((source) => ({ title: sourceDisplayName(source), value: source.id }))}
                                                 modelValue={selectedSourceId.value}
                                                 onUpdate:modelValue={(value: string | null) => {
                                                     selectedSourceId.value = value;
@@ -918,9 +1105,16 @@ const ReconciliationPage = dc(() => {
                         </ThemedView>
 
                         <ThemedView style={{ display: activeMode.value === "sources" ? "flex" : "none", flexDirection: "column", gap: "18px" }}>
-                            <ThemedView style={{ flexDirection: "row", alignItems: "center", gap: "8px" }}>
-                                <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Statement sources")}</ThemedText>
-                                <StatusBadge status="SOURCE_COUNT" label={String(sources.value.length)} toneOverride="neutral" />
+                            <ThemedView style={{ flexDirection: "row", alignItems: "center", gap: "8px", justifyContent: "space-between", flexWrap: "wrap" }}>
+                                <ThemedView style={{ flexDirection: "row", alignItems: "center", gap: "8px" }}>
+                                    <ThemedText type="defaultSemiBold" style={{ fontSize: "16px" }}>{t("Statement sources")}</ThemedText>
+                                    <StatusBadge status="SOURCE_COUNT" label={String(sources.value.length)} toneOverride="neutral" />
+                                </ThemedView>
+                                {canWrite.value && (
+                                    <PgButton size="small" color="primary" prependIcon="mdi-plus" onClick={openSourceCreate}>
+                                        {t("Create statement source")}
+                                    </PgButton>
+                                )}
                             </ThemedView>
                             <DataTable
                                 title={t("Statement sources")}
@@ -1020,8 +1214,13 @@ const ReconciliationPage = dc(() => {
                 cancelLabel={t("Cancel")}
                 onSubmit={() => void saveSourceEdit()}
             >
-                <ThemedText style={{ fontSize: "13px" }}>{editingSource.value?.name}</ThemedText>
                 <SectionFields title={t("Source configuration")}>
+                    <FormField label={t("Name")} required>
+                        <PgTextField modelValue={sourceForm.value.name} onUpdate:modelValue={(value: string) => (sourceForm.value.name = value)} hideDetails />
+                    </FormField>
+                    <FormField label={t("Code (optional)")}>
+                        <PgTextField modelValue={sourceForm.value.code} onUpdate:modelValue={(value: string) => (sourceForm.value.code = value)} placeholder="e.g. NCB_DAILY_CSV" hideDetails />
+                    </FormField>
                     <FormField label={t("Active")}>
                         <PgSwitch
                             modelValue={sourceForm.value.active}
@@ -1052,6 +1251,77 @@ const ReconciliationPage = dc(() => {
                     show={showChecklists}
                     title={t("Source edit checklist")}
                     complete={sourceEditChecklistComplete.value}
+                    incompleteMessage={t("Complete all source checklist items before saving.")}
+                />
+            </FormModal>
+
+            <FormModal
+                modelValue={sourceCreateOpen.value}
+                onUpdate:modelValue={(value: boolean) => (sourceCreateOpen.value = value)}
+                title={t("Create statement source")}
+                size="md"
+                loading={sourceCreating.value}
+                errorMessage={sourceCreateError.value ?? ""}
+                submitLabel={t("Create")}
+                cancelLabel={t("Cancel")}
+                onSubmit={() => void createStatementSource()}
+            >
+                <SectionFields title={t("Source details")} subtitle={t("The statement parser below defines the file format and columns.")}>
+                    <FormField label={t("Name")} required>
+                        <PgTextField modelValue={createSourceForm.value.name} onUpdate:modelValue={(value: string) => (createSourceForm.value.name = value)} hideDetails />
+                    </FormField>
+                    <FormField label={t("Code (optional)")}>
+                        <PgTextField modelValue={createSourceForm.value.code} onUpdate:modelValue={(value: string) => (createSourceForm.value.code = value)} placeholder="e.g. NCB_DAILY_CSV" hideDetails />
+                    </FormField>
+                    <FormField label={t("Gateway")} required>
+                        <PgAutocomplete
+                            items={gateways.value.map((g) => ({ title: g.title, value: g.id }))}
+                            modelValue={createSourceForm.value.gatewayId}
+                            onUpdate:modelValue={(value: string | null) => (createSourceForm.value.gatewayId = value ?? "")}
+                            hideDetails
+                        />
+                    </FormField>
+                    <FormField label={t("Source type")} required>
+                        <PgAutocomplete
+                            items={["UPLOAD", "SFTP", "API"]}
+                            modelValue={createSourceForm.value.type}
+                            onUpdate:modelValue={(value: string | null) => (createSourceForm.value.type = value ?? "UPLOAD")}
+                            hideDetails
+                        />
+                    </FormField>
+                    <FormField label={t("Currency")} required>
+                        <PgTextField modelValue={createSourceForm.value.currency} onUpdate:modelValue={(value: string) => (createSourceForm.value.currency = value.toUpperCase())} hideDetails />
+                    </FormField>
+                    <FormField label={t("Settlement lag days")} required>
+                        <PgTextField type="number" modelValue={createSourceForm.value.settlementLagDays} onUpdate:modelValue={(value: string) => (createSourceForm.value.settlementLagDays = value)} hideDetails />
+                    </FormField>
+                    <FormField label={t("Schedule cron")}>
+                        <PgTextField modelValue={createSourceForm.value.scheduleCron} onUpdate:modelValue={(value: string) => (createSourceForm.value.scheduleCron = value)} hideDetails />
+                    </FormField>
+                    <FormField label={t("Dedupe key template")}>
+                        <PgTextField modelValue={createSourceForm.value.dedupeKeyTemplate} onUpdate:modelValue={(value: string) => (createSourceForm.value.dedupeKeyTemplate = value)} hideDetails />
+                    </FormField>
+                    <FormField label={t("Active")}>
+                        <PgSwitch
+                            modelValue={createSourceForm.value.active}
+                            onUpdate:modelValue={(value: boolean | null) => (createSourceForm.value.active = !!value)}
+                            color="primary"
+                            hideDetails
+                        />
+                    </FormField>
+                </SectionFields>
+                <SectionFields title={t("Statement parser")} subtitle={t("How uploaded statement files of this source are read.")}>
+                    <div style={{ gridColumn: "1 / -1" }}>
+                        <ParserConfigBuilder modelValue={createParserState.value} onUpdate:modelValue={(value: ParserConfigState) => (createParserState.value = value)} />
+                    </div>
+                </SectionFields>
+                <FormChecklist
+                    checks={[...SOURCE_EDIT_CHECKS]}
+                    modelValue={sourceCreateChecklist.value}
+                    onUpdate:modelValue={(value: Record<string, boolean>) => (sourceCreateChecklist.value = value)}
+                    show={showChecklists}
+                    title={t("Source creation checklist")}
+                    complete={sourceCreateChecklistComplete.value}
                     incompleteMessage={t("Complete all source checklist items before saving.")}
                 />
             </FormModal>
@@ -1105,7 +1375,13 @@ const ReconciliationPage = dc(() => {
                             { label: t("Missing locally"), value: String(selectedRun.value.missingLocally) },
                             { label: t("Duplicates"), value: String(selectedRun.value.duplicates) },
                             { label: t("Fee variances"), value: String(selectedRun.value.feeVariances) },
-                            { label: t("Drift"), value: <MoneyDisplay amount={selectedRun.value.drift} currency="LYD" size="sm" colorSign /> },
+                            { label: t("Drift"), value: (
+                                <StatusBadge
+                                    status="DRIFT"
+                                    label={`${t("Drift")}: ${String(selectedRun.value.drift)}`}
+                                    toneOverride={Number(selectedRun.value.drift) === 0 ? "success" : "warning"}
+                                />
+                            ) },
                             { label: t("Created"), value: formatDateTime(selectedRun.value.createdAt) },
                             { label: t("Finished"), value: formatDateTime(selectedRun.value.finishedAt) },
                         ]} />

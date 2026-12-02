@@ -2,19 +2,21 @@
 
 **Subtitle:** A structured, role-based training and certification programme for every person who works in the Payment Gateway Platform Back Office, built to take someone with **no** payments, accounting, compliance or software background to safe, certified independence.
 
-**Target repository:** `selmotamed-ctrl/payment-gateway-monolith` (primary work in `admin-front`, supporting endpoints in `admin-back` and `core-back`, tests in `tests/`).
+**Target repository:** `selmotamed-ctrl/payment-gateway-monolith` (primary work in `admin-front`, supporting endpoints in `admin-edge` and `core-rs` under `backend-rs/`, tests in `tests/`).
 **Companion file:** `design/07-guides-and-academy/guide_system_design_and_content.md` (the Interactive Guide). The Academy **teaches and tests**; the Guide is the **reference**. Every lesson points to Guide articles by id. The two share one progress record (defined here, §A-3).
 **Supersedes:** `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §11 (the old 8-module Academy). The Merchant Guide and the Checkout Help Center are **out of scope** and must not be touched.
 
+> **2026-12-02 Rust note.** The TypeScript backends were retired. The Academy runs in `backend-rs/bins/core-rs/src/routes/admin_academy.rs` + `admin_academy/{catalog,progress,writes}.rs`, grading in `backend-rs/crates/pg-domain-academy`; `admin-edge` (`backend-rs/bins/admin-edge`) forwards `/api/v1/admin/academy/*` to `/internal/admin/academy/*` over mTLS. The exam bank and catalog are `backend-rs/content/academy/{exam-bank,catalog}.json` (embedded into `core-rs` at build time), and PostgreSQL 18 migrations run through `core-rs migrate`. Services run as systemd units installed by `pgctl`; there is no PM2. PART III was updated in the same pass (engine phases in `l-m8-3`, deployment in `l-m10-3`) and extended with module `m11` (Evolution: configuration, flags, policies, workers, sandbox sync, v2 tokens, event feed, statements, JWKS, Vault v2 and RLS).
+>
 > **2026-11-04 repository note (corrections made while implementing; PART III content untouched).** The Academy v1.0 rebuild is implemented per this spec with the reconciliations below. Where this spec and the code differ, `project-design/parts/03-admin-front/03-guide-and-academy.md` is canonical.
-> * **Paths.** This repository has no `src/` under `core-back`/`admin-back`: use `core-back/engine/academy/*`, `core-back/api/internal/academy.ts`, `core-back/content/academy/{exam-bank,catalog}.json` and `admin-back/api/protected/academy.ts` (§II-1 updated).
+> * **Paths.** The Academy runs in the Rust core: `backend-rs/crates/pg-domain-academy` (grading, labs, certificates), `backend-rs/bins/core-rs/src/routes/admin_academy.rs` plus `admin_academy/{catalog,progress,writes}.rs`, and the canonical bank/catalog at `backend-rs/content/academy/{exam-bank,catalog}.json`. `admin-edge` (`backend-rs/bins/admin-edge`) forwards `/api/v1/admin/academy/*` to `/internal/admin/academy/*` over mTLS (§II-1 updated).
 > * **No migration.** `users.academy_progress_json` already exists (it held the *old* academy shape). Reading a row without `schema:1` starts a fresh record that keeps only `guideRead`; the old fields are dropped (§II-5, §II-7).
-> * **Labs: 16, not 15** (§II-13 A-3). **Panels** may be title-only scenario statements (§II-2.6).
+> * **Labs: 18** (§II-13 A-3). **Panels** may be title-only scenario statements (§II-2.6).
 > * **Server-only exam state** (open session question ids, option mapping, last attempt's questions) is stored in the same JSON column under a reserved `_server` key that no endpoint ever returns; the single-column rule of §II-7 therefore still holds (§II-5, §II-9).
 > * **`guideRead` un-reading** uses a tombstone entry `{ v: "", at }` because merges never delete keys (§II-5).
 > * **Integrity statement.** `POST /exams/:examId/start` requires `{ integrityAccepted: true }` and records `integrityAcceptedAt` (§II-6).
-> * **Server catalog.** The extractor also emits `core-back/content/academy/catalog.json` (track → lessons/labs/exam, lesson and lab titles; no questions) so eligibility and the team view can be computed server-side (§II-2.4).
-> * **Authority.** `GET /team` and the team route require the `SECURITY_ADMIN` *role* (enforced in the router via `routesRoles`, in `admin-back` and again in `core-back`).
+> * **Server catalog.** The extractor also emits `backend-rs/content/academy/catalog.json` (track → lessons/labs/exam, lesson and lab titles; no questions) so eligibility and the team view can be computed server-side. `core-rs` embeds both JSON files at build time (§II-2.4).
+> * **Authority.** `GET /team` and the team route require the `SECURITY_ADMIN` *role* (enforced in the `backend-rs/bins/admin-edge` route table and again in `backend-rs/bins/core-rs`).
 > * **Fix logs** live in `design/07-guides-and-academy/academy_content_fixes.md` and `academy_content_questions.md` (not directly under `design/`).
 
 **Implementation order across both files:** Academy **A-1** (progress record) → Guide **G-0 … G-4** → Academy **A-0, A-2 … A-6** → Guide **G-5, G-6**. (A-1 only needs the backend and the progress hook, so the Guide's read-tracking can be built on it.)
@@ -37,13 +39,13 @@ You are implementing the training programme that decides whether a person is all
 
 1. **PART III is the single source of truth. Copy it. Never rewrite, shorten, translate, re-order or "improve" it.** You do not decide what a lesson says, what a question asks, which answer is right, how a lab is scored or what an exam contains. If you think something is wrong or missing, follow rule 5.
 2. **Content is extracted by a script, not retyped.** Write `admin-front/scripts/extract-academy-content.ts` (§II-2) which reads this file from `design/` and emits JSON. No lesson, question or lab text may be pasted into `.ts`/`.tsx`.
-3. **Answer keys never reach the browser.** The extractor writes **two** outputs: (a) learner content *without* exam answer keys to `admin-front/src/content/academy/generated/`, and (b) the exam bank *with* keys to `core-back/content/academy/exam-bank.json`. Exams are started, graded and recorded **only by `core-back`**. Lesson checks and labs are *practice* and are graded in the browser (their keys are in the learner content on purpose).
+3. **Answer keys never reach the browser.** The extractor writes **two** outputs: (a) learner content *without* exam answer keys to `admin-front/src/content/academy/generated/`, and (b) the exam bank *with* keys to `backend-rs/content/academy/exam-bank.json`. Exams are started, graded and recorded **only by `core-rs`**. Lesson checks and labs are *practice* and are graded in the browser (their keys are in the learner content on purpose).
 4. **The Academy does not grant authority.** It records progress and badges. It must never change `is_maker`, `is_checker`, a role or an authority. Management uses the team view (§II-8) to decide.
 5. **Verification procedure for content mismatches.** When you implement a lab or a lesson that names a button, screen or menu item in **bold**, compare the label with the real `t("...")` string in `admin-front`. For each mismatch: (a) change **only the label text** in this design file, (b) append `itemId | old label | new label | file:line` to `design/07-guides-and-academy/academy_content_fixes.md`, (c) never change any explanation, option correctness or score. If a statement of *behaviour* looks wrong, do **not** edit it: append it to `design/07-guides-and-academy/academy_content_questions.md` and continue. Never block on a content question.
 6. **Counts must match.** After extraction the generated `meta.json.counts` must equal §II-2.5 exactly; the content test fails the build otherwise.
 7. **Money math uses `decimal.js` only. No `eval`, no `new Function`, no `vm`.** Labs are pure client-side code with **no network calls** (except progress saving, §A-3). Labs must work with the Fake Rails service switched off.
-8. **Do not touch** `merchant-front`, `checkout-front`, `merchant-back`, `checkout-back`, or ledger/engine code. Backend changes are limited to §II-6 and §II-7.
-9. **Definition of Done for every phase:** `bun run type-check` and `bun run build` in `admin-front` (and `bun run type-check` in `core-back` and `admin-back` for backend phases) pass; the named unit and Playwright tests pass; no new `console.error` in the e2e run; the phase checkbox in §II-12 is ticked **only after** its verification command succeeded.
+8. **Do not touch** `merchant-front`, `checkout-front`, `merchant-edge`, `checkout-edge`, or ledger/engine code. Backend changes are limited to §II-6 and §II-7.
+9. **Definition of Done for every phase:** `bun run type-check` and `bun run build` in `admin-front` (and `cargo test -p pg-domain-academy -p core-rs` in `backend-rs` for backend phases) pass; the named unit and Playwright tests pass; no new `console.error` in the e2e run; the phase checkbox in §II-12 is ticked **only after** its verification command succeeded.
 10. **Keep the project conventions:** Vue 3 TSX with `dc()` from `kt-dc`; Vuetify 3; Arabic RTL default with English LTR; `@/` alias; no CSS that scales or transforms `#app`.
 11. **New dependencies allowed (and only these):** none beyond those already added by the Guide (`markdown-it`, `minisearch`). `decimal.js` must already be present; if it is not, add it.
 12. **Never display or log** a question's answer key, an exam's correct options, or another user's answers outside the team view of §II-8.
@@ -135,19 +137,18 @@ admin-front/
   src/pages/academy/{index,tracks,track,module,lesson,lab,exam,certificate,team,help}.tsx   REWRITE/NEW
   src/router/index.ts                                CHANGE  add the routes of §I-5
   src/layouts/sections.tsx                           CHANGE  "Learning" keeps AdminGuide & AdminAcademy
-core-back/
-  content/academy/exam-bank.json                     NEW  (generated, committed; WITH keys; never served)
-  content/academy/catalog.json                       NEW  (generated, committed; track/lesson/lab ids and titles, no questions)
-  engine/academy/{types,catalog,progress,examEngine,grading,team}.ts   NEW
-  api/internal/academy.ts                            NEW  (router mounted by api/internal/admin.ts)
-  prisma/schema.prisma                               UNCHANGED  (users.academy_progress_json already exists; new shape only)
-admin-back/
-  api/protected/academy.ts                           CHANGE  proxy to core-back over the existing mTLS channel
+backend-rs/
+  content/academy/exam-bank.json                     GENERATED (committed; WITH keys; never served; embedded by core-rs)
+  content/academy/catalog.json                       GENERATED (committed; track/lesson/lab ids and titles, no questions)
+  crates/pg-domain-academy/src/{exam,lab,certificate,time}.rs          grading, lab and certificate rules
+  bins/core-rs/src/routes/admin_academy.rs + admin_academy/{catalog,progress,writes}.rs   /internal/admin/academy/*
+  db/migrations/**                                   UNCHANGED  (users.academy_progress_json already exists; new shape only)
+  bins/admin-edge/src/routes.rs                      /api/v1/admin/academy/* forwarded to core-rs over mTLS
 tests/unit/academy-*.test.ts   tests/e2e/admin/academy-*.spec.ts     NEW
 design/07-guides-and-academy/academy_content_fixes.md, academy_content_questions.md        NEW (empty headers)
 ```
 
-Follow the existing patterns for admin routes, authentication, the Double-Check Rule and Prisma migrations: locate a small existing admin endpoint (for example the settings endpoints) and mirror its structure exactly. Do not invent new infrastructure.
+Follow the existing patterns for admin routes, authentication, the Double-Check Rule and PostgreSQL migrations: locate a small existing admin endpoint (for example the settings endpoints) and mirror its structure exactly. Do not invent new infrastructure.
 
 ## II-2. Content format and the extractor
 
@@ -191,7 +192,7 @@ Why: The explanation of the right answer (mandatory), in plain words.
 1. Read `design/07-guides-and-academy/academy_system_design_and_content.md` and `design/07-guides-and-academy/guide_system_design_and_content.md` (only to resolve article ids).
 2. Parse all blocks. Fail with a clear message on: unknown block kind, missing `@@end`, duplicate id, unresolved reference (article id, module, lesson, question, lab, track), a lesson missing a fixed section, a `single` question without exactly one correct option, a `multi` question with fewer than two, a question without `Why:`, an `order` question with fewer than 3 items, a `number` question without `Answer:`, invalid JSON in a `@@lab` or `@@exam` block.
 3. Emit to `admin-front/src/content/academy/generated/`: `meta.json`, `tracks.json`, `modules.json`, `lessons.en.json` (each with `html` rendered by `markdown-it` and `plainText`), `checks.en.json` (lesson-check questions **with** keys), `labs.en.json` (**with** keys), `drills.en.json`, `pages.en.json`. The `@@page` with id `lab-vectors` is also emitted verbatim as `lab-vectors.json` (its fenced JSON) for the scoring tests.
-4. Emit to `core-back/content/academy/exam-bank.json` the exam-pool questions (`exam=true`) **with** keys and the exam blueprints, and to `core-back/content/academy/catalog.json` the track/module/lesson/lab ids, titles and exam ids (no question content). Emit to `admin-front` a `exam-blueprints.public.json` with only: exam id, track, question count, pass mark, time limit, module composition — **never** question ids.
+4. Emit to `backend-rs/content/academy/exam-bank.json` the exam-pool questions (`exam=true`) **with** keys and the exam blueprints, and to `backend-rs/content/academy/catalog.json` the track/module/lesson/lab ids, titles and exam ids (no question content). Emit to `admin-front` a `exam-blueprints.public.json` with only: exam id, track, question count, pass mark, time limit, module composition — **never** question ids.
 5. `meta.json` contains `contentVersion` (`1.0.0`), `recertifyFrom` (`1.0.0`), `counts`, `generatedAt` and a content hash.
 6. Deterministic output: stable ordering; running twice gives identical files.
 
@@ -200,15 +201,15 @@ Why: The explanation of the right answer (mandatory), in plain words.
 | Item | Count | Source |
 | :--- | :--- | :--- |
 | Tracks | 8 | `@@track` lines |
-| Modules | 11 | `@@module` lines |
-| Lessons | 51 | `@@lesson` blocks (20 Foundation, 31 role) |
-| Lesson checks (practice questions) | 102 | `@@q` with `lesson=` (exactly 2 per lesson) |
-| Exam-pool questions | 224 | `@@q` with `exam=true` (209 single, 13 number, 2 order) |
-| Critical exam-pool questions | 44 | `critical=true` among exam-pool questions |
-| Labs | 16 | `@@lab` blocks |
-| Lab tasks | 92 | sum of tasks in all labs |
+| Modules | 12 | `@@module` lines |
+| Lessons | 58 | `@@lesson` blocks (20 Foundation, 38 role) |
+| Lesson checks (practice questions) | 116 | `@@q` with `lesson=` (exactly 2 per lesson) |
+| Exam-pool questions | 242 | `@@q` with `exam=true` (227 single, 13 number, 2 order) |
+| Critical exam-pool questions | 49 | `critical=true` among exam-pool questions |
+| Labs | 18 | `@@lab` blocks |
+| Lab tasks | 104 | sum of tasks in all labs |
 | Exams | 8 | `@@exam` blocks (one per track) |
-| Live drills | 11 | `@@drill` blocks |
+| Live drills | 13 | `@@drill` blocks |
 | Pages | 7 | `@@page` blocks (including `lab-vectors`) |
 
 `meta.json.counts` must equal this table exactly. A content change that changes a count is allowed only together with an update of this table in the same commit.
@@ -277,9 +278,9 @@ Rules:
 * **Offline fallback:** the hook keeps the last known record in `localStorage` key `pg.academy.progress` and a queue of unsent patches; failure to save never blocks learning and shows a small "not saved yet" indicator.
 * The Guide writes `guideRead` through the same hook (Guide §II-12 phase G-5).
 
-## II-6. Backend endpoints (`core-back` owns data and grading; `admin-back` proxies)
+## II-6. Backend endpoints (`core-rs` owns data and grading; `admin-edge` forwards)
 
-All routes are under `/api/v1/admin/academy/` in `admin-back`, require a signed-in admin, no extra authority except the team route, and are forwarded to `core-back` which **re-checks identity and role** (Double-Check Rule). Every write is audited with action codes `ACADEMY_PROGRESS`, `ACADEMY_EXAM_STARTED`, `ACADEMY_EXAM_SUBMITTED`, `ACADEMY_BADGE_ISSUED`.
+All routes are under `/api/v1/admin/academy/` in `admin-edge`, require a signed-in admin, no extra authority except the team route, and are forwarded to `core-rs` (`/internal/admin/academy/…`) which **re-checks identity and role** (Double-Check Rule). Every write is audited with action codes `ACADEMY_PROGRESS`, `ACADEMY_EXAM_STARTED`, `ACADEMY_EXAM_SUBMITTED`, `ACADEMY_BADGE_ISSUED`.
 
 | Method and path | Purpose |
 | :--- | :--- |
@@ -300,7 +301,7 @@ Errors: `403` (not allowed), `404`, `409` (progress revision), `422` (exam not e
 
 A read-only table of all staff accounts: name, role(s), active track, lessons completed / required, labs passed / required, **badges with expiry**, last activity date, and a coloured status (`Not started`, `In progress`, `Exam ready`, `Certified`, `Expiring within 30 days`, `Recertification required`). A filter by role and status, and a CSV export of the visible table. The view shows **no** question text, answers or per-question results. Opening it is audited.
 
-## II-9. Exam engine (core-back)
+## II-9. Exam engine (core-rs)
 
 **Blueprint data** (`@@exam` JSON in §III-D):
 
@@ -361,7 +362,7 @@ interface NumericTask extends TaskBase { kind:"numeric"; answer:string; toleranc
 **Unit (`tests/unit`, Vitest):**
 * `academy-content.test.ts`: re-runs the extractor to a temp dir and compares to committed output; asserts EXPECTED COUNTS; every reference resolves; every lesson has the fixed sections; every question valid; every `@@q lesson=` id is named by exactly one lesson; every lesson names exactly two checks; every module has ≥ 1 lesson; every track's lists resolve; each exam blueprint's `composition` counts sum to `questionCount` and every module pool has **at least 1.25 ×** the requested count (after filtering by track); `criticalPick` ≤ available critical questions; gzip size below the limit; **no answer key** appears in any file under `admin-front/src/content/academy/generated/` for exam-pool questions (grep the ids).
 * `academy-lab-scoring.test.ts`: the **lab vectors** of §III-E.0 and the scoring rules of §II-10 (each task kind).
-* `academy-exam-engine.test.ts` (in `core-back` tests): deterministic set for a fixed seed; no repeats; prefers unseen questions; `criticalPick` satisfied; grading of each question type; critical-miss fails a 100 % score minus one; cooldown; review-required after 3 failures; expired session; second submit refused; keys and `critical` flags absent from the start payload.
+* exam-engine tests (in `backend-rs`: `bins/core-rs/src/routes/admin_academy/writes.rs` unit tests and `crates/pg-domain-academy/tests/golden_academy_exam.rs`): deterministic set for a fixed seed; no repeats; prefers unseen questions; `criticalPick` satisfied; grading of each question type; critical-miss fails a 100 % score minus one; cooldown; review-required after 3 failures; expired session; second submit refused; keys and `critical` flags absent from the start payload.
 * `academy-progress.test.ts`: merge rules; client cannot write `exams`/`badges`; 64 KB limit; `409` merge-retry.
 
 **E2E (`tests/e2e/admin`, Playwright):**
@@ -380,11 +381,11 @@ interface NumericTask extends TaskBase { kind:"numeric"; answer:string; toleranc
 
 ## II-13. Phased task list for OpenCode (tick only after verification)
 
-* [ ] **A-1 Progress record and endpoints.** No migration (column exists); `core-back` progress service, `admin-back` proxy for `GET/PUT /progress`, `useAcademyProgress`, `progressMerge`. *Verify:* `bun run test:unit -- academy-progress`.
+* [ ] **A-1 Progress record and endpoints.** No migration (column exists); `core-rs` progress service, `admin-edge` forwarding for `GET/PUT /progress`, `useAcademyProgress`, `progressMerge`. *Verify:* `bun run test:unit -- academy-progress`.
 * [ ] **A-0 Content pipeline.** `extract-academy-content.ts`, `content:academy`, generated JSON, both outputs, `academy-content.test.ts`. *Verify:* `cd admin-front && bun run content:academy && cd ../tests && bun run test:unit -- academy-content`.
 * [ ] **A-2 Learner experience.** Router entries, My learning, tracks, track, module, lesson pages, checks, reading integration with the Guide progress, `AcademyShell`, badges display. *Verify:* build + `academy-learning.spec.ts`.
-* [ ] **A-3 Lab engine and labs.** `labScoring.ts`, six task components, runner, results, the 16 labs. *Verify:* `academy-lab-scoring` + `academy-lab.spec.ts`.
-* [ ] **A-4 Exams.** `core-back` exam engine, eligibility, start/submit, grading, badge issuance; exam runner and results UI; certificate page. *Verify:* `academy-exam-engine` + `academy-exam.spec.ts`.
+* [ ] **A-3 Lab engine and labs.** `labScoring.ts`, six task components, runner, results, the 18 labs. *Verify:* `academy-lab-scoring` + `academy-lab.spec.ts`.
+* [ ] **A-4 Exams.** `core-rs` exam engine, eligibility, start/submit, grading, badge issuance; exam runner and results UI; certificate page. *Verify:* `academy-exam-engine` + `academy-exam.spec.ts`.
 * [ ] **A-5 Team view and help.** `GET /team`, team table, CSV, help page with III-H texts, optional live-drill pages (III-F). *Verify:* `academy-team.spec.ts`.
 * [ ] **A-6 Audit.** Run the verification procedure of Part 0 rule 5 over every lab and lesson; fill `academy_content_fixes.md` / `academy_content_questions.md`; add Academy route names to the Guide's context map; full test run; add a short note to `design/90-archive/delivery-logs/opencode_technical_delivery_design.md` §17: "Academy v1.0 replaced by design/07-guides-and-academy/academy_system_design_and_content.md".
 
@@ -401,8 +402,8 @@ interface NumericTask extends TaskBase { kind:"numeric"; answer:string; toleranc
 @@track id=FINANCE title="Finance officer" badge=CERTIFIED_FINANCE hours="10-13" requires=FOUNDATION :: The ledger, commission, reconciliation, cash-outs, adjustments, disputes, drift.
 @@track id=COMPLIANCE title="Compliance analyst" badge=CERTIFIED_COMPLIANCE hours="5-7" requires=FOUNDATION :: KYB review, screening, rules, cases, restrictions, reporting, confidentiality.
 @@track id=MLRO title="Money Laundering Reporting Officer" badge=CERTIFIED_MLRO hours="5-6" requires=FOUNDATION :: Case approvals, emergency ratification, rule approval, regulatory reporting.
-@@track id=GATEWAY_ADMIN title="Gateway administrator" badge=CERTIFIED_GATEWAY_ARCHITECT hours="10-13" requires=FOUNDATION :: Gateways, rails, routes, engine, signatures, amounts, wizard, AI import, gates, runbooks.
-@@track id=SECURITY_ADMIN title="Security administrator" badge=CERTIFIED_SECURITY_ADMIN hours="6-7" requires=FOUNDATION :: Approvals of gateway changes, deployment, certificates and secrets, incidents.
+@@track id=GATEWAY_ADMIN title="Gateway administrator" badge=CERTIFIED_GATEWAY_ARCHITECT hours="15-18" requires=FOUNDATION :: Gateways, rails, routes, engine, signatures, amounts, wizard, AI import, gates, runbooks, runtime configuration.
+@@track id=SECURITY_ADMIN title="Security administrator" badge=CERTIFIED_SECURITY_ADMIN hours="11-12" requires=FOUNDATION :: Approvals of gateway changes, deployment, certificates and secrets, runtime flags, worker controls, incidents.
 
 ## III-B. Modules and lessons
 
@@ -417,6 +418,7 @@ interface NumericTask extends TaskBase { kind:"numeric"; answer:string; toleranc
 @@module id=m8 title="Gateways, rails and the engine" minutes=165 :: You can configure and review a gateway safely.
 @@module id=m9 title="When things go wrong" minutes=75 :: You can follow the runbooks, hand over and report mistakes.
 @@module id=m10 title="Security and deployment" minutes=95 :: You can resist social engineering, handle data and understand the deployment model.
+@@module id=m11 title="Evolution: Configuration, Flags & Runtime Operations" minutes=285 :: You can change runtime configuration and feature flags safely, read policies and the regional calendar, operate workers, sync sandbox reference data, and explain v2 tokens, the event feed, statements, JWKS, Vault v2 and row-level security.
 
 @@lesson id=l-m0-1 module=m0 order=1 title="Welcome: how the Academy works and what is expected of you" minutes=3 tracks=FOUNDATION reading=b00-01,b00-02,b00-04
 ### You will be able to
@@ -729,15 +731,15 @@ Questions: c-l-m1-5-1, c-l-m1-5-2
 - Follow the life of a payment across the services in order.
 
 ### Key ideas
-- **Three audiences, one engine.** Payers use the checkout website, merchants use the Merchant Portal and staff use the Back Office. All three reach the same engine, `core-back`. It holds the rules, the records and the connections to the payment companies.
-- **Seven services are kept separate.** There are four server programs (`core-back`, `admin-back`, `merchant-back`, `checkout-back`) and three browser applications. A break-in at the public checkout cannot reach the database, the keys or the ledger.
+- **Three audiences, one engine.** Payers use the checkout website, merchants use the Merchant Portal and staff use the Back Office. All three reach the same engine, `core-rs`. It holds the rules, the records and the connections to the payment companies.
+- **Seven services are kept separate.** There are four server programs (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`) and three browser applications. A break-in at the public checkout cannot reach the database, the keys or the ledger.
 - **Only the core holds database access and the master key.** The core is also the only service that posts to the ledger or calls payment companies. The checkout and the merchant portal hold none of these. They only pass requests on.
 - **Our own services still prove who they are.** They use mutual TLS: both sides show a digital ID card. The core also re-checks every request, even from our own admin program. It checks the user, what the user may do and whether a maker is also the checker.
 - **Success and the books move together.** When a payment becomes `SUCCEEDED`, the new state and the journal entry are written in one database transaction. Both happen together or neither happens, except a `MERCHANT_DIRECT` payment with zero commission: the platform never held the cash, so no entry is posted.
 
 ### A worked example
 Layla opens a 25.500 LYD payment link at an online shop and pays with Sadad.
-1. Her browser talks to `checkout-back`. It sends the core only the link key, the method and what she typed. It never sends an amount. The core reads the amount from the link.
+1. Her browser talks to `checkout-edge`. It sends the core only the link key, the method and what she typed. It never sends an amount. The core reads the amount from the link.
 2. The core runs its safety checks, creates the payment attempt and reserves a slot on the link.
 3. The core asks Sadad to text a code. Layla types it, and the core sends Sadad the confirm request.
 4. The core checks Sadad's answer. Then, in one transaction, it writes `SUCCEEDED` and the journal entry.
@@ -1055,7 +1057,7 @@ Questions: c-l-m4-1-1, c-l-m4-1-2
 
 ### Key ideas
 - **A reviewer completes seven checks, never fewer.** They are applicant identity, the business exists, beneficial owners, screening result, category and volume, payout account, and risk tier. Not three and not twelve: all seven must be completed.
-- **Request information records what is missing and pauses the SLA.** Say exactly which document or fact is missing. Never mention screening to the applicant. The remaining time resumes when the applicant answers; if the applicant never answers, the remaining time can still expire.
+- **Request information records what is missing and pauses the SLA.** Say exactly which document or fact is missing. Never mention screening to the applicant. The request stores `sla_paused_at` and `sla_remaining_seconds`; the expiry worker skips a paused request (`sla_paused_at IS NULL` is required), so the original due date cannot expire it. The remaining time resumes when the applicant answers. If the applicant never answers, the request stays paused rather than expiring by the original deadline.
 - **A rejection carries a reason code.** A code that could reveal a screening result is shown to the applicant as `POLICY`.
 - **Four eyes are risk-based, and the system decides.** The default policy requires a second reviewer when any of these is true: high risk, a screening result that is not clear, a politically exposed owner, an owner at or above the 25% ownership threshold, a high-risk category, high volume, a duplicate or related record, a payout account mismatch or a previous rejection. A clean, low-risk case does not need one.
 - **Approval is atomic.** The join request becomes `APPROVED`, the merchant becomes `ACTIVE`, KYB becomes `VERIFIED` and the risk tier is set, all in one step. If any part fails, nothing changes.
@@ -1326,7 +1328,7 @@ Questions: c-l-m5-4-1, c-l-m5-4-2
 @@lesson id=l-m5-5 module=m5 order=5 title="Webhooks, expiry, slots and OTP" minutes=25 tracks=OPERATOR,GATEWAY_ADMIN reading=b07-05,b07-06,b07-07
 ### You will be able to
 - Describe the steps that happen when a partner calls us with a webhook.
-- Explain slot reservation, expiry and the grace value recorded on an attempt.
+- Explain slot reservation, expiry and the enforced grace window on an attempt.
 - State the OTP rules, including the default number of tries.
 - Say where the money goes when a late confirmation arrives for a link that is already paid.
 
@@ -1335,12 +1337,12 @@ Questions: c-l-m5-4-1, c-l-m5-4-2
 - **Few webhook situations need you to act.** If a transient processing error stops the worker (for example the channel lookup itself fails), it retries up to the worker's attempt limit. A message for a reference we do not recognise is different: it is stored with no attempt link and has no effect. A spike of messages about unknown references may be an attack or a partner mix-up, so tell the Security Admin. A sandbox webhook that arrives at the live address is rejected, so it cannot change a live payment.
 - **A slot is reserved before an attempt starts.** The slot is the place on the link for one payment. It stops one invoice from being paid twice. While it is reserved, another customer sees "Payment in progress". `UNKNOWN` keeps the slot.
 - **An attempt expires at the smaller of two limits.** The limits are the partner's session time and the platform's ceiling for that mode. The platform then makes one last inquiry, if the partner can be asked, and moves the attempt to `EXPIRED`.
-- **The grace value is recorded, but it is not an enforced listening period.** The platform stores a default 24-hour grace value on the attempt. A late confirmation is handled when it arrives: if the slot is still free, the attempt becomes `SUCCEEDED` and a priority-2 alert is raised. If another attempt already paid the single-use link, the money goes to the `SUSPENSE` account and a refund is drafted. The merchant wallet is wrong because it would credit the invoice twice. `TREASURY` is wrong because it is our own money, and this money does not belong to anyone yet.
+- **The grace window is enforced before expiry.** The platform records `grace_expires_at` on the attempt, normally 24 hours after the attempt's own limit. The expiry worker waits until `COALESCE(grace_expires_at, expires_at)` before it runs the last inquiry and marks a stalled attempt `EXPIRED`. A late confirmation that arrives inside the grace is handled normally. After expiry, if the slot is still free, the attempt becomes `SUCCEEDED` and a priority-2 alert is raised. If another attempt already paid the single-use link, the money goes to the `SUSPENSE` account and a refund is drafted. The merchant wallet is wrong because it would credit the invoice twice. `TREASURY` is wrong because it is our own money, and this money does not belong to anyone yet.
 - **OTP has strict rules.** OTP means one-time code, the code sent by SMS. The default is three tries, and the third wrong code fails the payment. Gateways can change this number. Resend has a cooldown. Wrong codes never trip the circuit breaker, because they are customer mistakes. A timeout during confirm is never a wrong code. It becomes `UNKNOWN`, and the same code is never submitted again.
 
 ### A worked example
 Layla pays 25.500 LYD at Noon Mart with a push request on a single-use link. She is late.
-1. The attempt reaches its time limit. The platform makes a last inquiry and then marks it `EXPIRED`. The slot is released.
+1. The attempt passes its time limit and then the 24-hour grace. The platform makes a last inquiry and then marks it `EXPIRED`. The slot is released.
 2. Later Layla approves the push request on her phone. The partner sends a webhook.
 3. The late confirmation arrives. The slot is still free.
 4. The attempt becomes `SUCCEEDED`, the money is posted and a priority-2 alert is raised.
@@ -1723,7 +1725,7 @@ Questions: c-l-m7-1-1, c-l-m7-1-2
 
 ### Key ideas
 - **The AML program has seven layers.** They are onboarding screening, ongoing screening, transaction-time checks, transaction monitoring, case management, regulatory reporting, and record keeping and governance. The first two check names when a business joins and later. The last three review, report and keep proof.
-- **The start-of-payment guard evaluates the rules with a bounded database query.** It loads the active AML rules, then reads a 24-hour window for that merchant (count, total, and individual amounts only inside `STRUCTURING` bands) and the number of open cases. It is not a local watch-list copy and there is no separate daily monitoring batch; the rules run on the payment path. Slower follow-up work happens in the case review, not in the payment request.
+- **The start-of-payment guard evaluates the rules with a bounded database query.** It loads the active AML rules, then reads a 24-hour window for that merchant (count, total, and individual amounts only inside `STRUCTURING` bands) and the number of open cases. It is not a local watch-list copy. The payment-path guard is paired with a separate daily transaction-monitoring sweep (`AmlMonitoringWorker`): the guard stops a payment before it settles, and the sweep re-reads settled payments for cumulative-volume and structuring patterns and opens confidential AML cases. Slower case review happens after the alert, not in the payment request.
 - **A velocity rule limits how often or how much; an AML rule looks for suspicious patterns.** A velocity rule can only `REJECT` (the attempt becomes `BLOCKED`) or `FLAG`. It never moves money. An AML rule can hold money or open cases.
 - **There are four AML actions.** `HOLD` puts the money into `AML_HOLD` and opens a case. `FLAG` lets the payment go ahead and opens a review case. `BLOCK` blocks the attempt. `CASE_ONLY` opens a case and leaves the money untouched.
 - **AML rule types detect different things.** `STRUCTURING` finds many payments just below a threshold. Splitting is an attempt to avoid the limit. `SINGLE_AMOUNT` is one large payment, and `CUMULATIVE_WINDOW` is a total or count in a rolling window. `RISK_TIER` uses a lower amount for riskier merchants. `RAIL` sets limits for one rail. A rail we cannot ask for payment status has a lower threshold, because we cannot easily verify its payments. `COUNTERPARTY_COUNTRY` currently checks the merchant's country, not a payer card's country; `MERCHANT_DIRECT_AMOUNT` covers cases where we hold no cash.
@@ -1743,7 +1745,7 @@ Notice that the splitting did not work, and a looser rule cannot start without r
 - **Loosening a rule to reduce workload.** Real patterns may pass unseen, and loosening still needs review.
 - **Believing only large single payments matter.** Many payments just below the limit are the structuring pattern.
 - **Expecting a velocity rule to hold money.** It can only reject or flag.
-- **Putting slow checks on the payment path.** The guard performs a bounded 24-hour window query; it does not load the merchant's whole history. Expecting a separate daily batch to catch structuring is also wrong.
+- **Putting slow checks on the payment path.** The guard performs a bounded 24-hour window query; it does not load the merchant's whole history. Expecting the payment-path guard alone to catch structuring is also wrong: the daily monitoring sweep performs the cumulative and cross-day check.
 
 ### Read now
 - [[a:b09-02|The seven layers of the AML program]]
@@ -1762,7 +1764,7 @@ Questions: c-l-m7-2-1, c-l-m7-2-2
 
 ### Key ideas
 - **Screening compares names against official lists, and each result needs an action.** The results are `CLEAR` (no match), `POTENTIAL_MATCH` (a possible match, which a person must decide), `CONFIRMED_MATCH` (a real match) and `ERROR` (the provider is unavailable). If an `ERROR` happens at onboarding, the request cannot be approved until screening succeeds.
-- **You decide each match on evidence, and you write the reason.** `FALSE_POSITIVE` means a different person. `TRUE_MATCH` means the match is real. `ESCALATED` refers it to the MLRO. Never ignore a match. Never mark it false because the merchant is important to management. You may record a suppression with an expiry date, but the current screening path does not consult that stored suppression, so the same pair can reopen at the next periodic screening. Do not rely on it.
+- **You decide each match on evidence, and you write the reason.** `FALSE_POSITIVE` means a different person. `TRUE_MATCH` means the match is real. `ESCALATED` refers it to the MLRO. Never ignore a match. Never mark it false because the merchant is important to management. You may record a suppression with an expiry date (`suppress_future` plus `suppress_until`). The screening engine honours an active `FALSE_POSITIVE` suppression and does not re-alert that pair until the expiry date passes or the suppression is rescinded; an expired suppression no longer suppresses anything.
 - **A list update re-screens every active subject.** A new **confirmed** match on an active merchant opens a case and suspends the merchant, so new payments and cash-out stop. A potential match stays in the screening queue and does not restrict cash-out automatically; a reviewer must act.
 - **A case moves from maker to checker.** The path is `OPEN`, `IN_REVIEW`, `PENDING_CHECKER`, then `RELEASED`, `REJECTED_VOID`, `FROZEN` or `ESCALATED_STR`. An analyst with `aml:review` or `compliance:write` and confidential AML access (the maker) investigates and proposes. The MLRO (the checker, never the same person) approves. Only then does money move, and the posting is part of the same step. The system and the merchant never approve.
 - **Each resolution has a money effect.** Release sends the held money to the merchant and income, and the commission becomes income at that moment. Void and return sends the money back to the payer, and no commission was ever recognised. Freeze changes only the case state; the money stays in `AML_HOLD`. Escalate to STR sets the case to `ESCALATED_STR` and opens a P1 operator case; a person creates the STR separately. A chargeback on an AML-held payment is **not** taken from the hold; it debits the merchant wallet and platform income like any other chargeback.
@@ -1772,7 +1774,7 @@ Questions: c-l-m7-2-1, c-l-m7-2-2
 Omar in Compliance gets a `POTENTIAL_MATCH`: an applicant's owner has the same name as a listed person.
 1. Omar compares date of birth, nationality and ID number. All three differ.
 2. He chooses `FALSE_POSITIVE` and writes the rationale: what he compared and why they are different people.
-3. He records `suppress_future` with an expiry date. The screen stores it, but the current screening path does not consult it, so the same pair can still reopen at the next periodic screening. He does not tell the applicant.
+3. He records `suppress_future` with an expiry date. The screening engine filters active, unexpired `FALSE_POSITIVE` suppressions before it creates a new match or re-alerts, so this pair will not reopen until the suppression expires or is rescinded. He does not tell the applicant.
 4. Another case holds a 100.000 LYD payment with 3.000 LYD commission. Omar proposes a release.
 5. Nothing moves yet. The MLRO approves. Only then does the merchant wallet receive 97.000 and income receive 3.000.
 6. If a case were `CRITICAL` at 10:00, the default deadline would be 14:00 the same day.
@@ -1782,7 +1784,7 @@ Notice that each decision is written down with evidence, and money moves only af
 ### Common mistakes
 - **Marking a match false because the merchant is important.** Importance is irrelevant, and a real sanctions match could be missed.
 - **Releasing held money on the analyst's say-so.** The maker proposes and only the MLRO's approval moves money.
-- **Relying on a suppression.** The current screening path does not consult the stored suppression, so the match can reopen.
+- **Relying on an expired suppression.** The screening engine honours an active, unexpired suppression; once `suppress_until` has passed, the pair can alert again.
 - **Approving an applicant after a screening `ERROR`.** The system fails closed, so approval waits until screening succeeds.
 
 ### Read now
@@ -1802,7 +1804,7 @@ Questions: c-l-m7-3-1, c-l-m7-3-2
 
 ### Key ideas
 - **Emergency suspension is for cases where delay is the danger.** A staff user with `merchant:write` suspends at once. The system opens an approval request with a 24-hour clock. A different person from `COMPLIANCE`, or the `MLRO`, must ratify (confirm) or revoke it in that time. If nobody does, a priority-1 case opens and the suspension stays in force for a 48-hour grace. If it is still unratified at the end of the grace, the platform lifts it automatically and marks the approval `EXPIRED`. This is fail-safe: the merchant stays restricted through the grace, then the platform does not leave a forgotten suspension in place.
-- **Screening outcomes decide how a merchant is restricted.** A sanctions `CONFIRMED_MATCH` makes the current worker suspend the merchant directly and freeze cash-out; held money stays in hold and an AML case opens. Nothing more happens until the MLRO decides. The current code does **not** create a suspicious-activity report draft automatically and does not route this suspension through emergency ratification, so a person must create the STR and review the action separately. Taking no action, or sending a friendly explanation, is wrong. A confirmed new match after a list update opens a case and suspends the merchant, stopping new payments and cash-out; a potential match stays in the screening queue, opens no case and does not hold cash-out automatically, so a reviewer must act. A confirmed match suspends the merchant even when the case is not `CRITICAL`.
+- **Screening outcomes decide how a merchant is restricted.** A sanctions `CONFIRMED_MATCH` makes `periodic_screening` suspend the merchant directly, freeze cash-out (held money stays in hold), open an AML case, and automatically draft a `'DRAFT'` `SUSPICIOUS_ACTIVITY` (STR) regulatory report for MLRO review and filing. Nothing unlocks until the MLRO decides. Taking no action, or sending a friendly explanation, is wrong. A confirmed new match after a list update opens a case and suspends the merchant, stopping new payments and cash-out; a potential match stays in the screening queue, opens no case and does not hold cash-out automatically, so a reviewer must act. A confirmed match suspends the merchant even when the case is not `CRITICAL`.
 - **Reinstating a restricted merchant is never an emergency action.** It increases risk, so a user with `merchant:write` proposes it and a different `COMPLIANCE` or `MLRO` checker approves.
 - **A reporting rule is data, and it is `PROVISIONAL` or `CONFIRMED`.** It says when a report is triggered and cites its source. A `PROVISIONAL` rule can never produce a live filing; the filing gate refuses it (there is no database constraint). Until the Central Bank's thresholds, formats, deadlines and receiving channel are confirmed in writing, the platform is in internal-only mode. It can detect, hold and record, but it cannot file. It does not stop all payments.
 - **There are four report types.** `LARGE_TRANSACTION` comes from a rule and can be drafted automatically. `SUSPICIOUS_ACTIVITY` comes from a case and is always reviewed by a person. `PERIODIC_RETURN` comes from a schedule. `INCIDENT` comes from an incident record and produces an incident narrative (for example a DOCX report).
@@ -1811,7 +1813,7 @@ Questions: c-l-m7-3-1, c-l-m7-3-2
 ### A worked example
 A list update gives a `POTENTIAL_MATCH` on an active merchant.
 1. Omar decides it is a real sanctions match, so the result is `CONFIRMED_MATCH`. An authorised person suspends the merchant at once, at 09:00 on Monday. The 24-hour clock ends at 09:00 on Tuesday.
-2. Cash-out is frozen. Any held money stays in hold. The current code does **not** create a suspicious-activity report draft automatically; a person creates the STR separately. The merchant sees only a generic message, with no reason.
+2. Cash-out is frozen. Any held money stays in hold, and the screening worker automatically drafts a `'DRAFT'` `SUSPICIOUS_ACTIVITY` (STR) report linked to the AML case for MLRO review. The merchant sees only a generic message, with no reason.
 3. Before Tuesday 09:00, a different Compliance person ratifies the suspension. Had nobody done so, a priority-1 case would open at the deadline and the suspension would stay in force for 48 hours. If it were still unratified then, the platform would lift it automatically.
 4. Omar proposes the report and the MLRO approves it. The content is now frozen. While the Central Bank's requirements are unconfirmed, it cannot be filed, because the platform is in internal-only mode.
 5. Separately, imagine a report that was already submitted and needs a correction. Omar creates a new linked report.
@@ -1958,7 +1960,7 @@ Questions: c-l-m8-2-1, c-l-m8-2-2
 - Explain what happens when no status rule matches.
 
 ### Key ideas
-- **A gateway is a recipe, not a program.** The engine inside `core-back` follows a stored recipe. Nobody writes code to add a gateway. The engine executes **seven runtime phases**, and each phase is an ordered list of **steps**: `PRE_INITIATE` (optional read-only checks), `INITIATE` (start the payment), `SUBMIT` (the money step, also called confirm), `VERIFY` (ask the partner for the real status; read-only), `CANCEL`, `REFUND` and `VOID`. `CAPTURE` and `SETTLEMENT_FETCH` exist only as database/spec values and have no executor. `CREDENTIAL_CHECK` is a separate harmless test call, not a payment phase.
+- **A gateway is a recipe, not a program.** The engine (`pg-flow-engine` inside `core-rs`) follows a stored recipe. Nobody writes code to add a gateway. The engine has an executor for **nine payment phases**, and each phase is an ordered list of **steps**: `PRE_INITIATE` (optional read-only checks), `INITIATE` (start the payment), `SUBMIT` (the money step, also called confirm), `VERIFY` (ask the partner for the real status; read-only), `CANCEL` (cancel at the partner first, when the version defines `CANCEL` steps, then cancel our attempt and release the link slot in one transaction), `REFUND`, `VOID`, `CAPTURE` (the second half of an authorise-then-capture rail: a successful capture finalises the payment exactly like a successful `SUBMIT`) and `SETTLEMENT_FETCH` (read-only: it fetches a settlement statement or batch report and never changes the attempt's status). `CAPTURE` and `SETTLEMENT_FETCH` run only when an operation asks for them; the engine never chains them automatically after `SUBMIT`. `CREDENTIAL_CHECK` is the tenth phase: a separate harmless test call, not a payment phase. `VERIFY`, `SETTLEMENT_FETCH` and `CREDENTIAL_CHECK` are read-only, so a step that moves money is refused there.
 - **Every web step carries four labels.** `side_effect` says what the call can cause outside, for example moving money. `retry_policy` says whether the engine may repeat it: `SAFE`, `SAFE_WITH_COOLDOWN` or `NEVER`. `idempotency_config` says whether the partner guarantees that a repeated request has no extra effect. `point_of_no_return` says that after this step the customer cannot simply be told "try again".
 - **The retry boundary: a money step is never retried automatically.** This holds after a timeout, a dropped connection or a server error. From our side, two cases look identical: the request never arrived, or it arrived and only the reply was lost. Retrying could pay twice. Its `retry_policy` must be `NEVER`, so `SAFE` and `SAFE_WITH_COOLDOWN` are both refused, and the attempt becomes `UNKNOWN`. The save-time validator refuses a recipe that breaks this rule, unless an idempotency key is supported and proven.
 - **Status rules turn the partner's words into ours.** Partners write "00", "Approved" or "PAID". Rules map them to our five statuses: `AWAITING_CUSTOMER`, `VERIFYING`, `SUCCEEDED`, `FAILED` or `UNKNOWN`. Rules are checked in order and the first match wins. On a money step, an unmatched 2xx is `SUCCEEDED`; an unmatched non-2xx, a malformed answer or silence is `UNKNOWN`. When we do not understand, we do not guess.
@@ -2310,29 +2312,29 @@ Questions: c-l-m10-2-1, c-l-m10-2-2
 ### You will be able to
 - Describe the five server roles and who may connect to each.
 - Explain who holds which key and why a hacked edge host gains little.
-- Explain what the deployment tool does when the end-to-end check fails (it stops, and rollback is manual).
+- Explain how `pgctl` installs a release under systemd and when a rollback happens (only by an operator, unless the watch window's `auto_rollback` is on).
 - Explain Fake Rails and why it never runs in production.
 
 ### Key ideas
 - **The platform has five server roles, which may share hosts.** The roles are database, core, admin, merchant and checkout. The core is the service that holds the rules and the money records. The three outer services (admin, merchant, checkout) are called edge hosts. A single-box deployment runs all five roles on one machine; larger deployments spread them out. Separation comes from firewall rules, mutual TLS and keys, not from a rule that every role must have its own address.
 - **Each role accepts connections only from a few places.** The database accepts only the core, the deploy tooling and the backup daemon, each with its own credentials. The core accepts only the three edge hosts and the other services that present a certificate. The three edge backends listen on ports 4101–4103 on the LAN, and the admin Back Office is LAN-only, which means the office network only. If it were on the internet, an attacker anywhere could try passwords on it. On the office network, the attacker must first get inside.
 - **Mutual TLS means both sides show an identity card.** Our own authority signs the cards. The authority's private key never leaves the deployment workstation. There is one internal CA, a core server certificate, one client certificate per edge host, and separate service certificates for Fake Rails, the backup daemon and the object-storage daemon. Each edge host gets the authority's public certificate and only its own client certificate and key. So a hacked checkout host cannot pose as the admin or merchant service.
-- **Only the core holds the database credentials and the master key.** The master key protects every stored secret. Edge hosts never receive either. The file `deploy.env` drives deployment and contains secrets, so it is never committed to a repository and never pasted into chat.
-- **A deployment runs fourteen steps in order.** Before database changes, it takes a compressed backup. Restoring it is a manual operator decision. Near the end, an end-to-end check makes each edge prove its identity to the core with a mutual-TLS handshake. If it fails, the tool stops with an error. The new release stays current. The previous release is still on disk, but going back is a manual step by an operator. There is no automatic rollback. A plain `pm2 restart` keeps the release path the service already uses.
+- **Only the core holds the database credentials and the master key.** The master key protects every stored secret. Edge hosts never receive either. Deployment is driven by `pgctl.toml` (converted once from the legacy `deploy.env` with `pgctl config import`) and the encrypted secrets store managed with `pgctl secrets`. The legacy `deploy.env`, any plaintext secrets file and the store's key are never committed to a repository and never pasted into chat.
+- **A deployment is a signed release handed over under systemd.** Every service (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `backup-daemon-rs`, `object-storage-daemon-rs`, `fake-rails-rs`) is a systemd unit; there is no PM2. A release archive is built and signed (`pgctl release build`, `pgctl release sign`) and verified before install (`pgctl release verify`: signature and SHA-256). `pgctl deploy` records the release; with `--execute` it hands each changed single-instance service over: it starts `pg-<service>@next`, checks the release id, switches the current link, drains the old unit and stops `@next`. Database migrations are never rolled back automatically (the N-1 rule), so take a fresh backup before a release that changes the schema. After the switch, `pgctl watch` judges the post-deploy watch window. A breach recommends a rollback only when the deployment's `auto_rollback` setting is on; otherwise it alerts and an operator decides, then runs `pgctl rollback --to <release>`, which checks the current schema against the target release's manifest. The previous releases stay on disk for that.
 - **Fake Rails imitates payment companies for drills and never runs in production.** It can behave badly on purpose, with timeouts, wrong codes or forged messages. Production needs explicit switches to run it, and must leave them off. Never point live credentials at it, and always check the SANDBOX/LIVE badge.
 
 ### A worked example
 Layla pays 25.500 LYD at Noon Mart. The checkout host handles her page.
 1. An attacker breaks into the checkout host. He looks for the database credentials and the master key. They are not there, because only the core holds them.
 2. He tries to act as the admin service. The host has only the checkout client certificate, so the core refuses.
-3. A Gateway Admin deploys a new release. The tool first takes a compressed backup, because database changes are pending.
-4. At the end-to-end check an edge fails its identity check. The tool stops with an error. The new release stays live, so the operators decide whether to roll back by hand.
+3. A Gateway Admin deploys a new release that changes the database schema. She verifies the signed archive and takes a fresh backup first, because migrations are never rolled back automatically.
+4. In the watch window the error rate breaches the limit. `auto_rollback` is off, so `pgctl watch` only alerts. The new release stays live, and the operators decide whether to run `pgctl rollback` by hand.
 5. For a drill, the team uses Fake Rails with sandbox values. It is off in production.
 
 Notice that each protection limits the damage from one failure. None depends on a single secret staying safe.
 
 ### Common mistakes
-- **Committing `deploy.env` to a repository.** It holds secrets, and they are then exposed to everyone who can read it.
+- **Committing `deploy.env` or a plaintext secrets file to a repository.** They hold secrets, which are then exposed to everyone who can read it. Secrets belong in the encrypted `pgctl secrets` store.
 - **Keeping the authority's private key on every server.** Anyone who held it could create identity cards for any service.
 - **Running Fake Rails in production, or giving it live secrets.** It is a test tool, and production must leave it off.
 - **Opening the Back Office to a café or the internet.** Only the office network or approved VPN is allowed.
@@ -3019,11 +3021,11 @@ Why: Any open balance, dispute or cash-out blocks closure.
 @@end
 
 @@q id=q-m4-012 module=m4 type=single difficulty=2 critical=false exam=true tracks=OPERATOR,COMPLIANCE,MLRO refs=b05-02
-Stem: An applicant has been inactive and the review SLA has passed while the request is INFO_REQUESTED. The join request
-- [x] expires.
-- [ ] is approved.
-- [ ] is rejected.
-Why: The current expiry worker does not honor the pause; an overdue request expires.
+Stem: An applicant has not answered an information request and the original review SLA date has passed while the request is INFO_REQUESTED. The join request
+- [x] stays open while the SLA is paused (`sla_paused_at` is set); the remaining time resumes when the applicant answers.
+- [ ] expires on the original due date because the clock kept running.
+- [ ] is approved automatically.
+Why: Requesting information stores `sla_paused_at` and `sla_remaining_seconds`; the expiry worker requires `sla_paused_at IS NULL`, so a paused request is not expired by the original deadline.
 @@end
 
 @@q id=q-m4-013 module=m4 type=single difficulty=2 critical=false exam=true tracks=OPERATOR,COMPLIANCE refs=b05-10
@@ -3267,11 +3269,11 @@ Why: The slot stays reserved.
 @@end
 
 @@q id=q-m5-017 module=m5 type=single difficulty=2 critical=false exam=true tracks=OPERATOR,GATEWAY_ADMIN refs=b07-06
-Stem: The platform records a default 24-hour grace value for late confirmations. Which statement is true?
-- [x] It is recorded on the attempt, but the current engine does not enforce it as a listening window; a late confirmation is handled when it arrives.
-- [ ] The attempt keeps listening for exactly 24 hours.
-- [ ] The grace value is 5 minutes.
-Why: The grace value is informational; the slot decides whether a late success is posted or sent to SUSPENSE.
+Stem: The platform records a default 24-hour grace window (`grace_expires_at`) on attempts for late confirmations. Which statement is true?
+- [x] The expiry worker enforces `COALESCE(grace_expires_at, expires_at)` before expiring stalled attempts; if a late confirmation arrives afterwards, the link slot decides whether it posts or moves to `SUSPENSE`.
+- [ ] The attempt keeps waiting actively forever without expiry.
+- [ ] The grace window is 5 minutes.
+Why: `pg-workers::expiry` respects `grace_expires_at` (`COALESCE(grace_expires_at, expires_at) <= now`) before expiring attempts, while link slot state governs any post-expiry webhook.
 @@end
 
 @@q id=q-m5-018 module=m5 type=single difficulty=2 critical=false exam=true tracks=OPERATOR,SUPPORT,FINANCE refs=b07-01
@@ -3896,11 +3898,11 @@ Why: A dry-run is not implemented; human review is the control.
 @@end
 
 @@q id=q-m7-107 module=m7 type=single difficulty=2 critical=false exam=true tracks=COMPLIANCE,MLRO refs=b09-03
-Stem: You mark a possible match FALSE_POSITIVE and record a suppression. What is true?
-- [x] The current screening path does not consult the stored suppression; the pair can reopen.
-- [ ] The match will never reopen.
-- [ ] The suppression hides the match from every future screening.
-Why: The Guide and the current path agree: suppression is stored but not consulted. Write the rationale and keep watching.
+Stem: You mark a possible match FALSE_POSITIVE and record an active suppression (`suppress_future = true`). What is true?
+- [x] The screening engine filters out active `FALSE_POSITIVE` suppressions (`suppress_future = true` and unexpired `suppress_until`), so that pair will not re-alert until the suppression expires or is rescinded.
+- [ ] The match immediately triggers auto-suspension anyway.
+- [ ] The suppression deletes the screening history row permanently.
+Why: `pg-guard::merchant_screening` checks active `FALSE_POSITIVE` suppressions (`suppress_future = true` and `suppress_until IS NULL OR suppress_until >= today`) before creating new match records or re-alerting.
 @@end
 
 @@q id=q-m7-108 module=m7 type=single difficulty=2 critical=true exam=true tracks=COMPLIANCE,MLRO refs=b09-03
@@ -4208,9 +4210,9 @@ Why: The return is only a hint.
 @@end
 
 @@q id=q-m8-006 module=m8 type=number difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b06-03
-Stem: How many engine phases run at runtime?
-Answer: 7
-Why: Seven: PRE_INITIATE, INITIATE, SUBMIT, VERIFY, CANCEL, REFUND, VOID. CAPTURE and SETTLEMENT_FETCH are spec values without an executor.
+Stem: How many payment phases (not counting the CREDENTIAL_CHECK test call) does the engine have an executor for?
+Answer: 9
+Why: Nine: PRE_INITIATE, INITIATE, SUBMIT, VERIFY, CANCEL, REFUND, VOID, CAPTURE and SETTLEMENT_FETCH. CREDENTIAL_CHECK is the tenth phase but it is a harmless probe, not a payment phase.
 @@end
 
 @@q id=q-m8-007 module=m8 type=single difficulty=3 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b06-03
@@ -4796,27 +4798,27 @@ Why: Edges never receive them.
 @@end
 
 @@q id=q-m10-106 module=m10 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-04
-Stem: deploy.env should
+Stem: The legacy `deploy.env` file (and any plaintext secrets file written by `pgctl config import --secrets-out`) should
 - [x] never be committed to a repository.
 - [ ] be committed.
 - [ ] be pasted into chat.
-Why: It contains secrets.
+Why: It contains secrets; move them into the encrypted `pgctl secrets` store and delete the plaintext file.
 @@end
 
 @@q id=q-m10-107 module=m10 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-05
-Stem: In the 14-step deployment, the end-to-end check fails. The tool
-- [x] stops with an error, leaves the new release current and keeps the previous release on disk for a manual rollback.
-- [ ] returns to the previous release automatically.
-- [ ] deletes the previous release.
-Why: There is no automatic rollback. Going back is a manual action by an operator.
+Stem: After `pgctl deploy`, the post-deploy watch window breaches its error limit and the deployment's `auto_rollback` setting is off. What happens?
+- [x] `pgctl watch` reports the breach and keeps the new release current; an operator decides and runs `pgctl rollback` by hand (previous releases stay on disk).
+- [ ] The previous release is restored automatically anyway.
+- [ ] The previous release is deleted.
+Why: Without `auto_rollback` a breach only alerts. Going back is a manual action by an operator, and database migrations are never rolled back automatically.
 @@end
 
 @@q id=q-m10-108 module=m10 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-05
-Stem: Before database changes, a deployment
-- [x] takes a compressed backup.
+Stem: Before deploying a release that changes the database schema, the operator
+- [x] takes a fresh backup, because migrations are never rolled back automatically.
 - [ ] deletes the database.
-- [ ] does nothing.
-Why: Backups are kept protected.
+- [ ] does nothing, because `pgctl rollback` also reverses migrations.
+Why: The N-1 rule: `pgctl rollback` switches binaries back but never reverses a migration, so a backup is the safety net.
 @@end
 
 @@q id=q-m10-109 module=m10 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b12-06
@@ -5151,9 +5153,9 @@ Why: The drill runs the database invariant checks and, when configured, the obje
 {
  "id": "exam-gateway-admin",
  "track": "GATEWAY_ADMIN",
- "questionCount": 28,
+ "questionCount": 34,
  "passPercent": 80,
- "timeLimitMinutes": 75,
+ "timeLimitMinutes": 90,
  "composition": [
   {
    "module": "m5",
@@ -5170,9 +5172,13 @@ Why: The drill runs the database invariant checks and, when configured, the obje
   {
    "module": "m10",
    "count": 2
+  },
+  {
+   "module": "m11",
+   "count": 6
   }
  ],
- "criticalPick": 6,
+ "criticalPick": 7,
  "cooldownMinutes": 30
 }
 ```
@@ -5183,9 +5189,9 @@ Why: The drill runs the database invariant checks and, when configured, the obje
 {
  "id": "exam-security-admin",
  "track": "SECURITY_ADMIN",
- "questionCount": 24,
+ "questionCount": 30,
  "passPercent": 80,
- "timeLimitMinutes": 65,
+ "timeLimitMinutes": 80,
  "composition": [
   {
    "module": "m3",
@@ -5202,9 +5208,13 @@ Why: The drill runs the database invariant checks and, when configured, the obje
   {
    "module": "m10",
    "count": 9
+  },
+  {
+   "module": "m11",
+   "count": 6
   }
  ],
- "criticalPick": 5,
+ "criticalPick": 6,
  "cooldownMinutes": 30
 }
 ```
@@ -9044,7 +9054,7 @@ Why: The drill runs the database invariant checks and, when configured, the obje
    "options": [
     {
      "id": "a",
-     "label": "**Disposition** FALSE_POSITIVE with the compared attributes as the rationale; do not rely on suppression to stop a reopen",
+     "label": "**Disposition** FALSE_POSITIVE with the compared attributes as the rationale, and record an expiry on any suppression",
      "correct": true,
      "feedback": "Correct. Date of birth and nationality differ."
     },
@@ -10742,10 +10752,10 @@ On staging only, a trainer can run the live drills of section III-F with the Fak
 - Explain why `QUARANTINE_PENDING_AV` objects have `retain_until = NULL` until the malware scan succeeds.
 
 ### Key ideas
-- **Storage is always shared across nodes.** Every `core-back` node and `backup-daemon` connects over mTLS to `OBJECT_STORAGE_NODE` (`pg-object-storage-daemon`). Configuring multiple core nodes without `OBJECT_STORAGE_NODE` is rejected by deployment validation (`MULTI_NODE_SHARED_STORAGE_REQUIRED`).
+- **Storage is always shared across nodes.** Every `core-rs` node and `backup-daemon-rs` connects over mTLS to `OBJECT_STORAGE_NODE` (`pg-object-storage-daemon`). Configuring multiple core nodes without `OBJECT_STORAGE_NODE` is rejected by deployment validation (`MULTI_NODE_SHARED_STORAGE_REQUIRED`).
 - **One upload = one encrypted `.v1.enc` envelope (`pgos1`).** Files are encrypted in 64 KiB `AES-256-GCM` chunks with a unique per-object DEK wrapped by `OBJECT_STORAGE_KEK_KEYRING`.
 - **Multiple records can lock the same object.** `storage_object_locks` tracks every domain holder (`KYB_DOCUMENT`, `RECON_RUN`, `REG_REPORT_OUTPUT`, `REPORT_ASSET_ENTRY`, `CATALOG_ASSET`, `RAIL_LOGO`, `DISPUTE_ATTACHMENT`, `AML_CASE_EVIDENCE`). PostgreSQL trigger `storage_objects_guard_trg` blocks purging while any active lock exists.
-- **Quarantine comes before compliance retention.** Untrusted uploads start in `QUARANTINE_PENDING_AV` with `retain_until = NULL`. Only after the `runAvScanBatch` pass of `ObjectStorageMaintenanceWorker` marks the file `CLEAN` does `promote()` activate the object and stamp `retain_until`.
+- **Quarantine comes before compliance retention.** Untrusted uploads start in `QUARANTINE_PENDING_AV` with `retain_until = NULL`. Only after the AV-scan batch (`av_scan_batch`) of the `ObjectStorageMaintenanceWorker` in `pg-workers` marks the file `CLEAN` does `promote()` activate the object and stamp `retain_until`.
 - **Backups verify object parity and KEK decryption.** `backup-daemon` syncs immutable `.v1.enc` blobs over mTLS, checks manifest parity against `ACTIVE` database rows, and tests decryption using the escrowed KEK keyring during weekly restore drills.
 
 ### A worked example
@@ -10766,7 +10776,7 @@ Questions: c-l-m10-5-1, c-l-m10-5-2
 @@end
 
 @@q id=c-l-m10-5-1 module=m10 type=single difficulty=1 critical=false exam=false lesson=l-m10-5 tracks=GATEWAY_ADMIN,SECURITY_ADMIN,COMPLIANCE refs=b12-12
-Stem: What happens if an operator configures two `CORE_NODES` in `deploy.env` and leaves `OBJECT_STORAGE_NODE` empty?
+Stem: What happens if an operator configures two `CORE_NODES` in `pgctl.toml` and leaves `OBJECT_STORAGE_NODE` empty?
 - [x] Deployment validation fails with `MULTI_NODE_SHARED_STORAGE_REQUIRED` because core nodes are forbidden from storing blobs on their own local disks.
 - [ ] Each core node stores half of the uploaded files on its own local disk.
 - [ ] Files are stored inside PostgreSQL `BYTEA` columns instead.
@@ -10787,6 +10797,872 @@ Stem: An asset in `storage_objects` has two active locks (`CATALOG_ASSET` and `R
 - [ ] Yes; releasing the first lock deletes the file from disk immediately.
 - [ ] Yes, if an administrator passes a PostgreSQL session GUC override.
 Why: There are no GUC backdoors, and an object cannot be purged until active locks reach zero, `legal_hold` is false, and `retain_until` has expired.
+@@end
+
+### Module m11 authoring note
+
+`m11` binds to the Evolution book in `guide_system_design_and_content.md`: `b14-01` Configuration Registry, `b14-02` feature flags, `b14-03` policies/calendar, `b14-04` workers, `b14-05` sandbox sync, `b14-06` v2 tokens, `b14-07` event feed/Standard Webhooks, `b14-08` MT940/camt.053, `b14-09` Ed25519 JWKS and `b14-10` Vault v2/RLS. The extractor fails on an unresolved id, so the Guide article block must be added before regeneration.
+
+@@lesson id=l-m11-1 module=m11 order=1 title="The Configuration Registry: one source of runtime truth" minutes=25 tracks=GATEWAY_ADMIN,SECURITY_ADMIN reading=b14-01,b12-04
+### You will be able to
+- Explain why configuration definitions live in code while their values live in the database.
+- Predict which value wins when the same key is set at several scopes.
+- Describe the safety steps of a configuration change and how to undo one.
+- Recognise a change that needs a second person.
+
+### Key ideas
+- **Definitions are code-owned; values are data.** A definition fixes the key, its JSON Schema, the scopes it may use, its default, its sensitivity (`public`, `internal`, `secret`), whether it reloads live or needs a restart, its owner team and its definition version. Values are rows in `platform_settings` with a scope, a version and an effective window. The registry is exposed on the **Platform settings** page under the **Dynamic Configuration** tab.
+- **The most specific effective value wins.** The six scopes, from most specific to broadest, are `APPLICATION`, `MERCHANT`, `RAIL`, `GATEWAY`, `JURISDICTION` and `PLATFORM`. Resolution walks that order and takes the first version whose `effective_from` has passed and whose `effective_to` has not. A future version is shown as scheduled and is skipped until its start time. An expired version is skipped.
+- **Every save is a new immutable version.** The system never overwrites the previous row. The history view lists the versions, and **Rollback** copies an older value forward as a new version; it does not delete the history. The write is audited as `CONFIG_V1_UPDATED` and the response names `configuration:<key>` as the invalidation topic. A `restart`-mode key changes only after the service restarts.
+- **Validation happens before the write.** An unknown key returns `CONFIG_DEFINITION_NOT_FOUND`. A scope the definition does not permit returns `CONFIG_SCOPE_NOT_ALLOWED`. A non-platform scope needs a non-empty scope id. The value is checked against the schema: a missing required property or a wrong type returns `CONFIG_SCHEMA_VALIDATION_FAILED`.
+- **A change can be sent for a checker.** A definition may declare a `requiresApproval` subject. When the operator submits with `proposeApproval: true`, the system creates a `CONFIG_DEFINITION_OVERRIDE` approval request instead of writing the value; a different authorised user must approve it before the version is written. A direct save is audited with the before and after value. Definitions also carry a sensitivity label (`public`, `internal`, `secret`); handle a `secret` value as restricted data and never paste it into chat.
+
+### A worked example
+The collection-time ceiling is 24 hours at platform scope. Noon Mart has a merchant override of 12 hours, and its checkout application has an application override of 6 hours.
+1. A payment on that application resolves the key from the `APPLICATION` scope and gets 6 hours. The merchant and platform values are ignored for this payment.
+2. An operator changes the platform default to 8 hours. Nothing changes for Noon Mart's application, because a more specific value still wins.
+3. The operator wants to undo a bad merchant value. She opens **History**, selects the prior version and chooses **Rollback**. A new version with the old value is written and audited. The bad version remains visible in history.
+
+Notice that a configuration change is a versioned event, not an edit in place.
+
+### Common mistakes
+- **Editing the platform default while a merchant or application override is effective.** The screen may show the new default, but the effective value is still the override.
+- **Assuming a scheduled value is already live.** A version with a future `effective_from` does not apply yet.
+- **Putting a secret in a `public` value.** Sensitivity controls who may read it; a public value is visible to staff who can read settings.
+- **Expecting a `restart`-mode key to apply immediately.** It needs the service restart, and the screen shows the reload mode.
+
+### Read now
+- [[a:b14-01|The Configuration Registry]]
+- [[a:b12-04|Configuration and secrets]]
+
+### Check yourself
+Questions: c-l-m11-1-1, c-l-m11-1-2
+@@end
+
+@@lesson id=l-m11-2 module=m11 order=2 title="Feature flags and rollout rules" minutes=25 tracks=GATEWAY_ADMIN,SECURITY_ADMIN reading=b14-02,b14-01
+### You will be able to
+- Read a feature flag and its rules without guessing.
+- Apply the evaluation order and predict the result for a merchant.
+- Explain deterministic percentage rollout and why it is not random per request.
+- Roll a flag out and back safely.
+
+### Key ideas
+- **A flag is a key, a description, an on/off switch, a rule set and a version.** The rules are a plane allow-list, a merchant allow-list, a merchant deny-list, a rollout percentage, and a start/end window. The **Flags & Policies** tab shows the stored rules and the evaluation result, including the reason.
+- **The evaluation order is fixed.** First, a disabled flag is off (`disabled`). Second, a time outside the start/end window is off (`outside_window`). Third, a plane not in the allow-list is off (`plane_excluded`). Fourth, a denied merchant is off (`merchant_denied`). Fifth, an allow-listed merchant is on (`merchant_allowlisted`). Sixth, if a rollout percentage is set, the merchant's bucket decides (`percentage_in` or `percentage_out`). Otherwise the flag is on (`default_on`).
+- **Percentage rollout is deterministic.** The bucket is `FNV-1a 32 over the merchant id's UTF-16 code units`, modulo 100. The same merchant always lands in the same bucket, so 10% means the same stable group of merchants, not a different group on every request. If a percentage is configured and there is no merchant context, the result is off (`percentage_missing_merchant`); it does not fall back to on.
+- **A flag is not a queue control.** Turning a flag off stops new work that checks the flag. It does not drain or delete work already queued. The outbox, webhooks and background jobs continue until their own workers process them. Use worker controls for a queue, not a feature flag.
+- **The seeded flags show the pattern.** `async_inbound_v2` queues inbound callbacks and answers `202`; `sse_ring_buffer_v2` keeps a Last-Event-ID replay window; `api_tokens_v2_default` allows the v2 token format; `arabic_fts_search` normalises Arabic diacritics and alef forms in global search.
+- **Roll out in steps.** Start disabled, allow one test merchant, then 5%, observe the error rate, then 25%, 50% and 100%. Record the flag version and the change in the incident or change log. To undo, set `enabled` false or remove the rule; both are audited.
+
+### A worked example
+The `async_inbound_v2` flag is enabled, limited to the `LIVE` plane, with merchant `M-100` allow-listed and merchant `M-200` denied, and a 25% rollout.
+1. `M-100` is allowed before the percentage is considered, so the flag is on.
+2. `M-200` is denied before the percentage, so the flag is off.
+3. Any other merchant is hashed into a bucket. A bucket below 25 is on; 25 or above is off. The same merchant keeps the same answer.
+4. A worker with no merchant context is off, because a percentage is configured.
+5. A report shows errors rising. The operator disables the flag. New inbound calls use the old path; the queued v2 events are still drained by the worker.
+
+Notice that the deny rule wins, and that disabling the flag did not delete the queue.
+
+### Common mistakes
+- **Treating a 100% rollout as identical to `enabled`.** Plane, window and deny rules are checked first and can still turn it off.
+- **Expecting a random 10% of requests.** The bucket is per merchant and stable.
+- **Forgetting the end time.** A flag with `ends_at` in the past is off even when `enabled` is true.
+- **Using a flag to stop a webhook storm.** It stops new sends only; the backlog and retries still need a worker decision.
+
+### Read now
+- [[a:b14-02|Feature flags and rollout rules]]
+- [[a:b14-01|The Configuration Registry]]
+
+### Check yourself
+Questions: c-l-m11-2-1, c-l-m11-2-2
+@@end
+
+@@lesson id=l-m11-3 module=m11 order=3 title="Policies, SLAs and the regional calendar" minutes=25 tracks=GATEWAY_ADMIN,SECURITY_ADMIN reading=b14-03,b14-01
+### You will be able to
+- Read a retry policy and say what happens on each attempt.
+- Read an SLA policy and explain when business hours apply.
+- Use the Libya business calendar and its holiday overrides correctly.
+- Explain why a policy change affects new cases, not the deadlines already recorded.
+
+### Key ideas
+- **A retry policy is data.** It holds the delays in milliseconds, a jitter percentage, the maximum number of attempts and a version. The seeded `merchant-webhook` policy waits 5 s, 30 s, 2 min, 10 min and 1 h with 10% jitter and 5 attempts; `gateway-inquiry` waits 15 s, 1 min, 5 min and 15 min; `outbox-relay` waits 1 s, 5 s, 15 s and 1 min. Jitter spreads retries so every sender does not hit the partner at the same instant. A retry is only safe for an operation that is idempotent.
+- **An SLA policy maps a domain and a severity to a number of hours.** The seeded values are `INCIDENT` `CRITICAL` 4 clock hours, `INCIDENT` `HIGH` 12 business hours, `OPERATOR_CASE` `HIGH` 8 business hours, `OPERATOR_CASE` `MEDIUM` 24 business hours and `DISPUTE` `URGENT` 24 business hours. `business_hours: true` means the clock runs only on working days in the regional calendar; `false` means clock hours, including nights and weekends.
+- **The region is a profile, not a guess.** The seeded Libya profile is code `LY`, timezone `Africa/Tripoli`, business weekdays Sunday to Thursday, base currency `LYD`, regulator `CBL`. Friday and Saturday are not business days. A `business_calendar` row can override a date as `HOLIDAY`, `HALF_DAY` or `WORKDAY_OVERRIDE`. Add business days skips Friday, Saturday and holidays; a workday override makes an otherwise closed day count.
+- **Deadlines are recorded when a case opens.** The case or request stores `sla_due_at`, derived from the active policy at that moment. The deadline worker watches `sla_due_at`, sends reminders before it and escalates at it. Changing a policy changes future calculations; it does not silently move a deadline already stored on an open case. If a deadline must move, use the documented extension action, not a policy edit.
+- **Rules and holidays are configuration.** The retry policies and SLA policies are visible on **Flags & Policies**. A calendar override is added with a date, a kind and a label, and it is audited. Never edit a past override to hide a missed deadline; add a correction and record why.
+
+### A worked example
+A `HIGH` incident opens on Thursday at 16:00 with `business_hours: true`.
+1. Friday and Saturday are not Libya business days, so the business clock does not run on them.
+2. Sunday is a business day unless a `HOLIDAY` override says otherwise. The 12 business hours continue on Sunday.
+3. A separate `CRITICAL` incident opens at the same time. Its policy uses clock hours, so its 4-hour deadline is Thursday at 20:00.
+4. An operator adds a `HOLIDAY` override for the following Sunday. The reminder and deadline calculations for new cases skip that day.
+5. A case opened before the override keeps the deadline it already records.
+
+Notice that the same start time produces two different deadlines because the policies differ.
+
+### Common mistakes
+- **Counting Friday as a working day.** The Libya profile is Sunday to Thursday.
+- **Treating 24 business hours as "the same time tomorrow".** Business hours skip closed days and holidays.
+- **Editing an SLA policy to fix one overdue case.** The stored deadline does not move; use the extension action and record the reason.
+- **Setting jitter to zero for a high-volume retry.** All retries arrive together and can overload the partner.
+
+### Read now
+- [[a:b14-03|Policies, SLAs and the regional calendar]]
+- [[a:b14-01|The Configuration Registry]]
+
+### Check yourself
+Questions: c-l-m11-3-1, c-l-m11-3-2
+@@end
+
+@@lesson id=l-m11-4 module=m11 order=4 title="Workers operations: pause, dry run and metrics" minutes=25 tracks=GATEWAY_ADMIN,SECURITY_ADMIN reading=b14-04,b14-03
+### You will be able to
+- Read a worker control and its runtime row.
+- Choose between pause, disable and dry run.
+- Explain which worker changes need maker-checker approval.
+- Diagnose a backlog from the operations metrics.
+
+### Key ideas
+- **A worker control is runtime policy.** It holds `enabled`, `intervalMs`, `batchSize`, `concurrency`, `dryRun`, `pausedUntil` and a version. Interval must be at least 100 ms, batch size is 1 to 5000 and concurrency is 1 to 64. The runtime row adds whether the worker is running, its ticks, failures and backlog. The screen is **Jobs & Outbox**, in the runtime workers view.
+- **Money-critical workers are protected.** The list is `outbox-relay`, `ledger-checkpoint`, `ledger-invariants`, `expiry-sweeper`, `poll-worker` and `merchant-webhook`. Disabling, pausing or turning on dry run for one of them requires a `WORKER_CONTROL` approval. Without `proposeApproval: true` the request is refused with `WORKER_APPROVAL_REQUIRED`; with it, a different authorised checker must approve before the change applies. The approval expires after 24 hours.
+- **Pause, disable and dry run mean different things.** A pause with `pausedUntil` stops the worker until that time and then resumes automatically. `enabled: false` stays off until someone turns it back on. `dryRun: true` lets the worker compute what it would do without writing, which is useful for a new batch size or a repair plan, but it does not drain the queue and it does not fix anything.
+- **The metrics tell you where to look.** The operations summary counts active, running and failing workers, total backlog, replica lag and expiring certificates. The queue panel shows `outboxPending`, `jobsQueued`, `jobsFailed`, `inboundPending` and `failedNotifications`. A rising `outboxPending` with zero failures is a throughput problem; a rising `jobsFailed` is an error problem.
+- **Tune one control at a time.** Raise `batchSize` before `concurrency`; a higher concurrency on a worker that locks a single row causes contention. Watch the next ticks and the backlog after each change. Every control write is audited as `WORKER_CONTROL_UPDATED`; the runtime reads the row on its next tick and the response names `configuration:worker:<name>` as the invalidation topic.
+- **A paused money worker is an incident risk.** `outbox-relay` paused means merchant and internal events stop moving; `expiry-sweeper` paused means slots and attempts are not released on time; `merchant-webhook` paused means deliveries accumulate. Set a short `pausedUntil`, tell the on-call person and watch the queue.
+
+### A worked example
+`outboxPending` has grown from 20 to 4,000 in ten minutes, and `jobsFailed` is still zero.
+1. The operator opens **Jobs & Outbox** and checks the runtime rows. `outbox-relay` is running with a backlog, ticks are healthy and failures are zero.
+2. The cause is throughput, not errors. The operator proposes a batch size increase from 100 to 250 and a concurrency increase from 2 to 4.
+3. Because `outbox-relay` is money-critical, the change needs a checker. The operator sets `proposeApproval: true`, writes the reason and the expected drain time, and submits.
+4. A different authorised user approves. The control version increases; the runtime reloads the new values.
+5. The backlog falls over the next ticks. If it did not, the operator would look at the database, the replica lag and the downstream partner rather than raising concurrency again.
+
+Notice that the operator did not disable the worker to "reset" it.
+
+### Common mistakes
+- **Pausing `outbox-relay` because duplicates are suspected.** The queue grows and the duplicates remain; investigate the consumer idempotency instead.
+- **Using dry run on a repair worker and assuming it repaired.** Dry run only reports.
+- **Leaving a pause with no end time on a money-critical worker.** It becomes an unreviewed outage.
+- **Raising concurrency on a single-row worker.** It adds contention, not throughput.
+
+### Read now
+- [[a:b14-04|Workers, controls and operations metrics]]
+- [[a:b14-03|Policies, SLAs and the regional calendar]]
+
+### Check yourself
+Questions: c-l-m11-4-1, c-l-m11-4-2
+@@end
+
+@@lesson id=l-m11-5 module=m11 order=5 title="Sandbox reference sync: safe copies from Live" minutes=25 tracks=GATEWAY_ADMIN,SECURITY_ADMIN reading=b14-05,b14-04
+### You will be able to
+- Say which reference tables may be copied from Live to Sandbox and which are always refused.
+- Explain dry run, `--execute` and the audit row.
+- Prepare a sandbox after a sync and avoid a false test result.
+- Recognise the data that must never cross the plane boundary.
+
+### Key ideas
+- **The sandbox is a separate plane with a separate database.** It exists so a tester can break things without touching Live money. Reference data drifts: a new currency, a changed retry policy, a new gateway. The sync copies only the reference and catalogue tables that both planes can share.
+- **The safe list is closed.** It is `currencies`, `config_definitions`, `worker_controls`, `feature_flags`, `retry_policies`, `sla_policies`, `case_types`, `aml_policies`, `jurisdictions`, `business_calendar`, `regulator_profiles` and `gateways`. An unknown table is reported as skipped, not copied.
+- **The forbidden list is absolute.** It includes `users`, `merchants`, `wallets`, `gl_accounts`, `journal_entries`, `journal_lines`, `payment_attempts`, `payment_attempt_details`, `payment_links`, `api_tokens`, `refresh_token_families`, `credential_sets`, `audit_logs` and `pii_access_logs`. A requested forbidden table is rejected and the plan does not proceed with it. There is no override flag.
+- **Dry run is the default.** `pgctl sandbox sync` prints the plan: allowed, skipped and rejected tables. `--execute` is required to write, and it needs both the Live and Sandbox database URLs. The admin route `POST /sandbox/sync` evaluates the same plan behind an authority check and writes a `sandbox_sync_audits` row for the run; the cross-database copy itself is performed by `pgctl sandbox sync --execute`. The **Jobs & Outbox** runtime view exposes **Dry run** and **Run sandbox sync**.
+- **Every executed sync leaves an audit row.** `sandbox_sync_audits` records the sync type, the actor role and a summary. Credentials are not in the safe list, so after a sync check that each sandbox gateway still points at a sandbox credential set and Fake Rails; if a copied reference names an ID that does not exist in Sandbox, re-bind it before testing.
+- **A sync overwrites sandbox-local reference edits.** If a tester deliberately changed a sandbox flag or gateway, the Live version wins. Record local test changes somewhere else, or re-apply them after the sync.
+
+### A worked example
+A new currency and a new gateway version were added in Live. A tester asks for both databases to be "made the same".
+1. The operator runs `pgctl sandbox sync` without `--execute`. The plan allows `currencies` and `gateways`, rejects `users`, `wallets` and `journal_entries`, and skips an unknown table.
+2. The operator runs `--execute` with the Live and Sandbox URLs. The safe tables are copied; the rejected tables are not touched.
+3. `sandbox_sync_audits` records the run. The admin screen shows the allowed list and the recent audits; it reads the control-plane record and does not copy rows.
+4. The tester opens a sandbox link on the new currency. The sandbox gateway still uses its sandbox credential set and Fake Rails, so the test does not call the real partner.
+5. A sandbox-only flag edit is gone. The tester re-applies it and records why.
+
+Notice that the sync is a reference copy, not a database clone.
+
+### Common mistakes
+- **Copying a merchant and its wallet "to reproduce a balance bug".** Those tables are forbidden; reproduce the shape with sandbox data instead.
+- **Expecting the admin button to copy rows between databases.** The copy is `pgctl sandbox sync --execute`; the admin route evaluates and audits the plan.
+- **Expecting credentials to sync.** They never do. Sandbox rails use sandbox credentials.
+- **Running `--execute` without a plan review.** A dry run costs nothing and shows the rejected tables.
+- **Trusting a test immediately after a sync.** The gateway and policy changed; re-test the rail and re-apply local test edits.
+
+### Read now
+- [[a:b14-05|Sandbox reference sync]]
+- [[a:b14-04|Workers, controls and operations metrics]]
+
+### Check yourself
+Questions: c-l-m11-5-1, c-l-m11-5-2
+@@end
+
+@@lesson id=l-m11-6 module=m11 order=6 title="Developer surfaces: v2 tokens, events, webhooks, statements and JWKS" minutes=25 tracks=GATEWAY_ADMIN,SECURITY_ADMIN reading=b14-06,b14-07,b14-08,b14-09
+### You will be able to
+- Read a v2 API token and explain how it is stored and checked.
+- Verify a Standard Webhooks signature correctly.
+- Explain what an MT940 or camt.053 import does and does not do.
+- Explain Ed25519 JWKS and how key rotation works.
+
+### Key ideas
+- **A v2 token has a public id and a secret.** The format is `pg_live_<publicId>_<secret>` or `pg_test_<publicId>_<secret>`. The public id is 8 to 32 alphanumerics (the generator uses 16); the secret is base64url of at least 24 random bytes. The database stores the public id and `HMAC-SHA256(pepper, secret)`, never the raw secret. Authentication looks the public id up directly and compares the HMAC in constant time, so a leaked database row cannot be replayed as a token. The plane prefix must match the process: a `pg_live_` token is refused by the sandbox core.
+- **Scopes and the external boundary.** A token carries scopes such as `event:read`, `webhook:manage`, `report:read` and `payment:write`. API tokens may call only the external API routes (`/external/`); a portal session is a different authentication path. V1 tokens remain accepted during migration, but new integrations use v2.
+- **The event feed is a replay cursor, not a live stream you re-read.** `GET /internal/merchant/events` and the external `/external/events` return events newest first with a `cursor` for the next (older) page, filterable by event type. The catalogue covers `payment.succeeded`, `payment.failed`, `cashout.completed` and `dispute.opened`, each with a schema version. The published schema catalogue and the OpenAPI 3.1 document are available to the merchant.
+- **Webhooks use Standard Webhooks.** Every delivery carries `webhook-id`, `webhook-timestamp` and `webhook-signature`. The signature is `v1,<base64(HMAC-SHA256(secret, "<id>.<timestamp>.<raw body>"))>`. During secret rotation the header carries one `v1,…` value per active secret, separated by spaces. Verify it over the raw body before parsing, reject an old timestamp outside the tolerance, compare in constant time, and deduplicate on `webhook-id`. Answer 2xx quickly and do the work asynchronously. A failed delivery is retried by the worker with backoff; the delivery-attempt diagnostics and **Redeliver** are available in the portal.
+- **Statements are imported, then reconciled.** MT940 uses `:20:` for the reference, `:60F:` for the opening balance and currency, `:61:` for each statement line and `:86:` for the narrative. camt.053 uses `<Ntry>`, `<Amt Ccy="…">`, `<CdtDbtInd>` (`CRDT`/`DBIT`), `<BookgDt><Dt>` and `<EndToEndId>` or `<NtryRef>`. An import creates a reconciliation run and draft matches; it never posts money or marks a payment succeeded on its own. A person reviews the matches and the unmatched lines.
+- **Ed25519 JWKS is public key discovery.** Sessions are signed with Ed25519. `GET /internal/auth/jwks.json` publishes the active public keys with their `kid`. A verifier selects the key by `kid`, verifies locally, and accepts the previous key during a rotation window. The private key stays in the core. Never hard-code a key or skip `kid`.
+
+### A worked example
+A merchant integrates the event feed and webhooks.
+1. It creates a `pg_live_` token with `event:read` and `webhook:manage`. The secret is shown once; the operator stores it in a secret manager, not in chat.
+2. It calls `/external/events?limit=50` and keeps the returned cursor. On the next poll it sends the cursor and receives only newer events.
+3. It registers a webhook endpoint and receives a `whsec_…` signing secret. On each delivery it computes the HMAC over `id.timestamp.body`, compares it in constant time and records the `webhook-id`.
+4. A delivery arrives twice. The `webhook-id` is already recorded, so the second copy is acknowledged and ignored.
+5. A statement arrives as camt.053. The import creates a run; the merchant's payment is matched. A person confirms the reconciliation. No ledger entry is posted by the import.
+
+Notice that each surface has its own proof: token HMAC, webhook signature, cursor, and human reconciliation.
+
+### Common mistakes
+- **Pasting a token or webhook secret into chat.** Anyone who reads it can act as the merchant until it is revoked.
+- **Verifying a webhook after JSON parsing and re-serialising.** The signature covers the raw body; a re-encoded body changes the bytes.
+- **Treating an imported statement as a payment confirmation.** A statement is evidence for reconciliation, not a status transition.
+- **Hard-coding a JWKS key.** A rotation would break verification; select by `kid` and keep the previous key during overlap.
+
+### Read now
+- [[a:b14-06|API tokens v2]]
+- [[a:b14-07|The event feed and Standard Webhooks]]
+- [[a:b14-08|Statements: MT940 and camt.053]]
+- [[a:b14-09|Ed25519 JWKS and key rotation]]
+
+### Check yourself
+Questions: c-l-m11-6-1, c-l-m11-6-2
+@@end
+
+@@lesson id=l-m11-7 module=m11 order=7 title="Vault v2, tenant isolation and the new security boundary" minutes=20 tracks=GATEWAY_ADMIN,SECURITY_ADMIN reading=b14-10,b14-09
+### You will be able to
+- Explain what Vault v2 binds into the ciphertext and why that matters.
+- Explain how a blind index supports search without decryption.
+- Describe row-level security, the runtime roles and the tenant setting.
+- Recognise the mistakes that turn a tenant filter into a suggestion.
+
+### Key ideas
+- **Vault v2 is column encryption with context.** The wire format is `v2:<keyId>:<keyVersion>:<base64(iv)>:<base64(ciphertext+tag)>`. The associated data is `<table>|<column>|<rowId>|<keyId>|<keyVersion>`. Swapping a ciphertext to another row, column, table or key version fails authentication. The reader accepts both v1 and v2; a rewrap moves old rows to the active v2 version in batches. Key classes include `pii-enc`, `pii-blind-index`, `webhook-secrets` and `gateway-credentials`.
+- **A blind index makes exact-match search possible without decryption.** The index is a keyed hash of the normalised value. A phone number is normalised to E.164 (`+218…`) before indexing and matching, so `091…`, `21891…` and `+21891…` reach the same index. A blind index supports equality, not free-text search; never put a raw PII value in a searchable column.
+- **Row-level security is the tenant boundary.** PostgreSQL role `pgw_merchant_rt` is bound with `SET LOCAL app.tenant_id = <merchant>` and the `pgw_tenant_isolation` policy on the tenant tables (payment attempts, links, applications, wallets, tokens, webhook endpoints and deliveries, cash-outs, disputes, adjustments, notifications, merchant events, report specs and the daily stats read model). If the tenant setting is missing, the query fails closed with zero rows or a policy error. Other runtime roles are `pgw_core_rt`, `pgw_worker_rt` and the read-only `pgw_report_ro`.
+- **The database enforces it, not the page.** A UI filter is a convenience. RLS applies even when a route forgets a `merchant_id` predicate. Enabling it is a deployment switch (`PG_RLS_ENABLED`), and the schema check verifies that every tenant table has RLS and the policy. A new tenant table must be added to the policy set in the same migration that creates it.
+- **Least privilege is part of the same boundary.** The merchant runtime role is `NOBYPASSRLS`; the core and worker roles are separate; the report role is read-only. Vault keys are resolved by key id and version from the active keyring, and old versions remain readable during rotation so a rewrap can finish.
+
+### A worked example
+A merchant-support user opens a payment for merchant A.
+1. The request enters the merchant runtime path. The transaction sets `app.tenant_id` to merchant A.
+2. The query has no `merchant_id` predicate. RLS still returns only merchant A's rows. If the same query runs without the setting, it returns no rows.
+3. A support user tries to paste merchant B's attempt id into the URL. The row is not visible, because the policy filters it.
+4. A PII column is read. Vault v2 decrypts it with the AAD for that table, column and row. A copied ciphertext from another row fails authentication.
+5. A rewrap job moves the row from key version 1 to version 2. The old version stays readable until the batch completes.
+
+Notice that three independent controls - the setting, the policy and the AAD - all point at the same tenant.
+
+### Common mistakes
+- **Relying on the portal filter as the tenant boundary.** The database policy is the boundary.
+- **Logging a decrypted PII value.** Logs are not encrypted with the row key and are read by more people.
+- **Adding a tenant table without RLS.** The schema check should fail the release; do not silence it.
+- **Copying ciphertext between rows.** The AAD binds it to the original row and column, so it will not decrypt.
+
+### Read now
+- [[a:b14-10|Vault v2 and row-level security]]
+- [[a:b14-09|Ed25519 JWKS and key rotation]]
+
+### Check yourself
+Questions: c-l-m11-7-1, c-l-m11-7-2
+@@end
+
+@@q id=c-l-m11-1-1 module=m11 type=single difficulty=1 critical=false exam=false lesson=l-m11-1 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-01
+Stem: A collection-time ceiling is 24 hours at platform scope, 12 hours at merchant scope and 6 hours at application scope. A checkout on that application starts. Which value applies?
+- [x] 6 hours, because the application scope is the most specific effective value.
+- [ ] 12 hours, because the merchant owns the application.
+- [ ] 24 hours, because the platform default is the base value.
+Why: Resolution walks APPLICATION, MERCHANT, RAIL, GATEWAY, JURISDICTION and PLATFORM and takes the first effective version, so the application value wins.
+@@end
+
+@@q id=c-l-m11-1-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-1 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-01
+Stem: An operator uses **Rollback** on a configuration key. What does the system do?
+- [x] Writes the old value as a new version and audits it; the history is not deleted.
+- [ ] Deletes every version after the selected one.
+- [ ] Restores the database from the last backup.
+Why: Configuration versions are immutable; rollback copies the selected value forward as a new version and publishes the invalidation topic.
+@@end
+
+@@q id=c-l-m11-2-1 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-2 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-02
+Stem: A flag is enabled, the plane matches, merchant M-200 is on the deny list and also inside the percentage bucket. What is the result for M-200?
+- [x] Off (`merchant_denied`), because the deny list is checked before the percentage.
+- [ ] On (`percentage_in`), because the bucket matched.
+- [ ] On (`default_on`), because the flag is enabled.
+Why: The evaluation order is disabled, window, plane, denied merchant, allowed merchant, percentage, default on. Deny wins before the rollout.
+@@end
+
+@@q id=c-l-m11-2-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-2 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-02
+Stem: A flag has a 25% rollout and no merchant context, for example a background worker. What is the evaluation?
+- [x] Off (`percentage_missing_merchant`), because a percentage cannot be bucketed without a merchant.
+- [ ] On, because 25% of calls are always allowed.
+- [ ] It throws an error and stops the worker.
+Why: A percentage rollout needs a merchant id; without one the safe answer is off, not on.
+@@end
+
+@@q id=c-l-m11-3-1 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-3 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-03
+Stem: A `HIGH` incident with `business_hours: true` opens on Thursday at 16:00 in the Libya calendar. Which statement is true?
+- [x] Friday and Saturday are not business days, so the business clock does not run on them.
+- [ ] Friday counts, because it is a weekday.
+- [ ] Business hours always mean the same time tomorrow.
+Why: The Libya profile works Sunday to Thursday; business-hours SLAs skip Friday, Saturday and holiday overrides.
+@@end
+
+@@q id=c-l-m11-3-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-3 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-03
+Stem: A retry policy has delays 5 s, 30 s, 2 min, 10 min and 1 h, with 10% jitter and 5 attempts. What does the jitter do?
+- [x] It spreads retries by a small random amount so many senders do not hit the partner at the same instant.
+- [ ] It adds a sixth attempt.
+- [ ] It changes the maximum delay to 10 hours.
+Why: Jitter protects the partner and our queue from a thundering herd; it does not change the attempt count or the base delays.
+@@end
+
+@@q id=c-l-m11-4-1 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-4 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-04
+Stem: An operator tries to disable `outbox-relay` without `proposeApproval`. What happens?
+- [x] The request is refused with `WORKER_APPROVAL_REQUIRED`; a money-critical worker needs a maker-checker approval.
+- [ ] The worker is disabled immediately and audited.
+- [ ] The worker is deleted and recreated on the next boot.
+Why: `outbox-relay` is money-critical; disabling it requires a `WORKER_CONTROL` approval proposed by the maker and approved by a different authorised checker.
+@@end
+
+@@q id=c-l-m11-4-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-4 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-04
+Stem: What is the difference between `pausedUntil` and `enabled: false`?
+- [x] A pause resumes automatically at the recorded time; disabled stays off until someone changes it.
+- [ ] They are identical; both resume on the next tick.
+- [ ] A pause deletes the queued work; disabled keeps it.
+Why: `pausedUntil` is a temporary stop; `enabled: false` is an open-ended stop that needs a later write.
+@@end
+
+@@q id=c-l-m11-5-1 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-5 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-05
+Stem: A requested sandbox sync lists `currencies`, `feature_flags`, `users` and `wallets`. What does the plan do?
+- [x] Allows currencies and feature flags, rejects users and wallets, and does not copy them.
+- [ ] Copies all four because the caller has `settings:write`.
+- [ ] Copies users but not wallets.
+Why: The safe list allows reference tables; users, wallets, ledger, tokens and credentials are on the absolute forbidden list with no override.
+@@end
+
+@@q id=c-l-m11-5-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-5 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-05
+Stem: What does `pgctl sandbox sync` do by default?
+- [x] Prints the plan (allowed, skipped, rejected) without writing; `--execute` is required to copy.
+- [ ] Copies every safe table immediately.
+- [ ] Drops the sandbox database first.
+Why: Dry run is the default. `--execute` needs both database URLs, and every executed sync writes a `sandbox_sync_audits` row.
+@@end
+
+@@q id=c-l-m11-6-1 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-6 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-06
+Stem: How is a v2 API token authenticated?
+- [x] The public id is looked up directly, and `HMAC-SHA256(pepper, secret)` is compared in constant time; the raw secret is not stored.
+- [ ] The whole token is decrypted with the master key.
+- [ ] The token is compared with a plaintext copy in the database.
+Why: v2 uses `pg_<plane>_<publicId>_<secret>`, an O(1) public-id lookup and a keyed HMAC of the secret, with a constant-time comparison.
+@@end
+
+@@q id=c-l-m11-6-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-6 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-07
+Stem: A Standard Webhooks delivery arrives. What bytes does the signature cover?
+- [x] `<webhook-id>.<webhook-timestamp>.<raw body>`, hashed with HMAC-SHA256 under the endpoint secret.
+- [ ] The JSON body after parsing and re-serialising.
+- [ ] Only the merchant id and the event type.
+Why: The signature is `v1,<base64(HMAC-SHA256(secret, id.timestamp.rawBody))>`; verify over the raw body before parsing.
+@@end
+
+@@q id=c-l-m11-7-1 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-7 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-10
+Stem: What does the Vault v2 associated data bind into a ciphertext?
+- [x] The table, column, row id, key id and key version.
+- [ ] The user's session id only.
+- [ ] The database name and the backup date.
+Why: AAD is `<table>|<column>|<rowId>|<keyId>|<keyVersion>`, so ciphertext cannot be moved between rows, columns, tables or key versions.
+@@end
+
+@@q id=c-l-m11-7-2 module=m11 type=single difficulty=2 critical=false exam=false lesson=l-m11-7 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-10
+Stem: A merchant query runs under `pgw_merchant_rt` without `app.tenant_id` set. What happens?
+- [x] The tenant policy fails closed: no rows or a policy error, not another merchant's rows.
+- [ ] The query returns every merchant's rows.
+- [ ] RLS is skipped for read-only queries.
+Why: The `pgw_tenant_isolation` policy is bound to `app.tenant_id`; an unbound transaction fails closed.
+@@end
+
+@@lab id=lab-evolution-config module=m11 title="Evolution Desk: configuration, flags and policies" minutes=35 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-01,b14-02,b14-03,b14-04,b14-05
+```json
+{
+ "id": "lab-evolution-config",
+ "module": "m11",
+ "title": "Evolution Desk: configuration, flags and policies",
+ "minutes": 35,
+ "tracks": [
+  "GATEWAY_ADMIN",
+  "SECURITY_ADMIN"
+ ],
+ "refs": [
+  "b14-01",
+  "b14-02",
+  "b14-03",
+  "b14-04",
+  "b14-05"
+ ],
+ "briefing": "You are the on-call gateway administrator. Resolve configuration, roll out a flag, review policies and plan a sandbox sync without crossing a safety boundary.",
+ "passPercent": 80,
+ "tasks": [
+  {
+   "id": "e1",
+   "kind": "choice",
+   "title": "Which value is effective?",
+   "panels": [
+    {
+     "title": "Effective values",
+     "rows": [
+      ["platform.collection_ttl_hours", "24"],
+      ["merchant Noon Mart", "12"],
+      ["application Checkout", "6"],
+      ["payment", "application Checkout"]
+     ]
+    }
+   ],
+   "prompt": "Which value applies to this payment?",
+   "points": 10,
+   "options": [
+    {"id": "a", "label": "6 hours", "correct": true, "feedback": "APPLICATION is the most specific effective scope."},
+    {"id": "b", "label": "12 hours", "correct": false, "feedback": "The merchant value is broader than the application value."},
+    {"id": "c", "label": "24 hours", "correct": false, "feedback": "The platform default is the broadest value."}
+   ]
+  },
+  {
+   "id": "e2",
+   "kind": "choice",
+   "title": "Flag evaluation",
+   "panels": [
+    {
+     "title": "Flag rules",
+     "rows": [
+      ["enabled", "true"],
+      ["planes", "LIVE"],
+      ["allow_merchants", "M-100"],
+      ["deny_merchants", "M-200"],
+      ["rollout_percent", "25"]
+     ]
+    }
+   ],
+   "prompt": "Merchant M-200 evaluates the flag. What is the result?",
+   "points": 10,
+   "options": [
+    {"id": "a", "label": "Off (`merchant_denied`)", "correct": true, "feedback": "The deny list is checked before the allow list and the percentage."},
+    {"id": "b", "label": "On (`percentage_in`)", "correct": false, "feedback": "The deny rule wins first."},
+    {"id": "c", "label": "On (`default_on`)", "correct": false, "feedback": "The default is reached only after every rule passes."}
+   ]
+  },
+  {
+   "id": "e3",
+   "kind": "order",
+   "title": "Safe flag rollout",
+   "panels": [
+    {"title": "Change", "text": "Enable a new inbound queue for merchants, step by step."}
+   ],
+   "prompt": "Put the rollout steps in order.",
+   "points": 15,
+   "items": [
+    {"id": "s1", "label": "Record the flag key and version and choose one canary merchant"},
+    {"id": "s2", "label": "Enable for the canary only and observe errors and queue drain"},
+    {"id": "s3", "label": "Widen to 5%, then 25%, then 50%, checking the same signals"},
+    {"id": "s4", "label": "Widen to 100% or disable and record the decision"}
+   ],
+   "correctOrder": ["s1", "s2", "s3", "s4"],
+   "feedback": "A flag rollout is a measured sequence, never a single jump to 100%."
+  },
+  {
+   "id": "e4",
+   "kind": "multi",
+   "title": "What may sandbox sync copy?",
+   "panels": [
+    {"title": "Requested", "text": "currencies, feature_flags, sla_policies, gateways, users, wallets"}
+   ],
+   "prompt": "Select every table the planner allows.",
+   "points": 15,
+   "options": [
+    {"id": "a", "label": "currencies", "correct": true, "feedback": "Reference data."},
+    {"id": "b", "label": "feature_flags", "correct": true, "feedback": "Reference data."},
+    {"id": "c", "label": "sla_policies", "correct": true, "feedback": "Reference data."},
+    {"id": "d", "label": "gateways", "correct": true, "feedback": "Reference data."},
+    {"id": "e", "label": "users", "correct": false, "feedback": "Forbidden: PII.", "critical": true},
+    {"id": "f", "label": "wallets", "correct": false, "feedback": "Forbidden: money.", "critical": true}
+   ],
+   "criticalWrong": ["e", "f"]
+  },
+  {
+   "id": "e5",
+   "kind": "numeric",
+   "title": "Total retry budget",
+   "panels": [
+    {
+     "title": "merchant-webhook",
+     "rows": [
+      ["delays_ms", "5000, 30000, 120000, 600000, 3600000"],
+      ["max_attempts", "5"],
+      ["jitter", "10%"]
+     ]
+    }
+   ],
+   "prompt": "What is the sum of the five base delays, in milliseconds, before jitter?",
+   "points": 15,
+   "answer": "4355000",
+   "tolerance": "0",
+   "feedback": "5000 + 30000 + 120000 + 600000 + 3600000 = 4,355,000 ms (1 h 12 min 35 s)."
+  },
+  {
+   "id": "e6",
+   "kind": "checklist",
+   "title": "Before pausing a money-critical worker",
+   "panels": [
+    {"title": "Change", "text": "Pause `merchant-webhook` for a short maintenance window."}
+   ],
+   "prompt": "Tick every step that must be true before the change.",
+   "points": 15,
+   "items": [
+    {"id": "c1", "label": "The request sets `proposeApproval: true` because the worker is money-critical", "shouldTick": true, "why": "Disabling, pausing or dry-running a money-critical worker needs maker-checker."},
+    {"id": "c2", "label": "A reason and a bounded `pausedUntil` time are recorded", "shouldTick": true, "why": "The pause must be temporary and reviewable."},
+    {"id": "c3", "label": "A different authorised checker approves the request", "shouldTick": true, "why": "The maker cannot approve their own change."},
+    {"id": "c4", "label": "The webhook backlog is watched until it drains after the pause", "shouldTick": true, "why": "A pause stops new work; the backlog still has to be handled."},
+    {"id": "c5", "label": "The pause is left without an end time", "shouldTick": false, "why": "An open-ended pause on a money-critical worker is an unreviewed outage.", "critical": true}
+   ],
+   "criticalWrong": ["c5"]
+  }
+ ]
+}
+```
+@@end
+
+@@lab id=lab-evolution-ops module=m11 title="Runtime Ops: tokens, events, statements and the tenant boundary" minutes=35 tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-04,b14-05,b14-06,b14-07,b14-08,b14-09,b14-10
+```json
+{
+ "id": "lab-evolution-ops",
+ "module": "m11",
+ "title": "Runtime Ops: tokens, events, statements and the tenant boundary",
+ "minutes": 35,
+ "tracks": [
+  "GATEWAY_ADMIN",
+  "SECURITY_ADMIN"
+ ],
+ "refs": [
+  "b14-04",
+  "b14-05",
+  "b14-06",
+  "b14-07",
+  "b14-08",
+  "b14-09",
+  "b14-10"
+ ],
+ "briefing": "You are the on-call security administrator. Diagnose a backlog, protect a token, verify a webhook, import a statement and prove the tenant boundary.",
+ "passPercent": 80,
+ "tasks": [
+  {
+   "id": "o1",
+   "kind": "choice",
+   "title": "A worker change that needs a checker",
+   "panels": [
+    {
+     "title": "Worker",
+     "rows": [
+      ["name", "expiry-sweeper"],
+      ["money critical", "true"],
+      ["requested", "enabled: false"]
+     ]
+    }
+   ],
+   "prompt": "What does the API do with a request that omits `proposeApproval`?",
+   "points": 10,
+   "options": [
+    {"id": "a", "label": "Refuses with `WORKER_APPROVAL_REQUIRED`", "correct": true, "feedback": "A money-critical disable needs an approval first."},
+    {"id": "b", "label": "Disables the worker and audits it", "correct": false, "feedback": "That would bypass the two-person rule."},
+    {"id": "c", "label": "Deletes the worker control", "correct": false, "feedback": "Nothing is deleted."}
+   ]
+  },
+  {
+   "id": "o2",
+   "kind": "choice",
+   "title": "The sandbox plan",
+   "panels": [
+    {
+     "title": "Requested tables",
+     "text": "currencies, users, journal_entries, invented_table"
+    }
+   ],
+   "prompt": "How does the planner classify them?",
+   "points": 10,
+   "options": [
+    {"id": "a", "label": "currencies allowed; users and journal_entries rejected; invented_table skipped", "correct": true, "feedback": "Safe, forbidden and unknown are three different answers."},
+    {"id": "b", "label": "All four rejected", "correct": false, "feedback": "currencies is on the safe list."},
+    {"id": "c", "label": "users copied but journal_entries rejected", "correct": false, "feedback": "users is absolutely forbidden."}
+   ]
+  },
+  {
+   "id": "o3",
+   "kind": "order",
+   "title": "Diagnose a growing outbox",
+   "panels": [
+    {
+     "title": "Signals",
+     "rows": [
+      ["outboxPending", "4,000 and rising"],
+      ["jobsFailed", "0"],
+      ["outbox-relay", "running, ticks healthy, failures 0"]
+     ]
+    }
+   ],
+   "prompt": "Put the diagnosis steps in order.",
+   "points": 15,
+   "items": [
+    {"id": "d1", "label": "Read the operations metrics and separate backlog from failures"},
+    {"id": "d2", "label": "Read the worker runtime row: running, ticks, failures, backlog"},
+    {"id": "d3", "label": "Check the database and replica lag and the downstream dependency"},
+    {"id": "d4", "label": "Tune one control (batch, then concurrency) with a checker if money-critical"},
+    {"id": "d5", "label": "Watch the next ticks and confirm the backlog drains"}
+   ],
+   "correctOrder": ["d1", "d2", "d3", "d4", "d5"],
+   "feedback": "Measure before tuning; a rising backlog with zero failures is throughput, not an error."
+  },
+  {
+   "id": "o4",
+   "kind": "multi",
+   "title": "Properties of a v2 token",
+   "panels": [
+    {"title": "Token", "text": "pg_live_8fK2mQ1xR4tY6uP0_aBcDeFgHiJkLmNoPqRsTuVwX"}
+   ],
+   "prompt": "Select every true statement.",
+   "points": 15,
+   "options": [
+    {"id": "a", "label": "The public id is looked up directly", "correct": true, "feedback": "O(1) lookup avoids scanning hashes."},
+    {"id": "b", "label": "Only HMAC-SHA256(pepper, secret) is stored", "correct": true, "feedback": "The raw secret is shown once."},
+    {"id": "c", "label": "The plane prefix must match the process", "correct": true, "feedback": "A pg_live_ token is refused by the sandbox core."},
+    {"id": "d", "label": "API tokens may call portal-only routes", "correct": false, "feedback": "They are limited to the external API.", "critical": true},
+    {"id": "e", "label": "The raw secret is stored so support can read it back", "correct": false, "feedback": "Never; it is shown once.", "critical": true}
+   ],
+   "criticalWrong": ["d", "e"]
+  },
+  {
+   "id": "o5",
+   "kind": "choice",
+   "title": "Verify a webhook",
+   "panels": [
+    {
+     "title": "Headers",
+     "rows": [
+      ["webhook-id", "msg_4821"],
+      ["webhook-timestamp", "1767225600"],
+      ["webhook-signature", "v1,<base64>"]
+     ]
+    }
+   ],
+   "prompt": "Which verification is correct?",
+   "points": 15,
+   "options": [
+    {"id": "a", "label": "HMAC-SHA256 the raw body prefixed with `msg_4821.1767225600.` and compare in constant time", "correct": true, "feedback": "The signed content is id.timestamp.body."},
+    {"id": "b", "label": "HMAC the parsed JSON object", "correct": false, "feedback": "Parsing and re-serialising changes the bytes."},
+    {"id": "c", "label": "Compare the header with the merchant id", "correct": false, "feedback": "That proves nothing."}
+   ]
+  },
+  {
+   "id": "o6",
+   "kind": "checklist",
+   "title": "After a sandbox sync",
+   "panels": [
+    {"title": "Situation", "text": "A sync copied currencies, gateways and policies from Live to Sandbox."}
+   ],
+   "prompt": "Tick every step that must be done.",
+   "points": 15,
+   "items": [
+    {"id": "k1", "label": "Confirm the plan rejected users, wallets, ledger and token tables", "shouldTick": true, "why": "The forbidden list is the plane boundary."},
+    {"id": "k2", "label": "Open the audit row and record the sync in the change log", "shouldTick": true, "why": "Every executed sync is audited."},
+    {"id": "k3", "label": "Re-test the affected rails with sandbox credentials and Fake Rails", "shouldTick": true, "why": "Credentials are never copied and the reference changed."},
+    {"id": "k4", "label": "Copy a production API token so the test is realistic", "shouldTick": false, "why": "Tokens are forbidden and production secrets must never enter sandbox.", "critical": true},
+    {"id": "k5", "label": "Re-apply any deliberate sandbox-only flag or gateway edit", "shouldTick": true, "why": "The Live reference overwrote the sandbox value."}
+   ],
+   "criticalWrong": ["k4"]
+  }
+ ]
+}
+```
+@@end
+
+@@drill id=drill-evolution-flag-rollout title="Roll a feature flag out and back" rail=none minutes=20 refs=b14-02,b14-01
+### Setup
+Staging or Sandbox, signed in as a Gateway Admin with `settings:write`, with a second authorised checker available. Choose a non-money flag such as `arabic_fts_search`. No real merchant data.
+### Do
+1. Record the flag key, its current version and its rules.
+2. Enable it for one canary merchant only, and run a search that uses the feature.
+3. Widen the rollout to 5%, then 25%, checking the error rate and the search results after each step.
+4. Widen to 100% and record the decision in the change log.
+5. Disable the flag and confirm the old path returns.
+### Expect
+* Each save creates a new flag version and an audit row.
+* A denied or non-allow-listed merchant does not receive the feature even at a high percentage.
+* Disabling the flag stops new use; it does not delete queued work.
+### Debrief questions
+Which rule is checked before the percentage? Why is the same merchant always in the same bucket? What would a 100% rollout still not override?
+@@end
+
+@@drill id=drill-evolution-worker-pause title="Pause and resume a money-critical worker" rail=none minutes=25 refs=b14-04,b14-05
+### Setup
+Staging, a Gateway Admin and a different Security Admin, and a worker such as `merchant-webhook` with a non-empty queue. Use only test endpoints.
+### Do
+1. Read the worker runtime row and record its version, backlog, ticks and failures.
+2. Propose a pause with a reason and a short `pausedUntil`. The request must set `proposeApproval: true`.
+3. Confirm the maker cannot approve it. Have the checker approve it.
+4. Confirm the worker is paused, watch the queue grow and note the growth rate.
+5. Do the maintenance, then resume the worker and watch the backlog drain.
+### Expect
+* Without `proposeApproval` the API refuses with `WORKER_APPROVAL_REQUIRED`.
+* The approved change writes a new worker-control version and an audit row.
+* The pause stops new work but does not delete the queue.
+* Resuming drains the backlog; a rising failure count would be a separate error problem.
+### Debrief questions
+Why is `outbox-relay` on the money-critical list? When would you choose dry run instead of a pause? What would you check if the backlog did not drain after resuming?
+@@end
+
+@@q id=q-m11-101 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-01
+Stem: A key has a platform value, a merchant value and an application value, all effective. A payment on that application reads the key. Which value is used?
+- [x] The application value, because it is the most specific scope.
+- [ ] The merchant value, because the application belongs to the merchant.
+- [ ] The platform value, because it is the default.
+Why: Scoped resolution walks APPLICATION, MERCHANT, RAIL, GATEWAY, JURISDICTION, PLATFORM and returns the first effective version.
+@@end
+
+@@q id=q-m11-102 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-01
+Stem: An operator saves a configuration change with `proposeApproval: true`. What happens?
+- [x] A `CONFIG_DEFINITION_OVERRIDE` approval request is created; a checker must approve before the value is written.
+- [ ] The value is written immediately and a note is sent to the checker.
+- [ ] The value is written only after the next service restart.
+Why: `proposeApproval` routes the change through maker-checker instead of writing it directly.
+@@end
+
+@@q id=q-m11-103 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-02
+Stem: A flag is enabled and the plane matches, but the merchant is on the deny list and also inside the rollout bucket. What is the evaluation?
+- [x] Off with reason `merchant_denied`, because deny is checked before the percentage.
+- [ ] On with reason `percentage_in`.
+- [ ] On with reason `default_on`.
+Why: Evaluation order is disabled, window, plane, merchant denied, merchant allowed, percentage, default on.
+@@end
+
+@@q id=q-m11-104 module=m11 type=single difficulty=3 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-02
+Stem: Why does a 10% flag rollout not mean a random 10% of requests?
+- [x] The bucket is a stable FNV-1a hash of the merchant id modulo 100, so the same merchant always gets the same answer.
+- [ ] The flag caches the first ten requests of each day.
+- [ ] The database assigns a random number to each request.
+Why: Deterministic bucketing gives a stable cohort and makes a rollout reproducible; it is not random per request.
+@@end
+
+@@q id=q-m11-105 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-02
+Stem: A flag has a 25% rollout and a background worker evaluates it without a merchant id. What happens?
+- [x] The flag is off (`percentage_missing_merchant`).
+- [ ] The flag is on, because 25% of calls pass.
+- [ ] The worker crashes.
+Why: A percentage cannot be bucketed without a merchant id; the safe result is off.
+@@end
+
+@@q id=q-m11-106 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-03
+Stem: An `OPERATOR_CASE` `HIGH` SLA uses business hours in Libya. A case opens on Thursday afternoon. Which days are skipped before the SLA continues?
+- [x] Friday and Saturday, plus any date overridden as a holiday.
+- [ ] Saturday and Sunday only.
+- [ ] No days; business hours are calendar hours.
+Why: The Libya profile works Sunday to Thursday; Friday, Saturday and holiday overrides are not business days.
+@@end
+
+@@q id=q-m11-107 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-03
+Stem: What is the purpose of the jitter percentage in a retry policy?
+- [x] It spreads retries so many senders do not hit the partner at the same instant.
+- [ ] It increases the number of attempts.
+- [ ] It encrypts the retry payload.
+Why: Jitter protects the partner and the queue from a thundering herd; it does not change the attempt count or the base delays.
+@@end
+
+@@q id=q-m11-108 module=m11 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-04
+Stem: An operator tries to disable `expiry-sweeper` without an approval. What is the correct outcome?
+- [x] The API refuses with `WORKER_APPROVAL_REQUIRED`; the change needs a `WORKER_CONTROL` maker-checker approval.
+- [ ] The worker is disabled immediately because the operator has `settings:write`.
+- [ ] The worker is deleted and recreated on the next boot.
+Why: `expiry-sweeper` is money-critical; disabling, pausing or dry-running it requires an approval and a different authorised checker.
+@@end
+
+@@q id=q-m11-109 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-04
+Stem: Which worker setting stops work temporarily and then resumes automatically?
+- [x] `pausedUntil` with a future timestamp.
+- [ ] `enabled: false`.
+- [ ] `dryRun: true`.
+Why: `pausedUntil` is a bounded pause; `enabled: false` stays off until changed, and dry run computes without writing.
+@@end
+
+@@q id=q-m11-110 module=m11 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-05
+Stem: A sandbox sync request includes `users` and `wallets`. What does the planner do?
+- [x] Rejects both and copies only the allowed reference tables.
+- [ ] Copies them because the caller is a security administrator.
+- [ ] Copies users but not wallets.
+Why: The forbidden list is absolute: PII, credentials, tokens, merchants, wallets, ledger and audit tables never cross from Live to Sandbox.
+@@end
+
+@@q id=q-m11-111 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-05
+Stem: What is required to execute a sandbox reference sync?
+- [x] A reviewed plan plus `--execute` with the Live and Sandbox database URLs; the run is audited.
+- [ ] Only `settings:write`; no plan or URL is needed.
+- [ ] A full copy of the Live database.
+Why: Dry run is the default, `--execute` writes the plan, and every executed run writes a `sandbox_sync_audits` row.
+@@end
+
+@@q id=q-m11-112 module=m11 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-06
+Stem: What does the database store for a v2 API token?
+- [x] The public id and `HMAC-SHA256(pepper, secret)`; the raw secret is shown once and never stored.
+- [ ] The raw token in a reversible encrypted column.
+- [ ] Only the first eight characters of the secret.
+Why: v2 uses an O(1) public-id lookup and a keyed HMAC with constant-time comparison, so a database reader cannot replay the token.
+@@end
+
+@@q id=q-m11-113 module=m11 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-07
+Stem: How do you verify a Standard Webhooks delivery?
+- [x] HMAC-SHA256 the raw body with the endpoint secret over `<id>.<timestamp>.<body>`, compare in constant time, reject a stale timestamp and deduplicate the id.
+- [ ] Parse the JSON and hash the object keys in sorted order.
+- [ ] Compare the `webhook-signature` header with the merchant id.
+Why: The signature covers the exact bytes of id.timestamp.body; parsing or re-serialising changes them.
+@@end
+
+@@q id=q-m11-114 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-08
+Stem: What happens when an MT940 or camt.053 file is imported?
+- [x] A reconciliation run and draft matches are created; no money is posted and no payment becomes successful from the import alone.
+- [ ] The matching payments are marked `SUCCEEDED` and posted to the ledger.
+- [ ] The file is stored as an audit log only and ignored by reconciliation.
+Why: A statement is reconciliation evidence; a person reviews the matches and unmatched lines before any adjustment.
+@@end
+
+@@q id=q-m11-115 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-09
+Stem: How should a service verify an Ed25519 session signature during key rotation?
+- [x] Select the public key by `kid` from `GET /internal/auth/jwks.json`, verify locally and accept the previous key during the overlap.
+- [ ] Hard-code the current public key in the service.
+- [ ] Ask the core to decrypt the token with its private key.
+Why: JWKS publishes the active public keys with `kid`; the private key stays in the core, and a rotation overlap keeps old sessions valid.
+@@end
+
+@@q id=q-m11-116 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-10
+Stem: A Vault v2 ciphertext is copied from one row to another row in the same column. What happens on decrypt?
+- [x] Authentication fails, because the associated data includes the table, column, row id, key id and key version.
+- [ ] It decrypts normally because the key is the same.
+- [ ] It decrypts but returns the old row id.
+Why: AAD binds the ciphertext to its row, column, table and key version, preventing substitution.
+@@end
+
+@@q id=q-m11-117 module=m11 type=single difficulty=2 critical=true exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-10
+Stem: A merchant query runs under `pgw_merchant_rt` but the transaction never sets `app.tenant_id`. What is the safe result?
+- [x] The tenant policy fails closed: no rows or a policy error.
+- [ ] The query returns all tenants' rows because RLS is only a UI filter.
+- [ ] The query uses the first merchant in the table.
+Why: `pgw_tenant_isolation` is bound to `app.tenant_id`; an unbound transaction cannot read another tenant's rows.
+@@end
+
+@@q id=q-m11-118 module=m11 type=single difficulty=2 critical=false exam=true tracks=GATEWAY_ADMIN,SECURITY_ADMIN refs=b14-07
+Stem: A merchant polls the external event feed and keeps the `cursor` returned with a page. What does the next call with that cursor return?
+- [x] The next page of older events, because the feed is keyset-paginated newest first.
+- [ ] The events that happened after the page was generated.
+- [ ] The same page again, because the cursor is an offset.
+Why: The cursor is the last event id on the page (`id < cursor`), so it walks backwards through the replay history; it is not an offset and it does not push live events.
 @@end
 
 <!-- CONTENT:END -->

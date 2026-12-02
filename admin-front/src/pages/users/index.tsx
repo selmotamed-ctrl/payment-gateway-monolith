@@ -37,6 +37,8 @@ import {MetaPill} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
 type UserRow = {
     id: string;
+    /** Optimistic-concurrency fingerprint (`baseVersion` on PATCH). */
+    version: number;
     email: string;
     phone: string | null;
     role: string;
@@ -263,19 +265,42 @@ const UsersPage = dc(() => {
         }
         bulkLoading.value = true;
         bulkError.value = null;
+        const users = Object.values(selectedUsers.value);
+        const checklist = BULK_STATUS_CHECKS.filter((check) => bulkStatusChecklist.value[check.key]).map((check) => check.key);
         try {
-            await api.patch(urlsMap.usersList, {
-                userIds: Object.keys(selectedUsers.value),
-                status: bulkStatus.value,
-                ...(bulkReason.value.trim() ? { reason: bulkReason.value.trim() } : {}),
-                checklist: BULK_STATUS_CHECKS.filter((check) => bulkStatusChecklist.value[check.key]).map((check) => check.key),
-            });
-            showSnackBar({ type: "success", message: `${t("Users updated")}: ${selectedCount.value}` });
+            if (users.length === 1) {
+                // A single selected user has one unambiguous version, so the normal optimistic
+                // PATCH applies; only a genuinely multi-user bulk has no per-user version slot.
+                const only = users[0]!;
+                const response = await api.patch(urlsMap.userDetail(only.id), {
+                    status: bulkStatus.value,
+                    ...(bulkReason.value.trim() ? { reason: bulkReason.value.trim() } : {}),
+                    checklist,
+                    ...(Number.isSafeInteger(only.version) && only.version > 0 ? { baseVersion: only.version } : {}),
+                });
+                showSnackBar({
+                    type: response.status === 202 ? "primary" : "success",
+                    message: response.status === 202
+                        ? t("Status change submitted for checker approval.")
+                        : `${t("Users updated")}: 1`,
+                });
+            } else {
+                await api.patch(urlsMap.usersList, {
+                    userIds: users.map((row) => row.id),
+                    status: bulkStatus.value,
+                    ...(bulkReason.value.trim() ? { reason: bulkReason.value.trim() } : {}),
+                    checklist,
+                });
+                showSnackBar({ type: "success", message: `${t("Users updated")}: ${selectedCount.value}` });
+            }
             bulkOpen.value = false;
             clearSelection();
             refreshAll();
         } catch (e) {
-            bulkError.value = extractApiErrorMessage(e);
+            const conflict = (e as { response?: { status?: number } })?.response?.status === 409;
+            bulkError.value = conflict
+                ? t("This user changed while you were editing. Reload and review the latest data before saving.")
+                : extractApiErrorMessage(e);
         } finally {
             bulkLoading.value = false;
         }
@@ -382,7 +407,7 @@ const UsersPage = dc(() => {
                 return;
             }
             const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-            const columns = ["id", "email", "phone", "role", "status", "isMaker", "isChecker", "mfaRequired", "authorities", "invitationExpiresAt", "createdAt", "updatedAt"];
+            const columns = ["id", "email", "phone", "role", "status", "isMaker", "isChecker", "mfaRequired", "authorities", "version", "invitationExpiresAt", "createdAt", "updatedAt"];
             const lines = [
                 columns.map(escape).join(","),
                 ...rowsData.map((row) =>
@@ -396,6 +421,7 @@ const UsersPage = dc(() => {
                         row.isChecker,
                         row.mfaRequired,
                         authorityKeys(row.authoritiesMap).join(";"),
+                        row.version,
                         row.invitationExpiresAt ?? "",
                         row.createdAt,
                         row.updatedAt,
@@ -494,27 +520,24 @@ const UsersPage = dc(() => {
             return;
         }
         saving.value = true;
+        detailError.value = null;
         try {
-            let pendingApproval = false;
-            if (roleChanged || authoritiesChanged) {
-                const response = await api.patch(urlsMap.usersList, {
-                    userIds: [user.id],
-                    ...(roleChanged ? { role: editForm.value.role } : {}),
-                    ...(authoritiesChanged ? { authorities: authorityRecord(nextAuthorities) } : {}),
-                    reason: "admin user update from users console",
-                    checklist: USER_EDIT_CHECKS.filter((check) => detailChecklist.value[check.key]).map((check) => check.key),
-                });
-                pendingApproval = response.status === 202;
-            }
-            if (statusChanged) {
-                await api.patch(urlsMap.userDetail(user.id), {
-                    status: editForm.value.status,
-                    reason: "admin user status update from users console",
-                    checklist: USER_EDIT_CHECKS.filter((check) => detailChecklist.value[check.key]).map((check) => check.key),
-                });
-            }
+            // One PATCH carries every changed field plus the version this form was opened on.
+            // The core computes the authoritative fingerprint and returns 409 when another
+            // operator changed the user in the meantime (never silently overwriting).
+            const response = await api.patch(urlsMap.userDetail(user.id), {
+                ...(roleChanged ? { role: editForm.value.role } : {}),
+                ...(authoritiesChanged ? { authorities: authorityRecord(nextAuthorities) } : {}),
+                ...(statusChanged ? { status: editForm.value.status } : {}),
+                reason: statusChanged
+                    ? "admin user status update from users console"
+                    : "admin user update from users console",
+                checklist: USER_EDIT_CHECKS.filter((check) => detailChecklist.value[check.key]).map((check) => check.key),
+                ...(Number.isSafeInteger(user.version) && user.version > 0 ? { baseVersion: user.version } : {}),
+            });
+            const pendingApproval = response.status === 202;
             showSnackBar({
-                type: "success",
+                type: pendingApproval ? "primary" : "success",
                 message: pendingApproval
                     ? t("Role or authority changes were submitted for checker approval.")
                     : t("User updated"),
@@ -522,7 +545,14 @@ const UsersPage = dc(() => {
             detailOpen.value = false;
             refreshAll();
         } catch (e) {
-            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+            const conflict = (e as { response?: { status?: number } })?.response?.status === 409;
+            if (conflict) {
+                const message = t("This user changed while you were editing. Reload and review the latest data before saving.");
+                detailError.value = message;
+                showSnackBar({ type: "warning", message });
+            } else {
+                showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+            }
         } finally {
             saving.value = false;
         }
@@ -654,6 +684,12 @@ const UsersPage = dc(() => {
             Value: ({ row }: { row: UserRow }) => (
                 <StatusBadge status={row.mfaRequired ? "REQUIRED" : "OPTIONAL"} label={row.mfaRequired ? t("Required") : t("Optional")} toneOverride={row.mfaRequired ? "success" : "warning"} showDot={false} />
             ),
+        },
+        {
+            key: "version",
+            label: "Version",
+            value: (row) => String(row.version),
+            Value: ({ row }: { row: UserRow }) => <MetaPill size="x-small" color="neutral">{row.version === undefined ? "—" : `v${row.version}`}</MetaPill>,
         },
         {
             key: "createdAt",

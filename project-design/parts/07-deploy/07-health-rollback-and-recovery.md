@@ -3,342 +3,343 @@ id: deploy.health
 title: Health Verification, Rollback and Recovery
 status: partial
 confidence: high
-last_verified: 2026-11-12
-verified_against: 19d6a54+working-tree
+last_verified: 2026-12-02
+verified_against: rust-deploy-engine-pgctl+working-tree
 code:
-  - backend-rs/bins/pgctl/src/**
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/bins/core-rs/src/**
-  - backend-rs/bins/admin-edge/src/**
+  - backend-rs/crates/pg-deploy-plan/src/verify.rs
+  - backend-rs/crates/pg-deploy-plan/src/plan.rs
+  - backend-rs/bins/core-rs/src/health.rs
+  - backend-rs/bins/core-rs/src/routes/**
+  - backend-rs/bins/admin-edge/src/dispatch.rs
   - backend-rs/bins/merchant-edge/src/**
   - backend-rs/bins/checkout-edge/src/**
+  - backend-rs/bins/pgctl/src/commands_local.rs
+  - backend-rs/bins/pgctl/src/commands_firewall.rs
+  - backend-rs/bins/pgctl/src/release/handoff.rs
+  - backend-rs/bins/pgctl/src/commands_release.rs
+  - backend-rs/bins/pgctl/src/watch.rs
+  - backend-rs/bins/pgctl/src/lab/gates.rs
+  - backend-rs/bins/pgctl/src/state.rs
+  - backend-rs/bins/backup-daemon-rs/src/drill.rs
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#6-ordered-14-step-multi-host-deployment-pipeline
   - design/01-platform-architecture/payment_gateway_final_design-v5.md#22-mutual-tls-mtls-inter-service-transport-architecture
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#52-core-back--admin-front-backup-management-api-contract
+  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/crates/pg-deploy-plan/tests/**
-  - backend-rs/bins/pgctl/src/**
-  - backend-rs/bins/backup-daemon-rs/tests/**
+  - backend-rs/crates/pg-deploy-plan/src/verify.rs
+  - backend-rs/bins/core-rs/src/health.rs
+  - backend-rs/bins/pgctl/src/release/**
+  - backend-rs/bins/pgctl/src/commands_local.rs
+  - backend-rs/bins/pgctl/src/lab/gates.rs
+  - backend-rs/bins/backup-daemon-rs/src/drill.rs
 gaps:
-  - A single-node service restart is not zero-downtime; PM2 delete + start creates a gap and the deploy does not drain connections.
-  - There is no automatic rollback after a failed batch or failed end-to-end verification.
-  - Rolling-batch health checks use only each edge's local /health and each core node's /health; they do not re-test the edge-to-core mTLS path until step 12.
-  - The documented symlink + pm2 restart rollback can keep running the old absolute release path because the PM2 config stores an absolute release directory.
-  - Database migrations have no down path; an old release may be incompatible with a migrated schema.
-  - There is no continuous health monitor or alerting after the deploy exits.
+  - "`Plan::verification()` is data, not an executor: there is no `pgctl verify` that runs every check across hosts. Today the checks are exercised by `pgctl local smoke` (loopback), the handoff readiness probe, the provisioner verify steps and `pgctl lab run` gates."
+  - "A single-node restart is not zero-downtime for stateful daemons or provisioner-managed services; only handoff-capable Rust services use `@next`."
+  - "`keep_releases` is declared but not enforced by `pgctl`; old release directories are removed by the operator."
+  - "Release manifests do not set `schema_min`/`schema_max`, so `pgctl rollback --current-schema` cannot currently refuse an incompatible target."
+  - "`pgctl watch` recommends a rollback and exits non-zero; it does not execute it."
+  - "There is no continuous health monitor in the deploy engine after it exits; the application workers/monitors and the optional Prometheus stack are separate."
 ---
 
 # Health Verification, Rollback and Recovery
 
 ## 1. Purpose and scope
 
-This part documents the end-to-end verification performed by the deploy engine, the release layout used for rollback, the rollback procedure and its limits, common failure modes and the security constraints around recovery.
+This part documents how the Rust deploy engine observes health, how a release is rolled back and how an operator recovers from a failed deploy or a bad migration.
 
-It does not own the application health payloads, the storage provisioners or the backup daemon's internal drill. It records how deployment observes them and what an operator can safely do when something fails.
+It does not own the application health payloads (documented here as they are the contract), the storage provisioners (`deploy.storage`), the PKI (`deploy.pki`) or the backup drill (`deploy.backup`).
+
+The old `deploy/lib/healthVerifier.ts` executor is removed. The Rust engine has four execution points: `pgctl local smoke`, the handoff readiness probe, the provisioner `Verify` steps and the `pgctl lab run` gates. `Plan::verification()` remains the canonical list of what must be probed.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The design requires verification stronger than "the process is running":
+The design requires stronger verification than “the process is running”:
 
 - every core node answers `/health` over mTLS;
-- every edge host completes a mutually authenticated TLS 1.3 handshake with a core node on its own channel;
+- every edge host completes a TLS 1.3 handshake with a core on its own channel;
 - every edge backend and public vhost answers;
-- PostgreSQL primary/replicas, PgBouncer, Redis, audit/log databases and the backup daemon are reachable;
-- a failed rolling batch stops the deploy, leaving the previous release on disk for rollback;
-- releases are immutable and `current` is a symlink, so rollback is a pointer change;
-- recovery from a bad deploy is possible without rebuilding from scratch.
+- PostgreSQL, PgBouncer, Redis, audit/log and the backup daemon are reachable;
+- a failed batch stops the release; the previous release stays on disk;
+- releases are immutable and the pointer is reversible;
+- recovery from a bad migration is a restore, not a rollback.
 
-The design describes zero-downtime rolling updates. The code provides rolling batches with health gates but not connection draining or automatic compensation.
+The code provides rolling/handoff releases and health gates, but not a single cross-host verifier or automatic compensation.
 
 ## 3. As-built architecture
 
-### 3.1 Core health
+### 3.1 Core health contract
 
-`GET /health` in `core-back/index.ts`:
+`GET /health` (`bins/core-rs/src/health.rs`) is reachable only after the mTLS handshake; it does not require an authority token. It returns:
 
-- is reachable without authentication (but the TLS listener still requires a client certificate);
-- reads the background-job queue health when workers are enabled;
-- returns `msg: "OK"`, `status: "ok"` when workers are enabled, the queue is reachable and the oldest job is below the threshold;
-- returns `msg: "DEGRADED"`, `status: "degraded"` when workers are disabled, the queue cannot be inspected, or the oldest queued job exceeds the threshold;
-- stays reachable when the database cannot be read, with `queue.degraded=true` and `QUEUE_HEALTH_UNAVAILABLE`;
-- advertises the deploy identity (`release`, `commit`) from `APP_RELEASE`/`APP_COMMIT`; the batch probes and final verification require the expected release, so a stale process behind the port fails even if its `/health` says `OK`. A partial `--only`/`--nodes` run checks release identity on the units it deploys in the rolling batch; unchanged tiers are health-checked but keep their previous release.
+```json
+{
+  "msg": "OK",
+  "status": "ok",
+  "service": "core-back",
+  "release": "…",
+  "commit": "…",
+  "leader": { "…": "…" },
+  "queue": {
+    "enabled": true,
+    "queued": 0,
+    "oldestQueuedAgeMs": null,
+    "thresholdMs": 300000,
+    "degraded": false
+  },
+  "workers": [ { "…": "…" } ],
+  "implementation": "rust"
+}
+```
 
-`probeCoreHealth()` and `probeCoreService()` run on the core host and use `curl` with the CA and the core certificate as both server and client material. They pass when the body contains `"msg":"OK"` or the literal `OK`. A degraded core fails the probe.
+- `msg` is `DEGRADED` and `status` is `degraded` when workers are disabled or the queue cannot be inspected or the oldest queued job exceeds the threshold.
+- The queue probe has a 2 s budget; a database failure degrades the payload but keeps the endpoint reachable with `QUEUE_HEALTH_UNAVAILABLE`.
+- `release`/`commit` come from the rendered environment (`APP_RELEASE`, `APP_COMMIT`), so a stale listener behind the port fails the handoff even when it says `OK`.
+- `leader` is present only when leader election is configured; it is informational (a `null` leader does not by itself change `msg`), but a multi-node deployment should treat it as an alert because singleton workers cannot run without it.
 
-The core certificate also carries clientAuth so this loopback probe can present it.
+`pg-deploy-plan::verify` maps a core service to an `mtls-health` check against `https://<private_ip>:<port>/health`.
 
-### 3.2 Edge health
+### 3.2 Edge health contract
 
-Each edge `GET /health` is unauthenticated and returns `{ status: "ok", service, uptime }`. It does not query core, the database or any dependency.
+Each edge's `/health` is unauthenticated HTTP behind Nginx (or on the backend listener) and returns `{ "status": "ok", "service": "admin-back", "uptime": <seconds> }`. It does not query core, the database or a dependency, so a running edge with a broken core pool still passes its local check.
 
-`probeEdgeService()` and `probeEdgeBackend()` call this endpoint over `http://127.0.0.1:<port>/health` with a 10-second timeout. They pass on `"status":"ok"` or the literal `ok`.
-
-A running edge with a broken core pool therefore passes its local health check; core/SAN/certificate problems are caught only by the cross-host probe or final verification, so the rolling batch gate for edges is liveness, not readiness.
+`pg-deploy-plan::verify` maps an edge backend to `http-health` and a vhost on a host with `public_ip` to `https-health`.
 
 ### 3.3 Edge-to-core mTLS
 
-`probeEdgeToCore()` runs on each edge host with that host's own client certificate:
+The edge client uses its own `*-client` leaf and the CA, with the core certificate pinned to the private IP and TLS 1.3. A successful call proves reachability, the TLS handshake, CA trust, the server SAN, the client certificate and the CN-to-channel binding. It does not prove business authorization, a database write or a gateway flow.
 
-- for each of `admin`, `merchant`, `checkout` present on the host;
-- for every derived core URL;
-- calls `<coreUrl>/internal/<channel>/health` with `--cacert`, `--cert` and `--key`.
+There is no dedicated `pgctl` probe for this path today; the lab `health` gate and the application smoke journeys exercise it, and the handoff readiness probe proves the new release on its own host.
 
-The core channel health routes return `{ status: "ok", channel: "<channel>" }` after the CN guard. The probe passes on `ok` or the channel marker.
+### 3.4 Storage and daemon checks
 
-This is the critical cross-host check. It verifies:
+`Plan::verification()` emits `tcp-connect` for PostgreSQL, PgBouncer, Redis and Nginx without a public IP, and `mtls-health` for the backup daemon and object storage. The provisioner plans their own verifications (for example `pg_isready`/`SELECT 1`, `redis-cli PING`, `nginx -t`, the backup daemon `/health` and object-storage `/v1/health`), so a storage apply proves its listener before the next stage.
 
-- DNS/route/reachability to every core node;
-- TLS 1.3 handshake and CA trust;
-- the server SAN contains the core private IP;
-- the client certificate is accepted;
-- the CN matches the channel;
-- the core process is up.
+The backup daemon's own `/health` reports the engine, storage tiers, WAL stream and scheduler; `pgctl provision apply --target backup-daemon` verifies the unit and the listener, and the admin overview adds `walArchiveHealthy`.
 
-It does not verify business authorization, database writes or a specific gateway flow.
+### 3.5 Verification execution points
 
-### 3.4 Public and Fake Rails vhosts
-
-`probePublicVhost()` runs on the edge host and probes every Nginx site except the admin LAN site:
-
-- scheme from the site's `ssl` flag;
-- `-k` for self-signed certificates;
-- `/health` first, then `/` with an HTTP status fallback;
-- passes when any non-empty body is returned.
-
-Fake Rails gets backend and vhost `/health` probes, with `-k` when SSL is enabled. The admin LAN vhost is covered by the edge backend probe; the deploy does not probe it through Nginx.
-
-### 3.5 Storage and backup probes
-
-`probeStorage()` includes:
-
-| Target | Probe |
+| Point | What it proves |
 | :--- | :--- |
-| PostgreSQL primary | `pg_isready -h 127.0.0.1 -p <port>` and `psql SELECT 1` with the application user/password. |
-| PostgreSQL replicas | Same two probes per replica. |
-| PgBouncer | `psql SELECT 1` on `PGBOUNCER_PORT` with the application user/password. |
-| Redis | `REDISCLI_AUTH=<password> redis-cli -h 127.0.0.1 -p <port> PING`, expecting `PONG`. |
-| Audit DB | `psql SELECT 1` with the audit user/password. |
-| Log DB | `psql SELECT 1` with the log user/password. |
-| Backup daemon | HTTPS `/health` with the CA and the `backup-client` certificate/key when `BACKUP_ALLOW_INSECURE_HTTP=false`; plain HTTP when it is `true`. With the flag on, the pg-native `archive_command`/`restore_command` also use plain `http://` without a client certificate (the daemon, its health probe and `BACKUP_DAEMON_URL` already followed the flag; the WAL commands hard-coded `https://`, so every archive call failed while the health check passed and `pg_wal` filled the disk). Expects `"status":"ok"` or `ok`. |
+| `pgctl cutover preflight` | Read-only: release archive/manifest identity, binaries, schema range, reachability, TLS file modes, parity ledger when present, disk/memory headroom (exit 3 on a blocker). |
+| `pgctl local smoke --file pgctl.toml` | Every loopback listener in the local plan accepts a connection; exit non-zero on a down service. |
+| `pgctl local status` | The same table without failing (diagnostic). |
+| Handoff `ExecStartPost` + `HttpProber` | The staged `@next` instance answers `/health` on its private readiness port and reports the requested release. |
+| Provisioner `Verify` steps | Each storage/service target's own listener and configuration. |
+| `pgctl firewall verify` | The live nftables table matches the rendered ruleset. |
+| `pgctl lab run` gates | Eight gates over a lab topology: health, storage, TLS/mTLS, backup/restore, replication, object storage, firewall and the full journey. |
+| `pgctl watch` | Post-deploy error rate, p95 latency and worker errors. |
 
-The mTLS backup probe presents the `backup-client` certificate/key, matching the daemon's CN allow-list; the daemon's own server certificate is not a client identity and is rejected. When `BACKUP_ALLOW_INSECURE_HTTP=true` the daemon serves plain HTTP and the verifier uses an unauthenticated HTTP probe on the same host/port, so development deployments do not fail on TLS.
+A full multi-host verification is therefore a composition of `lab run` (or the manual gates) and the per-stage probes, not one command.
 
-### 3.6 Verification aggregation
-
-`verifyDeployment()`:
-
-- probes every core node;
-- probes each Fake Rails host;
-- for each edge host, probes the edge backends, the edge-to-core handshake for every core URL and the public vhosts;
-- appends storage probes;
-- checks core-node, edge-backend, edge-to-core and Fake Rails health, and asserts the expected release identity on a full deploy (partial runs assert it per deployed unit in the rolling batch);
-- returns `{ ok, results }`.
-
-`deploy.ts` prints `PASS`/`FAIL` per result and throws if any result fails. The error message says the previous release is still on disk. It does not switch back automatically.
-
-`--skip-verify` and `--dry-run` skip the step.
-
-### 3.7 Rolling batch gates
-
-For steps 6-10, after deploying every unit in a batch:
-
-- core units use `probeCoreService()`: loopback mTLS `/health` on that service port;
-- edge units use `probeEdgeService()`: loopback HTTP `/health`.
-
-A failed probe throws immediately. The cross-host mTLS, public vhost and storage checks run only in step 12 after all roles are deployed.
-
-This means a batch can be declared healthy while the edge cannot reach core, or while the core cannot reach the database. The final verification is the real gate.
-
-### 3.8 Release layout
+### 3.6 Release layout and the rollback unit
 
 ```text
-<REMOTE_DIR>/
-├── releases/<TIMESTAMP>/
-│   ├── <backend>/            # source, dependencies, .env symlink
-│   └── <front>/dist/         # edge hosts
-├── shared/
-│   ├── .env                  # 0600
-│   ├── certs/
-│   ├── backups/
-│   ├── pm2/<service>.config.cjs
-│   └── data/
-└── current -> releases/<TIMESTAMP>
+/opt/pg/
+├── releases/<release-id>/            # immutable
+└── services/<service>/
+    ├── current -> /opt/pg/releases/<release-id>
+    └── next    -> /opt/pg/releases/<release-id>   # during a handoff only
 ```
 
-- Releases are immutable.
-- `current` is the only release pointer.
-- Nginx static roots use `<remote>/current/<front>/dist`.
-- The inline PM2 ecosystem uses an **absolute** `cwd` and script path inside `<releaseDir>`, not the `current` symlink.
-- Environment and certificate paths in the service env are absolute after `absoluteEnv()`.
+- Only the per-service `current` link changes on a release.
+- The unit's `ExecStart` points through that link; `EnvironmentFile=-/etc/pg/<service>/current.env` carries `APP_RELEASE`, `PGCTL_INSTANCE=current` and the readiness port.
+- Nginx static roots follow `current`; the backend unit must be started from the new link, not restarted in place with an old absolute path.
+- `keep_releases` is declared in the document but `pgctl` does not prune; the operator removes old directories after confirming the rollback window.
 
-The PM2 detail matters for rollback: changing `current` changes Nginx static assets immediately, but a `pm2 restart <name>` reuses the absolute script/cwd from the process's original start. It does not automatically follow the new symlink.
+### 3.7 Rolling and handoff gates
+
+`pgctl deploy` selects changed services from the release diff. Handoff-capable services (core, edges) start `@next`, wait for readiness, switch the link, drain the old instance and stop `@next`; a failed readiness probe aborts before the switch. Stateful services (Fake Rails SQLite, backup, object storage) and provisioner-managed services are restarted and verified by their own unit check.
+
+The handoff is local by design (`--execute` refuses a remote host). A multi-host rollout is a sequence of `service install` + `deploy --execute` per host, with the same per-host gate.
+
+### 3.8 Watch window
+
+`pgctl watch --file pgctl.toml --samples samples.json [--now T]` reads the `[deployment.watch]` policy (enabled, 10 minutes, 500 bps errors, 1500 ms p95, 50 worker errors, auto-rollback) and a JSON array of samples (`at_unix`, `requests`, `errors`, `p95_ms`, `worker_errors`). It returns:
+
+- `healthy` (exit 0);
+- `continue` with no breach (exit 0);
+- `continue` with a breach and `auto_rollback = false` (exit 1, alert);
+- `rollback` (precondition exit code, message naming the release and reasons).
+
+It does not execute the rollback; the operator runs `pgctl rollback`.
+
+### 3.9 Rollback
+
+`pgctl rollback [--to <version-commit>] [--current-schema N] [--dry-run]`:
+
+1. Loads the local release state (`$XDG_STATE_HOME/pgctl/state.json` or `~/.local/state/pgctl/state.json`).
+2. Selects the requested record or the previous one.
+3. When `--current-schema` is supplied and the target declares `schema_max`, refuses a target older than the live schema (migrations are not rolled back).
+4. Prints the switch steps and, unless `--dry-run`, updates the state.
+
+It does not move files, restart a service or touch the database; those steps are the same handoff/restart commands as a deploy. The reliable whole-role path is to check out the previous release and run `service install` + `deploy --execute` (or `rollback` plus the printed steps).
+
+### 3.10 Database recovery
+
+There is no pre-migration dump. Recovery is the backup daemon's job:
+
+- a full/delta backup plus WAL replay to a point in time (`POST /v1/drills/run` or a restore);
+- the restore drill proves the ledger, balances, audit chain and object set against a scratch cluster;
+- a bad migration is recovered by restoring to a point before it, not by a down-migration.
+
+The release manifest's `schema_min`/`schema_max` is the intended guard for an older binary against a newer schema; it is not populated yet, so an operator must check the migration set before rolling back.
+
+### 3.11 Failure modes
+
+| Symptom | Likely cause |
+| :--- | :--- |
+| Handoff refused “no handoff-eligible service changed” | The release only touched migration/env files or a stateful service; use the restart path. |
+| `@next` not ready | The new binary crashed, the readiness port is taken, or the release id mismatch (stale listener). |
+| `systemctl is-active` fails after handoff | The current link or `config.env`/credentials are missing; the old unit was stopped. |
+| `pgctl deploy` state says the release is current but a host still serves the old build | The archive was not unpacked or the service was not installed on that host; `pgctl deploy` only plans/executes locally. |
+| Core `/health` degraded | Workers disabled, queue probe failed or the oldest job exceeded the threshold; the HTTP listener can still serve. |
+| Edge `/health` ok but pages fail | Core/mTLS/upstream problem; the edge health payload does not check core. |
+| `pgctl rollback` refused | `--current-schema` is newer than the target's `schema_max`; restore instead. |
+| Backup daemon `/health` fails | Certificate/credential, S3/MinIO, WAL slot or repository problem; the daemon log names it. |
 
 ## 4. Contracts and invariants
 
-- Verification runs after all deployments and before the deploy is declared successful.
-- Any failed probe aborts the run with a non-zero exit.
-- A core `/health` response of `DEGRADED` is a failure.
-- Edge `/health` success is not a readiness guarantee for core connectivity.
-- A batch is not a full verification; step 12 is.
-- `KEEP_RELEASES` controls how many release directories remain; pruning happens inside `deployService`.
-- Rollback does not revert database migrations or restore the pre-migration dump.
+- Verification happens before a release is declared successful; a failed gate aborts the stage.
+- A core `DEGRADED` payload is a failure for a release gate even though the endpoint answers.
+- Edge `/health` success is liveness, not readiness.
+- A handoff never leaves a window without a listener and never switches on a failed readiness probe.
+- Releases are immutable; only the `current` link changes.
+- Rollback restores binaries and the pointer, not data.
+- Migrations are forward-only; recovery is a restore.
+- `pgctl watch` is advisory and exits non-zero on a breach; it does not roll back on its own.
+- A release state that disagrees with the fleet is an operator error, not a self-healing condition.
 
 ## 5. Data / API / config / deployment surface
 
-### Verification commands
+### Health endpoints
 
-- `curl --cacert ... --cert ... --key ... https://127.0.0.1:<corePort>/health`
-- `curl http://127.0.0.1:<edgePort>/health`
-- `curl ... https://<coreIp>:<corePort>/internal/<channel>/health`
-- `curl -k https://127.0.0.1:<nginxPort>/health` for self-signed public vhosts
-- `pg_isready`, `psql SELECT 1`, `redis-cli PING`
+| Service | URL | Auth |
+| :--- | :--- | :--- |
+| core | `https://<private_ip>:4000/health` | mTLS (any CA-signed client) |
+| core channels | `https://<core>:4000/internal/{admin,merchant,checkout}/health` | mTLS + exact CN |
+| admin edge | `http://<private_ip>:4101/health` | none (behind Nginx) |
+| merchant edge | `http://<private_ip>:4102/health` | none |
+| checkout edge | `http://<private_ip>:4103/health` | none |
+| backup daemon | `https://<private_ip>:4090/health` | mTLS `backup-client` |
+| object storage | `https://<private_ip>:4095/v1/health` | mTLS `object-storage-client` |
+| Nginx vhosts | `https?://<public_ip>:<port>/health` (or `/` when the vhost does not map it) | none |
 
-### Release paths
+### Commands
 
-| Role | Default remote directory |
+| Command | Use |
 | :--- | :--- |
-| core | `/var/www/pg-core` |
-| admin | `/var/www/pg-admin` |
-| merchant | `/var/www/pg-merchant` |
-| checkout | `/var/www/pg-checkout` |
-| Fake Rails | `/var/www/pg-fake-rails` |
+| `pgctl cutover preflight --file <toml> [--release <path>] [--bin-dir <path>]` | Read-only release/schema/TLS/parity/disk/memory preflight (exit 3 on a blocker). |
+| `pgctl local smoke --file <toml>` | Loopback listener check after a local deploy. |
+| `pgctl watch --file <toml> --samples <json> [--now]` | Post-deploy window. |
+| `pgctl rollback [--to] [--current-schema] [--dry-run]` | Release pointer/state. |
+| `pgctl deploy --archive … --execute` | Handoff with readiness/release check. |
+| `pgctl firewall verify` | Ruleset drift. |
+| `pgctl lab run` | Eight-gate lab verification (manual). |
 
 ### Flags
 
-| Flag | Effect on verification/recovery |
+| Flag | Effect |
 | :--- | :--- |
-| `--skip-verify` | Skips step 12. |
-| `--dry-run` | Prints probes as commands, executes none. |
-| `--keep=<n>` | Changes how many releases remain for rollback. |
-| `--fresh` | Bootstraps hosts; no pre-migration dump. |
+| `--dry-run` (deploy/rollback) | Print steps, change nothing. |
+| `--current-schema <n>` | Refuse a rollback target older than the live schema. |
+| `--execute` | Run the local handoff / apply. |
+| `--now` (watch) | Evaluate as of a given instant. |
 
 ## 6. Operational usage
 
 ### Normal verification
 
-Run the deploy without `--skip-verify`. The output lists every PASS/FAIL with host and check. Treat any FAIL as a release blocker even if the process started.
-
-### Manual rollback of one host
-
-1. List releases:
-
 ```bash
-ssh <host>
-ls -1dt /var/www/pg-<role>/releases/*/
+pgctl local smoke --file pgctl.toml
+pgctl firewall verify --file pgctl.toml
+pgctl watch --file pgctl.toml --samples samples.json
 ```
 
-2. Choose the previous timestamp and confirm its `shared` environment is compatible. The release-specific app directory has an `.env` symlink to `<remote>/shared/.env` (or `shared/.env.<nodeId>` on a multi-node tier); the shared env is current, not historical. If the env changed, the old code may not match it.
+Treat any non-zero exit as a release blocker even if the process answers. For a multi-host fleet, run `pgctl lab run` (or the equivalent manual gates) after the rollout; the lab is the current end-to-end verifier.
 
-3. Stop and restart the service from the target release, not with `pm2 restart`:
+### Roll back a release
 
 ```bash
-TARGET=/var/www/pg-<role>/releases/<previous>
-ln -sfn "$TARGET" /var/www/pg-<role>/current
-"$HOME/.bun/bin/pm2" delete <service> || true
-cd "$TARGET/<backend>"
-PATH="$HOME/.bun/bin:/usr/local/bin:$PATH" pm2 start pm2-compatible-start.js   --name <service> --interpreter /usr/local/bin/bun --update-env
-"$HOME/.bun/bin/pm2" save
+pgctl rollback --dry-run
+pgctl rollback --to 2026.12.2-abc1234
+# then execute the printed steps on each host:
+pgctl service install <service> --file pgctl.toml --execute --secrets secrets.env
+pgctl deploy --archive /opt/pg/releases/<previous>/pg-release-*.tar.zst --file pgctl.toml --execute
 ```
 
-The shared PM2 config is regenerated on every deploy and points at the latest release. A plain `pm2 restart` is not sufficient because it reuses the absolute path of the currently running release. Re-running the deploy from the previous commit is the cleanest whole-role rollback.
+Changing the link back is not enough for a backend that still runs the old absolute path; start from the new `current` link (or use the handoff).
 
-4. Nginx static files follow `current` immediately; verify the vhost after the switch.
+### Recover the database
 
-5. Re-run verification for that host or role.
-
-### Rollback of the whole deployment
-
-The reliable path is to check out the previous commit and re-run `./deploy/deploy.sh --update --only=<roles>`. Releases are immutable, but the shared `.env`, PM2 config and Nginx config are rewritten by the new run.
-
-### Database recovery
-
-The pre-migration dump is a `pg_dump -Fc` file in `<CORE_REMOTE_DIR>/shared/backups/pre-migrate-<timestamp>.dump`. It is not restored automatically. Recovery requires an operator decision, a target database and a compatible schema. Migrations are forward-only; restoring an old code release against a migrated schema can fail.
-
-### Backup drill recovery
-
-Use the backup daemon's `/v1/drills/run` or the admin backup control to verify a restore. The drill restores into scratch directories and removes them; it does not restore the live database.
+Use the backup daemon: trigger a drill with `latest` or a target time before the bad change, verify the report, then restore. The pre-migration `pg_dump` no longer exists; a backup before a risky migration is an operator step.
 
 ### Common failures
 
-| Symptom | Likely cause |
-| :--- | :--- |
-| `SSH key ... does not exist` | The `*_SSH_KEY_PATH` is wrong or missing on the workstation. |
-| `core /health (mTLS) FAIL` | Core did not start, DB credentials are wrong, or workers/queue are degraded. |
-| `mTLS -> core /internal/... FAIL` | Wrong client CN/cert, core SAN missing the target IP, or core down. |
-| `backup-daemon /health FAIL` | Certificate ownership, missing S3/Barman prerequisite, or daemon config. |
-| Pre-migration dump fails | `pg_dump` is absent on the core host or the primary is unreachable. |
-| PgBouncer connection fails | No `[databases]` mapping in the generated `pgbouncer.ini`. |
-
-### Security notes
-
-- Keep `deploy.env` at 0600 and `deploy/.certs` private; the CA key never leaves the workstation. Secrets are streamed over SSH stdin, but (superseded for the pre-migration dump, which now uses a PGPASSFILE) the following was recorded earlier: the pre-migration `PGPASSWORD` was embedded in the verbose command and may appear in logs.
-- The core port is private and mTLS-only; edge hosts never receive `DATABASE_URL` or `KMS_MASTER_KEY`.
-- Protect the edge host and make the backup key readable by `pgbackup`.
-- The deploy's `--skip-verify` is not a security control and should not be used for production acceptance.
+See section 3.11.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Core loopback mTLS health.
-- Edge local health.
-- Edge-to-core mTLS channel health across every core URL.
-- Public merchant/checkout vhost probes.
-- Fake Rails backend and vhost probes.
-- PostgreSQL, PgBouncer, Redis, audit/log and backup-daemon probes.
-- Batch-level health gate and final fail-fast verification.
-- Immutable release layout and `current` pointer.
-- Pre-migration dump artifact.
+- Core/edge/daemon health payloads and the plan's verification list.
+- Local loopback smoke; handoff readiness and release-identity check; provisioner verifications.
+- Eight-gate lab verification (manual).
+- Post-deploy watch with an explicit rollback recommendation.
+- Release state, rollback command and the schema guard (when the manifest carries it).
+- Backup-drill recovery and object-storage parity checks.
 
 ### Partial
 
-- Batch gates are liveness-only for edges and do not test cross-host mTLS.
-- The guide's symlink + `pm2 restart` rollback is incomplete for backend processes.
+- No single cross-host verifier command; verification is a composition of local, handoff, provisioner and lab checks.
+- The schema guard is inert because manifests leave `schema_min`/`schema_max` empty.
+- `keep_releases` is not enforced.
 
 ### Missing / deferred
 
-- Automatic rollback on a failed batch or failed verification.
-- Connection draining and a zero-downtime single-node switch.
-- Blue/green or canary routing.
-- Database down-migrations or an automated point-in-time restore path.
-- Post-deploy alerting or a health history.
+- Automatic rollback on a failed watch or failed gate.
+- Connection draining for stateful services.
+- Canary/blue-green routing.
+- Continuous post-deploy monitoring inside `pgctl`.
+- A migration down path.
 
-### Known bugs, risks and limits
+### Known risks
 
-- A single-node service has a restart gap; a core restart can make all edges fail for the cooldown window.
-- A failed verification leaves the new release as `current` on every deployed host.
-- `--skip-verify` can report success with a broken core/edge path.
-- Shared `.env` is not versioned per release; backup probe failures can be cert ownership.
+- `--skip-verify` does not exist anymore, but a deploy can still be recorded without the archive being unpacked on a host (section 3.11).
+- A degraded core answers `/health`, so a liveness probe alone can pass a release that singleton workers cannot serve.
+- A rollback without `--current-schema` can point an old binary at a newer schema; the migration set must be checked manually.
+- The lab gates are manual; nothing in CI exercises a real multi-host health matrix.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/healthVerifierScale.test.ts test/pipeline.test.ts test/rollingDeploy.test.ts
-cd deploy/backup-daemon && bun test test/restoreDrillRunner.test.ts
+cd backend-rs
+cargo test -p core-rs --lib health
+cargo test -p pg-deploy-plan verify
+cargo test -p pgctl --lib release
+cargo test -p pgctl --lib watch
+cargo test -p backup-daemon-rs drill
 ```
 
-Covered:
-
-- probe aggregation at scale;
-- pipeline presence and daemon deployment ordering;
-- rolling batch splitting;
-- restore drill invariant checks and cleanup.
-
-Not covered: a real edge-to-core handshake, Nginx reload/vhost probe, PostgreSQL/PgBouncer/Redis probe, PM2 rollback or live backup-daemon mTLS probe.
+Covered: queue/leader/worker payloads and degraded conditions, verification check kinds and addresses, handoff readiness/release-identity planning and refusal cases, watch policy evaluation and exit codes, rollback selection and schema refusal, firewall verification parsing, and the drill checks.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6, pipeline verification and recovery.
-- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 5.2, backup/restore control.
+- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.
+- `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2.
+- `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 5.2.
+- `design/14-rust-port/07_deploy_engine_v2.md`.
 
 ### Code paths
 
-- `deploy/lib/healthVerifier.ts`, `deploy/deploy.ts`, `deploy/backup-daemon/src/restoreDrillRunner.ts`.
-- Core and edge `index.ts` health payloads; `deploy/DEPLOYMENT_GUIDE.md` rollback text.
+- `backend-rs/bins/core-rs/src/health.rs`, `routes/**` (channel health).
+- `backend-rs/bins/{admin,merchant,checkout}-edge/src/**` (`/health`).
+- `backend-rs/crates/pg-deploy-plan/src/{verify.rs,plan.rs}`.
+- `backend-rs/bins/pgctl/src/{commands_local.rs,commands_release.rs,release/handoff.rs,watch.rs,state.rs}`.
+- `backend-rs/bins/pgctl/src/lab/gates.rs`.
+- `backend-rs/bins/backup-daemon-rs/src/drill.rs`.
 
 ### Generated appendices
 
@@ -347,19 +348,5 @@ Not covered: a real edge-to-core handshake, Nginx reload/vhost probe, PostgreSQL
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Backup-daemon probe follows the HTTP setting (2026-11-04)
-
-- `probeBackupDaemon()` now branches on `BACKUP_ALLOW_INSECURE_HTTP`. The previous unconditional HTTPS probe failed with `wrong version number` against a daemon explicitly configured for plain HTTP.
-- The probe label is `backup-daemon /health (mTLS)` or `backup-daemon /health (HTTP)` so the verification report shows which mode was tested.
-- The mTLS path is unchanged and remains the default.
-
-## Security hardening (2026-11-05)
-
-The pre-migration dump is taken before migrating in both modes when the database is non-empty or unknown, uses `PGPASSFILE`, and only the newest `KEEP_RELEASES` dumps are kept (see the pipeline part). Migrations remain forward-only. Real WAL-G/bun/barman SHA256 values must be supplied before recovery tooling can be installed (GAP-023).
-
-
-## Object storage probes
-
-Every storage-only deploy checks `systemctl is-active pg-object-storage-daemon` on the storage host and `/v1/health` over mTLS from every core and backup host. A missing or unhealthy daemon fails verification.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust health payloads, handoff, watch and rollback; the TypeScript `healthVerifier` and PM2 rollback caveat are retired.

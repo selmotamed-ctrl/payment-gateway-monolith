@@ -382,6 +382,13 @@ fn classify_change(
         return (RestartPlan::Rolling, "multi-replica", None);
     }
     if previous.implementation != target.implementation {
+        // The implementation marker is informational for provisioner-managed components
+        // (PostgreSQL, PgBouncer, Redis, audit/log databases, the monitoring stack): the
+        // provisioner decides convergence from its own plan, so flipping the marker from the
+        // historical `ts` to `rs` must not ask an operator to restart a database.
+        if is_provisioner_managed(&target.name) {
+            return (RestartPlan::Nothing, "implementation-marker-only", None);
+        }
         return (RestartPlan::Restart, "implementation-change", None);
     }
     if previous.replicas != target.replicas {
@@ -489,6 +496,37 @@ mod tests {
         assert!(diff.handoff_services.is_empty());
         assert_eq!(diff.unchanged, vec!["pg-core-back".to_owned()]);
         assert_eq!(diff.changes[0].restart_reason, "unchanged");
+    }
+
+    #[test]
+    fn a_provisioner_implementation_marker_change_does_not_restart_the_database() {
+        let previous = plan_of(vec![service(
+            "pg-postgres-primary",
+            "db-1",
+            5432,
+            ImplKind::Ts,
+            1,
+        )]);
+        let desired = plan_of(vec![service(
+            "pg-postgres-primary",
+            "db-1",
+            5432,
+            ImplKind::Rs,
+            1,
+        )]);
+        let diff = plan_diff(&previous, &desired);
+        let change = diff
+            .changes
+            .iter()
+            .find(|change| change.name == "pg-postgres-primary")
+            .expect("the marker change is reported");
+        assert_eq!(change.restart, RestartPlan::Nothing);
+        assert_eq!(change.fields, vec!["impl"]);
+        assert_eq!(change.restart_reason, "implementation-marker-only");
+        assert!(
+            !diff.requires_restart,
+            "the provisioner, not the release plan, converges a database"
+        );
     }
 
     #[test]

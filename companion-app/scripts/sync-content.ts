@@ -3,7 +3,7 @@
  * Run the canonical guide/academy extractors into companion-app/.cache.
  *
  * The extractors support output overrides, so this script never writes into
- * admin-front/src/content/** or core-back/content/**. The generated exam bank
+ * admin-front/src/content/** or backend-rs/content/academy/**. The generated exam bank
  * and server catalog stay in .cache and are never copied into the app.
  */
 import { execFileSync } from "node:child_process";

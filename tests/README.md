@@ -97,18 +97,18 @@ export EXHAUSTIVE_DATABASE_URL="$DATABASE_URL"
 ```bash
 createdb -h 127.0.0.1 -p 55432 payment_gateway_monolith_test
 
-cd core-back
+cd backend-rs
 DATABASE_URL=postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test \
-  bun run migrate-deploy
+  cargo run -p core-rs -- migrate deploy
 ```
 
-The test database must already be migrated. Missing tables or a partial migration history causes schema, ledger, storage, backup and exhaustive suites to fail at query time. The test harness does not assert schema version 8; that guard is enforced by the seeders.
+The test database must already be migrated. Missing tables or a partial migration history causes schema, ledger, storage, backup and exhaustive suites to fail at query time.
 
-The storage suites create and drop their own schemas inside the configured database. Use a disposable test database, not the application database. Run database suites with one worker because they share the database and the double-entry invariant:
+The storage suites create and drop their own schemas inside the configured database. Use a disposable test database, not the application database. Run Rust workspace DB suites with sequential test threads when sharing one database:
 
 ```bash
-cd core-back
-bun test --parallel=1
+cd backend-rs
+cargo test --workspace -- --test-threads=1
 ```
 
 ## 5. Provision Redis
@@ -127,21 +127,20 @@ export STORAGE_TEST_REDIS_URL=redis://127.0.0.1:56379
 export REDIS_URL=redis://127.0.0.1:56379
 ```
 
-`STORAGE_TEST_REDIS_URL` is used by `core-back/test/storage-engine/helpers/db.ts`; `REDIS_URL` is also consulted by the storage performance/production adapter suites. Setting both avoids ambiguity. The live Redis velocity suite is skipped when the `PING` fails; the in-memory cache tests still run.
+`STORAGE_TEST_REDIS_URL` and `REDIS_URL` point the Rust storage/cache suites (`pg-storage`, `core-rs`) and `redis` tests to your Redis instance. Setting both avoids ambiguity. Live Redis velocity/cache suites skip when `PING` fails; in-memory tests still run.
 
 ## 6. Environment variables
 
 | Key | Default / precedence | Used by |
 | :--- | :--- | :--- |
-| `DATABASE_URL` | `postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test` in `core-back/test/setup.ts` | Core integration/e2e, storage fallback |
-| `POSTGRES_TEST_DATABASE_URL` | Preferred over `DATABASE_URL` where read | `postgres-payment.test.ts`, `phase1-mtls-and-schema.test.ts`, exhaustive fallback |
-| `EXHAUSTIVE_DATABASE_URL` | First choice; then `POSTGRES_TEST_DATABASE_URL`; then the default | `core-back/test/exhaustive/_harness.ts` |
-| `STORAGE_TEST_DATABASE_URL` | First choice; then `DATABASE_URL`; then the default | `core-back/test/storage-engine/helpers/db.ts` |
+| `DATABASE_URL` | `postgresql://postgres@127.0.0.1:55432/payment_gateway_monolith_test` | `core-rs`, `pg-db`, `pg-ledger`, `pg-workers`, migration & live tests |
+| `PG_TEST_DATABASE_URL` | Preferred over `DATABASE_URL` where read | Rust workspace DB integration tests |
+| `AUDIT_DATABASE_URL` | Optional dedicated append-only audit DB | `core-rs`, `backup-daemon-rs` |
+| `LOG_DATABASE_URL` | Optional dedicated step/access log DB | `core-rs` |
 | `STORAGE_TEST_REDIS_URL` | `redis://127.0.0.1:56379` | Storage cache/velocity and performance |
-| `REDIS_URL` | Test fallback `redis://127.0.0.1:56379` | Storage performance and production adapters |
-| `KMS_MASTER_KEY` | `phase-test-master-key-value` from setup | Core tests that derive keys or encrypt |
-| `MTLS_CA_CERT_PATH`, `MTLS_SERVER_CERT_PATH`, `MTLS_SERVER_KEY_PATH` | `core-back/certs/*` from setup | mTLS/router tests |
-| `NODE_ENV` | Forced to `test` by setup | Env loader cache behavior |
+| `REDIS_URL` | Test fallback `redis://127.0.0.1:56379` | Core velocity & session stores |
+| `KMS_MASTER_KEY` | Development/test master key | `core-rs` & `pg-crypto` tests |
+| `MTLS_CA_CERT_PATH`, `MTLS_SERVER_CERT_PATH`, `MTLS_SERVER_KEY_PATH` | `.local/certs/*` from `pgctl pki dev` | mTLS/router tests |
 | `E2E_LIVE` | Off unless `1` | Cross-service lifecycle journeys |
 | `E2E_LINK_KEY` | Unset | Optional checkout link journey |
 | `E2E_ADMIN_URL`, `E2E_MERCHANT_URL`, `E2E_CHECKOUT_URL`, `E2E_FAKE_RAILS_URL` | `127.0.0.1:5101`-`5104` | Cross-service journeys |
@@ -152,7 +151,7 @@ export REDIS_URL=redis://127.0.0.1:56379
 | `BENCHMARK_FILTER` | Unset | Storage benchmark runner filter |
 | `FAKE_RAILS_*` | Unset | Fake Rails, seeder and synthetic-history live flows |
 
-The database and Redis reachability probes run at module load. Changing an environment variable after the process has imported the helper does not re-probe it. Export the values before `bun test` or Playwright.
+The database and Redis reachability probes run when the suite initializes. Export variables before running `cargo test`, `bun test`, or Playwright.
 
 ## 7. Commands
 
@@ -160,54 +159,48 @@ The database and Redis reachability probes run at module load. Changing an envir
 
 ```bash
 bun scripts/project-design/build.ts --check
+bun scripts/project-design/check.ts
 git diff --check
 
-(cd core-back && bun run typecheck && bun test)
-(cd deploy && bun run typecheck && bun test)
-(cd deploy/backup-daemon && bun run typecheck && bun test)
-(cd admin-back && bun run typecheck && bun test)
-(cd merchant-back && bun run typecheck && bun test)
-(cd checkout-back && bun run typecheck && bun test)
+cd backend-rs
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p core-rs -- migrate lint
+cargo run -p core-rs -- routes check
+sha256sum -c tests/golden-vectors/MANIFEST.sha256
+
+bun run ui:audit && bun run ui:icons:check && bun run ui:typecheck && bun run ui:test
 (cd admin-front && bun run build)
 (cd merchant-front && bun run build)
 (cd checkout-front && bun run build)
+(cd fake-rails-front && bun run build)
+(cd companion-app && bun run content:check && bun run typecheck && bun test && bun run build)
+(cd uat-studio && bun test && bun run build)
 ```
 
-### 7.2 Core service
+### 7.2 Core service & libraries
 
 ```bash
-cd core-back
+cd backend-rs
 
-bun run typecheck
-bun test
-bun test --parallel=1
-
-# Focused suites
-bun test test/engine/ledger.test.ts
-bun test test/engine/transform-pipeline.test.ts
-bun test test/storage-engine
-bun test test/storage-engine/performance
-bun test test/backup-admin
-bun test test/e2e/postgres-payment.test.ts
-bun test test/exhaustive/01-schema
-bun test test/exhaustive/02-ledger
-bun test test/exhaustive/06-concurrency
+cargo test -p core-rs
+cargo test -p pg-ledger -p pg-guard -p pg-flow-engine -p pg-workers -p pg-gov-exec
+cargo test -p pg-crypto -p pg-objstore -p pg-report-engine -p pg-domain-gov
 ```
 
 ### 7.3 Edge backends and Fake Rails
 
 ```bash
-(cd admin-back && bun test)
-(cd merchant-back && bun test)
-(cd checkout-back && bun test)
-(cd fake-rails-back && bun test)
+cd backend-rs
+cargo test -p admin-edge -p merchant-edge -p checkout-edge -p fake-rails-rs
 ```
 
-### 7.4 Deploy engine and backup daemon
+### 7.4 Deploy CLI (`pgctl`) and daemons
 
 ```bash
-(cd deploy && bun test)
-(cd deploy/backup-daemon && bun test)
+cd backend-rs
+cargo test -p pg-deploy-config -p pg-deploy-plan -p pgctl -p backup-daemon-rs -p object-storage-daemon-rs -p wal-fetch
 ```
 
 These are unit-level suites. The daemon tests use fake command runners and file systems; they do not run a real WAL-G/Barman backup, S3 upload or PostgreSQL restore. The deploy tests plan and render hosts; they do not deploy a multi-host cluster.
@@ -250,12 +243,9 @@ E2E_LIVE=1 ./scripts/run-exhaustive-suite.sh
 
 The runner:
 
-- forces `bun test --parallel=1` for database suites;
-- runs core exhaustive groups, edge BFF suites, deploy tests and the backup daemon;
-- runs `tests` unit plus the exhaustive Playwright config;
-- runs the seeder/deploy suite;
+- runs the Rust workspace (`cargo test --workspace`) and Playwright/Vitest frontend suites;
+- runs the seeder/deploy verification;
 - runs the cross-service journey only when `E2E_LIVE=1`;
-- runs the full `core-back` regression last;
 - optionally runs `scripts/deploy-localhost.sh` with `--deploy`.
 
 `--deploy` runs the local deployment after the suites. If you want the cross-service journeys against a freshly deployed stack, deploy first with `./scripts/deploy-localhost.sh`, then run `E2E_LIVE=1 ./scripts/run-exhaustive-suite.sh` or the targeted Playwright command.
@@ -272,8 +262,8 @@ export REDIS_URL=redis://127.0.0.1:56379
 ./scripts/run-benchmarks.sh
 BENCHMARK_FILTER=write-path ./scripts/run-benchmarks.sh
 
-# Direct
-cd core-back && bun test test/storage-engine/performance
+# Direct Rust storage benchmarks
+cd backend-rs && cargo test -p pg-objstore -- --ignored
 ```
 
 The runner exits with code 2 when no database URL is configured. It prints p50/p95 values; it does not store a baseline. Benchmarks are regression ceilings, not capacity proofs. Run them on an idle machine and compare with a previous run on the same hardware.
@@ -282,10 +272,8 @@ The runner exits with code 2 when no database URL is configured. It prints p50/p
 
 Suites skip explicitly when a required service is absent:
 
-- `core-back/test/storage-engine/helpers/db.ts` probes PostgreSQL with `SELECT 1` and Redis with `PING` at module load. `describeDatabase` and `describeRedis` become `describe.skip` on failure.
-- `core-back/test/exhaustive/_harness.ts` computes `databaseIsReachable` and several exhaustive files use `databaseIsReachable ? describe : describe.skip`.
-- `core-back/test/e2e/postgres-payment.test.ts` uses `test.skipIf(!reachable)` for every live payment/invariant test.
-- Storage-engine files register visible `test.skip("... requires the live database")` placeholders so a skipped file is still reported.
+- Rust DB-backed tests check `PG_TEST_DATABASE_URL` / `DATABASE_URL` (`live_pg` tests).
+- Redis-backed tests probe `STORAGE_TEST_REDIS_URL` / `REDIS_URL`.
 - `tests/e2e/exhaustive/full-platform-lifecycle-journeys.spec.ts` skips unless `E2E_LIVE=1`; the link journey also skips unless `E2E_LINK_KEY` is set.
 - `tests/e2e-live/live.spec.ts` has no skip guard; it fails when the configured deployed host is unreachable.
 
@@ -304,24 +292,24 @@ Always report whether PostgreSQL and Redis were available. A skipped suite is no
 
 ```bash
 ./scripts/deploy-localhost.sh
-pm2 list
+(cd backend-rs && cargo run -p pgctl -- local status)
 ```
 
-It expects PostgreSQL 18 on `127.0.0.1:5432`, generates certificates if missing, applies migrations, seeds the baseline, creates development users, seeds Fake Rails, builds the four portals and starts nine PM2 processes:
+It expects PostgreSQL 18 on `127.0.0.1:5432`, generates certificates if missing, applies SQL migrations (`core-rs migrate deploy`), seeds baseline & Fake Rails data, builds the four portals and starts the Rust services + Vite preview servers:
 
-| Process | Port |
+| Service | Port |
 | :--- | ---: |
-| `pg-core-back` | 4000 (mTLS) |
-| `pg-fake-rails-back` | 4104 |
-| `pg-admin-back` | 4101 |
-| `pg-merchant-back` | 4102 |
-| `pg-checkout-back` | 4103 |
+| `core-rs` | 4000 (mTLS) |
+| `fake-rails-rs` | 4104 |
+| `admin-edge` | 4101 |
+| `merchant-edge` | 4102 |
+| `checkout-edge` | 4103 |
 | `pg-admin-front` | 5101 |
 | `pg-merchant-front` | 5102 |
 | `pg-checkout-front` | 5103 |
 | `pg-fake-rails-front` | 5104 |
 
-It reads `deploy/deploy.env` when present, but explicit environment variables win. It no longer ships default secrets: random secrets go to a mode 0600 `.local/secrets.env` (or `LOCAL_SECRETS_FILE`), `DB_PASSWORD` is required and `NODE_ENV=production` is refused unless `LOCAL_TARGET=1`.
+It reads the local launcher's `.local/secrets.env` (or `LOCAL_SECRETS_FILE`) when present, but explicit environment variables win. It no longer ships default secrets: random secrets go to a mode 0600 `.local/secrets.env`, `DB_PASSWORD` is required and `NODE_ENV=production` is refused unless `LOCAL_TARGET=1`.
 
 After the stack is up:
 
@@ -366,9 +354,9 @@ curl -fsS http://127.0.0.1:4103/health
 curl -fsS http://127.0.0.1:4104/health
 
 # Core health over mTLS
-curl --cert core-back/certs/admin-back-client.crt \
-     --key core-back/certs/admin-back-client.key \
-     --cacert core-back/certs/internal-ca.crt \
+curl --cert .local/certs/admin-back-client.crt \
+     --key .local/certs/admin-back-client.key \
+     --cacert .local/certs/internal-ca.crt \
      https://127.0.0.1:4000/health
 ```
 
@@ -387,12 +375,12 @@ Core `/health` always returns HTTP 200; read `status` and `queue.degraded` in th
 | Symptom | Likely cause | Action |
 | :--- | :--- | :--- |
 | Every database suite is skipped | PostgreSQL is unreachable, the URL is wrong, or the probe ran before the URL was exported. | Start PostgreSQL, export the URL first, run `bun test --parallel=1`, verify with `psql "$DATABASE_URL" -c 'SELECT 1'`. |
-| `database ... does not exist` | The test database was never created. | `createdb`, then run `bun run migrate-deploy` with the test URL. |
+| `database ... does not exist` | The test database was never created. | `createdb`, then run `cargo run -p core-rs -- migrate deploy` with the test URL. |
 | `relation ... does not exist` | Migrations were not applied to the test database. | Apply migrations to the exact URL the suite uses. |
-| Schema-version or stale-schema failure | Partial migration history or version below 8. | Apply all committed migrations; do not rely on the HTTP start path to check. |
-| Redis suites are skipped | Redis is not on `56379`, or only one URL variable is set. | Start Redis, set `STORAGE_TEST_REDIS_URL` and `REDIS_URL` before `bun test`. |
-| mTLS/router tests fail on missing files | Certificates were not generated. | `cd core-back && bun run generate-mtls-certs`. |
-| Typecheck or tests fail after a schema change | Generated Prisma client is stale. | `cd core-back && bun run migrate-generate`. |
+| Schema-version or stale-schema failure | Partial migration history. | Apply all committed migrations via `core-rs migrate deploy`. |
+| Redis suites are skipped | Redis is not on `56379`, or only one URL variable is set. | Start Redis, set `STORAGE_TEST_REDIS_URL` and `REDIS_URL` before running tests. |
+| mTLS/router tests fail on missing files | Certificates were not generated. | `cd backend-rs && cargo run -p pgctl -- pki dev --dir ../.local/certs`. |
+| Typecheck or tests fail after a schema change | Generated Rust/UI types or schema snapshot are stale. | `cd backend-rs && cargo run -p core-rs -- schema codegen && cargo run -p core-rs -- schema snapshot`. |
 | Playwright complains the browser is missing | Chromium is not installed. | `cd tests && bunx playwright install chromium`, or set `PLAYWRIGHT_CHROME_PATH`. |
 | UI tests serve stale assets | `reuseExistingServer: true` reused an old preview. | Stop the old preview processes, then rerun. |
 | Cross-service journeys are skipped | `E2E_LIVE` is not `1`, or `E2E_LINK_KEY` is missing. | Deploy the stack, export both values, rerun the targeted Playwright command. |
@@ -400,9 +388,9 @@ Core `/health` always returns HTTP 200; read `status` and `queue.degraded` in th
 | Exhaustive runner is green but coverage looks low | Database, Redis, browser or live suites skipped. | Read the output; the runner has no fail-on-skip mode. Report the skipped groups. |
 | Benchmark exits with code 2 | No database URL was supplied. | Export `DATABASE_URL`, `POSTGRES_TEST_DATABASE_URL` or `STORAGE_TEST_DATABASE_URL`. |
 | Benchmark prints skips | PostgreSQL is unreachable, or Redis is absent for the live velocity path. | Fix the service and rerun; treat the previous result as partial. |
-| `EADDRINUSE` on preview/backend ports | Another process owns `4000`, `4101`-`4104` or `5101`-`5104`. | Stop the old process (`pm2 delete`, `pm2 kill`) or change the port for a manual run. |
+| `EADDRINUSE` on preview/backend ports | Another process owns `4000`, `4101`-`4104` or `5101`-`5104`. | Stop old local services (`cargo run -p pgctl -- local down`). |
 | `bun test` from the repository root finds nothing | There is no root package manifest; suites are per workspace. | Run the command in the workspace that owns the tests. |
-| Storage suites interfere with each other | Database suites ran in parallel against one database. | Use `bun test --parallel=1` for database suites. |
+| Storage suites interfere with each other | Database suites ran in parallel against one database. | Use `--test-threads=1` for DB suites when sharing one database. |
 
 ## 12. Design references
 
@@ -418,6 +406,6 @@ Core `/health` always returns HTTP 200; read `status` and `queue.degraded` in th
 
 Historical test plans live under [`../design/`](../design/). They are reference only. Current behavior and coverage are the parts plus the code.
 
-## Security regression suites (2026-11-05)
+## Security & UI unit suites
 
-Run new suites directly with `bun test ./path`: `core-back/test/security-regressions/`, `{admin,merchant,checkout}-back/test/security-regressions.test.ts`, `deploy/test/security-regressions.test.ts`, `deploy/backup-daemon/test/mtlsAuthorization.test.ts`, `fake-rails-back/test/security.test.ts` and `tests/unit/frontend-security-{admin,checkout,merchant}.test.ts`. Older `tests/unit` tests that need the vitest `@` alias do not run under bun, and vitest is broken on the dev machine (missing rolldown native binding).
+Run UI unit suites directly in `tests/` (`bun test unit/`), `admin-front/` (`bun test`), `merchant-front/` (`bun test`), and `packages/ui/` (`bun run ui:test`).

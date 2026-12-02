@@ -1,6 +1,7 @@
 import {PgText as ThemedText, PgStack} from "@pg/ui";
 import { dc } from "@/utils/dc";
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { hasOneOfAuthorities } from "@/state/user";
 import { useLocale } from "@/utils/vael-compat";
 import {PgButton, PgFileUpload, PgTextarea} from "@pg/ui";
 import {PgPage as ScreenContainer} from "@pg/ui";
@@ -35,19 +36,41 @@ type Attachment = {
 
 type Dispute = {
     id: string;
-    disputeRef: string;
-    source: string;
-    state: string;
-    amount: string;
-    currency: string;
-    reasonCode: string;
-    evidenceDueAt: string;
-    evidenceSubmitted: boolean;
-    openedAt: string;
+    disputeRef?: string | null;
+    externalDisputeRef?: string | null;
+    attemptId?: string | null;
+    source?: string | null;
+    state?: string | null;
+    status?: string | null;
+    amount?: string | null;
+    currency?: string | null;
+    reasonCode?: string | null;
+    evidenceDueAt?: string | null;
+    evidenceSubmitted?: boolean | null;
+    evidenceJson?: Record<string, unknown> | string | null;
+    openedAt?: string | null;
+};
+
+const textOrDash = (value: unknown): string =>
+    typeof value === "string" && value.trim().length > 0 ? value : "—";
+
+const disputeState = (row: Dispute): string => row.state ?? row.status ?? "";
+const disputeReference = (row: Dispute): string =>
+    textOrDash(row.disputeRef ?? row.externalDisputeRef ?? row.id);
+const disputeCurrency = (row: Dispute): string =>
+    typeof row.currency === "string" && row.currency.trim().length > 0 ? row.currency : "LYD";
+const hasSubmittedEvidence = (row: Dispute): boolean => {
+    if (row.evidenceSubmitted === true) return true;
+    if (row.evidenceSubmitted === false) return false;
+    const evidence = row.evidenceJson;
+    if (typeof evidence === "string") return evidence.trim().length > 0;
+    return !!evidence && Object.keys(evidence).length > 0;
 };
 
 const DisputesPage = dc(() => {
     const { t } = useLocale();
+    // Core enforces `dispute:respond` (implied by `merchant:write`); the portal only projects it.
+    const canRespond = computed(() => hasOneOfAuthorities(["dispute:respond", "merchant:write"]));
     const rows = ref<Dispute[]>([]);
     const loading = ref(true);
     const error = ref<string | null>(null);
@@ -158,8 +181,11 @@ const DisputesPage = dc(() => {
             case "WON":
                 return "success" as const;
             case "LOST":
-            case "EXPIRED":
                 return "danger" as const;
+            case "WITHDRAWN":
+                return "neutral" as const;
+            case "EVIDENCE_SUBMITTED":
+                return "info" as const;
             default:
                 return "warning" as const;
         }
@@ -169,33 +195,38 @@ const DisputesPage = dc(() => {
         {
             key: "disputeRef",
             label: "Reference",
-            Value: ({ row }: { row: Dispute }) => <MonoRef value={row.disputeRef} truncate={18} />,
+            Value: ({ row }: { row: Dispute }) => <MonoRef value={disputeReference(row)} truncate={18} />,
         },
-        { key: "source", label: "Dispute Source", value: (row) => row.source },
+        {
+            key: "attemptId",
+            label: "Payment",
+            Value: ({ row }: { row: Dispute }) => (row.attemptId ? <MonoRef value={row.attemptId} truncate={14} /> : <>—</>),
+        },
+        { key: "source", label: "Dispute Source", value: (row) => textOrDash(row.source) },
         {
             key: "state",
             label: "Status",
             Value: ({ row }: { row: Dispute }) => (
-                <StatusBadge status={row.state} toneOverride={stateTone(row.state)} />
+                <StatusBadge status={textOrDash(disputeState(row))} toneOverride={stateTone(disputeState(row))} />
             ),
         },
         {
             key: "amount",
             label: "Amount",
             Value: ({ row }: { row: Dispute }) => (
-                <MoneyDisplay amount={row.amount} currency={row.currency} size="sm" />
+                <MoneyDisplay amount={row.amount} currency={disputeCurrency(row)} size="sm" />
             ),
         },
-        { key: "reasonCode", label: "Reason Code Label", value: (row) => row.reasonCode },
-        { key: "evidenceDueAt", label: "Evidence Deadline", value: (row) => row.evidenceDueAt },
+        { key: "reasonCode", label: "Reason Code Label", value: (row) => textOrDash(row.reasonCode) },
+        { key: "evidenceDueAt", label: "Evidence Deadline", value: (row) => textOrDash(row.evidenceDueAt) },
         {
             key: "evidenceSubmitted",
             label: "Evidence",
             Value: ({ row }: { row: Dispute }) => (
                 <StatusBadge
-                    status={row.evidenceSubmitted ? "SUBMITTED" : "PENDING"}
-                    label={row.evidenceSubmitted ? t("Submitted") : t("Pending")}
-                    toneOverride={row.evidenceSubmitted ? "success" : "warning"}
+                    status={hasSubmittedEvidence(row) ? "SUBMITTED" : "PENDING"}
+                    label={hasSubmittedEvidence(row) ? t("Submitted") : t("Pending")}
+                    toneOverride={hasSubmittedEvidence(row) ? "success" : "warning"}
                 />
             ),
         },
@@ -207,7 +238,9 @@ const DisputesPage = dc(() => {
                     primaryAction={{
                         label: t("Respond"),
                         icon: "mdi-file-document-edit-outline",
+                        disabled: !canRespond.value,
                         onClick: () => {
+                            if (!canRespond.value) return;
                             selected.value = row;
                             note.value = "";
                             file.value = null;
@@ -251,7 +284,7 @@ const DisputesPage = dc(() => {
             <FormModal
                 modelValue={dialogOpen.value}
                 onUpdate:modelValue={(v: any) => (dialogOpen.value = v)}
-                title={selected.value?.disputeRef ?? t("Dispute")}
+                title={selected.value ? disputeReference(selected.value) : t("Dispute")}
                 size="md"
                 loading={actionLoading.value}
                 errorMessage={formError.value}
@@ -292,7 +325,7 @@ const DisputesPage = dc(() => {
                             </ThemedView>
                             <ThemedView style={{ display: "flex", gap: "6px" }}>
                                 <PgButton size="small" variant="text" disabled={attachment.status !== "ACTIVE"} onClick={() => void downloadAttachment(attachment)}>{t("Download")}</PgButton>
-                                <PgButton size="small" variant="text" color="error" onClick={() => void deleteAttachment(attachment)}>{t("Delete")}</PgButton>
+                                <PgButton size="small" variant="text" color="error" disabled={!canRespond.value} onClick={() => void deleteAttachment(attachment)}>{t("Delete")}</PgButton>
                             </ThemedView>
                         </ThemedView>
                     ))}

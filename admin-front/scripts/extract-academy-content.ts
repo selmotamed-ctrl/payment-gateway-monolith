@@ -71,18 +71,18 @@ const LAB_KINDS = new Set(["choice", "multi", "ledger", "order", "checklist", "n
 /** Counts the content test asserts (spec II-2.5). A change here needs the spec table updated too. */
 export const EXPECTED_COUNTS = {
     tracks: 8,
-    modules: 11,
-    lessons: 51,
-    lessonChecks: 102,
-    examPoolQuestions: 224,
-    examPoolSingle: 209,
+    modules: 12,
+    lessons: 58,
+    lessonChecks: 116,
+    examPoolQuestions: 242,
+    examPoolSingle: 227,
     examPoolNumber: 13,
     examPoolOrder: 2,
-    criticalExamPoolQuestions: 44,
-    labs: 16,
-    labTasks: 92,
+    criticalExamPoolQuestions: 49,
+    labs: 18,
+    labTasks: 104,
     exams: 8,
-    drills: 11,
+    drills: 13,
     pages: 7,
 } as const;
 
@@ -820,6 +820,17 @@ const main = (): void => {
     const epoch = process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : 0;
     const generatedAt = new Date(epoch).toISOString();
 
+    const countMismatches = (Object.keys(EXPECTED_COUNTS) as Array<keyof typeof EXPECTED_COUNTS>).filter(
+        (key) => counts[key] !== EXPECTED_COUNTS[key],
+    );
+    if (countMismatches.length > 0) {
+        fail(
+            `count differs from spec II-2.5 → ${countMismatches
+                .map((key) => `${key}: ${counts[key]} (expected ${EXPECTED_COUNTS[key]})`)
+                .join(", ")}. Update EXPECTED_COUNTS and the §II-2.5 table together.`,
+        );
+    }
+
     const lessonOut = sortedLessons.map((lesson) => {
         const markdown = resolveLinks(lesson.markdown, guide, `lesson ${lesson.id}`, lesson.line);
         return {
@@ -929,16 +940,6 @@ const main = (): void => {
     console.log(
         `extract-academy-content: canonical server content → ${path.relative(REPO_ROOT, CANONICAL_ACADEMY_DIR)}`,
     );
-    const mismatches = (Object.keys(EXPECTED_COUNTS) as Array<keyof typeof EXPECTED_COUNTS>).filter(
-        (key) => counts[key] !== EXPECTED_COUNTS[key],
-    );
-    if (mismatches.length > 0) {
-        console.warn(
-            `extract-academy-content: count differs from spec II-2.5 → ${mismatches
-                .map((key) => `${key}: ${counts[key]} (expected ${EXPECTED_COUNTS[key]})`)
-                .join(", ")}`,
-        );
-    }
 };
 
 main();

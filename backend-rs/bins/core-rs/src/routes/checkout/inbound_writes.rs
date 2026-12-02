@@ -272,22 +272,27 @@ async fn process_inbound(
     let async_flag_enabled: bool = if async_header {
         true
     } else {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT enabled FROM feature_flags WHERE key = 'async_inbound_v2' LIMIT 1",
-        )
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false)
+        super::feature_enabled(pool, "async_inbound_v2", environment, None, false).await
     };
     if async_flag_enabled {
-        let headers_value = Value::Object(
-            headers
-                .iter()
-                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                .collect(),
+        let mut headers_map = serde_json::Map::new();
+        for (k, v) in &headers {
+            headers_map.insert(k.clone(), Value::String(v.clone()));
+        }
+        headers_map.insert(
+            "_pg_channel_id".to_owned(),
+            Value::String(channel.id.to_string()),
         );
+        headers_map.insert(
+            "_pg_gateway_id".to_owned(),
+            Value::String(channel.gateway_id.to_string()),
+        );
+        headers_map.insert(
+            "_pg_environment".to_owned(),
+            Value::String(environment.to_owned()),
+        );
+        headers_map.insert("_pg_source_ip".to_owned(), Value::String(source_ip));
+        let headers_value = Value::Object(headers_map);
         sqlx::query(
             "INSERT INTO inbound_events_v2 (
                 gateway_code, dedupe_key, headers_json, raw_body, signature_verified, status
@@ -2144,6 +2149,7 @@ fn executor_options() -> StepExecutorOptions {
         default_timeout_ms: 30_000,
         egress_policy: None,
         resolver: None,
+        sandbox_plane_pinned: crate::routes::checkout::sandbox_plane_pinned(),
     }
 }
 

@@ -4,6 +4,13 @@
 //! - [`LocalEnvelopeKeyProvider`] (default: systemd credentials / master keyrings in memory)
 //! - Adapter hooks ready for PKCS#11 HSM (`cryptoki`) or cloud KMS backends without changing
 //!   callers or vault envelope serialization.
+//!
+//! `LocalEnvelopeKeyProvider` is the production default when `KMS_MASTER_KEY` arrives as a systemd
+//! credential: KEKs are derived with HKDF-SHA256 from that master key, never stored on disk. It is
+//! wired into the Vault through [`crate::vault_v2::VaultV2::encrypt_enveloped`] /
+//! `decrypt_enveloped` (`v2e:` wire format), so the abstraction is exercised by a real write path
+//! instead of being dead code. An HSM/KMS provider only implements this trait and is passed to the
+//! same two methods.
 
 #![forbid(unsafe_code)]
 

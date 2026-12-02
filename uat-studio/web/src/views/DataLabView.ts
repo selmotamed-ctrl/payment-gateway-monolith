@@ -58,6 +58,27 @@ export function renderDataLabView(params: DataLabViewParams): string {
       ? catalog.dataActions
       : catalog.dataActions.filter((a) => a.category === activeCategory);
 
+  const evolutionActionDocs = [
+    {
+      actionId: "cli-evolution-e2e",
+      stepId: "act17-s01",
+      title: "Evolution v2 end-to-end suite",
+      detail:
+        "Runs the DB-gated core-rs evolution_e2e suite: JWKS, Config Registry v1 scope resolution/rollback, workers ops, approvals, flags, policies, sandbox sync, v2 tokens and the external event feed.",
+      safety:
+        "Test database only (PG_TEST_DATABASE_URL / DATABASE_URL); prints SKIP when PostgreSQL is unreachable unless REQUIRE_DB_TESTS=1.",
+    },
+    {
+      actionId: "cli-pgctl-sandbox-sync",
+      stepId: "act17-s04",
+      title: "LIVE → SANDBOX reference sync",
+      detail:
+        "Plans (default) or executes `pgctl sandbox sync`. The catalogue excludes PII, ledger, journal and audit tables; `--tables` narrows the sync.",
+      safety:
+        "Plan mode is read-only. Execute mode writes SANDBOX reference tables only; LIVE is read, never written. Phrase: SYNC SANDBOX REFERENCE DATA.",
+    },
+  ];
+
   const actionsHtml =
     filteredActions.length === 0
       ? `<div class="empty-state">No data actions in this category.</div>`
@@ -234,6 +255,44 @@ export function renderDataLabView(params: DataLabViewParams): string {
 
         <div class="actions-grid">
           ${actionsHtml}
+        </div>
+      </section>
+
+      <!-- Evolution v2 Data Lab Help -->
+      <section class="card">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">🧬 Evolution v2 Data Lab Actions</h2>
+            <p class="section-sub">Runtime configuration, worker controls, sandbox reference sync, v2 tokens, event feed, statement formats and JWKS verification. Both actions are documented in Act 17.</p>
+          </div>
+        </div>
+        <div class="actions-grid">
+          ${evolutionActionDocs
+            .map((doc) => {
+              const action = catalog.dataActions.find((a) => a.id === doc.actionId);
+              if (!action) return "";
+              return `
+                <article class="action-card">
+                  <div class="chip-row">
+                    <span class="pill pill-info mono">${esc(action.category)}</span>
+                    <span class="pill pill-muted mono">${esc(action.id)}</span>
+                    <span class="pill ${action.riskLevel === "MODERATE" ? "pill-warn" : "pill-pass"}">${esc(action.riskLevel)}</span>
+                  </div>
+                  <div>
+                    <h3 style="margin: 0 0 4px; font-size: 14.5px; font-weight: 700;">${esc(doc.title)}</h3>
+                    <p style="margin: 0; font-size: 12.5px; color: var(--text-secondary);">${esc(doc.detail)}</p>
+                  </div>
+                  <div style="font-size: 11.5px; color: var(--warn); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px;">
+                    <strong>Safety:</strong> ${esc(doc.safety)}
+                  </div>
+                  <div style="display: flex; gap: 8px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border);">
+                    <button class="btn btn-sm" data-action="open-data-action-modal" data-action-id="${esc(doc.actionId)}">Open Action</button>
+                    <button class="btn btn-sm btn-ghost" data-action="open-step" data-step-id="${esc(doc.stepId)}">Act 17 Step ↗</button>
+                  </div>
+                </article>
+              `;
+            })
+            .join("")}
         </div>
       </section>
 

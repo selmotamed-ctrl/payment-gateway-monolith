@@ -371,7 +371,16 @@ async fn search_inner(
             }
             continue;
         }
-        match providers::run(&state.pools.main, *provider, &parsed, actor, take).await {
+        match providers::run(
+            &state.pools.main,
+            *provider,
+            &parsed,
+            actor,
+            take,
+            state.config.execution_plane.as_str(),
+        )
+        .await
+        {
             Ok(found) => {
                 let (ranked, truncated) =
                     pg_search::rank_and_slice(&parsed, &found, parsed_body.limit as usize);

@@ -29,11 +29,13 @@ pub const PAYMENT_STATUSES: &[&str] = &[
 ];
 pub const LINK_STATUSES: &[&str] = &["ACTIVE", "PAUSED", "EXPIRED", "CANCELLED"];
 pub const DISPUTE_STATUSES: &[&str] = &[
-    "PENDING_REVIEW",
-    "ACCEPTED",
-    "REJECTED",
+    "OPENED",
+    "EVIDENCE_REQUESTED",
+    "EVIDENCE_SUBMITTED",
+    "WON",
+    "LOST",
+    "EXPIRED",
     "WITHDRAWN",
-    "RESOLVED",
 ];
 pub const CASHOUT_STATUSES: &[&str] = &[
     "PENDING_REVIEW",
@@ -280,11 +282,19 @@ pub fn join_request_schema() -> Schema {
             "website",
             Field::optional(Schema::string().pattern(Pattern::Website)),
         ),
+        (
+            "payoutBankDetails",
+            Field::optional(Schema::json_object(100)),
+        ),
         ("locale", Field::optional(Schema::Enum(&["ar", "en"]))),
     ])
 }
 
 /// `beneficialOwnerSchema`.
+///
+/// `position` is accepted for the current portal form but has no column in `beneficial_owners`,
+/// so the core validates and discards it (documented deviation; a `position` column or a metadata
+/// JSON would be needed to persist it). `nationalId` is the UI's alias for `identityNumber`.
 #[must_use]
 pub fn beneficial_owner_schema() -> Schema {
     Schema::object(vec![
@@ -298,7 +308,11 @@ pub fn beneficial_owner_schema() -> Schema {
         ),
         (
             "identityNumber",
-            Field::required(Schema::string().min(4).max(32)),
+            Field::optional(Schema::string().min(4).max(32)),
+        ),
+        (
+            "nationalId",
+            Field::optional(Schema::string().min(4).max(32)),
         ),
         (
             "nationality",
@@ -313,6 +327,8 @@ pub fn beneficial_owner_schema() -> Schema {
             Field::optional(Schema::string().pattern(Pattern::OwnershipPercent)),
         ),
         ("position", Field::optional(Schema::string().min(2).max(80))),
+        ("isPep", Field::optional(Schema::Bool)),
+        ("isController", Field::optional(Schema::Bool)),
     ])
 }
 
@@ -533,16 +549,22 @@ pub fn link_create_schema() -> Schema {
         (
             "feeBearer",
             Field::optional(Schema::Enum(&[
+                "PAYER",
+                "MERCHANT",
+                "PLATFORM",
                 "MERCHANT_ABSORBS",
                 "PAYER_SURCHARGE",
                 "SPLIT",
             ])),
         ),
+        ("applicationId", Field::optional(identifier())),
+        ("walletId", Field::optional(identifier())),
         ("expiresAt", Field::optional(Schema::string().max(64))),
         (
             "maxUses",
             Field::optional(Schema::integer().int_min(1).int_max(1_000_000)),
         ),
+        ("infiniteUse", Field::optional(Schema::Bool)),
         (
             "activeSlots",
             Field::optional(Schema::integer().int_min(1).int_max(100_000)),
@@ -610,10 +632,14 @@ pub fn terminal_patch_schema() -> Schema {
 }
 
 /// `screenCreateSchema`.
+///
+/// `label`/`mode`/`ttlSeconds` stay accepted for the current cashier form. `pos_screens` stores no
+/// name/role column, so the core ignores them and derives the display label from the terminal; the
+/// fields are optional so a client that stops sending them keeps working.
 #[must_use]
 pub fn screen_create_schema() -> Schema {
     Schema::object(vec![
-        ("label", Field::required(Schema::string().min(1).max(120))),
+        ("label", Field::optional(Schema::string().min(1).max(120))),
         (
             "mode",
             Field::optional(Schema::Enum(&["CASHIER", "CUSTOMER"])),
@@ -622,6 +648,19 @@ pub fn screen_create_schema() -> Schema {
             "ttlSeconds",
             Field::optional(Schema::integer().int_min(60).int_max(3600)),
         ),
+    ])
+}
+
+/// `refreshSchema` (`E-SEC-02`): rotate a refresh token or bootstrap a family with the session
+/// bearer token. Strict: unknown keys are refused like every core schema.
+#[must_use]
+pub fn refresh_schema() -> Schema {
+    Schema::object(vec![
+        (
+            "refreshToken",
+            Field::optional(Schema::string().min(16).max(512)),
+        ),
+        ("allSessions", Field::optional(Schema::Bool)),
     ])
 }
 
@@ -748,6 +787,10 @@ pub fn user_create_schema() -> Schema {
             ])),
         ),
         ("authoritiesMap", Field::optional(authorities_schema())),
+        (
+            "appScopeIds",
+            Field::optional(Schema::array(identifier()).max(100)),
+        ),
         ("locale", Field::optional(Schema::Enum(&["ar", "en"]))),
     ])
 }
@@ -773,6 +816,10 @@ pub fn user_patch_schema() -> Schema {
             Field::optional(Schema::Enum(&["ACTIVE", "SUSPENDED"])),
         ),
         ("authoritiesMap", Field::optional(authorities_schema())),
+        (
+            "appScopeIds",
+            Field::optional(Schema::array(identifier()).max(100)),
+        ),
         ("locale", Field::optional(Schema::Enum(&["ar", "en"]))),
         ("baseVersion", Field::optional(Schema::integer().int_min(1))),
     ])
@@ -912,6 +959,7 @@ pub fn token_create_schema() -> Schema {
             "allowedCidrs",
             Field::optional(Schema::array(Schema::string().min(3).max(64)).array_max(64)),
         ),
+        ("applicationId", Field::optional(identifier())),
         ("expiresAt", Field::optional(Schema::string().max(64))),
         (
             "tokenVersion",
@@ -1099,7 +1147,7 @@ pub fn stats_overview_query_schema() -> Schema {
     Schema::object(vec![
         (
             "period",
-            Field::optional(Schema::Enum(&["last_7d", "last_30d", "last_90d"])),
+            Field::optional(Schema::Enum(&["today", "last_7d", "last_30d", "last_90d"])),
         ),
         ("from", Field::optional(Schema::string().max(64))),
         ("to", Field::optional(Schema::string().max(64))),
@@ -1371,6 +1419,44 @@ pub fn external_reference_params_schema() -> Schema {
 #[must_use]
 pub fn external_key_params_schema() -> Schema {
     Schema::object(vec![("key", Field::required(identifier()))])
+}
+
+/// `external` refund body.
+///
+/// `amount` accepts a JSON string or a JSON number; the core validates the decimal value and answers
+/// `VALIDATION_FAILED` for anything else, so the edge keeps the field open instead of duplicating the
+/// decimal parser. `idempotencyKey` mirrors the `Idempotency-Key` header.
+#[must_use]
+pub fn external_refund_schema() -> Schema {
+    Schema::object(vec![
+        ("amount", Field::optional(Schema::Any)),
+        ("reason", Field::optional(Schema::string().min(1).max(500))),
+        (
+            "idempotencyKey",
+            Field::optional(Schema::string().min(8).max(128)),
+        ),
+    ])
+}
+
+/// `external` report code params.
+#[must_use]
+pub fn external_report_code_params_schema() -> Schema {
+    Schema::object(vec![(
+        "code",
+        Field::required(Schema::string().min(1).max(64)),
+    )])
+}
+
+/// `external` report asset params.
+#[must_use]
+pub fn external_report_asset_params_schema() -> Schema {
+    Schema::object(vec![
+        ("bundleId", Field::required(identifier())),
+        (
+            "assetKey",
+            Field::required(Schema::string().min(1).max(255)),
+        ),
+    ])
 }
 
 /// `POST /tokens` core field check: the edge sends `expiresAt` always.

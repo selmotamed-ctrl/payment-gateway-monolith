@@ -416,7 +416,9 @@ pub fn rollback(ctx: &mut ApplyContext<'_>) -> RollbackReport {
         }
     }
 
-    // 2. TypeScript workers back on.
+    // 2. TypeScript workers back on. Retired TS-only branch: reachable only through the gated
+    //    historical replay (`PGCTL_ALLOW_RETIRED_CUTOVER=1`); `ts_cores` is empty for Rust-only
+    //    deployments, so this loop is a no-op there.
     if attempted(ctx.state, "worker-handover") {
         let script = format!(
             "env WORKER_DISABLED= pm2 restart {} --update-env",
@@ -963,6 +965,8 @@ fn verify_canary(plan: &CutoverPlan, ctx: &mut ApplyContext<'_>) -> Result<Strin
     Ok("canary core and edges healthy; canary edge units stopped".to_owned())
 }
 
+/// Retired TS-only step: disables the PM2 TypeScript worker set. Only reachable through the gated
+/// historical cutover replay; a Rust-only plan has no `ts_cores` and returns after the loop.
 fn handover_workers(plan: &CutoverPlan, ctx: &mut ApplyContext<'_>) -> Result<String, String> {
     if plan.workers.is_empty() {
         return Ok("no workers configured; advisory-lock overlap covers the handover".to_owned());

@@ -750,6 +750,23 @@ pub async fn sandbox_proxy(
     prepared: &Prepared,
     req: &crate::app::IncomingRequest,
 ) -> Result<EdgeResponse, EdgeApiError> {
+    let prefix = "/api/v1/merchant/sandbox";
+    let sub_path = req.path.strip_prefix(prefix).unwrap_or("");
+    // A signed report-asset link is opened by the browser (no bearer token) and must reach the
+    // Sandbox core's public download route. Both the minted path and the mirror path are accepted.
+    if matches!(
+        sub_path,
+        "/reports/assets/download" | "/mirror/reports/assets/download"
+    ) && req.method == "GET"
+    {
+        return signed_download(
+            app,
+            prepared,
+            &PathTemplate::parse("/internal/merchant/reports/assets/download"),
+            Plane::Sandbox,
+        )
+        .await;
+    }
     if prepared.authorization.is_none() {
         return Err(EdgeApiError::auth_required());
     }
@@ -758,8 +775,6 @@ pub async fn sandbox_proxy(
             &pg_upstream::PoolError::sandbox_unavailable(),
         ));
     }
-    let prefix = "/api/v1/merchant/sandbox";
-    let sub_path = req.path.strip_prefix(prefix).unwrap_or("");
     if sub_path == "/mirror" || sub_path.starts_with("/mirror/") {
         let mirror_path = sub_path.strip_prefix("/mirror").unwrap_or("/");
         if let Some(screen) = mirror_screen_code(mirror_path) {
@@ -1078,6 +1093,68 @@ async fn call_core(
         .call(request)
         .await
         .map_err(|error| EdgeApiError::from_pool(&error))
+}
+
+/// `GET /api/v1/merchant/reports/assets/download`: HMAC-signed public asset download (preserves
+/// query string, no bearer auth required).
+///
+/// The signed URL is plane-aware: a Live link downloads from the Live core and a Sandbox link (the
+/// sandbox core mints `/api/v1/merchant/sandbox/mirror/reports/assets/download`) from the Sandbox
+/// core. Each plane validates its own HMAC with the process `KMS_MASTER_KEY`; the edge never
+/// re-signs, so the two planes do not need to share key material.
+pub async fn signed_download(
+    app: &AppState,
+    prepared: &Prepared,
+    path: &PathTemplate,
+    plane: Plane,
+) -> Result<EdgeResponse, EdgeApiError> {
+    // A signed link is unauthenticated, so every request must be budgeted per address.
+    let hit = app
+        .limiters
+        .signed_download
+        .hit(&crate::limits::rate_limit_key(&prepared.client_ip, &[]));
+    if !hit.allowed {
+        return Ok(crate::app::rate_limited(
+            hit,
+            app.limiters.signed_download.window_seconds(),
+            true,
+            "Too many asset download requests, please retry later",
+        ));
+    }
+    let query = forward::scalar_query(&prepared.query_object);
+    let response = call_core(
+        app,
+        prepared,
+        Some(plane),
+        CoreMethod::Get,
+        path.render(&prepared.params),
+        query,
+        None,
+        None,
+        &[],
+        None,
+    )
+    .await?;
+    if response.status >= 400 {
+        return Err(EdgeApiError::from_core_with_headers(
+            response.status,
+            &response.json_body(),
+            crate::access_log::rate_limit_headers(&response),
+        ));
+    }
+    let mut edge = EdgeResponse::bytes(response.status, response.body.clone());
+    if let Some(content_type) = response.header("content-type") {
+        edge.set_header("content-type", content_type);
+    }
+    // The disposition is forced by core (`attachment`), but a proxy must never drop it.
+    if let Some(disposition) = response.header("content-disposition") {
+        edge.set_header("content-disposition", disposition);
+    }
+    edge.set_header("x-content-type-options", "nosniff");
+    for (name, value) in relayed_headers(&response) {
+        edge.set_header(&name, &value);
+    }
+    Ok(edge)
 }
 
 #[cfg(test)]

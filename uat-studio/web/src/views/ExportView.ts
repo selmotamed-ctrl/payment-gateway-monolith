@@ -29,7 +29,7 @@ function categoryBadge(cat: ComparisonCategory): string {
     case "IMPROVEMENT_IN_B":
       return `<span class="pill pill-accent">Improved in B</span>`;
     case "EXPECTED_RUST_501":
-      return `<span class="pill pill-rust">Expected Rust 501</span>`;
+      return `<span class="pill pill-rust">501 Boundary</span>`;
     case "KNOWN_DEVIATION":
       return `<span class="pill pill-warn">Known Deviation</span>`;
     case "MISMATCH":
@@ -70,18 +70,18 @@ export function renderExportView(params: ExportViewParams): string {
 
   return `
     <div class="dashboard-stack">
-      <!-- TS vs Rust Side-by-Side Parity Comparator -->
+      <!-- Baseline vs Candidate Run Comparator -->
       <section class="card">
         <div class="section-head">
           <div>
             <h2 class="section-title">⚖ ${esc(t(locale, "parityComparator"))}</h2>
-            <p class="section-sub">Compare any two UAT runs (for example, TypeScript Core vs Rust/ntex Core) step-by-step to verify parity, regressions, and expected Rust 501 boundaries.</p>
+            <p class="section-sub">Compare any two UAT runs (for example, a LOCAL baseline vs a STAGING release candidate of the Rust/ntex stack) step-by-step to spot regressions, fixes, and expected 501 boundaries.</p>
           </div>
         </div>
 
         <div class="field-grid" style="align-items: end; margin-bottom: 16px;">
           <div>
-            <label class="field-label" for="compare-run-a">Baseline Run A (e.g. TS)</label>
+            <label class="field-label" for="compare-run-a">Baseline Run A (e.g. LOCAL)</label>
             <select id="compare-run-a" class="select" data-action="compare-select-a">
               ${runs
                 .map(
@@ -92,7 +92,7 @@ export function renderExportView(params: ExportViewParams): string {
             </select>
           </div>
           <div>
-            <label class="field-label" for="compare-run-b">Candidate Run B (e.g. RUST)</label>
+            <label class="field-label" for="compare-run-b">Candidate Run B (e.g. STAGING)</label>
             <select id="compare-run-b" class="select" data-action="compare-select-b">
               ${runs
                 .map(
@@ -128,7 +128,7 @@ export function renderExportView(params: ExportViewParams): string {
             </div>
             <div class="kpi-card">
               <div class="kpi-value" style="color: var(--rust501);">${comparison.summary.expectedRust501}</div>
-              <div class="kpi-label">Expected Rust 501s</div>
+              <div class="kpi-label">501 Boundaries</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-value" style="color: var(--warn);">${comparison.summary.knownDeviations}</div>
@@ -151,7 +151,7 @@ export function renderExportView(params: ExportViewParams): string {
                 ["DIFF_ONLY", "Differences Only"],
                 ["REGRESSION_IN_B", `Regressions (${comparison.summary.regressionsInB})`],
                 ["MISMATCH", `Mismatches (${comparison.summary.mismatches})`],
-                ["EXPECTED_RUST_501", `Rust 501 (${comparison.summary.expectedRust501})`],
+                ["EXPECTED_RUST_501", `501 Boundary (${comparison.summary.expectedRust501})`],
                 ["KNOWN_DEVIATION", `Deviations (${comparison.summary.knownDeviations})`],
                 ["MATCHING_PASS", `Matching Pass (${comparison.summary.matchingPass})`],
               ] as Array<[ComparisonCategory | "ALL" | "DIFF_ONLY", string]>
@@ -168,7 +168,7 @@ export function renderExportView(params: ExportViewParams): string {
               <thead>
                 <tr>
                   <th>Act / Step</th>
-                  <th>Rust Spec</th>
+                  <th>Deviation Status</th>
                   <th>Run A (${esc(comparison.runA.stackProfile)})</th>
                   <th>Run B (${esc(comparison.runB.stackProfile)})</th>
                   <th>Classification</th>
@@ -204,7 +204,7 @@ export function renderExportView(params: ExportViewParams): string {
             </table>
           </div>
         `
-            : `<div class="empty-state">Select Baseline Run A and Candidate Run B above, then click <strong>Compare Runs</strong> to inspect full parity results.</div>`
+            : `<div class="empty-state">Select Baseline Run A and Candidate Run B above, then click <strong>Compare Runs</strong> to inspect the full comparison.</div>`
         }
       </section>
 
@@ -221,7 +221,7 @@ export function renderExportView(params: ExportViewParams): string {
           <div class="card-subtle" style="display: flex; flex-direction: column; gap: 10px;">
             <div style="font-weight: 700; font-size: 14px;">📝 Markdown Sign-Off Report</div>
             <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
-              Generates an executive QA sign-off report with Act progress, verdict breakdown, defects, and optional Run B parity comparison.
+              Generates an executive QA sign-off report with Act progress, verdict breakdown, defects, and optional Run B comparison.
             </p>
             <div style="margin-top: auto;">
               <a class="btn btn-primary btn-sm" href="${esc(mdUrl)}" download>

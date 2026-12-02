@@ -1,7 +1,8 @@
 /**
  * Employee Academy content: typed, lazy loaders over the committed extractor output in
  * `./generated/` (see `scripts/extract-academy-content.ts`). Nothing here is hand-written
- * content; exam-pool questions are never in the browser (they live in `core-back`).
+ * content; exam-pool questions are never in the browser (they live in
+ * `backend-rs/content/academy/exam-bank.json`, embedded by `core-rs`).
  */
 
 export type TrackId =

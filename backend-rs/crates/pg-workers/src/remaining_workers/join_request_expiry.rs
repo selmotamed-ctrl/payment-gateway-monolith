@@ -72,7 +72,9 @@ const EXPIRE_DRAFTS_SQL: &str = "WITH target AS (
 
 const EXPIRE_REVIEWS_SQL: &str = "WITH target AS (
        SELECT id, status FROM join_requests
-        WHERE status IN ('SUBMITTED', 'IN_REVIEW', 'INFO_REQUESTED') AND sla_due_at <= $2
+        WHERE status IN ('SUBMITTED', 'IN_REVIEW')
+          AND sla_paused_at IS NULL
+          AND sla_due_at <= $2
         ORDER BY sla_due_at ASC LIMIT $3 FOR UPDATE SKIP LOCKED
      )
      UPDATE join_requests j SET status = 'EXPIRED', updated_at = $1

@@ -32,7 +32,7 @@ const ROUTE_HELP: Record<string, string> = {
     Payments: "M-06",
     Disputes: "M-08",
     DeveloperTokens: "D-02",
-    Webhooks: "D-01",
+    Webhooks: "D-04",
     Credentials: "M-09",
     Team: "M-10",
     MerchantGuide: "M-01",

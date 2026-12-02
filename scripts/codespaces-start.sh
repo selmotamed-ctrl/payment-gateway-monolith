@@ -222,7 +222,7 @@ cmd_start() {
   if [[ ! -f "$STATE/seed.done" ]]; then
     DATABASE_URL="$DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base >/dev/null
     DATABASE_URL="$SANDBOX_DATABASE_URL" KMS_MASTER_KEY="$KMS_MASTER_KEY" "$CORE_BIN" seed base >/dev/null
-    "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD" --unscoped >/dev/null
+    DEV_MERCHANT_UNSCOPED=true "$CORE_BIN" admin dev-users --password "$DEV_PASSWORD" >/dev/null
     : > "$STATE/seed.done"
   fi
   FAKE_RAILS_SEEDER_TOKEN="$FAKE_RAILS_SEEDER_TOKEN" \

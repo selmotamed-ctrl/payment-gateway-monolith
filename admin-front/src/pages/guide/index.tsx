@@ -1,4 +1,4 @@
-import { onMounted, ref, computed } from "vue";
+import { onMounted, ref, computed, watch } from "vue";
 import { defineComponent } from "@/utils/dc";
 import { RouterLink } from "vue-router/experimental/vapor";
 import {PageHeader} from "@pg/ui";
@@ -10,13 +10,16 @@ import { useGuideProgress } from "@/components/guide/useGuideProgress";
 import { useGuideSearchPalette } from "@/components/guide/useGuideSearchPalette";
 import { useGuideLocale } from "@/components/guide/widgets/useGuideLocale";
 import {
-    loadArticles,
     loadBooks,
+    loadGuideArticleSet,
     loadMeta,
     loadPaths,
     loadPlaybook,
+    loadTranslationCoverage,
+    localizeBooks,
     type Article,
     type Book,
+    type GuideTranslationCoverage,
     type ReadingPath as ReadingPathType,
     type Situation,
 } from "@/content/guide";
@@ -41,24 +44,34 @@ export const AdminGuidePage = defineComponent({
         const paths = ref<ReadingPathType[]>([]);
         const situations = ref<Situation[]>([]);
         const contentVersion = ref("");
+        const coverage = ref<GuideTranslationCoverage | null>(null);
         const loading = ref(true);
 
-        onMounted(async () => {
-            const [loadedBooks, loadedArticles, loadedPaths, loadedSituations, meta] =
+        const load = async () => {
+            const [loadedBooks, articleSet, loadedPaths, loadedSituations, meta, loadedCoverage] =
                 await Promise.all([
                     loadBooks(),
-                    loadArticles("en"),
+                    loadGuideArticleSet(isArabic.value),
                     loadPaths(),
                     loadPlaybook(),
                     loadMeta(),
+                    loadTranslationCoverage(),
                 ]);
-            books.value = loadedBooks;
-            articles.value = loadedArticles;
+            books.value = localizeBooks(loadedBooks, isArabic.value);
+            articles.value = articleSet.articles;
             paths.value = loadedPaths;
             situations.value = loadedSituations;
             contentVersion.value = meta.contentVersion;
+            coverage.value = loadedCoverage;
             await progress.loadGuideProgress();
             loading.value = false;
+        };
+
+        onMounted(() => {
+            void load();
+        });
+        watch(isArabic, () => {
+            void load();
         });
 
         const articlesById = computed(
@@ -168,6 +181,14 @@ export const AdminGuidePage = defineComponent({
                                 <small class="guide-content-version">
                                     {L("Content version", "إصدار المحتوى")} {contentVersion.value}
                                 </small>
+                                {isArabic.value && coverage.value ? (
+                                    <small class="guide-content-version">
+                                        {L(
+                                            `Arabic coverage: ${coverage.value.translated} of ${coverage.value.total} articles`,
+                                            `التغطية العربية: ${coverage.value.translated} من ${coverage.value.total} مقالاً`,
+                                        )}
+                                    </small>
+                                ) : null}
                             </div>
                             <div class="guide-hero__quick">
                                 <RouterLink to={{ name: "AdminGuideGlossary" }}>{L("Glossary A–Z", "قاموس من أ إلى ي")}</RouterLink>
@@ -191,7 +212,7 @@ export const AdminGuidePage = defineComponent({
                         <section class="guide-books">
                             <header>
                                 <h2>{L("All books", "كل الكتب")}</h2>
-                                <span>{L("14 books, from zero to reference", "14 كتاباً من الصفر إلى المرجع")}</span>
+                                <span>{L(`${books.value.length} books, from zero to reference`, `${books.value.length} كتاباً من الصفر إلى المرجع`)}</span>
                             </header>
                             <div class="guide-book-grid">
                                 {books.value.map((book) => (

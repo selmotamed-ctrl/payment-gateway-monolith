@@ -14,7 +14,7 @@ use pg_deploy_config::{
 };
 use pg_deploy_plan::plan;
 
-use crate::cli::{Cli, Command, ConfigCommand, ReleaseCommand, SandboxCommand};
+use crate::cli::{Cli, Command, ConfigCommand, OpsCommand, ReleaseCommand, SandboxCommand};
 use crate::redact;
 
 /// Success.
@@ -23,8 +23,8 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_FAILURE: u8 = 1;
 /// The command line is wrong.
 pub const EXIT_USAGE: u8 = 2;
-/// A precondition is missing: the feature is not implemented in this build, or the environment
-/// cannot satisfy the command.
+/// A precondition is missing: the environment cannot satisfy the command (missing document,
+/// credentials, database URL, privileges, ...).
 pub const EXIT_PRECONDITION: u8 = 3;
 
 /// What a command produced.
@@ -68,19 +68,6 @@ impl Report {
             stderr: vec![message.into()],
         }
     }
-
-    /// A precondition failure (exit 3): a documented feature that this build does not implement.
-    #[must_use]
-    #[allow(dead_code)]
-    pub fn not_implemented(what: &str) -> Self {
-        Self {
-            exit: EXIT_PRECONDITION,
-            stdout: Vec::new(),
-            stderr: vec![format!(
-                "{what} is not implemented in this build (D0); nothing was changed"
-            )],
-        }
-    }
 }
 
 /// Run the parsed command.
@@ -93,14 +80,14 @@ pub fn execute(cli: &Cli) -> Report {
                     "name": "pgctl",
                     "version": env!("CARGO_PKG_VERSION"),
                     "config_schema_version": pg_deploy_config::CONFIG_VERSION,
-                    "milestone": "D0-D5-plans",
+                    "engine": "rust",
                 });
                 Report::ok(vec![
                     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
                 ])
             } else {
                 Report::ok(vec![format!(
-                    "pgctl {} (pgctl.toml schema v{}, deploy engine D0-D4)",
+                    "pgctl {} (pgctl.toml schema v{}, Rust deploy engine)",
                     env!("CARGO_PKG_VERSION"),
                     pg_deploy_config::CONFIG_VERSION
                 )])
@@ -146,41 +133,151 @@ pub fn execute(cli: &Cli) -> Report {
         Command::Cutover { command } => crate::commands_cutover::run_blocking(cli, command),
         Command::Stress { command } => crate::commands_stress::run(cli, command),
         Command::Sandbox { command } => run_sandbox(cli, command),
+        Command::Ops { command } => run_ops(cli, command),
+    }
+}
+
+fn run_ops(cli: &Cli, command: &OpsCommand) -> Report {
+    match command {
+        OpsCommand::VaultRewrap(args) => {
+            let instruction = "Vault v2 rewrap is not wired to a standalone binary yet. Run it from a \
+                 core maintenance build (or a one-off Rust task) with the active versions from \
+                 VAULT_V2_ACTIVE_VERSIONS:\n  \
+                 let ring = pg_crypto::VersionedVaultKeyRing::from_settings(&settings)?;\n  \
+                 let vault = pg_crypto::VaultV2::new(ring, Some(pg_crypto::Vault::new(resolver)));\n  \
+                 vault.rewrap_batch(target_key_id, rows) // rows: (payload, aad_context)\n\
+                 Each batch must be committed by the caller; v1 payloads stay readable while the \
+                 rewrap is incomplete.";
+            if args.execute {
+                return Report {
+                    exit: EXIT_PRECONDITION,
+                    stdout: Vec::new(),
+                    stderr: vec![format!(
+                        "pgctl ops vault-rewrap --execute is a stub: no database rewrap loop is \
+                         compiled into pgctl yet. Nothing was changed.\n{instruction}"
+                    )],
+                };
+            }
+            let lines = vec![
+                format!(
+                    "pgctl ops vault-rewrap (dry-run, batch-size {}): no rows are touched",
+                    args.batch_size
+                ),
+                instruction.to_owned(),
+            ];
+            if cli.json {
+                Report::ok(vec![serde_json::to_string_pretty(&serde_json::json!({
+                    "command": "vault-rewrap",
+                    "execute": false,
+                    "batchSize": args.batch_size,
+                    "wired": false,
+                    "instruction": instruction,
+                }))
+                .unwrap_or_else(|_| "{}".to_owned())])
+            } else {
+                Report::ok(lines)
+            }
+        }
     }
 }
 
 fn run_sandbox(cli: &Cli, command: &SandboxCommand) -> Report {
     match command {
-        SandboxCommand::Sync { tables, execute } => {
+        SandboxCommand::Sync {
+            tables,
+            execute,
+            live_url,
+            sandbox_url,
+        } => {
             let table_refs: Vec<&str> = tables.iter().map(String::as_str).collect();
             let plan = pg_config::plan_sandbox_sync(&table_refs, !*execute);
-            let rejected = !plan.rejected_tables.is_empty();
-            if cli.json {
-                let text = serde_json::to_string_pretty(&plan).unwrap_or_else(|_| "{}".to_owned());
-                if rejected {
+            if !plan.rejected_tables.is_empty() {
+                let err = format!(
+                    "Forbidden PII/ledger tables refused: {}",
+                    plan.rejected_tables.join(", ")
+                );
+                return if cli.json {
+                    let text =
+                        serde_json::to_string_pretty(&plan).unwrap_or_else(|_| "{}".to_owned());
                     Report {
                         exit: EXIT_FAILURE,
                         stdout: vec![text],
-                        stderr: vec![format!(
-                            "Forbidden PII/ledger tables refused: {}",
-                            plan.rejected_tables.join(", ")
-                        )],
+                        stderr: vec![err],
                     }
                 } else {
+                    Report::failure(err)
+                };
+            }
+            if !*execute {
+                return if cli.json {
+                    let text =
+                        serde_json::to_string_pretty(&plan).unwrap_or_else(|_| "{}".to_owned());
                     Report::ok(vec![text])
-                }
-            } else if rejected {
-                Report::failure(format!(
-                    "Forbidden PII/ledger tables refused: {}",
-                    plan.rejected_tables.join(", ")
-                ))
-            } else {
-                Report::ok(vec![format!(
-                    "sandbox sync ({}): {} table(s): {}",
-                    if plan.dry_run { "dry-run" } else { "execute" },
-                    plan.allowed_tables.len(),
-                    plan.allowed_tables.join(", ")
-                )])
+                } else {
+                    Report::ok(vec![format!(
+                        "sandbox sync (dry-run): {} table(s): {}",
+                        plan.allowed_tables.len(),
+                        plan.allowed_tables.join(", ")
+                    )])
+                };
+            }
+            let live = live_url
+                .clone()
+                .or_else(|| std::env::var("LIVE_DATABASE_URL").ok())
+                .or_else(|| std::env::var("DATABASE_URL").ok())
+                .unwrap_or_default();
+            let sandbox = sandbox_url
+                .clone()
+                .or_else(|| std::env::var("SANDBOX_DATABASE_URL").ok())
+                .unwrap_or_default();
+            if live.trim().is_empty() || sandbox.trim().is_empty() {
+                return Report {
+                    exit: EXIT_PRECONDITION,
+                    stdout: Vec::new(),
+                    stderr: vec![
+                        "sandbox sync --execute requires --live-url (or LIVE_DATABASE_URL/DATABASE_URL) and --sandbox-url (or SANDBOX_DATABASE_URL)"
+                            .to_owned(),
+                    ],
+                };
+            }
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => match runtime
+                    .block_on(crate::sandbox_sync::execute(&live, &sandbox, &plan))
+                {
+                    Ok(summary) => {
+                        if cli.json {
+                            let text = serde_json::to_string_pretty(&summary)
+                                .unwrap_or_else(|_| "{}".to_owned());
+                            Report::ok(vec![text])
+                        } else {
+                            let mut lines = vec![format!(
+                                "sandbox sync (execute): {} -> {} (revision {} -> {})",
+                                summary.source_database,
+                                summary.target_database,
+                                summary.previous_revision,
+                                summary.blueprint_revision
+                            )];
+                            for table in &summary.tables {
+                                lines.push(format!(
+                                    "  merged {}: {} row(s)",
+                                    table.table, table.rows
+                                ));
+                            }
+                            for table in &summary.skipped {
+                                lines.push(format!("  skipped {}: {}", table.table, table.reason));
+                            }
+                            if let Some(note) = &summary.note {
+                                lines.push(format!("  note: {note}"));
+                            }
+                            Report::ok(lines)
+                        }
+                    }
+                    Err(error) => Report::failure(redact::redact_line(&error)),
+                },
+                Err(error) => Report::failure(format!("cannot start the pgctl runtime: {error}")),
             }
         }
     }
@@ -810,5 +907,53 @@ DATABASE_URL=\"postgresql://gw_core_user:Kf9mQ2vLx7@10.0.0.21:5432/payment_gatew
         let report = execute(&cli(&["pgctl", "local", "smoke"]));
         assert_eq!(report.exit, EXIT_USAGE);
         assert!(report.stderr[0].contains("--file"), "{report:?}");
+    }
+
+    #[test]
+    fn vault_rewrap_is_an_explicit_stub() {
+        let plan = execute(&cli(&["pgctl", "ops", "vault-rewrap"]));
+        assert_eq!(plan.exit, EXIT_OK, "{plan:?}");
+        assert!(plan.stdout.join("\n").contains("no rows are touched"));
+        let execute = execute(&cli(&["pgctl", "ops", "vault-rewrap", "--execute"]));
+        assert_eq!(execute.exit, EXIT_PRECONDITION, "{execute:?}");
+        assert!(execute.stderr.join("\n").contains("rewrap_batch"));
+        assert!(execute.stderr.join("\n").contains("Nothing was changed"));
+    }
+
+    #[test]
+    fn sandbox_sync_refuses_forbidden_tables_and_requires_urls_to_execute() {
+        let forbidden = execute(&cli(&[
+            "pgctl",
+            "sandbox",
+            "sync",
+            "--tables",
+            "currencies,users",
+        ]));
+        assert_eq!(forbidden.exit, EXIT_FAILURE);
+        assert!(forbidden.stderr.join("\n").contains("users"));
+
+        let dry_run = execute(&cli(&[
+            "pgctl",
+            "sandbox",
+            "sync",
+            "--tables",
+            "currencies,gateways",
+        ]));
+        assert_eq!(dry_run.exit, EXIT_OK, "{dry_run:?}");
+        assert!(dry_run.stdout.join("\n").contains("dry-run"));
+
+        let missing_urls = execute(&cli(&[
+            "pgctl",
+            "sandbox",
+            "sync",
+            "--tables",
+            "currencies",
+            "--execute",
+            "--live-url",
+            "",
+            "--sandbox-url",
+            "",
+        ]));
+        assert_eq!(missing_urls.exit, EXIT_PRECONDITION, "{missing_urls:?}");
     }
 }

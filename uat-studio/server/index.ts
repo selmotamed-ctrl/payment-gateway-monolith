@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   ALL_STEPS,
   DATA_LAB_ACTIONS,
+  EVOLUTION_COVERAGE,
   KNOWN_BUGS,
   PORTAL_ROUTE_COVERAGE,
   RUST_DEVIATIONS,
@@ -254,6 +255,7 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
             summary: getCatalogSummary(),
             acts: STORY_ACTS,
             dataActions: DATA_LAB_ACTIONS,
+            evolution: EVOLUTION_COVERAGE,
             coverage: {
               workers: WORKER_COVERAGE,
               routes: PORTAL_ROUTE_COVERAGE,
@@ -261,6 +263,7 @@ export function createUatServer(options: UatServerOptions = {}): UatServerInstan
               safeguards: SAFEGUARD_COVERAGE,
               knownBugs: KNOWN_BUGS,
               rustDeviations: RUST_DEVIATIONS,
+              evolution: EVOLUTION_COVERAGE,
             },
           });
         }

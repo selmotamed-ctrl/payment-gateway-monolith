@@ -20,9 +20,9 @@
 //!
 //! # Behaviour notes (parity)
 //!
-//! - `PUT join-request` validates eleven profile fields but stores eight of them: `address`,
-//!   `website` and `locale` are validated by the TS schema and then dropped (the TS handler never
-//!   forwards them). Reproduced exactly, not "fixed".
+//! - `PUT join-request` validates eleven profile fields. `merchants` has no address/website column,
+//!   so `address` and `website` are merged into the open DRAFT join request's `profile_json`
+//!   (F1 residual; the TS handler dropped them). `locale` is still validated and dropped.
 //! - `POST beneficial-owners` validates `position` and then does not store it (there is no column
 //!   for it on `BeneficialOwner`); the TS handler does the same.
 //! - TS writes **no** audit row in the beneficial-owner create/delete handlers. Track P keeps that:
@@ -1775,7 +1775,7 @@ async fn discard_staged(state: &AppState, object_id: Uuid) {
 
 /* --------------------------------------------------------------- handlers */
 
-const JOIN_REQUEST_FIELDS: [&str; 11] = [
+const JOIN_REQUEST_FIELDS: [&str; 12] = [
     "legalName",
     "tradeName",
     "country",
@@ -1786,6 +1786,7 @@ const JOIN_REQUEST_FIELDS: [&str; 11] = [
     "phone",
     "email",
     "website",
+    "payoutBankDetails",
     "locale",
 ];
 
@@ -1798,7 +1799,7 @@ fn put_join_request<'a>(
 ) -> HandlerFuture<'a> {
     Box::pin(async move {
         let result = async {
-            let (_, merchant_id) = onboarding_principal(principal)?;
+            let (principal, merchant_id) = onboarding_principal(principal)?;
             let raw = read_json_body(request, payload).await?;
             let mut body = Body::new(&raw, &JOIN_REQUEST_FIELDS)?;
             let legal_name = body.text("legalName", Some(2), Some(160));
@@ -1807,15 +1808,39 @@ fn put_join_request<'a>(
             let business_type = body.text("businessType", Some(2), Some(64));
             let registration_number = body.text("registrationNumber", Some(2), Some(64));
             let tax_number = body.text("taxNumber", Some(2), Some(64));
-            let _address = body.text("address", Some(4), Some(400));
+            let address = body.text("address", Some(4), Some(400));
             let phone = body.text("phone", Some(6), Some(20));
             let email = body.email("email");
-            let _website = body.text("website", None, Some(200));
+            let website = body.text("website", None, Some(200));
             let _locale = body.enum_text("locale", &["ar", "en"]);
+            let payout_bank_details = match body.map.get("payoutBankDetails") {
+                None | Some(Value::Null) => None,
+                Some(v @ Value::Object(_)) => Some(v.clone()),
+                Some(_) => {
+                    body.issues.push(json!({
+                        "path": ["payoutBankDetails"],
+                        "code": "invalid_type",
+                        "message": "Invalid input: expected object",
+                    }));
+                    None
+                }
+            };
             body.finish()?;
 
-            // Legal, registration and tax fields of an activated merchant are only changed through
-            // the admin maker-checker profile flow.
+            // A payout-only save is allowed for an ACTIVE merchant (the KYB-verified payout account
+            // is not a legal-profile change); every other field of an activated merchant stays
+            // behind the admin maker-checker profile flow.
+            let payout_only = payout_bank_details.is_some()
+                && legal_name.is_none()
+                && trade_name.is_none()
+                && country.is_none()
+                && business_type.is_none()
+                && registration_number.is_none()
+                && tax_number.is_none()
+                && address.is_none()
+                && phone.is_none()
+                && email.is_none()
+                && website.is_none();
             let status: Option<String> =
                 sqlx::query_scalar("SELECT status::text FROM merchants WHERE id = $1")
                     .bind(merchant_id)
@@ -1829,7 +1854,8 @@ fn put_join_request<'a>(
                     "The merchant does not exist",
                 ));
             };
-            if status != "PENDING" && status != "REJECTED" {
+            let active = status != "PENDING" && status != "REJECTED";
+            if active && !payout_only {
                 return Err(ApiError::new(
                     409,
                     "MERCHANT_PROFILE_REQUIRES_APPROVAL",
@@ -1841,13 +1867,16 @@ fn put_join_request<'a>(
                   WHERE merchant_id = $1 AND status::text IN ({OPEN_JOIN_REQUEST_STATUSES_SQL}) \
                   ORDER BY created_at DESC, id DESC LIMIT 1"
             );
-            let existing: Option<(Uuid, String)> =
+            let existing: Option<(Uuid, String)> = if active {
+                None
+            } else {
                 sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(merchant_id)
                     .fetch_optional(&state.pools.main)
                     .await
-                    .map_err(database_error)?;
-            if let Some((join_request_id, status)) = existing {
+                    .map_err(database_error)?
+            };
+            if let Some((join_request_id, status)) = &existing {
                 if status != "DRAFT" {
                     return Err(ApiError::new(
                         409,
@@ -1858,7 +1887,73 @@ fn put_join_request<'a>(
                 }
             }
 
+            // `merchants` has no address/website column: the profile-only fields live on a DRAFT
+            // join request's `profile_json`. A staff-provisioned merchant has none, so create the
+            // DRAFT here instead of silently dropping the fields.
+            let mut profile_request_id = existing.as_ref().map(|(id, _)| *id);
             let now = Utc::now().naive_utc();
+            if profile_request_id.is_none() && (address.is_some() || website.is_some()) {
+                let submitted_by = match principal
+                    .user_id
+                    .as_deref()
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                {
+                    Some(user_id) => Some(user_id),
+                    None => sqlx::query_scalar(
+                        "SELECT id FROM users
+                          WHERE merchant_id = $1 AND status = 'ACTIVE'
+                          ORDER BY (role = 'MERCHANT_ADMIN') DESC, created_at ASC
+                          LIMIT 1",
+                    )
+                    .bind(merchant_id)
+                    .fetch_optional(&state.pools.main)
+                    .await
+                    .map_err(database_error)?,
+                };
+                if let Some(submitted_by) = submitted_by {
+                    let join_request_id = pg_types::new_v7();
+                    sqlx::query(
+                        "INSERT INTO join_requests
+                           (id, created_at, updated_at, merchant_id, submitted_by_user_id, status,
+                            onboarding_channel, sla_due_at, proposed_risk_tier, four_eyes_required,
+                            four_eyes_reasons)
+                         VALUES ($1, $2, $2, $3, $4, 'DRAFT'::\"JoinRequestStatus\",
+                                 'SELF_SERVICE'::\"OnboardingChannel\", $5,
+                                 'STANDARD'::\"RiskTier\", FALSE, '[]'::jsonb)",
+                    )
+                    .bind(join_request_id)
+                    .bind(now)
+                    .bind(merchant_id)
+                    .bind(submitted_by)
+                    .bind(now + chrono::Duration::days(5))
+                    .execute(&state.pools.main)
+                    .await
+                    .map_err(database_error)?;
+                    profile_request_id = Some(join_request_id);
+                }
+            }
+
+            let payout_hash = payout_bank_details
+                .as_ref()
+                .and_then(|v| payout_account_hash(Some(v)));
+            // Encrypt the verified bank details and keep only the masked copy in the JSON column, so
+            // the database no longer stores a plaintext IBAN/account number.
+            let payout_masked = payout_bank_details
+                .as_ref()
+                .map(super::account::masked_payout_details);
+            let payout_ciphertext = match payout_bank_details.as_ref() {
+                Some(details) => {
+                    let ciphertext = Vault::new(EnvironmentKeyResolver::from_process_env())
+                        .encrypt_secret(
+                            &details.to_string(),
+                            "merchant-payout-bank-details",
+                        )
+                        .map_err(|_| ApiError::server_error())?;
+                    Some(ciphertext)
+                }
+                None => None,
+            };
+            let mut tx = state.pools.main.begin().await.map_err(database_error)?;
             sqlx::query(
                 "UPDATE merchants SET \
                      updated_at = $2, \
@@ -1869,7 +1964,10 @@ fn put_join_request<'a>(
                      registration_no = COALESCE($7, registration_no), \
                      tax_id = COALESCE($8, tax_id), \
                      contact_phone = COALESCE($9, contact_phone), \
-                     contact_email = COALESCE($10, contact_email) \
+                     contact_email = COALESCE($10, contact_email), \
+                     payout_bank_details_json = COALESCE($11::jsonb, payout_bank_details_json), \
+                     payout_account_hash = COALESCE($12, payout_account_hash), \
+                     payout_bank_details_enc = COALESCE($13, payout_bank_details_enc) \
                  WHERE id = $1",
             )
             .bind(merchant_id)
@@ -1882,9 +1980,32 @@ fn put_join_request<'a>(
             .bind(tax_number)
             .bind(phone)
             .bind(email)
-            .execute(&state.pools.main)
+            .bind(payout_masked)
+            .bind(payout_hash)
+            .bind(payout_ciphertext)
+            .execute(&mut *tx)
             .await
             .map_err(database_error)?;
+            if let Some(join_request_id) = profile_request_id {
+                if address.is_some() || website.is_some() {
+                    sqlx::query(
+                        "UPDATE join_requests SET updated_at = $2, \
+                                profile_json = COALESCE(profile_json, '{}'::jsonb) \
+                                    || jsonb_strip_nulls(jsonb_build_object('address', $3::text, \
+                                                                            'website', $4::text)) \
+                          WHERE id = $1 AND merchant_id = $5 AND status::text = 'DRAFT'",
+                    )
+                    .bind(join_request_id)
+                    .bind(now)
+                    .bind(address.as_deref())
+                    .bind(website.as_deref())
+                    .bind(merchant_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                }
+            }
+            tx.commit().await.map_err(database_error)?;
 
             Ok((
                 StatusCode::OK,
@@ -2265,14 +2386,17 @@ async fn commit_kyb_upload(
     })
 }
 
-const BENEFICIAL_OWNER_FIELDS: [&str; 7] = [
+const BENEFICIAL_OWNER_FIELDS: [&str; 10] = [
     "fullName",
     "identityType",
     "identityNumber",
+    "nationalId",
     "nationality",
     "dateOfBirth",
     "ownershipPercent",
     "position",
+    "isPep",
+    "isController",
 ];
 
 /// `POST /internal/merchant/onboarding/beneficial-owners`.
@@ -2289,21 +2413,51 @@ fn post_beneficial_owner<'a>(
             let mut body = Body::new(&raw, &BENEFICIAL_OWNER_FIELDS)?;
             let full_name = body.required_text("fullName", Some(2), Some(160));
             let identity_type = body.enum_text("identityType", &["NATIONAL_ID", "PASSPORT"]);
-            let identity_number = body.required_text("identityNumber", Some(4), Some(32));
+            // The portal form calls the number `nationalId`; both names are accepted and the first
+            // present one wins.
+            let identity_number = if body.map.contains_key("identityNumber") {
+                body.required_text("identityNumber", Some(4), Some(32))
+            } else if body.map.contains_key("nationalId") {
+                body.required_text("nationalId", Some(4), Some(32))
+            } else {
+                body.invalid_type("identityNumber", "string");
+                None
+            };
             let nationality = body.text("nationality", Some(2), Some(64));
             let date_of_birth = body.date_text("dateOfBirth");
             let ownership_percent = body.percentage_text("ownershipPercent");
+            // `position` has no column in `beneficial_owners`: it is validated and discarded (the
+            // same as the TypeScript handler). A `position` column or metadata JSON would persist it.
             let _position = body.text("position", Some(2), Some(80));
+            let pep_raw = body.map.get("isPep").cloned();
+            let is_pep = match pep_raw {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(flag)) => Some(flag),
+                Some(_) => {
+                    body.invalid_type("isPep", "boolean");
+                    None
+                }
+            };
+            let controller_raw = body.map.get("isController").cloned();
+            let is_controller = match controller_raw {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(flag)) => Some(flag),
+                Some(_) => {
+                    body.invalid_type("isController", "boolean");
+                    None
+                }
+            };
             body.finish()?;
-            let (Some(full_name), Some(_identity_type), Some(identity_number)) =
-                (full_name, identity_type, identity_number)
-            else {
+            let (Some(full_name), Some(identity_number)) = (full_name, identity_number) else {
                 return Err(invalid_body(vec![json!({
                     "path": [],
                     "code": "custom",
                     "message": "Invalid request data",
                 })]));
             };
+            // `identityType` is required by the portal schema but not stored; an absent value is
+            // accepted for a client that only sends the number.
+            let _identity_type = identity_type;
             let ciphertext = Vault::new(EnvironmentKeyResolver::from_process_env())
                 .encrypt_secret(&identity_number, "kyb-national-id")
                 .map_err(|_| ApiError::server_error())?;
@@ -2329,13 +2483,18 @@ fn post_beneficial_owner<'a>(
             };
             let owner_id = pg_types::new_v7();
             let now = Utc::now().naive_utc();
+            let role = if is_controller == Some(true) {
+                "CONTROLLER"
+            } else {
+                "OWNER"
+            };
             sqlx::query(
                 "INSERT INTO beneficial_owners \
                     (id, created_at, updated_at, merchant_id, full_name_ar, national_id_ciphertext, \
                      national_id_hash, date_of_birth, nationality, ownership_percent, role, \
                      pep_declared, screening_status, active, valid_from) \
                  VALUES ($1, $2, $2, $3, $4, $5, $6::char(64), $7, $8::char(2), $9, \
-                         'OWNER'::\"BeneficialOwnerRole\", false, 'NOT_SCREENED'::\"ScreeningStatus\", \
+                         $10::\"BeneficialOwnerRole\", $11, 'NOT_SCREENED'::\"ScreeningStatus\", \
                          true, $2)",
             )
             .bind(owner_id)
@@ -2347,6 +2506,8 @@ fn post_beneficial_owner<'a>(
             .bind(date_of_birth)
             .bind(&nationality)
             .bind(ownership)
+            .bind(role)
+            .bind(is_pep.unwrap_or(false))
             .execute(&state.pools.main)
             .await
             .map_err(database_error)?;

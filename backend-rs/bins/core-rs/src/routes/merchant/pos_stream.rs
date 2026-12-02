@@ -38,8 +38,9 @@ use ntex::util::{Bytes, Stream};
 use ntex::web::HttpRequest;
 use ntex::web::HttpResponse;
 use pg_domain_auth::Principal;
+use pg_flow_engine::EngineError;
 use pg_redis::{RealtimeAttemptEvent, RealtimePosEvent, RealtimeSubscription};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -51,7 +52,7 @@ use super::{
     require_merchant_session, rows_json, ATTEMPT_COLUMNS, ATTEMPT_FIELDS,
 };
 use crate::http::error_response;
-use crate::routes::common::database_error;
+use crate::routes::common::{database_error, json_ok};
 use crate::state::AppState;
 use pg_http::{ApiError, Authn, BodyRule, Channel, Policy, RateClass, ScopeRule};
 
@@ -73,22 +74,40 @@ const STREAM_BUFFER: usize = 8;
 #[must_use]
 pub fn routes() -> Vec<MountedRoute> {
     let pos_read = super::policy_authorities(&POS_READ_AUTHORITIES);
-    vec![MountedRoute {
-        // The stream is a read but owns the connection; the policy class is `Sse`.
-        policy: Policy::new(
-            "GET",
-            "/internal/merchant/pos/screens/:screenCode/stream",
-            Channel::Merchant,
-            Authn::Session,
-            "core-back/api/internal/merchant.ts:3826",
-        )
-        .authorities(&pos_read.iter().map(String::as_str).collect::<Vec<_>>())
-        .merchant_scope(ScopeRule::Required)
-        .rate_class(RateClass::Sse)
-        .body(BodyRule::None),
-        handler: Handler::Custom(screen_stream),
-        guard: PrincipalGuard::Merchant,
-    }]
+    let pos_write = super::policy_authorities(&["pos:manage"]);
+    vec![
+        MountedRoute {
+            // The stream is a read but owns the connection; the policy class is `Sse`.
+            policy: Policy::new(
+                "GET",
+                "/internal/merchant/pos/screens/:screenCode/stream",
+                Channel::Merchant,
+                Authn::Session,
+                "core-back/api/internal/merchant.ts:3826",
+            )
+            .authorities(&pos_read.iter().map(String::as_str).collect::<Vec<_>>())
+            .merchant_scope(ScopeRule::Required)
+            .rate_class(RateClass::Sse)
+            .body(BodyRule::None),
+            handler: Handler::Custom(screen_stream),
+            guard: PrincipalGuard::Merchant,
+        },
+        MountedRoute {
+            // Cashier cancel: the latest non-terminal attempt of the screen's application.
+            policy: Policy::new(
+                "POST",
+                "/internal/merchant/pos/screens/:screenCode/cancel",
+                Channel::Merchant,
+                Authn::Session,
+                "core-back/api/internal/merchant.ts:4270",
+            )
+            .authorities(&pos_write.iter().map(String::as_str).collect::<Vec<_>>())
+            .merchant_scope(ScopeRule::Required)
+            .body(BodyRule::None),
+            handler: Handler::Custom(cancel_screen),
+            guard: PrincipalGuard::Merchant,
+        },
+    ]
 }
 
 /// The screen of the caller's merchant (`pos: { application: { merchantId } }`).
@@ -97,6 +116,7 @@ struct ScreenRow {
     pos_id: Uuid,
     application_id: Uuid,
     terminal_status: String,
+    merchant_name: Option<String>,
 }
 
 async fn load_screen(
@@ -105,10 +125,12 @@ async fn load_screen(
     merchant_id: Uuid,
 ) -> Result<Option<ScreenRow>, ApiError> {
     let row = sqlx::query(
-        "SELECT s.id, s.pos_id, t.application_id, t.status::text AS terminal_status \
+        "SELECT s.id, s.pos_id, t.application_id, t.status::text AS terminal_status, \
+                m.trade_name AS merchant_name \
            FROM pos_screens s \
            JOIN pos_terminals t ON t.id = s.pos_id \
            JOIN applications a ON a.id = t.application_id \
+           JOIN merchants m ON m.id = a.merchant_id \
           WHERE s.screen_code = $1 AND a.merchant_id = $2 LIMIT 1",
     )
     .bind(screen_code)
@@ -121,6 +143,7 @@ async fn load_screen(
         pos_id: row.get("pos_id"),
         application_id: row.get("application_id"),
         terminal_status: row.get("terminal_status"),
+        merchant_name: row.try_get("merchant_name").unwrap_or(None),
     }))
 }
 
@@ -168,6 +191,8 @@ pub fn screen_stream<'a>(
             screen.application_id,
             screen.id,
             screen.pos_id,
+            screen_code.to_owned(),
+            screen.merchant_name.clone(),
         );
         HttpResponse::Ok()
             .content_type("text/event-stream")
@@ -176,6 +201,162 @@ pub fn screen_stream<'a>(
             .header("x-accel-buffering", "no")
             .streaming(stream)
     })
+}
+
+/// `POST /internal/merchant/pos/screens/:screenCode/cancel`.
+///
+/// Cancels the latest pending attempt of the screen's application through the flow engine, so the
+/// link counter, the attempt status and the realtime publisher stay consistent. Pressing cancel
+/// twice (or after the payment settled) is a no-op that reports `cancelled: false`.
+pub fn cancel_screen<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    _payload: ntex::web::types::Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        let result = (|| {
+            let (principal, merchant_id) = require_merchant_session(principal)?;
+            assert_merchant_authority(principal, &["pos:manage"])?;
+            Ok((principal, merchant_id))
+        })();
+        let (principal, merchant_id) = match result {
+            Ok(value) => value,
+            Err(error) => return error_response(request, error),
+        };
+        let screen_code = path_segment(request, 5).unwrap_or_default();
+        let screen = match load_screen(&state.pools.main, screen_code, merchant_id).await {
+            Ok(Some(screen)) => screen,
+            Ok(None) => {
+                return error_response(
+                    request,
+                    ApiError::new(404, "POS_SCREEN_NOT_FOUND", "The POS screen does not exist"),
+                )
+            }
+            Err(error) => return error_response(request, error),
+        };
+        if let Err(error) = assert_application_in_scope(
+            application_scope(principal).as_deref(),
+            Some(screen.application_id),
+        ) {
+            return error_response(request, error);
+        }
+        if let Err(error) = assert_pos_terminal_active(Some(screen.terminal_status.as_str())) {
+            return error_response(request, error);
+        }
+        let pending: Option<Uuid> = match sqlx::query_scalar(
+            "SELECT pa.id FROM payment_attempts pa
+              WHERE pa.merchant_id = $1 AND pa.application_id = $2
+                AND pa.terminal_at IS NULL AND pa.point_of_no_return = false
+                AND (pa.substatus IS NULL OR pa.substatus <> 'AML_HOLD')
+                AND pa.status::text NOT IN ('SUCCEEDED', 'AUTHORIZING', 'REFUNDED', 'PARTIALLY_REFUNDED',
+                                            'FAILED', 'EXPIRED', 'CANCELLED', 'BLOCKED', 'DISPUTED')
+              ORDER BY pa.created_at DESC, pa.id DESC LIMIT 1",
+        )
+        .bind(merchant_id)
+        .bind(screen.application_id)
+        .fetch_optional(&state.pools.main)
+        .await
+        {
+            Ok(row) => row,
+            Err(error) => return error_response(request, database_error(error)),
+        };
+        let Some(attempt_id) = pending else {
+            return json_ok(&json!({
+                "screenCode": screen_code,
+                "attemptId": Value::Null,
+                "cancelled": false,
+                "reason": "NO_PENDING_ATTEMPT",
+            }));
+        };
+        let attempt = match state.checkout.load_attempt(&attempt_id.to_string()).await {
+            Ok(Some(attempt)) => attempt,
+            Ok(None) => {
+                return json_ok(&json!({
+                    "screenCode": screen_code,
+                    "attemptId": Value::Null,
+                    "cancelled": false,
+                    "reason": "NO_PENDING_ATTEMPT",
+                }))
+            }
+            Err(error) => return error_response(request, error),
+        };
+        let engine = match state.checkout.engine(&attempt).await {
+            Ok(engine) => engine,
+            Err(error) => return error_response(request, error),
+        };
+        match engine.cancel(&attempt.id).await {
+            Ok(cancelled) => {
+                // Cashier cancels are money-adjacent (a slot is released): leave an audit trail even
+                // though the engine already owns the atomic status write.
+                let actor = crate::routes::write_support::AuditActor {
+                    id: principal
+                        .user_id
+                        .as_deref()
+                        .and_then(|value| Uuid::parse_str(value).ok())
+                        .unwrap_or_else(Uuid::nil),
+                    role: principal
+                        .role
+                        .clone()
+                        .unwrap_or_else(|| "MERCHANT_CASHIER".to_owned()),
+                    email: None,
+                    merchant_id: Some(merchant_id),
+                    request_id: crate::http::request_id(request),
+                    client_ip: crate::routes::write_support::client_ip(request),
+                    user_agent: request
+                        .headers()
+                        .get("x-client-user-agent")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned),
+                };
+                if let Ok(mut tx) = state.pools.main.begin().await {
+                    let audited = crate::routes::write_support::write_audit_on(
+                        &mut tx,
+                        &actor,
+                        state.pools.audit.is_some(),
+                        "MERCHANT_POS_SCREEN_CANCELLED",
+                        "POS_SCREEN",
+                        screen_code,
+                        json!({}),
+                        json!({
+                            "attemptId": cancelled.attempt_id,
+                            "status": cancelled.status.as_str(),
+                            "applicationId": screen.application_id.to_string(),
+                        }),
+                    )
+                    .await;
+                    if audited.is_ok() {
+                        let _ = tx.commit().await;
+                    }
+                }
+                json_ok(&json!({
+                    "screenCode": screen_code,
+                    "attemptId": cancelled.attempt_id,
+                    "cancelled": true,
+                    "status": cancelled.status.as_str(),
+                }))
+            }
+            // A payment that reached its point of no return is a conflict, not a server failure.
+            Err(error) => {
+                let mapped = engine_api_error(error);
+                error_response(request, mapped)
+            }
+        }
+    })
+}
+
+fn engine_api_error(error: EngineError) -> ApiError {
+    let EngineError {
+        status,
+        code,
+        message,
+        details,
+    } = error;
+    let mapped = ApiError::new(status, code, message);
+    match details {
+        Some(details) => mapped.with_details(details),
+        None => mapped,
+    }
 }
 
 /// One SSE connection over a bounded channel; the stream task ends when this is dropped.
@@ -198,6 +379,32 @@ pub fn attempts_frame(attempts: &[Value]) -> Bytes {
     Bytes::from(format!(
         "event: attempts\ndata: {data}\n\n",
         data = serde_json::to_string(&data).unwrap_or_else(|_| "[]".to_owned())
+    ))
+}
+
+/// One `event: screen` frame: the cashier display (QR + countdown) of the latest attempt.
+#[must_use]
+pub fn screen_frame(screen_code: &str, merchant_name: Option<&str>, attempts: &[Value]) -> Bytes {
+    let latest = attempts.first();
+    let screen = json!({
+        "screenCode": screen_code,
+        "merchantName": merchant_name,
+        "linkKey": latest.and_then(|row| row.get("linkKey")).cloned().unwrap_or(Value::Null),
+        "amount": latest
+            .and_then(|row| row.get("totalChargedAmount"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "currency": latest.and_then(|row| row.get("currency")).cloned().unwrap_or(Value::Null),
+        "railCode": latest.and_then(|row| row.get("railCode")).cloned().unwrap_or(Value::Null),
+        "status": latest.and_then(|row| row.get("status")).cloned().unwrap_or(Value::Null),
+        "reference": latest.and_then(|row| row.get("reference")).cloned().unwrap_or(Value::Null),
+        "expiresAt": latest.and_then(|row| row.get("expiresAt")).cloned().unwrap_or(Value::Null),
+        "updatedAt": latest.and_then(|row| row.get("updatedAt")).cloned().unwrap_or(Value::Null),
+    });
+    Bytes::from(format!(
+        "event: screen\ndata: {}\n\n",
+        serde_json::to_string(&json!({ "screen": screen }))
+            .unwrap_or_else(|_| "{\"screen\":null}".to_owned())
     ))
 }
 
@@ -264,12 +471,15 @@ fn transition_frame(event: &RealtimeAttemptEvent) -> Bytes {
 }
 
 /// Start the stream task and return the stream response body.
+#[allow(clippy::too_many_arguments)]
 fn open(
     pool: PgPool,
     merchant_id: Uuid,
     application_id: Uuid,
     screen_id: Uuid,
     pos_id: Uuid,
+    screen_code: String,
+    merchant_name: Option<String>,
 ) -> ScreenStream {
     let (sender, receiver) = mpsc::channel(STREAM_BUFFER);
     // Subscribe synchronously, before the task starts: a transition published while this handler
@@ -283,6 +493,8 @@ fn open(
         application_id,
         screen_id,
         pos_id,
+        screen_code,
+        merchant_name,
         sender,
         attempts,
         pos,
@@ -297,6 +509,8 @@ async fn drive(
     application_id: Uuid,
     screen_id: Uuid,
     pos_id: Uuid,
+    screen_code: String,
+    merchant_name: Option<String>,
     sender: mpsc::Sender<Bytes>,
     attempts_subscription: RealtimeSubscription<RealtimeAttemptEvent>,
     pos_subscription: RealtimeSubscription<RealtimePosEvent>,
@@ -354,10 +568,23 @@ async fn drive(
                 let Ok(rows) = rows else {
                     break;
                 };
-                let attempts = match rows_json(&rows, ATTEMPT_FIELDS) {
+                let attempts = match pos_attempts_json(&rows) {
                     Ok(attempts) => attempts,
                     Err(_) => break,
                 };
+                // The screen frame first: it carries the link key the QR encodes and the expiry the
+                // countdown needs, which the attempt list alone does not provide.
+                if sender
+                    .send(screen_frame(
+                        &screen_code,
+                        merchant_name.as_deref(),
+                        &attempts,
+                    ))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
                 if sender.send(attempts_frame(&attempts)).await.is_err() {
                     break;
                 }
@@ -402,13 +629,19 @@ async fn heartbeat(
 }
 
 /// The ten latest attempts of the screen's application, filtered on the merchant column.
+///
+/// `payment_links` supplies the public link key the QR encodes and `rails` the display code; both
+/// joins are by primary key of columns the attempt already carries.
 async fn latest_attempts(
     pool: &PgPool,
     merchant_id: Uuid,
     application_id: Uuid,
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
     let sql = format!(
-        "SELECT {ATTEMPT_COLUMNS} FROM payment_attempts pa \
+        "SELECT {ATTEMPT_COLUMNS}, r.code AS rail_code, l.key AS link_key \
+           FROM payment_attempts pa \
+           JOIN payment_links l ON l.id = pa.link_id \
+           JOIN rails r ON r.id = pa.rail_id \
           WHERE pa.merchant_id = $1 AND pa.application_id = $2 \
           ORDER BY pa.created_at DESC, pa.id DESC LIMIT $3"
     );
@@ -418,6 +651,27 @@ async fn latest_attempts(
         .bind(ATTEMPT_PAGE)
         .fetch_all(pool)
         .await
+}
+
+/// The merchant-safe attempt rows plus `railCode`/`linkKey` for the POS display.
+fn pos_attempts_json(rows: &[sqlx::postgres::PgRow]) -> Result<Vec<Value>, ApiError> {
+    let mut attempts = rows_json(rows, ATTEMPT_FIELDS)?;
+    for (value, row) in attempts.iter_mut().zip(rows.iter()) {
+        let Value::Object(map) = value else {
+            continue;
+        };
+        let rail_code: Option<String> = row.try_get("rail_code").unwrap_or(None);
+        let link_key: Option<String> = row.try_get("link_key").unwrap_or(None);
+        map.insert(
+            "railCode".to_owned(),
+            rail_code.map_or(Value::Null, Value::String),
+        );
+        map.insert(
+            "linkKey".to_owned(),
+            link_key.map_or(Value::Null, Value::String),
+        );
+    }
+    Ok(attempts)
 }
 
 async fn recv_attempt(
@@ -608,7 +862,7 @@ mod tests {
     #[test]
     fn the_route_is_an_sse_merchant_read() {
         let routes = routes();
-        assert_eq!(routes.len(), 1);
+        assert_eq!(routes.len(), 2);
         let route = &routes[0];
         assert_eq!(route.policy.method, "GET");
         assert_eq!(
@@ -627,6 +881,57 @@ mod tests {
             POS_READ_AUTHORITIES,
             ["pos:manage", "merchant:read", "merchant:write"]
         );
+
+        // The cashier cancel is a session write guarded by the POS authority.
+        let cancel = &routes[1];
+        assert_eq!(cancel.policy.method, "POST");
+        assert_eq!(
+            cancel.policy.path,
+            "/internal/merchant/pos/screens/:screenCode/cancel"
+        );
+        assert_eq!(cancel.guard, PrincipalGuard::Merchant);
+        assert!(cancel
+            .policy
+            .authorities
+            .iter()
+            .any(|authority| authority == "pos:manage"));
+    }
+
+    #[test]
+    fn the_screen_frame_carries_the_link_key_and_the_expiry() {
+        let attempt = json!({
+            "id": "018f0000-0000-7000-8000-000000000001",
+            "reference": "PG-1",
+            "status": "AWAITING_CUSTOMER",
+            "currency": "LYD",
+            "totalChargedAmount": "25.0000",
+            "railCode": "EDFALI",
+            "linkKey": "pl_abc",
+            "expiresAt": "2026-12-02T10:15:00.000Z",
+            "updatedAt": "2026-12-02T10:00:00.000Z",
+        });
+        let frame = screen_frame("SCR-1", Some("Merchant One"), &[attempt]);
+        let text = String::from_utf8_lossy(&frame);
+        assert!(text.starts_with("event: screen\ndata: "));
+        let data = text
+            .trim()
+            .strip_prefix("event: screen\ndata: ")
+            .expect("data line");
+        let payload: Value = serde_json::from_str(data).expect("json");
+        assert_eq!(payload["screen"]["screenCode"], "SCR-1");
+        assert_eq!(payload["screen"]["merchantName"], "Merchant One");
+        assert_eq!(payload["screen"]["linkKey"], "pl_abc");
+        assert_eq!(payload["screen"]["railCode"], "EDFALI");
+        assert_eq!(payload["screen"]["amount"], "25.0000");
+        assert_eq!(payload["screen"]["expiresAt"], "2026-12-02T10:15:00.000Z");
+
+        // No attempt yet: the frame still names the screen, with null content.
+        let empty = String::from_utf8_lossy(&screen_frame("SCR-1", None, &[])).into_owned();
+        let payload: Value =
+            serde_json::from_str(empty.trim().trim_start_matches("event: screen\ndata: "))
+                .expect("json");
+        assert_eq!(payload["screen"]["screenCode"], "SCR-1");
+        assert!(payload["screen"]["linkKey"].is_null());
     }
 
     #[test]

@@ -11,6 +11,7 @@ import { api } from "@/state/api";
 import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
+import { showConfirm } from "@/utils/confirm";
 import { toDecimal } from "@/utils/money";
 
 import {SurfaceCard} from "@pg/ui";
@@ -35,14 +36,23 @@ type BusinessProfile = {
     businessUseDescription: string;
 };
 
+type IdentityType = "NATIONAL_ID" | "PASSPORT";
+
+/**
+ * The edge `/onboarding/beneficial-owners` schema is strict: only `fullName`, `identityType`,
+ * `identityNumber`, `nationality`, `dateOfBirth`, `ownershipPercent` and `position` are accepted
+ * (`merchant-edge/src/schemas.rs::beneficial_owner_schema`). `nationalId`, `isPep` and
+ * `isController` are not part of it, so they are not modelled here at all.
+ */
 type Owner = {
+    id?: string;
     fullName: string;
-    ownershipPercent: string;
-    nationalId: string;
+    identityType: IdentityType;
+    identityNumber: string;
     dateOfBirth: string;
     nationality: string;
-    isPep: boolean;
-    isController: boolean;
+    ownershipPercent: string;
+    position: string;
 };
 
 type DocumentItem = {
@@ -123,6 +133,7 @@ const OnboardingPage = dc(() => {
     const revalidations = ref<RevalidationRequest[]>([]);
     const revalidationFiles = ref<Record<string, File | null>>({});
     const revalidationExpiry = ref<Record<string, string>>({});
+    const payoutMaskedIban = ref("");
     const payout = ref({
         bankName: "",
         accountHolder: "",
@@ -135,22 +146,71 @@ const OnboardingPage = dc(() => {
         loading.value = true;
         error.value = null;
         try {
-            const [response, revalidationResponse] = await Promise.all([
+            const [response, revalidationResponse, ownersResponse] = await Promise.all([
                 api.get(urlsMap.onboardingJoinRequest),
                 api.get(urlsMap.onboardingKybRevalidations).catch(() => null),
+                api.get(urlsMap.onboardingBeneficialOwners).catch(() => null),
             ]);
             const payload = response.data?.data ?? response.data ?? {};
-            joinStatus.value = payload.status ?? payload.joinRequest?.status ?? null;
-            requestedInfo.value = payload.requestedInfo ?? null;
-            const source = payload.profile ?? payload.businessProfile ?? payload;
-            profile.value = { ...emptyProfile(), ...source };
-            owners.value = payload.beneficialOwners ?? payload.owners ?? [];
-            documents.value = payload.documents ?? [];
+            const joinRequest = payload.joinRequest ?? null;
+            const merchantProfile = payload.merchantProfile ?? {};
+            joinStatus.value = joinRequest?.status ?? null;
+            requestedInfo.value = joinRequest?.infoRequestJson?.message ?? joinRequest?.infoRequestJson?.note ?? null;
+            const stored = (joinRequest?.profileJson ?? {}) as Record<string, unknown>;
+            const pick = (...values: unknown[]) => {
+                const found = values.find((value) => typeof value === "string" && value.trim().length > 0);
+                return typeof found === "string" ? found : "";
+            };
+            profile.value = {
+                ...emptyProfile(),
+                legalName: pick(merchantProfile.legalName, stored.legalName),
+                tradeName: pick(merchantProfile.tradeName, stored.tradeName),
+                registrationNumber: pick(merchantProfile.registrationNumber, stored.registrationNumber),
+                taxId: pick(merchantProfile.taxId, stored.taxNumber),
+                businessCategory: pick(merchantProfile.businessCategory, stored.businessType),
+                // `merchants` has no address/website column: the profile reader exposes them on
+                // `merchantProfile` once they are persisted, and older records keep them in the
+                // open join request's `profileJson`.
+                registeredAddress: pick(merchantProfile.address, stored.address),
+                contactPhone: pick(merchantProfile.contactPhone, stored.phone),
+                contactEmail: pick(merchantProfile.contactEmail, stored.email),
+                website: pick(merchantProfile.website, stored.website),
+            };
+            const ownersPayload = ownersResponse?.data?.data ?? ownersResponse?.data ?? {};
+            owners.value = ((ownersPayload.owners ?? []) as Array<Record<string, unknown>>)
+                .filter((owner) => owner.active !== false)
+                .map((owner) => ({
+                    id: String(owner.id ?? ""),
+                    fullName: pick(owner.fullNameEn, owner.fullNameAr, owner.fullName),
+                    ownershipPercent: owner.ownershipPercent == null ? "" : String(owner.ownershipPercent),
+                    // The GET response never returns identity documents; a stored owner is skipped
+                    // on save, so an empty number here can never be written back.
+                    identityType: owner.identityType === "PASSPORT" ? "PASSPORT" : "NATIONAL_ID",
+                    identityNumber: "",
+                    dateOfBirth: pick(owner.dateOfBirth),
+                    nationality: pick(owner.nationality),
+                    position: pick(owner.position),
+                }));
+            documents.value = ((joinRequest?.kybDocuments ?? []) as Array<Record<string, unknown>>).map((doc) => ({
+                id: String(doc.id ?? ""),
+                docType: pick(doc.docType),
+                file: null,
+                expiresOn: pick(doc.expiresOn),
+            }));
             const revalidationPayload = revalidationResponse?.data?.data ?? revalidationResponse?.data ?? {};
             revalidations.value = (revalidationPayload.revalidations ?? []).filter(
                 (request: RevalidationRequest) => request.status === "OPEN",
             );
-            payout.value = { ...payout.value, ...(payload.payoutBankDetails ?? {}) };
+            // Account identifiers come back masked; keep them as hints, never as editable values,
+            // so a later save cannot overwrite the stored IBAN with the masked text.
+            const savedPayout = (merchantProfile.payoutBankDetails ?? {}) as Record<string, string>;
+            payout.value = {
+                ...payout.value,
+                bankName: savedPayout.bankName ?? payout.value.bankName,
+                accountHolder: savedPayout.accountHolder ?? payout.value.accountHolder,
+                swift: savedPayout.swift ?? payout.value.swift,
+            };
+            payoutMaskedIban.value = savedPayout.iban ?? "";
         } catch (e) {
             error.value = extractApiErrorMessage(e);
         } finally {
@@ -163,7 +223,17 @@ const OnboardingPage = dc(() => {
     const saveProfile = async () => {
         saving.value = true;
         try {
-            await api.put(urlsMap.onboardingJoinRequest, profile.value);
+            const body: Record<string, unknown> = {};
+            if (profile.value.legalName.trim().length >= 2) body.legalName = profile.value.legalName.trim();
+            if (profile.value.tradeName.trim().length >= 2) body.tradeName = profile.value.tradeName.trim();
+            if (profile.value.businessCategory.trim().length >= 2) body.businessType = profile.value.businessCategory.trim();
+            if (profile.value.registrationNumber.trim().length >= 2) body.registrationNumber = profile.value.registrationNumber.trim();
+            if (profile.value.taxId.trim().length >= 2) body.taxNumber = profile.value.taxId.trim();
+            if (profile.value.registeredAddress.trim().length >= 4) body.address = profile.value.registeredAddress.trim();
+            if (profile.value.contactPhone.trim().length >= 6) body.phone = profile.value.contactPhone.trim();
+            if (profile.value.contactEmail.trim().length >= 3) body.email = profile.value.contactEmail.trim();
+            if (profile.value.website.trim()) body.website = profile.value.website.trim();
+            await api.put(urlsMap.onboardingJoinRequest, body);
             showSnackBar({ type: "success", message: t("Saved") });
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
@@ -172,13 +242,121 @@ const OnboardingPage = dc(() => {
         }
     };
 
-    const saveOwners = async () => {
+    const saveBankDetails = async () => {
+        if (!payout.value.iban.trim() && payoutMaskedIban.value) {
+            showSnackBar({ type: "error", message: t("Re-enter the full IBAN to change bank details") });
+            return;
+        }
         saving.value = true;
         try {
-            for (const owner of owners.value) {
-                await api.post(urlsMap.onboardingBeneficialOwners, owner);
-            }
+            await api.put(urlsMap.onboardingJoinRequest, {
+                payoutBankDetails: {
+                    bankName: payout.value.bankName.trim(),
+                    accountHolder: payout.value.accountHolder.trim(),
+                    iban: payout.value.iban.trim(),
+                    accountNumber: payout.value.accountNumber.trim(),
+                    swift: payout.value.swift.trim(),
+                },
+            });
+            // The identifiers come back masked from the profile reader, so drop the plaintext we
+            // just submitted and reload to show the stored (masked) values.
+            payout.value.iban = "";
+            payout.value.accountNumber = "";
+            await load();
+            showSnackBar({ type: "success", message: t("Bank details saved") });
+        } catch (e) {
+            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+        } finally {
+            saving.value = false;
+        }
+    };
+
+    const saveOwners = async () => {
+        const pending = owners.value.filter((owner) => !owner.id);
+        if (pending.length === 0) {
             showSnackBar({ type: "success", message: t("Saved") });
+            return;
+        }
+        // Validate before the first request so a later owner cannot fail after an earlier one was
+        // already stored (the endpoint has no bulk write).
+        for (const owner of pending) {
+            if (owner.fullName.trim().length < 2) {
+                showSnackBar({ type: "error", message: t("Enter the owner's full name.") });
+                return;
+            }
+            if (owner.identityNumber.trim().length < 4) {
+                showSnackBar({ type: "error", message: t("Enter the owner's identity number.") });
+                return;
+            }
+            const ownership = owner.ownershipPercent.trim();
+            if (ownership && !/^\d{1,3}(\.\d{1,2})?$/.test(ownership)) {
+                showSnackBar({
+                    type: "error",
+                    message: t("Ownership percent must look like 25 or 12.5."),
+                });
+                return;
+            }
+            const dateOfBirth = owner.dateOfBirth.trim();
+            if (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+                showSnackBar({
+                    type: "error",
+                    message: t("Date of birth must look like 1990-01-31."),
+                });
+                return;
+            }
+        }
+        saving.value = true;
+        try {
+            for (const owner of pending) {
+                // Strict edge schema: only these seven keys are accepted. Empty optional values
+                // are omitted (an empty string fails the ISO-date/percentage patterns).
+                const fullName = owner.fullName.trim();
+                const identityNumber = owner.identityNumber.trim();
+                const nationality = owner.nationality.trim();
+                const dateOfBirth = owner.dateOfBirth.trim();
+                const ownershipPercent = owner.ownershipPercent.trim();
+                const position = owner.position.trim();
+                await api.post(urlsMap.onboardingBeneficialOwners, {
+                    fullName,
+                    identityType: owner.identityType,
+                    identityNumber,
+                    ...(nationality ? { nationality } : {}),
+                    ...(dateOfBirth ? { dateOfBirth } : {}),
+                    ...(ownershipPercent ? { ownershipPercent } : {}),
+                    ...(position ? { position } : {}),
+                });
+            }
+            await load();
+            showSnackBar({ type: "success", message: t("Saved") });
+        } catch (e) {
+            // A later owner can fail after earlier ones were stored; reload so the saved rows are
+            // not submitted twice on retry.
+            await load();
+            showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
+        } finally {
+            saving.value = false;
+        }
+    };
+
+    const removeOwner = async (owner: Owner, index: number) => {
+        if (!owner.id) {
+            owners.value = owners.value.filter((_, position) => position !== index);
+            return;
+        }
+        const confirmed = await showConfirm({
+            title: t("Remove this beneficial owner?"),
+            message: t("The owner will be removed from the merchant file."),
+            submitButtonLabel: t("Remove"),
+            type: "error",
+        }).catch(() => false);
+        if (!confirmed) {
+            return;
+        }
+        saving.value = true;
+        try {
+            await api.delete(`${urlsMap.onboardingBeneficialOwners}/${encodeURIComponent(owner.id)}`);
+            await load();
+            showSnackBar({ type: "success", message: t("Removed") });
         } catch (e) {
             showSnackBar({ type: "error", message: extractApiErrorMessage(e) });
         } finally {
@@ -194,7 +372,9 @@ const OnboardingPage = dc(() => {
         try {
             const body = new FormData();
             body.append("documentType", document.docType);
-            body.append("expiresAt", document.expiresOn);
+            if (document.expiresOn.trim()) {
+                body.append("expiresAt", document.expiresOn.trim());
+            }
             body.append("document", document.file);
             await api.post(urlsMap.onboardingKybDocuments, body, {
                 headers: { "Content-Type": "multipart/form-data" },
@@ -217,7 +397,10 @@ const OnboardingPage = dc(() => {
         try {
             const body = new FormData();
             body.append("documentType", request.docType);
-            body.append("expiresAt", revalidationExpiry.value[request.id] ?? "");
+            const expiry = (revalidationExpiry.value[request.id] ?? "").trim();
+            if (expiry) {
+                body.append("expiresAt", expiry);
+            }
             body.append("revalidationRequestId", request.id);
             body.append("document", file);
             await api.post(urlsMap.onboardingKybDocuments, body, {
@@ -276,7 +459,7 @@ const OnboardingPage = dc(() => {
     const documentsComplete = computed(() => documents.value.length > 0);
 
     const payoutComplete = computed(
-        () => !!payout.value.bankName && !!payout.value.accountHolder && !!payout.value.iban,
+        () => !!payout.value.bankName && !!payout.value.accountHolder && (!!payout.value.iban || !!payoutMaskedIban.value),
     );
 
     const stepValid = (index: number) => {
@@ -326,17 +509,22 @@ const OnboardingPage = dc(() => {
         { label: t("Bank Details"), value: payout.value.bankName || "-" },
     ]);
 
+    const identityTypeItems = computed(() => [
+        { title: t("National ID"), value: "NATIONAL_ID" },
+        { title: t("Passport"), value: "PASSPORT" },
+    ]);
+
     const addOwner = () => {
         owners.value = [
             ...owners.value,
             {
                 fullName: "",
-                ownershipPercent: "",
-                nationalId: "",
+                identityType: "NATIONAL_ID",
+                identityNumber: "",
                 dateOfBirth: "",
                 nationality: "",
-                isPep: false,
-                isController: false,
+                ownershipPercent: "",
+                position: "",
             },
         ];
     };
@@ -351,7 +539,7 @@ const OnboardingPage = dc(() => {
     return () => (
         <ScreenContainer>
             <PgStack gap="lg">
-                <PageHeader title={t("Merchant Onboarding")} subtitle={t("Complete KYB, payout, and storefront details for activation.")}>joinStatus.value ? <StatusBadge status={joinStatus.value} toneOverride="info" /> : <></></PageHeader>
+                <PageHeader title={t("Merchant Onboarding")} subtitle={t("Complete KYB, payout, and storefront details for activation.")}>{joinStatus.value ? <StatusBadge status={joinStatus.value} toneOverride="info" /> : <></>}</PageHeader>
 
                 {requestedInfo.value && (
                     <PgAlert tone="warning" density="compact">
@@ -559,6 +747,37 @@ const OnboardingPage = dc(() => {
                                                 <PgTextField
                                                     modelValue={owner.fullName}
                                                     onUpdate:modelValue={(v: string) => (owners.value[index]!.fullName = v)}
+                                                    disabled={Boolean(owner.id)}
+                                                    hideDetails
+                                                />
+                                            </FormField>
+                                            <FormField label={t("Identity Type")} required style={{ minWidth: "170px", flex: "0 1 170px" }}>
+                                                <PgAutocomplete
+                                                    items={identityTypeItems.value}
+                                                    itemTitle="title"
+                                                    itemValue="value"
+                                                    modelValue={owner.identityType}
+                                                    onUpdate:modelValue={(v: string) =>
+                                                        (owners.value[index]!.identityType =
+                                                            v === "PASSPORT" ? "PASSPORT" : "NATIONAL_ID")
+                                                    }
+                                                    disabled={Boolean(owner.id)}
+                                                    hideDetails
+                                                />
+                                            </FormField>
+                                            <FormField
+                                                label={t("Identity Number")}
+                                                required
+                                                hint={owner.id ? t("Saved owners cannot be edited here.") : undefined}
+                                                style={{ minWidth: "190px", flex: "1 1 190px" }}
+                                            >
+                                                <PgTextField
+                                                    modelValue={owner.identityNumber}
+                                                    onUpdate:modelValue={(v: string) =>
+                                                        (owners.value[index]!.identityNumber = v)
+                                                    }
+                                                    disabled={Boolean(owner.id)}
+                                                    placeholder={owner.id ? "••••••" : undefined}
                                                     hideDetails
                                                 />
                                             </FormField>
@@ -568,13 +787,7 @@ const OnboardingPage = dc(() => {
                                                     onUpdate:modelValue={(v: string) =>
                                                         (owners.value[index]!.ownershipPercent = v)
                                                     }
-                                                    hideDetails
-                                                />
-                                            </FormField>
-                                            <FormField label={t("National ID")} style={{ minWidth: "180px", flex: "1 1 180px" }}>
-                                                <PgTextField
-                                                    modelValue={owner.nationalId}
-                                                    onUpdate:modelValue={(v: string) => (owners.value[index]!.nationalId = v)}
+                                                    disabled={Boolean(owner.id)}
                                                     hideDetails
                                                 />
                                             </FormField>
@@ -584,6 +797,8 @@ const OnboardingPage = dc(() => {
                                                     onUpdate:modelValue={(v: string) =>
                                                         (owners.value[index]!.dateOfBirth = v)
                                                     }
+                                                    disabled={Boolean(owner.id)}
+                                                    placeholder="YYYY-MM-DD"
                                                     hideDetails
                                                 />
                                             </FormField>
@@ -591,6 +806,15 @@ const OnboardingPage = dc(() => {
                                                 <PgTextField
                                                     modelValue={owner.nationality}
                                                     onUpdate:modelValue={(v: string) => (owners.value[index]!.nationality = v)}
+                                                    disabled={Boolean(owner.id)}
+                                                    hideDetails
+                                                />
+                                            </FormField>
+                                            <FormField label={t("Position")} style={{ minWidth: "160px", flex: "1 1 160px" }}>
+                                                <PgTextField
+                                                    modelValue={owner.position}
+                                                    onUpdate:modelValue={(v: string) => (owners.value[index]!.position = v)}
+                                                    disabled={Boolean(owner.id)}
                                                     hideDetails
                                                 />
                                             </FormField>
@@ -598,7 +822,8 @@ const OnboardingPage = dc(() => {
                                                 size="x-small"
                                                 variant="text"
                                                 color="error"
-                                                onClick={() => (owners.value = owners.value.filter((_, i) => i !== index))}
+                                                loading={saving.value}
+                                                onClick={() => void removeOwner(owner, index)}
                                             >
                                                 {t("Remove")}
                                             </PgButton>
@@ -699,6 +924,7 @@ const OnboardingPage = dc(() => {
                                         <PgTextField
                                             modelValue={payout.value.iban}
                                             onUpdate:modelValue={(v: string) => (payout.value.iban = v.toUpperCase())}
+                                            placeholder={payoutMaskedIban.value || undefined}
                                             hideDetails
                                         />
                                     </FormField>
@@ -717,6 +943,9 @@ const OnboardingPage = dc(() => {
                                         />
                                     </FormField>
                                 </ThemedView>
+                                <PgButton variant="tonal" loading={saving.value} onClick={() => void saveBankDetails()}>
+                                    {t("Save Bank Details")}
+                                </PgButton>
                             </SurfaceCard>
                         )}
 

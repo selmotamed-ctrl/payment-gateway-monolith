@@ -19,10 +19,11 @@
 #   - the application role                  (default `gateway`)
 #   - the application database              (default `payment_gateway_monolith`)
 #   - the test database                     (default `payment_gateway_monolith_test`)
-# and then applies the Prisma baseline migrations to both databases.
+# and then applies the committed SQL migrations (`core-rs migrate deploy`, schema v48) to all three databases.
 #
-# The two databases are separate on purpose: the integration suite rewrites its
-# own data and must never touch the application database.
+# The three databases are separate on purpose: the integration suite rewrites its
+# own data and must never touch the application database, and the Sandbox plane
+# must never share the Live database.
 #
 # PostgreSQL 18 is the only supported engine. The former MySQL/MariaDB
 # migration history and runtime adapter have been removed.
@@ -39,7 +40,9 @@ DATABASE="${POSTGRES_DATABASE:-payment_gateway_monolith}"
 TEST_DATABASE="${POSTGRES_TEST_DATABASE:-${DATABASE}_test}"
 # v38: the Sandbox plane is a physically separate database in every topology.
 SANDBOX_DATABASE="${POSTGRES_SANDBOX_DATABASE:-payment_gateway_sandbox}"
-ALLOW_FAKE_RAILS_ON_LIVE="${FAKE_RAILS_ENABLED:-false}"
+# A development LIVE database may intentionally target the Fake Rails emulator; production never
+# does. `FAKE_RAILS_ENABLED` is accepted for older local scripts.
+ALLOW_FAKE_RAILS_ON_LIVE="${ALLOW_FAKE_RAILS_ON_LIVE:-${FAKE_RAILS_ENABLED:-false}}"
 
 psql_admin() {
   PGPASSWORD="${ADMIN_PASSWORD}" psql \
@@ -135,7 +138,9 @@ echo "Next:"
 echo "  cd backend-rs"
 echo "  export DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${DATABASE}"
 echo "  export POSTGRES_TEST_DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DATABASE}"
-echo "  cargo run -p pgctl -- pki dev"
-echo "  cargo run -p core-rs -- migrate deploy"
+echo "  export SANDBOX_DATABASE_URL=postgresql://${APP_USER}:${APP_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${SANDBOX_DATABASE}"
+echo "  cargo run -p pgctl -- pki dev --dir ../.local/certs"
 echo "  cargo run -p core-rs -- seed base"
+echo "  cargo run -p pgctl -- --config ../pgctl.toml local up --profile full"
+echo "  (../scripts/dev-cutover-to-rust.sh start prints the same command; it never starts processes)"
 echo "  cargo test --workspace"

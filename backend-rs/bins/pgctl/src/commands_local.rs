@@ -12,8 +12,8 @@
 //!
 //! The command is deliberately conservative:
 //!
-//! - it only starts services whose planned `impl` is `rs` or `both` (TypeScript services are left
-//!   to the TypeScript launcher, so the two implementations can coexist);
+//! - it only starts services whose planned `impl` is `rs` (the TypeScript implementation is
+//!   retired and is never started, whatever a historical document says);
 //! - it only starts services planned on a loopback address (a remote service is not a local one);
 //! - it resolves every `secret:<name>` reference through the `pgctl secrets` store and never
 //!   prints a value (only names and paths);
@@ -286,7 +286,8 @@ fn classify(service: &PlannedService) -> Option<ServiceKind> {
     }
 }
 
-/// The Rust binary of a service, or `None` for a TypeScript-only or provisioner-managed service.
+/// The Rust binary of a service, or `None` for a provisioner-managed service (PostgreSQL,
+/// PgBouncer, Redis) or a historical TypeScript-only entry.
 fn binary_for(service: &PlannedService) -> Option<&'static str> {
     if !matches!(service.impl_, ImplKind::Rs | ImplKind::Both) {
         return None;
@@ -294,7 +295,7 @@ fn binary_for(service: &PlannedService) -> Option<&'static str> {
     classify(service).map(ServiceKind::binary)
 }
 
-/// Every planned service the profile names (Rust or TypeScript).
+/// Every planned service the profile names, including provisioner-managed components.
 fn planned_profile_services(plan: &Plan, profile: LocalProfile) -> Vec<&PlannedService> {
     plan.services
         .iter()
@@ -1424,6 +1425,66 @@ fn core_env(ctx: &LocalContext, service: &PlannedService, sandbox: bool) -> Resu
             core.kms_master_key.as_deref(),
             "services.core.kms_master_key",
         )?,
+    );
+    if let Some(reference) = core
+        .kms_keys_json
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        env.insert(
+            "KMS_KEYS_JSON".to_owned(),
+            ctx.secrets
+                .require(Some(reference), "services.core.kms_keys_json")?,
+        );
+    }
+    if let Some(reference) = core
+        .session_signing_ed25519_seed
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        env.insert(
+            "SESSION_SIGNING_ED25519_SEED".to_owned(),
+            ctx.secrets.require(
+                Some(reference),
+                "services.core.session_signing_ed25519_seed",
+            )?,
+        );
+    }
+    env.insert(
+        "SESSION_SIGNING_V2_ENABLED".to_owned(),
+        bool_text(core.session_signing_v2_enabled).to_owned(),
+    );
+    if let Some(key_id) = core
+        .session_signing_key_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        env.insert("SESSION_SIGNING_KEY_ID".to_owned(), key_id.to_owned());
+    }
+    if let Some(enabled) = core.session_refresh_tokens_enabled {
+        env.insert(
+            "SESSION_REFRESH_TOKENS_ENABLED".to_owned(),
+            bool_text(enabled).to_owned(),
+        );
+    }
+    env.insert(
+        "SESSION_REFRESH_TTL_SECONDS".to_owned(),
+        core.session_refresh_ttl_seconds.to_string(),
+    );
+    env.insert(
+        "VAULT_V2_WRITE_ENABLED".to_owned(),
+        bool_text(core.vault_v2_write_enabled).to_owned(),
+    );
+    if !core.vault_v2_active_versions.is_empty() {
+        env.insert(
+            "VAULT_V2_ACTIVE_VERSIONS".to_owned(),
+            serde_json::to_string(&core.vault_v2_active_versions)
+                .map_err(|error| format!("cannot encode VAULT_V2_ACTIVE_VERSIONS: {error}"))?,
+        );
+    }
+    env.insert(
+        "VAULT_V2_BOUND_AAD_ENABLED".to_owned(),
+        bool_text(core.vault_v2_bound_aad_enabled).to_owned(),
     );
     env.insert(
         "STORAGE_SHARD_COUNT".to_owned(),
@@ -2655,7 +2716,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
             exit: EXIT_PRECONDITION,
             stdout: Vec::new(),
             stderr: vec![format!(
-                "{} does not exist; pass --config <PATH> or create it with `pgctl config import --env-file deploy/deploy.env --out pgctl.toml`",
+                "{} does not exist; pass --config <PATH> or create it with `pgctl config import --env-file deploy.env --out pgctl.toml`",
                 path.display()
             )],
         };
@@ -2730,7 +2791,7 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
                     "profile '{}' selects no Rust service: {planned_names}",
                     profile.as_str()
                 ),
-                "set services.<tier>.impl = \"rs\" (Rust only) or \"both\" (TypeScript on its port, Rust on the coexistence port) in pgctl.toml"
+                "set services.<tier>.impl = \"rs\" in pgctl.toml (the TypeScript implementation is retired)"
                     .to_owned(),
             ],
         };
@@ -2747,15 +2808,27 @@ fn run_up(cli: &Cli, profile: Option<&str>) -> Report {
         .copied()
         .filter(|service| binary_for(service).is_none())
         .collect();
-    if !skipped.is_empty() {
+    let retired: Vec<&str> = skipped
+        .iter()
+        .filter(|service| !matches!(service.impl_, ImplKind::Rs))
+        .map(|service| service.name.as_str())
+        .collect();
+    if !retired.is_empty() {
         emit(&format!(
-            "  leaving {} TypeScript service(s) to the TS launcher: {}",
-            skipped.len(),
-            skipped
-                .iter()
-                .map(|service| service.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "  skipping {} service(s) still marked with the retired TypeScript implementation: {}",
+            retired.len(),
+            retired.join(", ")
+        ));
+    }
+    let provisioned: Vec<&str> = skipped
+        .iter()
+        .filter(|service| matches!(service.impl_, ImplKind::Rs))
+        .map(|service| service.name.as_str())
+        .collect();
+    if !provisioned.is_empty() {
+        emit(&format!(
+            "  provisioner-managed (not started by `pgctl local`): {}",
+            provisioned.join(", ")
         ));
     }
 
@@ -2981,7 +3054,7 @@ fn config_path(cli: &Cli) -> Result<PathBuf, String> {
         Ok(default)
     } else {
         Err(
-            "pgctl local up needs a document: pass --config <PATH> or create pgctl.toml (pgctl config import --env-file deploy/deploy.env --out pgctl.toml)"
+            "pgctl local up needs a document: pass --config <PATH> or create pgctl.toml (pgctl config import --env-file deploy.env --out pgctl.toml)"
                 .to_owned(),
         )
     }
@@ -3873,6 +3946,10 @@ mod tests {
                 "FAKE_RAILS_SEEDER_TOKEN".to_owned(),
                 "0f1e2d3c4b5a69788796a5b4c3d2e1f0".to_owned(),
             ),
+            (
+                "SESSION_SIGNING_ED25519_SEED".to_owned(),
+                "1f2e3d4c5b6a79880112233445566778899aabbccddeeff0011223344556677".to_owned(),
+            ),
         ])
     }
 
@@ -4017,6 +4094,16 @@ name = "core-1"
 address = "127.0.0.1"
 private_ip = "127.0.0.1"
 roles = ["core"]
+[services.core]
+impl = "ts"
+[services.edges]
+impl = "ts"
+[services.fake_rails]
+impl = "ts"
+[services.backup]
+impl = "ts"
+[services.object_storage]
+impl = "ts"
 "#,
         )
         .expect("write");
@@ -4088,6 +4175,66 @@ roles = ["core"]
             .is_some_and(|path| path.ends_with("core-back.crt")));
         assert_eq!(env.get("PORT").map(String::as_str), Some("4010"));
         assert!(!env.contains_key("DATABASE_REPLICA_URLS"));
+    }
+
+    #[test]
+    fn core_env_renders_session_signing_and_vault_v2_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = development_config();
+        config.services.core.session_signing_v2_enabled = true;
+        config.services.core.session_signing_ed25519_seed =
+            Some("secret:SESSION_SIGNING_ED25519_SEED".to_owned());
+        config.services.core.session_signing_key_id = Some("key-2026-q4".to_owned());
+        config.services.core.session_refresh_tokens_enabled = Some(true);
+        config.services.core.session_refresh_ttl_seconds = 3_600;
+        config.services.core.vault_v2_write_enabled = true;
+        config
+            .services
+            .core
+            .vault_v2_active_versions
+            .insert("pii-enc".to_owned(), 2);
+        config.services.core.vault_v2_bound_aad_enabled = true;
+        let ctx = test_context(config, dir.path());
+        let service = ctx
+            .plan
+            .services
+            .iter()
+            .find(|service| service.name == "pg-core-back-rs")
+            .expect("planned core");
+        let env = render_env(&ctx, service, ServiceKind::LiveCore).expect("env");
+        assert_eq!(
+            env.get("SESSION_SIGNING_V2_ENABLED").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            env.get("SESSION_SIGNING_ED25519_SEED").map(String::as_str),
+            Some("1f2e3d4c5b6a79880112233445566778899aabbccddeeff0011223344556677")
+        );
+        assert_eq!(
+            env.get("SESSION_SIGNING_KEY_ID").map(String::as_str),
+            Some("key-2026-q4")
+        );
+        assert_eq!(
+            env.get("SESSION_REFRESH_TOKENS_ENABLED")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            env.get("SESSION_REFRESH_TTL_SECONDS").map(String::as_str),
+            Some("3600")
+        );
+        assert_eq!(
+            env.get("VAULT_V2_WRITE_ENABLED").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            env.get("VAULT_V2_ACTIVE_VERSIONS").map(String::as_str),
+            Some("{\"pii-enc\":2}")
+        );
+        assert_eq!(
+            env.get("VAULT_V2_BOUND_AAD_ENABLED").map(String::as_str),
+            Some("true")
+        );
     }
 
     #[test]

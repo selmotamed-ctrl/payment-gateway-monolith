@@ -296,7 +296,7 @@
       "b09-06",
       "b04-04"
     ],
-    "body": "### What to do\nA different Compliance user or the MLRO reviews within 24 hours. If nobody does, a P1 operator case and an SLA-breach notice go to the MLRO/compliance queue and the suspension stays in force."
+    "body": "### What to do\nA different Compliance user or the MLRO reviews within 24 hours. If nobody does, a P1 operator case and an SLA-breach notice go to the MLRO/compliance queue and the suspension stays for a 48-hour grace window; after that the platform lifts it automatically and restores the merchant's previous status. A rejection is different: it keeps the suspension and needs a reinstatement approval."
   },
   {
     "id": "s-join-duplicate",
@@ -533,5 +533,76 @@
       "b08-11"
     ],
     "body": "### What it means\nAny failed check is a **priority-1 incident**. Read the three badges in **Latest restore drill**.\n\n### What to do\n1. **Double-entry zero drift** or **Sharded balance parity** failed: tell Finance and the Security Admin. Open **Ledger Audit & Invariant** under **Finance** to see whether production also drifts, then follow RB-04 ([[a:b10-05|RB-04 Reconciliation or ledger drift]], [[a:b08-05|The ledger equation and what to do when it does not hold]]).\n2. **Audit hash chain** failed: escalate immediately to the Security Admin. Do not delete, prune or alter any backup, and do not touch audit records.\n3. **Drill failed** with a red error text and no failed check (the backup could not be fetched or the scratch cluster did not start): we have no proof that recovery works. Ask the people who run the servers to fix the cause, then run another drill ([[c:sg-run-restore-drill|Run a restore drill]]) and confirm all three badges read **Passed**.\n4. Write down the drill id, the time and what you saw, in the incident record."
+  },
+  {
+    "id": "s-config-not-effective",
+    "title": "A setting or feature flag did not take effect",
+    "screens": [
+      "SettingsPlatform",
+      "General"
+    ],
+    "cases": [
+      75,
+      70
+    ],
+    "articles": [
+      "b14-01",
+      "b14-02",
+      "b03-07"
+    ],
+    "body": "### What you are seeing\nA saved value or an enabled flag appears in the screen, but the platform still behaves the old way.\n### What it means\nEither the value is not resolved (wrong scope, scope id or future effective date), the definition needs a restart, or a flag rule excludes this merchant or plane.\n### What to do\n1. Open **Settings → Platform settings**.\n2. For a dynamic setting, use the **Scope preview** with the real merchant or application id and check the resolved value and its source scope.\n3. Check the **History** tab: a future version is stored but not effective.\n4. Check the definition's reload mode: a `restart` key needs a service restart.\n5. For a flag, read the evaluation reason in **Flags & Policies**; check plane, deny/allow lists, time window and percentage.\n6. If the value is right and still not used, tell Engineering with the key, the scope id and the evaluation reason.\n### What not to do\nDo not create a second override to \"force\" the value; that hides the real scope problem."
+  },
+  {
+    "id": "s-worker-backlog",
+    "title": "A background worker is paused or falling behind",
+    "screens": [
+      "General",
+      "Dashboard"
+    ],
+    "cases": [
+      75,
+      70
+    ],
+    "articles": [
+      "b14-04",
+      "b12-08",
+      "b03-14"
+    ],
+    "body": "### What you are seeing\nThe **Workers & Ops Health** tab shows a paused worker, a growing backlog, a rising failure count or a degraded banner.\n### What it means\nWork is waiting. If it is a money-critical worker, payments, ledger checkpoints or expiries may be late.\n### What to do\n1. Read the worker name, its last error and the backlog.\n2. If it is paused, check whether an approved maintenance pause is still running and whether **Pause until** has passed.\n3. If it is not money-critical and the backlog is the only problem, raise batch size or concurrency first.\n4. If it is money-critical, do not disable it; fix the partner or the database cause, or ask for a `WORKER_CONTROL` approval.\n5. Watch the backlog for a few ticks and write down what changed.\n### What not to do\nDo not stop a money-critical worker to \"reset\" it. Do not shorten the interval to one second; that multiplies load."
+  },
+  {
+    "id": "s-sandbox-stale",
+    "title": "The Sandbox catalog is missing a rail or policy",
+    "screens": [
+      "Sandbox"
+    ],
+    "cases": [
+      71,
+      26
+    ],
+    "articles": [
+      "b14-05",
+      "b12-06",
+      "b01-08"
+    ],
+    "body": "### What you are seeing\nA rail, gateway, currency or policy that exists in Live is missing or different in the Sandbox plane.\n### What it means\nThe sandbox reference data is stale. It is not a Live incident, but a test on it proves nothing.\n### What to do\n1. Open **Jobs & Outbox → Workers & Ops Health → Sandbox reference sync**.\n2. Run a **Dry run** and read the plan: the safe tables are listed and forbidden tables are refused.\n3. Run `pgctl sandbox sync --execute` from the deployment workstation.\n4. Open **Sandbox Studio** and confirm the rail or policy appears and points at Fake Rails.\n5. Attach the sync audit to the test ticket.\n### What not to do\nDo not copy the Live database or a Live credential. Do not point a sandbox route at a real partner; the plane refuses it."
+  },
+  {
+    "id": "s-statement-source",
+    "title": "A statement source cannot be created or reads the wrong columns",
+    "screens": [
+      "Reconciliation"
+    ],
+    "cases": [
+      42,
+      47,
+      102
+    ],
+    "articles": [
+      "b08-06",
+      "b14-08",
+      "b10-05"
+    ],
+    "body": "### What you are seeing\n**Create statement source** fails, the parser preview shows the wrong columns, or every uploaded file produces mismatch lines.\n### What it means\nThe source definition is wrong: a missing required field, a duplicate code, a parser format that does not match the file, or a column map that points at the wrong fields.\n### What to do\n1. Open the **Create statement source** dialog and read the field error.\n2. Test a real sample in the parser preview; confirm the reference, amount, fee, currency and date columns.\n3. Check the format: CSV, MT940, camt.053 or JSON. XLSX is refused until an adapter is registered.\n4. Check the currency, settlement lag and schedule against the partner's contract.\n5. If the source already has runs, deactivate it and create a corrected one; never edit the old runs.\n6. Tell Finance and reference the [[c:sg-create-statement-source|source checklist]].\n### What not to do\nDo not edit a statement file to fit a wrong map. Do not reuse a source for a different partner."
   }
 ]

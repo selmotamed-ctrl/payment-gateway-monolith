@@ -123,7 +123,17 @@ const PlatformSettingsPage = dc(() => {
     const search = ref(typeof route.query.q === "string" ? route.query.q : "");
     const section = ref<SettingsViewId>(isSectionId(route.query.section) ? (route.query.section as SettingsViewId) : "all");
     const statusFilter = ref<SettingStatusFilter>(isStatusFilter(route.query.status) ? (route.query.status as SettingStatusFilter) : "all");
-    const tab = ref<"settings" | "templates" | "communication" | "config-v1" | "flags-policies">("settings");
+    const tab = ref<"settings" | "templates" | "communication" | "config-v1" | "flags-policies">(
+        route.query.tab === "templates"
+            ? "templates"
+            : route.query.tab === "communication"
+              ? "communication"
+              : route.query.tab === "config-v1"
+                ? "config-v1"
+                : route.query.tab === "flags-policies"
+                  ? "flags-policies"
+                  : "settings",
+    );
     const detailOpen = ref(false);
     const selectedEntry = ref<SettingEntry | null>(null);
     const newOpen = ref(false);

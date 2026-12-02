@@ -1,9 +1,9 @@
 //! Binary wiring.
 //!
-//! `pgctl` is the operator-facing entry point of the deploy engine (chapter 7 §3). This build
-//! implements the D0 subset: `version`, `config validate|import|schema` and `plan`. Every other
-//! documented command parses and exits with code 3 ("precondition failed: not implemented"),
-//! so scripts can be written against the final surface today.
+//! `pgctl` is the operator-facing entry point of the Rust deploy engine (chapter 7 §3): config
+//! validation/import, planning, provisioning, releases, PKI, secrets, local/lab stacks, stress
+//! runs and Sandbox reference sync. Exit codes follow chapter 3 §10 (0 ok, 1 failure, 2 usage,
+//! 3 precondition — the environment cannot satisfy the command).
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +29,7 @@ mod pki;
 mod provision_exec;
 mod redact;
 mod release;
+mod sandbox_sync;
 mod secrets;
 mod service_backup_daemon;
 mod service_minio;

@@ -9,7 +9,7 @@ import type { MetricItem } from "@pg/ui";
 import {StateView} from "@pg/ui";
 import { SandboxBanner } from "@/features/sandbox/SandboxBanner";
 import { SandboxResourceTable } from "@/features/sandbox/SandboxResourceTable";
-import { accountFilters, ACCOUNT_STATUS, ACCOUNT_TYPE } from "@/features/sandbox/sandboxFilters";
+import { accountFilters, ACCOUNT_TYPE } from "@/features/sandbox/sandboxFilters";
 import {TableRowActions} from "@pg/ui";
 import type { TableHeader } from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
@@ -21,14 +21,19 @@ import { DataTable } from "@/tables/DataTable";
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
 import {SectionFields} from "@pg/ui";
-import { sandboxGet, sandboxPatch, sandboxPost, type FakeRailsAccount, type SandboxSummaryResponse } from "@/api/sandbox";
+import { sandboxGet, sandboxPatch, sandboxPost, type FakeRailsAccount } from "@/api/sandbox";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { copyToClipboard } from "@/utils/common";
 import { xlsxUIPipeline } from "@/utils/xlsx";
+import { addMoney, toDecimal } from "@/utils/money";
 
 const SandboxAccountsPage = dc(() => {
     const { t } = useLocale();
+    const textOrDash = (value: unknown): string =>
+        typeof value === "string" && value.trim().length > 0 ? value : "—";
+    const pairOrDash = (left: unknown, right: unknown): string =>
+        `${textOrDash(left)} / ${textOrDash(right)}`;
     const summary = ref<Record<string, unknown> | null>(null);
     const refresh = ref<(() => void) | null>(null);
     const loading = ref(true);
@@ -45,12 +50,61 @@ const SandboxAccountsPage = dc(() => {
     const otp = ref<Record<string, string>>({});
     const form = ref({ railCode: "", gatewayCode: "", instrumentType: "CARD", identifier: "", holderName: "", secretPin: "1234", expiry: "12/28", availableBalanceLyd: "5000.0000", dailyLimitLyd: "10000.0000", staticOtp: "" });
 
+    // The merchant plane has no `/fake-rails/accounts/summary` route yet (only
+    // the staff one exists), so the summary is aggregated here over every page.
+    // Switch to the endpoint when core-rs exposes it to merchant sessions.
     const loadSummary = async () => {
         loading.value = true;
         error.value = null;
         try {
-            const data = await sandboxGet<SandboxSummaryResponse>("/fake-rails/accounts/summary");
-            summary.value = data.summary;
+            // Fake Rails caps a page at 200 accounts, and the merchant copy only
+            // receives its own accounts. Read every page so the summary is not
+            // silently limited to the first 200 rows.
+            const pageSize = 200;
+            const maxPages = 50;
+            const accounts: Array<Record<string, unknown>> = [];
+            let reportedTotal: number | null = null;
+            for (let page = 1; page <= maxPages; page += 1) {
+                const data = await sandboxGet<{ accounts?: Array<Record<string, unknown>>; total?: number }>(
+                    `/fake-rails/accounts?page=${page}&pageSize=${pageSize}`,
+                );
+                const pageAccounts = Array.isArray(data.accounts) ? data.accounts : [];
+                accounts.push(...pageAccounts);
+                const rawTotal = Number(data.total);
+                if (data.total !== undefined && data.total !== null && Number.isFinite(rawTotal)) {
+                    reportedTotal = Math.max(0, rawTotal);
+                }
+                if (pageAccounts.length === 0) {
+                    break;
+                }
+                if (reportedTotal !== null && accounts.length >= reportedTotal) {
+                    break;
+                }
+                if (reportedTotal === null && pageAccounts.length < pageSize) {
+                    break;
+                }
+            }
+            const statusCounts: Record<string, number> = {};
+            let globalCount = 0;
+            let merchantCount = 0;
+            let availableSum = toDecimal(0);
+            let heldSum = toDecimal(0);
+            for (const acc of accounts) {
+                const st = String(acc.status ?? "UNKNOWN");
+                statusCounts[st] = (statusCounts[st] ?? 0) + 1;
+                if (acc.merchant_id) merchantCount += 1;
+                else globalCount += 1;
+                availableSum = addMoney(availableSum, acc.available_balance_lyd as string | number | null | undefined);
+                heldSum = addMoney(heldSum, acc.reserved_balance_lyd as string | number | null | undefined);
+            }
+            summary.value = {
+                total: reportedTotal ?? accounts.length,
+                global: globalCount,
+                merchant: merchantCount,
+                available: availableSum.toFixed(4),
+                held: heldSum.toFixed(4),
+                status: statusCounts,
+            };
         } catch (e) {
             error.value = extractApiErrorMessage(e);
         } finally {
@@ -165,14 +219,14 @@ const SandboxAccountsPage = dc(() => {
 
     const headers: TableHeader<FakeRailsAccount>[] = [
         { key: "scope", label: "Scope", Value: ({ row }) => <StatusBadge status={row.merchant_id ? "MERCHANT" : "GLOBAL"} toneOverride={row.merchant_id ? "info" : "neutral"} /> },
-        { key: "rail_code", label: "Rail / gateway", value: (row) => `${row.rail_code} / ${row.gateway_code}` },
-        { key: "holder_name", label: "Holder", value: (row) => row.holder_name },
+        { key: "rail_code", label: "Rail / gateway", value: (row) => pairOrDash(row.rail_code, row.gateway_code) },
+        { key: "holder_name", label: "Holder", value: (row) => textOrDash(row.holder_name) },
         { key: "identifier", label: "Identifier", Value: ({ row }) => <MonoRef value={row.identifier} truncate={20} /> },
-        { key: "instrument_type", label: "Type", value: (row) => row.instrument_type },
+        { key: "instrument_type", label: "Type", value: (row) => textOrDash(row.instrument_type) },
         { key: "credentials", label: "PIN / OTP", value: (row) => `•••• / ${row.static_otp ? "••••" : "—"}` },
         { key: "available_balance_lyd", label: "Available", Value: ({ row }) => <MoneyDisplay amount={row.available_balance_lyd} currency={row.currency} size="sm" /> },
         { key: "reserved_balance_lyd", label: "Held", Value: ({ row }) => <MoneyDisplay amount={row.reserved_balance_lyd} currency={row.currency} size="sm" /> },
-        { key: "daily", label: "Daily spent / limit", value: (row) => `${row.daily_spent_lyd} / ${row.daily_limit_lyd}` },
+        { key: "daily", label: "Daily spent / limit", value: (row) => pairOrDash(row.daily_spent_lyd, row.daily_limit_lyd) },
         { key: "status", label: "Status", Value: ({ row }) => <StatusBadge status={row.status} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} /> },
         { key: "actions", label: "Actions", Value: ({ row }) => (
             <TableRowActions
@@ -190,16 +244,16 @@ const SandboxAccountsPage = dc(() => {
     ];
 
     const movementHeaders: TableHeader<Record<string, unknown>>[] = [
-        { key: "created_at", label: "Date", value: (row) => String(row.created_at ?? "") },
-        { key: "direction", label: "Side", value: (row) => String(row.direction ?? "") },
-        { key: "amount_lyd", label: "Amount", value: (row) => String(row.amount_lyd ?? "") },
-        { key: "reason", label: "Reason", value: (row) => String(row.reason ?? "") },
+        { key: "created_at", label: "Date", value: (row) => textOrDash(row.created_at) },
+        { key: "direction", label: "Side", value: (row) => textOrDash(row.direction) },
+        { key: "amount_lyd", label: "Amount", value: (row) => textOrDash(row.amount_lyd) },
+        { key: "reason", label: "Reason", value: (row) => textOrDash(row.reason) },
     ];
     const holdHeaders: TableHeader<Record<string, unknown>>[] = [
-        { key: "created_at", label: "Created", value: (row) => String(row.created_at ?? "") },
-        { key: "amount_lyd", label: "Amount", value: (row) => String(row.amount_lyd ?? "") },
-        { key: "state", label: "State", value: (row) => String(row.state ?? row.status ?? "") },
-        { key: "expires_at", label: "Expires", value: (row) => String(row.expires_at ?? "—") },
+        { key: "created_at", label: "Created", value: (row) => textOrDash(row.created_at) },
+        { key: "amount_lyd", label: "Amount", value: (row) => textOrDash(row.amount_lyd) },
+        { key: "state", label: "State", value: (row) => textOrDash(row.state ?? row.status) },
+        { key: "expires_at", label: "Expires", value: (row) => textOrDash(row.expires_at) },
     ];
 
     const exportSummary = async () => {
@@ -237,15 +291,15 @@ const SandboxAccountsPage = dc(() => {
                     <DescriptionList columns={2} items={[
                         { label: t("Account ID"), value: <MonoRef value={selected.value.id} /> },
                         { label: t("Scope"), value: selected.value.merchant_id ? t("Merchant copy") : t("Shared preset · read-only") },
-                        { label: t("Rail / gateway"), value: `${selected.value.rail_code} / ${selected.value.gateway_code}` },
-                        { label: t("Type"), value: selected.value.instrument_type },
+                        { label: t("Rail / gateway"), value: pairOrDash(selected.value.rail_code, selected.value.gateway_code) },
+                        { label: t("Type"), value: textOrDash(selected.value.instrument_type) },
                         { label: t("Identifier"), value: <MonoRef value={selected.value.identifier} /> },
                         { label: t("PIN"), value: <span class="pg-mono">{selected.value.secret_pin}</span> },
                         { label: t("Expiry"), value: selected.value.expiry ?? "—" },
                         { label: t("Static OTP"), value: selected.value.static_otp ?? "—" },
                         { label: t("Available"), value: <MoneyDisplay amount={selected.value.available_balance_lyd} currency={selected.value.currency} size="sm" /> },
                         { label: t("Held"), value: <MoneyDisplay amount={selected.value.reserved_balance_lyd} currency={selected.value.currency} size="sm" /> },
-                        { label: t("Daily spent / limit"), value: `${selected.value.daily_spent_lyd} / ${selected.value.daily_limit_lyd}` },
+                        { label: t("Daily spent / limit"), value: pairOrDash(selected.value.daily_spent_lyd, selected.value.daily_limit_lyd) },
                         { label: t("Status"), value: <StatusBadge status={selected.value.status} /> },
                     ]} />
                     <div class="d-flex flex-wrap ga-2">

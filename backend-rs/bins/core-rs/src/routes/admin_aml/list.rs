@@ -257,6 +257,8 @@ pub(super) fn rules_spec() -> ListSpec {
         .with_sortable("baseSeverity", "baseSeverityOrdinal")
         .with_sortable("active", "active")
         .with_sortable("effectiveFrom", "effectiveFrom")
+        .with_sortable("createdAt", "createdAt")
+        .with_keyset_field("code")
         .with_default_sort("code", SortDirection::Asc)
 }
 
@@ -281,6 +283,28 @@ pub(super) fn rules_columns() -> ColumnMap {
         .with("active", "active", ColumnKind::Bool)
         .with("version", "version", ColumnKind::Integer)
         .with("effectiveFrom", "effective_from", ColumnKind::Timestamp)
+        .with("createdAt", "created_at", ColumnKind::Timestamp)
+}
+
+/// Keyset source row of an AML rule (`code` is a NOT NULL unique column, so the default
+/// `code ASC, id DESC` order is keyset-eligible).
+pub(super) fn rule_cursor_row(
+    built: &BuiltListQuery,
+    created_at: NaiveDateTime,
+    code: &str,
+    id: Uuid,
+) -> Vec<CursorValue> {
+    let Some(plan) = &built.keyset else {
+        return Vec::new();
+    };
+    plan.fields
+        .iter()
+        .map(|field| match field.path.as_str() {
+            "createdAt" => CursorValue::Date(super::view::iso_naive(created_at)),
+            "code" => CursorValue::Text(code.to_owned()),
+            _ => CursorValue::Text(id.to_string()),
+        })
+        .collect()
 }
 
 /* ----------------------------------------------------------------- reports */

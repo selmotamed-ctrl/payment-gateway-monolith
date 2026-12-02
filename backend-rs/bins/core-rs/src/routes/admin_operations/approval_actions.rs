@@ -71,6 +71,18 @@ pub fn routes() -> Vec<MountedRoute> {
             "core-back/api/internal/admin.ts:7620",
             extend_emergency_handler,
         ),
+        MountedRoute {
+            policy: Policy::new(
+                "POST",
+                "/internal/admin/approvals/:id/withdraw",
+                Channel::Admin,
+                Authn::Session,
+                "core-back/api/internal/admin.ts:7615",
+            )
+            .body(BodyRule::Json { limit: JSON_LIMIT }),
+            handler: Handler::Custom(withdraw_handler),
+            guard: PrincipalGuard::Staff,
+        },
     ]
 }
 
@@ -128,6 +140,20 @@ fn extend_emergency_handler<'a>(
     })
 }
 
+fn withdraw_handler<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: Payload,
+) -> HandlerFuture<'a> {
+    Box::pin(async move {
+        match withdraw(state, request, principal, payload).await {
+            Ok((status, body)) => json_response(status, &body),
+            Err(error) => error_response(request, error),
+        }
+    })
+}
+
 // ---------------------------------------------------------------- approve
 
 async fn approve(
@@ -143,6 +169,8 @@ async fn approve(
     let actor = actor_context(principal, request)?;
     require_checker_authority(principal)?;
     let approval = load_approval(state, approval_id).await?;
+    assert_checker_matches(body.checker_user_id.as_deref(), &actor)?;
+    assert_approval_base_version(&approval, body.base_version)?;
     let subject_type = pg_domain_gov::normalize_approval_subject_type(&approval.subject_type);
     if subject_type == "ROUTE_HEALTH_OVERRIDE" && !has_authority(principal, "gateway:write") {
         return Err(ApiError::new(
@@ -330,6 +358,8 @@ async fn reject(
     let actor = actor_context(principal, request)?;
     require_checker_authority(principal)?;
     let approval = load_approval(state, approval_id).await?;
+    assert_checker_matches(body.checker_user_id.as_deref(), &actor)?;
+    assert_approval_base_version(&approval, body.base_version)?;
     let subject_type = pg_domain_gov::normalize_approval_subject_type(&approval.subject_type);
     if subject_type == "ROUTE_HEALTH_OVERRIDE" && !has_authority(principal, "gateway:write") {
         return Err(ApiError::new(
@@ -358,15 +388,25 @@ async fn reject(
         .await
         .map_err(crate::routes::common::database_error)?;
     claim_pending_approval(&mut tx, approval_id, actor.id).await?;
+    let rejection_reason = match body
+        .comment
+        .as_deref()
+        .map(str::trim)
+        .filter(|comment| !comment.is_empty() && *comment != body.reason.as_str())
+    {
+        Some(comment) => format!("{}\n{}", body.reason, comment),
+        None => body.reason.clone(),
+    };
     sqlx::query(
         "UPDATE approval_requests
             SET checker_user_id = $2::uuid, state = 'REJECTED', rejection_reason = $3,
-                updated_at = $4
+                risk_acceptance_note = COALESCE($4, risk_acceptance_note), updated_at = $5
           WHERE id = $1::uuid",
     )
     .bind(approval_id)
     .bind(actor.id)
-    .bind(&body.reason)
+    .bind(&rejection_reason)
+    .bind(body.risk_acceptance_note.as_deref())
     .bind(now.naive_utc())
     .execute(&mut *tx)
     .await
@@ -525,6 +565,47 @@ async fn reject(
             )
             .await
             .map_err(gov_error)?;
+        }
+        "CASHOUT_REQUEST" => {
+            // Delegate the rejection to the executor the money path already uses, so the cash-out
+            // state, rejection adjustment, outbox event and `CASHOUT_REJECTED` audit stay in one
+            // place. The approval payload is only used to select the executor branch; the decision
+            // is forced to REJECTED here (the generic reject route owns the checker decision).
+            let mut payload = approval.payload_diff_json.clone();
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("decision".to_owned(), json!("REJECTED"));
+                map.insert(
+                    "rejectionReason".to_owned(),
+                    json!(rejection_reason.clone()),
+                );
+            }
+            let checker_id = actor.id.to_string();
+            let approval_subject = pg_gov_exec::common::ApprovalSubjectLike {
+                id: approval_id,
+                subject_type: subject_type.clone(),
+                subject_id: approval.subject_id.clone(),
+                maker_user_id: approval.maker_user_id.to_string(),
+                payload_diff_json: payload,
+            };
+            let execution_input = pg_gov_exec::common::ExecutionInput {
+                approval: &approval_subject,
+                checker_user_id: &checker_id,
+                checker_role: &actor.role,
+                notes: Some(rejection_reason.as_str()),
+                outcome: body.outcome.as_deref(),
+                audit: pg_gov_exec::common::AuditContext {
+                    audit_outbox_enabled: state.pools.audit.is_some(),
+                    merchant_id: actor.merchant_id,
+                    email: actor.email.clone(),
+                    request_id: actor.request_id.clone(),
+                    client_ip: actor.client_ip.clone(),
+                    user_agent: actor.user_agent.clone(),
+                },
+                now,
+            };
+            pg_gov_exec::execute_approval_subject(&mut tx, &execution_input)
+                .await
+                .map_err(gov_error)?;
         }
         "MERCHANT" => {
             let kind = merchant_approval_kind(&approval.payload_diff_json);
@@ -688,6 +769,196 @@ async fn extend_emergency(
             "expiresAt": super::support::iso(Some(expires_at)),
             "extended": true,
         }),
+    ))
+}
+
+pub(super) async fn withdraw(
+    state: &AppState,
+    request: &HttpRequest,
+    principal: Option<&Principal>,
+    payload: Payload,
+) -> Result<(ntex::http::StatusCode, Value), ApiError> {
+    use ntex::http::StatusCode;
+    let approval_id = approval_id_from_path(request)?;
+    let body = read_body(payload).await?;
+    let map = body_object(&body)?;
+    reject_unknown_keys(map, &["reason"])?;
+    let reason = map
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(ref r) = reason {
+        let len = r.chars().count();
+        if !(2..=2000).contains(&len) {
+            return Err(invalid_field(
+                "reason",
+                "reason must be between 2 and 2000 characters",
+            ));
+        }
+    }
+    let actor = actor_context(principal, request)?;
+    let approval = load_approval(state, approval_id).await?;
+    if approval.maker_user_id != actor.id {
+        return Err(ApiError::new(
+            403,
+            "APPROVAL_WITHDRAW_FORBIDDEN",
+            "Only the maker can withdraw this request",
+        ));
+    }
+    ensure_pending(&approval)?;
+    let withdrawal_reason = match &reason {
+        Some(r) => format!("WITHDRAWN_BY_MAKER: {r}"),
+        None => "WITHDRAWN_BY_MAKER".to_owned(),
+    };
+    let subject_type = pg_domain_gov::normalize_approval_subject_type(&approval.subject_type);
+    let now = Utc::now();
+    let mut tx = state
+        .pools
+        .main
+        .begin()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    let claimed = sqlx::query(
+        "UPDATE approval_requests
+            SET state = 'REJECTED', rejection_reason = $2, updated_at = $3
+          WHERE id = $1::uuid AND state::text IN ('DRAFT', 'PENDING_REVIEW')",
+    )
+    .bind(approval_id)
+    .bind(&withdrawal_reason)
+    .bind(now.naive_utc())
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::routes::common::database_error)?
+    .rows_affected();
+    if claimed != 1 {
+        return Err(ApiError::new(
+            409,
+            "APPROVAL_NOT_PENDING",
+            "The approval request is not pending review",
+        ));
+    }
+    match subject_type.as_str() {
+        "ADJUSTMENT" => {
+            sqlx::query(
+                "UPDATE adjustments SET state = 'REJECTED'::\"AdjustmentState\", updated_at = $2
+                  WHERE id = $1::text::uuid AND state::text IN ('DRAFT', 'PENDING_REVIEW')",
+            )
+            .bind(&approval.subject_id)
+            .bind(now.naive_utc())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        }
+        "JOIN_REQUEST" => {
+            sqlx::query(
+                "UPDATE join_requests SET status = 'IN_REVIEW', approval_request_id = NULL, updated_at = $2
+                  WHERE id = $1::text::uuid",
+            )
+            .bind(&approval.subject_id)
+            .bind(now.naive_utc())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        }
+        "REGULATORY_REPORT_SCHEMA" => {
+            sqlx::query(
+                "UPDATE regulatory_report_schemas SET status = 'DRAFT', approval_request_id = NULL, updated_at = $2
+                  WHERE id = $1::text::uuid AND status = 'PENDING_APPROVAL'",
+            )
+            .bind(&approval.subject_id)
+            .bind(now.naive_utc())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        }
+        "REGULATORY_REPORT" => {
+            sqlx::query(
+                "UPDATE regulatory_reports SET status = 'DRAFT', approval_request_id = NULL, updated_at = $2
+                  WHERE id = $1::text::uuid AND status = 'PENDING_CHECKER'",
+            )
+            .bind(&approval.subject_id)
+            .bind(now.naive_utc())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        }
+        "OPERATOR_CASE" => {
+            sqlx::query(
+                "UPDATE operator_cases SET state = 'IN_PROGRESS', updated_at = $2
+                  WHERE id = $1::text::uuid AND state = 'PENDING_CHECKER'",
+            )
+            .bind(&approval.subject_id)
+            .bind(now.naive_utc())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?;
+        }
+        "CASHOUT_REQUEST" => {
+            // A withdrawn payout request must not stay executable. Only a still-PENDING row is
+            // cancelled; an in-flight PROCESSING/COMPLETE payout is refused (the maker cannot undo
+            // a ledger post with a withdrawal).
+            let changed = sqlx::query(
+                "UPDATE cashout_requests
+                    SET state = 'REJECTED'::\"CashoutState\", updated_at = $2
+                  WHERE id = $1::text::uuid AND state = 'PENDING'",
+            )
+            .bind(&approval.subject_id)
+            .bind(now.naive_utc())
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::routes::common::database_error)?
+            .rows_affected();
+            if changed == 0 {
+                let current: Option<String> = sqlx::query_scalar(
+                    "SELECT state::text FROM cashout_requests WHERE id = $1::text::uuid",
+                )
+                .bind(&approval.subject_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(crate::routes::common::database_error)?;
+                if current.as_deref() != Some("REJECTED") {
+                    return Err(ApiError::new(
+                        409,
+                        "CASHOUT_REQUEST_NOT_WITHDRAWABLE",
+                        "The cash-out is already processing or complete and cannot be withdrawn",
+                    )
+                    .with_details(json!({ "cashoutState": current })));
+                }
+            }
+            write_audit_with_approval_on(
+                &mut tx,
+                &actor,
+                state.pools.audit.is_some(),
+                "CASHOUT_REQUEST_WITHDRAWN",
+                "CASHOUT_REQUEST",
+                &approval.subject_id,
+                json!({ "state": "PENDING" }),
+                json!({ "state": "REJECTED", "reason": withdrawal_reason.clone() }),
+                Some(approval_id),
+            )
+            .await?;
+        }
+        _ => {}
+    }
+    write_audit_with_approval_on(
+        &mut tx,
+        &actor,
+        state.pools.audit.is_some(),
+        "APPROVAL_WITHDRAWN",
+        &subject_type,
+        &approval.subject_id,
+        json!({ "state": approval.state }),
+        json!({ "state": "REJECTED", "rejectionReason": withdrawal_reason }),
+        Some(approval_id),
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(crate::routes::common::database_error)?;
+    Ok((
+        StatusCode::OK,
+        json!({ "id": approval_id.to_string(), "state": "REJECTED", "withdrawn": true }),
     ))
 }
 
@@ -979,7 +1250,9 @@ struct ApprovalRow {
     checker_user_id: Option<Uuid>,
     state: String,
     mode: String,
-    #[allow(dead_code)]
+    /// `USER` approvals carry the staff-user fingerprint here. `APPLICATION` has no numeric
+    /// `version` column, so its producers keep optimistic state in the payload
+    /// (`baseUpdatedAt`/`fromStatus`) and this column stays `NULL` for that subject.
     base_version: Option<i32>,
     expires_at: Option<NaiveDateTime>,
     ratify_due_at: Option<NaiveDateTime>,
@@ -1014,6 +1287,44 @@ async fn load_approval(state: &AppState, approval_id: Uuid) -> Result<ApprovalRo
         expires_at: row.get("expires_at"),
         ratify_due_at: row.get("ratify_due_at"),
     })
+}
+
+/// `checkerUserId` is advisory metadata: when a caller sends it, it must name the authenticated
+/// checker (never a second identity).
+fn assert_checker_matches(
+    checker_user_id: Option<&str>,
+    actor: &AuditActor,
+) -> Result<(), ApiError> {
+    let Some(expected) = checker_user_id else {
+        return Ok(());
+    };
+    if expected != actor.id.to_string() {
+        return Err(ApiError::new(
+            403,
+            "CHECKER_USER_MISMATCH",
+            "checkerUserId must match the authenticated checker",
+        ));
+    }
+    Ok(())
+}
+
+/// `baseVersion`: when both the request and the approval row carry one, they must agree.
+fn assert_approval_base_version(
+    approval: &ApprovalRow,
+    base_version: Option<i32>,
+) -> Result<(), ApiError> {
+    let (Some(expected), Some(current)) = (base_version, approval.base_version) else {
+        return Ok(());
+    };
+    if expected != current {
+        return Err(ApiError::new(
+            409,
+            "APPROVAL_VERSION_CONFLICT",
+            "The approval request changed after this form was opened",
+        )
+        .with_details(json!({ "baseVersion": expected, "currentVersion": current })));
+    }
+    Ok(())
 }
 
 /// `claimPendingApproval`.
@@ -1439,6 +1750,32 @@ fn optional_string(
     }
 }
 
+fn optional_version(map: &Map<String, Value>) -> Result<Option<i32>, ApiError> {
+    match map.get("baseVersion") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|value| *value >= 1)
+            .map(Some)
+            .ok_or_else(|| invalid_field("baseVersion", "baseVersion must be a positive integer")),
+        Some(_) => Err(invalid_field(
+            "baseVersion",
+            "baseVersion must be a positive integer",
+        )),
+    }
+}
+
+fn optional_identifier(map: &Map<String, Value>, key: &str) -> Result<Option<String>, ApiError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if !value.trim().is_empty() && value.chars().count() <= 64 => {
+            Ok(Some(value.trim().to_owned()))
+        }
+        Some(_) => Err(invalid_field(key, &format!("{key} is invalid"))),
+    }
+}
+
 fn checklist_field(map: &Map<String, Value>) -> Result<Vec<String>, ApiError> {
     let Some(value) = map.get("checklist") else {
         return Ok(Vec::new());
@@ -1482,6 +1819,10 @@ struct ApproveBody {
     risk_acceptance_note: Option<String>,
     outcome: Option<String>,
     checklist: Vec<String>,
+    /// Optional optimistic check against `approval_requests.base_version`.
+    base_version: Option<i32>,
+    /// Optional checker assertion; when present it must match the authenticated principal.
+    checker_user_id: Option<String>,
 }
 
 impl ApproveBody {
@@ -1489,7 +1830,14 @@ impl ApproveBody {
         let map = body_object(body)?;
         reject_unknown_keys(
             map,
-            &["notes", "riskAcceptanceNote", "outcome", "checklist"],
+            &[
+                "notes",
+                "riskAcceptanceNote",
+                "outcome",
+                "checklist",
+                "baseVersion",
+                "checkerUserId",
+            ],
         )?;
         let outcome = match map.get("outcome") {
             None | Some(Value::Null) => None,
@@ -1503,19 +1851,37 @@ impl ApproveBody {
             risk_acceptance_note: optional_string(map, "riskAcceptanceNote", 2000)?,
             outcome,
             checklist: checklist_field(map)?,
+            base_version: optional_version(map)?,
+            checker_user_id: optional_identifier(map, "checkerUserId")?,
         })
     }
 }
 
 struct RejectBody {
     reason: String,
+    comment: Option<String>,
+    outcome: Option<String>,
+    risk_acceptance_note: Option<String>,
     checklist: Vec<String>,
+    base_version: Option<i32>,
+    checker_user_id: Option<String>,
 }
 
 impl RejectBody {
     fn parse(body: &Value) -> Result<Self, ApiError> {
         let map = body_object(body)?;
-        reject_unknown_keys(map, &["reason", "checklist"])?;
+        reject_unknown_keys(
+            map,
+            &[
+                "reason",
+                "comment",
+                "outcome",
+                "riskAcceptanceNote",
+                "checklist",
+                "baseVersion",
+                "checkerUserId",
+            ],
+        )?;
         let reason = map
             .get("reason")
             .and_then(Value::as_str)
@@ -1528,9 +1894,21 @@ impl RejectBody {
                 "reason must be between 2 and 2000 characters",
             ));
         }
+        let outcome = match map.get("outcome") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) if matches!(value.as_str(), "WON" | "LOST") => {
+                Some(value.clone())
+            }
+            Some(_) => return Err(invalid_field("outcome", "outcome must be WON or LOST")),
+        };
         Ok(Self {
             reason,
+            comment: optional_string(map, "comment", 2000)?,
+            outcome,
+            risk_acceptance_note: optional_string(map, "riskAcceptanceNote", 2000)?,
             checklist: checklist_field(map)?,
+            base_version: optional_version(map)?,
+            checker_user_id: optional_identifier(map, "checkerUserId")?,
         })
     }
 }
@@ -1625,6 +2003,17 @@ mod tests {
         .expect("valid");
         assert_eq!(parsed.outcome.as_deref(), Some("WON"));
         assert_eq!(parsed.checklist, vec!["DIFF_REVIEWED"]);
+        let parsed = ApproveBody::parse(&json!({
+            "baseVersion": 4,
+            "checkerUserId": "11111111-1111-4111-8111-111111111111",
+        }))
+        .expect("versioned approval");
+        assert_eq!(parsed.base_version, Some(4));
+        assert_eq!(
+            parsed.checker_user_id.as_deref(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+        assert!(ApproveBody::parse(&json!({ "baseVersion": 0 })).is_err());
         assert!(ApproveBody::parse(&json!({ "unexpected": true })).is_err());
         assert!(ApproveBody::parse(&json!({ "outcome": "DRAW" })).is_err());
         assert!(ApproveBody::parse(&json!([])).is_err());
@@ -1636,9 +2025,61 @@ mod tests {
         assert!(RejectBody::parse(&json!({ "reason": "no" })).is_ok());
         assert!(RejectBody::parse(&json!({ "reason": "x" })).is_err());
         assert!(RejectBody::parse(&json!({})).is_err());
+        let parsed = RejectBody::parse(&json!({
+            "reason": "missing evidence",
+            "comment": "see attached statement",
+            "outcome": "LOST",
+            "riskAcceptanceNote": "accepted by risk",
+            "baseVersion": 7,
+            "checkerUserId": "11111111-1111-4111-8111-111111111111",
+        }))
+        .expect("valid reject");
+        assert_eq!(parsed.base_version, Some(7));
+        assert_eq!(parsed.comment.as_deref(), Some("see attached statement"));
+        assert_eq!(parsed.outcome.as_deref(), Some("LOST"));
+        assert_eq!(
+            parsed.risk_acceptance_note.as_deref(),
+            Some("accepted by risk")
+        );
+        assert!(RejectBody::parse(&json!({ "reason": "no", "comment": "x" })).is_ok());
         assert!(ExtendBody::parse(&json!({ "days": 3, "reason": "independent review" })).is_ok());
         assert!(ExtendBody::parse(&json!({ "days": 8, "reason": "independent review" })).is_err());
         assert!(ExtendBody::parse(&json!({ "days": 3, "reason": "short" })).is_err());
+    }
+
+    #[test]
+    fn approval_base_version_and_checker_user_are_validated() {
+        let actor = AuditActor {
+            id: uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("uuid"),
+            role: "FINANCE".to_owned(),
+            email: None,
+            merchant_id: None,
+            request_id: None,
+            client_ip: None,
+            user_agent: None,
+        };
+        assert!(
+            assert_checker_matches(Some("11111111-1111-4111-8111-111111111111"), &actor).is_ok()
+        );
+        assert!(
+            assert_checker_matches(Some("22222222-2222-4222-8222-222222222222"), &actor).is_err()
+        );
+        assert!(assert_checker_matches(None, &actor).is_ok());
+        let approval = ApprovalRow {
+            subject_type: "COMMISSION_PROFILE".to_owned(),
+            subject_id: "x".to_owned(),
+            payload_diff_json: json!({}),
+            maker_user_id: uuid::Uuid::new_v4(),
+            checker_user_id: None,
+            state: "PENDING_REVIEW".to_owned(),
+            mode: "STANDARD".to_owned(),
+            base_version: Some(3),
+            expires_at: None,
+            ratify_due_at: None,
+        };
+        assert!(assert_approval_base_version(&approval, Some(3)).is_ok());
+        assert!(assert_approval_base_version(&approval, None).is_ok());
+        assert!(assert_approval_base_version(&approval, Some(2)).is_err());
     }
 
     #[test]

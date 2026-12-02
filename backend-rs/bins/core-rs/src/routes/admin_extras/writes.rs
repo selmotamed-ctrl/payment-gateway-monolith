@@ -1604,8 +1604,8 @@ pub fn maintenance<'a>(
             "sweep" => run_blob_sweep(state).await?,
             "scrub" => run_scrub_batch(state, 100).await?,
             "reconcile-locks" => run_lock_reconcile(state).await?,
-            "rewrap" => return Err(storage_error("rewrap", "STORAGE_REWRAP_UNAVAILABLE")),
-            "av-scan" => return Err(storage_error("av-scan", "STORAGE_AV_SCAN_UNAVAILABLE")),
+            "rewrap" => run_rewrap_batch(state, 100).await?,
+            "av-scan" => run_av_scan_batch(state, 100).await?,
             _ => return Err(ApiError::server_error()),
         };
         let mut tx = state.pools.main.begin().await.map_err(database_error)?;
@@ -1878,6 +1878,54 @@ fn object_crypto_metadata(row: &PgRow) -> Result<ObjectCryptoMetadata, String> {
     })
 }
 
+fn open_keyring() -> Result<Arc<KekKeyring>, String> {
+    let keyring_spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING")
+        .map_err(|_| "OBJECT_STORAGE_KEK_KEYRING is not configured".to_owned())?;
+    let active = std::env::var("OBJECT_STORAGE_ACTIVE_KEK_VERSION")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok());
+    KekKeyring::parse(&keyring_spec, active)
+        .map(Arc::new)
+        .map_err(|error| error.to_string())
+}
+
+async fn run_rewrap_batch(state: &AppState, batch_size: i64) -> Result<Value, ApiError> {
+    let keyring = open_keyring().map_err(|error| storage_error("rewrap", &error))?;
+    let worker = pg_workers::platform_workers::ObjectStorageMaintenanceWorker::new(
+        state.pools.main.clone(),
+        None,
+        Some(Arc::clone(&keyring)),
+        Some(Arc::new(
+            pg_workers::platform_workers::Pgos1DekRewrapper::new(keyring),
+        )),
+        pg_workers::platform_workers::ObjectStorageWorkerConfig::default(),
+    );
+    let count = worker
+        .rewrap_batch(batch_size)
+        .await
+        .map_err(|error| storage_error("rewrap", &error.to_string()))?;
+    Ok(json!({ "rewrappedCount": count }))
+}
+
+async fn run_av_scan_batch(state: &AppState, batch_size: i64) -> Result<Value, ApiError> {
+    let store = open_store()
+        .await
+        .map_err(|error| storage_error("av-scan", &error.to_string()))?;
+    let keyring = open_keyring().map_err(|error| storage_error("av-scan", &error))?;
+    let worker = pg_workers::platform_workers::ObjectStorageMaintenanceWorker::new(
+        state.pools.main.clone(),
+        Some(store),
+        Some(keyring),
+        None,
+        pg_workers::platform_workers::ObjectStorageWorkerConfig::default(),
+    );
+    let count = worker
+        .av_scan_batch(batch_size)
+        .await
+        .map_err(|error| storage_error("av-scan", &error.to_string()))?;
+    Ok(json!({ "scannedCount": count }))
+}
+
 async fn decrypt_object(row: &PgRow) -> Result<(), String> {
     let id: Uuid = row.try_get("id").map_err(|e| e.to_string())?;
     let bucket_text: String = row.try_get("bucket").map_err(|e| e.to_string())?;
@@ -1888,12 +1936,7 @@ async fn decrypt_object(row: &PgRow) -> Result<(), String> {
         .read_bytes(bucket, &storage_key)
         .await
         .map_err(|error| error.to_string())?;
-    let keyring_spec = std::env::var("OBJECT_STORAGE_KEK_KEYRING")
-        .map_err(|_| "OBJECT_STORAGE_KEK_KEYRING is not configured".to_owned())?;
-    let active = std::env::var("OBJECT_STORAGE_ACTIVE_KEK_VERSION")
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok());
-    let keyring = KekKeyring::parse(&keyring_spec, active).map_err(|error| error.to_string())?;
+    let keyring = open_keyring()?;
     let metadata = object_crypto_metadata(row)?;
     decrypt_pgos1(id, &stream, &keyring, &metadata)
         .map(|_| ())

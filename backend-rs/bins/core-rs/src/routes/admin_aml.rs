@@ -1575,7 +1575,17 @@ async fn rules_list_impl(
         .iter()
         .map(|rule| rule_with_approval(rule, &approvals))
         .collect();
-    ok(envelope("rules", Value::Array(shaped), total, &built, &[]))
+    let source: Vec<Vec<pg_db::list_query::CursorValue>> = rules
+        .iter()
+        .map(|rule| list::rule_cursor_row(&built, rule.created_at, &rule.code, rule.id))
+        .collect();
+    ok(envelope(
+        "rules",
+        Value::Array(shaped),
+        total,
+        &built,
+        &source,
+    ))
 }
 
 async fn rules_export_impl(

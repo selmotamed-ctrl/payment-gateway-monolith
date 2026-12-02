@@ -96,17 +96,21 @@ impl DeployMode {
     }
 }
 
-/// Which implementation serves a service during the port (chapter 7 §10; TS `ts | rs | both`).
+/// Which implementation serves a service (chapter 7 §10).
+///
+/// The TypeScript stack is retired: every service defaults to the Rust (systemd)
+/// implementation. `ts` and `both` are still *parsed* so historical `pgctl.toml` files and
+/// cutover state documents load, but new configurations should omit `impl` (or write `rs`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImplKind {
-    /// The TypeScript service (PM2), today's production.
-    #[default]
+    /// Retired: the TypeScript service (PM2). Accepted only for historical configs.
     Ts,
-    /// The Rust service (systemd). `rust` is accepted as an alias in TOML.
+    /// The Rust service (systemd) — the default. `rust` is accepted as an alias in TOML.
+    #[default]
     #[serde(alias = "rust")]
     Rs,
-    /// Both, side by side: TS on its current port, Rust on the coexistence port.
+    /// Retired: TS and Rust side by side during the port (TS port + Rust coexistence port).
     Both,
 }
 
@@ -563,7 +567,7 @@ impl Host {
 pub struct CoreService {
     /// Whether the Live core is part of this deployment (always true in practice).
     pub enabled: bool,
-    /// TS, Rust or both.
+    /// Implementation: `rs` (the TypeScript implementation is retired; `ts` is historical).
     #[serde(rename = "impl")]
     pub implementation: ImplKind,
     /// Live core listener (4000 in the TS engine).
@@ -582,6 +586,30 @@ pub struct CoreService {
     pub kms_master_key_id: String,
     /// Reference to optional 64-hex lab/tooling key material (TS `KMS_MASTER_KEY_HEX`).
     pub kms_master_key_hex: Option<String>,
+    /// Reference to the optional explicit key ring (`KMS_KEYS_JSON`, `{"keyId":"base64"}`).
+    /// When set, the core units receive it through `LoadCredential=KMS_KEYS_JSON:...` beside
+    /// `KMS_MASTER_KEY`; the Vault reads `$CREDENTIALS_DIRECTORY/KMS_KEYS_JSON` first.
+    pub kms_keys_json: Option<String>,
+    /// Ed25519 session signing (`SESSION_SIGNING_V2_ENABLED`, E-SEC-01). Default `false` keeps
+    /// the historical HS256 tokens until the seed is installed and the rollout is intentional.
+    pub session_signing_v2_enabled: bool,
+    /// Reference to the Ed25519 seed (`SESSION_SIGNING_ED25519_SEED`). Delivered as the
+    /// `session_signing_ed25519_seed` `LoadCredential`; the core also accepts the env value.
+    pub session_signing_ed25519_seed: Option<String>,
+    /// Optional explicit Ed25519 key id (`SESSION_SIGNING_KEY_ID`); the core derives a kid from
+    /// the seed when this is absent.
+    pub session_signing_key_id: Option<String>,
+    /// Refresh-token family rotation (`SESSION_REFRESH_TOKENS_ENABLED`); absent follows
+    /// `session_signing_v2_enabled`.
+    pub session_refresh_tokens_enabled: Option<bool>,
+    /// Refresh-token lifetime in seconds (`SESSION_REFRESH_TTL_SECONDS`, default 30 days).
+    pub session_refresh_ttl_seconds: u32,
+    /// Vault v2 writes (`VAULT_V2_WRITE_ENABLED`, E-SEC-03). Default `false` keeps v1 reads/writes.
+    pub vault_v2_write_enabled: bool,
+    /// Per-key active Vault v2 versions (`VAULT_V2_ACTIVE_VERSIONS`, `{"keyClass":2}`).
+    pub vault_v2_active_versions: BTreeMap<String, u32>,
+    /// Bind the AAD to the row context on Vault v2 writes (`VAULT_V2_BOUND_AAD_ENABLED`).
+    pub vault_v2_bound_aad_enabled: bool,
     /// Initial routing width of the system GL accounts (TS `STORAGE_SHARD_COUNT`, 1..256).
     pub storage_shard_count: u16,
     /// Maximum replica lag before reads fall back to the primary (TS `READ_REPLICA_MAX_LAG_MS`).
@@ -604,7 +632,7 @@ impl Default for CoreService {
     fn default() -> Self {
         Self {
             enabled: true,
-            implementation: ImplKind::Ts,
+            implementation: ImplKind::Rs,
             port: ports::CORE_PORT,
             sandbox_port: ports::CORE_SANDBOX_PORT,
             replicas: 1,
@@ -613,6 +641,15 @@ impl Default for CoreService {
             kms_master_key: None,
             kms_master_key_id: "v1".to_owned(),
             kms_master_key_hex: None,
+            kms_keys_json: None,
+            session_signing_v2_enabled: false,
+            session_signing_ed25519_seed: None,
+            session_signing_key_id: None,
+            session_refresh_tokens_enabled: None,
+            session_refresh_ttl_seconds: 30 * 24 * 60 * 60,
+            vault_v2_write_enabled: false,
+            vault_v2_active_versions: BTreeMap::new(),
+            vault_v2_bound_aad_enabled: false,
             storage_shard_count: 16,
             read_replica_max_lag_ms: 2_000,
             kyb_scanner_mode: KybScannerMode::Eicar,
@@ -733,7 +770,7 @@ impl Default for PublicEdge {
 pub struct Edges {
     /// Whether the edge tier is deployed at all.
     pub enabled: bool,
-    /// TS, Rust or both (per-tier; a mixed fleet uses one file per environment).
+    /// Implementation: `rs` (the TypeScript implementation is retired; per-tier `ts` is historical).
     #[serde(rename = "impl")]
     pub implementation: ImplKind,
     /// Instances of each edge per host.
@@ -752,7 +789,7 @@ impl Default for Edges {
     fn default() -> Self {
         Self {
             enabled: true,
-            implementation: ImplKind::Ts,
+            implementation: ImplKind::Rs,
             replicas: 1,
             workers: Vec::new(),
             admin: AdminEdge::default(),
@@ -777,7 +814,7 @@ impl Default for Edges {
 pub struct FakeRailsService {
     /// Whether Fake Rails is deployed.
     pub enabled: bool,
-    /// TS, Rust or both.
+    /// Implementation: `rs` (the TypeScript implementation is retired; `ts` is historical).
     #[serde(rename = "impl")]
     pub implementation: ImplKind,
     /// Backend listener (4104, loopback).
@@ -788,8 +825,8 @@ pub struct FakeRailsService {
     pub replicas: u16,
     /// Worker list (unused).
     pub workers: Vec<String>,
-    /// Opt-in required even outside production, because Fake Rails runs with `NODE_ENV=production`
-    /// under PM2 and its runtime guard keys off that (TS `FAKE_RAILS_ALLOW_IN_PRODUCTION`).
+    /// Opt-in required even outside production, because the Fake Rails emulator must never be
+    /// exposed by a production deployment (`FAKE_RAILS_ALLOW_IN_PRODUCTION`).
     pub allow_in_production: bool,
     /// Public hostname of the tester portal.
     pub public_host: Option<String>,
@@ -829,7 +866,7 @@ impl Default for FakeRailsService {
     fn default() -> Self {
         Self {
             enabled: false,
-            implementation: ImplKind::Ts,
+            implementation: ImplKind::Rs,
             port: ports::FAKE_RAILS_BACK_PORT,
             nginx_port: ports::FAKE_RAILS_NGINX_PORT,
             replicas: 1,
@@ -865,7 +902,7 @@ impl Default for FakeRailsService {
 pub struct BackupService {
     /// Whether the daemon is deployed.
     pub enabled: bool,
-    /// TS, Rust or both.
+    /// Implementation: `rs` (the TypeScript implementation is retired; `ts` is historical).
     #[serde(rename = "impl")]
     pub implementation: ImplKind,
     /// Control-plane listener (4090, mTLS).
@@ -880,7 +917,7 @@ impl Default for BackupService {
     fn default() -> Self {
         Self {
             enabled: false,
-            implementation: ImplKind::Ts,
+            implementation: ImplKind::Rs,
             port: ports::BACKUP_DAEMON_PORT,
             replicas: 1,
             workers: Vec::new(),
@@ -894,7 +931,7 @@ impl Default for BackupService {
 pub struct ObjectStorageService {
     /// Whether the daemon is deployed.
     pub enabled: bool,
-    /// TS, Rust or both.
+    /// Implementation: `rs` (the TypeScript implementation is retired; `ts` is historical).
     #[serde(rename = "impl")]
     pub implementation: ImplKind,
     /// mTLS listener (4095).
@@ -909,7 +946,7 @@ impl Default for ObjectStorageService {
     fn default() -> Self {
         Self {
             enabled: false,
-            implementation: ImplKind::Ts,
+            implementation: ImplKind::Rs,
             port: ports::OBJECT_STORAGE_PORT,
             replicas: 1,
             workers: Vec::new(),

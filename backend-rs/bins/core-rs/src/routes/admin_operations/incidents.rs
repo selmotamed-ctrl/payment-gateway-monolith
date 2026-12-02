@@ -295,18 +295,47 @@ async fn list(
     validate_query(request)?;
     let (page, page_size) = page_params(request, 50);
     let (where_sql, binds) = where_clause(request);
+    let cursor = query_string(request, "cursor")
+        .map(|token| decode_incident_cursor(&token).ok_or_else(invalid_query))
+        .transpose()?;
+    let mut page_binds = binds.clone();
+    let mut page_where = where_sql.clone();
+    if let Some((detected_at, id)) = cursor {
+        page_binds.push(detected_at);
+        page_binds.push(id);
+        let keyset = format!(
+            "(i.detected_at, i.id) < (${}::timestamp, ${}::uuid)",
+            page_binds.len() - 1,
+            page_binds.len()
+        );
+        page_where = if page_where.is_empty() {
+            format!("WHERE {keyset}")
+        } else {
+            format!("{page_where} AND {keyset}")
+        };
+    }
+    let offset = if cursor_present(request) {
+        0
+    } else {
+        (page - 1) * page_size
+    };
     let sql = format!(
-        "SELECT {PROJECTION} FROM incidents i {where_sql} ORDER BY i.detected_at DESC LIMIT ${} OFFSET ${}",
-        binds.len() + 1,
-        binds.len() + 2
+        "SELECT {PROJECTION} FROM incidents i {page_where} ORDER BY i.detected_at DESC, i.id DESC LIMIT ${} OFFSET ${}",
+        page_binds.len() + 1,
+        page_binds.len() + 2
     );
-    let query = bind_search(sqlx::query(sqlx::AssertSqlSafe(sql)), &binds)
+    let query = bind_search(sqlx::query(sqlx::AssertSqlSafe(sql)), &page_binds)
         .bind(page_size)
-        .bind((page - 1) * page_size);
+        .bind(offset);
     let rows = query
         .fetch_all(&state.pools.main)
         .await
         .map_err(super::support::database_error)?;
+    let next_cursor = if i64::try_from(rows.len()).unwrap_or(0) >= page_size {
+        rows.last().and_then(encode_incident_cursor)
+    } else {
+        None
+    };
     let count_sql = format!("SELECT count(*) FROM incidents i {where_sql}");
     let mut count_query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     for bind in &binds {
@@ -324,7 +353,40 @@ async fn list(
         "summary": summary,
         "page": page,
         "pageSize": page_size,
+        "nextCursor": next_cursor,
     }))
+}
+
+fn invalid_query() -> ApiError {
+    ApiError::new(400, "INVALID_BODY", "Invalid request data")
+}
+
+fn cursor_present(request: &HttpRequest) -> bool {
+    query_string(request, "cursor").is_some()
+}
+
+/// Opaque keyset cursor over `(detected_at DESC, id DESC)`: base64url of `<iso>|<uuid>`.
+fn encode_incident_cursor(row: &sqlx::postgres::PgRow) -> Option<String> {
+    use base64::Engine as _;
+    let detected_at: chrono::NaiveDateTime = row.try_get("detected_at").ok()?;
+    let id: uuid::Uuid = row.try_get("id").ok()?;
+    let raw = format!("{}|{id}", detected_at.format("%Y-%m-%dT%H:%M:%S%.3f"));
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_bytes()))
+}
+
+fn decode_incident_cursor(token: &str) -> Option<(String, String)> {
+    use base64::Engine as _;
+    if token.len() > 256 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token)
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let (ts, id) = text.split_once('|')?;
+    chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S%.f").ok()?;
+    uuid::Uuid::parse_str(id).ok()?;
+    Some((ts.to_owned(), id.to_owned()))
 }
 
 async fn export(

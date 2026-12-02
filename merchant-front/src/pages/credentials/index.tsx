@@ -17,18 +17,29 @@ import { showSnackBar } from "@/utils/snackBar";
 import {FormModal} from "@pg/ui";
 import {FormField} from "@pg/ui";
 import {StatusBadge} from "@pg/ui";
+/**
+ * The merchant credential-set DTO. `label` is the display name (the create API
+ * still calls it `name`); the secret is write-only and is never returned, only
+ * `hasSecret` and the last connectivity check are readable.
+ */
 type CredentialSet = {
     id: string;
-    label: string;
-    gatewayCode: string;
-    env: "SANDBOX" | "LIVE";
-    ownerType: "PLATFORM" | "MERCHANT";
-    settlementTarget: "PLATFORM_CLEARING" | "MERCHANT_DIRECT" | "PROVIDER_HELD";
-    status: string;
-    lastCheckedAt: string | null;
-    checkResult: string | null;
-    hasSecret: boolean;
+    label?: string | null;
+    name?: string | null;
+    gatewayCode?: string | null;
+    env?: "SANDBOX" | "LIVE" | null;
+    ownerType?: "PLATFORM" | "MERCHANT" | null;
+    settlementTarget?: "PLATFORM_CLEARING" | "MERCHANT_DIRECT" | "PROVIDER_HELD" | null;
+    status?: string | null;
+    lastCheckedAt?: string | null;
+    checkResult?: string | null;
+    hasSecret?: boolean | null;
 };
+
+const textOrDash = (value: unknown): string =>
+    typeof value === "string" && value.trim().length > 0 ? value : "—";
+
+const credentialLabel = (row: CredentialSet): string => textOrDash(row.label ?? row.name);
 
 const CredentialsPage = dc(() => {
     const { t } = useLocale();
@@ -42,8 +53,9 @@ const CredentialsPage = dc(() => {
     const form = ref({
         label: "",
         gatewayCode: "",
+        externalMerchantId: "",
         env: "SANDBOX" as "SANDBOX" | "LIVE",
-        settlementTarget: "MERCHANT_DIRECT" as CredentialSet["settlementTarget"],
+        settlementTarget: "MERCHANT_DIRECT" as "PLATFORM_CLEARING" | "MERCHANT_DIRECT" | "PROVIDER_HELD",
         username: "",
         secret: "",
         secretRef: "",
@@ -74,8 +86,9 @@ const CredentialsPage = dc(() => {
         editing.value = row;
         formError.value = "";
         form.value = {
-            label: row?.label ?? "",
+            label: row?.label ?? row?.name ?? "",
             gatewayCode: row?.gatewayCode ?? "",
+            externalMerchantId: "",
             env: row?.env ?? "SANDBOX",
             settlementTarget: row?.settlementTarget ?? "MERCHANT_DIRECT",
             username: "",
@@ -100,13 +113,31 @@ const CredentialsPage = dc(() => {
                     ? [{ key: "secretRef", type: "BODY", value: form.value.secretRef, isSecret: true }]
                     : []),
             ];
-            const entryFields = entries.length ? { entries } : {};
+            if (entries.length === 0) {
+                // `entries` is required by the core create/update schema; sending
+                // none would either fail validation or silently clear the secret.
+                formError.value = t("Enter at least one credential value to save");
+                actionLoading.value = false;
+                return;
+            }
+            if (!editing.value && !form.value.label.trim()) {
+                formError.value = t("Credential name is required");
+                actionLoading.value = false;
+                return;
+            }
+            if (!editing.value && !form.value.gatewayCode.trim()) {
+                formError.value = t("Gateway code is required");
+                actionLoading.value = false;
+                return;
+            }
+            const entryFields = { entries };
             if (editing.value) {
                 await api.put(urlsMap.credentialSetDetail(editing.value.id), entryFields);
             } else {
                 await api.post(urlsMap.credentialSetsList, {
                     name: form.value.label,
                     gatewayCode: form.value.gatewayCode,
+                    externalMerchantId: form.value.externalMerchantId.trim(),
                     env: form.value.env,
                     settlementTarget: form.value.settlementTarget,
                     ...entryFields,
@@ -124,16 +155,22 @@ const CredentialsPage = dc(() => {
         }
     };
 
+    const checkResultLabel = (row: CredentialSet): string => {
+        if (row.checkResult === "true" || row.checkResult === "OK") return t("Passed");
+        if (row.checkResult === "false" || row.checkResult === "ERROR") return t("Failed");
+        return textOrDash(row.checkResult);
+    };
+
     const headers: TableHeader<CredentialSet>[] = [
-        { key: "label", label: "Credential Name", value: (row) => row.label },
-        { key: "gatewayCode", label: "Gateway Code", value: (row) => row.gatewayCode },
-        { key: "env", label: "Environment", value: (row) => row.env },
-        { key: "settlementTarget", label: "Settlement Target", value: (row) => row.settlementTarget },
+        { key: "label", label: "Credential Name", value: (row) => credentialLabel(row) },
+        { key: "gatewayCode", label: "Gateway Code", value: (row) => textOrDash(row.gatewayCode) },
+        { key: "env", label: "Environment", value: (row) => textOrDash(row.env) },
+        { key: "settlementTarget", label: "Settlement Target", value: (row) => textOrDash(row.settlementTarget) },
         {
             key: "status",
             label: "Status",
             Value: ({ row }: { row: CredentialSet }) => (
-                <StatusBadge status={row.status} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
+                <StatusBadge status={textOrDash(row.status)} toneOverride={row.status === "ACTIVE" ? "success" : "warning"} />
             ),
         },
         {
@@ -141,14 +178,14 @@ const CredentialsPage = dc(() => {
             label: "Secret",
             Value: ({ row }: { row: CredentialSet }) => (
                 <StatusBadge
-                    status={row.hasSecret ? "WRITE_ONLY" : "NONE"}
-                    label={row.hasSecret ? t("Write Only") : "-"}
+                    status={row.hasSecret ? "WRITE_ONLY" : "NOT_SET"}
+                    label={row.hasSecret ? t("Write Only") : t("Not set")}
                     toneOverride={row.hasSecret ? "warning" : "neutral"}
                 />
             ),
         },
-        { key: "lastCheckedAt", label: "Last Used", value: (row) => row.lastCheckedAt ?? "-" },
-        { key: "checkResult", label: "Credential Check", value: (row) => row.checkResult ?? "-" },
+        { key: "lastCheckedAt", label: "Last Checked", value: (row) => textOrDash(row.lastCheckedAt) },
+        { key: "checkResult", label: "Credential Check", value: (row) => checkResultLabel(row) },
         {
             key: "actions",
             label: "Actions Column",
@@ -217,6 +254,15 @@ const CredentialsPage = dc(() => {
                             hideDetails
                         />
                     </FormField>
+                    {!editing.value && (
+                        <FormField label={t("External Merchant ID")} required>
+                            <PgTextField
+                                modelValue={form.value.externalMerchantId}
+                                onUpdate:modelValue={(v: string) => (form.value.externalMerchantId = v)}
+                                hideDetails
+                            />
+                        </FormField>
+                    )}
                     <FormField label={t("Environment")} required>
                         <PgAutocomplete
                             items={["SANDBOX", "LIVE"]}

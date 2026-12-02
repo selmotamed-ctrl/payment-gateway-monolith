@@ -1,9 +1,9 @@
 import { dc } from "@/utils/dc";
 import {PgButton} from "@pg/ui";
 import { useLocale } from "@/utils/vael-compat";
-import { RouterLink } from "vue-router/experimental/vapor";
 
 import {SurfaceCard, SurfaceCardText} from "@pg/ui";
+
 const NotFoundPage = dc(() => {
     const { t } = useLocale();
     return () => (
@@ -20,9 +20,11 @@ const NotFoundPage = dc(() => {
                 <SurfaceCardText style={{ display: "flex", flexDirection: "column", gap: "14px", alignItems: "center" }}>
                     <div style={{ fontSize: "48px", fontWeight: "800" }}>404</div>
                     <div style={{ opacity: 0.7 }}>{t("The page you are looking for does not exist")}</div>
-                    <RouterLink to={{ name: "Dashboard" }}>
-                        <PgButton variant="tonal">{t("Dashboard")}</PgButton>
-                    </RouterLink>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
+                        <PgButton variant="tonal" onClick={() => window.history.back()}>
+                            {t("Go Back")}
+                        </PgButton>
+                    </div>
                 </SurfaceCardText>
             </SurfaceCard>
         </div>

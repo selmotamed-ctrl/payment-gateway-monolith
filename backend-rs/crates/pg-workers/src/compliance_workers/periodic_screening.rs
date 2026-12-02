@@ -821,9 +821,17 @@ impl PeriodicScreeningWorker {
             potential_matches: Vec::new(),
         };
         for spec in &specs {
-            let result = provider
+            let raw_result = provider
                 .screen_subject(spec, &format!("AML_{}", trigger.as_str()))
                 .await?;
+            let suppressed = load_active_suppressions(
+                &mut tx,
+                spec.subject_type.as_str(),
+                &spec.subject_id.to_string(),
+                now.date(),
+            )
+            .await?;
+            let result = apply_match_suppressions(raw_result, &suppressed);
             let outcome = persist_outcome(&mut tx, spec, &result, trigger, now).await?;
             match result.result {
                 ScreeningResultCode::ConfirmedMatch => {
@@ -921,6 +929,58 @@ async fn load_active_owners(
         });
     }
     Ok(owners)
+}
+
+async fn load_active_suppressions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    subject_type: &str,
+    subject_id: &str,
+    today: chrono::NaiveDate,
+) -> Result<std::collections::BTreeSet<(String, String)>, WorkerError> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT m.list_type::text AS list_type, m.list_entry_ref
+           FROM aml_screening_matches m
+           JOIN aml_screenings s ON s.id = m.screening_id
+          WHERE s.subject_type::text = $1
+            AND s.subject_id = $2
+            AND m.disposition = 'FALSE_POSITIVE'::\"AmlMatchDisposition\"
+            AND m.suppress_future = true
+            AND (m.suppress_until IS NULL OR m.suppress_until >= $3)",
+    )
+    .bind(subject_type)
+    .bind(subject_id)
+    .bind(today)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| WorkerError::Failed(format!("periodic screening: {error}")))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            Some((
+                r.try_get::<String, _>("list_type").ok()?,
+                r.try_get::<String, _>("list_entry_ref").ok()?,
+            ))
+        })
+        .collect())
+}
+
+fn apply_match_suppressions(
+    mut result: ScreeningResult,
+    suppressed: &std::collections::BTreeSet<(String, String)>,
+) -> ScreeningResult {
+    if suppressed.is_empty() || result.matches.is_empty() {
+        return result;
+    }
+    result.matches.retain(|m| {
+        !suppressed.contains(&(m.list_type.as_str().to_owned(), m.list_entry_ref.clone()))
+    });
+    if result.matches.is_empty() {
+        result.result = ScreeningResultCode::Clear;
+        result.highest_score = None;
+    } else {
+        result.highest_score = result.matches.iter().map(|m| m.score).max();
+    }
+    result
 }
 
 async fn persist_outcome(
@@ -1070,6 +1130,52 @@ async fn handle_confirmed_match(
                 ),
             )
             .await?;
+
+            // F3: Auto-draft an STR regulatory report on confirmed SANCTIONS match.
+            let has_sanctions = report
+                .confirmed_matches
+                .iter()
+                .any(|m| matches!(m.list_type, ScreeningListType::Sanctions));
+            if has_sanctions {
+                let existing_str: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM regulatory_reports
+                      WHERE aml_case_id = $1 AND report_type = 'SUSPICIOUS_ACTIVITY'::\"ReportingType\"
+                      LIMIT 1",
+                )
+                .bind(case_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .unwrap_or(None);
+                if existing_str.is_none() {
+                    let payload_str = json!({
+                        "trigger": "SANCTIONS_CONFIRMED_MATCH",
+                        "merchantId": merchant.id,
+                        "amlCaseId": case_id,
+                        "matchCount": report.confirmed_matches.len(),
+                        "generatedAt": now.and_utc().to_rfc3339(),
+                    })
+                    .to_string();
+                    let _ = sqlx::query(
+                        "INSERT INTO regulatory_reports (
+                             id, created_at, updated_at, report_type, authority, subject_type,
+                             subject_id, aml_case_id, payload_ciphertext, payload_sha256, status,
+                             confidential, report_code, required_output_formats
+                         ) VALUES (
+                             $1::uuid, $2, $2, 'SUSPICIOUS_ACTIVITY'::\"ReportingType\", 'CBL',
+                             'MERCHANT', $3, $4::uuid, $5, $6, 'DRAFT'::\"RegulatoryReportStatus\",
+                             true, 'STR', ARRAY['XML']::text[]::\"ReportOutputFormat\"[]
+                         )",
+                    )
+                    .bind(Uuid::now_v7())
+                    .bind(now)
+                    .bind(merchant.id.to_string())
+                    .bind(case_id)
+                    .bind(format!("draft:{payload_str}"))
+                    .bind(pg_crypto::sha256_hex(payload_str.as_bytes()))
+                    .execute(&mut **tx)
+                    .await;
+                }
+            }
         }
     }
     if merchant.status == "ACTIVE" {

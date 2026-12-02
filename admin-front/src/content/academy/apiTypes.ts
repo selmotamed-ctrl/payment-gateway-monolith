@@ -1,7 +1,8 @@
 /**
- * Employee Academy API contract (frontend side). `core-back/engine/academy/types.ts` mirrors
- * these shapes EXACTLY; change both together. Routes are under `/api/v1/admin/academy/` in
- * `admin-back` (a proxy) and `/internal/admin/academy/` in `core-back` (owner + grader).
+ * Employee Academy API contract (frontend side). `backend-rs/bins/core-rs/src/routes/admin_academy/`
+ * (with `backend-rs/crates/pg-domain-academy`) serves these shapes EXACTLY; change both together.
+ * Routes are under `/api/v1/admin/academy/` in `admin-edge` (a forwarding edge) and
+ * `/internal/admin/academy/` in `core-rs` (owner + grader).
  */
 import type { QType, TrackId } from "./index";
 
@@ -74,7 +75,7 @@ export interface PutProgressBody {
 }
 
 // ---------------------------------------------------------------------------------------
-// Exams (graded and recorded ONLY by core-back)
+// Exams (graded and recorded ONLY by core-rs)
 // ---------------------------------------------------------------------------------------
 
 export type EligibilityMissingKind =

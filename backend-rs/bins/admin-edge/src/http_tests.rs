@@ -274,7 +274,7 @@ fn staff() -> String {
             "operator:read","operator:write","attempt:read","attempt:inquire","dispute:read",
             "dispute:write","cashout:read","cashout:review","commission:read","commission:write",
             "velocity:read","velocity:write","credential:read","credential:write",
-            "system:storage:read","system:storage:admin","report_engine:author",
+            "system:storage:read","system:storage:admin","system:storage:legal-hold","report_engine:author",
             "report_engine:run","report:review","report:approve","aml:read","aml:write"
         ],
         "exp": 4_102_444_800u64
@@ -1755,6 +1755,19 @@ async fn backup_policy_and_object_storage_legal_hold_relay_the_core_status() {
     );
     let forwarded: Value = serde_json::from_slice(&core[1].body).expect("json");
     assert_eq!(forwarded["reason"], "litigation hold requested by legal");
+
+    // A storage admin without the dedicated legal-hold authority is refused at the edge.
+    let (status, payload) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/object-storage/objects/0192f6a0-1111-7111-8111-111111111111/legal-hold",
+            Some(&scoped(&["system:storage:admin"])),
+            json!({ "reason": "not authorised for holds" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(payload["code"].as_str().is_some());
+    assert_eq!(harness.core.count(), 0);
 }
 
 /// S-SEC-13: `POST /api/v1/admin/audit/client-export` exists on the TS edge and is called by the
@@ -1803,4 +1816,483 @@ async fn client_export_audit_is_mounted_with_the_broad_staff_write_list() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(payload["code"], "EDGE_AUTHORITY_DENIED");
     assert_eq!(harness.core.count(), 0);
+}
+
+#[ntex::test]
+async fn sandbox_sync_routes_to_live_core_without_sandbox_proxy_hijack() {
+    let harness = Harness::new(&[]).await;
+    harness
+        .core
+        .enqueue(200, json!({ "audits": [], "safeTables": ["rails"] }));
+    let (status, payload) = harness
+        .json(
+            "GET",
+            "/api/v1/admin/sandbox/sync",
+            Some(&scoped(&["ops:read"])),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(payload["safeTables"][0], "rails");
+    let core = harness.core.requests();
+    assert_eq!(core[0].method, "GET");
+    assert_eq!(core[0].path, "/internal/admin/sandbox/sync");
+    assert_eq!(core[0].headers.get("x-sandbox-mode"), None);
+}
+
+#[ntex::test]
+async fn admin_translators_keep_the_documented_forwarded_fields() {
+    let harness = Harness::new(&[]).await;
+    let approve_id = "11111111-1111-4111-8111-111111111111";
+
+    // User create: the invitation-only profile fields survive the edge.
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/users",
+            Some(&staff()),
+            json!({
+                "email": "new.staff@example.com",
+                "role": "OPERATOR",
+                "fullName": "New Staff",
+                "locale": "ar"
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let request = harness.core.requests().pop().expect("user create");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["fullName"], "New Staff");
+    assert_eq!(body["locale"], "ar");
+
+    // User patch keeps the reason and optimistic version; profile fields are create-only.
+    harness.core.enqueue(
+        202,
+        json!({ "status": "PENDING_REVIEW", "approvalRequestId": approve_id }),
+    );
+    let (status, _) = harness
+        .json(
+            "PATCH",
+            &format!("/api/v1/admin/users/{approve_id}"),
+            Some(&staff()),
+            json!({ "role": "FINANCE", "reason": "role rotation", "baseVersion": 3 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let request = harness.core.requests().pop().expect("user patch");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["reason"], "role rotation");
+    assert_eq!(body["baseVersion"], 3);
+    assert!(body.get("fullName").is_none());
+
+    // Join-request assign/request-info/decide.
+    harness.core.enqueue(200, json!({ "id": approve_id }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            &format!("/api/v1/admin/join-requests/{approve_id}/assign"),
+            Some(&staff()),
+            json!({ "assigneeUserId": approve_id, "dueAt": "2026-12-05T10:00:00Z", "note": "please review" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let request = harness.core.requests().pop().expect("assign");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["dueAt"], "2026-12-05T10:00:00Z");
+    assert_eq!(body["note"], "please review");
+
+    harness
+        .core
+        .enqueue(200, json!({ "status": "INFO_REQUESTED" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            &format!("/api/v1/admin/join-requests/{approve_id}/request-info"),
+            Some(&staff()),
+            json!({ "requestedItems": ["commercialRegistry"], "message": "please provide", "dueAt": "2026-12-06T10:00:00Z" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let request = harness.core.requests().pop().expect("request info");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["dueAt"], "2026-12-06T10:00:00Z");
+
+    harness.core.enqueue(200, json!({ "status": "APPROVED" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            &format!("/api/v1/admin/join-requests/{approve_id}/decide"),
+            Some(&staff()),
+            json!({
+                "decision": "APPROVE",
+                "reason": "all documents verified",
+                "notes": "complete",
+                "checklist": ["EVIDENCE_REVIEWED"],
+                "baseVersion": 3,
+                "checkerUserId": approve_id
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let request = harness.core.requests().pop().expect("decide");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["baseVersion"], 3);
+    assert_eq!(body["checkerUserId"], approve_id);
+    assert_eq!(body["checklist"], json!(["EVIDENCE_REVIEWED"]));
+
+    // AML case proposal carries the proposed severity/report.
+    harness
+        .core
+        .enqueue(202, json!({ "approvalRequestId": approve_id }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            &format!("/api/v1/admin/aml/cases/{approve_id}/propose"),
+            Some(&staff()),
+            json!({
+                "severity": "HIGH",
+                "action": "REPORT",
+                "reason": "matches the large-transaction rule",
+                "reportingRuleId": approve_id
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let request = harness.core.requests().pop().expect("aml propose");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["severity"], "HIGH");
+    assert_eq!(body["reportingRuleId"], approve_id);
+
+    // Rail create keeps the gateway/active/fee-bearer/labels fields.
+    harness
+        .core
+        .enqueue(201, json!({ "id": approve_id, "code": "test" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/rails",
+            Some(&staff()),
+            json!({
+                "code": "test",
+                "nameAr": "اختبار",
+                "nameEn": "Test",
+                "collectionMode": "OTP_PULL",
+                "gatewayId": approve_id,
+                "active": false,
+                "feeBearer": "MERCHANT",
+                "labels": { "network": "local" }
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let request = harness.core.requests().pop().expect("rail create");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["active"], false);
+    assert_eq!(body["feeBearer"], "MERCHANT");
+    assert_eq!(body["labels"]["network"], "local");
+
+    // Route create keeps environment/active/limit currency.
+    harness
+        .core
+        .enqueue(201, json!({ "id": approve_id, "status": "PAUSED" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/routes",
+            Some(&staff()),
+            json!({
+                "railId": approve_id,
+                "gatewayId": approve_id,
+                "environment": "live",
+                "credentialPolicy": "PLATFORM",
+                "active": false,
+                "limitAmount": "1000",
+                "limitCurrency": "LYD"
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let request = harness.core.requests().pop().expect("route create");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["environment"], "live");
+    assert_eq!(body["active"], false);
+    assert_eq!(body["limitCurrency"], "LYD");
+
+    // Approval approve/reject keep the version/checker and the reject commentary.
+    harness.core.enqueue(200, json!({ "state": "EXECUTED" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            &format!("/api/v1/admin/approvals/{approve_id}/approve"),
+            Some(&staff()),
+            json!({
+                "reason": "checked",
+                "baseVersion": 4,
+                "checkerUserId": approve_id,
+                "riskAcceptanceNote": "accepted"
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let request = harness.core.requests().pop().expect("approve");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["baseVersion"], 4);
+    assert_eq!(body["checkerUserId"], approve_id);
+
+    harness.core.enqueue(200, json!({ "state": "REJECTED" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            &format!("/api/v1/admin/approvals/{approve_id}/reject"),
+            Some(&staff()),
+            json!({
+                "reason": "missing evidence",
+                "comment": "see attached statement",
+                "outcome": "LOST",
+                "riskAcceptanceNote": "accepted by risk",
+                "baseVersion": 4,
+                "checkerUserId": approve_id
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let request = harness.core.requests().pop().expect("reject");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["comment"], "see attached statement");
+    assert_eq!(body["outcome"], "LOST");
+    assert_eq!(body["riskAcceptanceNote"], "accepted by risk");
+    assert_eq!(body["baseVersion"], 4);
+
+    // Commission/velocity creates can request an approval; the edge relays the 202.
+    harness.core.enqueue(
+        202,
+        json!({ "pendingApproval": true, "approvalRequestId": approve_id }),
+    );
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/commission-profiles",
+            Some(&staff()),
+            json!({
+                "code": "CARD_STD",
+                "name": "Card standard",
+                "model": "FLAT",
+                "railCode": "card",
+                "proposeApproval": true
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let request = harness.core.requests().pop().expect("commission");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["proposeApproval"], true);
+
+    harness.core.enqueue(
+        202,
+        json!({ "pendingApproval": true, "approvalRequestId": approve_id }),
+    );
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/velocity-rules",
+            Some(&staff()),
+            json!({
+                "code": "VEL_IP",
+                "name": "IP velocity",
+                "scope": "IP",
+                "windowSeconds": 60,
+                "maxAttempts": 5,
+                "action": "BLOCK",
+                "proposeApproval": true
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let request = harness.core.requests().pop().expect("velocity");
+    let body: Value = serde_json::from_slice(&request.body).expect("json");
+    assert_eq!(body["proposeApproval"], true);
+}
+
+#[ntex::test]
+async fn staff_settlement_fetch_forwards_extra_input_to_the_checkout_route() {
+    let harness = Harness::new(&[]).await;
+    harness.core.enqueue(
+        200,
+        json!({
+            "attemptId": "11111111-1111-4111-8111-111111111111",
+            "reference": "ref-1",
+            "status": "AWAITING_CUSTOMER",
+            "publicOutputs": { "settlementNote": "bank batch 42" }
+        }),
+    );
+    let (status, body) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/checkout/pay/pl_test/logs/11111111-1111-4111-8111-111111111111/settlement-fetch",
+            Some(&staff()),
+            json!({ "extraInput": { "statementDate": "2026-12-01" } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["publicOutputs"]["settlementNote"], "bank batch 42");
+    let core = harness.core.requests();
+    assert_eq!(core.len(), 1);
+    assert_eq!(
+        core[0].path,
+        "/internal/admin/checkout/pay/pl_test/logs/11111111-1111-4111-8111-111111111111/settlement-fetch"
+    );
+    let sent: Value = serde_json::from_slice(&core[0].body).expect("json");
+    assert_eq!(sent["input"]["statementDate"], "2026-12-01");
+
+    // A caller without `finance:read` is refused at the edge.
+    let (status, payload) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/checkout/pay/pl_test/logs/11111111-1111-4111-8111-111111111111/settlement-fetch",
+            Some(&scoped(&["merchant:read"])),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(payload["code"].as_str().is_some());
+    assert_eq!(harness.core.count(), 0);
+}
+
+#[ntex::test]
+async fn admin_refresh_route_is_unauthenticated_strict_and_passthrough() {
+    let harness = Harness::new(&[]).await;
+
+    // No bearer: the opaque refresh token (or a bootstrap session) is the credential, so the edge
+    // must forward even without an Authorization header.
+    harness.core.enqueue(
+        200,
+        json!({
+            "token": "session-token",
+            "expiresInSeconds": 3600,
+            "refreshToken": "rt_0190a4c2-7d6a-7d5e-9c1f-3c0f0e2b7a11_abcdefghijklmnopqrstuvwx",
+            "refreshTokenExpiresInSeconds": 2592000,
+            "refreshTokenRotated": true
+        }),
+    );
+    let (status, body) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/auth/refresh",
+            None,
+            json!({ "allSessions": false }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["refreshToken"],
+        json!("rt_0190a4c2-7d6a-7d5e-9c1f-3c0f0e2b7a11_abcdefghijklmnopqrstuvwx")
+    );
+    assert_eq!(body["refreshTokenExpiresInSeconds"], json!(2592000));
+    let core = harness.core.requests();
+    assert_eq!(core.len(), 1);
+    assert_eq!(core[0].path, "/internal/admin/auth/refresh");
+    assert!(core[0].headers.get("authorization").is_none());
+
+    // A body outside the strict schema is refused before any core call.
+    let (status, payload) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/auth/refresh",
+            None,
+            json!({ "refreshToken": "short", "unknown": true }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(payload["code"].as_str().is_some());
+    assert_eq!(harness.core.count(), 0);
+}
+
+#[ntex::test]
+async fn adjustment_create_reverse_and_approval_withdraw_and_change_password_route_cleanly() {
+    let harness = Harness::new(&[]).await;
+    harness.core.enqueue(201, json!({ "id": "adj-1" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/adjustments",
+            Some(&scoped(&["finance:write"])),
+            json!({
+                "type": "CHARGEBACK",
+                "targetGlAccountId": "11111111-1111-4111-8111-111111111111",
+                "amount": "12.5000",
+                "reason": "Disputed card charge",
+                "externalDisputeRef": "CB-EXT-42",
+                "reverseCommission": true
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    harness.core.enqueue(
+        201,
+        json!({ "id": "adj-rev-1", "approvalRequestId": "apr-rev-1" }),
+    );
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/adjustments/11111111-1111-4111-8111-111111111111/reverse",
+            Some(&scoped(&["finance:write"])),
+            json!({ "reason": "Duplicate manual adjustment" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    harness
+        .core
+        .enqueue(200, json!({ "withdrawn": true, "state": "REJECTED" }));
+    let (status, _) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/approvals/11111111-1111-4111-8111-111111111111/withdraw",
+            Some(&staff()),
+            json!({ "reason": "Superseded by updated request" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Unauthenticated change-password must be blocked before core.
+    let (status, payload) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/auth/change-password",
+            None,
+            json!({ "currentPassword": "old-password-1", "newPassword": "new-password-123" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(payload["code"], "AUTH_REQUIRED");
+
+    harness
+        .core
+        .enqueue(200, json!({ "changed": true, "loginRequired": true }));
+    let (status, body) = harness
+        .json(
+            "POST",
+            "/api/v1/admin/auth/change-password",
+            Some(&staff()),
+            json!({ "currentPassword": "old-password-1", "newPassword": "new-password-123" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["changed"], true);
+
+    let core = harness.core.requests();
+    assert_eq!(core.len(), 4);
+    assert_eq!(core[0].path, "/internal/admin/adjustments");
+    let body0: Value = serde_json::from_slice(&core[0].body).expect("json");
+    assert_eq!(body0["externalDisputeRef"], "CB-EXT-42");
+    assert_eq!(
+        core[1].path,
+        "/internal/admin/adjustments/11111111-1111-4111-8111-111111111111/reverse"
+    );
+    assert_eq!(
+        core[2].path,
+        "/internal/admin/approvals/11111111-1111-4111-8111-111111111111/withdraw"
+    );
+    assert_eq!(core[3].path, "/internal/admin/auth/change-password");
 }

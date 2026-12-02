@@ -3,288 +3,229 @@ id: deploy.planner
 title: Host Planner
 status: implemented
 confidence: high
-last_verified: 2026-11-05
-verified_against: 5a24f6f+working-tree
+last_verified: 2026-12-02
+verified_against: rust-deploy-engine-pgctl+working-tree
 code:
-  - backend-rs/bins/pgctl/src/lab/**
-  - backend-rs/tools/lab/**
-  - backend-rs/crates/pg-deploy-plan/src/**
-  - backend-rs/crates/pg-deploy-config/src/**
-  - backend-rs/bins/pgctl/src/**
+  - backend-rs/crates/pg-deploy-plan/src/plan.rs
+  - backend-rs/crates/pg-deploy-plan/src/verify.rs
+  - backend-rs/crates/pg-deploy-plan/src/diff.rs
+  - backend-rs/crates/pg-deploy-plan/src/systemd.rs
+  - backend-rs/crates/pg-deploy-plan/src/route.rs
+  - backend-rs/crates/pg-deploy-config/src/model.rs
+  - backend-rs/bins/pgctl/src/commands.rs
+  - backend-rs/bins/pgctl/src/commands_release.rs
 design_sources:
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#1-flexible-1n-compute--storage-topology-model-same-server-vs-fully-distributed
   - design/03-deployment/payment_gateway_deployment_and_guides_architecture.md#2-complete-deploy-directory-structure
   - design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md#6-segment-5--horizontal-node-scaling--multi-host-storage-orchestration-in-deploydeployenv--deploydeployts
+  - design/14-rust-port/07_deploy_engine_v2.md
 tests:
-  - backend-rs/crates/pg-deploy-config/src/**
+  - backend-rs/crates/pg-deploy-plan/src/**
   - backend-rs/crates/pg-deploy-plan/tests/**
   - backend-rs/bins/pgctl/src/**
 gaps:
-  - Remote Nginx upstreams assume every edge backend binds its private IP and the LAN firewall allows the backend port.
-  - Storage nodes are listed in the rendered topology even when their management flag is disabled, so the map can imply a managed role that the run will not touch.
-  - The planner trusts config validation for port collisions; calling it directly with an invalid config can still produce a plan.
-  - PgBouncer roles are cloned from PostgreSQL nodes and can appear as duplicate storage entries with the same node id/private IP.
-  - Per-node SSH credentials are not supported; the tier's legacy user/key/sudo fields are shared by every node.
+  - "`PlannedService.host` is `unassigned` when no host carries a role; the plan is printed with a warning (`NO_HOST_FOR_ROLE`, or `NO_HOSTS` when the document has no hosts) and the verification list skips that service."
+  - "Service env is not part of the plan: the planner renders names, ports and dependencies; the per-service `config.env` is rendered only by `pgctl local up`."
+  - "`remote_dir` from the document is validated but not used by the Rust release layout (`/opt/pg/releases`, `/opt/pg/services/<service>/current`)."
+  - "One instance per service row: a host that needs several replicas of the same tier requires several `[[hosts]]` rows carrying the role."
+  - "Third-party observability services are planned but their units are rendered by `pg-deploy-plan::observability`, not by the Rust service unit renderer."
 ---
 
 # Host Planner
 
 ## 1. Purpose and scope
 
-The host planner converts a validated `DeployConfig` into a `DeployPlan`:
+The host planner turns a validated `PgctlConfig` into a `Plan`: hosts, services, core upstream pools and warnings. It is pure data: `pgctl plan` prints it, `pgctl release build` embeds it next to the binaries, `pgctl deploy` diffs two releases with it, and the provisioners place storage on the same hosts. It never opens a socket and never reads a secret.
 
-- unique hosts keyed by `sshHost:sshPort`;
-- per-host roles, services, Nginx sites, certificate bundles, firewall rules and deploy order;
-- per-tier node plans for core, admin, merchant and checkout;
-- the PostgreSQL/Redis/audit/log/backup/object-storage storage plan;
-- the backup plan and topology label.
-
-It owns grouping and unioning only. It does not validate the raw environment (that is `deploy.topology`), generate certificates (`deploy.pki`), apply firewall rules (`deploy.firewall`) or execute the pipeline (`deploy.pipeline`).
+It owns placement and naming only. It does not validate the document (`deploy.topology`), issue certificates (`deploy.pki`), apply the firewall (`deploy.firewall`) or provision storage (`deploy.storage`).
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The design requires "smart host deduplication": if two roles share an SSH endpoint, they are one machine. The planner must bootstrap that machine once, merge PM2 services, Nginx vhosts, certificate material and UFW rules, and still keep each horizontal node as its own service identity.
+The design requires “smart host deduplication”: if two roles share a host, that is one machine. The planner must place each service once per host, keep a stable service identity per node, and preserve the network policy (database reachable only from core/backup/replicas, core only from edges, public vhosts only from their own edge).
 
-Storage roles are independently scalable. A PostgreSQL primary, replicas, PgBouncer, Redis, audit DB, log DB and backup daemon may be dedicated or co-located. The plan must preserve the intended network policy: the database only accepts core/replica/backup sources, the core only accepts edge sources, and edge backends bind their private IP with a LAN-scoped firewall rule so local or remote Nginx upstreams can reach them.
-
-The rendered topology is intended to be the operator's first confirmation that deduplication and node arrays mean what they intended.
+The rendered topology is the operator's first confirmation that the `[[hosts]]` table means what they intended.
 
 ## 3. As-built architecture
 
-### 3.1 Target collection
+### 3.1 Inputs
 
-`planHosts()` starts from `findSshConflicts()`. Any endpoint shared by roles with different SSH keys or users aborts planning.
+`plan(&PgctlConfig) -> Plan`. The builder starts from `[[hosts]]` in document order and runs five placement passes: storage, core (Live and Sandbox), edges, Fake Rails, object storage, backup, observability. Every validation problem is copied into `Plan::warnings` with its severity; planner-only codes are added for missing hosts and disabled tiers.
 
-`allTargets()` builds a `RoleTarget` for:
+The planner never fails. An invalid document is planned from its defaults with the errors attached, so `pgctl plan` can print a diagnostic instead of an empty page.
 
-1. every compute node from `buildComputeNodes()`, with its service, Nginx sites and firewall rules;
-2. legacy database role (only when `DB_MANAGE_VIA_SSH` and the legacy DB path is active);
-3. Fake Rails (only when enabled and configured);
-4. managed storage nodes from `storageTargets()`.
+### 3.2 Placement
 
-A compute node is built from the node array when present, otherwise from the legacy single-host fields. A single-node tier keeps the base service name (`pg-core-back`, `pg-admin-back`, `pg-merchant-back`, `pg-checkout-back`, `pg-fake-rails-back`). A multi-node tier appends `-<slug(nodeId)>` to every node, including the first, so two instances can never share a PM2 name. A node's `servicePort` becomes the service port.
+`Builder::placement(base, role, replicas)`:
 
-### 3.2 SSH endpoint grouping
+- collects every host carrying `role`;
+- if none, warns `NO_HOST_FOR_ROLE`, then falls back to the first core host (or the first host) and plans the service there (or `unassigned` when the document has no hosts);
+- one host → the base name (`pg-core-back`);
+- more than one host → every node is suffixed, including the first (`pg-core-back-core-1`, `pg-core-back-core-2`), so no two tiers share a name;
+- one host with `replicas > 1` → numbered names (`pg-core-back-1`, `pg-core-back-2`) on the same host.
 
-The grouping key is `sshHost:sshPort` only. Hostnames, private IPs and role names do not participate. For every target:
+The Sandbox core is always the single name `pg-core-sandbox`. Its host is `[sandbox].host` when it names a host (name, address or private IP), else the first core host, else the first host; an unknown `sandbox.host` adds a `NO_HOST_FOR_ROLE` warning.
 
-- a new host gets the target's service, Nginx sites, certs, firewall and `deployOrder`;
-- an existing host appends missing roles, unions certs, merges firewall rules, appends services by unique name, appends Nginx sites by unique site name, and takes the minimum role order.
+### 3.3 Services and names
 
-`ROLE_ORDER` places storage and legacy database first (1), core second (2), Fake Rails third (3), admin fourth (4), merchant fifth (5), checkout sixth (6). Hosts are sorted by `deployOrder` and then by key. This is the order used by `renderTopology` and by compute deployment through the explicit pipeline steps, not a generic host loop.
+| Service | Name | Unit | Default port |
+| :--- | :--- | :--- | ---: |
+| Live core | `pg-core-back` (or `pg-core-back-<host>`) | `core-rs` release unit | 4000 |
+| Sandbox core | `pg-core-sandbox` | `core-rs` release unit | 4005 |
+| Admin edge | `pg-admin-back` (suffixed when multi-node) | `admin-edge` | 4101 |
+| Merchant edge | `pg-merchant-back` (suffixed) | `merchant-edge` | 4102 |
+| Checkout edge | `pg-checkout-back` (suffixed) | `checkout-edge` | 4103 |
+| Fake Rails | `pg-fake-rails-back` (suffixed) | `fake-rails-rs` | 4104 |
+| PostgreSQL primary | `pg-postgres-primary` | `postgresql` | 5432 |
+| PostgreSQL replica | `pg-postgres-replica-<host>` | `postgresql` | 5432 |
+| PgBouncer | `pg-pgbouncer` (suffixed when several hosts) | `pgbouncer` | 6432 |
+| Redis | `pg-redis` (suffixed when several hosts) | `redis` | 6379 |
+| Audit / log DB | `pg-audit-db` / `pg-log-db` | `postgresql` | 5432 |
+| Object storage | `pg-object-storage-daemon` | `object-storage-daemon-rs` | 4095 |
+| Backup | `pg-backup-daemon` | `backup-daemon-rs` | 4090 |
+| Nginx sites | `<backend>-nginx` (`pg-admin-nginx`, `pg-merchant-nginx`, ...) | `nginx` | 8443 / 443 / 8444 |
+| Observability | `pg-prometheus`, `pg-alertmanager`, `pg-grafana`, `pg-node-exporter[-<host>]`, `pg-postgres-exporter` | their own units | 9090 / 9093 / 3000 / 9100 / 9187 |
 
-### 3.3 Service plans
+A service carries `host`, `impl` (`rs`; `ts` survives only in historical `both` documents), `port`, `systemd_unit`, `depends_on`, `replicas` and — for edge backends only — `upstreams`/`sandbox_upstreams` (the core pool URLs). `depends_on` is filtered to names that exist in the plan and sorted.
 
-`buildService()` combines the tier's `sourceDir` and `remoteDir` with the node's port and environment:
+Dependencies are deliberate, not inferred: Live core depends on PgBouncer (or PostgreSQL) and Redis; the Sandbox core additionally depends on Fake Rails and PgBouncer/PostgreSQL; edges depend on every core name; the backup daemon depends on PostgreSQL and the object-storage daemon.
 
-- core receives `coreEnv()`: database URL, mTLS server material, KMS key, Redis URL, storage environment, `STORAGE_SHARD_COUNT`, Fake Rails and seed flags;
-- edge roles receive `edgeEnv()`: core URL list, own client certificate paths, LAN CIDRs for admin, PG-live prefix for merchant, checkout front URL for checkout;
-- Fake Rails receives `fakeRailsEnv()`.
+### 3.4 Core pools and topology
 
-Edge environments are built from a base that deliberately excludes `DATABASE_URL`, `KMS_MASTER_KEY` and storage credentials. `NODE_ENV` is forced to `production`. Multi-node services also carry `envFileName`, `releaseSuffix` and `currentLink` so the pipeline can isolate them on disk.
+`Plan::core_pools` contains one `CorePool` per plane. Each pool splits members into `ts` and `rust` names and lists the health/upstream URLs in that order (TypeScript first when a historical `both` document still has one, then Rust). Edge backends receive the Live URLs as `upstreams` and the Sandbox URLs as `sandbox_upstreams`, which is what `pg-deploy-plan::nginx` renders into the `least_conn` upstream blocks.
 
-### 3.4 Nginx plans
+Hosts are sorted by `deploy_order` (storage first, core, Fake Rails, admin, merchant, checkout) and then by name. `PlannedHost` carries `roles`, the services placed on it, `private_ip` (falling back to `address`) and `public_ip`.
 
-`buildNginx()` always produces:
+### 3.5 Verification checks
 
-- `admin-lan` on `ADMIN_NGINX_LAN_PORT`, SSL by default, server name `ADMIN_DOMAIN`, static root from the admin release;
-- `merchant-public` on HTTP/HTTPS ports, with certbot/custom/self-signed mode;
-- `checkout-public` on HTTP/HTTPS ports, with certbot/custom/self-signed mode;
-- optional `merchant-lan` when `MERCHANT_LAN_PORT > 0`;
-- optional `checkout-lan` when `CHECKOUT_LAN_PORT > 0`;
-- optional `fake-rails` when enabled.
+`Plan::verification()` returns one check per planned service (`pg-deploy-plan::verify`):
 
-Nginx plans are filtered per role and attached to the matching compute host(s). The public merchant/checkout vhosts use the configured domains; the LAN vhosts use the node private IP or `_`. The admin vhost is not attached to a non-admin host. Every site carries an `upstreamName` and all local/remote node addresses; the renderer emits a `least_conn` upstream with `max_fails=2 fail_timeout=3s`. Upstream names are unique per site: `pg_admin_backend`, `pg_merchant_public_backend`, `pg_merchant_lan_backend`, `pg_checkout_public_backend`, `pg_checkout_lan_backend` and `pg_fake_rails_backend`. Nginx requires names to be unique across the whole `http` context, so public and LAN vhosts cannot share one.
+| Check kind | Used for | Probe |
+| :--- | :--- | :--- |
+| `mtls-health` | core, backup daemon, object storage | `GET https://<private_ip>:<port>/health` with a client certificate. |
+| `http-health` | edge backends, Fake Rails backend and tester vhost | `GET http://<private_ip>:<port>/health`. |
+| `https-health` | admin/merchant/checkout Nginx vhosts | `GET https://<public_ip or private_ip>:<port>/health`. |
+| `tcp-connect` | PostgreSQL, PgBouncer, Redis, exporters | TCP connect to `<private_ip>:<port>`. |
 
-### 3.5 Certificate bundles
+The list is the deploy engine's health contract (see `deploy.health`); it is data, not execution.
 
-`buildCertBundles(role, config)` determines the display bundle for a host role:
+### 3.6 Release diff and handoff
 
-- core: `core-server`, plus all four storage client bundle names when any storage feature is enabled;
-- admin/merchant/checkout: their own client bundle;
-- Fake Rails: `fake-rails-server`;
-- backup: `backup-server` and `pg-client`;
-- PostgreSQL roles: `pg-client`;
-- Redis: `redis-client`;
-- audit: `audit-db-client`;
-- log: `log-db-client`.
+A release embeds `deploy-plan.json` (schema 1) next to `manifest.json`. `pgctl deploy` loads the previous release's sidecar, compares the two plans and the binary hashes (`diff::plan_diff_with_artifacts`) and classifies every service into `Handoff` (stateless Rust service that can start `@next` beside the current one), `Restart`, `Reload` or `Nothing`. `pg-deploy-plan::systemd::supports_handoff` excludes the stateful daemons (Fake Rails SQLite, backup, object storage), which take a plain restart.
 
-`coreEnv()` spreads `backupCoreEnv(config)` right after `storageEnv(config)`: whenever `BACKUP_ENABLED` core receives `BACKUP_DAEMON_URL` (https unless `BACKUP_ALLOW_INSECURE_HTTP`), the CA/client cert/key paths and `BACKUP_DAEMON_TIMEOUT_MS`, independent of `pgStorageConfigured()` (before this, a `DB_*` deployment got `503 BACKUP_DAEMON_NOT_CONFIGURED` because `storageEnv` returned early). The backup host's firewall rule for `BACKUP_DAEMON_PORT` also admits the PostgreSQL primary and dedicated audit IPs so their `archive_command` can reach the WAL ingest route.
+`systemd::binary_for` maps a planned service to its release binary (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`, `fake-rails-rs`, `backup-daemon-rs`, `object-storage-daemon-rs`); `pgctl` and `wal-fetch` ship in the same archive but are not service units. Provisioner-managed services (PostgreSQL, PgBouncer, Redis, Nginx, Prometheus/Alertmanager/Grafana/exporters) have no release binary; `is_provisioner_managed` keeps them out of the release archive's `bin/` and out of `pgctl deploy --execute`.
 
-Display bundles are not the same as actual distribution. `certFilesForHost()` in `deploy/lib/pkiManager.ts` filters the generated storage clients by what actually exists and adds `backup-client` for the backup role. The cert bundle display can therefore list a storage client name that was not generated when that storage feature is disabled; the actual upload loop is driven by `certFilesForHost`.
+### 3.7 Ports and collisions
 
-A host that runs several roles receives the union of their bundles. A co-located edge host receives the client certificates for every edge role on that host, in each service's `shared/certs` directory, because `deployService()` calls `certFilesForHost(pki, host.roles)`.
+The planner trusts validation for collisions and only resolves a configured `service_port` per host. The validation rules that matter to the plan are:
 
-### 3.6 Firewall plans
+- compute roles on one host may not claim the same listener;
+- a storage listener may not collide with a compute listener;
+- PostgreSQL family roles (`pg-primary`, `pg-replica`, `audit-db`, `log-db`) may share 5432 on one host;
+- merchant and checkout may share 80/443 because Nginx routes by `server_name`;
+- core, edge and Fake Rails backend ports differ.
 
-`buildComputeFirewall()` and `buildStorageFirewall()` produce abstract `FirewallRulePlan` entries (`port`, `proto: "tcp"`, optional source CIDRs, comment). They do not execute `ufw`. The host planner unions them; `deploy/lib/firewallConfigurator.ts` converts them to commands.
-
-The union (`mergeFirewall()`):
-
-- adds a new rule when the port/proto pair is absent;
-- if either existing or new rule is unrestricted, deletes `fromCidrs` so the broader rule wins;
-- otherwise unions CIDR lists and concatenates comments.
-
-See `deploy.firewall` for the role matrix and command semantics.
-
-### 3.7 Storage plan
-
-`buildStoragePlan()` parses:
-
-- exactly one `PG_PRIMARY_NODE`;
-- zero or more `PG_REPLICA_NODES`;
-- PgBouncer clones on the primary and every replica when `PGBOUNCER_ENABLED`;
-- every `REDIS_NODES` entry;
-- one audit node, one log node and one backup node.
-
-It returns both a nested `postgres` view and flat role keys. `storage.nodes` is the concatenation of primary, replicas, PgBouncer clones, Redis, audit, log and backup. PgBouncer clones reuse the underlying node id and private IP with `role: "pgbouncer"`; they are not distinct machines.
-
-`storageTargets()` only creates host targets for enabled management flags:
-
-- PostgreSQL primary/replicas/PgBouncer: `PG_MANAGE_VIA_SSH`;
-- Redis: `REDIS_MANAGE_VIA_SSH`;
-- audit/log: their `*_MANAGE_VIA_SSH`;
-- backup: `BACKUP_ENABLED`.
-
-A configured but unmanaged storage node still appears in `plan.storage` and in the rendered map, but is not bootstrapped, firewalled or provisioned by this run.
-
-### 3.8 Port collisions and validation boundary
-
-The planner relies on `validateDeployConfig()` for collision checks. It does not re-check them. The validation rules relevant to the plan are:
-
-- compute roles on the same SSH endpoint may not claim the same service port;
-- a storage listener may not collide with a compute listener on the same endpoint;
-- storage roles on the same endpoint may share a port only inside the PostgreSQL family (`pg-primary`, `pg-replica`, `audit-db`, `log-db`); PgBouncer, Redis and backup are separate families;
-- PostgreSQL primary/replica private IPs are unique;
-- node ids are unique across all lists;
-- merchant/checkout/admin LAN and public ports are distinct;
-- the two public domains differ;
-- core and edge backend ports differ.
-
-If `planHosts()` is called with a hand-built `DeployConfig` that bypassed validation, it can emit a plan with collisions; the pipeline normally calls `loadDeployConfig()` first.
-
-### 3.9 Topology rendering
-
-`renderTopology(plan)` prints:
-
-```text
-Topology: <single-host|split|distributed> (N host(s))
-
-  user@sshHost:sshPort  [role, role]
-    - pm2 <service> :<port>  (<sourceDir> -> <remoteDir>)
-    - nginx <site> :<port>  <serverName>
-    - certs <bundle,...>
-    - ufw <port><=<cidr|cidr> ...
-  storage <role>: <nodeId>@<privateIp>:<port>
-```
-
-It is printed in step 1 before any remote command. In `--dry-run` it is the fastest way to verify grouping and node arrays.
-
-### 3.10 Role assignment map
-
-`plan.roles` maps each compute role to the first host that carries it. It is informational; deployment iterates `plan.nodes` and `HostPlan.services`, not `roles`. Storage roles are not included in `roles`.
+Calling `plan()` directly with a hand-built config that skipped validation can produce collisions; every normal entry point parses and validates first.
 
 ## 4. Contracts and invariants
 
-- A host key is `sshHost:sshPort`; roles sharing it are one machine and must share SSH user/key/sudo.
-- Every compute node gets a distinct service name; duplicate node ids are rejected before planning.
-- A host's firewall is the union of its roles' rules; an unrestricted rule widens the result.
-- Nginx sites are unique by site name per host.
-- Certificates are the union of role bundles for display and the least-privilege set from `certFilesForHost()` for upload.
-- Storage plan structure is stable even when management is disabled.
-- `plan.topology` depends on unique host count only.
-- Edge service env never contains database or KMS material.
-- The planner does not mutate the config and does not touch the network.
+- Service names are stable and encode the role, plus the host when a tier has several nodes. The name is the unit base and the deployment identity.
+- Every host appears once; services are attached to the host that carries their role.
+- A host's service list is derived from the plan, never hand-written.
+- Edge backends receive exactly the core pool URLs of their plane; a missing core degrades to an empty list with a warning.
+- Storage services are planned even when they are not managed, so the operator sees the intended topology; `pgctl provision` then decides what to touch.
+- The planner does not mutate the config, touch the network or read a secret.
+- `depends_on` only names services present in the plan.
+- The plan is deterministic: identical input produces byte-identical JSON, which the release archive and the diff rely on.
 
 ## 5. Data / API / config / deployment surface
 
 ### Types
 
-- `SshTarget`: host, port, user, key path, sudo password.
-- `ServicePlan`: name, role, source/remote dir, port, env, optional node id/private IP.
-- `NginxPlan`: site, role, template, listen/http/https ports, SSL flag/mode, server name, cert/key paths, static root.
-- `FirewallRulePlan`: port, TCP, optional source CIDRs, comment.
-- `NodePlan`: node id, role, SSH target, host, private IP, service port, service name, host key.
-- `StorageNodePlan`: storage role, node id, SSH fields, private IP, service port.
-- `HostPlan`: key, display name, SSH target, roles, services, Nginx sites, certs, firewall, keep releases, deploy order.
-- `DeployPlan`: topology, hosts, role map, database view, compute node arrays, storage plan, replicas, backup plan.
+- `Plan { hosts, services, core_pools, warnings }`.
+- `PlannedHost { name, address, ssh_port, ssh_user, private_ip, public_ip, roles, services, deploy_order }`.
+- `PlannedService { name, host, impl, port, systemd_unit, depends_on, replicas, upstreams, sandbox_upstreams }`.
+- `CorePool { plane, ts, rust, urls }`.
+- `PlanWarning { code, path, message, severity }`.
+- `VerificationCheck { name, service, host, kind, url, address }`.
 
-### Inputs
+### Commands
 
-All keys are from `deploy.env` (see `deploy.topology`). The planner reads the validated `DeployConfig` only.
+- `pgctl plan --file pgctl.toml [--json]`: print the plan.
+- `pgctl release build --out <dir> --file pgctl.toml`: embed `rendered/plan.json`, `deploy-plan.json`, `route-table.json` and `workers.json` in the archive.
+- `pgctl route-table` / `pgctl workers handover`: render the edge route table and the worker ownership document from the plan.
+- `pgctl deploy --archive <archive> --file pgctl.toml`: diff against the previous release and plan the handoff.
 
 ## 6. Operational usage
 
 ```bash
-./deploy/deploy.sh --dry-run
+pgctl plan --file pgctl.toml | head -80
+pgctl plan --file pgctl.toml --json > plan.json
+pgctl release build --out /tmp/release --bin-dir target/release --file pgctl.toml
 ```
 
-Inspect the printed map:
+Inspect the printed plan for:
 
-- each SSH endpoint appears once;
-- each expected PM2 service appears with the intended port;
-- Nginx sites appear on the intended host;
-- the cert list matches the role;
-- the UFW line shows the intended sources;
-- storage lines show the intended roles and private IPs.
-
-Use `--only` and `--nodes` to limit a later real run, but note that the plan is still built for the whole configuration.
+- one row per host, with the roles you intended;
+- a suffixed service name on every multi-node tier;
+- Nginx sites on the same host as their backend;
+- storage names on the hosts that carry their role;
+- `core_pools` containing exactly the Live/Sandbox URLs the edges will use.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- SSH endpoint grouping and role union.
-- Per-node service names and ports.
-- Nginx, certificate and firewall unioning.
-- Storage plan for primary/replicas/PgBouncer/Redis/audit/log/backup.
-- Topology classification and human-readable rendering.
-- Legacy database and Fake Rails targets.
-- SSH credential conflict detection.
+- Host grouping and per-node service names.
+- Storage, core (Live and Sandbox), edges, Fake Rails, object storage, backup and observability placement.
+- Core pools with Live/Sandbox upstreams for edges.
+- Plan-based verification checks.
+- Release diff and handoff classification.
+- Deterministic JSON output.
 
 ### Partial
 
-- Storage nodes are displayed even when not managed.
-- Certificate display bundles can name storage certs that were not generated.
-- The plan has no stable JSON schema or machine-readable output.
+- Services are planned as one instance; several replicas require several `[[hosts]]` rows.
+- The plan does not carry service environment values (only the local supervisor renders `config.env`).
+- `remote_dir` is not used by the release layout.
 
 ### Missing / deferred
 
-- Per-node SSH credentials.
-- Independent storage node arrays for multiple audit/log/backup nodes (one each).
-- Automatic detection of a port collision at plan time if validation was bypassed.
-- A plan diff against the previous run.
+- Per-role SSH credentials on one host.
+- Several audit/log/backup nodes (one each).
+- A plan diff against a live fleet (the diff is release-to-release).
+- Canary or weighted routing between pools.
 
-### Known bugs / risks
+### Known risks
 
-- PgBouncer clones duplicate storage node ids/IPs in `storage.nodes`; consumers that assume uniqueness by node id can be confused.
-- A host with several roles gets the union of their client certificates; the service-level least privilege is host-level, not process-level.
-- `renderTopology` does not mark unmanaged storage as unmanaged.
-- If a role is configured but its management flag is off, the host may not exist in `plan.hosts` while its storage entry appears in the map.
+- A role with no host is placed on the first core host with an error-level warning; a partial deploy may therefore run a service on an unintended machine unless the warning is treated as blocking.
+- A historical document with `impl = "both"` still plans a TypeScript service on 4000 beside the Rust one on 4010, even though no TypeScript runtime is shipped.
+- A service on `unassigned` is omitted from verification, so `--skip-verify` is not needed to plan an incomplete document, but the deploy cannot verify it either.
 
 ## 8. Verification and tests
 
 ```bash
-cd deploy && bun run typecheck && bun test test/hostPlanner.test.ts test/hostPlannerScale.test.ts test/configScale.test.ts test/exhaustive-deploy-matrix.test.ts
+cd backend-rs
+cargo test -p pg-deploy-plan
+cargo test -p pgctl --lib
 ```
 
-The suites cover five-host, two-host and single-host scenarios; firewall source sets; edge env isolation; multi-IP core SAN planning; node arrays; Fake Rails; and topology rendering. They do not require remote hosts.
+The plan crate's tests cover single-host, split and multi-host placements, multi-node naming, per-host ports, Sandbox placement, dependencies, core pools, verification checks, observability and determinism. `diff.rs` covers the handoff classification; `systemd.rs` covers unit rendering and handoff eligibility.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` sections 1-2.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.
-- `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall union intent.
+- `design/14-rust-port/07_deploy_engine_v2.md` (plan, diff, handoff).
 
 ### Code paths
 
-- `deploy/lib/hostPlanner.ts`: all planning, grouping and rendering.
-- `deploy/lib/configSchema.ts`: input schema and validation.
-- `deploy/deploy.ts`: plan consumption and deployment units.
-- `deploy/lib/firewallConfigurator.ts`: rule-to-command conversion.
-- `deploy/lib/pkiManager.ts`: actual least-privilege certificate distribution.
+- `backend-rs/crates/pg-deploy-plan/src/plan.rs`: placement, naming, pools.
+- `backend-rs/crates/pg-deploy-plan/src/verify.rs`: health checks.
+- `backend-rs/crates/pg-deploy-plan/src/diff.rs`: release diff and restart/handoff plan.
+- `backend-rs/crates/pg-deploy-plan/src/systemd.rs`: service binary, unit, handoff support.
+- `backend-rs/bins/pgctl/src/commands.rs` and `commands_release.rs`: CLI consumption.
 
 ### Generated appendices
 
@@ -292,22 +233,5 @@ The suites cover five-host, two-host and single-host scenarios; firewall source 
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## 11. Multi-instance isolation (2026-11-03)
-
-- A multi-node tier names every PM2 process with the node id (`pg-core-back-core-1`, `pg-core-back-core-2`); a single-node tier keeps the historical unsuffixed name.
-- Every service carries `envFileName`, `releaseSuffix` and `currentLink`. The pipeline writes `shared/.env.<nodeId>`, `releases/<nodeId>/<timestamp>` and `current-<nodeId>`.
-- `NginxPlan` carries `upstreamName` and `upstreamServers`. The renderer emits `upstream` blocks with `least_conn` and `max_fails=2 fail_timeout=3s` over all local and remote nodes.
-- Edge backends bind the node private IP instead of loopback. The planner adds a LAN-scoped firewall rule for each edge backend port so a remote Nginx upstream can reach it.
-- Replica read URLs use the replica's own PostgreSQL port, not a single PgBouncer port that would point a co-located replica back at the primary.
-
-## 12. Unique Nginx upstream names (2026-11-04)
-
-- Merchant and checkout each render both a public and a LAN vhost. Both previously used `pg_<role>_backend`, so `nginx -t` failed with `duplicate upstream`.
-- `upstreamFor()` now accepts a site suffix; public and LAN sites render distinct upstreams while still targeting the same backend node pool.
-- Admin remains `pg_admin_backend` because it has a single vhost; Fake Rails remains `pg_fake_rails_backend`.
-
-## Security hardening (2026-11-05)
-
-The planner's config validation now rejects weak secrets and restricts charsets for hosts, users, remote dirs and paths (see `deploy.topology`). `DEPLOY_ENV` defaults to `production`. Runtime services are still forced to `NODE_ENV=production`. Edge `TRUSTED_PROXY_CIDRS` is written as `127.0.0.1/32,::1/128`.
+- 2026-11-03: initial canonical part.
+- 2026-12-02: rewritten for the Rust planner (`pg-deploy-plan::plan`); PM2 and TS service names are historical only.

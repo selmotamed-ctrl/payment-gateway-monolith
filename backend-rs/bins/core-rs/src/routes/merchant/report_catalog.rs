@@ -1468,17 +1468,40 @@ fn report_entry(
     })
 }
 
-/// `GET /internal/merchant/report-engine/catalog`.
+/// `GET /internal/merchant/report-engine/catalog` (session) and external `/reports/catalog`.
 pub fn catalog<'a>(
     state: &'a AppState,
     request: &'a HttpRequest,
     principal: Option<&'a Principal>,
+    payload: ntex::web::types::Payload,
+) -> HandlerFuture<'a> {
+    catalog_impl(state, request, principal, payload, false)
+}
+
+pub(crate) fn catalog_for_principal<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
+    payload: ntex::web::types::Payload,
+) -> HandlerFuture<'a> {
+    catalog_impl(state, request, principal, payload, true)
+}
+
+fn catalog_impl<'a>(
+    state: &'a AppState,
+    request: &'a HttpRequest,
+    principal: Option<&'a Principal>,
     _payload: ntex::web::types::Payload,
+    allow_api_token: bool,
 ) -> HandlerFuture<'a> {
     Box::pin(async move {
         let result = (|| {
-            let (principal, merchant_id) = require_merchant_session(principal)?;
-            assert_merchant_authority(principal, &["report_engine:run"])?;
+            let (principal, merchant_id) = if allow_api_token {
+                super::require_merchant_principal(principal)?
+            } else {
+                require_merchant_session(principal)?
+            };
+            assert_merchant_authority(principal, &["report_engine:run", "report:read"])?;
             Ok((principal, merchant_id))
         })();
         let (principal, merchant_id) = match result {

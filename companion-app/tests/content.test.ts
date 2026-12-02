@@ -15,17 +15,17 @@ describe("companion content bundle", () => {
     test("contains the complete guide and learner academy", () => {
         expect(bundle.schema).toBe(1);
         expect(bundle.meta.contentHash).toMatch(/^[0-9a-f]{64}$/);
-        expect(bundle.guide.books).toHaveLength(14);
-        expect(bundle.guide.articles).toHaveLength(137);
-        expect(bundle.guide.glossary).toHaveLength(154);
-        expect(bundle.guide.cards).toHaveLength(25);
-        expect(bundle.guide.playbook).toHaveLength(32);
+        expect(bundle.guide.books).toHaveLength(15);
+        expect(bundle.guide.articles).toHaveLength(147);
+        expect(bundle.guide.glossary).toHaveLength(166);
+        expect(bundle.guide.cards).toHaveLength(27);
+        expect(bundle.guide.playbook).toHaveLength(36);
         expect(bundle.guide.edgeCases).toHaveLength(140);
         expect(bundle.academy.tracks).toHaveLength(8);
-        expect(bundle.academy.modules).toHaveLength(11);
-        expect(bundle.academy.lessons).toHaveLength(51);
-        expect(bundle.academy.labs).toHaveLength(16);
-        expect(bundle.academy.checks).toHaveLength(102);
+        expect(bundle.academy.modules).toHaveLength(12);
+        expect(bundle.academy.lessons).toHaveLength(58);
+        expect(bundle.academy.labs).toHaveLength(18);
+        expect(bundle.academy.checks).toHaveLength(116);
     });
 
     test("all cross-document links resolve", () => {

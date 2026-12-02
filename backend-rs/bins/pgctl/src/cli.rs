@@ -1,18 +1,19 @@
 //! Command line surface (`clap` 4).
 //!
-//! Port of the CLI of `deploy/deploy.ts` (flags) and chapter 7 §3 (command names). Only the D0
-//! subset is implemented; every other documented command parses and exits with the precondition
-//! code (3) instead of pretending to work.
+//! Chapter 7 §3 command names (the retired `deploy/deploy.ts` flags were folded in). Commands
+//! that need an environment the host cannot provide exit with the precondition code (3).
 //!
 //! ```text
 //! pgctl version
 //! pgctl config validate --file pgctl.toml
-//! pgctl config import --env-file deploy/deploy.env --out pgctl.toml
+//! pgctl config import --env-file legacy-deploy.env --out pgctl.toml   # one-off migration
 //! pgctl config schema
 //! pgctl plan --file pgctl.toml [--json]
 //! pgctl provision plan --file pgctl.toml --target postgres [--mode fresh|update]
 //! pgctl db switchover|failover --file pgctl.toml --candidate <name> [--execute]
 //! pgctl release build|sign|verify
+//! pgctl deploy --config pgctl.toml --archive <archive> [--execute]
+//! pgctl sandbox sync [--execute]
 //! pgctl pki dev
 //! pgctl local up|smoke
 //! pgctl lab …
@@ -32,7 +33,7 @@ use crate::commands_cutover::CutoverCommand;
 #[command(
     name = "pgctl",
     version,
-    about = "Declarative deploy engine for the payment gateway (Rust port, D0-D5 plans)",
+    about = "Declarative deploy engine for the payment gateway (Rust/ntex workspace)",
     long_about = None,
     propagate_version = true
 )]
@@ -88,7 +89,8 @@ pub enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
-    /// Record a release locally and print the switch steps (no remote changes).
+    /// Record a release locally and print the switch steps (local systemd handoff only with
+    /// `--execute`).
     Deploy(DeployArgs),
     /// Switch back to a previous release from the local state.
     Rollback(RollbackArgs),
@@ -140,7 +142,8 @@ pub enum Command {
         #[command(subcommand)]
         command: LabCommand,
     },
-    /// D6 cutover: plan, preflight, status, apply and rollback (TS ↔ Rust).
+    /// Historical TypeScript→Rust cutover. `apply`/`rollback` are retired and refused; `plan`,
+    /// `preflight` and `status` remain read-only.
     Cutover {
         /// `pgctl cutover <command>`.
         #[command(subcommand)]
@@ -158,6 +161,12 @@ pub enum Command {
         #[command(subcommand)]
         command: SandboxCommand,
     },
+    /// Operational maintenance commands.
+    Ops {
+        /// `pgctl ops <command>`.
+        #[command(subcommand)]
+        command: OpsCommand,
+    },
 }
 
 /// `pgctl config …`.
@@ -166,7 +175,7 @@ pub enum ConfigCommand {
     /// Validate a document and print every finding (`check` is an alias).
     #[command(alias = "check")]
     Validate(ValidateArgs),
-    /// Convert a `deploy/deploy.env` file into `pgctl.toml`.
+    /// Convert a legacy `deploy.env` file into `pgctl.toml`.
     Import(ImportArgs),
     /// Print the JSON Schema.
     Schema,
@@ -501,6 +510,14 @@ pub struct DeployArgs {
     /// Print the steps without recording the release.
     #[arg(long)]
     pub dry_run: bool,
+    /// Execute local systemd unit installation/reload on this host (or `PGCTL_DEPLOY_EXECUTE=1`).
+    #[arg(long)]
+    pub execute: bool,
+    /// `pgctl.toml` describing the desired services when no `deploy-plan.json` sits next to the
+    /// manifest. The global `pgctl --config <PATH>` (also accepted after `deploy`, e.g.
+    /// `pgctl deploy --config pgctl.toml --archive ...`) is the fallback.
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
 }
 
 /// `pgctl rollback`.
@@ -899,7 +916,7 @@ pub enum StressCommand {
         /// Allow the destructive scenarios (fresh database/restore).
         #[arg(long)]
         destructive: bool,
-        /// `deploy.env`-style document (default: `<repo>/deploy/deploy.env`).
+        /// `deploy.env`-style document (default: `<repo>/stress.env`).
         #[arg(long, value_name = "PATH")]
         env: Option<PathBuf>,
         /// Output directory for the redacted report.
@@ -928,7 +945,10 @@ pub enum StressCommand {
 /// `pgctl sandbox …`.
 #[derive(Debug, Subcommand)]
 pub enum SandboxCommand {
-    /// Plan or execute reference-data sync from LIVE to SANDBOX (strictly excluding PII/ledger).
+    /// Upsert reference data from LIVE into SANDBOX. The default is a dry-run plan; `--execute`
+    /// copies the allowlisted tables with `INSERT … ON CONFLICT DO UPDATE` (never `TRUNCATE`),
+    /// writes a `sandbox_sync_audits` row and bumps `system_execution_plane.live_sync_revision`.
+    /// The command refuses PII/ledger tables and a target that is not stamped `SANDBOX`.
     Sync {
         /// Optional comma-separated list of tables to include (defaults to full safe catalog).
         #[arg(long, value_delimiter = ',')]
@@ -936,7 +956,34 @@ pub enum SandboxCommand {
         /// Execute the sync instead of dry-run planning.
         #[arg(long)]
         execute: bool,
+        /// Source LIVE PostgreSQL URL (defaults to LIVE_DATABASE_URL or DATABASE_URL when
+        /// `--execute` is set; required for a real sync).
+        #[arg(long, value_name = "URL")]
+        live_url: Option<String>,
+        /// Target SANDBOX PostgreSQL URL (defaults to SANDBOX_DATABASE_URL when `--execute` is
+        /// set; required for a real sync).
+        #[arg(long, value_name = "URL")]
+        sandbox_url: Option<String>,
     },
+}
+
+/// `pgctl ops …`.
+#[derive(Debug, Subcommand)]
+pub enum OpsCommand {
+    /// Rewrap stored Vault ciphertext to the active key versions (batched `VaultV2::rewrap_batch`).
+    #[command(name = "vault-rewrap")]
+    VaultRewrap(VaultRewrapArgs),
+}
+
+/// `pgctl ops vault-rewrap`.
+#[derive(Debug, Args)]
+pub struct VaultRewrapArgs {
+    /// Actually rewrite rows (default: print the plan and the exact call to run).
+    #[arg(long)]
+    pub execute: bool,
+    /// Batch size for the rewrap loop (default 500).
+    #[arg(long, default_value_t = 500)]
+    pub batch_size: u32,
 }
 
 #[cfg(test)]
@@ -1120,6 +1167,15 @@ mod tests {
                 "--tables",
                 "currencies,feature_flags",
                 "--execute",
+            ],
+            &["pgctl", "ops", "vault-rewrap"],
+            &[
+                "pgctl",
+                "ops",
+                "vault-rewrap",
+                "--execute",
+                "--batch-size",
+                "100",
             ],
         ];
         for args in cases {

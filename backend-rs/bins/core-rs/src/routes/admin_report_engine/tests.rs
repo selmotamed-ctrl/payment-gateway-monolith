@@ -791,7 +791,7 @@ async fn merchant_reports_and_executions_are_paginated_and_scoped() {
             supported_locales, default_locale, spec_json, spec_sha256, verification_report_json,
             engine_version, spec_schema_version, authoring_transcript_version, published_at,
             created_by_user_id, updated_at)
-         VALUES ($1, $2, $3, 1, 'PAYMENTS', 'PUBLISHED'::\"ReportSpecStatus\", true,
+         VALUES ($1, $2, $3, 1, 'PAYMENTS', 'PUBLISHED'::\"ReportSpecStatus\", false,
                  ARRAY['en'], 'en', $4, repeat('d', 64), '{\"valid\":true}'::jsonb,
                  '1.0.0', '1.0', '1.1', now(), $5, now())",
     )

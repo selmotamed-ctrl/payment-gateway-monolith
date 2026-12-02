@@ -5,7 +5,7 @@
 
 **Subtitle:** The employee-grade, zero-assumption, searchable reference for the whole Payment Gateway Platform — rebuilt from the ground up to replace the current `admin-front` `/guide`.
 
-**Target repository:** `selmotamed-ctrl/payment-gateway-monolith` (primary work in `admin-front`, small supporting changes in `admin-back` and `core-back`, tests in `tests/`).
+**Target repository:** `selmotamed-ctrl/payment-gateway-monolith` (primary work in `admin-front`, small supporting changes in the Rust `backend-rs` workspace — `admin-edge` and `core-rs` — tests in `tests/`).
 **Companion file:** `design/07-guides-and-academy/academy_system_design_and_content.md` (the Employee Academy). The Academy and this Guide share one progress record (defined in the Academy file, §A-3). **Implement Academy phase A-1 before Guide phase G-4.**
 **Supersedes:** `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` §9, §10 and §11 for the Admin Guide only. The Merchant Guide (`merchant-front`) and the Checkout Help Center (`checkout-front`) are **out of scope** and must not be touched by this work.
 
@@ -17,7 +17,7 @@
 - **PART I — PRODUCT DESIGN:** purpose, audience, principles, scope, information architecture
 - **PART II — TECHNICAL SPECIFICATION:** content format, extraction, data types, components, widgets with test vectors, contextual help, safeguard cards, search, progress, i18n, tests, phased task list
 - **PART III — THE CONTENT** (this is the product; it is copied verbatim into the app)
-  - III-A Books 0–13 (articles)
+  - III-A Books 0–14 (articles)
   - III-B Glossary
   - III-C Safeguard Cards
   - III-D Situation Playbook
@@ -38,7 +38,7 @@ You are implementing a safety-critical training and reference system for people 
 5. **Verification procedure for content mismatches.** When implementing, you must open each screen file named in the *Screen-to-Article map* (§III-F.3) and compare the bold UI labels in the linked articles with the strings in the source. For each mismatch: (a) change **only the label text** inside the design file's article, (b) append a line to `design/07-guides-and-academy/guide_content_fixes.md` (`articleId | old label | new label | file:line`), (c) never change any explanation. If a statement of *behaviour* (not label) looks wrong, do **not** edit it: append it to `design/07-guides-and-academy/guide_content_questions.md` and continue. Never block on a content question.
 6. **Counts must match.** After extraction the generated metadata must equal the numbers in §II-2.5 (EXPECTED COUNTS). The content test fails the build otherwise.
 7. **Source-of-truth numbers from code (already verified against the repository):** the database enum `AttemptStatus` has **14** values; `GlAccountType` has **11** values (it includes `GATEWAY_FEE_EXPENSE`); the Add-a-Gateway wizard in code has **8** steps named *Identity & Basics, Environments & Auth, Customer Catalog, Crypto Profiles, Flow Builder, Client Action & Channels, Status Rules & Costs, Simulator & Approval*. Older design documents say "13 states" and "10 GL types": the guide uses the code numbers (14 and 11). Do not "fix" the content back to 13 or 10.
-8. **Do not touch** `merchant-front`, `checkout-front`, `merchant-back`, `checkout-back`, or any ledger/engine code. Backend changes are limited to those listed in §II-9.
+8. **Do not touch** `merchant-front`, `checkout-front`, the `merchant-edge` / `checkout-edge` services, or any ledger/engine code. Backend changes are limited to those listed in §II-9.
 9. **Definition of Done for every phase:** `bun run type-check` and `bun run build` in `admin-front` pass; `bun run test:unit` and the named Playwright specs in `tests/` pass; no new `console.error` in the e2e run; the phase checklist in §II-12 is ticked in this file (`[ ]` → `[x]`) **only after** the verification command succeeded.
 10. **Keep the project conventions:** Vue 3 TSX with `dc()` from `kt-dc`; Vuetify 3; `unplugin-vue-components` before `vueJsx()`; Vue I18n/Vuetify locale with Arabic RTL default; `@/` alias; no new global CSS that scales or transforms `#app`.
 11. **New dependencies allowed (and only these):** `markdown-it` and `minisearch` in `admin-front`. Nothing else.
@@ -104,7 +104,7 @@ All seven admin roles can open every article. Roles only change **recommendation
 (global)  "?" in PageHeader Contextual drawer for the current screen
 ```
 
-Book list (IDs are fixed): **0** Start Here · **1** Foundations from Zero · **2** The Platform Map · **3** Working in the Back Office · **4** Governance: Four Eyes · **5** Merchants · **6** Gateways, Rails & the Engine · **7** Payments in Operation · **8** Money & the Ledger · **9** Risk, AML & Compliance · **10** When Things Go Wrong · **11** Security for Everyone · **12** Deployment & Hosting · **13** Reference.
+Book list (IDs are fixed): **0** Start Here · **1** Foundations from Zero · **2** The Platform Map · **3** Working in the Back Office · **4** Governance: Four Eyes · **5** Merchants · **6** Gateways, Rails & the Engine · **7** Payments in Operation · **8** Money & the Ledger · **9** Risk, AML & Compliance · **10** When Things Go Wrong · **11** Security for Everyone · **12** Deployment & Hosting · **13** Reference · **14** Evolution: Configuration, Flags & Runtime.
 
 ---
 
@@ -181,7 +181,8 @@ Run with `bun run content:guide`. Steps:
 4. Validate cross-references: every `related`, `[[a:]]`, `[[c:]]`, `[[s:]]`, `[[g:]]`, `articles=`, `article=`, path entry and context-map id must exist.
 5. Emit into `src/content/guide/generated/`: `books.json`, `articles.en.json` (array of `{id, book, order, title, roles, minutes, ui, related, body, headings[], plainText}`), `glossary.en.json`, `cards.en.json` (with parsed `checklist: string[]` from lines beginning `- [ ] `), `playbook.en.json`, `paths.json`, `faq.en.json`, `data.json` (`{ [id]: parsedJson }`), `context-map.json`, `meta.json` (`{contentVersion, generatedAt, counts, sourceSha256}`). `contentVersion` is the value of the `<!-- CONTENT_VERSION: x.y.z -->` marker (initially `1.0.0`).
 6. Also generate `error-codes.en.json` from article `b13-01`: for every table row whose first cell is a single backticked token, emit `{code, where, meaning, action}` (the four cells, markdown stripped). Then generate `edge-cases.en.json` by parsing the 140-row tables of Section 13 of the repository file matched by glob `design/payment-gateway-refined-design-v4*.md` (the file in the repo is named `payment-gateway-refined-design-v4.1.md`). Row format: `| **N** | scenario | resolution | severity |`; group headings are `### **Group X: Name (Cases a–b)**`. Strip markdown bold and backslash escapes (`\_`, `\#`, `\\+`, `\\-`). Output `{n, group, groupName, scenario, resolution, severity}`; must yield exactly **140** rows or exit 1.
-7. Generated files are **committed**. A unit test (§II-10) re-runs the extractor in a temp dir and asserts byte equality with the committed output, so a design edit without regeneration fails CI.
+7. **Arabic article overlays.** Read every `admin-front/src/content/guide/ar/<articleId>.md` (sorted by file name; override the folder with `GUIDE_AR_OVERLAY_DIR`). Each file starts with a `---` frontmatter block holding `title: <Arabic title>`, followed by the Arabic Markdown body. An overlay whose file name is not an English article id, a missing title, an empty body, or a `[[a:]]`/`[[c:]]`/`[[s:]]`/`[[g:]]` link that does not resolve → exit 1. Emit `articles.ar.json` with **every** English article in the same order and shape: `id, book, order, roles, minutes, ui, related` are copied from English; `title`/`body` come from the overlay; `headings` and `plainText` are computed exactly as for English (Arabic titles resolve bare `[[a:]]` links). An article without an overlay keeps its English title/body (the reader renders such an entry `lang="en" dir="ltr"` with the "Arabic version pending" chip). `meta.json` gains `translations.ar = {articles, overlaySha256}`; `counts` is unchanged.
+8. Generated files are **committed**. A unit test (§II-10) re-runs the extractor in a temp dir and asserts byte equality with the committed output, so a design edit without regeneration fails CI.
 
 ### II-2.4 TypeScript types (create in `src/content/guide/index.ts`)
 
@@ -204,16 +205,16 @@ export const loadArticles: (lang:"en"|"ar") => Promise<Article[]>; // dynamic im
 
 | Item | Count | Source |
 | :--- | :--- | :--- |
-| Books | 14 | `@@book` blocks |
-| Articles | 135 | `@@article` blocks |
-| Glossary terms | 151 | `@@term` lines |
-| Safeguard cards | 25 | `@@card` blocks (the 22 ids in §II-7 plus `sg-trigger-backup`, `sg-run-restore-drill`, `sg-update-backup-policy`) |
-| Safeguard checklist items | 112 | lines `- [ ] ` inside cards |
-| Situations | 32 | `@@situation` blocks |
+| Books | 15 | `@@book` blocks |
+| Articles | 147 | `@@article` blocks |
+| Glossary terms | 166 | `@@term` lines |
+| Safeguard cards | 27 | `@@card` blocks (§II-7 lists the action points) |
+| Safeguard checklist items | 123 | lines `- [ ] ` inside cards |
+| Situations | 36 | `@@situation` blocks |
 | Reading paths | 8 | `@@path` lines (`ALL` plus the 7 staff roles) |
-| Quick answers (FAQ) | 58 | `@@faq` blocks |
+| Quick answers (FAQ) | 73 | `@@faq` blocks |
 | Data blocks | 3 | `ledger-events` (16 events), `visible-rails` (7 vectors), `attempt-transitions` |
-| Context map screens | 31 | `screens` array of `context-map` |
+| Context map screens | 33 | `screens` array of `context-map` |
 | Error codes (from b13-01) | 19 | first-column backticked tokens |
 | Edge cases | 140 | parsed from the repository's v4 design file |
 
@@ -259,6 +260,7 @@ A **card** is a short checklist for a risky action. Body of every card has exact
 | `sg-approve-request` | `pages/approvals` | **Approve** |
 | `sg-reject-request` | `pages/approvals` | **Reject** |
 | `sg-propose-adjustment` | `pages/adjustments` | **Propose** |
+| `sg-reverse-adjustment` | `pages/adjustments` | **Reverse adjustment** |
 | `sg-process-cashout` | `pages/cashouts` | **Process**, **Approve and execute** |
 | `sg-reject-cashout` | `pages/cashouts` | **Reject and release** |
 | `sg-resolve-unknown` | `pages/operator-cases` | resolution **Mark succeeded** / **Mark failed** |
@@ -277,18 +279,20 @@ A **card** is a short checklist for a risky action. Body of every card has exact
 | `sg-edit-route` | `pages/routes` | **Save** / **Create** |
 | `sg-ai-import-draft` | `pages/gateways/ai-import` | creating the draft |
 | `sg-run-reconciliation` | `pages/reconciliation` | **Run File** |
+| `sg-create-statement-source` | `pages/reconciliation` | **Create** in **Create statement source** |
 | `sg-trigger-backup` | `pages/system/backups` | **Run backup now** (card content only; the confirmation guard is not wired into the page yet) |
 | `sg-run-restore-drill` | `pages/system/backups` | **Run restore drill** (card content only; not wired yet) |
 | `sg-update-backup-policy` | `pages/system/backups` | **Save Changes** in **Edit backup policy** (card content only; not wired yet) |
+| `sg-place-legal-hold` | `pages/system/object-storage` | **Place Legal Hold** / **Request lift** |
 
 If the existing code uses a different mechanism (`AwaitedConfirmationDialog`), call `confirm()` first and keep the existing dialog afterwards. Never remove an existing confirmation.
 
-**Current wiring (2026-11-25):** 20 of the listed action points call `useSafeguard`. `sg-release-reservation` has no matching action on the current screen. `sg-trigger-backup`, `sg-run-restore-drill`, `sg-update-backup-policy` and `sg-place-legal-hold` are card content only; their buttons do not open the dialog yet. Do not describe a checklist as present unless the action is in the wired list.
+**Current wiring (2026-12-01):** every listed action point calls `useSafeguard` except `sg-release-reservation`, which has no matching action on the current screen, and the four content-only cards `sg-trigger-backup`, `sg-run-restore-drill`, `sg-update-backup-policy` and `sg-place-legal-hold`, whose buttons do not open the dialog yet. `sg-create-statement-source` is wired in the Reconciliation create-source flow (the page keeps an inline checklist as a fallback when the card is not deployed), and `sg-reverse-adjustment` is wired in the Adjustments reverse flow. Do not describe a checklist as present unless the action is in the wired list.
 
 ## II-8. Internationalisation
 
 * UI chrome strings (buttons, headings of guide pages) go through the existing locale system with English and Arabic entries; add both. Keep Arabic UI strings short and conventional.
-* Content: `loadArticles("ar")` tries `articles.ar.json`; if missing, returns English and the reader shows a chip "Arabic version pending" (and `lang="en" dir="ltr"` on the article container so English renders correctly inside an RTL page).
+* Content: `loadArticles("ar")` loads `articles.ar.json` (built from the `ar/<articleId>.md` overlays, §II-2.3 step 7); if the file is missing it returns English. An entry whose title/body equal the English entry is an untranslated fallback (`isArticleTranslated()` in `src/content/guide/index.ts`): the reader shows a chip "Arabic version pending" and sets `lang="en" dir="ltr"` on the article container so English renders correctly inside an RTL page.
 * The `ar=` attribute of glossary terms is displayed in popovers and glossary page in both languages; it is the **mandatory** Arabic rendering when the Arabic content is produced later.
 
 ## II-9. Backend changes (minimal)
@@ -372,7 +376,7 @@ Data: the 16 events in `@@data id=ledger-events` (§III-F.1). Inputs: link amoun
 ### II-13.4 `visible-rails` and `attempt-states`
 
 * `visible-rails`: implements the 9-predicate resolution from the data block `visible-rails` (§III-F.2). The user changes link amount, currency, the application's rail whitelist, time of day, and each sample route's status/health/limits. For each rail the tool shows **Visible** or **Hidden because:** followed by the first failing predicate in plain language. Vectors in the data block (`vectors` array) must pass.
-* `attempt-states`: implements the teaching transition table in `@@data id=attempt-transitions`. The user clicks events (e.g., "Customer enters wrong OTP", "Gateway times out on confirm"; an event with `to:"SAME"` leaves the state unchanged and only shows its note); the tool shows the new state, whether the link slot is still reserved, whether money was posted, and what a human should do. States not reachable by an event are disabled. The tool states: "Teaching model — the real engine in `core-back` is authoritative."
+* `attempt-states`: implements the teaching transition table in `@@data id=attempt-transitions`. The user clicks events (e.g., "Customer enters wrong OTP", "Gateway times out on confirm"; an event with `to:"SAME"` leaves the state unchanged and only shows its note); the tool shows the new state, whether the link slot is still reserved, whether money was posted, and what a human should do. States not reachable by an event are disabled. The tool states: "Teaching model — the real engine in `core-rs` is authoritative."
 
 ---
 
@@ -399,6 +403,7 @@ Data: the 16 events in `@@data id=ledger-events` (§III-F.1). Inputs: link amoun
 @@book id=11 title="Security for Everyone" audience="Every staff member" summary="How attackers think, what protects us, and what you must never do."
 @@book id=12 title="Deployment & Hosting" audience="Security admins, gateway admins, engineers" summary="Where each part runs, how servers are protected, how releases are made and undone."
 @@book id=13 title="Reference" audience="Everyone, when looking something up" summary="Statuses, codes, roles, gates, situations and quick answers."
+@@book id=14 title="Evolution: Configuration, Flags & Runtime" audience="Security admins, gateway admins, compliance, finance and operators who run the platform" summary="The newer controls that change the platform without a release: the configuration registry, feature flags, policies and calendars, worker controls, sandbox reference sync, v2 API tokens, the event feed and webhooks, MT940 and camt.053 statements, Ed25519 sessions and Vault v2 with row-level security."
 
 ### BOOK 0 — START HERE
 
@@ -433,7 +438,7 @@ If today is your first day, read Book 0 and Book 1 in order. They take about two
 5. **Books.** Read in order when you are learning.
 
 ### Safety checklists before risky buttons
-When you press most risky buttons (approving a refund, releasing money, going live with a gateway) a checklist appears first. Twenty of the listed action points are wired to the dialog; the adjustment-reverse and reservation-release cards describe actions the current screens do not offer, and the legal-hold and backup cards are content-only until their buttons are wired. If a risky button opens no checklist, still read the relevant article and write the reason yourself. Tick each box honestly. The ticks are stored in the approval/audit record for many actions (and in the report execution audit where applicable), so they are evidence of what you checked; they are not a substitute for judgment.
+When you press most risky buttons (approving a refund, releasing money, going live with a gateway) a checklist appears first. Most of the listed action points are wired to the dialog; the reservation-release card describes an action the current screen does not offer, and the legal-hold and backup cards are content-only until their buttons are wired. If a risky button opens no checklist, still read the relevant article and write the reason yourself. Tick each box honestly. The ticks are stored in the approval/audit record for many actions (and in the report execution audit where applicable), so they are evidence of what you checked; they are not a substitute for judgment.
 
 ### Marking progress
 Each article has a **Mark as read** switch. Your progress feeds the Employee Academy. Articles you read are remembered; if an article changes in a major way you will be asked to read it again.
@@ -693,12 +698,12 @@ It is forbidden to tell a person or business that they are under suspicion or th
 
 @@article id=b02-01 book=2 order=1 title="The big picture: three audiences, one engine" roles=ALL minutes=2 ui=AVAILABLE related=b02-02,b02-03
 :::summary Big picture in 20 seconds
-Three groups of people use three different websites: payers, merchants and staff. All three websites sit on one engine, called core-back. Only that engine can touch the money, the records and the payment companies.
+Three groups of people use three different websites: payers, merchants and staff. All three websites sit on one engine, called core-rs. Only that engine can touch the money, the records and the payment companies.
 :::
 
 Think of three doors into one building. Payers use one door, merchants use a second door and staff use a third door. Behind all three doors there is **one engine**. It holds the rules, the records and the connections to the payment companies.
 
-Each website has two parts. The **front** is the screens you see in the browser. The **back** is the program on a server that answers the front. The picture shows the three websites, their backs and the engine.
+Each website has two parts. The **front** is the screens you see in the browser. The **edge** is the BFF server program that answers the front. The picture shows the three websites, their edge BFFs and the core engine.
 
 ```diagram
  PAYERS (anonymous)        MERCHANTS                    STAFF (you)
@@ -706,10 +711,10 @@ Each website has two parts. The **front** is the screens you see in the browser.
  pay.<domain>              merchant.<domain>            admin.internal (office network only)
         │                         │                            │
         ▼                         ▼                            ▼
-  checkout-back             merchant-back                 admin-back
+  checkout-edge             merchant-edge                 admin-edge
         └───────────────┬─────────┴──────────────┬────────────┘
                         ▼   (secure private link, both sides prove identity)
-                    core-back  ── the engine, the only part with the database
+                    core-rs  ── the engine, the only part with the database
                         │
           ┌─────────────┴──────────────┐
           ▼                            ▼
@@ -722,29 +727,29 @@ Each website has two parts. The **front** is the screens you see in the browser.
 * **Staff** (you) review merchants, handle exceptions and configure payment companies. You also move money under two-person control and watch risk.
 
 ### Why one engine matters
-The engine is called **core-back**. It is the only part that can read or write the database. It is also the only part that holds encryption keys, posts to the ledger or calls payment companies.
+The engine is called **core-rs**. It is the only part that can read or write the database. It is also the only part that holds encryption keys, posts to the ledger or calls payment companies.
 
 Everything else must ask the engine. The engine double-checks every request. For example, when Layla pays Noon Mart, the checkout website only passes her request on. The engine decides whether the payment may go ahead. The next article, [[a:b02-02|the seven services]], shows why the parts are kept apart.
 @@end
 
 @@article id=b02-02 book=2 order=2 title="The seven services and why they are separated" roles=ALL minutes=3 ui=AVAILABLE related=b11-01,b12-01
 :::summary Big picture in 20 seconds
-The platform is seven programs: four servers and three browser apps. They are kept apart so that a break-in at the public checkout cannot reach the database, the keys or the ledger.
+The platform is seven core programs: four backend Rust services and three browser apps. They are kept apart so that a break-in at the public checkout cannot reach the database, the keys or the ledger.
 :::
 
-The platform is seven programs. Four of them are "backs". A back runs on a server. Three of them are "fronts". A front runs in a browser.
+The platform separates browser applications from isolated server tiers. Three are **edges** (Backend-For-Frontend services), one is the **core engine** (`core-rs`), and three are **fronts** (browser apps).
 
-Each website has a front and a back, and the engine has only a back. So the count is four backs (`core-back`, `admin-back`, `merchant-back`, `checkout-back`) and three fronts (`admin-front`, `merchant-front`, `checkout-front`). That makes seven.
+Each website has a front and an edge BFF, and the engine runs behind mTLS (`core-rs`, `admin-edge`, `merchant-edge`, `checkout-edge`) plus three fronts (`admin-front`, `merchant-front`, `checkout-front`). That makes seven.
 
 ### The seven programs at a glance
 Read the table one row per group of users. The last column is the most important: only one program may touch the database.
 
 | Program | Who uses it | Where it can be reached from | Can it touch the database? |
 | :--- | :--- | :--- | :--- |
-| `core-back` (port 4000) | Only our other programs | Private network only; never from the internet | **Yes, the only one** |
-| `admin-back` (4101) + `admin-front` | Staff | Office network only (not forwarded by the router) | No |
-| `merchant-back` (4102) + `merchant-front` | Merchants and their software | Public internet, encrypted | No |
-| `checkout-back` (4103) + `checkout-front` | Payers and payment-company webhooks | Public internet, encrypted | No |
+| `core-rs` (port 4000) | Only our other programs | Private network only; never from the internet | **Yes, the only one** |
+| `admin-edge` (4101) + `admin-front` | Staff | Office network only (not forwarded by the router) | No |
+| `merchant-edge` (4102) + `merchant-front` | Merchants and their software | Public internet, encrypted | No |
+| `checkout-edge` (4103) + `checkout-front` | Payers and payment-company webhooks | Public internet, encrypted | No |
 
 A **webhook** is a message that a payment company sends to us to say that something happened. A **port** is the numbered door of a server that a program listens on.
 
@@ -925,7 +930,7 @@ The table puts the same facts in one place. Read each row from left to right: wh
 | Checkout | anonymous payers | none; the link key is the key | pay |
 | Back Office (this) | staff | email + password + MFA (email first, SMS optional) | operate and govern |
 | Merchant API | merchants' software | `pg_live_` token, optional IP allow-list | automate links |
-| POS screens | in-store displays | signed-in merchant session (the per-screen token is issued but not enforced on the stream), 15-minute idle limit | live payment display |
+| POS screens | in-store displays | signed-in merchant session (an API token cannot open a screen stream), 15-minute idle limit | live payment display |
 | Inbound callbacks | payment companies | signatures, IP allow-lists, secret path tokens | deliver verified events |
 
 ### Confidentiality zones: what you must not look at or say
@@ -1327,6 +1332,8 @@ The tabs are **Applications**, **API tokens**, **Payment links** and **POS termi
 
 **API tokens tab.** Every API token on the platform, across all applications. Columns: **Token** (name and the last four characters only), **Application**, **Merchant**, **Environment**, **Scopes**, **IP allowlist**, **Last used**, **Expires**, **Status**, **Created**, **Action**. **IP allowlist** shows the allowed CIDRs when it is on. If a merchant turned the allow-list off but the CIDRs are still stored, the cell says **Off** and shows the stored CIDRs so you do not mistake them for active rules. The tiles for this tab count **Active**, **Revoked tokens**, **Expired tokens** and **IP allowlists**. Use the **Status**, **Environment** and **IP allowlist** filters to find, for example, every token with no IP restriction.
 
+A token is created in one of two formats: **v2** (`pg_live_<publicId>_<secret>`, recommended; the secret is verified through a keyed HMAC and never stored in clear) or **v1** (the legacy opaque token, stored as a SHA-256 hash). The admin list never shows the secret or the format; the merchant's **Developer Tokens** screen shows the format. See [[a:b05-07|Payment links, POS terminals and API tokens]].
+
 **Payment links tab.** Columns: **Link**, **Application**, **Merchant**, **Amount**, **Fee bearer**, **Uses**, **State**, **Expires**, **Created**, **Action**. A link's **State** is `PENDING`, `COMPLETED`, `EXPIRED` or `CANCELLED`. **Uses** reads "n / ∞" for a link that can be paid many times.
 
 **POS terminals tab.** Columns: **Terminal**, **Application**, **Merchant**, **Status**, **Screens**, **Last active**, **Created**, **Action**. A terminal is `ACTIVE`, `INACTIVE` or `BLOCKED`.
@@ -1681,12 +1688,12 @@ Never try to "work around" a refusal by using another person's session, changing
 :::
 @@end
 
-@@article id=b03-08 book=3 order=14 title="Features that are only partially available" roles=ALL minutes=1 ui=PARTIAL related=b04-05
-Almost every Back Office control now has a screen. One area is still partial:
+@@article id=b03-08 book=3 order=14 title="Features that are only partially available" roles=ALL minutes=1 ui=AVAILABLE related=b04-05
+Every Back Office control described in this guide now has a screen. The last item that used to be listed here is closed:
 
-| Capability | Status | What to do today |
+| Capability | Status | Where it is today |
 | :--- | :--- | :--- |
-| Statement source creation (the columns of a partner statement) | partial | Finance edits an existing source in **Reconciliation**; a new source is created through engineering |
+| Statement source creation (the columns of a partner statement) | available | **Finance → Reconciliation → Statement Sources → Create statement source**. Fill **Source details** (name, gateway, source type, format `CSV`, `JSON`, `MT940` or `CAMT053`, currency, settlement lag days, optional schedule cron and dedupe key template), set up the **Statement parser**, tick every item of [[c:sg-create-statement-source]] and press **Create**. XLSX is refused until a registered parser adapter exists. It needs the `reconciliation:write` authority. Existing sources are changed with **Edit statement source**. |
 
 :::note
 If a screen changes, this article is updated. If an article elsewhere tells you to click something that is missing, treat it as this article's topic and ask.
@@ -1777,7 +1784,7 @@ DRAFT ──submit──► PENDING_REVIEW ──checker approves──► APPRO
 * **Maker** creates a request. It holds a *diff* and a reason. A diff shows exactly what would change, from the old value to the new value.
 * **Checker** sees the diff, the reason and the field class. Most approvals execute in the same transaction; an ADJUSTMENT approval may queue a `202` execution job. Check the job and the target record, because a queued execution can still fail.
 * **Rejecting** requires a written reason. The maker sees it.
-* **Withdrawing:** the maker may withdraw before a checker acts only on flows that implement it (for example merchant pending changes and join requests). There is no generic **Withdraw** action on every approval today.
+* **Withdrawing:** the maker may withdraw a request while it is `PENDING_REVIEW`, before a checker acts. Open the request in **Approvals** and choose **Withdraw**. The request closes as `REJECTED` with the reason `WITHDRAWN_BY_MAKER` (plus any note you add), the subject is returned to its draft or review state, and the withdrawal is audited. Nothing is applied.
 
 ### When a request stops being valid
 * **Stale requests:** the item may change after the request was drafted. Then its `base_version` no longer matches. The request is refused and the stale change is not applied. It does not return to draft automatically; make a new request against the current version. Some subjects (for example USER and APPLICATION today) do not carry a base version at all, so a reviewer must compare the current row manually.
@@ -1820,7 +1827,7 @@ To **ratify** means to review an action that already happened and confirm it. Th
 ### Emergency suspension
 An authorised user may suspend a merchant at once. The system then creates a request in **emergency ratification** mode. An `MLRO` or a *different* `COMPLIANCE` user must review it within **24 hours**.
 
-If nobody ratifies by the deadline, alerts fire and the suspension stays in force for a **48-hour grace window**. If it is still not ratified after that grace, the platform lifts the emergency suspension automatically and returns the merchant to its previous state. This is deliberately different from "fail closed forever": the record of the unratified emergency action stays open for review. The current code implements this split policy; the intended rule is that an unratified emergency action must not silently become permanent.
+If nobody ratifies by the deadline, alerts fire and the suspension stays in force for a **48-hour grace window**. If it is still not ratified after that grace, the platform lifts the emergency suspension automatically and returns the merchant to its previous status. The unratified approval is closed and the action stays recorded for review. This is deliberately different from both "fail closed forever" and "silently forget": a rejected ratification keeps the suspension, while an ignored deadline ends it after the grace window.
 
 ### An example
 Omar sees strong signs of fraud at Noon Mart and suspends it at once. Noon Mart stops being paid. The system asks the `MLRO` or another `COMPLIANCE` user to review the suspension within 24 hours. Reinstating Noon Mart later is the opposite direction. That needs approval first.
@@ -2294,17 +2301,17 @@ The rule is that these two together may never exceed the use limit. This is the 
 Here is an example. A multi-use link allows 3 payments. Two payments have succeeded, so `confirmed_count` is 2. A third customer has started to pay and has not finished, so `active_locked_count` is 1. Now 2 + 1 = 3, which equals the limit. A fourth customer cannot start a payment. If the third payment fails, its slot is released and a new payment can start.
 
 ### POS terminals and screens
-A **POS terminal** is a counter in a shop. A **POS screen** is a display paired to the terminal. It shows the payment in real time, for example a QR code for the customer and the result for the cashier.
-
-A screen that is idle for **15 minutes** is disconnected. The payment itself continues on the server. Reconnecting shows the current state, and a cashier can look the payment up by its reference.
+A **POS terminal** is a counter in a shop. A **POS screen** is a display paired to the terminal. It shows the current payment in real time: the amount, the status, the rail code, the screen code and the reference. A screen that is idle for **15 minutes** is disconnected. The payment itself continues on the server. Reconnecting shows the current state, and a cashier can look the payment up by its reference. A QR code belongs to the checkout page of a QR rail, not to the POS screen.
 
 ### API access tokens
 A merchant's own software can create links through the Merchant API. It proves who it is with a **token**. These are the rules for tokens:
-* The token starts with `pg_live_`.
-* It is **shown once**, when created, and never again. We store only a fingerprint.
+* A Live token starts with `pg_live_`; a Sandbox token starts with `pg_test_`.
+* There are two formats. **v2** (recommended) looks like `pg_live_<publicId>_<secret>`: the public id finds the token, and only a keyed HMAC of the secret is stored. **v1** (legacy) is the older opaque `pg_live_` string, stored as a SHA-256 hash.
+* Some scopes exist only in v2: `event:read`, `payment:write`, `webhook:manage` and `report:read`. Choosing one creates a v2 token.
+* The token is **shown once**, when created, and never again. We never store the token itself: v1 keeps a fingerprint, and v2 keeps the public id plus a keyed HMAC of the secret.
 * Creating a token requires the `token:manage` authority. There is no fresh sign-in or step-up challenge in the current code; protect the token like a password.
 * A token may be limited to listed IP address ranges. Adding addresses and turning the limit off are both direct changes in the current code; treat them as sensitive and review the audit row.
-* Revoking is immediate.
+* Revoking is immediate. A token belongs to one application and one plane, and it cannot be used on the other plane.
 
 :::warning If a merchant says "my token leaked"
 Tell them to revoke it immediately in their portal and create a new one. Support staff never see token values and must never ask for one.
@@ -2544,13 +2551,13 @@ Each mode has a ceiling: the longest time a payment session may last. Read the t
 A gateway with a shorter session can only **tighten** the limit. The effective limit is always the smaller of the two. For example, an `OTP_PULL` gateway with a 10-minute session has an effective limit of 10 minutes, because 10 is smaller than 20.
 @@end
 
-@@article id=b06-03 book=6 order=3 title="The engine: seven phases, steps, side effects and the retry boundary" roles=GATEWAY_ADMIN,SECURITY_ADMIN minutes=6 ui=AVAILABLE related=b06-04,b06-06,b06-17
+@@article id=b06-03 book=6 order=3 title="The engine: phases, steps, side effects and the retry boundary" roles=GATEWAY_ADMIN,SECURITY_ADMIN minutes=6 ui=AVAILABLE related=b06-04,b06-06,b06-17
 :::summary Big picture in 20 seconds
-A gateway is a stored recipe, not new code: seven runtime phases and a series of small steps tell the engine how to talk to a partner. The money step is never retried automatically after a timeout.
+A gateway is a stored recipe, not new code: ten phase names and a series of small steps tell the engine how to talk to a partner. The money step is never retried automatically after a timeout.
 :::
 
 ### The idea: a recipe, not a program
-Think of a cooking recipe. It lists small actions in order, and any cook can follow it. A gateway works the same way. It is described as a **recipe** that the **engine** follows. The engine is the part of `core-back` that runs recipes. Nobody writes code to add a gateway.
+Think of a cooking recipe. It lists small actions in order, and any cook can follow it. A gateway works the same way. It is described as a **recipe** that the **engine** follows. The engine is the part of `core-rs` (`pg-flow-engine`) that runs recipes. Nobody writes code to add a gateway.
 
 A recipe has two levels. It is divided into **phases**, which are like chapters ("start the payment", "confirm it", "ask for the status"). Each phase is an ordered list of **steps**, which are the single small actions.
 
@@ -2563,8 +2570,8 @@ Here is a simplified recipe for a gateway like direct Sadad, where the customer 
 
 Now the important moment. Suppose the answer to step 2 never comes back. We do not know whether Sadad took the money. The engine does **not** repeat step 2. It marks the attempt `UNKNOWN`, and then step 3 (or a statement, or an operator) finds out the truth. The rest of this article explains the pieces behind this story.
 
-### The seven runtime phases
-The engine executes seven phases at runtime. `CAPTURE` and `SETTLEMENT_FETCH` exist only as database/specification values, and there is no executor for them. Read the table as "when does the engine use this phase".
+### The ten phases the engine knows
+The engine knows ten phase names. Six are the everyday payment path; `CANCEL`, `CAPTURE` and `SETTLEMENT_FETCH` are used by specific rails and operations, and `CREDENTIAL_CHECK` is a read-only probe. Read the table as "when does the engine use this phase".
 
 | Phase | Purpose |
 | :--- | :--- |
@@ -2572,11 +2579,12 @@ The engine executes seven phases at runtime. `CAPTURE` and `SETTLEMENT_FETCH` ex
 | `INITIATE` | Start the payment (for example ask the payment company to send an SMS code). |
 | `SUBMIT` | The **money step**: complete the payment with the code or evidence. Also called confirm. |
 | `VERIFY` | Ask the payment company what the real status is. Read-only. Also called inquire. |
-| `CANCEL` | Cancel a payment that has not completed. It is in the runtime union, but no current engine method or caller executes it. |
+| `CANCEL` | Cancel a payment that has not completed. The engine's cancel entry point runs this phase, and a rail may define steps for it. |
 | `REFUND` | Return money after an approved refund. |
 | `VOID` | Cancel before settlement. |
-
-A separate **credential-check** path runs a harmless call to prove credentials work; it is not one of the seven payment phases.
+| `CAPTURE` | Capture funds that were authorised earlier, on card and similar rails. |
+| `SETTLEMENT_FETCH` | Pull the partner's settlement or ledger file for reconciliation. |
+| `CREDENTIAL_CHECK` | A harmless read-only call that proves the credentials work. It is not part of the payment path. |
 
 ### The six step types
 Each step in a phase has one type. The type says what kind of action the step is.
@@ -2690,11 +2698,9 @@ A **rail** is what the customer picks, such as "Sadad". When Layla picks the Sad
 Here is what happens to one field.
 1. The Sadad rail has a field for the mobile number, with type `phone`.
 2. Layla types her number using Arabic digits: `٠٩١٢٣٤٥٦٧٨`.
-3. A normaliser is designed to clean the input (this one, `arabic_digits_to_ascii`, would turn it into `0912345678`), but the current checkout does not run it server-side; the typed value is validated as it is.
+3. A **normaliser** cleans the input on the server before the rules run. For this field the rail uses the `arabic_digits` step, which turns the value into `0912345678`.
 4. The rules are checked on the cleaned value: the pattern, the length and whether the field is required.
 5. The server runs this check. The customer's browser may also check, but the server never trusts the browser.
-
-This is the intended behaviour of the normaliser. In the current Live checkout the normaliser is stored but not executed, so a valid number typed with Arabic digits can fail the pattern check and Layla would be told her number is wrong. Treat this as a known gap, not a rule you can rely on.
 
 ### What each field defines
 Use this list to see everything a field can set.
@@ -2706,17 +2712,19 @@ Use this list to see everything a field can set.
 * A **sensitivity** level.
 
 ### Normalisers
-Customers type in many ways. A normaliser is meant to convert them to one form.
-* `arabic_digits_to_ascii`: turns `٠٩١٢٣٤٥٦٧٨` into `0912345678`.
-* `phone_normalize`: converts a phone number to one style. The style depends on what the gateway needs. This table shows the three styles for the same number.
+Customers type in many ways. A normaliser converts the value to one form on the server, before the rules run. The supported steps are:
+* `trim`: remove spaces at both ends.
+* `digits`: keep only the digits.
+* `arabic_digits`: turn Arabic-Indic and Persian digits into ASCII digits, so `٠٩١٢٣٤٥٦٧٨` becomes `0912345678`.
+* `e164_ly`: turn a Libyan number into the international form `+218912345678`. It accepts `09…`, `218…` and `00218…`.
+* `uppercase` and `lowercase`: change the letter case.
 
-Current state: the normaliser is stored on the rail field, but the running checkout does **not** execute it server-side. The server validates the value as typed against the pattern. The example below is the intended behaviour, and the Smart AI import/validation tooling can check it; do not assume a customer's Arabic digits will be converted in Live today.
+A field may list several steps, and they run in the order listed. If the partner expects a local `09…` number, do not use `e164_ly`; use `digits` and a pattern that accepts the local form.
 
-| Style | The same number is written |
+| Step | The same number becomes |
 | :--- | :--- |
-| `LOCAL_09` | `0912345678` |
-| `INTL_218` | `218912345678` |
-| `E164` | `+218912345678` |
+| `arabic_digits` | `0912345678` |
+| `e164_ly` | `+218912345678` |
 
 ### Sensitivity levels
 Some data must be hidden, and some must never be stored. The sensitivity level tells the platform how to treat a field. Two terms appear in the table. PAN means primary account number, the long number printed on a card. PCI is the card industry's security standard. Use the table to look up a level.
@@ -2728,7 +2736,7 @@ Some data must be hidden, and some must never be stored. The sensitivity level t
 | `PAN` | A full card number. Kept **in memory only** for the single outbound call and wiped immediately; never written to any database or log. A rail with a `PAN` field requires a separate PCI scope review before it can go live. |
 
 ### Why validation happens on our server
-The form's rules are compiled into a checker inside `core-back`. The customer's browser may also check, so the customer sees mistakes quickly. But the server never trusts the browser, because anyone can change what a browser sends.
+The form's rules are compiled into a checker inside `core-rs` (`pg-guard`). The customer's browser may also check, so the customer sees mistakes quickly. But the server never trusts the browser, because anyone can change what a browser sends.
 @@end
 
 @@article id=b06-06 book=6 order=6 title="Signatures and crypto profiles in practice" roles=GATEWAY_ADMIN,SECURITY_ADMIN minutes=4 ui=AVAILABLE related=b01-07,b07-05,b10-03
@@ -2879,13 +2887,13 @@ An **error map** takes a partner's error code and gives it several labels. One l
 An error map gives:
 * a **canonical error** (our name for it),
 * a **classification**: `RETRYABLE_OTP` (customer mistyped a code; they may try again), `TERMINAL_DECLINE` (final), `LIMIT_EXCEEDED` (customer or merchant limit), `GATEWAY_FAULT` (the partner is broken), `AMBIGUOUS` (we cannot tell),
-* whether it counts toward the OTP lockout (stored, but the current OTP engine increments attempts for every `RETRYABLE_OTP`; treat this flag as not enforced),
+* whether it counts toward the OTP lockout (`counts_toward_lockout`). The engine consults this flag: a retryable code whose map says `false` goes back to the customer without increasing the lockout counter. If no map matches, the default is `true`,
 * whether it counts toward the **circuit breaker**,
 * a message for the customer in Arabic and English,
 * a hint for operators.
 
 ### Why the classification matters
-Imagine Layla mistypes her SMS code ten times. That is her mistake, not the partner's. It must never "break" a payment route for everyone else. Only `GATEWAY_FAULT` and ambiguous results count toward the circuit breaker. Customer mistakes do not.
+Imagine Layla mistypes her SMS code ten times. That is her mistake, not the partner's. It must never "break" a payment route for everyone else. Only `GATEWAY_FAULT` and ambiguous results count toward the circuit breaker. Customer mistakes do not. A code whose map says `counts_toward_lockout = false` does not even count against Layla's own tries.
 @@end
 
 @@article id=b06-09 book=6 order=9 title="Credentials and Credential Sets: write-only secrets, ownership and settlement target" roles=GATEWAY_ADMIN,SECURITY_ADMIN minutes=2 ui=AVAILABLE related=b02-06,b10-06,b11-04
@@ -3607,7 +3615,7 @@ The seven payment-oriented kinds below still appear as a compatibility view. Use
 | `MANUAL_REVIEW` | Something needs a person's judgement. | Review as instructed in the type's context. |
 | `UNMATCHED_STATEMENT` | A statement line matches none of our payments. | Reconciliation: [[a:b08-06]]. |
 
-The type catalogue and its per-type actions are maintained in `core-back/lib/operatorCases`. The screen does not offer a general **Create case** button: cases are opened by the system or by a business route. There is also no separate case-note endpoint; use the resolution notes or the comment action offered by the case type.
+The type catalogue and its per-type actions are maintained in `core-rs` (`pg-workers` / `admin_operations`). The screen does not offer a general **Create case** button: cases are opened by the system or by a business route. There is also no separate case-note endpoint; use the resolution notes or the comment action offered by the case type.
 
 AML means anti-money-laundering. The MLRO is the money-laundering reporting officer.
 
@@ -3703,9 +3711,11 @@ The slot is **released** only when the attempt reaches `FAILED`, `EXPIRED`, `CAN
 Each attempt has a time limit. The attempt expires at the **smaller** of two times: the partner's session time, and the platform's ceiling for that mode. See [[a:b06-02|The nine collection modes in depth]] for the ceilings. When time is up, the platform first asks the partner one last time (if the partner supports it). It then moves the attempt to `EXPIRED`. The exception is a **point-of-no-return** step: if the money step was already sent and the result is still unclear, expiry does not make it `EXPIRED`; it becomes `UNKNOWN`, because marking it expired would invite a second payment.
 
 ### The grace window
-The platform stores a late-confirmation grace period (default 24 hours) and keeps listening for late confirmations during it. The current expiry path does not enforce the stored window as a hard boundary: a verified late success can still be processed after it. Suppose a verified success arrives late. There are two cases, as in [[a:b07-08|Late success, conflicts and amount mismatches]].
+The platform stores a late-confirmation grace period (default 24 hours) after the payment session. The expiry sweeper waits for `grace_expires_at` (or `expires_at` when no grace is stored), so an attempt is not marked `EXPIRED` at the end of the session: it keeps listening during the grace window. Suppose a verified success arrives late. There are two cases, as in [[a:b07-08|Late success, conflicts and amount mismatches]].
 * **The slot is still free.** The attempt becomes `SUCCEEDED`, the money is posted, and a priority-2 alert is raised.
 * **The link was already paid by another attempt.** The money goes to the `SUSPENSE` account and a refund is drafted.
+
+After the grace window the attempt is terminal. A success that arrives even later is still evidence, but it is handled as a late success, not as a normal confirmation.
 
 ### Multi-use links
 The same rule applies with more slots. `confirmed_count + active_locked_count` may never exceed the number of uses. The first number counts the payments that succeeded. The second counts the slots that are reserved right now. For example, a link with 3 uses can have 2 confirmed payments and 1 reserved slot, but not 2 confirmed and 2 reserved.
@@ -3742,8 +3752,8 @@ In an `OTP_PULL` rail the customer first asks the partner to send a code (the **
 
 ### Rules
 1. **Three tries.** A wrong code that the partner marks as retryable returns the customer to the code screen without sending a new SMS. After the third wrong code the payment becomes `FAILED`. The number is a setting per gateway; the default is 3.
-2. **Resend cooldown.** The **Resend** button currently only checks the cooldown and refreshes it; it does **not** call the partner or send a new SMS. There is no resend cap, and no working resend path, in the current code.
-3. **Wrong codes never trip the circuit breaker.** The circuit breaker is a safety switch that stops using a payment route when it keeps failing. Wrong codes are customer mistakes, so they never count as route failures. See [[a:b06-08|Status rules and error maps]].
+2. **Resend cooldown & cap.** The **Resend** button enforces both the cooldown timer and a per-attempt maximum resend cap (`otp_resend_max_attempts`); when eligible, `pg-flow-engine` invokes the partner OTP start step again to issue a fresh SMS and increments `otp_resend_attempts`.
+3. **Wrong codes never trip the circuit breaker.** The circuit breaker is a safety switch that stops using a payment route when it keeps failing. Wrong codes are customer mistakes, so they never count as route failures unless mapped otherwise. See [[a:b06-08|Status rules and error maps]].
 4. **A timeout during confirm is never a wrong code.** It becomes `UNKNOWN`, and the same code is never submitted again.
 5. **Time limit.** The code screen has a countdown. The effective time limit is the smaller of the partner's code lifetime and the platform's 20-minute ceiling.
 
@@ -3752,7 +3762,7 @@ In an `OTP_PULL` rail the customer first asks the partner to send a code (the **
 | :--- | :--- | :--- |
 | Customer typed a wrong code once or twice | The partner marked it retryable. The customer is back on the code screen with no new SMS. | Tell the customer to type the code again, carefully. |
 | Payment is `FAILED` after wrong codes | The customer used up the allowed tries (3 by default). | Nothing. `FAILED` is final for this attempt, and the slot is released. |
-| Customer cannot get a new SMS | The cooldown has not ended, or the resend button has only refreshed it. There is no real resend call in the current code. | Ask the customer to wait for the countdown; if no SMS arrives, the payment company's own support handles delivery. Do not promise that the button sends a new code. |
+| Customer cannot get a new SMS | The cooldown has not ended, or the attempt has reached its resend attempt cap (`otp_resend_max_attempts`). | Ask the customer to wait for the countdown and tap Resend once; if retries are exhausted or delivery fails cleanly, start a new payment or check with the payment company's support. |
 | Payment is `UNKNOWN` after the customer typed a code | The confirm step timed out. It is not a wrong code. | Follow [[a:b07-03]]. Never ask for the same code again. |
 
 ### What you tell a customer who says "the code never came"
@@ -3907,10 +3917,10 @@ A POS (point of sale) screen is the screen at the shop counter. A cashier uses i
 When an attempt's state changes, the core announces it. The core is the central part of the platform that runs payments. The checkout page receives the news as a live stream, and the POS screen receives it through a live connection. So the customer and the cashier see the same result within moments.
 
 ### What a cashier sees
-A screen paired to a terminal shows the current payment, for example a QR code and then "Paid" or "Failed". A screen idle for 15 minutes is disconnected; it reconnects and shows the current state. A long power or internet outage does not lose payments: all state and timers are held on the server, and expired payments release their slots by themselves.
+A screen paired to a terminal shows the current payment: the amount, the status, the rail code, the screen code and the reference. It updates as the payment moves to Paid or Failed. A screen idle for 15 minutes is disconnected; it reconnects and shows the current state. A long power or internet outage does not lose payments: all state and timers are held on the server, and expired payments release their slots by themselves.
 
 ### How to help a cashier
-Here is an example. Layla shows a "Paid" screen on her phone at a shop counter, but the POS screen still shows the QR code. The cashier calls you. Follow the steps, from what you see to what you do.
+Here is an example. Layla shows a "Paid" screen on her phone at a shop counter, but the POS screen still shows the payment as waiting. The cashier calls you. Follow the steps, from what you see to what you do.
 1. **Ask for the payment reference** shown on the screen or receipt.
    * What it means: the reference lets you find the exact payment.
 2. **Look the reference up and read the status**, not the customer's claim.
@@ -4267,12 +4277,13 @@ For example, our books say Layla paid Noon Mart 100.0000 LYD. The statement from
 ### Statement sources
 A **statement source** describes where statements come from and how to read them. It records:
 * where the statements come from: `API`, `SFTP` or `UPLOAD`,
-* how often they arrive,
-* the file format: CSV, XLSX or JSON,
+* how often they arrive, and the **settlement lag**: how many days the partner takes to pay us. For example, T+2 means two days after the payment day,
+* the file format: CSV, MT940, camt.053 or JSON. XLSX is accepted only when a registered XLSX parser adapter exists; otherwise the upload is refused with `XLSX_PARSER_UNAVAILABLE`,
 * the encoding and the separator,
 * which row has the headers and which column holds which field,
-* the date format and the **time zone**,
-* the **settlement lag**: how many days the partner takes to pay us. For example, T+2 means two days after the payment day.
+* the date format and the **time zone**.
+
+Create a source with **Create statement source** on the **Reconciliation** screen. Open the checklist [[c:sg-create-statement-source|Create a statement source]] first: a wrong map misreads every file uploaded to that source.
 
 ### Running it
 On the **Reconciliation** screen:
@@ -4307,8 +4318,8 @@ The partner's statement may be in Libya time. Our system stores UTC. Convert del
 ### Targets and danger signs
 The target is that 99% of statements are loaded within 4 hours of becoming available. If drift appears, the platform opens a P1 case; the current code does **not** stop payouts automatically, so pause cash-outs deliberately while you follow runbook [[a:b10-05|RB-04 Reconciliation or ledger drift]].
 
-:::note Partial
-New statement sources are created by engineering today. See [[a:b03-08|features that are only partially available]]. You choose an existing source on the screen.
+:::note Creating a source
+A source is created on the **Reconciliation** screen, not by engineering. Only an operator with `reconciliation:write` can create or change one; every change is audited. Test a real sample in the preview before you save.
 :::
 @@end
 
@@ -4343,7 +4354,7 @@ A cash-out moves through these states: `PENDING` (or `PROCESSING`) → `COMPLETE
 ### Rules
 * A merchant who is suspended, has a negative balance, or has unresolved AML matters **cannot cash out**. AML means anti-money-laundering.
 * The ledger-drift alert does **not** stop cash-outs automatically today; Finance must pause them deliberately. See [[a:b08-05|the ledger equation and what to do when it does not hold]].
-* The current code has no second Finance approval step and never writes `SUBTRACTED`. The intended control is two Finance people; if that is required, it must be added before the guide claims it. Until then, the merchant requester vs Finance processor separation and the audit row are the controls in force.
+* A Finance approval (`CASHOUT_REQUEST` under maker-checker) posts `LedgerScenario::Cashout` and records the immutable `CASHOUT_SUBTRACTION` adjustment in the same execution path (`pg-gov-exec`), separating the merchant requester and maker/checker Finance approvers.
 @@end
 
 @@article id=b08-08 book=8 order=8 title="Adjustments: refunds, chargebacks, manual entries and corrections" roles=FINANCE,OPERATOR minutes=3 ui=AVAILABLE related=b08-09,b04-05,b08-07
@@ -4372,7 +4383,7 @@ A proposed adjustment starts at `PENDING_REVIEW`. A gateway refund then goes `PE
 ### On the **Adjustments** screen
 * **Propose** creates an adjustment. Choose the type, the target account and the amount. Choose whether to reverse the commission, and write the reason. See [[a:b04-06|writing a reason that survives an audit]]. Open the checklist [[c:sg-propose-adjustment|Propose an adjustment]] first.
 * A different `FINANCE` user approves it from **Approvals**.
-* There is no **Reverse** button. To undo an executed adjustment, use **Propose** again for an offsetting adjustment, quoting the earlier adjustment in the reason. It does not edit or delete the earlier one, and it needs its own approval.
+* **Reverse adjustment** undoes an executed adjustment by creating an offsetting adjustment. It works only for an `EXECUTED` adjustment of a supported type (`MANUAL_CREDIT`, `MANUAL_DEBIT`, `CASHOUT_SUBTRACTION`, `CHARGEBACK`, `REFUND`, or a `CORRECTION` on a merchant wallet). It posts a new adjustment and needs its own Finance checker; it never edits the original, and it never calls the partner. If money must also move at the partner, use the refund or dispute path separately. Open the checklist [[c:sg-reverse-adjustment|Reverse an executed adjustment]] first.
 
 ### Commission on refunds: a worked example
 A full refund usually reverses the commission too (Entry 9). The **Reverse commission** toggle on the adjustment controls it per adjustment, and the Propose form defaults it to on for refunds.
@@ -4380,7 +4391,7 @@ A full refund usually reverses the commission too (Entry 9). The **Reverse commi
 Example: Layla returns her purchase, and Noon Mart's 100.0000 LYD sale is refunded in full. The merchant's wallet is debited the net amount, 97.0000. Platform income is debited the commission, 3.0000. Treasury (or clearing) is credited 100.0000. Check: 97.0000 + 3.0000 = 100.0000.
 
 ### Rules
-1. **Executed adjustments are never edited.** A wrong one is offset by a new one.
+1. **Executed adjustments are never edited.** A wrong one is offset by a new one; use **Reverse** when the original type supports it.
 2. **Check the amount and the currency** before proposing. A refund can never exceed the original payment.
 3. **Link a refund to any dispute** on the same payment so the same money is not returned twice.
 4. **The system drafts chargebacks and can post the intake reserve automatically.** A human checker is required for the outcome (won/lost) and for the refund/void legs; the reserve is the exception to "no money before approval".
@@ -4643,7 +4654,7 @@ Read the table from top to bottom. L1 and L2 look at who the merchant is. L3 and
 | L1 Onboarding screening | Is the business or any owner sanctioned, politically exposed or in negative news? | When a join request is submitted; again when an owner changes. |
 | L2 Ongoing screening | Has anything changed since approval? | Periodically by risk tier, and whenever a watch-list is updated. |
 | L3 Transaction-time check | Is this merchant or payer allowed to transact right now? | On the payment path, inside the start-of-payment guard, using cheap local checks. |
-| L4 Transaction monitoring | Apply the configured AML rules to the payment path and to the periodic screening run. There is no separate daily transaction-monitoring batch in the current code. | On the payment path and on the periodic screening schedule. |
+| L4 Transaction monitoring | Apply configured AML rules on the payment path AND run the daily `AmlMonitoringWorker` transaction-monitoring batch plus periodic screening. | On the payment path, in the daily monitoring batch, and on the periodic screening schedule. |
 | L5 Case management | Review, decide and document. | Continuously. |
 | L6 Regulatory reporting | Report what the law requires. | When a rule or a case requires it. |
 | L7 Record keeping and governance | Prove what was done and why. | Continuously. |
@@ -4651,11 +4662,11 @@ Read the table from top to bottom. L1 and L2 look at who the merchant is. L3 and
 ### How the payment path stays fast
 Payments have a strict speed budget. A payer waits while we work, so we cannot run every check at that moment. The work is split into two places.
 
-1. **Inside the guard (fast, local):** merchant status, risk tier, velocity limits, a local copy of the watch-list, and the cheap AML rules. A hard watch-list match makes the attempt `BLOCKED`. The customer sees only a generic message. A rule hit can hold the money or open a case.
-2. **Periodically, outside the payment:** a worker re-screens merchant and owner names against the lists by risk tier and after a watch-list update. There is **no daily transaction-monitoring batch** and no deferred payer-name or structuring pass in the current code; the payment-path AML rules are the only transaction-pattern check.
+1. **Inside the guard (fast, local):** merchant status, risk tier, velocity limits, a local copy of the watch-list, and the real-time AML rules. A hard watch-list match makes the attempt `BLOCKED`. The customer sees only a generic message. A rule hit can hold the money or open a case.
+2. **In background schedules (daily + periodic):** the daily `AmlMonitoringWorker` transaction-monitoring batch scans structuring, velocity, and anomaly patterns across settled activity, while the periodic screening worker re-screens merchant and owner names against watch-lists by risk tier and after list updates.
 
-### When a payment method requires a live screening call
-The historical design described a per-rail live screening call with an 800 ms timeout and a fail-open/fail-closed policy. That rail screening policy is **not implemented** in the current code: the transaction-time checks are the local watch-list, velocity rules and the AML rules described above. Do not promise a rail-level screening guarantee to a partner or an auditor.
+### Transaction-time screening scope
+Real-time transaction checks use the local cached watch-lists, velocity rules, and payment-path AML rules inside `pg-guard`, paired with the daily `AmlMonitoringWorker` batch. Do not rely on synchronous external third-party HTTP screening during the payer's hot request path.
 @@end
 
 @@article id=b09-03 book=9 order=3 title="Screening: lists, matches and how to decide them" roles=COMPLIANCE,MLRO minutes=3 ui=AVAILABLE related=b09-05,b05-05,b09-08
@@ -4704,7 +4715,7 @@ Every screening ends with one result. Read the table to see what each result mea
 A `POTENTIAL_MATCH` is a question, not an answer. Omar opens the screening and reviews each candidate with its list, score and attributes. He compares what he can: date of birth, nationality and ID. Then he uses **Disposition** and **Save**. Before he starts, he opens the checklist [[c:sg-aml-disposition|Decide a screening match]].
 
 Disposition has three choices:
-* `FALSE_POSITIVE`: a different person. The screen lets you set a suppression date, but the current screening path does **not** consult that stored suppression, so the same pair can reopen on the next periodic screening. Do not rely on it to silence a match forever.
+* `FALSE_POSITIVE`: a different person. Turn on **Suppress future** and choose **Suppress until**; the date is required. Onboarding and periodic screening consult the stored suppression and skip this person/list pair until that date.
 * `TRUE_MATCH`: the match is real. Saving it opens an AML case; for an active merchant it also suspends the merchant immediately, so this is not a paperwork-only choice.
 * `ESCALATED`: refer to the MLRO. It opens/escalates the case; it does **not** create a suspicious-activity report draft automatically. A report is a separate manual step.
 
@@ -4841,7 +4852,7 @@ Read the table to see what each screening outcome does to the merchant. For how 
 
 | Outcome | Result |
 | :--- | :--- |
-| Sanctions `CONFIRMED_MATCH` | Immediate suspension and frozen cash-out; held money stays in hold; a case opens; nothing more happens until the MLRO decides. This suspension is not routed through the emergency-ratification clock, so a person must review it separately. The current code does not create a suspicious-activity report draft automatically. |
+| Sanctions `CONFIRMED_MATCH` | Immediate suspension and frozen cash-out; held money stays in hold; an AML case opens; and the periodic screening worker automatically drafts a `'DRAFT'` `SUSPICIOUS_ACTIVITY` (STR) regulatory report for MLRO review and filing. Nothing more unlocks until the MLRO decides. |
 | `POTENTIAL_MATCH` | Each match must be decided. Until then an applicant cannot be approved. A potential match on an existing merchant opens no case and does **not** automatically hold its cash-out; if the risk warrants it, a reviewer must act explicitly. |
 | New match after a list update | A case opens; cash-out is restricted at once; payments continue unless the case is `CRITICAL`. |
 
@@ -4882,7 +4893,7 @@ A report moves through these states:
 
 `DRAFT` → `PENDING_CHECKER` → `APPROVED` (content frozen, fingerprint stored) → `SUBMITTED` → `ACKNOWLEDGED` or `REJECTED_BY_AUTHORITY`.
 
-If the authority rejects a report, it is corrected by a new revised report. The current code does not link the new report to the old one, so quote both references in the correction's reason.
+If the authority rejects a report, it is corrected by a new revised report linked to the original via `correctedFromReportId` (`corrected_from_report_id`), keeping both the superseded filing and the revision linked cleanly.
 
 Submission is a two-person action: `COMPLIANCE` proposes, `MLRO` approves. On the **AML Reports** screen, **Create** and **Save** are guarded by the checklist [[c:sg-aml-report|Create or save a regulatory report]].
 
@@ -4890,7 +4901,7 @@ Submission is a two-person action: `COMPLIANCE` proposes, `MLRO` approves. On th
 Until the Central Bank's thresholds, formats, deadlines and receiving channel are confirmed in writing, rules stay `PROVISIONAL`. The platform works in **internal-only mode**. In this mode it can detect, hold and record, but it cannot file.
 
 ### Confidentiality
-The existence of a suspicious-activity report is never disclosed to the subject. The subject is the person or business the report is about. See [[a:b09-08|what you may say, and to whom]]. The saved report is read-only; a correction is a new, unlinked report. Record the old reference in the correction's reason.
+The existence of a suspicious-activity report is never disclosed to the subject. The subject is the person or business the report is about. See [[a:b09-08|what you may say, and to whom]]. Saved reports are immutable; a correction is recorded as a new revised report referencing `correctedFromReportId`.
 @@end
 
 @@article id=b09-08 book=9 order=8 title="Confidentiality and tipping-off: what you may say, and to whom" roles=ALL minutes=2 ui=AVAILABLE related=b00-03,b05-09,b02-05
@@ -5172,7 +5183,7 @@ A **secret** is anything that proves who you are or lets a system in: a password
 ### What to do at once
 1. **Tell the Security Admin immediately.** Do not wait to be sure.
 2. **Do not try to hide it or fix it quietly.**
-3. **Ask the Security Admin to reset your credentials** from a clean device. The account is set back to `INVITED` and a new single-use invitation is issued; existing sessions stop working because the account is no longer `ACTIVE`. There is no self-service change-password screen yet.
+3. **Change your password at once** from the account menu (**Change password**): enter the current password and a new one of at least 12 characters. The change signs out your other sessions and asks you to sign in again. If you cannot sign in, ask the Security Admin to reset the account from a clean device.
 4. **For a merchant token:** the merchant revokes it in its portal and creates a new one.
 5. **For a partner secret:** the Gateway Admin replaces the credential set and verifies it, as in [[a:b10-06|RB-05 Credentials or tokens expired or failing]]. A gateway credential set has no overlap window; schedule the cut-over with the partner.
 6. **Write down** what was exposed, where, and for how long.
@@ -5220,7 +5231,7 @@ Everyone makes mistakes. Hiding them is what makes them expensive. This runbook 
 2. **Tell your manager at once**, then the role that owns the area.
 3. **Write what happened**: what you did, which screen, which item, the time.
 4. **Do not edit history.** Money mistakes are fixed by a new approved adjustment that offsets the old one. See [[a:b08-08|adjustments]].
-5. **Wrong approval** (before execution): tell the maker. The request can be rejected by a checker if it is not yet executed; there is no generic maker withdraw. Once executed, it is offset by a new entry.
+5. **Wrong approval** (before execution): tell the maker. The maker can withdraw a pending request from the **Approvals** drawer, or a checker can reject it before execution. Once executed, it is offset by a new entry; for an executed adjustment use **Reverse adjustment** ([[c:sg-reverse-adjustment|Reverse an executed adjustment]]).
 6. **Information sent to the wrong person**: tell Security and Compliance now.
 7. **Learn from it:** tell your manager what would have stopped you.
 
@@ -5401,10 +5412,10 @@ Read the table by row. The last column tells you who is allowed to open a connec
 | Database (`pg-primary`, `pg-replica`) | PostgreSQL 18 and, when enabled, PgBouncer | core; replicas and the backup host for replication; the backup host for backups |
 | `audit-db`, `log-db` | Dedicated PostgreSQL clusters when they do not share the primary | core; the backup host |
 | `redis` | The cache and shared state | core; the backup host |
-| Core | `core-back` (port 4000, mutual TLS) | the edge hosts and the internal services that call it |
-| Admin | `admin-back` (4101) and the Back Office pages through a LAN-only web server | office network only |
-| Merchant | `merchant-back` (4102) and the merchant portal through a public web server | the public internet, encrypted; 4102 restricted to the LAN/proxy |
-| Checkout | `checkout-back` (4103) and the checkout through a public web server | the public internet, encrypted; 4103 restricted to the LAN/proxy |
+| Core | `core-rs` (port 4000, mutual TLS) | the edge hosts and the internal services that call it |
+| Admin | `admin-edge` (4101) and the Back Office pages through a LAN-only web server | office network only |
+| Merchant | `merchant-edge` (4102) and the merchant portal through a public web server | the public internet, encrypted; 4102 restricted to the LAN/proxy |
+| Checkout | `checkout-edge` (4103) and the checkout through a public web server | the public internet, encrypted; 4103 restricted to the LAN/proxy |
 | `fake-rails` | The emulator, when enabled | its portal users and the core, in a test or development deployment |
 | `backup` | The backup daemon | core and the PostgreSQL hosts that push WAL |
 | `object-storage` | The shared encrypted vault | core and the backup daemon |
@@ -5479,16 +5490,24 @@ Between our own services, **both sides show an identity card** (this is mutual T
 ### The cards
 The deployment tool creates an internal certificate authority and a certificate for every service that must prove its identity:
 * the **core** certificate (valid for the core's private address, the local address and an internal name),
-* a client certificate for **admin-back**, one for **merchant-back** and one for **checkout-back**,
+* a client certificate for **admin-edge** (`admin-back` CN), one for **merchant-edge** (`merchant-back` CN), and one for **checkout-edge** (`checkout-back` CN),
 * a **backup** client certificate and a **WAL-archive** client certificate (WAL ingest only),
 * an **object-storage** client certificate for the shared vault,
 * a **Fake Rails server** certificate for its HTTPS vhost when that service is enabled,
-* storage client certificates that are provisioned for PostgreSQL/Redis peers. They are not yet used for client-certificate authentication; Redis traffic is plaintext inside the private network.
+* storage certificates issued by `pgctl pki` for PostgreSQL, PgBouncer and Redis (server certificates plus per-role client certificates such as `pg-client` and `redis-client`).
+
+The names `admin-back`, `merchant-back` and `checkout-back` are the **real certificate identities** that the core checks; they are not labels for this guide. Do not rename them in a deployment, and do not copy one host's certificate to another host.
+
+### Storage links
+* **PostgreSQL** is provisioned TLS-only: `ssl = on` with the internal CA, and `pg_hba.conf` has only `hostssl` rules (no plaintext TCP rule at all). The owner role (migrations, maintenance) must present a client certificate whose name is checked (`clientcert=verify-full`). The application role is checked the same way when it connects directly; behind a PgBouncer one pooler certificate serves every pooled role, so that rule is `verify-ca` (chain checked, name not matched) and the planner prints a `TLS_DOWNGRADE` warning. Replication uses SCRAM passwords over TLS.
+* **PgBouncer** speaks TLS on both sides and, by default, requires a client certificate from the application.
+* **Redis** is rendered as a TLS-only listener (`port 0`, `tls-port`, `tls-auth-clients yes`) with ACL users when the Redis TLS setting is on, and `pgctl pki` issues the `redis-client` certificate. Be aware that the current `core-rs` build connects to Redis with a plain `redis://` address built from `REDIS_NODES` (or `REDIS_URL`); confirm with engineering that the Redis listener mode and the core's Redis address match before a release, and keep Redis on the private network either way.
+* **Object storage and backups:** `core-rs` reaches `object-storage-daemon-rs` and `backup-daemon-rs` over mutual TLS; each daemon accepts only the client certificate names on its allow-list.
 
 ### Least privilege
 **Least privilege** means each server gets only the access it needs.
 * The authority's **private key never leaves the deployment workstation**.
-* The core host receives the authority's public certificate, its own certificate and key, and the storage client certificates. The storage certificates are provisioned but not yet enforced for PostgreSQL/Redis client authentication.
+* The core host receives the authority's public certificate, its own certificate and key, and the storage client certificates it needs to reach PostgreSQL, PgBouncer, Redis, object storage and backups.
 * Each edge host receives only the authority's public certificate and **its own** client certificate and key.
 * So a compromised checkout server cannot impersonate the admin or merchant service, and has no database access or master key.
 
@@ -5496,20 +5515,17 @@ The deployment tool creates an internal certificate authority and a certificate 
 To **rotate** a certificate means to replace it with a new one before the old one expires. Certificates can be rotated with a flag on the deployment tool. The tool inspects validity dates and prints expiry dates in its audit summary. Track the expiry dates.
 @@end
 
-@@article id=b12-04 book=12 order=4 title="Configuration and secrets: deploy.env, the master key and what never leaves the core" roles=SECURITY_ADMIN minutes=1 ui=AVAILABLE related=b12-03,b11-04
+@@article id=b12-04 book=12 order=4 title="Configuration and secrets: pgctl.toml, the master key and what never leaves the core" roles=SECURITY_ADMIN minutes=2 ui=AVAILABLE related=b12-03,b11-04
 :::summary Big picture in 20 seconds
-One file, `deploy.env`, drives every deployment, and it is checked before any server is touched. The database connection and the master key live only on the core and are never written to an edge server.
+One desired-state document, `pgctl.toml`, describes every deployment and is validated before any server is touched. Secrets are referenced by name and resolved from an encrypted store. The database connection and the master key live only on the core and are never written to an edge server.
 :::
 
 A **secret** is a value that must stay private, such as a password or a key. The deployment needs many of them. This article says where they live, how they travel and what you must never do with them.
 
-### The configuration file
-Deployment is driven by one file, `deploy.env`. It is **validated before the first server is contacted**, so a typing mistake stops the deployment early. The check covers:
-* addresses, ranges, domain names, ports and database names,
-* that the database address matches the engine,
-* certificate paths,
-* that merchant and checkout use different domains,
-* that ports are distinct.
+### The desired-state document
+Deployment is driven by one document, `pgctl.toml`. It describes the hosts, the roles each host runs, the ports, the storage engines, backups, object storage and the watch policy. `pgctl config validate --file pgctl.toml` checks it against the schema and prints every finding **before the first server is contacted**, so a typing mistake stops the deployment early. `pgctl config schema` prints the full schema.
+
+A legacy `deploy.env` can be imported **once** with `pgctl config import --env-file deploy.env --out pgctl.toml`; after that the document is the source of truth and the old env file is not read by the deployment.
 
 ### What the core alone holds
 * the database connection,
@@ -5518,74 +5534,53 @@ Deployment is driven by one file, `deploy.env`. It is **validated before the fir
 Neither is ever written to an edge server.
 
 ### How secrets travel
-Secrets are streamed to the server over an encrypted connection and the shared environment file on each server is readable only by its owner. The deployment is still *run* from the operator workstation, and the internal certificate authority's private key is used there to issue certificates. So the workstation is part of the trust boundary: keep it patched, disk-encrypted and access-controlled, and do not run a deployment from a shared or untrusted machine.
+The document contains names, not values: a secret is written as `secret:<name>`. The values live in the `pgctl secrets` store (`secrets.age`, encrypted with age, file mode 0600). During provisioning and release the tool resolves each name and installs it on the target host as a systemd credential (`LoadCredential=`), readable only by that service. Values are never passed on a command line and are redacted from logs.
+
+The deployment is still *run* from the operator workstation, and the internal certificate authority's private key is used there to issue certificates. So the workstation is part of the trust boundary: keep it patched, disk-encrypted and access-controlled, and do not run a deployment from a shared or untrusted machine.
 
 ### Rules
-1. **Never commit** `deploy.env` or any key to a repository.
+1. **Never commit** `pgctl.toml` with secret values, `secrets.age` or any key to a repository.
 2. **Never paste** configuration values into chat or tickets.
 3. Treat the master key as the most valuable secret: losing it makes stored secrets unreadable; leaking it exposes them.
 4. A change to the internal CA or to a server certificate is a **security change** and needs a second pair of eyes. Ordinary service secrets and credential sets are applied directly; they are sensitive, but they are not a two-person approval today.
 @@end
 
-@@article id=b12-05 book=12 order=5 title="The fourteen-step deployment, in plain words" roles=SECURITY_ADMIN,GATEWAY_ADMIN minutes=5 ui=AVAILABLE related=b12-06,b12-07,b12-01
+@@article id=b12-05 book=12 order=5 title="The release pipeline, in plain words" roles=SECURITY_ADMIN,GATEWAY_ADMIN minutes=5 ui=AVAILABLE related=b12-06,b12-07,b12-01
 :::summary Big picture in 20 seconds
-A deployment installs one new release in fourteen fixed steps: check, build, secure, provision storage and back up, switch the core, switch the outer services, verify end to end, then seed and tidy up. The end-to-end check is step 11. If it fails, the old release is still on disk and you switch back by hand.
+A deployment builds one signed release, prepares the hosts, installs the service units, and hands each service to the new release beside the old one so there is no outage. Verification and a watch window follow, and a rollback is a recorded switch back. There is no fixed step count and no process manager.
 :::
 
-A **release** is one dated version of the platform's programs. Deploying means putting a new release on the servers and starting it. The tool always runs the steps **in the same order**, so that the core and database changes are ready *before* the outer services switch over.
+A **release** is one dated, signed set of the platform's programs. Deploying means putting a new release on the servers and starting it. The tool works from the desired-state document and follows the same order every time, so the database changes are ready *before* the outer services switch over.
 
 ### The story of one release
-Here is one deployment day in plain words. The step numbers match the table in the next section.
+**1. Validate the desired state.** `pgctl config validate --file pgctl.toml` checks the document. `pgctl plan --file pgctl.toml` prints which service goes on which host. If either fails, no server is touched.
 
-**Before anything changes (steps 1 to 4).**
-* The tool reads the configuration file and prints a map: which service goes on which server. If the file is wrong, the tool stops here and no server is touched.
-* It builds the web apps in the background: admin, merchant and checkout, plus Fake Rails when that service is enabled.
-* It makes sure the certificates exist and are valid.
-* It prepares each server: it installs the software that is needed and sets the firewall rules.
+**2. Build and sign the release.** `pgctl release build` creates a deterministic archive with the binaries, the rendered service units, the plan, the route table and a software bill of materials. `pgctl release sign` signs it and `pgctl release verify` checks the signature and the hashes before anything is shipped.
 
-**Protect the data first (step 6).** The tool provisions the storage engines and checks the database. Then, during the core deploy and immediately before applying pending migrations, it saves a compressed backup. That backup is the safety copy for what comes next. Step 5 only takes a pre-clean Live dump for `--fresh --force-fresh`.
+**3. Prepare the hosts.** `pgctl hosts enrol` pins each host's SSH key. `pgctl provision plan` prints what the storage engines need; `pgctl provision apply --execute` converges PostgreSQL, PgBouncer, Redis, the audit/log databases, ClamAV, object storage, the backup daemon, Nginx and observability. `pgctl pki` issues or renews certificates, and `pgctl firewall` applies the nftables ruleset. Each step is idempotent: a converged host changes nothing.
 
-**Switch the services, one tier at a time (steps 6 to 10).** The order is core, Fake Rails (when enabled), admin, merchant, checkout. For each one the tool does the same things:
-1. It copies the new release into a new dated folder next to the old ones.
-2. It installs what the release needs. For the core, it also applies the database changes.
-3. It points the `current` link at the new folder and restarts the service.
-4. It checks that the service answers.
+**4. Install the service units.** `pgctl service install --file pgctl.toml <service>` writes the systemd unit and its credential files; `pgctl service start` and `pgctl service verify` start it and prove it answers. Each service runs under systemd, not under a process manager.
 
-The old release is not touched. It stays in its own folder.
+**5. Hand off each service.** `pgctl deploy --archive <release> --state pgctl.state.json` records the release and prints the switch steps. With `--execute` (or `PGCTL_DEPLOY_EXECUTE=1`) it runs the local systemd handoff for one service:
+1. Stage the release and start `@next` **beside** the current unit on the same port (the listener uses `SO_REUSEPORT`).
+2. Wait until `@next` reports the new release id on its private readiness port.
+3. Atomically switch `/opt/pg/current` to the new release.
+4. Drain and stop the old unit, then start the main unit from the new release.
+5. Verify that exactly one unit is active and that it serves the new release, then stop `@next`.
 
-**Prove it works, then finish (steps 11 to 14).** Step 11 is the end-to-end check: each outer service makes a mutual-TLS connection to the core and must get an OK. Step 12 seeds the Fake Rails blueprints and the synthetic history when those are enabled. Step 13 removes the oldest releases, and step 14 prints the audit summary.
+If a step fails before the switch, the old release keeps serving. If it fails after the switch, the handoff rolls the link back to the old release.
+
+**6. Verify and watch.** Health checks cover the core over mutual TLS, each edge's health address, each edge's handshake with the core, each public address and the release identity each service reports. `pgctl watch` then evaluates the watch window (error rate, latency, worker errors); exit code `3` means a rollback is recommended. `pgctl rollback --state pgctl.state.json` switches the recorded release back.
 
 ### What "undo" means
-Undo means **going back to the previous release's programs**. Because the old folder is still there, you point the `current` link back at it, then stop and start the service from that old folder. A plain restart keeps running the new release.
+Undo means **going back to the previous release's programs**. The old release folder is still on disk, so `pgctl rollback` switches the per-service `current` link back and restarts the unit from it. A plain restart keeps running the new release.
 
-What the tool does if the end-to-end check fails: it stops with an error, and the new release stays in use. The old release stays on disk, so you switch back by hand. The steps are in [[a:b12-07|the article on releases and rollback]].
-
-Undo does **not** reverse database changes. Database changes only go forward. If a release changed the database, going back changes only the programs. The backup from step 5 is the safety copy. Restoring it is a decision for the operators, not something the tool does for you.
-
-### The fourteen steps
-Read the table in order. The left column is the step number, the middle is its short name, and the right says what the tool does.
-
-| # | Step | What it does |
-| :-- | :--- | :--- |
-| 1 | Validate and plan | Checks the configuration and prints a map of which service goes on which server. |
-| 2 | Build the web apps | Compiles admin, merchant and checkout, and Fake Rails when enabled, in the background. |
-| 3 | Ensure certificates | Creates or checks the internal authority and certificates. |
-| 4 | Prepare servers | Installs required software and sets firewall rules. |
-| 5 | Provision storage | Prepares PostgreSQL, PgBouncer, Redis, audit/log databases and object storage. A `--fresh --force-fresh` run also takes a pre-clean Live dump here. |
-| 6 | Deploy the core | Copies the release, installs, takes a compressed pre-migration backup, migrates the database, switches to the new release and checks health. |
-| 7 | Deploy Fake Rails | Same for the emulator, when `FAKE_RAILS_ENABLED` is true. |
-| 8 | Deploy admin | Same for the Back Office; LAN-only web server. |
-| 9 | Deploy merchant | Same for the merchant portal; public web server. |
-| 10 | Deploy checkout | Same for the checkout; public web server. |
-| 11 | End-to-end check | Each edge completes a mutual-TLS handshake with the core and receives OK. A failure stops the deployment; the previous release stays on disk for a manual return. |
-| 12 | Seed | Seeds Fake Rails blueprints and, when enabled, the synthetic operational history. |
-| 13 | Report retained releases | Each service prunes to the most recent few (default five) during its own deployment; this step reports the retained count. |
-| 14 | Audit summary | Prints the release, hosts and certificate expiry dates. |
+Undo does **not** reverse database changes. Database changes only go forward (the N-1 rule): the previous program must still work with the new schema. The pre-migration backup is the safety copy; restoring it is a decision for the operators, not something the tool does for you.
 
 ### Useful modes
 * A **dry run** prints every action without doing it. Use it first.
-* `--only` deploys one tier.
-* `--update` and `--fresh` choose the mode.
+* The service commands take one service name (`pgctl service install … <service>`), and `pgctl provision` takes `--target`, so you can work on one part at a time.
+* `--execute` is required for the systemd handoff; without it the tool only records and prints.
 @@end
 
 @@article id=b12-06 book=12 order=6 title="Test environments: sandbox and the Fake Rails service" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=1 ui=AVAILABLE related=b01-08,b06-10,b12-07
@@ -5598,7 +5593,7 @@ Before real money moves, we need a place where mistakes cost nothing. There are 
 ### Sandbox
 Every gateway has a sandbox environment on the partner's side. A gateway is our set-up for one payment company, and the partner is that payment company. The sandbox is the partner's practice environment. It is where building and testing happen. For the difference between sandbox and live, see [[a:b06-10|Sandbox, live, rollback and what changes for new versus running payments]].
 
-Our platform also runs its own **Sandbox** plane. It has a separate core service and database, reached from the merchant portal's **Sandbox Studio** and the admin **Sandbox** screens. Sandbox links start with `sbx_` and sandbox API tokens with `pg_test_`. The seeded sandbox catalog points every rail at Fake Rails. The plane does not currently pin an edited sandbox route to Fake Rails, so never point a sandbox gateway at a real partner or use a live credential there. A merchant who is still waiting for approval can train in the seeded plane; Live stays locked until the merchant is approved.
+Our platform also runs its own **Sandbox** plane. It has a separate core service and database, reached from the merchant portal's **Sandbox Studio** and the admin **Sandbox** screens. Sandbox links start with `sbx_` and sandbox API tokens with `pg_test_`. The seeded sandbox catalog points every rail at Fake Rails, and every outbound gateway step in the Sandbox plane is **pinned** to a scoped Fake Rails host: a step that points anywhere else is refused with `SANDBOX_TARGET_NOT_FAKE_RAILS`. A merchant who is still waiting for approval can train in the seeded plane; Live stays locked until the merchant is approved.
 
 ### Fake Rails
 **Fake Rails** is our own testing service that **imitates payment companies**. It answers every rail inside the Sandbox plane. It can be configured to behave badly on purpose, so we can practise and test how the platform reacts. The bad behaviours are:
@@ -5622,10 +5617,10 @@ Every release stays in its own folder, so going back means switching one link an
 This article is a map of what keeps a deployment safe: releases you can return to, backups you can restore, settings that are tracked, and checks that prove the system works.
 
 ### Releases
-Each deployment creates a dated release folder. A `current` link points to the release in use. Switching is one atomic step, which means it happens all at once and there is no half-switched state. Services are restarted through a process manager.
+Each release is a dated folder under `/opt/pg/releases/<release-id>`, and a per-service `current` link points at the release in use. Switching is one atomic link change, which means it happens all at once and there is no half-switched state. Each service runs as a systemd unit whose `ExecStart` uses the `current` link; the unit starts with `Type=notify` and restarts on failure.
 
 ### Rollback
-A **rollback** is a return to the previous release. Because old releases remain, going back is switching the link and starting the service again from the old release folder. A plain restart keeps running the new release. If the end-to-end check fails during deployment, the deployment stops with an error and the new release stays current, so you do this by hand. The tool does not switch back by itself.
+A **rollback** is a return to the previous release. Because old releases remain, `pgctl rollback --state pgctl.state.json` switches the per-service `current` link back and restarts the unit from the old release. A plain restart keeps running the new release. A failed handoff keeps the old release serving (or rolls the link back), and `pgctl watch` can recommend or perform a rollback when the watch policy allows it. The tool never rolls a database migration back: the previous program must still work with the new schema (the N-1 rule).
 
 ### Backups
 A **backup** is a saved copy of the database that you can restore after a disaster. Before database changes, a compressed backup is saved. The rest of this section is about the **Backups** screen.
@@ -5652,7 +5647,8 @@ A **health check** asks a service "are you working?". The tool checks:
 * the core over mutual TLS,
 * each edge service's health address,
 * each edge's handshake with the core on its own channel,
-* each public address.
+* each public address,
+* the **release identity** each service reports (`APP_RELEASE` and `APP_COMMIT`), so a stale listener that an old unit still owns is caught.
 
 Use these results before telling anyone the system is "up".
 
@@ -5985,7 +5981,7 @@ These are the **seeded default switches**, not the server's authority. The serve
 | QR, push, pay-code and deep-link ceiling | 15 minutes (900 s) |
 | Hybrid ceiling | 20 minutes (1200 s) |
 | Manual transfer ceiling | 24 hours (86400 s) |
-| Late-confirmation grace (default) | 24 hours; stored but not enforced by the current expiry path |
+| Late-confirmation grace (default) | 24 hours after the payment session; the expiry sweeper waits for it before marking the attempt `EXPIRED` |
 | Webhook timestamp tolerance | 5 minutes |
 | Webhook duplicate memory | Permanent unique `(channel, dedupeKey)`; not a 7-day window |
 | Approval request lifetime | 7 days for most subjects; 3 days for `JOIN_REQUEST`, `AML_CASE`, `OPERATOR_CASE`, `ADJUSTMENT`, `REGULATORY_REPORT`, `REPORTING_RULE`, `REPORTING_RULE_SCHEMA_BINDING` and `FILING_ADAPTER` |
@@ -6007,6 +6003,408 @@ These are the **seeded default switches**, not the server's authority. The serve
 | Edge cases catalogued | 140 |
 @@end
 
+
+### BOOK 14 — EVOLUTION: CONFIGURATION, FLAGS & RUNTIME
+
+@@article id=b14-01 book=14 order=1 title="The Configuration Registry v1: one typed home for every setting" roles=SECURITY_ADMIN,GATEWAY_ADMIN,COMPLIANCE minutes=4 ui=AVAILABLE related=b14-02,b14-03,b03-14
+:::summary Big picture in 20 seconds
+The Configuration Registry v1 gives every dynamic setting a definition, a schema, an owner and a scope. Values are immutable versions, and the platform resolves the most specific value that is effective now.
+:::
+
+### Why a registry
+Older settings were single keys with no shape. The registry adds a **definition** for each key: what it means, which JSON shape it accepts, which scopes may override it, its default, its owner team, whether it is public, internal or secret, whether it needs approval, and whether a change applies live or needs a restart. The platform validates every saved value against that shape, so a typo cannot quietly become a policy.
+
+### The six scopes and the default, most specific first
+A value can be set at one of six levels. The platform walks the list from the most specific to the least, and the first effective value wins:
+
+1. `APPLICATION`
+2. `MERCHANT`
+3. `RAIL`
+4. `GATEWAY`
+5. `JURISDICTION`
+6. `PLATFORM`
+7. the definition default, if nothing is set
+
+A non-platform scope needs a scope id (the application, merchant, rail, gateway or jurisdiction code). The definition decides which scopes it allows; a scope it does not allow is refused with `CONFIG_SCOPE_NOT_ALLOWED`.
+
+### Versions and effective dates
+Every save writes a **new version** with an `effective from` and an optional `effective to`. History is never rewritten. The effective value is the highest version whose start date has passed and whose end date has not. A version dated in the future is stored but is not used yet.
+
+**Rollback** does not delete anything. It copies the chosen old value into a new version, so the history still shows both the mistake and the correction.
+
+### Where to see and change it
+Open **Settings → Platform settings** and choose the **Dynamic Configuration** tab.
+* The **Scope preview** lets you pick a scope and a scope id and shows the resolved value and which scope supplied it.
+* The **Configuration registry** lists every definition with its scopes, approval subject, reload mode, owner and version.
+* **Edit** opens the typed editor for the value, the target scope, the effective window and an optional **Propose for checker approval** switch.
+* **History** lists every version with its dates; **Rollback** copies one forward as a new version.
+
+A direct save is applied at once and audited. When the definition names an approval subject (for example `PLATFORM_SETTING`), the editor preselects **Propose for checker approval**, so the change waits for a second person instead.
+
+### A worked example
+The platform default for `collection.ttl_ceilings` is a 24-hour default and a 720-hour maximum. Noon Mart is a large merchant with longer settlement cycles, so a merchant-scope value sets its maximum to 168 hours. A payment link for Noon Mart can now last up to seven days; every other merchant still stops at 720 hours. If the merchant value is later rolled back, the platform value applies again.
+
+### What can go wrong
+* **Wrong scope id.** The value is stored but never resolves. Check the **Scope preview** before you leave the screen.
+* **A future start date.** The value looks saved but the old value is still effective until the start date.
+* **A restart-mode key.** The definition says the change needs a service restart. A live change without the restart looks applied but is not.
+* **A secret value.** A definition marked secret holds sensitive data. Treat it like any other secret and never paste it into chat or a ticket.
+
+:::note Errors you may see
+`CONFIG_DEFINITION_NOT_FOUND` means the key is not registered; `CONFIG_SCOPE_NOT_ALLOWED` means the definition does not allow that scope; `CONFIG_SCOPE_ID_REQUIRED` means a non-platform scope was saved without its id.
+:::
+@@end
+
+@@article id=b14-02 book=14 order=2 title="Feature flags: who sees a change, on which plane, and when" roles=SECURITY_ADMIN,GATEWAY_ADMIN,OPERATOR minutes=4 ui=AVAILABLE related=b14-01,b14-03,b14-04
+:::summary Big picture in 20 seconds
+A feature flag is a named switch with rules: a plane, an allow-list, a deny-list, a percentage rollout and a time window. The same merchant always gets the same answer, and a flag never replaces a permission.
+:::
+
+### What a flag is
+A **feature flag** turns a newer code path on or off without a release. Each flag has a key, a description, an enabled switch, a set of rules and a version. Typical uses are a new inbound queue, a replay buffer or a new token format.
+
+### The rules
+| Rule | What it does |
+| :--- | :--- |
+| `planes` | Limits the flag to `LIVE` or `SANDBOX`. Empty means both. |
+| `allow_merchants` | Always on for these merchant ids, even inside a percentage rollout. |
+| `deny_merchants` | Always off for these merchant ids. Deny wins over allow. |
+| `rollout_percent` | On for a deterministic share of merchants, from 0 to 100. |
+| `starts_at` / `ends_at` | The flag is off outside this window. |
+
+### The evaluation order
+The platform checks the rules in this order and stops at the first answer:
+1. The flag is disabled → off.
+2. Now is outside the time window → off.
+3. The plane is not listed → off.
+4. The merchant is denied → off.
+5. The merchant is allowed → on.
+6. A rollout percentage exists → the merchant id is hashed to a bucket from 0 to 99; the flag is on when the bucket is below the percentage.
+7. Otherwise → on.
+
+The hash is stable, so the same merchant always lands in the same bucket. A percentage with no merchant id evaluates **off** rather than guessing.
+
+### Where to see and change it
+**Settings → Platform settings → Flags & Policies** lists every flag with its version and an evaluation preview. Enter a merchant id in the preview to see the answer and the reason. **Edit** changes the description, the enabled switch, the lists, the percentage and the window.
+
+A direct save is immediate and audited. **Propose for checker approval** queues the change as a `FEATURE_FLAG` approval instead.
+
+### Built-in flags you may meet
+* `async_inbound_v2`: queue an inbound callback and answer `202 Accepted` immediately instead of processing it inside the request.
+* `sse_ring_buffer_v2`: keep a 15-minute ring buffer so a checkout or POS stream can replay missed events after a reconnect using `Last-Event-ID`.
+* `api_tokens_v2_default`: new merchant API tokens default to the v2 format.
+
+### A worked example
+A team wants the async inbound queue on Live only, for every merchant except one that is still testing an old integration. The flag is enabled, `planes` is `LIVE`, `deny_merchants` contains that merchant, and no percentage is set. Every Live merchant gets the queue; the denied merchant keeps the synchronous path; Sandbox is unchanged.
+
+### Safety rules
+* A flag is **not** a permission. Authorities, scopes and the ledger still apply.
+* A flag never bypasses AML, the circuit breaker or maker-checker.
+* Keep the description accurate. The next person reads it during an incident.
+* Remove a flag when the code path is permanent; a forgotten flag is a hidden switch.
+@@end
+
+@@article id=b14-03 book=14 order=3 title="Policies and the regional calendar: retries, deadlines and business days" roles=SECURITY_ADMIN,COMPLIANCE,FINANCE,OPERATOR minutes=4 ui=AVAILABLE related=b14-01,b14-02,b14-04
+:::summary Big picture in 20 seconds
+Policies are data: retry delays, SLA hours, jurisdictions, regulator profiles and a business calendar. They decide how long the platform waits, when a deadline falls, and which days do not count.
+:::
+
+### Why policies are data
+Retry timing and deadlines are not the same in every market. A policy kept as data can be reviewed, versioned and changed without a release, and the same numbers are used by the workers and by the screens.
+
+### Retry policies
+A **retry policy** has a name, a list of delays in milliseconds, a jitter percentage and a maximum number of attempts. The last delay repeats until the attempt limit is reached. Jitter spreads retries so a partner does not receive every retry at the same instant.
+
+A webhook policy, for example, might wait 5 seconds, then 30 seconds, then 2 minutes, up to five attempts, with 10% jitter.
+
+### SLA policies
+An **SLA policy** gives, per domain and severity or priority, a number of hours and whether those hours are **business hours** or calendar hours. A case with a 4-hour calendar SLA and a case with a 2-business-day SLA are different promises; the screen shows which one applies.
+
+### Jurisdictions and regulator profiles
+A **jurisdiction profile** says the code, the time zone, the working weekdays, the base currency, the regulator code and whether it is active. The seeded Libyan profile is `LY`, `Africa/Tripoli`, Sunday to Thursday, `LYD` and `CBL`.
+
+A **regulator profile** names a regulator and the report types it expects. It is reference data for reporting; it does not file anything by itself.
+
+### The business calendar
+The **Business calendar** adds exceptions per jurisdiction: a `HOLIDAY` (not a working day), a `HALF_DAY` (a working day with shorter hours) or a `WORKDAY_OVERRIDE` (a normally closed day that is worked).
+
+When a deadline is counted in business days, the platform steps forward one day at a time, skips days that are not working days, and places the deadline at the end of the resulting business day.
+
+:::warning Keep the two holiday sources in step
+The SLA and deadline workers read the `calendar.holidays` platform setting. The reporting calendar merges that setting with the Business calendar table. When you add a public holiday, add it in **both** places until the two are unified; otherwise a report deadline and a case deadline can disagree by a day.
+:::
+
+### Where to change it
+**Settings → Platform settings → Flags & Policies** shows retry policies, SLA policies, jurisdictions, regulator profiles and the business calendar. This tab edits **retry policies** and **calendar overrides** directly, with an audit. Jurisdictions, SLA policies and regulator profiles are reference data seeded by the deployment; ask Engineering to change them today.
+
+### A worked example
+A case is raised on Thursday 3 December 2026 with a one-business-day SLA. Friday and Saturday are the Libyan weekend, so the first working day is Sunday 6 December. If Sunday is marked `HOLIDAY`, the deadline moves to Monday 7 December. A calendar-hours SLA would instead have ended on Friday.
+@@end
+
+@@article id=b14-04 book=14 order=4 title="Workers Ops & Metrics: pause, tune and prove background work" roles=SECURITY_ADMIN,GATEWAY_ADMIN minutes=4 ui=AVAILABLE related=b14-05,b12-08,b03-14
+:::summary Big picture in 20 seconds
+Workers & Ops Health shows every background worker, its settings and its health, and lets an authorised admin pause or tune it. Six workers are money-critical: disabling, pausing or dry-running one needs a second person.
+:::
+
+### Where it is
+Open **Operations → Jobs & Outbox** and choose the **Workers & Ops Health** tab. It has two parts: the worker controls and the live operations metrics.
+
+### The worker list
+Each row shows the worker name, whether it is enabled or paused, its interval, batch size, concurrency, dry-run state, pause time and version. A **Money critical** badge marks the workers that move or protect money.
+
+The money-critical workers are `outbox-relay`, `ledger-checkpoint`, `ledger-invariants`, `expiry-sweeper`, `poll-worker` and `merchant-webhook`.
+
+### What each setting means
+| Setting | What it does |
+| :--- | :--- |
+| Enabled | The worker runs on its interval. |
+| Pause until | A UTC time after which the worker resumes. Empty resumes immediately. |
+| Interval (ms) | How often the worker looks for work. |
+| Batch size | How many items one tick may take. |
+| Concurrency | How many items one tick may process at once. |
+| Dry run | The worker does the work of finding and reporting but does not change data. |
+
+### Changing a worker
+Choose **Configure**, change the settings and save. The change is versioned and audited. For a money-critical worker, disabling it, pausing it or turning on dry run returns `409 WORKER_APPROVAL_REQUIRED` unless you also choose **Submit as maker-checker approval when disabling or pausing**. The approval is a `WORKER_CONTROL` request; a second person must approve it before it applies.
+
+### The metrics
+The top strip shows active workers, failing workers, outbox pending, jobs queued, jobs failed and inbound pending. A warning banner reports degraded operations health when a worker, a replica or a certificate needs attention.
+
+### Safe tuning
+1. Read the backlog and the failure count first.
+2. Raise **batch size** or **concurrency** before shortening the interval; a very short interval multiplies database load.
+3. Use **dry run** to observe a change without writing.
+4. Pause with a **Pause until** time, not forever, so a forgotten pause ends by itself.
+5. Never disable a money-critical worker to "see what happens". The ledger, the outbox or the expiry of payments depends on it.
+6. After a change, watch the backlog for at least a few ticks.
+
+### A worked example
+The outbox backlog grows and `outbox-relay` reports failures. The worker is money-critical, so disabling it is refused without an approval. Instead the admin raises the batch size from 100 to 250 and the concurrency from 2 to 4, saves, and watches the backlog fall. If the partner is down, the right action is to leave the worker running and fix the partner, not to stop the relay.
+@@end
+
+@@article id=b14-05 book=14 order=5 title="Sandbox reference sync: safe copying without money or personal data" roles=SECURITY_ADMIN,GATEWAY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b14-04,b01-08,b12-06
+:::summary Big picture in 20 seconds
+Sandbox reference sync copies catalog and policy data from Live to Sandbox, never money, people, credentials or tokens. The console plans and audits a sync; the actual copy runs through pgctl and truncates only the safe tables.
+:::
+
+### Why it exists
+A sandbox that has stale rails, currencies or policies teaches the wrong behaviour. Copying the whole Live database is unacceptable: it would put real merchants, balances and secrets into a test plane. Reference sync copies only the safe catalog and policy tables.
+
+### What is safe to copy
+The safe list is: currencies, configuration definitions, worker controls, feature flags, retry policies, SLA policies, case types, AML policies, jurisdictions, business calendar, regulator profiles and gateways.
+
+### What must never be copied
+The forbidden list is: users, merchants, wallets, GL accounts, journal entries and lines, payment attempts and their details, payment links, API tokens, refresh-token families, credential sets, audit logs and PII access logs.
+
+A request that names a forbidden table is refused with `400 SANDBOX_SYNC_FORBIDDEN_TABLE` and nothing is copied. An unknown table is skipped and reported.
+
+### The console action
+**Operations → Jobs & Outbox → Workers & Ops Health** has a **Sandbox reference sync** card. Turn on **Dry run** to plan without changing anything, then choose **Run sandbox sync**. The action validates the plan, counts the source rows and refuses forbidden tables; a real (non-dry) run also writes a **sync audit** that appears in the card. Today the console action plans and audits; it does not copy rows into the sandbox database.
+
+### The real copy
+The row copy runs from the deployment workstation with `pgctl sandbox sync`. Without `--execute` it prints the plan; with `--execute` it dumps the safe tables from Live, truncates those tables in the Sandbox database and loads the rows in one transaction, then writes a sync audit. It never touches a forbidden table.
+
+### Cautions
+* **Gateways are copied, credentials are not.** A copied gateway may still point at a live address. Check that the sandbox catalog points at Fake Rails; the Sandbox plane refuses a non-Fake-Rails target with `SANDBOX_TARGET_NOT_FAKE_RAILS`.
+* **Feature flags and worker controls are copied.** A flag that is on in Live becomes on in Sandbox. Review the evaluation before you test.
+* **The copy is destructive for the safe tables.** The sandbox versions of those tables are replaced. That is intended for reference data, but do not store sandbox-only test fixtures in them.
+* **Audit the result.** The sync audit records the plan and the row counts. Keep it with the test evidence.
+
+### A worked example
+A new rail is added in Live and the sandbox still shows the old catalog. The admin runs a dry run: the plan lists `gateways` and the policy tables, and no forbidden table. They run `pgctl sandbox sync --execute`, then open Sandbox Studio and confirm the rail is visible and points at Fake Rails. The sync audit is attached to the test ticket.
+@@end
+
+@@article id=b14-06 book=14 order=6 title="API tokens v2: public IDs, HMAC secrets and least privilege" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=3 ui=AVAILABLE related=b05-07,b14-07,b11-04
+:::summary Big picture in 20 seconds
+A v2 API token is a public id plus a secret. The server never stores the token itself: it keeps the public id and verifies the secret through a keyed HMAC. The token is shown once, belongs to one application and one plane, and should carry only the scopes it needs.
+:::
+
+### Two formats
+| Format | Shape | How it is stored |
+| :--- | :--- | :--- |
+| v2 (recommended) | `pg_live_<publicId>_<secret>` in Live, `pg_test_<publicId>_<secret>` in Sandbox | The public id is indexed; the secret is verified through a keyed HMAC-SHA256, never stored in clear. |
+| v1 (legacy) | `pg_live_` followed by an opaque 43-character value | A SHA-256 hash of the whole token. |
+
+A v2 token is found by its public id in one lookup, so the server does not scan hashes. The secret is compared in constant time. A v1 token still works, but new integrations should use v2.
+
+### Creating a token
+In the merchant portal open **Developers → Developer Tokens** and choose **Create Token**. Enter a name, the application, the scopes, an optional expiry (up to two years), an optional IP allow-list and the **Token Format**:
+* **v2 — Scoped Public ID + HMAC (Recommended)**
+* **v1 — Legacy SHA-256**
+
+The secret is shown once. Copy it into the merchant's secret store immediately; it cannot be retrieved again.
+
+Some scopes exist only in v2: `event:read`, `payment:write`, `webhook:manage` and `report:read`. Choosing one forces a v2 token.
+
+### Scopes and least privilege
+Give the token the smallest set of scopes that does the job. A token that only reads events does not need `payment:write`. A v2 token can only be granted scopes the merchant itself holds; a request for more is refused.
+
+### Plane and application
+A token belongs to the plane in which it was created and to one application. A Live token cannot be used on Sandbox and the reverse is also true. A token without an application is refused at creation (`APPLICATION_REQUIRED`).
+
+### IP allow-list
+The allow-list is a list of CIDR ranges. When it is on, a request from any other address is refused. Turning it off keeps the stored ranges but stops enforcing them; the admin list shows **Off** so nobody mistakes stored ranges for an active rule.
+
+### Rotation and revocation
+There is no overlap window for API tokens. Create the new token, deploy it, confirm it works, then revoke the old one. Revocation is immediate and cannot be undone.
+
+### Troubleshooting
+| What you see | Likely cause |
+| :--- | :--- |
+| `401` | Missing, malformed, revoked or expired token; or the wrong plane. |
+| `403` | The token lacks the scope, the application is suspended, or the IP is not allowed. |
+| `404` on a record | The record belongs to another merchant or application; scoping hides it. |
+
+:::warning Never paste a token
+Support never asks for a token and never sees one. If a token may have leaked, revoke it at once and create a new one. See [[a:b10-07|A secret may have leaked]].
+:::
+@@end
+
+@@article id=b14-07 book=14 order=7 title="The event feed, Standard Webhooks and the OpenAPI contract" roles=GATEWAY_ADMIN,SECURITY_ADMIN,OPERATOR minutes=4 ui=AVAILABLE related=b14-06,b07-05,b03-11
+:::summary Big picture in 20 seconds
+The event feed lets a merchant replay what happened; webhooks push it with a signature. The published schema and the OpenAPI contract tell an integrator exactly what to expect, and a parked delivery can be inspected and sent again.
+:::
+
+### Two ways to hear about a payment
+* **Pull (event feed):** the merchant asks for events after a cursor. Good for reconciliation, backfills and recovery after downtime.
+* **Push (webhook):** the platform calls the merchant's HTTPS endpoint. Good for real-time reactions.
+
+The feed is a replay record, not a delivery guarantee. A webhook is the delivery guarantee, with retries and a parked state.
+
+### The event feed
+In the merchant portal open **Developers → Events & OpenAPI**. The **Event Replay** tab lists events newest first, filters by event type and loads older pages with **Load older events**. The API is keyset-paginated with a `cursor`; there is no page number.
+
+The published external event types are `payment.succeeded`, `payment.failed`, `cashout.completed` and `dispute.opened`. Each event carries its type, schema version, application, payload and creation time.
+
+### Schemas and OpenAPI
+* **Event Schemas** shows the published catalogue: the required fields and the JSON shape for each event type. Validate a receiver against it before go-live.
+* **OpenAPI Contract** shows the OpenAPI 3.1 document for the external API (events, links, payments, refunds, webhooks and reports). Download it and generate a client instead of hand-writing requests.
+
+### Webhooks
+Open **Developers → Webhooks**. An endpoint belongs to an application, uses an HTTPS address and does not follow redirects. Choose the event types or leave the list empty for all. The signing secret starts with `whsec_` and is shown once.
+
+The deliveries table shows **Pending**, **Delivered** and **Parked**. A parked delivery failed every attempt; open **Attempts** to see each try and use **Redeliver** to send it again. **Send Test Event** checks the endpoint without waiting for a real payment.
+
+**Rotate Secret** keeps the previous secret working for 24 hours by default, so the receiver can switch over without dropping events.
+
+### Verifying a Standard Webhooks signature
+Each request carries `webhook-id`, `webhook-timestamp` and `webhook-signature`. The signature is an HMAC-SHA256 over the string `id.timestamp.body`, written as `v1,<base64>`. To verify:
+1. Read the three headers and the raw body before parsing it.
+2. Reject a timestamp older than five minutes.
+3. Compute the HMAC with the endpoint secret and compare in constant time.
+4. Deduplicate on `webhook-id`; a retry reuses the same id.
+
+A receiver that parses the body first and re-serialises it will fail verification, because one byte changes the signature.
+
+### A worked example
+Noon Mart wants its order system to mark an order paid. It creates an endpoint for `payment.succeeded`, stores the `whsec_` secret, verifies the signature and deduplicates by `webhook-id`. A delivery is parked after the receiver is down for a day; the operator opens **Attempts**, sees the timeout, fixes the receiver and chooses **Redeliver**. The same `webhook-id` prevents a double credit.
+@@end
+
+@@article id=b14-08 book=14 order=8 title="MT940 and camt.053 statements: reading bank files without guessing" roles=FINANCE,SECURITY_ADMIN minutes=3 ui=AVAILABLE related=b08-06,b10-05,b14-05
+:::summary Big picture in 20 seconds
+MT940 is a SWIFT text statement; camt.053 is an ISO 20022 XML statement. The platform parses both on the server, exactly, and then reconciles the lines against our attempts like any other statement.
+:::
+
+### Two bank formats
+**MT940** is a text format used by many banks. It has a `:20:` reference, `:60F:` and `:62F:` opening and closing balances, `:61:` statement lines and an optional `:86:` narrative. A `:61:` line carries a value date, an optional entry date, a credit or debit mark, an amount and a reference.
+
+**camt.053** is an ISO 20022 XML format. Each `<Ntry>` entry carries an `<Amt Ccy="...">`, a `<CdtDbtInd>` of `CRDT` or `DBIT`, a booking date and references such as `<NtryRef>` or `<EndToEndId>`.
+
+### Where they are used
+Create or edit a **statement source** on the **Reconciliation** screen and choose the parser format `MT940` or `CAMT053`. The upload preview detects the format from the selected format, the file extension (`.mt940` or `.sta`, `.xml`) and the content (`:20:` or `{1:` for MT940, `<BkToCstmrStmt>` or `<Ntry>` for camt.053).
+
+### What the parser reads
+| Format | Amount | Direction | Date | Reference |
+| :--- | :--- | :--- | :--- | :--- |
+| MT940 | `:61:` amount, comma or dot decimal | `C` or `RC` is a settlement; `D` or `RD` is a reversal | value date, optional entry date | `//` external reference or a `PAY-`, `REF-` or `ATT-` token in `:86:` |
+| camt.053 | `<Amt>` with its currency | `CRDT` is a settlement; `DBIT` is a reversal | `<BookgDt><Dt>` | `<EndToEndId>`, then `<NtryRef>` |
+
+Amounts are parsed as exact decimals, never floating point. A missing amount fails the file with `STATEMENT_PARSE_FAILED` and a reason.
+
+### Supported and unsupported files
+CSV, JSON, MT940 and camt.053 are parsed on the server. XLSX is refused with `XLSX_PARSER_UNAVAILABLE` until a registered XLSX parser adapter exists. If a partner sends XLSX, ask them for CSV or one of the bank formats.
+
+### After parsing
+Parsing is not matching. Each line is compared with our attempts and gets a result: `MATCHED`, `AMOUNT_MISMATCH`, `MISSING_AT_GATEWAY`, `MISSING_LOCALLY` or `DUPLICATE`. Problem lines open cases as described in [[a:b08-06|Reconciliation]].
+
+### Safety rules
+* Keep the original file. It is stored in the shared vault and is the evidence of what the partner sent.
+* Never edit a statement file to make a line match. Fix the source or the booking, then re-upload.
+* A `MISSING_AT_GATEWAY` line is the most serious: we may have credited money the partner never sent.
+* If drift appears, the platform opens a P1 case but does not stop payouts; pause cash-outs deliberately. See [[a:b10-05|RB-04]].
+@@end
+
+@@article id=b14-09 book=14 order=9 title="Ed25519 session signing and JWKS: why edges no longer hold a signing secret" roles=SECURITY_ADMIN,GATEWAY_ADMIN minutes=3 ui=AVAILABLE related=b12-03,b11-03,b14-10
+:::summary Big picture in 20 seconds
+With session signing v2, the core signs sessions with an Ed25519 private key and publishes the public keys as a JWKS document. A verifier needs only the public keys, so a compromised edge cannot mint a session.
+:::
+
+### The problem with a shared secret
+Older sessions were signed with a symmetric secret (HS256). Every service that verified a session also held the secret, so any one of those services could also **create** a valid session. A single compromised edge was enough to mint an admin token.
+
+### The Ed25519 change
+With `SESSION_SIGNING_V2_ENABLED=true`, the core signs session JWTs with **EdDSA** over Ed25519. The private seed exists only on the core (`SESSION_SIGNING_ED25519_SEED`). The core publishes the matching public keys at `GET /internal/auth/jwks.json` as an RFC 8037 OKP JWKS document, with a key id (`kid`) derived from the public key or set by `SESSION_SIGNING_KEY_ID`.
+
+A verifier fetches the JWKS and checks the signature with the public key. It never holds the seed, so it cannot mint a token.
+
+### Dual accept during cutover
+For a rolling change, the verifier accepts both `HS256` (the old sessions) and `EdDSA` (the new ones). Existing 12-hour sessions keep working until they expire; new sessions are EdDSA. Once every service is on the new verifier and the old sessions have expired, the old algorithm can be removed.
+
+### Session lifecycle v2
+The same change adds the newer lifecycle rules:
+* staff idle timeout 30 minutes; merchant idle timeout 60 minutes,
+* an absolute 12-hour session ceiling,
+* refresh-token rotation with reuse detection: a reused refresh token revokes the whole family,
+* an optional device fingerprint check,
+* **log out everywhere** by moving the user's `sessions_invalid_before` cutoff, which invalidates every token issued earlier.
+
+Changing a password moves the cutoff, which is why the change signs out your other sessions.
+
+### What staff see
+Nothing changes day to day. If an edge reports an unknown signing key or a `kid` it cannot find, the core may have rotated its key and the verifier has not refreshed the JWKS yet. Tell the Security Admin; do not paste a seed or a private key anywhere.
+
+### Key handling
+* The seed is a 32-byte value, hex or base64url, held only by the core.
+* Rotating the key publishes a new `kid`; keep the old public key in the JWKS until every old session has expired.
+* The JWKS endpoint is internal and unauthenticated by design: it contains public keys only.
+* Never log the seed, a session token or a refresh token.
+@@end
+
+@@article id=b14-10 book=14 order=10 title="Vault v2 and row-level security: bound ciphertext and tenant isolation" roles=SECURITY_ADMIN,GATEWAY_ADMIN,COMPLIANCE minutes=4 ui=AVAILABLE related=b14-09,b11-04,b12-12
+:::summary Big picture in 20 seconds
+Vault v2 encrypts each column value with the table, column and row bound into the encryption, so a copied ciphertext will not decrypt. Row-level security then makes the database itself refuse another merchant's rows.
+:::
+
+### Two layers, two jobs
+* **Vault v2** protects the value: even if a ciphertext is copied to another row, column or table, it will not decrypt.
+* **Row-level security (RLS)** protects the rows: even if a query asks for another merchant's record, the database returns nothing.
+
+### How Vault v2 works
+A v2 ciphertext looks like `v2:<keyId>:<keyVersion>:<iv>:<ciphertext+tag>`. It uses AES-256-GCM. The **associated data** binds the ciphertext to `table|column|rowId|keyId|keyVersion`. Decryption recomputes that string; a value moved to a different row or column fails the authentication check instead of returning the wrong plaintext.
+
+The platform reads both v1 and v2 (`decrypt_any`), so an upgrade does not need a flag day. A background **rewrap** moves v1 and older v2 values to the active key version in batches; the rows are updated in place.
+
+### Key classes
+The keyring separates purposes: PII encryption, PII blind indexes, webhook secrets and gateway credentials. A key for one class is not used for another.
+
+### Blind indexes
+Exact-match search on encrypted data needs a **blind index**: an HMAC of the normalised value under a separate key. The platform normalises first (email lower-case, phone to E.164 with the Libyan `+218` form, card alias, canonical IP), then stores the blind index. Search matches the index, never the plaintext. A blind index supports equality only; it cannot do "starts with" or fuzzy search.
+
+### Row-level security
+The database defines `pgw_tenant_isolation` on the tenant tables, including payment attempts, payment links, applications, wallets, access tokens, webhook endpoints and deliveries, cash-out requests, disputes, adjustments, notifications, merchant events and merchant report specs.
+
+The runtime uses separate roles: `pgw_core_rt`, `pgw_worker_rt`, `pgw_merchant_rt` and `pgw_report_ro`. A merchant-scoped transaction runs `SET LOCAL ROLE pgw_merchant_rt` and sets `app.tenant_id` for the duration of the transaction. Any query inside that transaction is filtered to the merchant; an unbound transaction fails closed with zero rows. A schema check reports any tenant table that is missing RLS or the policy.
+
+### What staff must know
+* **Never copy a ciphertext between records.** It will not decrypt, and the failed attempt is a finding.
+* **A merchant report that returns no rows** may be a tenant-binding problem, not missing data. Check the scope before you "fix" the query.
+* **Support cannot read another merchant's row** even with a copied id; the database refuses it.
+* **Blind-index search is exact.** A partial name or a differently formatted phone will not match.
+* **A legal hold or retention rule still applies.** RLS limits who sees a row; it does not delete or keep it.
+
+### A worked example
+A support user opens a wallet link for merchant A but edits the id to merchant B. The API sets the tenant to merchant A for the request, so the query for merchant B returns no row and the screen shows not found. Nothing leaks, and the refused lookup is in the access log.
+@@end
 
 ## III-B. Glossary
 
@@ -6220,7 +6618,27 @@ You are proposing a money movement: a refund, a chargeback, a manual credit or d
 - Never split one adjustment into several to avoid review.
 
 **If you made a mistake**
-If it is still pending, ask a Finance checker to reject it; there is no maker withdraw for an adjustment. If it was executed, propose an offsetting adjustment with a written reason; there is no **Reverse** button (the **Reverse commission** field only reverses commission). Never edit an executed adjustment.
+If it is still pending, withdraw it from the Approvals drawer (only the maker can) or ask a Finance checker to reject it. If it was executed and its type supports reversal, use **Reverse adjustment** with the checklist [[c:sg-reverse-adjustment|Reverse an executed adjustment]]. Otherwise propose an offsetting adjustment with a written reason. Never edit an executed adjustment.
+@@end
+
+@@card id=sg-reverse-adjustment title="Reverse an executed adjustment" screen=Adjustments risk=HIGH irreversible=true
+**What this does**
+Creates an offsetting adjustment that undoes an executed adjustment on the books. It does not edit or delete the original, it does not call the partner, and it needs its own Finance checker.
+
+**Check first**
+- [ ] The original adjustment is `EXECUTED`; a pending or rejected one is withdrawn or corrected instead.
+- [ ] The type is supported for automatic reversal: `MANUAL_CREDIT`, `MANUAL_DEBIT`, `CASHOUT_SUBTRACTION`, `CHARGEBACK`, `REFUND`, or a `CORRECTION` on a merchant wallet.
+- [ ] I understand the offsetting entry: the same amount returns to the same GL account, and the commission-reversal setting is copied from the original.
+- [ ] No reversal already exists or is pending for this adjustment; the screen refuses a duplicate.
+- [ ] My reason names the original adjustment id and says what is wrong and what the reversal achieves.
+- [ ] If money must also move at the partner, I have a separate refund or dispute path; a reversal is ledger-only.
+
+**Never**
+- Never treat a ledger reversal as a partner refund or a chargeback response.
+- Never propose a second reversal to "make sure"; the duplicate guard is there for a reason.
+
+**If you made a mistake**
+A proposed reversal can be withdrawn by its maker before a checker acts, or rejected by the checker. After it is executed, reverse it again only with a new written reason; never edit the ledger.
 @@end
 
 @@card id=sg-process-cashout title="Process or approve a cash-out" screen=Cashouts risk=CRITICAL irreversible=true
@@ -6433,12 +6851,12 @@ You are deciding whether a possible name match is a false positive, a true match
 **Check first**
 - [ ] I compared date of birth, nationality, ID and other attributes.
 - [ ] I wrote the evidence for my decision.
-- [ ] If I suppress future matches I set an expiry date and understand the current screening path does not consult it.
+- [ ] If I suppress future matches I set an expiry date; screening will skip this pair until that date.
 - [ ] If it may be a sanctions match I will escalate, not decide alone.
 
 **Never**
 - Never mark a match false because the merchant is large or important.
-- Never rely on a suppression to stop future matches; the current path does not consult it.
+- Never suppress without an expiry date; suppression is a dated decision, not a permanent silence.
 - Never discuss the result outside Compliance.
 
 **If you made a mistake**
@@ -6554,6 +6972,27 @@ You are matching a partner's statement against our books. Problem lines open cas
 
 **If you made a mistake**
 Tell Finance. A wrong run is corrected through cases and adjustments, never by editing.
+@@end
+
+@@card id=sg-create-statement-source title="Create a statement source" screen=Reconciliation risk=HIGH irreversible=false
+**What this does**
+Creates the definition the Reconciliation screen uses to read a partner's statement files: the gateway, the source type, the parser format and columns, the currency, the settlement lag and the schedule. A wrong source silently misreads every file uploaded to it.
+
+**Check first**
+- [ ] The gateway and the source type (`UPLOAD`, `SFTP` or `API`) match the partner's written instructions.
+- [ ] The name is clear and the optional code is unique; operators and reports quote the code.
+- [ ] A real sample shows the parser format and column mapping are right: reference, amount, fee, currency and date land in the correct fields.
+- [ ] The currency, the settlement lag in days and the schedule match the partner's contract.
+- [ ] The source is meant to be **Active**; an inactive source does not ingest statements.
+- [ ] The owner and the evidence (partner e-mail, contract or ticket) are recorded for the next person.
+
+**Never**
+- Never create a source from a guessed column map; a wrong map marks real payments as missing.
+- Never point a source at a gateway or currency that does not match the files it will receive.
+- Never edit a source to force one file to match; correct the file or the source and upload again.
+
+**If you made a mistake**
+Deactivate the source, tell Finance and create a corrected one. Existing runs keep their original file and results; never edit a run to hide the mistake.
 @@end
 
 @@card id=sg-trigger-backup title="Run a backup now" screen=SystemBackups risk=MEDIUM irreversible=false
@@ -6717,7 +7156,7 @@ Compliance decides each match with a written rationale. Do not approve a merchan
 
 @@situation id=s-emergency-suspension title="An emergency suspension needs ratification" screens=Merchants,Approvals cases=127,65 articles=b09-06,b04-04
 ### What to do
-A different Compliance user or the MLRO reviews within 24 hours. If nobody does, a P1 operator case and an SLA-breach notice go to the MLRO/compliance queue and the suspension stays in force.
+A different Compliance user or the MLRO reviews within 24 hours. If nobody does, a P1 operator case and an SLA-breach notice go to the MLRO/compliance queue and the suspension stays for a 48-hour grace window; after that the platform lifts it automatically and restores the merchant's previous status. A rejection is different: it keeps the suspension and needs a reinstatement approval.
 @@end
 
 @@situation id=s-join-duplicate title="A join request looks like a past applicant" screens=JoinRequests cases=118,120,121 articles=b05-10,b05-03
@@ -6814,16 +7253,78 @@ Any failed check is a **priority-1 incident**. Read the three badges in **Latest
 4. Write down the drill id, the time and what you saw, in the incident record.
 @@end
 
+@@situation id=s-config-not-effective title="A setting or feature flag did not take effect" screens=SettingsPlatform,General cases=75,70 articles=b14-01,b14-02,b03-07
+### What you are seeing
+A saved value or an enabled flag appears in the screen, but the platform still behaves the old way.
+### What it means
+Either the value is not resolved (wrong scope, scope id or future effective date), the definition needs a restart, or a flag rule excludes this merchant or plane.
+### What to do
+1. Open **Settings → Platform settings**.
+2. For a dynamic setting, use the **Scope preview** with the real merchant or application id and check the resolved value and its source scope.
+3. Check the **History** tab: a future version is stored but not effective.
+4. Check the definition's reload mode: a `restart` key needs a service restart.
+5. For a flag, read the evaluation reason in **Flags & Policies**; check plane, deny/allow lists, time window and percentage.
+6. If the value is right and still not used, tell Engineering with the key, the scope id and the evaluation reason.
+### What not to do
+Do not create a second override to "force" the value; that hides the real scope problem.
+@@end
+
+@@situation id=s-worker-backlog title="A background worker is paused or falling behind" screens=General,Dashboard cases=75,70 articles=b14-04,b12-08,b03-14
+### What you are seeing
+The **Workers & Ops Health** tab shows a paused worker, a growing backlog, a rising failure count or a degraded banner.
+### What it means
+Work is waiting. If it is a money-critical worker, payments, ledger checkpoints or expiries may be late.
+### What to do
+1. Read the worker name, its last error and the backlog.
+2. If it is paused, check whether an approved maintenance pause is still running and whether **Pause until** has passed.
+3. If it is not money-critical and the backlog is the only problem, raise batch size or concurrency first.
+4. If it is money-critical, do not disable it; fix the partner or the database cause, or ask for a `WORKER_CONTROL` approval.
+5. Watch the backlog for a few ticks and write down what changed.
+### What not to do
+Do not stop a money-critical worker to "reset" it. Do not shorten the interval to one second; that multiplies load.
+@@end
+
+@@situation id=s-sandbox-stale title="The Sandbox catalog is missing a rail or policy" screens=Sandbox cases=71,26 articles=b14-05,b12-06,b01-08
+### What you are seeing
+A rail, gateway, currency or policy that exists in Live is missing or different in the Sandbox plane.
+### What it means
+The sandbox reference data is stale. It is not a Live incident, but a test on it proves nothing.
+### What to do
+1. Open **Jobs & Outbox → Workers & Ops Health → Sandbox reference sync**.
+2. Run a **Dry run** and read the plan: the safe tables are listed and forbidden tables are refused.
+3. Run `pgctl sandbox sync --execute` from the deployment workstation.
+4. Open **Sandbox Studio** and confirm the rail or policy appears and points at Fake Rails.
+5. Attach the sync audit to the test ticket.
+### What not to do
+Do not copy the Live database or a Live credential. Do not point a sandbox route at a real partner; the plane refuses it.
+@@end
+
+@@situation id=s-statement-source title="A statement source cannot be created or reads the wrong columns" screens=Reconciliation cases=42,47,102 articles=b08-06,b14-08,b10-05
+### What you are seeing
+**Create statement source** fails, the parser preview shows the wrong columns, or every uploaded file produces mismatch lines.
+### What it means
+The source definition is wrong: a missing required field, a duplicate code, a parser format that does not match the file, or a column map that points at the wrong fields.
+### What to do
+1. Open the **Create statement source** dialog and read the field error.
+2. Test a real sample in the parser preview; confirm the reference, amount, fee, currency and date columns.
+3. Check the format: CSV, MT940, camt.053 or JSON. XLSX is refused until an adapter is registered.
+4. Check the currency, settlement lag and schedule against the partner's contract.
+5. If the source already has runs, deactivate it and create a corrected one; never edit the old runs.
+6. Tell Finance and reference the [[c:sg-create-statement-source|source checklist]].
+### What not to do
+Do not edit a statement file to fit a wrong map. Do not reuse a source for a different partner.
+@@end
+
 ## III-E. Reading Paths by Role
 
 @@path role=ALL title="New employee: day one to day five" :: b00-01,b00-02,b00-03,b00-04,b01-01,b01-02,b01-03,b01-04,b01-05,b01-06,b01-07,b01-08,b01-09,b01-10,b02-01,b02-02,b02-03,b02-06,b03-01,b03-02,b04-01,b04-03,b04-06,b11-02,b10-01
 @@path role=OPERATOR title="Operator" :: b00-03,b03-05,b03-07,b04-03,b05-03,b05-04,b05-08,b05-09,b07-01,b07-02,b07-03,b07-04,b07-09,b07-12,b10-04,b09-08
 @@path role=SUPPORT title="Support" :: b00-03,b05-09,b05-08,b07-01,b07-02,b07-03,b07-12,b09-08,b13-01
-@@path role=FINANCE title="Finance" :: b04-05,b08-01,b08-02,b08-03,b08-04,b08-05,b08-06,b08-07,b08-08,b08-09,b08-10,b08-11,b08-13,b10-05,b07-03
-@@path role=COMPLIANCE title="Compliance" :: b05-03,b05-04,b05-05,b09-01,b09-02,b09-03,b09-04,b09-05,b09-06,b09-07,b09-08,b09-09,b09-10,b04-04
+@@path role=FINANCE title="Finance" :: b04-05,b08-01,b08-02,b08-03,b08-04,b08-05,b08-06,b08-07,b08-08,b08-09,b08-10,b08-11,b08-13,b10-05,b07-03,b14-08
+@@path role=COMPLIANCE title="Compliance" :: b05-03,b05-04,b05-05,b09-01,b09-02,b09-03,b09-04,b09-05,b09-06,b09-07,b09-08,b09-09,b09-10,b04-04,b14-03
 @@path role=MLRO title="MLRO" :: b09-01,b09-05,b09-06,b09-07,b09-08,b04-04,b04-05,b09-04
-@@path role=GATEWAY_ADMIN title="Gateway Admin" :: b06-01,b06-02,b06-03,b06-04,b06-05,b06-06,b06-07,b06-08,b06-09,b06-10,b06-11,b06-12,b06-13,b06-14,b06-16,b12-09,b12-10,b10-02,b10-03,b10-06
-@@path role=SECURITY_ADMIN title="Security Admin" :: b04-05,b06-16,b06-17,b11-01,b11-03,b12-01,b12-02,b12-03,b12-04,b12-05,b12-07,b12-09,b12-10,b12-11,b10-03,b10-07
+@@path role=GATEWAY_ADMIN title="Gateway Admin" :: b06-01,b06-02,b06-03,b06-04,b06-05,b06-06,b06-07,b06-08,b06-09,b06-10,b06-11,b06-12,b06-13,b06-14,b06-16,b12-09,b12-10,b10-02,b10-03,b10-06,b14-06,b14-07,b14-09
+@@path role=SECURITY_ADMIN title="Security Admin" :: b04-05,b06-16,b06-17,b11-01,b11-03,b12-01,b12-02,b12-03,b12-04,b12-05,b12-07,b12-09,b12-10,b12-11,b10-03,b10-07,b14-01,b14-02,b14-03,b14-04,b14-05,b14-06,b14-07,b14-08,b14-09,b14-10
 
 ## III-F. Data blocks
 
@@ -7327,14 +7828,15 @@ Any failed check is a **priority-1 incident**. Read the three badges in **Latest
     "Adjustments"
    ],
    "pageDir": "pages/adjustments",
-   "summary": "Refunds, chargebacks, manual credits and debits and corrections. Most types need two people; the chargeback intake reserve is the exception. An executed adjustment is never edited; it is offset by a new one.",
+   "summary": "Refunds, chargebacks, manual credits and debits and corrections. Most types need two people; the chargeback intake reserve is the exception. An executed adjustment is never edited; a supported one is reversed by an offsetting adjustment that needs its own checker.",
    "articles": [
     "b08-08",
     "b08-13",
     "b04-05"
    ],
    "cards": [
-    "sg-propose-adjustment"
+    "sg-propose-adjustment",
+    "sg-reverse-adjustment"
    ],
    "situations": [
     "s-negative-balance",
@@ -7367,18 +7869,21 @@ Any failed check is a **priority-1 incident**. Read the three badges in **Latest
     "Reconciliation"
    ],
    "pageDir": "pages/reconciliation",
-   "summary": "Match a partner's statement file against our books. Problem lines open cases. Never edit a file to make it match.",
+   "summary": "Match a partner's statement file against our books. Create or edit a statement source only with the source checklist. Problem lines open cases. Never edit a file to make it match.",
    "articles": [
     "b08-06",
     "b08-10",
-    "b10-05"
+    "b10-05",
+    "b14-08"
    ],
    "cards": [
-    "sg-run-reconciliation"
+    "sg-run-reconciliation",
+    "sg-create-statement-source"
    ],
    "situations": [
     "s-statement-lines",
-    "s-ledger-drift"
+    "s-ledger-drift",
+    "s-statement-source"
    ]
   },
   {
@@ -7627,11 +8132,13 @@ Any failed check is a **priority-1 incident**. Read the three badges in **Latest
    "pageDir": "pages/sandbox",
    "summary": "The isolated Sandbox execution plane: inspect the separate core node and database, reset one merchant's sandbox workspace, and control the Fake Rails test customers, their balances and the synthetic clearing pools. Nothing on this screen reads or writes Live money.",
    "articles": [
-    "b01-08"
+    "b01-08",
+    "b14-05"
    ],
    "cards": [],
    "situations": [
-    "s-sandbox-live"
+    "s-sandbox-live",
+    "s-sandbox-stale"
    ]
   },
   {
@@ -7679,6 +8186,24 @@ Any failed check is a **priority-1 incident**. Read the three badges in **Latest
    "situations": []
   },
   {
+   "screenId": "SettingsPlatform",
+   "routeNames": [
+    "AdminPlatformSettings"
+   ],
+   "pageDir": "pages/settings/platform",
+   "summary": "The live settings workspace: Platform settings, Dynamic Configuration, Flags & Policies, Communication and Notification templates. Every save creates a new version and a change note; high-risk keys can be proposed for a second checker.",
+   "articles": [
+    "b14-01",
+    "b14-02",
+    "b14-03",
+    "b12-07"
+   ],
+   "cards": [],
+   "situations": [
+    "s-config-not-effective"
+   ]
+  },
+  {
    "screenId": "General",
    "routeNames": [
     "Users",
@@ -7687,7 +8212,6 @@ Any failed check is a **priority-1 incident**. Read the three badges in **Latest
     "AdminUsers",
     "AdminUserDetail",
     "AuditLog",
-    "AdminPlatformSettings",
     "JobsOutbox"
    ],
    "pageDir": "(any other page)",
@@ -7698,12 +8222,15 @@ Any failed check is a **priority-1 incident**. Read the three badges in **Latest
     "b03-06",
     "b03-07",
     "b03-08",
-    "b03-14"
+    "b03-14",
+    "b14-04",
+    "b14-05"
    ],
    "cards": [],
    "situations": [
     "s-approval-refused",
-    "s-sandbox-live"
+    "s-sandbox-live",
+    "s-worker-backlog"
    ]
   }
  ]
@@ -7835,7 +8362,7 @@ Descriptive fields (for example a trade name) are edited directly. Sensitive fie
 
 @@faq id=q-025 article=b04-04
 Q: What is an emergency suspension?
-One authorised person suspends a merchant at once. A different Compliance user or the MLRO must ratify it within 24 hours. It stays in force if nobody does.
+One authorised person suspends a merchant at once. A different Compliance user or the MLRO must ratify it within 24 hours. If nobody does, it stays for a 48-hour grace window, then the platform lifts it automatically.
 @@end
 
 @@faq id=q-026 article=b04-06
@@ -7970,7 +8497,7 @@ The ledger equation shows drift. The current code opens a P1 case but does not s
 
 @@faq id=q-052 article=b10-07
 Q: I think my password leaked. What now?
-Tell the Security Admin immediately; there is no self-service change-password screen yet, so ask for a reset from a clean device. Do not wait to be sure.
+Tell the Security Admin immediately, then change it from the account menu (**Change password**). The change signs out your other sessions. If you cannot sign in, ask for a reset from a clean device. Do not wait to be sure.
 @@end
 
 @@faq id=q-053 article=b11-03
@@ -8012,7 +8539,7 @@ Every uploaded document, statement, report output and brand logo lives in the en
 :::
 
 ### Why files never live on core nodes or inside PostgreSQL
-In a multi-node deployment, several `core-back` servers and a dedicated `backup-daemon` server work together. If `core-1` saved a KYB PDF on its own disk, `core-2` and `backup-1` could not read it. Therefore:
+In a multi-node deployment, several `core-rs` servers and a dedicated `backup-daemon-rs` server work together. If `core-1` saved a KYB PDF on its own disk, `core-2` and `backup-1` could not read it. Therefore:
 * The platform requires a shared **Object Storage Node** (`OBJECT_STORAGE_NODE`, running `pg-object-storage-daemon` over mTLS on port `4095`). A multi-node deployment refuses to start without it (`MULTI_NODE_SHARED_STORAGE_REQUIRED`). A single-host production process stays bootable but every storage-backed feature returns `503 STORAGE_UNAVAILABLE` rather than writing to local disk; configure the vault before using those features.
 * Every file is encrypted in 64 KiB `AES-256-GCM` chunks (`pgos1`) with its own 256-bit Data Encryption Key (DEK) wrapped by the Key Encryption Keyring (`OBJECT_STORAGE_KEK_KEYRING`).
 * PostgreSQL stores only the small control-plane ledger: `storage_objects`, `storage_object_locks` and `storage_object_access_logs`.
@@ -8040,7 +8567,7 @@ Use **Operations → Object & Asset Storage** (`/system/object-storage`) to insp
 * **Trigger maintenance jobs (`gc`, `sweep`, `scrub`, `reconcile-locks`, `rewrap`, `av-scan`):** `system:storage:admin`.
 
 ### Placing and lifting a Legal Hold
-During an investigation, dispute or audit, a Compliance or Security Admin can place a **Legal Hold** on any object with a mandatory written reason. While `legal_hold = true`, database trigger `storage_objects_guard_trg` and the maintenance worker refuse to purge the object even if all domain locks are released and `retain_until` has passed. Lifting a hold is a loosening action: the request goes to **Approvals** and a different authorized checker must approve it. The `sg-place-legal-hold` card exists, but the current dialog does not call `useSafeguard`; tick its boxes from the dialog's own checklist until the wiring is added.
+During an investigation, dispute or audit, a Compliance or Security Admin can place a **Legal Hold** on any object with a mandatory written reason. While `legal_hold = true`, database trigger `storage_objects_guard_trg` and the maintenance worker refuse to purge the object even if all domain locks are released and `retain_until` has passed. Lifting a hold is a loosening action: the request goes to **Approvals** and a different authorized checker must approve it. Complete the [[c:sg-place-legal-hold|Place or lift a storage legal hold]] safeguard checklist directly inside the confirmation dialog before submitting.
 
 ### Zero-downtime KEK key rotation (Object Storage Maintenance Worker)
 `OBJECT_STORAGE_KEK_KEYRING` can hold several Key Encryption Key versions. The encryptor wraps new data with the **active** version named by `OBJECT_STORAGE_ACTIVE_KEK_VERSION`, not simply "the newest key added". Running the **KEK Rewrap** job unwraps each object's 32-byte DEK with the version that wrapped it and re-wraps it with the active version in `storage_objects`. The `.vN.enc` files on disk do not need to be rewritten, so rotation does not take the vault offline.
@@ -8063,20 +8590,98 @@ Freezes or unfreezes a stored object against garbage collection and purging.
 Request the lift with a correcting reason. A different authorized checker approves it, and the audit trail keeps both actions.
 @@end
 
-@@term slug=object-storage-vault term="Object Storage Vault" aliases="OBJECT_STORAGE_NODE;pg-object-storage-daemon" ar="خزنة تخزين الكائنات" related=storage-object-lock,legal-hold :: The dedicated mTLS service (`pg-object-storage-daemon`) that stores chunk-encrypted (`pgos1`) files shared across all core-back nodes and backup-daemon.
+@@term slug=object-storage-vault term="Object Storage Vault" aliases="OBJECT_STORAGE_NODE;pg-object-storage-daemon" ar="خزنة تخزين الكائنات" related=storage-object-lock,legal-hold :: The dedicated mTLS service (`pg-object-storage-daemon`) that stores chunk-encrypted (`pgos1`) files shared across all core-rs nodes and backup-daemon-rs.
 
 @@term slug=storage-object-lock term="Storage Object Lock" aliases="storage_object_locks;holder lock" ar="قفل كائن التخزين" related=object-storage-vault,legal-hold :: An append-only reference in `storage_object_locks` binding a business record (such as `KYB_DOCUMENT` or `RAIL_LOGO`) to a `StorageObject` so it cannot be purged while in use.
 
 @@term slug=legal-hold term="Legal Hold" aliases="legal_hold" ar="حجز قانوني" related=object-storage-vault,storage-object-lock :: A compliance flag on `storage_objects` that freezes an asset against garbage collection or purging regardless of lock count or retention expiry.
 
+@@term slug=config-registry term="Configuration Registry v1" aliases="config registry;config_definitions;dynamic configuration" ar="سجل الإعدادات" related=config-scope,feature-flag :: The typed catalogue of every dynamic setting: its JSON schema, allowed scopes, default, owner, approval subject and reload mode.
+@@term slug=config-scope term="Config scope" aliases="scope;scope id;override" ar="نطاق الإعداد" related=config-registry :: The level a setting value applies to: application, merchant, rail, gateway, jurisdiction or platform. The most specific effective value wins.
+@@term slug=feature-flag term="Feature flag" aliases="flag;toggle;rollout" ar="علامة ميزة" related=config-registry,worker-control :: A named switch with plane, merchant and percentage rules that turns a newer code path on or off without a release.
+@@term slug=retry-policy term="Retry policy" aliases="retry delays;backoff" ar="سياسة إعادة المحاولة" related=business-calendar,worker-control :: A named list of delays, a jitter percentage and a maximum attempt count used when a worker or delivery retries.
+@@term slug=business-calendar term="Business calendar" aliases="holidays;working days" ar="التقويم التجاري" related=jurisdiction-profile,retry-policy :: The working weekdays plus per-date exceptions (holiday, half day, workday override) used to count business-day deadlines.
+@@term slug=jurisdiction-profile term="Jurisdiction profile" aliases="jurisdiction;country profile" ar="ملف الولاية القضائية" related=business-calendar :: A country or market profile with its time zone, working weekdays, base currency and regulator code.
+@@term slug=worker-control term="Worker control" aliases="worker settings;pause worker" ar="تحكم العامل" related=feature-flag,retry-policy :: The stored enabled, interval, batch, concurrency, dry-run and pause settings for one background worker, with a version.
+@@term slug=sandbox-reference-sync term="Sandbox reference sync" aliases="sandbox sync;reference sync" ar="مزامنة بيانات الساندبوكس" related=feature-flag,config-registry :: A one-way copy of catalog and policy tables from Live to Sandbox that never includes money, people, credentials or tokens.
+@@term slug=api-token-v2 term="API token v2" aliases="v2 token;public id token;pg_live public id" ar="رمز واجهة الإصدار الثاني" related=access-token,secret :: A merchant API token shaped `pg_live_<publicId>_<secret>` whose public id is indexed and whose secret is stored only as a keyed HMAC.
+@@term slug=event-feed term="Event feed" aliases="merchant events;event replay" ar="تدفق الأحداث" related=webhook :: A keyset-paginated, replayable list of merchant events that a merchant can pull with a cursor.
+@@term slug=blind-index term="Blind index" aliases="blind index;HMAC index" ar="فهرس أعمى" related=secret,encryption :: An HMAC of a normalised value stored beside encrypted data so exact-match search works without storing the plaintext.
+@@term slug=row-level-security term="Row-level security" aliases="RLS;tenant isolation" ar="أمان مستوى الصف" related=merchant,secret :: A PostgreSQL policy that filters rows by the bound tenant, so a query cannot read another merchant's record even with a copied id.
+
 @@faq id=q-059 article=b12-12
-Q: Can two core-back servers store uploaded files on their own local disks?
+Q: Can two core-rs servers store uploaded files on their own local disks?
 No. Multi-node deployments must configure `OBJECT_STORAGE_NODE` so every core server and backup daemon reads and writes to the shared mTLS storage vault.
 @@end
 
 @@faq id=q-060 article=b12-13
 Q: Why can't I download a newly uploaded KYB document right away?
 It is in `QUARANTINE_PENDING_AV` until the antivirus scan worker verifies it is clean and promotes it to `ACTIVE`.
+@@end
+
+@@faq id=q-061 article=b08-06
+Q: How do I create a statement source?
+On the **Reconciliation** screen choose **Create statement source** and complete the checklist [[c:sg-create-statement-source|Create a statement source]]: gateway, source type, a clear unique name and code, a parser format tested on a real sample, currency, settlement lag, schedule and whether it should be Active. A wrong map misreads every file uploaded to that source.
+@@end
+
+@@faq id=q-062 article=b14-01
+Q: Is the Configuration Registry the same as Platform Settings?
+Platform Settings is the screen where you read and edit values; the Configuration Registry v1 is the typed catalogue behind them. Each key has a schema, allowed scopes, a default, an owner, an approval subject and a reload mode.
+@@end
+
+@@faq id=q-063 article=b14-01
+Q: I saved a dynamic setting but nothing changed. Why?
+Check three things: the scope and scope id resolve (use the Scope preview), the effective date has passed, and the definition's reload mode is live. A restart-mode key needs a service restart, and a non-platform scope without its id never resolves.
+@@end
+
+@@faq id=q-064 article=b14-02
+Q: A feature flag is on but one merchant still does not get it. Why?
+Read the evaluation reason. Deny wins over allow, a missing or wrong plane excludes the merchant, a time window can be closed, and a percentage rollout uses a stable hash so a merchant outside the bucket stays off. A percentage with no merchant id evaluates off.
+@@end
+
+@@faq id=q-065 article=b14-03
+Q: Where do I add a public holiday?
+Add it to the Business calendar in **Flags & Policies**, and also to the `calendar.holidays` platform setting while both sources exist. The SLA and deadline workers read the platform setting; the reporting calendar merges both. If they disagree, a report and a case deadline can differ by a day.
+@@end
+
+@@faq id=q-066 article=b14-04
+Q: Why can't I disable a worker?
+It is money-critical. Disabling, pausing or dry-running `outbox-relay`, `ledger-checkpoint`, `ledger-invariants`, `expiry-sweeper`, `poll-worker` or `merchant-webhook` needs a maker-checker `WORKER_CONTROL` approval. Choose the approval switch, or fix the cause instead of stopping the worker.
+@@end
+
+@@faq id=q-067 article=b14-04
+Q: A worker is paused or its backlog is growing. What do I do?
+Read the backlog, failure count and last error first. Raise batch size or concurrency before shortening the interval, use dry run to observe, and pause with a Pause until time rather than forever. Never stop a money-critical worker to see what happens.
+@@end
+
+@@faq id=q-068 article=b14-05
+Q: Does sandbox reference sync copy real merchants or money?
+No. It copies only catalog and policy tables such as currencies, configuration definitions, flags, policies, jurisdictions and gateways. Users, merchants, wallets, ledger rows, attempts, links, tokens, credentials and audit logs are refused. The console plans and audits; `pgctl sandbox sync --execute` performs the copy.
+@@end
+
+@@faq id=q-069 article=b14-06
+Q: Which API token format should a merchant use?
+v2, shaped `pg_live_<publicId>_<secret>` (or `pg_test_` in Sandbox). The public id is indexed and only a keyed HMAC of the secret is stored. v1 still works for older integrations, but v2 is recommended and is required for the `event:read`, `payment:write`, `webhook:manage` and `report:read` scopes.
+@@end
+
+@@faq id=q-070 article=b14-07
+Q: Should a merchant use the event feed or webhooks?
+Use webhooks for real-time delivery with retries, and the event feed with a cursor to replay or backfill. The feed is a replay record, not a delivery guarantee; a parked webhook can be inspected and redelivered.
+@@end
+
+@@faq id=q-071 article=b14-07
+Q: How is a Standard Webhooks signature verified?
+Read `webhook-id`, `webhook-timestamp` and `webhook-signature`, reject a timestamp older than five minutes, compute HMAC-SHA256 over `id.timestamp.body` with the `whsec_` secret, compare in constant time, and deduplicate by `webhook-id`. Parse the raw body only after verification.
+@@end
+
+@@faq id=q-072 article=b14-08
+Q: Which statement file formats can I upload?
+CSV, JSON, MT940 and camt.053 are parsed on the server. XLSX is refused with `XLSX_PARSER_UNAVAILABLE` until a registered XLSX parser adapter exists. Choose the matching parser format on the statement source; a mismatch fails the file.
+@@end
+
+@@faq id=q-073 article=b14-10
+Q: Why can't I copy an encrypted value to another record?
+Vault v2 binds the ciphertext to the table, column, row id and key version. A copied value fails authentication instead of decrypting. To move data, re-encrypt it in the target record; never copy ciphertext.
 @@end
 
 <!-- CONTENT:END -->

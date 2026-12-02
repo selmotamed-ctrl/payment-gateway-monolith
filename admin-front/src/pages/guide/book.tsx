@@ -1,4 +1,4 @@
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { defineComponent } from "@/utils/dc";
 import { useRoute } from "vue-router";
 import { RouterLink } from "vue-router/experimental/vapor";
@@ -7,9 +7,10 @@ import {PgPage as ScreenContainer} from "@pg/ui";
 import { useGuideProgress } from "@/components/guide/useGuideProgress";
 import { useGuideLocale } from "@/components/guide/widgets/useGuideLocale";
 import {
-    loadArticles,
     loadBooks,
+    loadGuideArticleSet,
     loadMeta,
+    localizeBooks,
     articleAllowsRole,
     type Article,
     type Book,
@@ -20,20 +21,31 @@ export const AdminGuideBookPage = defineComponent({
     name: "AdminGuideBookPage",
     setup() {
         const route = useRoute();
-        const { L } = useGuideLocale();
+        const { L, isArabic } = useGuideLocale();
         const progress = useGuideProgress();
         const books = ref<Book[]>([]);
         const articles = ref<Article[]>([]);
         const contentVersion = ref("");
         const loading = ref(true);
 
-        onMounted(async () => {
-            const [loadedBooks, loadedArticles, meta] = await Promise.all([loadBooks(), loadArticles("en"), loadMeta()]);
-            books.value = loadedBooks;
-            articles.value = loadedArticles;
+        const load = async () => {
+            const [loadedBooks, articleSet, meta] = await Promise.all([
+                loadBooks(),
+                loadGuideArticleSet(isArabic.value),
+                loadMeta(),
+            ]);
+            books.value = localizeBooks(loadedBooks, isArabic.value);
+            articles.value = articleSet.articles;
             contentVersion.value = meta.contentVersion;
             await progress.loadGuideProgress();
             loading.value = false;
+        };
+
+        onMounted(() => {
+            void load();
+        });
+        watch(isArabic, () => {
+            void load();
         });
 
         const bookId = computed(() => Number(route.params.bookId));
@@ -71,9 +83,9 @@ export const AdminGuideBookPage = defineComponent({
 
         return () => (
             <ScreenContainer>
-                <PageHeader title={book.value ? `Book ${book.value.id}: ${book.value.title}` : L("Book not found", "الكتاب غير موجود")} subtitle={book.value?.audience} breadcrumbs={[
+                <PageHeader title={book.value ? `${L("Book", "الكتاب")} ${book.value.id}: ${book.value.title}` : L("Book not found", "الكتاب غير موجود")} subtitle={book.value?.audience} breadcrumbs={[
                         { label: L("Guide", "الدليل"), to: "/guide" },
-                        { label: book.value ? `Book ${book.value.id}` : String(route.params.bookId) },
+                        { label: book.value ? `${L("Book", "الكتاب")} ${book.value.id}` : String(route.params.bookId) },
                     ]}>
                     {book.value ? (
                         <button type="button" class="guide-secondary-button" onClick={() => void copyBookLink()}>

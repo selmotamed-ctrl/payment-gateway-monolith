@@ -635,15 +635,88 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         .bind(record.phase.as_str())
         .bind(step_id)
         .bind(i32::try_from(record.step_order).unwrap_or(i32::MAX))
-        .bind(record.redacted_request)
-        .bind(record.redacted_response_text)
+        .bind(record.redacted_request.clone())
+        .bind(record.redacted_response_text.clone())
         .bind(record.http_status.map(i32::from))
         .bind(i64::try_from(record.duration_ms).unwrap_or(i64::MAX))
-        .bind(record.outcome)
+        .bind(record.outcome.clone())
         .bind(naive(record.created_at))
         .execute(&mut *conn)
         .await
         .map_err(backend)?;
+
+        if let Some(url) = record
+            .redacted_request
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|u| !u.is_empty())
+        {
+            let method = record
+                .redacted_request
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("POST");
+            let redacted_headers = record
+                .redacted_request
+                .get("headers")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    let clean: serde_json::Map<String, Value> = map
+                        .iter()
+                        .map(|(k, v)| {
+                            let lower = k.to_ascii_lowercase();
+                            if lower.contains("auth")
+                                || lower.contains("secret")
+                                || lower.contains("token")
+                                || lower.contains("cookie")
+                                || lower.contains("key")
+                            {
+                                (k.clone(), Value::String("[REDACTED]".to_owned()))
+                            } else {
+                                (k.clone(), v.clone())
+                            }
+                        })
+                        .collect();
+                    Value::Object(clean)
+                })
+                .unwrap_or_else(|| serde_json::json!({}));
+            let res_snippet: String = record.redacted_response_text.chars().take(2048).collect();
+            let err_code = if record.outcome == "SUCCEEDED" {
+                None
+            } else {
+                Some(record.outcome.as_str())
+            };
+            let wire_log = sqlx::query(
+                "INSERT INTO gateway_wire_logs
+                     (id, created_at, attempt_id, gateway_id, phase, method, url,
+                      request_headers_json, response_status, response_body_redacted, latency_ms, error_code)
+                 SELECT $1::uuid, $2, $3::uuid, gv.gateway_id, $4, $5, $6, $7::jsonb, $8, $9, $10, $11
+                   FROM gateway_versions gv WHERE gv.id = $12::uuid",
+            )
+            .bind(Uuid::now_v7())
+            .bind(record.created_at)
+            .bind(attempt_id)
+            .bind(record.phase.as_str())
+            .bind(method)
+            .bind(url)
+            .bind(redacted_headers)
+            .bind(record.http_status.map(i32::from))
+            .bind(res_snippet)
+            .bind(i32::try_from(record.duration_ms).ok())
+            .bind(err_code)
+            .bind(gateway_version_id)
+            .execute(&mut *conn)
+            .await;
+            if let Err(error) = wire_log {
+                // The wire log is observability, not the money path: never fail a completed step
+                // because the audit insert failed, but never swallow the error either. This crate
+                // deliberately has no `tracing` dependency, so it writes to stderr.
+                eprintln!(
+                    "gateway_wire_logs insert failed for attempt {attempt_id} phase {}: {error}",
+                    record.phase.as_str()
+                );
+            }
+        }
         Ok(())
     }
 
@@ -823,6 +896,34 @@ impl FlowStore for PgFlowStore {
         let outcome = self.cancel_attempt_on(&mut tx, attempt_id).await?;
         tx.commit().await.map_err(backend)?;
         Ok(outcome)
+    }
+
+    async fn otp_counts_toward_lockout(
+        &self,
+        gateway_version_id: Option<&str>,
+        canonical_error: Option<&str>,
+        substatus: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let Some(version_uuid) = gateway_version_id.and_then(|s| Uuid::parse_str(s).ok()) else {
+            return Ok(true);
+        };
+        let err_key = canonical_error.unwrap_or("RETRYABLE_OTP");
+        let sub_key = substatus.unwrap_or(err_key);
+        let row: Option<bool> = sqlx::query_scalar(
+            "SELECT counts_toward_lockout
+               FROM error_maps
+              WHERE gateway_version_id = $1::uuid
+                AND (canonical_error = $2 OR gateway_code = $2 OR canonical_error = $3 OR gateway_code = $3)
+              ORDER BY updated_at DESC
+              LIMIT 1",
+        )
+        .bind(version_uuid)
+        .bind(err_key)
+        .bind(sub_key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(backend)?;
+        Ok(row.unwrap_or(true))
     }
 
     async fn load_cursor(

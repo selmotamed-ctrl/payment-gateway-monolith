@@ -176,6 +176,36 @@ impl SessionClaims {
         self.iat.map(|iat| i128::from(iat) * 1000)
     }
 
+    /// A copy with the registered claims filled exactly the way
+    /// [`sign_session_at`] fills them: `typ`, `iss`, `aud`, `iat`, `exp = iat + SESSION_TTL_SECONDS`
+    /// and a `jti` uuid v4 when the caller left them empty.
+    ///
+    /// Asymmetric signing ([`crate::session_v2::sign_session_eddsa`]) does not use
+    /// `jsonwebtoken`, so it needs the same claim preparation without re-implementing it.
+    pub fn prepared(&self, now: DateTime<Utc>) -> Result<Self, AuthError> {
+        if self.sub.trim().is_empty() {
+            return Err(AuthError::session_payload_invalid());
+        }
+        let audience = self.audience().ok_or_else(|| {
+            AuthError::new(
+                500,
+                SESSION_SIGNING_FAILED,
+                "A session token needs one of the three channel audiences",
+            )
+        })?;
+        let mut payload = self.clone();
+        payload.typ = SESSION_TOKEN_TYPE.to_owned();
+        payload.iss = Some(SESSION_ISSUER.to_owned());
+        payload.aud = Some(audience.as_str().to_owned());
+        let issued_at = payload.iat.unwrap_or_else(|| now.timestamp());
+        payload.iat = Some(issued_at);
+        payload.exp = Some(payload.exp.unwrap_or(issued_at + SESSION_TTL_SECONDS));
+        if payload.jti.as_deref().unwrap_or_default().is_empty() {
+            payload.jti = Some(Uuid::new_v4().to_string());
+        }
+        Ok(payload)
+    }
+
     /// Pure payload validation, shared by [`verify_session`] and callers that already verified the
     /// signature.
     ///
@@ -303,27 +333,8 @@ pub fn sign_session_at(
     master_key: &str,
     now: DateTime<Utc>,
 ) -> Result<String, AuthError> {
-    if claims.sub.trim().is_empty() {
-        return Err(AuthError::session_payload_invalid());
-    }
-    let audience = claims.audience().ok_or_else(|| {
-        AuthError::new(
-            500,
-            SESSION_SIGNING_FAILED,
-            "A session token needs one of the three channel audiences",
-        )
-    })?;
+    let payload = claims.prepared(now)?;
     let key = session_key(master_key)?;
-    let mut payload = claims.clone();
-    payload.typ = SESSION_TOKEN_TYPE.to_owned();
-    payload.iss = Some(SESSION_ISSUER.to_owned());
-    payload.aud = Some(audience.as_str().to_owned());
-    let issued_at = payload.iat.unwrap_or_else(|| now.timestamp());
-    payload.iat = Some(issued_at);
-    payload.exp = Some(payload.exp.unwrap_or(issued_at + SESSION_TTL_SECONDS));
-    if payload.jti.as_deref().unwrap_or_default().is_empty() {
-        payload.jti = Some(Uuid::new_v4().to_string());
-    }
     let encoding_key = EncodingKey::from_secret(&key).map_err(|_| {
         AuthError::new(
             500,

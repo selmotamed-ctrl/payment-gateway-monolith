@@ -11,6 +11,7 @@ import type { TableHeader } from "@pg/ui";
 import {FormField, FormModal, MetaPill, MonoRef, PageHeader, SegmentedTabs, SlideOverDrawer, SurfaceCard} from "@pg/ui";
 import { api } from "@/state/api";
 import { hasOneOfAuthorities } from "@/state/user";
+import { sandboxMirrorAbsolute } from "@/state/sandbox";
 import { extractApiError, extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { urlsMap } from "@/constants/urlsMap";
@@ -38,6 +39,8 @@ type MerchantReport = {
   defaultLocale: string;
   spec: ReportDescriptorSpec;
   source?: "OWN" | "TEMPLATE";
+  /** Object-storage bundle that holds the report's stored assets (not the spec id). */
+  assetBundleId?: string | null;
 };
 
 const MerchantReportsPage = dc(() => {
@@ -67,9 +70,11 @@ const MerchantReportsPage = dc(() => {
   const cloneCode = ref("");
   const cloning = ref(false);
 
-  const availableLocales = computed(() =>
-    selected.value ? Object.keys(selected.value.spec.i18n.locales) : ["en"],
-  );
+  const availableLocales = computed(() => {
+    if (!selected.value) return ["en"];
+    const locales = Object.keys(selected.value.spec?.i18n?.locales ?? {});
+    return locales.length ? locales : ["en"];
+  });
   const scopeKey = computed(() => selected.value?.spec.report.merchant_scope_input_key);
   const hiddenInputKeys = computed(() => (scopeKey.value ? [scopeKey.value] : []));
   const startClone = (report: MerchantReport) => {
@@ -97,30 +102,69 @@ const MerchantReportsPage = dc(() => {
     }
   };
 
+  const signedAssetBundleId = computed(
+    () =>
+      (bundle.value as { assetBundleId?: string | null } | null)?.assetBundleId ??
+      selected.value?.assetBundleId ??
+      null,
+  );
+  const firstAssetKey = computed(() => Object.keys(bundle.value?.assetDataUrls ?? {})[0] ?? null);
+  const canCopySignedAssetUrl = computed(
+    () => Boolean(bundle.value && signedAssetBundleId.value && firstAssetKey.value),
+  );
+
   const copySignedAssetUrl = async () => {
-    if (!selected.value || !bundle.value) return;
+    if (!bundle.value || !signedAssetBundleId.value || !firstAssetKey.value) {
+      showSnackBar({
+        message: t("This report execution does not contain a signed asset bundle"),
+        type: "warning",
+      });
+      return;
+    }
     try {
       const resp = await api.get(
         urlsMap.reportAssetSignedUrl(
-          selected.value.id,
-          `${selected.value.code}-${locale.value}.json`,
+          signedAssetBundleId.value,
+          firstAssetKey.value,
         ),
       );
       const payload = resp.data?.data ?? resp.data ?? {};
       const downloadUrl = String(payload.downloadUrl ?? payload.signedPath ?? "");
-      if (downloadUrl) {
-        await navigator.clipboard.writeText(`${window.location.origin}${downloadUrl}`);
-        showSnackBar({ message: t("Signed asset link copied"), type: "success" });
+      if (!downloadUrl) {
+        showSnackBar({ message: t("This report has no downloadable asset"), type: "warning" });
+        return;
       }
+      // The signed URL returned by core is a Live path. In the Sandbox mirror
+      // it must address the isolated Sandbox core, never production.
+      const planeAwareUrl = sandboxMirrorAbsolute(downloadUrl);
+      await navigator.clipboard.writeText(`${window.location.origin}${planeAwareUrl}`);
+      showSnackBar({ message: t("Signed asset link copied"), type: "success" });
     } catch (caught) {
+      const extracted = extractApiError(caught);
+      if (
+        extracted?.code === "ASSET_BUNDLE_NOT_FOUND" ||
+        extracted?.status === 404
+      ) {
+        showSnackBar({
+          message: t("This report has no downloadable asset bundle"),
+          type: "warning",
+        });
+        return;
+      }
       showSnackBar({ message: extractApiErrorMessage(caught), type: "error" });
     }
   };
 
-  const localizedTitle = (report: MerchantReport): string =>
-    report.spec.i18n.locales[locale.value]?.["report.title"] ??
-    report.spec.i18n.locales[report.defaultLocale]?.["report.title"] ??
-    report.code;
+  const localizedTitle = (report: MerchantReport): string => {
+    const locales: Record<string, Record<string, string> | undefined> =
+      report.spec?.i18n?.locales ?? {};
+    return (
+      locales[locale.value]?.["report.title"] ??
+      locales[report.defaultLocale]?.["report.title"] ??
+      report.code ??
+      ""
+    );
+  };
   const specT = computed(() =>
     selected.value ? specTranslator(selected.value.spec, locale.value) : (key: string) => key,
   );
@@ -294,9 +338,9 @@ const MerchantReportsPage = dc(() => {
         </div>
       ),
     },
-    { key: "category", label: t("Category"), sortKey: "category", value: (row) => row.category },
-    { key: "languages", label: t("Languages"), value: (row) => row.supportedLocales.join(", ") },
-    { key: "version", label: t("Version"), sortKey: "version", value: (row) => String(row.version) },
+    { key: "category", label: t("Category"), sortKey: "category", value: (row) => row.category ?? "—" },
+    { key: "languages", label: t("Languages"), value: (row) => (row.supportedLocales ?? []).join(", ") || "—" },
+    { key: "version", label: t("Version"), sortKey: "version", value: (row) => (row.version != null ? String(row.version) : "—") },
     {
       key: "actions",
       label: t("Actions"),
@@ -382,7 +426,13 @@ const MerchantReportsPage = dc(() => {
                   <PgButton size="small" variant="tonal" prependIcon="mdi-microsoft-excel" disabled={!hasRows.value} onClick={() => void exportExcel()}>
                     {t("Export Excel")}
                   </PgButton>
-                  <PgButton size="small" variant="tonal" prependIcon="mdi-link-variant" onClick={() => void copySignedAssetUrl()}>
+                  <PgButton
+                    size="small"
+                    variant="tonal"
+                    prependIcon="mdi-link-variant"
+                    disabled={!canCopySignedAssetUrl.value}
+                    onClick={() => void copySignedAssetUrl()}
+                  >
                     {t("Signed Link")}
                   </PgButton>
                   <PgButton

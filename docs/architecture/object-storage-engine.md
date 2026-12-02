@@ -17,14 +17,14 @@ The engine has two levels:
    `object-storage-daemon-rs` (`pg-object-storage-daemon`) on port 4095.
    Every `core-rs` node and the backup daemon talk to it over mTLS. When more
    than one core node exists, or the backup daemon is on another host,
-   `OBJECT_STORAGE_NODE` is mandatory and the deploy refuses to run without it
-   (`MULTI_NODE_SHARED_STORAGE_REQUIRED`).
+   an `object-storage` host in `pgctl.toml` is mandatory and the deploy refuses
+   to run without it (`MULTI_NODE_SHARED_STORAGE_REQUIRED`).
 2. **Record-shared inside the control plane.** One `storage_objects` row can be
    held by several business records through `storage_object_locks`
    (`UNIQUE (object_id, holder_type, holder_id)`). A rail logo, for example,
    can hold a `CATALOG_ASSET` lock and several `RAIL_LOGO` locks at once.
 
-## 2. Control plane (schema v37)
+## 2. Control plane (schema v48)
 
 | Table | Purpose |
 | :--- | :--- |
@@ -107,17 +107,17 @@ Default chunk size is 64 KiB. The parser caps a frame at 16 MiB.
 5. **Legal hold** blocks purge regardless of locks and retention. A
    compliance/security admin places it immediately; a different authorized
    checker must approve a lift.
-6. **KEK rotation.** Add `v2` to `OBJECT_STORAGE_KEK_KEYRING`, set
-   `OBJECT_STORAGE_ACTIVE_KEK_VERSION=2`, deploy, and run **KEK Rewrap**. Only
-   the wrapped DEK in the database changes; `.v1.enc` files are never
-   rewritten.
+6. **KEK rotation.** Rotate the `OBJECT_STORAGE_KEK_KEYRING` secret (keep the old version in the
+   ring), set `[object_storage] active_kek_version = 2` in `pgctl.toml`, redeploy the vault, core
+   and backup daemon, and run **KEK Rewrap**. Only the wrapped DEK in the database changes;
+   `.v1.enc` files are never rewritten.
 
 ## 5. Namespace policies
 
 Each namespace fixes the bucket, allowed MIME types, maximum size, whether AV
 is required, default retention, the authority required to read, and the
 confidentiality tier. The authoritative table is
-`core-back/lib/objectStorageSdk/types.ts` (`NAMESPACE_POLICIES`). Highlights:
+`backend-rs/crates/pg-objstore/src/lib.rs` (`NAMESPACE_POLICIES`). Highlights:
 
 | Namespace | Max | AV | Retention |
 | :--- | ---: | :--- | ---: |
@@ -142,29 +142,28 @@ Executable headers (ELF, PE/MZ, Mach-O) are refused at staging
 Use only the SDK operations:
 
 - **Upload and bind** (route):
-  `objectStorage.routeClient.withStagedUpload(input, async (staged) => prisma.$transaction(async (tx) => { ...; await objectStorage.routeClient.bind(tx, {...}) }))`.
+  stage the blob via `pg_objstore::stage_upload`, run the PostgreSQL `sqlx` transaction, and bind the holder lock via `pg_objstore::bind_object` inside the transaction.
   Network/disk I/O happens before/outside the transaction by construction.
-- **Share an object across records:** inside a transaction call `bind` again
+- **Share an object across records:** inside a transaction call `pg_objstore::bind_object` again
   with the second holder type/id. Each holder gets an independent lock.
-- **Read (user/admin):** `routeClient.readAuthorized({ objectId, actor, holderContext })`.
-  The SDK enforces ACTIVE status, the holder lock when `holderContext` is
+- **Read (user/admin):** `pg_objstore::read_authorized` in `core-rs`.
+  The crate enforces ACTIVE status, the holder lock when `holder_context` is
   supplied, the merchant tenant match and the namespace's accepted authority
   set. Domain routes always supply the holder context.
-- **Read (background worker):** `workerClient.readInternal(objectId, workerName)`.
-- **Delete/unlink:** delete the domain row, then `release` inside the same
+- **Read (background worker):** internal object-storage read via `pg-workers` / `pg-objstore`.
+- **Delete/unlink:** delete the domain row, then release the holder lock inside the same
   transaction. Releasing the last lock starts the GC grace window.
 
 ### 4-step playbook for a new asset-backed feature
 
-1. Add `storageObjectId` to the Prisma model with
-   `storageObject StorageObject @relation(..., onDelete: Restrict)`.
+1. Add `storage_object_id` (`uuid REFERENCES storage_objects(id) ON DELETE RESTRICT`) in a `backend-rs/db/migrations/` SQL migration and regenerate `schema-snapshot.sql`.
 2. Register a holder type in `StorageHolderType`, and either use an existing
-   namespace or add one with a policy.
-3. Add the holder existence query to `checkHoldersExistInDb` (the exhaustive
-   switch fails compilation without it). The lock reconciler runs on every
+   namespace or add one with a policy in `pg-objstore`.
+3. Add the holder existence query to the lock reconciler in `pg-workers` (the exhaustive
+   match fails compilation without it). The lock reconciler runs on every
    maintenance tick and also checks that a `RAIL_LOGO` holder still points at
    the object.
-4. Use only the four SDK operations above. Never add a `Bytes` column, never
+4. Use only `pg-objstore` helpers above. Never add a `bytea` column, never
    write an authoritative file to local disk.
 
 ## 7. Backup and disaster recovery
@@ -190,6 +189,9 @@ The Platform Monitor check id is `object_storage`; case keys are
 `platform.object_storage:health`, `:scrub-errors` and `:quarantine-stuck`.
 
 ## 8. Environment
+
+The service environment is injected by `pgctl` from `[object_storage]` and
+`[services.object_storage]` in `pgctl.toml`; these are the runtime keys the daemons read.
 
 | Key | Meaning |
 | :--- | :--- |

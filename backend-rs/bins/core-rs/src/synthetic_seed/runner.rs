@@ -457,6 +457,22 @@ pub async fn run(
         tables = tables.len(),
         "synthetic seeder: database write complete"
     );
+    // The seeder appends `journal_lines` directly (it does not run the posting path), so the
+    // `rm_ledger_daily_balances` read model is rebuilt ONCE from the journal here. Every real
+    // posting updates the projection inline in its own transaction, so this is a backfill, not a
+    // second projection: nothing else projects the seeded lines.
+    {
+        let mut tx = pool.begin().await?;
+        let rebuild = pg_ledger::rebuild_daily_balances(&mut tx, None, None)
+            .await
+            .map_err(|error| SyntheticSeedError::Generation(format!("daily balances: {error}")))?;
+        tx.commit().await?;
+        tracing::info!(
+            deleted = rebuild.deleted,
+            inserted = rebuild.inserted,
+            "synthetic seeder: daily balance projection rebuilt from the journal"
+        );
+    }
     let (merchant_days, route_days) = sync::write_read_models(pool, &ctx).await?;
     let read_model_rows = merchant_days + route_days;
     tracing::info!(

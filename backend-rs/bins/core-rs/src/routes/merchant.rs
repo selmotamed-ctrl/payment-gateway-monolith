@@ -2085,6 +2085,9 @@ mod db_tests {
             .into_iter()
             .filter(|route| route.policy.method == "GET")
             .map(|route| route.policy.path)
+            // The sandbox summary is mounted from this module but lives on the sandbox control
+            // path, outside the merchant route inventory.
+            .filter(|path| path.starts_with("/internal/merchant/"))
             .collect();
         // The P3 shell mounts the channel health route.
         mounted.insert("/internal/merchant/health".to_owned());

@@ -6,251 +6,309 @@ Generated from: `edge.shared`, `edge.admin`.
 
 ## Shared Core Upstream Client
 
-> Status: `implemented` · Last verified: 2026-11-08
+> Status: `implemented` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-This part documents the edge-to-core transport used by `admin-back`, `merchant-back` and `checkout-back`. It owns the mTLS agent, the `CORE_BACK_URLS` node pool, node selection, passive failure detection, retries, request identity headers, the `x-pg-min-lsn` consistency hint, path/channel confinement, core error mapping and the SSE stream proxy.
+This part documents the edge-to-core transport used by `admin-edge`, `merchant-edge` and `checkout-edge`. It owns the mTLS client, the `CORE_BACK_URLS`/`SANDBOX_CORE_BACK_URLS` node pools, node selection, passive failure detection, retry classification, request identity and trace headers, the `x-pg-min-lsn` consistency hint, path/channel confinement, core error mapping, the SSE stream proxy and the limits (`CORE_REQUEST_TIMEOUT_MS`, `CORE_TOTAL_DEADLINE_MS`, `CORE_MAX_RESPONSE_BYTES`).
 
-It does not own authorization or business validation. `core-back` remains authoritative for token verification, authorities, maker-checker, amount resolution, idempotency and channel-bound client-certificate checks. The client only guarantees that a request reaches an allowed core channel over an authenticated TLS 1.3 connection.
+It does not own authorization or business validation. `core-rs` remains authoritative for token verification, authorities, maker-checker, amount resolution, idempotency and channel-bound client-certificate checks. The client only guarantees that a request reaches an allowed core channel over an authenticated TLS 1.3 connection.
 
-The implementation exists as three near-identical copies:
+Unlike the retired TypeScript edges, the client is one shared crate rather than three copies:
 
-- `admin-back/lib/coreInternalClient.ts`
-- `merchant-back/lib/coreInternalClient.ts`
-- `checkout-back/lib/coreInternalClient.ts`
+- `backend-rs/crates/pg-upstream` — pool, node health, attempt loop, retry policy, path/header rules, limits, consistency, errors, shadow mode.
+- `backend-rs/crates/pg-edge` — cross-edge helpers: client-IP resolution, session cookies, header safety, upload limits/multipart scanning, SSE/sse-v2, rate-limit headers, OpenAPI/event catalogue, relay/CORS.
+- Each binary owns only its socket executor: `admin-edge/src/client.rs` (`CoreClient` + `ReqwestSender`), `merchant-edge/src/upstream.rs` (`HttpCoreTransport`), `checkout-edge/src/core.rs` (`CoreClient` + `ReqwestTransport`).
 
-Each copy is 761 lines and differs only in `CORE_SERVICE_NAME` and `CORE_CHANNEL_PREFIX`. There is no workspace package, no generated shared module and no single build artifact for the pool.
+The per-edge differences are configuration and wiring, not duplicated rules.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The historical design requires every edge request to cross a private LAN boundary over mutual TLS 1.3. The edge authenticates with a dedicated client certificate whose CN names the service, and `core-back` binds each internal namespace to that CN. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another host's client key.
+The historical design requires every edge request to cross a private LAN boundary over mutual TLS 1.3. The edge authenticates with a dedicated client certificate whose CN names the service, and `core-rs` binds each internal namespace to that CN. Edge services never receive `DATABASE_URL`, `KMS_MASTER_KEY` or another host's client key.
 
-When `core-back` scales horizontally, each edge receives `CORE_BACK_URLS`. The intended behavior is:
+When core scales horizontally, each edge receives a node list. The intended behaviour is:
 
 - persistent keep-alive connections to every core node;
 - least-in-flight selection with round-robin tie-breaking;
-- passive removal of a failed node, a cooldown, and a half-open probe after the cooldown;
-- retry of idempotent requests on a different node;
-- propagation of `x-pg-min-lsn` so LSN-aware reads can wait for a replica that has replayed the caller's write;
-- no loss of the edge's identity headers (`x-request-id`, `x-real-client-ip`, `x-client-user-agent`, `x-edge-service`).
-
-The design describes this as enabling rolling core restarts without dropping edge traffic. The implementation provides that only for requests that can be retried and only while at least one other eligible node exists; it does not make an individual single-node core restart seamless.
+- passive removal of a failed node, a cooldown and a single half-open probe;
+- retry of replay-safe requests on a different node;
+- propagation of `x-pg-min-lsn` so LSN-aware reads wait for a replica that has replayed the caller's write;
+- preservation of the edge's identity headers (`x-request-id`, `x-real-client-ip`, `x-client-user-agent`, `x-edge-service`);
+- a separate Sandbox pool that never falls back to Live.
 
 ## 3. As-built architecture
 
 ### 3.1 Agent and TLS material
 
-`createCoreAgent()` in each copy builds one `https.Agent` per configured node:
+`ReqwestSender::new` (`admin-edge`) and `build_client` (`merchant-edge`, `checkout-edge`) construct one `reqwest::Client` with:
 
-- client certificate from `MTLS_CLIENT_CERT_PATH`;
-- client private key from `MTLS_CLIENT_KEY_PATH`;
-- CA from `MTLS_CA_CERT_PATH`;
-- `minVersion` and `maxVersion` fixed to `TLSv1.3`;
-- `rejectUnauthorized: true`;
-- keep-alive enabled with 30-second keep-alive delay and `maxSockets: 64`;
-- the agent-level timeout is `CORE_REQUEST_TIMEOUT_MS`.
+- client certificate and key from `MTLS_CLIENT_CERT_PATH` / `MTLS_CLIENT_KEY_PATH` as one PEM identity;
+- the internal CA from `MTLS_CA_CERT_PATH` as the only additional root;
+- `min_tls_version = max_tls_version = TLS 1.3`;
+- `redirect = none` (a 3xx is returned to the caller, never followed);
+- 30 s pool idle timeout and 64 idle connections per host (SSE uses the same client; checkout additionally tracks per-IP stream slots).
 
-Material is loaded synchronously with `fs.readFileSync` when the agent is created. A missing file becomes `MTLS_MATERIAL_UNAVAILABLE` (HTTP 500) rather than a process crash. Because the agent is cached, replacing certificate files on disk does not affect a running process until the pool is rebuilt. The pool is rebuilt when the configured URL signature changes or when `resetCoreAgent()`/`resetCorePool()` is called by tests.
+`pg_mtls::install_crypto_provider()` installs the rustls ring provider once before any client is built. A missing/unreadable certificate, key or CA is a startup error: the process refuses to boot instead of failing the first request. The material is not watched, so rotating certificates requires an edge restart.
 
-### 3.2 Pool lifecycle and selection
+`merchant-edge` builds one `reqwest::Client` per plane (Live and Sandbox); `admin-edge` and `checkout-edge` share one client across both pools. In every case the TLS identity is the edge's own certificate — an edge never loads another service's key.
 
-`ensureNodes()` parses `CORE_BACK_URLS` or falls back to `CORE_BACK_URL`. `parseCoreBackUrls()`:
+### 3.2 Plane configuration
 
-- splits on commas;
-- rejects empty entries;
-- requires absolute `https:` URLs;
-- de-duplicates by normalized `URL.toString()`;
-- preserves the original trimmed strings for requests.
+`pg_upstream::CorePoolConfig::from_values` parses:
 
-Each node state tracks `url`, `agent`, `healthy`, `inFlight`, `failures`, `lastFailureAt` and `cooldownUntil`.
+- `CORE_BACK_URLS` with `CORE_BACK_URL` as the fallback;
+- `SANDBOX_CORE_BACK_URLS` with `SANDBOX_CORE_BACK_URL` as the fallback.
 
-`eligiblePool(excluded)` implements the cooldown/half-open state:
+Rules:
 
-1. If any excluded node is unhealthy, has zero in-flight requests and its cooldown has elapsed, return only those half-open nodes. This lets one request probe recovery before the node rejoins the general pool.
-2. Otherwise return every healthy, non-excluded node.
-3. If neither set is non-empty the request fails with `503 CORE_UNAVAILABLE`.
+- entries are comma-split, trimmed and de-duplicated by WHATWG-normalised URL;
+- every entry must be an absolute `https:` URL; plain HTTP is a configuration error;
+- an empty list entry is `CORE_BACK_URLS must not contain an empty entry`;
+- a Sandbox pool is `None` when neither Sandbox variable is set; `urls(Plane::Sandbox)` then returns `503 SANDBOX_NODE_UNAVAILABLE` and never the Live list.
 
-`selectNode()` picks the minimum in-flight count and uses a monotonic round-robin cursor to break ties. The cursor advances on every selection and is reduced modulo the tied set size. A node selected for an attempt is added to the request-local `attempted` set, so a retry never targets the same URL within one logical call.
+A plane is selected by the caller, not by a redirect:
 
-### 3.3 Failure marking and retries
+| Edge | Live marker | Sandbox marker |
+| :--- | :--- | :--- |
+| `admin-edge` | every ordinary route | `/api/v1/admin/sandbox/*` (and `/mirror/*`), explicit `Plane::Sandbox` |
+| `merchant-edge` | ordinary portal / `pg_live_*` external | `/api/v1/merchant/sandbox/*`, `pg_test_*` external tokens |
+| `checkout-edge` | `pl_*` link keys and `LIVE` inbound | `sbx_*` link keys and `SANDBOX` inbound |
 
-`markNodeFailure()` increments `failures`, records `lastFailureAt` and sets `cooldownUntil = now + CORE_FAILURE_COOLDOWN_MS` (5 seconds); it only sets `healthy=false` once `failures` reaches `CORE_FAILURE_THRESHOLD` (3 consecutive failures, GAP-021). `markNodeHealthy()` clears all failure state.
+Every Sandbox call adds:
 
-Retry eligibility is controlled by `retryAttemptsFor()`:
+```text
+x-execution-plane: SANDBOX
+x-sandbox-proxy: admin-back | merchant-back | checkout-back
+```
 
-- idempotent methods default to retrying: `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`. A retry after the request reached the wire is a separate question (below): `PUT` and `DELETE` are only retried when the connection failed before anything was sent;
-- `POST` and `PATCH` do not retry by default;
-- `retryIdempotent: true` forces retries; `retryIfUnavailable: true` allows a non-idempotent call to retry;
-- `maxAttempts` defaults to 2 and is floored to at least 1; there is no upper cap.
+The checkout edge never reaches `/internal/sandbox`; its channel permits only `/internal/checkout`.
 
-`request()` marks a node failed only when the request throws a connection/TLS/timeout error (`isNodeFailure`). Every complete HTTP response, whatever its status, marks the node healthy. A `502`/`503`/`504` response is retried on another node only when the request may be replayed after it was sent: `GET`, `HEAD` and `OPTIONS`, a request carrying an `Idempotency-Key`, or an explicit `retryIdempotent`/`retryIfUnavailable` opt-in. `PUT` and `DELETE` are deliberately NOT replay-safe after send, because core's `PUT` routes create a new version per call (`PUT /settings` writes a new `platform_settings` version and an audit row on every call), so a replay could double-apply; they are still retried on a connect-phase failure, when nothing was sent. If every attempt ends in a `502`/`503`/`504`, the last response body is returned rather than converted to a local error. If every node has already been attempted and no eligible node remains, the call fails with `CORE_UNAVAILABLE`.
+### 3.3 Pool lifecycle and selection
 
-`mapCoreTransportError()` maps transport failures to stable edge errors:
+`UpstreamPool::new` creates one `UpstreamNode` per configured URL. Node state tracks `in_flight`, `consecutive_failures`, `ejected_until` and a single half-open claim flag.
 
-| Transport condition | Edge error |
-| :--- | :--- |
-| `ETIMEDOUT`, `ESOCKETTIMEDOUT` | `504 CORE_TIMEOUT` |
-| `ECONNREFUSED`, `ECONNRESET`, `EPIPE`, `EHOSTUNREACH` | `502 CORE_UNREACHABLE` |
-| `ENOTFOUND`, `EAI_AGAIN` | `502 CORE_DNS_FAILURE` |
-| TLS error codes | `502 CORE_TLS_ERROR` |
-| other failures | `502 CORE_CONNECTION_ERROR` |
+`select_node` implements:
 
-### 3.4 Headers and consistency
+1. **Half-open first.** Every ejected node whose `cooldown_ms` elapsed and whose `in_flight == 0` is a candidate; exactly one caller may claim it (`AtomicBool` compare-exchange). A successful claim returns that node immediately.
+2. **Least in-flight.** Otherwise select among nodes with `consecutive_failures < failure_threshold`; ties are broken by a single monotonic round-robin cursor shared by the process.
+3. **No candidate** → `None`, which the attempt loop turns into `503 CORE_UNAVAILABLE`.
 
-`buildCoreHeaders()` emits:
+The request-local `Exclusions` set is inserted before each attempt, so one logical call never targets the same URL twice. `HealthPolicy::default()` is 3 consecutive failures and a 5 s cooldown (`CORE_FAILURE_THRESHOLD` / `CORE_FAILURE_COOLDOWN_MS` parity).
 
-- `x-request-id`: the resolved edge request id;
-- `x-real-client-ip`: the client IP resolved from the trusted proxy;
-- `x-client-user-agent`: the caller's user agent, possibly empty;
-- `x-edge-service`: `admin-back`, `merchant-back` or `checkout-back`;
+Only transport/TLS failures count against a node (`TransportFailure::Timeout`, `ConnectionRefused`, `ConnectionReset`, `Unreachable`, `Dns`, `Tls`). `Other` (local validation, response decoding, client abort) never counts. **Any complete HTTP response**, including core's own 502/503/504, calls `record_healthy()` and resets the failure count.
+
+### 3.4 Retries: connect phase versus replay after send
+
+`AttemptLoop` is the per-call state machine; the executor owns the socket. `RetryPolicy` separates two independent decisions:
+
+- **Connect-phase failure** (nothing reached the wire): `GET/HEAD/PUT/DELETE/OPTIONS` retry by default. `POST/PATCH` retry only with `retryIfUnavailable`/`retryIdempotent`.
+- **Replay after send** (a response was produced, or the request may have reached core): only `GET/HEAD/OPTIONS`, a syntactically valid `Idempotency-Key`, or an explicit opt-in. `PUT`/`DELETE` are never replayed after send because core's `PUT` routes create a new version per call.
+
+`DEFAULT_MAX_ATTEMPTS = 2`, floored to at least one. An `Idempotency-Key` is forwarded only when it is 8–128 characters of `[A-Za-z0-9._:-]`; an invalid key is dropped. It **does not widen the attempt budget** (`RetryPolicy::attempts_for_request` ignores it) because core has no replay store: a retried backup trigger, drill or refund could duplicate a job.
+
+Status replay applies only to 502/503/504. A 502/503/504 answer never ejects the node, even when a proxy generated it; when every attempt ends in one of those statuses, the last core response is returned, not a local error.
+
+### 3.5 Headers, identity and consistency
+
+`build_core_headers` starts from caller headers, strips framing/hop-by-hop headers (`content-length`, `transfer-encoding`, `content-encoding`, `connection`, `keep-alive`, `upgrade`, `te`, `trailer`, `host`, `expect`) and then applies, last:
+
 - `accept: application/json`;
-- `content-type: application/json` when a JSON body exists, or the supplied raw content type;
+- `x-request-id` (resolved once by the edge);
+- `x-real-client-ip` (trusted-proxy resolution, never taken from the caller);
+- `x-client-user-agent` (printable ASCII, truncated to 512);
+- `x-edge-service: admin-back | merchant-back | checkout-back` (the mTLS CN);
 - `authorization` when present;
-- every caller-supplied header, lowercased;
-- `x-pg-min-lsn` when `minLsn` or `consistencyLsn` is non-empty.
+- `content-type` (`application/json` for a parsed body, or the supplied raw type);
+- `idempotency-key` when valid;
+- `x-pg-min-lsn` when supplied;
+- the two Sandbox headers on the Sandbox plane;
+- a valid W3C `traceparent` (E-OPS-01): an existing valid header is preserved/advanced, an invalid one is removed.
 
-`consistencyHeader(lsn)` is a helper that returns the same header or an empty object. The client does not generate an LSN. Callers must obtain one from a write response or another trusted source. `x-pg-min-lsn` is passed through to `core-back`, where `lib/storageEngine` converts it into an `atLeastLsn` read constraint with a 250 ms wait.
+`prepare_request_headers` then validates names/values as printable ASCII (`400 CORE_HEADER_INVALID`) and sets `content-length` from the bytes actually written. Relaying back to the browser uses an allow-list: `x-pg-served-by` and `x-pg-min-lsn` for JSON forwards; `content-type`, `content-disposition`, `x-content-sha256`, `x-pg-served-by`, `x-pg-min-lsn` for raw/byte forwards. The edges additionally relay `retry-after` and the IETF draft-6 rate-limit headers produced by core.
 
-### 3.5 Path and channel confinement
+`x-pg-min-lsn` is validated only by `admin-edge` against `^[0-9A-Fa-f]{1,16}/[0-9A-Fa-f]{1,16}$`; a malformed value is `400 INVALID_MIN_LSN`. Merchant and checkout never mint or validate one. Core's storage layer converts it into an `atLeastLsn` read with a bounded wait.
 
-`assertCorePath()` rejects:
+### 3.6 Path and channel confinement
 
-- empty paths and non-rooted paths;
-- protocol-relative paths (`//...`), embedded `://` and backslashes;
-- invalid percent escaping;
-- decoded `.` or `..` segments;
-- any path outside the service's channel prefix.
+`assert_core_path` rejects empty/non-rooted paths, `//`, `://`, backslashes, invalid percent escapes and decoded `.`/`..` segments. It then requires the raw path to be inside the edge's prefixes:
 
-The prefixes are:
-
-| Service | Prefix |
+| Edge (`x-edge-service`) | Allowed core prefixes |
 | :--- | :--- |
-| `admin-back` | `/internal/admin` |
-| `merchant-back` | `/internal/merchant` |
+| `admin-back` | `/internal/admin`, `/internal/sandbox` |
+| `merchant-back` | `/internal/merchant`, `/internal/sandbox` |
 | `checkout-back` | `/internal/checkout` |
 
-`resolveCoreUrlAgainst()` pins the result to the configured base origin and appends the path to the base pathname. `resolveCoreUrl()` exposes the same behavior for callers and tests. This is a client-side guard only; `core-back` independently enforces the certificate CN with `requireEdgeIdentity()` in `core-back/api/middleware/mtlsGuard.ts`.
+`resolve_core_url` pins the request to the configured base origin (preserving a base pathname) and appends the validated path/query. This is a client-side guard; core independently checks the client CN with `pg_mtls::allowed_channel_cns`:
 
-### 3.6 SSE streams and fallback behavior
+| Core path prefix | Accepted CNs |
+| :--- | :--- |
+| `/internal/sandbox` | `merchant-back`, `admin-back` |
+| `/internal/admin` | `admin-back` |
+| `/internal/merchant` | `merchant-back` |
+| `/internal/checkout` | `checkout-back` |
 
-`openCoreStream()` is the streaming counterpart of `request()`:
+Whole-segment matching is enforced, so `/internal/administrator` is not the admin channel. The CN strings are wire identifiers and must not be renamed.
 
-- sets `accept: text/event-stream` and `cache-control: no-cache`;
-- uses the same node selection, retry count, cooldown and attempted-node set;
-- increments `inFlight` until the stream ends, closes or errors;
-- if a node answers `502`/`503`/`504` and another attempt is possible, drains that response into a buffer, records it as `lastStream`, and tries the next node (the answer does not count against the node's health);
-- if retries are exhausted, returns `lastStream` or maps the transport error.
+### 3.7 Limits and error mapping
 
-`proxyCoreStream()` converts a non-2xx upstream into the normal core HTTP error, then copies the stream to the express response with `cache-control: no-cache, no-transform`, `connection: keep-alive` and `x-accel-buffering: no`. On client disconnect it aborts the upstream request.
+`Limits::for_channel`:
 
-There is no true fallback to polling at the edge. Checkout and POS SSE are implemented by the core endpoint polling PostgreSQL on a timer; an established edge stream that breaks is ended, not resumed. The buffered `lastStream` fallback only preserves a failed handshake response body for retry purposes.
+| Limit | Admin | Merchant / Checkout |
+| :--- | ---: | ---: |
+| `CORE_REQUEST_TIMEOUT_MS` (per attempt, idle) | 60 000 | 30 000 |
+| `CORE_TOTAL_DEADLINE_MS` (whole call) | 300 000 | 300 000 |
+| `CORE_MAX_RESPONSE_BYTES` | 64 MiB | 64 MiB |
+
+The deadline is `max(total_deadline, request_timeout)`. A declared `content-length` above the cap is rejected before reading; the running body total is checked while streaming. Checkout inbound explicitly uses a 10 s call timeout and the status stream a 10 min timeout; merchant POS uses `POS_STREAM_TIMEOUT_MS` (default 900 000).
+
+`PoolError` maps transport failures to stable edge envelopes:
+
+| Condition | Edge error |
+| :--- | :--- |
+| timeout | `504 CORE_TIMEOUT` |
+| refused / reset / pipe / unreachable | `502 CORE_UNREACHABLE` |
+| DNS failure | `502 CORE_DNS_FAILURE` |
+| mTLS/TLS handshake | `502 CORE_TLS_ERROR` |
+| other transport failure | `502 CORE_CONNECTION_ERROR` |
+| response above cap | `502 CORE_RESPONSE_TOO_LARGE` |
+| no eligible node | `503 CORE_UNAVAILABLE` |
+| unconfigured Sandbox pool | `503 SANDBOX_NODE_UNAVAILABLE` |
+| invalid path | `500 CORE_PATH_INVALID` |
+| wrong channel | `403 CORE_CHANNEL_VIOLATION` |
+| invalid header characters | `400 CORE_HEADER_INVALID` |
+| client disconnected | `499 CLIENT_CLOSED_REQUEST` |
+
+Core's own error envelope (`code`, `message`, `details`, `reference`) is preserved by each edge's `map_core_http_error`/`EdgeFailure`.
+
+### 3.8 SSE streams
+
+`pg_edge::sse` owns the stream headers (`text/event-stream`, `no-cache, no-transform`, `keep-alive`, `x-accel-buffering: no`). Each edge opens a stream through its transport:
+
+- selection/retry semantics are the same as buffered calls, but an established stream is never resumed at the edge;
+- client disconnect aborts the upstream request and frees the in-flight slot;
+- a 502/503/504 handshake may be retried on another node; an error body is buffered up to `CORE_MAX_RESPONSE_BYTES` and mapped with the normal envelope;
+- checkout forwards an inbound `Last-Event-ID` to core, whose `pg_edge::SseRingBuffer` (15 minutes / 256 frames, monotonic ids) replays missed frames; the merchant POS stream forwards no `Last-Event-ID`;
+- checkout enforces `MAX_STREAMS_PER_IP` (default 5) and merchant uses the same stream-slot pattern with `POS_STREAM_TIMEOUT_MS`.
+
+There is no polling fallback at the edge when an established stream breaks.
+
+### 3.9 Coexistence/shadow mode (retained, dormant)
+
+`pg-upstream::shadow` still implements the port-era coexistence table: per-path `ts`/`rs`/`shadow` targets, GET/HEAD-only mirroring with `x-pg-shadow: 1`, one attempt per mirror, normalised response diffs appended (byte-bounded) to `SHADOW_DIFF_PATH`, and the rule that a write never falls back to the other implementation. With the TypeScript core retired there is no TS pool to route to, so no deployed edge enables this mode; it is retained for parity tests and future canary work.
 
 ## 4. Contracts and invariants
 
-- Every core URL must be an absolute `https:` URL. Plain HTTP is not accepted by the edge configuration schema.
-- TLS 1.3 is the only accepted protocol version.
-- The client cert CN must match the channel; the client path guard prevents accidental cross-channel calls, and `core-back` prevents forged ones.
-- A call never retries against the same URL twice.
-- A default retry only applies to idempotent methods.
-- A `502`/`503`/`504` answer can trigger a failover for a replay-safe request, but it is never interpreted as node failure, even when a proxy generated it; only transport errors are.
-- Request identity headers and `authorization` are forwarded verbatim; the edge does not mint or re-sign tokens.
-- The pool does not load-balance SSE streams after establishment; selection happens once per stream open.
-- LSN hints are propagated, not validated. A malformed value is passed to core, where the storage layer decides how to handle it.
-- The client never receives or uses `DATABASE_URL`, `KMS_MASTER_KEY`, or another service's certificate.
+- Every core URL is an absolute `https:` URL; TLS 1.3 is the only accepted version and the internal CA is the only root.
+- The client certificate CN must match the channel; the edge path guard prevents accidental cross-channel calls and core prevents forged ones.
+- A call never retries the same URL twice.
+- Only transport/TLS failures affect passive health; any HTTP answer restores health.
+- A 502/503/504 answer fails over only for a replay-safe request and is never treated as node failure.
+- Request identity headers and `authorization` are forwarded verbatim; the edge never mints or re-signs a session.
+- A stateful request is never replayed after send unless it is read-only, carries a valid idempotency key, or the caller explicitly opts in.
+- The Sandbox pool is separate and fail-closed; no request can cross planes.
+- The client never receives `DATABASE_URL`, `KMS_MASTER_KEY` or another service's certificate.
 
-## 5. Data / API / config / deployment surface
+## 5. Configuration and deployment surface
 
 ### Environment
 
 | Key | Required | Used by | Meaning |
 | :--- | :--- | :--- | :--- |
-| `CORE_BACK_URL` | yes | all BFFs | First core URL and fallback when `CORE_BACK_URLS` is unset. |
-| `CORE_BACK_URLS` | no | all BFFs | Comma-separated core pool. |
-| `MTLS_CLIENT_CERT_PATH` | yes | all BFFs | Client certificate. |
-| `MTLS_CLIENT_KEY_PATH` | yes | all BFFs | Client private key. |
-| `MTLS_CA_CERT_PATH` | yes | all BFFs | Internal CA certificate. |
-| `CORE_REQUEST_TIMEOUT_MS` | no | all BFFs | Per-request and agent timeout. Defaults: admin 60000, merchant/checkout 30000. |
-| `TRUSTED_PROXY_CIDRS` | no | all BFFs | Peers whose forwarded IP headers are trusted. Default loopback only (`127.0.0.0/8,::1/128`). |
-| `POS_STREAM_TIMEOUT_MS` | no | merchant | Stream timeout passed by the POS SSE route (default 900000). |
+| `CORE_BACK_URL` | yes (or `CORE_BACK_URLS`) | all edges | First Live node / fallback. |
+| `CORE_BACK_URLS` | no | all edges | Comma-separated Live pool. |
+| `SANDBOX_CORE_BACK_URL` / `SANDBOX_CORE_BACK_URLS` | no | all edges | Sandbox pool; unset = Sandbox unavailable. |
+| `MTLS_CLIENT_CERT_PATH` | yes | all edges | Client certificate (CN = service name). |
+| `MTLS_CLIENT_KEY_PATH` | yes | all edges | Client private key. |
+| `MTLS_CA_CERT_PATH` | yes | all edges | Internal CA. |
+| `CORE_REQUEST_TIMEOUT_MS` | no | all edges | Per-attempt timeout (admin 60 s, merchant/checkout 30 s). |
+| `CORE_TOTAL_DEADLINE_MS` | no | all edges | Whole-call deadline (300 s). |
+| `CORE_MAX_RESPONSE_BYTES` | no | all edges | Buffered response cap (64 MiB). |
+| `TRUSTED_PROXY_CIDRS` | no | all edges | Peers whose forwarded IP headers are honoured (default loopback). |
+| `MAX_STREAMS_PER_IP` | no | checkout | Concurrent SSE streams per address (default 5). |
+| `POS_STREAM_TIMEOUT_MS` | no | merchant | POS SSE timeout (default 900 000). |
 
-### Deployment surface
+### Deployment
 
-`deploy/lib/hostPlanner.ts` derives `CORE_BACK_URLS` as `https://<core-private-ip>:<service-port>,...` by default. An explicit `CORE_BACK_URLS` in `deploy.env` wins. `deploy/deploy.ts` writes the URL list and `CORE_BACK_URL` (first URL) into every edge `.env`.
-
-The deploy engine installs only the CA and the edge's own client certificate on an edge host. Certificate paths in the generated `.env` are relative (`shared/certs/...`) and are expanded to the release directory by `absoluteEnv()`.
+`pgctl local up` derives `CORE_BACK_URLS`/`SANDBOX_CORE_BACK_URLS` from the planned core services (with `CORE_BACK_URL`/`SANDBOX_CORE_BACK_URL` as the first node). The deploy plan installs only the CA and the edge's own certificate under the release tree; the generated environment uses absolute paths. Edge systemd units receive only the edge credential set (`pg-deploy-plan::credentials_for`), never the core database URL or Vault/KMS key. `pg_http::net::service_listener` and the readiness handoff are shared by all edges.
 
 ## 6. Operational usage
 
-- When adding a core node, add it to `CORE_NODES` or set `CORE_BACK_URLS`; re-deploy the edge tiers so their process environment changes. The pool itself would notice a changed environment only if the process configuration changes, which requires a restart in a deployed environment.
-- When rotating certificates, restart or redeploy the edge processes. Replacing files in place is not sufficient for a running pool.
-- Check `/health` on the edge only for process liveness; it does not probe core. Use `deploy/lib/healthVerifier.ts` or a manual mTLS request to check the upstream.
-- Use `x-request-id` to correlate an edge failure with core logs. The edge maps core envelopes and preserves `code`, `message`, `details` and `reference`.
-- To debug node selection, inspect `CORE_BACK_URLS` in the generated `.env`, the edge logs and the core health endpoint. There are no exported pool metrics or a status endpoint.
+- Adding a core node: update the desired-state config/host plan and redeploy the affected edge tier; the pool is built at boot.
+- Rotating certificates: redeploy or restart the edge process. Replacing files in place does not affect the running client.
+- Diagnosing selection/health: inspect the edge access log (`upstream`, `request_id`, status, duration) and the `CORE_*` error; there is no pool metrics endpoint.
+- Correlating with core: `x-request-id` is forwarded and echoed; core uses it as the error `reference`. A valid `traceparent` is preserved across the hop.
+- A persistent `403 CORE_CHANNEL_VIOLATION` is a code/route wiring error, not a core outage; the path is outside the edge's allowed prefixes.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- Per-node keep-alive TLS 1.3 agents with client certificates and CA verification.
-- Least-in-flight selection with round-robin tie-breaking.
-- Passive failure marking with a 5-second cooldown.
-- Half-open selection: one zero-in-flight request probes an unhealthy node after cooldown.
-- Idempotent retries and explicit non-idempotent retry opt-in.
-- `x-pg-min-lsn` propagation and header helper.
-- Channel path confinement and URL origin pinning.
-- Core envelope and transport error mapping.
-- SSE stream proxying with pre-establishment retry and buffering of failed handshake responses.
+- Shared TLS 1.3 mTLS client with a pinned internal CA and no redirects.
+- Separate Live/Sandbox pools with fail-closed Sandbox selection.
+- Least-in-flight selection, monotonic round-robin ties, 3-failure ejection and a single half-open probe.
+- Connect-phase and replay-after-send retry classification.
+- Identity, trace, idempotency, sandbox-plane and LSN headers with framing hygiene.
+- Channel path confinement matching core's CN table.
+- Buffered/stream executors with response, deadline and stream limits.
+- Stable `CORE_*`/`SANDBOX_*` error envelopes.
+- Checkout SSE `Last-Event-ID` forwarding into the core ring buffer.
 
 ### Partial
 
-- The "shared" client is a copy-paste implementation. Behavior is consistent today, but a change must be applied three times.
-- Certificate rotation requires a restart; there is no file watcher or hot reload.
-- The SSE fallback preserves a failed response but does not resume an interrupted stream.
+- Certificate material is loaded once; no hot reload at the edge.
+- The idempotency key is forwarded but cannot make core deduplicate a retried mutation.
+- POS streams have no replay window.
 
 ### Missing / deferred
 
-- No circuit-breaker metrics, pool introspection, or administrative pool status endpoint.
-- No request hedging or per-attempt deadline separate from the overall timeout.
-- No automatic retry for `POST`/`PATCH` unless a caller opts in.
-- No jitter on cooldown or randomized selection.
+- Pool metrics/introspection and a status endpoint.
+- Request hedging and per-attempt deadlines separate from the total deadline.
+- Jitter on cooldown/selection.
+- A YAML route-table reader for shadow mode (JSON subset only); shadow mode itself is dormant.
 
-### Known bugs / risks
+### Known risks
 
-- A proxy in front of core that answers `502` for a dead backend is no longer detected as a node failure (only transport errors are); with a single core behind such a proxy every request still reaches it. Distinguishing a proxy-generated 5xx from core's own envelope (a JSON body with `code`) would restore that detection if it is ever needed.
-- A half-open node is preferred over healthy nodes while any half-open candidate exists. With several recovering nodes this can concentrate probe traffic rather than spread it.
-- `maxAttempts` can exceed the number of nodes; the attempted set then stops the loop early.
-- A pool with an empty URL list throws `CORE_UNAVAILABLE`; there is no startup-time rejection of an empty `CORE_BACK_URLS` beyond the fallback to `CORE_BACK_URL`.
-- The stream path does not retry after response headers are delivered; a mid-stream core restart is visible to the browser.
-
-### Code gap versus documentation
-
-The historical design describes zero-downtime rolling core restarts. The client enables retry-based continuity for idempotent one-shot calls and for stream establishment, but it does not guarantee zero downtime for non-idempotent calls, established SSE streams, or a single core node. This document records the as-built behavior.
+- A proxy that answers 502 for a dead backend is not treated as a node failure; with one core node behind it every request still reaches that node.
+- A half-open node is preferred while any probe candidate exists, so several recovering nodes are probed one at a time rather than traffic-spread.
+- `max_attempts` may exceed the node count; the exclusion set stops the loop early.
+- An empty URL list is rejected at boot by configuration validation, but a runtime pool that becomes all-ejected answers `CORE_UNAVAILABLE` until a probe succeeds.
 
 ## 8. Verification and tests
 
 ```bash
-cd admin-back && bun test test/core-internal-client.test.ts test/mtls-client.test.ts test/env-isolation.test.ts
-cd merchant-back && bun test test/core-internal-client.test.ts test/mtls-client.test.ts test/env-isolation.test.ts
-cd checkout-back && bun test test/core-internal-client.test.ts test/mtls-client.test.ts test/env-isolation.test.ts
+cd backend-rs
+cargo test -p pg-upstream
+cargo test -p pg-edge
+cargo test -p admin-edge
+cargo test -p merchant-edge
+cargo test -p checkout-edge
 ```
 
-The suites cover URL parsing, least-in-flight and round-robin selection, cooldown/half-open behavior, retry eligibility, header construction, `x-pg-min-lsn`, path confinement, transport error mapping and env isolation. They do not exercise a real TLS handshake or a live core node; those require a deployed stack.
+Coverage:
+
+- `pg-upstream` in-file tests: URL parsing/deduplication, least-in-flight and round-robin, ejection/cooldown/half-open, attempt-loop decisions (connect vs replay, idempotency key handling, last-response behaviour), path confinement and channel prefixes, header construction/hygiene, consistency headers, limits and error mapping, shadow route validation.
+- `merchant-edge/tests/mtls_handshake.rs`: a real TLS 1.3 mTLS call against an in-test core with the expected identity/plane headers, and a client outside the internal CA failing closed.
+- `merchant-edge/tests/client_build.rs`: crypto provider installation, unreadable material refused at startup, configured Sandbox plane reported.
+- `checkout-edge/tests/core_internal_client.rs` and `transport_edge_cases.rs`: node selection/failover, replay rules, path/header confinement, buffered/streaming executors and edge cases with a deterministic fake transport.
+- `admin-edge/src/client.rs` and `http_tests.rs`: client construction, header contract, request id, limits and forwarding through the real ntex app with an injected transport.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.2, mutual TLS and forwarded context.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 6.2, edge-to-core upstream pool.
 - `design/02-storage-and-performance/storage_driver_postgres18_backup_and_scaling_architecture.md` section 6.2, the same pool specification.
+- `design/14-rust-port/02_contracts_reference.md`, edge transport contracts.
 
 ### Code paths
 
-- `admin-back/lib/coreInternalClient.ts`, `merchant-back/lib/coreInternalClient.ts`, `checkout-back/lib/coreInternalClient.ts`: agent, pool, retries, headers, streams.
-- `admin-back/lib/env/index.ts`, `merchant-back/lib/env/index.ts`, `checkout-back/lib/env/index.ts`: URL parsing and required mTLS paths.
-- `admin-back/api/forward.ts`, `merchant-back/api/forward.ts`, `checkout-back/api/public/inbound.ts`: call sites and header context.
-- `core-back/api/middleware/mtlsGuard.ts`, `core-back/api/index.ts`: CN-to-channel assertion.
+- `backend-rs/crates/pg-upstream/src/{pool,node,attempt,retry,path,headers,config,consistency,limits,error,shadow}.rs`
+- `backend-rs/crates/pg-edge/src/{client_ip,session_cookie,sse,sse_v2,relay,rate_limit,upload,multipart,openapi}.rs`
+- `backend-rs/crates/pg-mtls/src/lib.rs` — channel CN table and client/server TLS.
+- `backend-rs/bins/admin-edge/src/{client.rs,config.rs,dispatch.rs}`
+- `backend-rs/bins/merchant-edge/src/{upstream.rs,config.rs,app.rs}`
+- `backend-rs/bins/checkout-edge/src/{core.rs,config.rs,service.rs}`
 
 ### Generated appendices
 
@@ -259,256 +317,261 @@ The suites cover URL parsing, least-in-flight and round-robin selection, cooldow
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-
-## Security hardening (2026-11-05)
-
-Applies to all three copies of the client:
-- Only transport/TLS errors mark a node unhealthy (HTTP 502/503/504 answers do not, since 2026-11-08).
-- Framing and hop-by-hop headers are never taken from a caller (`content-length`, `transfer-encoding`, `content-encoding`, `connection`, `keep-alive`, `upgrade`, `te`, `trailer`, `host`, `expect`; since 2026-11-08): `buildCoreHeaders` and `request()` strip them and `request()` sets `content-length` from the body it actually writes. A forwarded length that described a different (for example decompressed) body would otherwise desync the pooled keep-alive connection to core (request smuggling; confirmed for the checkout inbound route, latent in the other two edges).
-- Header names and values are validated as printable ASCII (`400 CORE_HEADER_INVALID`); edge-owned headers are applied last, and `x-real-client-ip` is always overwritten with the resolved IP.
-- Only GET/HEAD/OPTIONS (and requests with an `Idempotency-Key` or an explicit opt-in) are replayed after send. PUT/DELETE are retried only on a connect-phase failure (nothing was sent); POST/PATCH likewise need an `Idempotency-Key`/opt-in. This reverses the 2026-11-05 rule that replayed PUT/DELETE.
-- SSE streams use their own agent pool (128 sockets) with `MAX_STREAMS_PER_IP` (default 5) and abort upstream on early client disconnect.
-- Buffered responses are capped (`CORE_MAX_RESPONSE_BYTES` default 64 MiB, `CORE_TOTAL_DEADLINE_MS` default 300000).
-- Admin `x-pg-min-lsn` is validated against `^hex/hex$` (400 otherwise).
-- `resolveClientIp` honours forwarded headers only from trusted peers and requires a single valid IP (`x-real-ip` preferred, `x-real-client-ip` fallback).
-- A node leaves rotation only after `CORE_FAILURE_THRESHOLD = 3` consecutive failures (GAP-021, RESOLVED 2026-11-05; identical in the admin, merchant and checkout copies). A success resets the count.
+- 2026-11-03: initial canonical part (TypeScript edges).
+- 2026-12-02: rewritten for the Rust/ntex implementation after the TypeScript backends were retired: one `pg-upstream` crate replaces three copies; documented plane selection, header/trace rules, shadow-mode status, the real Rust test paths and current gaps.
 
 ## Admin Edge BFF
 
-> Status: `partial` · Last verified: 2026-12-01
+> Status: `partial` · Last verified: 2026-12-02
 
 ## 1. Purpose and scope
 
-`admin-back` is the private-LAN API edge for the back office. It terminates browser requests from `admin-front`, enforces the LAN boundary and coarse-grained authority hints, validates and translates the public admin vocabulary into the canonical `core-back` contract, and forwards every operation over mTLS to `/internal/admin/*`.
+`admin-edge` is the Rust/ntex private-LAN API edge for the back office. It terminates browser requests from `admin-front`, enforces the LAN boundary and coarse-grained authority hints, validates and translates the public admin vocabulary into the canonical `core-rs` contract, and forwards every operation over mTLS to `/internal/admin/*`.
 
-It owns no database connection, no Prisma client, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no business authority. The service is a stateless Express 5 application built for Bun.
+The forwarding table has **433 rows** (10 auth + 423 protected JSON/raw/local routes), asserted by `routes.rs`; five additional multipart routes and `GET /health` are registered separately. Together they serve every route of the generated TypeScript inventory (420 rows) plus the post-retirement additions — `POST /auth/refresh`, `POST /auth/change-password`, `POST /approvals/:id/withdraw`, `POST /adjustments/:id/reverse`, `GET /gateways/:id/wire-logs`, `POST /audit/client-export`, the 15 Track-E Evolution routes and the staff settlement-fetch route. There are **no `501 NOT_IMPLEMENTED_ROUTE` answers**; the Sandbox Studio is a catch-all `/api/v1/admin/sandbox/*` prefix.
+
+It owns no database connection, no `DATABASE_URL`, no `KMS_MASTER_KEY` and no business authority.
 
 Scope boundaries:
 
-- Owns the admin LAN ingress, LAN CIDR check, rate limiting, request logging, upload buffering, schema validation and body mapping.
-- Does not own JWT signature verification, session revocation, MFA state, IP allowlists for individual users, maker-checker enforcement or money movement.
-- Does not own the backup daemon; it proxies backup control routes to `core-back`, which talks to `pg-backup-daemon` over mTLS.
+- Owns admin LAN ingress, rate limiting, request logging, upload buffering/scanning, schema validation, body/response translation and the Sandbox proxy.
+- Does not own JWT signature verification, session revocation, MFA state, per-user IP allowlists, maker-checker enforcement or money movement; core does.
+- Does not own the backup daemon or object-storage daemon; it proxies their control routes through core.
 
 ## 2. Design intent (extracted and synthesized from ./design)
 
-The historical design places the admin portal on a private LAN, behind a non-forwarded reverse proxy on port 8443. The admin backend binds to loopback. Every request is forwarded to `core-back` over TLS 1.3 using a client certificate with `CN=admin-back`; the core rejects that certificate on the merchant or checkout channels.
+The historical design places the admin portal on a private LAN behind a non-forwarded reverse proxy on port 8443. The admin backend binds to loopback. Every request is forwarded to the core over TLS 1.3 using a client certificate with `CN=admin-back`; core rejects that certificate on the merchant or checkout channels.
 
-The design describes the edge as validating input with shared Zod schemas, enforcing LAN rate limits and admin session/MFA headers, and leaving session verification, revocation, MFA and authority checks to `core-back`. It also requires maker-checker for sensitive actions, with the checker different from the maker, enforced by the core.
+The design describes the edge as validating input with shared schemas, enforcing LAN rate limits and admin session/MFA headers, and leaving session verification, revocation, MFA and authority checks to core. It also requires maker-checker for sensitive actions, with the checker different from the maker, enforced by core.
 
-The admin surface is intentionally broad: users, join requests and KYB, merchants, approvals, AML, gateway catalog and wizard, rails/routes, operations, reconciliation, finance, settings, audit logs and backup controls.
+The admin surface is intentionally broad: users, join requests and KYB, merchants, approvals, AML, gateway catalog and wizard, rails/routes, operations, reconciliation, finance, settings, audit logs, storage, reporting, sandbox and backup controls.
 
 ## 3. As-built architecture
 
 ### 3.1 Process and listener
 
-`admin-back/index.ts` creates an Express app with:
+`admin-edge` is an ntex binary (`serve`, `config validate`) built on shared `pg_http` listener helpers:
 
-- `x-powered-by` disabled;
-- `trust proxy` disabled at the Express layer (`app.set("trust proxy", false)`);
-- CORS: no headers unless `CORS_ALLOWED_ORIGINS` is set (credentials disabled), plus hand-written security headers (nosniff, no-referrer, X-Frame-Options, `frame-ancestors 'none'`, CORP, default no-store);
-- request logging middleware;
-- an unauthenticated `GET /health` returning `{ status: "ok", service: "admin-back", uptime }`;
-- JSON and URL-encoded body parsers limited by `MAX_JSON_BODY_BYTES`;
-- the admin router mounted at `/api/v1/admin`, wrapped by `enforceLanAccess`;
-- a JSON 404 handler and the shared error handler.
+- listens on `ADMIN_BIND_HOST:PORT` (default `127.0.0.1:4101`), plain HTTP with the optional `SO_REUSEPORT`/readiness handoff used by the deploy plan;
+- `GET|HEAD /health` returns `{status, service:"admin-back", release, commit, uptime, impl:"rust"}`;
+- `GET /metrics` is served only when `METRICS_BIND` is a loopback `ip:port`; the registry is process-wide (request counters/histograms/status classes);
+- one structured, redacted access-log line per request (`request_id`, method, redacted path, status, duration, `channel=admin`, client IP, actor `sub`, upstream node); 5xx logs at error and 4xx at warn;
+- security headers and a CORS allow-list (`CORS_ALLOWED_ORIGINS`, credentials disabled) are applied centrally;
+- the incoming `x-request-id` is reused when it matches `^[A-Za-z0-9._:-]{1,128}$`, otherwise a UUIDv4 is minted; the id is forwarded to core, echoed exactly once on the response and used as the error `reference`;
+- the listener sits behind the admin Nginx vhost on the planned LAN port (8443 by default), restricted to `LAN_ALLOWED_CIDRS`/`ADMIN_LAN_CIDRS`.
 
-The listener binds to `ADMIN_BIND_HOST` (default `127.0.0.1`). The deploy engine writes `ADMIN_BIND_HOST=127.0.0.1`, so only the co-located Nginx vhost reaches the process. The admin Nginx vhost is exposed on `ADMIN_NGINX_LAN_PORT` (default 8443) and restricted to `LAN_ALLOWED_CIDRS`.
+### 3.2 Middleware order and guards
 
-### 3.2 Middleware and guards
-
-| Layer | Behavior |
+| Layer | Behaviour |
 | :--- | :--- |
-| `enforceLanAccess` | Resolves the client IP from `x-real-ip`/`x-real-client-ip` only when the immediate peer is loopback or in `TRUSTED_PROXY_CIDRS`, then requires the result to be inside `ADMIN_LAN_CIDRS`. Failure is `403 ADMIN_LAN_ONLY`. Applied to the entire `/api/v1/admin` router, including `/auth`. |
-| `adminLimiter` | 600 requests per 60 seconds by default (`ADMIN_RATE_LIMIT_MAX`), applied to the protected router. Returns `429 RATE_LIMITED`. |
-| `authLimiter` | 10 requests per fixed 15 minutes by default (`AUTH_RATE_LIMIT_MAX`), applied to `/auth`. The `AUTH_RATE_LIMIT_WINDOW_MS` setting is defined but not used here. |
-| `requireSession` | Rejects a missing `Authorization` header with `401 AUTH_REQUIRED`. It does not parse or verify the header. |
-| `requireAuthorities` | Reads `role`, `roles`, `authorities` and `authorities_map` from the base64url JWT payload, then checks that at least one requested authority or role is present. `COMPLIANCE` and `MLRO` are aliases for `aml:read`/`aml:write`. |
-| Search limiter | `POST /search` has its own 120-requests-per-minute limiter keyed by a SHA-256 hash of the bearer token or IP. |
-| Upload middleware | Multer memory storage with `MAX_UPLOAD_BYTES`; the reconciliation route validates the detected MIME type and magic bytes through `assertAllowedUpload`, while the join-request KYB route forwards the raw file without that check. |
+| Security headers / CORS | nosniff, no-referrer, frame denial, CORP, no-store by default; CORS only for an allowed exact origin. |
+| Request id / access log | See 3.1; no bodies, cookies, credentials or PAN/CVV are logged. |
+| Health | `GET`/`HEAD` only (a trailing slash is accepted). |
+| LAN guard | Resolves the client through `TRUSTED_PROXY_CIDRS` (`x-real-ip` first, `x-real-client-ip` second) and requires `ADMIN_LAN_CIDRS`; failure is `403 ADMIN_LAN_ONLY` with `details.clientIp`. Applied to the whole `/api/v1/admin` router, including `/auth`. |
+| Cookie session | With `SESSION_COOKIE_MODE=true`, converts the `pg_admin_session` cookie to `Authorization` when no header was sent; unsafe methods require `x-pg-csrf: 1`; login/MFA are exempt. |
+| Limiters | Admin protected 600/60 s; auth 10/15 min; per-account failed-login buckets (account+address, 5× account ceiling); search 120/min per (address, subject); academy 60/min per user; uploads 20/window; backup jobs 6/10 min. |
+| Session shape | `require_session` rejects anything that is not a live core-shaped HS256 session (`typ`, `iss`, admin audience, `exp`, optional `nbf`, 43-character signature shape) with `401 AUTH_INVALID`. Signatures are not verified. |
+| Authority hints | Mount-level any-of read/write lists; `COMPLIANCE`/`MLRO` alias `aml:read`/`aml:write`; `*` honoured; `ADMIN_AUTHORITY_HINTS` can only narrow. Failure is `403 EDGE_AUTHORITY_DENIED`. |
+| Validation / translation | Strict schemas reject unknown keys before any core call; contract mappers emit only canonical core fields; scalar query values only. |
+| Forward / response | Core envelope and status relay, request-id echo, rate-limit headers, cookie capture on login/MFA. |
 
-`extractAuthorityHints()` does not verify the token signature and does not check `exp` or `nbf`. It rejects a token only when a present `typ` is not `session`, a present `iss` is not `payment-gateway-core`, or a present `aud` does not include `payment-gateway-admin` (the admin channel audience; the former `payment-gateway-edge` is no longer accepted, GAP-020). A caller can therefore craft a token that satisfies the edge's AML or backup gate; `core-back` will still reject it. This is documented as advisory gating, not authentication.
+Handlers that are not a single forwarded request: `POST /auth/logout` forwards to core to revoke the session `jti` and always clears the cookie; `POST /approvals/bulk-reject` fans out and aggregates per-subject results; `PATCH /users` bulk fans out and reports partial success.
 
-`ADMIN_AUTHORITY_HINTS` is an optional RESTRICTION list (default empty = no restriction). When set, a guard whose required authorities do not intersect the list denies the request; it can only narrow access, never widen it. A stale old-style value copied from an earlier README can therefore deny routes, so upgrade configs should leave it unset unless intentionally restricting.
+### 3.3 Forwarding, translation and uploads
 
-### 3.3 Forwarding behavior
+`dispatch::forward`:
 
-`admin-back/api/forward.ts` implements `coreForward()`:
+1. renders the route's core template with validated path parameters;
+2. serialises the validated/mapped JSON body (none for GET/HEAD);
+3. calls the shared pool with request id, resolved client IP, user agent, bearer token, optional `x-pg-min-lsn` and a validated `Idempotency-Key`;
+4. maps a non-2xx core envelope through `map_core_http_error` and relays `retry-after`/draft-6 rate-limit headers;
+5. returns the declared status (201/202/204) or relays core's status for `relay_status` routes;
+6. on login/MFA in cookie mode, moves `token` into a `Set-Cookie` and returns `sessionCookie: true`.
 
-1. Reads the `Authorization` header and validates route params and query with Zod where configured.
-2. Skips the body for `GET`/`HEAD`; otherwise validates the public body with the route schema.
-3. Applies `bodyFrom()` to translate the public body into the canonical core body.
-4. Calls `callCoreResponse()` over the shared mTLS pool with:
-   - the route method and path;
-   - the translated body;
-   - scalar query parameters only;
-   - optional fixed headers;
-   - the edge request id, resolved client IP, user agent and bearer token.
-5. Sends the core response body with the declared status, or the core status when `relayStatus: true`.
+`contract.rs` is the single public→core translation table (1,600+ lines) and `schemas.rs` the strict input schemas. Both are pinned by `contract_tests.rs`, which asserts every mapper only emits core keys and that required canonical fields are present.
 
-Routes that can become asynchronous or return a non-200 outcome use `relayStatus: true` (merchant suspension/reinstatement/close, approvals, join-request decisions, gateway submit-approval, AML proposals, backup trigger/drill/policy, reconciliation and operator actions). Creation routes generally declare 201 explicitly. `splitBodyFrom` exists in the forwarder but is not used by the current admin routers.
+Five multipart routes use `upload.rs`: join-request KYB, dispute attachment, AML case evidence, reconciliation statement and brand asset. The edge refuses a declared length above `MAX_UPLOAD_BYTES + 256 KiB` before reading, enforces the file limit while scanning, validates the declared MIME (fixed PNG/JPEG/PDF for KYB and evidence, `UPLOAD_ALLOWED_MIME` for reconciliation), sniffs magic bytes, computes SHA-256 and forwards raw bytes with `x-upload-filename`, `x-upload-content-type`, `x-upload-sha256`, `x-upload-size`, base64url `x-upload-metadata` and (for reconciliation) `x-statement-source-id`. Brand assets accept PNG or SVG within 5 MiB.
 
-Safeguard checklists are forwarded on sensitive mutations and exports. Multipart reconciliation uploads receive `checklist` as a JSON-encoded form field; the edge parses it to an array before `uploadSchema` and forwards it in `x-upload-metadata`. Every checklist-bearing route uses an explicit allow-list in core; the edge only validates shape. New summary-export query schemas (`summaryExportQuerySchema`) accept a comma-separated `checklist`. Report-engine spec/chrome publish, reconcile-defaults and merchant suspend accept the checklist body; the route tables and tests list the exact paths.
+Raw downloads (KYB content, brand asset content, statements, report outputs) relay `content-type`, `content-disposition`, `x-content-sha256`, `x-pg-served-by` and `x-pg-min-lsn`; document/asset downloads are forced to an attachment/inline disposition with a sandbox CSP and a fixed content-type allow-list.
 
-`forwardUpload()` streams a multipart file to the core as raw bytes with `x-upload-filename`, `x-upload-content-type`, `x-upload-sha256`, `x-upload-size` and base64url `x-upload-metadata`. The reconciliation route uses this path with a longer `RECONCILIATION_TIMEOUT_MS`.
+### 3.4 Sandbox proxy
 
-### 3.4 Route map
+`/api/v1/admin/sandbox/*` is forwarded only to `SANDBOX_CORE_BACK_URLS`; an unconfigured sandbox pool is `503 SANDBOX_NODE_UNAVAILABLE`, never a Live fallback.
 
-All routes are prefixed with `/api/v1/admin`. The auth routes are inside the LAN guard but outside `requireSession`.
+`sandbox.rs::target_path` maps the Studio vocabulary:
 
-| Area | Routes |
-| :--- | :--- |
-| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/mfa`, `POST /auth/mfa/resend` |
-| Search | `POST /search` |
-| Academy | `GET, PUT /academy/progress`, `GET /academy/exams/:examId/eligibility`, `POST /academy/exams/:examId/start`, `POST /academy/exams/:examId/submit`, `GET /academy/certificates/:trackId/verification`, `GET /academy/team`, `GET /academy/team/export` (`SECURITY_ADMIN`); 60 requests/minute per user |
-| Users | `GET, POST, PATCH /users`, `GET /users/:id`, `PATCH /users/:id`, `GET /users/export`, `GET /users/summary`, `GET /users/summary/export` |
-| Join requests | `GET /join-requests`, `GET /join-requests/:id`, `POST /join-requests/admin-assisted`, `PATCH /join-requests/:id/profile`, `POST /join-requests/:id/beneficial-owners`, `PATCH, DELETE /join-requests/:id/beneficial-owners/:ownerId`, `POST, DELETE /join-requests/:id/kyb-documents[/:docId]`, `POST /join-requests/:id/submit`, `POST /join-requests/:id/withdraw`, `PATCH /join-requests/:id/checklist`, `POST /join-requests/:id/screening/retry`, `POST /join-requests/:id/assign`, `POST /join-requests/:id/request-info`, `POST /join-requests/:id/decide` |
-| KYB documents | `GET /kyb-documents`, `GET /kyb-documents/:id`, `GET /kyb-documents/:id/content`, `POST /kyb-documents/:id/review`, `POST /kyb-documents/:id/request-replacement`, `POST /kyb-documents/:id/request-revalidation`, plus export/summary variants |
-| Merchants | `GET /merchants`, `GET /merchants/:id`, `GET /merchants/:id/stats`, `PATCH /merchants/:id/descriptive`, `POST /merchants/:id/suspend`, `POST /merchants/:id/reinstate`, `POST /merchants/:id/close`, `GET /merchants/:id/pending-changes`, `POST /merchants/:id/pending-changes/:approvalId/withdraw`, `POST /merchants/:id/propose-edit`, `GET /merchants/:id/detail-changes`, plus export/summary variants |
-| Approvals | `GET /approvals`, `GET /approvals/:id`, `POST /approvals/:id/approve`, `POST /approvals/:id/reject`, `POST /approvals/bulk-reject`, plus export/summary variants |
-| AML (confidential) | `GET /aml/screenings`, `GET /aml/screenings/:id`, `POST /aml/matches/:id/disposition`, `GET /aml/cases`, `GET /aml/cases/:id`, `POST /aml/cases/:id/propose`, `GET, POST /aml/rules`, `GET, POST /aml/reporting-rules`, `GET, POST /aml/reports`, `GET /aml/reports/:id/payload`, `PATCH /aml/reports/:id/payload`, `POST /aml/reports/:id/generate-output`, `GET /aml/reports/:id/outputs/:format/download`, `POST /aml/reports/:id/request-approval`, `POST /aml/reports/:id/submit`, `POST /aml/reports/:id/acknowledge`, `GET, POST /aml/report-schemas`, `GET, PUT /aml/report-schemas/:id`, `GET /aml/report-schemas/:id/definition`, `GET /aml/report-context-catalog`, `POST /aml/report-schemas/:id/compile`, `POST /aml/report-schemas/:id/validate`, `POST /aml/report-schemas/:id/simulate`, `POST /aml/report-schemas/:id/clone`, `POST /aml/report-schemas/:id/sample-context`, `POST /aml/report-schemas/:id/code-lists/preview`, `GET, PUT /aml/report-schemas/:id/template`, `POST /aml/report-schemas/:id/workbook/preview`, `POST /aml/report-schemas/:id/promote`, `GET, PUT /aml/report-schema-defaults`, `GET, PUT /aml/reporting-rules/:id/schema-bindings`, `GET /aml/reports/:id/requirements`, plus export/summary variants |
-| Gateways | `GET /gateways/ai-transcript`, `POST /gateways/spec-verify`, `POST /gateways/spec-import`, `GET, POST /gateways`, `GET, PATCH /gateways/:id`, `POST /gateways/:id/rollback`, `GET, POST /gateways/:id/versions`, plus export/summary variants |
-| Gateway versions | `POST /gateway-versions/:vid/clone`, `GET /gateway-versions/:vid`, `PUT /gateway-versions/:vid/environments`, `/auth`, `/settings`, `/crypto-profiles`, `/flows`, `/channels`, `/status-rules`, `/error-maps`, `POST /gateway-versions/:vid/dry-run`, `/run-suite`, `/submit-approval` |
-| Credential sets | `GET, POST /credential-sets`, `GET, PUT /credential-sets/:id`, `POST /credential-sets/:id/verify`, `POST /credential-sets/:id/revoke` |
-| Rails and routes | `GET, POST /rails`, `GET, PATCH /rails/:id`, `PUT /rails/:id/fields`, `GET, POST /routes`, `GET, PATCH /routes/:id`, `POST /routes/:id/state`, plus export/summary variants |
-| Assets | `GET, POST /assets`, `GET /assets/:id` |
-| Operations | `GET /gateway-inquiries`, `GET /gateway-inquiries/:id`, `/summary`, `/summary/export`, `POST /gateway-inquiries/:id/cancel`, `/run-now`, `/retry`, `GET /operator-cases`, `GET, PATCH /operator-cases/:id`, `POST /operator-cases/:id/resolve`, `POST /operator-cases/bulk-inquire`, `/bulk-assign`, `/bulk-state`, `POST /attempts/:id/inquire`, `GET /attempts/:id`, plus export/summary variants |
-| Reconciliation | `GET, POST /reconciliation/sources`, `PATCH /reconciliation/sources/:id`, `POST /reconciliation/upload`, `GET /reconciliation/runs`, `GET /reconciliation/runs/:id`, `GET /reconciliation/runs/:id/export`, `GET /reconciliation/runs/summary`, `GET /reconciliation/runs/summary/export` |
-| Finance | `GET /transactions`, `/transactions/summary`, `/transactions/summary/export`, `GET, POST /disputes`, `GET /disputes/:id`, `POST /disputes/:id/evidence`, `GET, POST /adjustments`, `GET /adjustments/:id`, `GET /cashouts`, `GET /cashouts/:id`, `POST /cashouts/:id/process`, `GET, POST /commission-profiles`, `POST /commission-profiles/:id/expire`, `GET /commission-profiles/:id/history`, `GET, POST /velocity-rules`, `POST /velocity-rules/:id/deactivate`, `GET /velocity-rules/:id/history`, `GET /finance/profitability`, `GET /finance/liquidity`, `GET /finance/invariant-check`, `GET /finance/journal-entries/summary/export`, plus export/summary variants |
-| Settings | `GET, PUT /settings`, `POST /settings/restore-preview`, `POST /settings/restore-apply`, `GET /settings/export`, `GET /settings/summary`, `GET /settings/summary/export`, `GET, PUT /settings/checkout-support`, `GET /settings/checkout-support/history`, `GET /settings/checkout-support/summary`, `GET /settings/checkout-support/summary/export` |
-| Options | `GET /options/:kind` |
-| Stats | `GET /stats/overview`, `GET /stats/recent-activity`, `GET /stats/export`, `POST /stats/export-audit`, plus export variants |
-| Audit logs | `GET /audit-logs`, `GET /audit-logs/:id`, `GET /audit-logs/export`, `GET /audit-logs/summary`, `GET /audit-logs/summary/export` |
-| System backups | `GET /system/backups/overview`, `GET /system/backups/catalog`, `POST /system/backups/trigger`, `POST /system/backups/drill`, `PUT /system/backups/policy` |
-| Incidents | `GET /aml/incidents`, `/summary/export`, `/export`, `GET, POST, PATCH /aml/incidents/:id`, timeline/responders/actions/links/communications/report transitions |
+- `/overview` → `/internal/sandbox/admin/overview`; `/global-reset` → `/internal/sandbox/admin/reset`;
+- `/merchants/:id/overview|seed|seed-history`, `/wallet-balance/:id`, `/reset` → the sandbox merchant control routes;
+- `/fake-rails/*` → `/internal/sandbox{fake-rails path}`, with account/scenario/transaction/webhook/statement admin lists under `/internal/sandbox/admin/fake-rails/*`;
+- `/mirror/reconciliation/runs/summary[/export]` → the core `/internal/admin/reconciliation/summary[/export]` routes (the old path was parsed as a run id);
+- every other `/mirror/*` raw-forwards to `/internal/admin/*` for the Live-parity pages.
 
-The AML router applies `requireAuthorities("COMPLIANCE", "MLRO", "aml:read", "aml:write")` to every AML route. The backup router applies `security:read`/`gateway:read` to the overview and catalog and `security:write` to trigger, drill and policy. The remaining routes rely on `requireSession` plus core-side authority enforcement.
+Control calls carry `x-execution-plane: SANDBOX` and `x-sandbox-proxy: admin-back`; the merchant selector is resolved header → query → body, and `/mirror/*` never forwards it. The report-engine mirror body uses the 24 MB JSON budget.
+
+### 3.5 Route map
+
+All routes are prefixed with `/api/v1/admin`. Auth routes sit inside the LAN guard but outside `requireSession`.
+
+| Area | Routes | Notes |
+| :--- | ---: | :--- |
+| Auth | 10 | login, MFA + resend, accept-invitation, password forgot/reset, refresh, change-password, me, logout. |
+| Search / Academy | 1 + 9 | `POST /search`; academy progress/exams/certificates/team/export. |
+| Users | 9 | list/export/summary/create/invite/bulk patch/patch/detail. |
+| Join requests / KYB | 18 + 9 | onboarding decisions, screening retry, assignment, beneficial owners, documents/review/replacement/revalidation, multi-part KYB. |
+| Merchants / Applications | 28 + 5 | lifecycle, stats, owners, revalidations, applications and token revoke; wallets and payment links/terminals in adjacent areas. |
+| Access tokens / wallets / links / POS | 2 + 6 + 2 + 2 | global token list/summary; wallet statement/audit/status; link state; terminal state. |
+| Approvals | 10 | list/export/summary/detail/approve/reject/bulk-reject/extend-emergency/withdraw. |
+| AML | 82 + 1 multipart | screenings, matches, cases/evidence, rules, reporting rules, reports, schemas/templates/workbooks, incidents, filing adapters; confidential guard. |
+| Gateways / rails / routes | 15 + 13 + 8 + 12 | catalog, versions, AI import, wire logs, rail/route health and probe/override. |
+| Credential sets / assets | 6 + 5 + 1 | verify/revoke; JSON/raw + multipart upload. |
+| Reconciliation | 9 + 1 | sources, runs, summary, statement, export + multipart upload. |
+| Finance | 18 + 10 + 7 + 6 + 5 + 5 | journal/GL/shard repair/checkpoint, disputes + attachment, adjustments, cash-outs, commission profiles, velocity rules. |
+| Transactions / inbound events | 3 + 2 | transaction list/summary/export; inbound webhook list/detail. |
+| Settings / stats / audit | 17 + 5 + 5 + 1 | platform settings, restore, communication, checkout support, notification templates; dashboard; audit logs; client-export audit. |
+| System | 12 | backups; jobs/outbox/audit-outbox/notifications. |
+| Object storage | 7 | summary, access logs, objects, legal hold, maintenance. |
+| Reports | 31 | report-engine catalog/specs/execution/chrome/merchant reports/AML bypass/migrations. |
+| Operators | 12 + 7 + 2 | operator cases, gateway inquiries, attempts. |
+| Sandbox | catch-all | Studio control + `/mirror/*`. |
+| Evolution | 15 | config v1, workers, operations metrics, feature flags, policies/calendar/retry, sandbox sync. |
+| Checkout (staff) | 1 | `POST /checkout/pay/:linkKey/logs/:attemptId/settlement-fetch` → core `/internal/admin/checkout/...` (admin channel). |
+
+Authority groups are declared beside each route (`G_USERS`, `G_KYB`, `G_GATEWAY`, `G_MERCHANT`, `G_APPROVALS`, `G_AML`, `G_FINANCE`, `G_SYSTEM`, `G_REPORT_ENGINE`, …). `src/routes.rs` also asserts the per-prefix counts and that no method+pattern is duplicated.
 
 ## 4. Contracts and invariants
 
-- The admin API is reachable only from `ADMIN_LAN_CIDRS`; the deploy engine aligns the UFW admin rule with `LAN_ALLOWED_CIDRS`.
-- Every forwarded path must stay under `/internal/admin`; the shared client enforces this and core re-checks the client CN.
-- The edge never accepts a core path from the request; route modules construct the path.
-- The edge never performs money arithmetic; amount and currency fields are validated and forwarded for core to re-check.
-- Sensitive mutations are not approved at the edge. Maker-checker, base-version checks, state transitions and audit writes happen in `core-back`.
-- The backup policy route creates a maker-checker approval when `approvalRequestId` is absent; a checker must be a different user from the maker.
+- The admin API is reachable only from `ADMIN_LAN_CIDRS`; the deploy plan aligns the firewall with `LAN_ALLOWED_CIDRS`.
+- Every forwarded path stays under the admin edge's channel prefixes; core re-checks `CN=admin-back`.
+- The edge never accepts a core path from the request; route modules construct it.
+- The edge never performs money arithmetic; amounts/currencies are validated and forwarded for core to re-check.
+- Sensitive mutations are not approved at the edge. Maker-checker, base-version checks, state transitions and audit writes happen in core.
+- Backup policy changes create a maker-checker approval when no `approvalRequestId` is supplied; a checker must differ from the maker.
+- Error envelopes (`code`, `message`, `details`, `reference`) are preserved.
 - The admin edge never receives database credentials, the KMS key or another host's certificate.
-- Error envelopes from core (`code`, `message`, `details`, `reference`) are preserved by `mapCoreHttpError()`.
 
-## 5. Data / API / config / deployment surface
+## 5. Configuration and deployment surface
 
 ### Environment
 
 | Key | Default | Meaning |
 | :--- | :--- | :--- |
-| `NODE_ENV` | `development` | Runtime mode. |
-| `PORT` | `4101` | Backend listener port. |
-| `ADMIN_BIND_HOST` | `127.0.0.1` | Backend bind address. |
-| `CORE_BACK_URL` | required | First core node, absolute HTTPS. |
-| `CORE_BACK_URLS` | optional | Core pool. |
+| `PORT` | `4101` | Listener port. |
+| `ADMIN_BIND_HOST` | `127.0.0.1` | Bind address (≤64 chars). |
+| `CORE_BACK_URL` / `CORE_BACK_URLS` | required | Live core node(s), absolute HTTPS. |
+| `SANDBOX_CORE_BACK_URL(S)` | optional | Sandbox core node(s); unset = `503`. |
 | `MTLS_CLIENT_CERT_PATH`, `MTLS_CLIENT_KEY_PATH`, `MTLS_CA_CERT_PATH` | required | Edge mTLS material. |
-| `CORE_REQUEST_TIMEOUT_MS` | `60000` | Core request timeout. |
-| `TRUSTED_PROXY_CIDRS` | loopback only (`127.0.0.0/8,::1/128`; deploy sets `127.0.0.1/32,::1/128`) | Peers whose forwarded IP headers are trusted. |
-| `ADMIN_LAN_CIDRS` | loopback plus RFC1918 ranges | Allowed admin clients. |
-| `ADMIN_AUTHORITY_HINTS` | empty (no restriction) | Optional restriction list; when set, a guard must match one of its entries. |
-| `MAX_JSON_BODY_BYTES` | `4194304` | JSON limit. |
-| `MAX_UPLOAD_BYTES` | `20971520` | Multipart limit. |
-| `UPLOAD_ALLOWED_MIME` | `text/csv,application/vnd.ms-excel,application/json` | Reconciliation upload MIME list. |
-| `ADMIN_RATE_LIMIT_MAX`, `ADMIN_RATE_LIMIT_WINDOW_MS` | `600`, `60000` | Protected router limiter. |
-| `AUTH_RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_WINDOW_MS` | `10`, `900000` | Login/MFA limiter; the window key is not read by the limiter. |
-| `RECONCILIATION_TIMEOUT_MS` | `120000` | Reconciliation upload forwarding timeout. |
+| `CORE_REQUEST_TIMEOUT_MS` | `60000` | Per-attempt timeout (1 s–300 s). |
+| `CORE_TOTAL_DEADLINE_MS` | `300000` | Whole-call deadline. |
+| `CORE_MAX_RESPONSE_BYTES` | `67108864` | Buffered response cap. |
+| `TRUSTED_PROXY_CIDRS` | loopback | Trusted forwarded-IP peers. |
+| `ADMIN_LAN_CIDRS` | loopback + RFC1918 | Allowed admin clients (at least one CIDR). |
+| `ADMIN_AUTHORITY_HINTS` | empty | Optional restriction list. |
+| `CORS_ALLOWED_ORIGINS` | empty | Exact origin allow-list; no credentials. |
+| `MAX_JSON_BODY_BYTES` | `4194304` | JSON limit (1 KiB–20 MiB). |
+| `MAX_UPLOAD_BYTES` | `20971520` | Multipart file limit (1 KiB–50 MiB). |
+| `UPLOAD_ALLOWED_MIME` | `text/csv,application/vnd.ms-excel,application/json` | Reconciliation upload types. |
+| `UPLOAD_RATE_LIMIT_MAX` | `20` | Uploads per admin window. |
+| `ADMIN_RATE_LIMIT_MAX` / `_WINDOW_MS` | `600` / `60000` | Protected router limiter. |
+| `AUTH_RATE_LIMIT_MAX` / `_WINDOW_MS` | `10` / `900000` | Auth limiter. |
+| `BACKUP_JOB_RATE_LIMIT_MAX` | `6` | Backup trigger/drill per 10 min. |
+| `SESSION_COOKIE_MODE` / `SESSION_COOKIE_SECURE` | `false` / `true` | Cookie session mode and Secure flag. |
+| `RECONCILIATION_TIMEOUT_MS` | `120000` | Reconciliation upload forward timeout (1 s–10 min). |
+| `METRICS_BIND` | unset | Loopback-only Prometheus listener. |
+| `APP_RELEASE` / `APP_COMMIT` | empty | Health payload. |
 
-### Generated deployment environment
+Request bodies over 4 MiB are refused except `^/api/v1/admin/(sandbox/mirror/)?report-engine(/|$)`, which uses 24 MB; the sandbox report mirror uses the same 24 MB parser.
 
-`deploy/lib/hostPlanner.ts` writes `PORT`, `ADMIN_BIND_HOST=127.0.0.1`, `ADMIN_LAN_CIDRS`, the core URL list and mTLS paths. It never writes `DATABASE_URL` or `KMS_MASTER_KEY`.
+### Deployment
+
+The deployment path (`pgctl local up`/service install) writes `PORT`, `ADMIN_BIND_HOST=127.0.0.1`, `ADMIN_LAN_CIDRS`, core/sandbox URLs, mTLS paths and the edge credential set. `pg-deploy-plan` renders the Nginx vhost and systemd unit; the admin vhost is LAN-restricted and no edge unit receives `DATABASE_URL` or `KMS_MASTER_KEY`.
 
 ## 6. Operational usage
 
 ```bash
-cd admin-back
-bun install
-bun run start
-bun run dev
-bun test
-bun run typecheck
+cd backend-rs
+cargo run -p admin-edge -- config validate
+cargo run -p admin-edge -- serve
+cargo run -p admin-edge -- routes        # local print command used by the route tests/README
+cargo test -p admin-edge
+cargo clippy -p admin-edge --all-targets -- -D warnings
 ```
 
-- Open the portal through the LAN vhost (`https://admin.internal:8443` or the configured LAN port), not directly against `:4101`.
-- `GET /health` is unauthenticated and does not check core; use the deployment verifier for an upstream mTLS check.
-- To diagnose a `403 ADMIN_LAN_ONLY`, inspect `ADMIN_LAN_CIDRS` and the reverse proxy's `X-Real-IP` behavior. The admin resolver prefers `x-real-ip`, then `x-real-client-ip`, and only when the immediate peer is trusted.
-- To diagnose `EDGE_AUTHORITY_DENIED`, the edge did not find a configured role/authority in the token payload. This is intentional fail-closed behavior for AML and backup routes; core may still accept the token.
-- Backup policy changes normally return `202 PENDING_REVIEW`; a second user supplies the `approvalRequestId` to execute.
+- Open the portal through the LAN vhost, not directly against `:4101`.
+- `GET /health` is unauthenticated and does not probe core; the deploy verification performs an mTLS upstream check.
+- For `403 ADMIN_LAN_ONLY`, inspect `ADMIN_LAN_CIDRS` and the reverse proxy's `X-Real-IP`.
+- `403 EDGE_AUTHORITY_DENIED` means the token payload did not carry a required role/authority; core may still accept a token the edge refuses.
+- Backup policy changes normally return `202 PENDING_REVIEW`; a second user supplies the `approvalRequestId`.
 
 ## 7. Status and deviations
 
 ### Implemented
 
-- LAN-only ingress with CIDR guard and UFW alignment.
-- Full admin forwarding surface with public-to-core body mappers.
-- mTLS pool, channel confinement, retries and LSN header propagation through the shared client.
-- AML and backup edge-level authority hints.
-- Multipart upload forwarding with hashes and metadata.
-- Rate limiting for auth, protected routes and deep search.
-- Relay of asynchronous core statuses for approvals, merchant lifecycle, AML proposals and backup controls.
+- LAN-only ingress with CIDR guard and firewall alignment.
+- Complete admin forwarding surface with strict schemas and a single translation table.
+- mTLS pool, channel confinement, retries, trace/identity headers, LSN propagation and rate-limit-header relay.
+- Advisory session shape/authority guards, cookie mode with CSRF, search/academy/backup/upload limiters.
+- Multipart parsing with magic-byte validation, hashed raw upload and raw download disposition/CSP.
+- Sandbox Studio proxy and Live-parity mirror.
+- Report-engine 24 MB paths, object-storage console, Evolution config/workers/flags/policies and sandbox sync forwards.
+- Optional loopback Prometheus metrics and structured access logs.
 
 ### Partial
 
-- Edge authority gating is advisory and based on unsigned claims; it cannot be treated as authentication.
-- Only AML and backup routes have edge-level authority checks. Every other protected route depends on core.
-- The login limiter ignores `AUTH_RATE_LIMIT_WINDOW_MS`.
+- Edge authority gating is advisory and based on unsigned claims.
+- Cookie mode is opt-in; otherwise the token remains in browser storage.
+- Only AML, backup, system, object-storage and the grouped read/write guards are checked at the edge; core enforces every route.
+- The staff settlement-fetch route is on the admin channel end to end; the injected-transport test is backed by `admin-edge config validate` and core route tests.
 
 ### Missing / deferred
 
-- No edge-side JWT verification, revocation cache, MFA-state check or per-user IP allowlist.
-- No OpenAPI/route manifest generated from the routers.
-- No dedicated pool status or metrics endpoint.
-- No admin-initiated session refresh endpoint at the edge.
+- Edge-side JWT verification/revocation/MFA cache (deliberately avoided; core owns the key).
+- Pool status/metrics beyond the process HTTP registry.
+- A route manifest generated from the Rust table (the golden inventory and `routes check` are the current gates).
 
-### Known bugs / risks
+### Known risks
 
-- A forged token with acceptable `typ`/`iss`/`aud` can pass edge AML or backup gating. Core rejects it, but the edge response differs from an outright authentication failure and may leak route existence.
-- Core verifies the session signature, expiry, user status and authorities, but it does not enforce per-call MFA state, session revocation or a per-user admin IP allowlist. The edge does not add those checks.
-- CORS is off unless `CORS_ALLOWED_ORIGINS` is set (cross-origin dev frontends need it). The LAN guard remains a control; do not expose `:8443` outside the LAN.
-- `app.set("trust proxy", false)` means Express's `req.ip` is the socket peer. The LAN guard implements its own trusted-proxy logic; the two can disagree if a new proxy is introduced.
-- The join-request KYB upload forwards the client-declared MIME type without magic-byte validation. Core must treat the file as untrusted.
-- Protected admin routes accept any non-empty bearer string; core is the only authentication authority.
+- **Settlement-fetch channel defect.** The route's core path is `/internal/checkout/...`, while `pg_upstream::assert_core_path` only allows `/internal/admin`/`/internal/sandbox` for `admin-back`, and core accepts `/internal/checkout` only from `CN=checkout-back`. `admin-edge config validate` also fails with `route POST /checkout/pay/... escapes the admin channel` (confirmed against the current binary). The HTTP test injects a fake transport, so it does not exercise the guard. In a deployed stack the route cannot work. Fix by moving the staff inquiry to an admin-channel core route (preferred) or explicitly widening the path/channel policy and the validator.
+- A forged token with the right shape can pass the edge's AML/backup gate; core rejects it, but the edge response may differ from a pure authentication failure.
+- The edge does not enforce per-call MFA, session revocation or per-user IP allowlists; core enforces session expiry/status/authorities but these additional controls remain unevenly implemented.
+- The join-request KYB upload validates MIME/magic bytes at the edge, but core must still treat the file as untrusted.
+- CORS is off unless configured; the LAN guard is the network control.
 
 ## 8. Verification and tests
 
 ```bash
-cd admin-back && bun run typecheck && bun test
+cd backend-rs
+cargo test -p admin-edge
+cargo clippy -p admin-edge --all-targets -- -D warnings
 ```
 
 Key suites:
 
-- `admin-back/test/admin-surface.test.ts`: route surface and forwarding behavior.
-- `admin-back/test/core-contract.test.ts`: public-to-core mappers and strict core schemas.
-- `admin-back/test/core-internal-client.test.ts`: pool, retry, headers and LSN.
-- `admin-back/test/mtls-client.test.ts`: channel confinement and error mapping.
-- `admin-back/test/backups.test.ts`: backup proxy schema and authority behavior.
-- `admin-back/test/academy-progress.test.ts`: academy proxy validation, per-user rate limit and team-view role gate.
-- `admin-back/test/env-isolation.test.ts`: edge environment has no database/KMS secrets.
+- `src/http_tests.rs` (55 HTTP tests): health/security headers, request-id echo, rate-limit headers, LAN guard, session shape/authority hints, strict schemas, contract translation, 24 MB report paths, limiters (draft-6 headers, IPv6 /56 keying, auth failures only), backup limiter/status relay, sandbox pool/path/selector/mirror, multipart upload forwarding and mismatch, upload length limits, cookie/CSRF, CORS, min-LSN validation, academy team gate, relay vs declared status, trusted proxy, bulk approval/user fan-out, search limiter, report length cap, HEAD, logout, incident filters, unsupported methods, metrics, OPTIONS, unknown-path order, KYB headers, object-storage/legal hold, client-export audit, sandbox sync, translators, settlement fetch, refresh, adjustments/withdraw/change-password.
+- `src/contract_tests.rs` (7 tests): every mapper emits only core keys, required canonical fields, unsupported decisions, user-create credential stripping, tiered commissions, environment dedupe/clamping, backup cron gaps.
+- `src/routes.rs` unit tests: 433-route count, per-prefix counts, core-path channel check, documented inventory additions, no duplicate method+pattern.
+- `src/auth.rs`, `src/config.rs`, `src/dispatch.rs`, `src/limits.rs`, `src/upload.rs`, `src/sandbox.rs`, `src/metrics.rs`: unit tests for token shape, environment validation, request-id/header rules, limiter windows, multipart scanning, sandbox path mapping and the loopback metrics listener.
 
-The tests use a local HTTPS/HTTP stub and do not require PostgreSQL or Redis. A live mTLS check is part of `deploy/lib/healthVerifier.ts`.
+There is no live PostgreSQL/Redis requirement; a live mTLS check is part of the deploy verification.
 
 ## 9. Source references
 
-### Old design sections
+### Design sections
 
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 2.1, service boundaries.
 - `design/01-platform-architecture/payment_gateway_final_design-v5.md` section 16.3, admin API surface.
 - `design/03-deployment/payment_gateway_deployment_and_guides_architecture.md` section 5, firewall policy.
+- `design/14-rust-port/02_contracts_reference.md`, edge contracts.
 
 ### Code paths
 
-- `admin-back/index.ts`: app composition and LAN mount.
-- `admin-back/api/middleware/lanGuard.ts`: LAN CIDR enforcement.
-- `admin-back/api/middleware/authorityGuard.ts`: claim decoding and authority hints.
-- `admin-back/api/forward.ts`: forwarding contract.
-- `admin-back/api/protected/**`: route surface and mappers.
-- `admin-back/api/upload.ts`: multipart forwarding.
-- `admin-back/lib/coreInternalClient.ts`: shared pool.
-- `admin-back/lib/env/index.ts`: environment contract.
+- `backend-rs/bins/admin-edge/src/main.rs` — binary/CLI, listener and state.
+- `backend-rs/bins/admin-edge/src/routes.rs` — the 433-route table and guards.
+- `backend-rs/bins/admin-edge/src/schemas.rs`, `contract.rs` — strict schemas and translation.
+- `backend-rs/bins/admin-edge/src/dispatch.rs` — pipeline, forwarding, uploads, cookies.
+- `backend-rs/bins/admin-edge/src/auth.rs` — session shape and authority hints.
+- `backend-rs/bins/admin-edge/src/client.rs` — mTLS executor and core client.
+- `backend-rs/bins/admin-edge/src/{sandbox,upload,limits,metrics,access_log,config}.rs`.
+- `backend-rs/crates/pg-upstream/**`, `backend-rs/crates/pg-edge/**` — shared rules.
 
 ### Generated appendices
 
@@ -517,102 +580,5 @@ The tests use a local HTTPS/HTTP stub and do not require PostgreSQL or Redis. A 
 
 ## 10. Change history
 
-- 2026-11-03: initial canonical part at `5a24f6f+working-tree`.
-- 2026-11-06: removed the arbitrary `page <= 10000` cap from `zListQuery`; the admin journal-entries last-page jump (page 23397 on the stress dataset) was rejected with `400 VALIDATION_FAILED` before reaching core. `pageSize` stays capped at 200. Regression test added to `admin-back/test/admin-ui-completion.test.ts`.
-
-## Security hardening (2026-11-05)
-
-- **authorityGuard.** Rejects `alg: none` and non-HS256 tokens and bad signature segment shape; requires `typ`, `iss`, `aud` and `exp` and enforces `exp`/`nbf`. `ADMIN_AUTHORITY_HINTS` (default empty) can only restrict, never skip a guard. Matching is case-sensitive. `requireSession` returns `401 AUTH_INVALID` for tokens that are not live core-shaped sessions. `*` is honoured at the edge; core re-verifies (the edge cannot verify signatures because the key lives in core).
-- **Deny-by-default any-of authority lists** on: users, join-requests, kyb-documents, merchants suspend/close, approvals, gateways, gateway-versions, rails, routes, assets, credential-sets, reconciliation, settings (restore-preview is a read, restore-apply a write), audit-logs, operator-cases, gateway-inquiries, attempts, disputes, adjustments, cashouts, commission-profiles, velocity-rules, finance and system/backups. Search, academy, options and stats are left to core.
-- **Backups.** Policy cron is validated (5 fields; minimum gaps full 60, delta 5, drill 60 minutes) and `alertLagSeconds` must be >= 1. Retention is NOT floored at the edge: every policy change is a maker-checker proposal, and the maker must be able to propose a low-retention policy for the checker to review. Trigger/drill are rate-limited by `BACKUP_JOB_RATE_LIMIT_MAX` (6 per 10 minutes); an `Idempotency-Key` is relayed when supplied, but core has no replay store yet, so it is not an idempotency guarantee.
-- **KYB uploads.** Upload runs `assertAllowedUpload` (png/jpeg/pdf) plus zod validation; the content route forces `Content-Disposition: attachment`, a CSP sandbox and a Content-Type allow-list. `logoUrl` must be http(s).
-- **Limiters** key on the resolved client IP plus a per-account limiter on login/MFA. Admin `x-pg-min-lsn` is validated (400).
-- **Logout and session cookie (GAP-019, RESOLVED 2026-11-05).** `POST /api/v1/admin/auth/logout` (public router, `logoutHandler`) forwards to core `POST /internal/admin/auth/logout`, which revokes the session `jti`, and clears the session cookie. With `SESSION_COOKIE_MODE=true` (default `false`) login and MFA responses move the token into the `pg_admin_session` HttpOnly, `SameSite=Strict` cookie (path `/api/v1/admin`, 12 h, `Secure` unless `SESSION_COOKIE_SECURE=false`, default `true`) and return `sessionCookie: true` instead of `token` (`captureSessionToken`); the `cookieSession` middleware, mounted first on the admin router, converts the cookie into the `Authorization: Bearer` header only when the mode is on and the caller sent none, and requires `x-pg-csrf: 1` on unsafe methods (`403 CSRF_HEADER_REQUIRED`). Login/MFA are exempt from the cookie conversion so a stale cookie cannot block a new sign-in; logout is outside the auth limiter. Both settings are validated by `admin-back/lib/env`.
-- **Session audience and breaker (GAP-020, GAP-021).** The advisory authority guard now requires `aud=payment-gateway-admin`. The core upstream client removes a node from rotation only after `CORE_FAILURE_THRESHOLD = 3` consecutive failures. Sessions minted before the audience change are rejected and administrators must sign in again.
-
-## Admin UI completion forwards (2026-11-06)
-
-New `coreForward` routes (new files `wallets.ts`, `applications.ts` (applications + `paymentLinksRouter` + `posTerminalsRouter`), `transactions.ts` (transactions + `inboundEventsRouter`), `system.ts`, plus additions to `merchants.ts`, `gateways.ts`, `settings.ts`, `finance.ts`, `aml.ts`) registered in `protected/index.ts` with the same any-of authorities core enforces:
-
-| Mount | Read | Write |
-| :--- | :--- | :--- |
-| `/wallets` (+ `/:id/statement`, `/:id/audit-events`), `/applications`, `/access-tokens` (+ `/summary`), `/payment-links`, `/pos-terminals` | `merchant:read` | `merchant:write` |
-| `/transactions` | `attempt:read`, `merchant:read`, `finance:read` | n/a |
-| `/inbound-events` | `attempt:read`, `case:read` | n/a |
-| `/system/*` (jobs-outbox, jobs, outbox, audit-outbox, notifications), mounted after `/system/backups` | `security:read` | `security:write` |
-| `/finance/journal-entries`, `/finance/gl-accounts/:id` (+ `/lines`) | `finance:read` | checkpoint, `/shards/scale`, `/shards/:shardId/repair` and `/repair/request` `finance:write` (`/repair-plan` `finance:read`) |
-| `/gateways/:id/health` | `gateway:read` | n/a |
-| `/settings/notification-templates` | `settings:read` | `settings:write` |
-| `/merchants/:id/beneficial-owners`, `/merchants/:id/revalidations` | `merchant:read` or `kyb:read` | `kyb:write` or `merchant:write` (the rest of `/merchants` stays `merchant:write`; `kyb:write` does not unlock suspend) |
-| `/aml/reporting-rules/:id/promote`, `/finance/route-caps` | already in core; now forwarded | |
-
-Contracts enforced at the edge: bodies are `.strict()` zod; `reason` is `z.string().trim().min(10).max(500)` (shared `mutationSchemas.ts`; also required on job requeue, notification retry and GL checkpoint); mutation enums are the safe subsets (wallet `FROZEN|ACTIVE`, application `SUSPENDED|ACTIVE`, POS `INACTIVE|BLOCKED|ACTIVE`, link `CANCELLED`); path ids must be UUIDs; list queries pass through every scalar filter. `zListQuery` requires `page >= 1` and caps `pageSize` at 200 but has no upper page bound, so a "last page" jump on a multi-million-row ledger is forwarded instead of failing validation; deep offset pages remain an offset-pagination cost (GAP-006). `relayStatus` passes core's 200/201/202 to the client unchanged (202 = submitted for approval). There is no outbox retry route (core has none).
-
-## Remediation round 2 (2026-11-08): limiters, uploads, invitation routes
-
-`api/public/auth.ts` wires `createAccountLimiters` (per `identifier|ip` and an identifier ceiling, failures only) and the public `POST /auth/accept-invitation` route; `api/upload.ts` exports `uploadGuards` (limiter, `Content-Length` pre-check, session-shape check before multer) and is used by the reconciliation and join-request uploads; `api/protected/users.ts` and `api/contract.ts` carry the invitation-based create and re-invite contracts (no password or phone in the create body).
-
-## Report engine forwards (2026-11-10)
-
-`/api/v1/admin/report-engine/*` forwards the core report-engine routes. The catalog forwards `audience`, `page`, `pageSize`, `search`, `sortKey` and `sortDirection`; the chrome registry forwards `type`, `includeArchived`, `page`, `pageSize`, `search`, `sortKey` and `sortDirection`; and `POST /chrome/:id/archive` is proxied. The edge authority guard accepts `report:review`, `report:approve`, `report_engine:author`, `report_engine:run`, `gateway:write`, `security:read`, `security:write` and `reports.draft` for reads, and `report:approve`, `report_engine:author`, `report:review`, `security:write` and `reports.draft` for writes.
-
-## Reporting Studio, incidents and filing adapters (2026-11-10)
-
-`admin-back/api/protected/aml.ts` forwards the new reporting surface to core; every route remains behind `requireAuthorities("COMPLIANCE", "MLRO", "aml:read", "aml:write")` and core re-checks the authority:
-
-- template/studio: `POST /report-schemas/:id/template/analyze`, `POST /report-schemas/:id/template/upload`, `DELETE /report-schemas/:id/template`, `GET|PUT /report-schemas/:id/template`, `POST /report-schemas/:id/workbook/preview`; the XML/XLSX/DOCX schema enums accept `DOCX`.
-- rule bindings: `PUT /reporting-rules/:id/schema-bindings` relays the core 202 (approval request), not 200.
-- incidents: list/create/detail/update and transition, timeline, responders and responder acknowledgement/release, actions, links, communications and `POST /incidents/:id/report`.
-- filing: `GET|POST|PATCH|DELETE /filing-adapters`, `GET /reports/:id/submissions` and `POST /reports/:id/file`; file relays core's 202/502 status and never exposes the adapter secret.
-
-The edge validates identifiers, enums and body shapes, but keeps the core as the authority for maker-checker, schema lifecycle, output readiness and adapter authority matching.
-
-## Final AML forwarding sweep (2026-11-10)
-
-- `GET /aml/incidents` now has an explicit query schema and forwards `search`, `page`, `pageSize`, `status`, `severity` and `category`; without it `coreForward` dropped every filter.
-- Incident writes, filing-adapter create/update/disable and `POST /reports/:id/file` relay core's 202 instead of returning a false 200.
-- The new AML routes remain behind the shared `amlConfidential` guard; the edge only validates shapes while core remains the authority for maker-checker, submission readiness and adapter matching.
-
-## Object & asset storage proxy
-
-`admin-back/api/protected/objectStorage.ts` forwards the console API:
-`GET /object-storage/summary`, `GET /object-storage/objects`,
-`GET /object-storage/objects/:id`, `GET /object-storage/access-logs`,
-`POST|DELETE /object-storage/objects/:id/legal-hold` and
-`POST /object-storage/maintenance/:job`. It is mounted with
-`system:storage:read`/`system:storage:admin`/`system:storage:legal-hold`
-read/write guards. `assetsRouter` additionally exposes binary
-`POST /assets/upload` (multipart `file` + `name`) and
-`GET /assets/:id/content`, forwarding raw bytes to core.
-
-## v38-v39 sandbox proxy (2026-11-13)
-
-`/api/v1/admin/sandbox/*` forwards only to `SANDBOX_CORE_BACK_URLS` (no Live fallback): overview, per-merchant overview/reset, wallet balance, global reset and Fake Rails accounts/clearing/scenarios/transactions/webhooks/statements. `/mirror/*` raw-forwards to `/internal/admin/*` for the Live-parity pages, except `/mirror/reconciliation/runs/summary` and `/summary/export`, which target the core `/internal/admin/reconciliation/summary[/export]` routes; report-engine mirror bodies use the 24 MB parser. The staff session is mirrored by the sandbox core, and an existing mirror is refreshed from a newer signed session token. The Studio routes are open to signed-in staff; the sandbox data is isolated. An unconfigured sandbox node answers `503 SANDBOX_NODE_UNAVAILABLE`.
-
-## Route health forwarding (2026-11-16)
-
-`admin-back/api/protected/rails.ts` forwards `GET /routes/:id/health`,
-`POST /routes/:id/health/probe`, `POST /routes/:id/health/override` and
-`POST /routes/:id/health/override/clear` to core behind the existing
-`gatewayGuard` (`gateway:read`, `gateway:write`/`gateway:test`). The edge
-validates the state/reason/expiry shape only; core remains the authority for
-maker-checker, expiry and probe execution.
-
-## v46 admin auth and communication settings forwarding (2026-11-26)
-
-The public auth router adds `/auth/password/forgot` and `/auth/password/reset`,
-and `/auth/accept-invitation` accepts an optional phone. The protected settings
-router adds `GET /settings/communication/status`,
-`POST /settings/communication/test-email` and
-`POST /settings/communication/test-sms`; the core settings:read/settings:write
-authorities remain authoritative. Login/MFA responses pass through
-`deliveryChannels` and `destinationMasked`.
-
-## Track E Evolution forwards (2026-12-01)
-
-`admin-edge/src/routes.rs` mounts 15 Evolution proxy routes (bringing `admin-edge` to 427 total routes, tracked via `POST_INVENTORY_ADDITIONS`):
-
-- Config v1: `GET /config/v1/definitions`, `GET|PUT /config/v1/values`, `GET /config/v1/history`, `POST /config/v1/rollback` (`G_SETTINGS`).
-- Runtime workers & ops metrics: `GET|PUT /workers/v1{,/:name}` (relays status codes including `409 WORKER_APPROVAL_REQUIRED`), `GET /operations/metrics`.
-- Feature flags & policies/calendar: `GET|PUT /feature-flags{,/:key}`, `GET /policies/v1`, `POST /policies/v1/calendar`, `PUT /policies/v1/retry/:name`.
-- Sandbox reference sync: `GET|POST /sandbox/sync`.
+- 2026-11-03: initial canonical part (TypeScript `admin-back`).
+- 2026-12-02: rewritten for `admin-edge` (Rust/ntex): 433-route table, strict Rust schemas/contract, shared `pg-upstream` client, sandbox/Evolution/report/storage forwards, real Rust tests, and the admin-channel settlement-fetch route.

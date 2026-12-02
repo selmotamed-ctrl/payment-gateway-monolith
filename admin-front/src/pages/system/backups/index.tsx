@@ -25,6 +25,7 @@ import { urlsMap } from "@/constants/urlsMap";
 import { extractApiErrorMessage } from "@/utils/errors/extractor";
 import { showSnackBar } from "@/utils/snackBar";
 import { showConfirm } from "@/utils/confirm";
+import { useSafeguard } from "@/components/guide/useSafeguard";
 import {
     canRunBackupActions,
     clipServerText,
@@ -249,6 +250,9 @@ const SystemBackupsPage = dc(() => {
     const canWrite = computed(() => hasOneOfAuthorities(["security:write"]));
     // Actions are only usable when the backup subsystem is configured and its daemon is reachable.
     const actionsReady = computed(() => canRunBackupActions(overview.value));
+    const triggerSafeguard = useSafeguard("sg-trigger-backup");
+    const drillSafeguard = useSafeguard("sg-run-restore-drill");
+    const policySafeguard = useSafeguard("sg-update-backup-policy");
     let triggerKey = newIdempotencyKey();
 
     const load = async () => {
@@ -454,6 +458,7 @@ const SystemBackupsPage = dc(() => {
             showSnackBar({ type: "warning", message: t("Complete all backup checklist items before continuing") });
             return;
         }
+        if (!(await triggerSafeguard.confirm())) return;
         if (needsExtraConfirm(triggerForm.value)) {
             const confirmed = await showConfirm({
                 title: t("Run backup now"),
@@ -504,6 +509,7 @@ const SystemBackupsPage = dc(() => {
             showSnackBar({ type: "warning", message: t("Complete all drill checklist items before continuing") });
             return;
         }
+        if (!(await drillSafeguard.confirm())) return;
         const drillKey = newIdempotencyKey();
         drillLoading.value = true;
         try {
@@ -562,6 +568,7 @@ const SystemBackupsPage = dc(() => {
             policyError.value = t("Complete all policy checklist items before submitting.");
             return;
         }
+        if (!(await policySafeguard.confirm())) return;
         policyError.value = null;
         savingPolicy.value = true;
         try {
@@ -1067,15 +1074,6 @@ const SystemBackupsPage = dc(() => {
                         }
                     />
                 </FormField>
-                <FormChecklist
-                    checks={[...POLICY_CHECKS]}
-                    modelValue={policyChecklist.value}
-                    onUpdate:modelValue={(value: Record<string, boolean>) => (policyChecklist.value = value)}
-                    show={showChecklists}
-                    title={t("Backup policy checklist")}
-                    complete={policyChecklistComplete.value}
-                    incompleteMessage={t("Complete all policy checklist items before submitting.")}
-                />
                 <FormField label={t("Alert lag threshold")} required>
                     <PgTextField
                         type="number"
@@ -1085,6 +1083,15 @@ const SystemBackupsPage = dc(() => {
                         }
                     />
                 </FormField>
+                <FormChecklist
+                    checks={[...POLICY_CHECKS]}
+                    modelValue={policyChecklist.value}
+                    onUpdate:modelValue={(value: Record<string, boolean>) => (policyChecklist.value = value)}
+                    show={showChecklists}
+                    title={t("Backup policy checklist")}
+                    complete={policyChecklistComplete.value}
+                    incompleteMessage={t("Complete all policy checklist items before submitting.")}
+                />
             </FormModal>
         </ScreenContainer>
     );

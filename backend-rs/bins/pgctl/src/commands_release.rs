@@ -93,21 +93,15 @@ pub fn run_release_build(cli: &Cli, args: &ReleaseBuildArgs) -> Report {
         .epoch
         .or_else(source_date_epoch)
         .unwrap_or_else(util::now_unix);
+    // The Rust runtime is the only released implementation. `--workers ts` is still accepted so a
+    // historical archive can be replayed, but it is never selected implicitly (a document that
+    // still says `impl = "ts"` must not silently produce a TypeScript workers.json).
     let workers_target = match args.workers.as_deref() {
         Some(value) => match WorkerTarget::parse(value) {
             Some(target) => target,
             None => return Report::usage("--workers must be ts or rs"),
         },
-        None => config
-            .as_ref()
-            .map(|config| {
-                if config.services.core.implementation == pg_deploy_config::ImplKind::Rs {
-                    WorkerTarget::Rs
-                } else {
-                    WorkerTarget::Ts
-                }
-            })
-            .unwrap_or(WorkerTarget::Ts),
+        None => WorkerTarget::Rs,
     };
     let options = BuildOptions {
         out_dir: args.out.clone(),
@@ -240,8 +234,8 @@ fn switch_steps(record: &ReleaseRecord) -> Vec<String> {
             "2. switch /opt/pg/current -> /opt/pg/releases/{}",
             record.release_id()
         ),
-        "3. for every single-instance Rust service: pgctl deploy --execute (start @next, verify the release id, switch current, drain the old unit, stop @next)".to_owned(),
-        "4. systemctl daemon-reload && restart the remaining changed services (PM2, stateful daemons, rolling tiers)".to_owned(),
+        "3. for every single-instance Rust service: pgctl deploy --config pgctl.toml --archive <archive> --execute (start @next, verify the release id, switch current, drain the old unit, stop @next)".to_owned(),
+        "4. systemctl daemon-reload && restart the remaining changed services (stateful daemons and rolling tiers)".to_owned(),
         "5. run the verification suite and the post-deploy watch window".to_owned(),
         "6. migrations are never rolled back automatically (N-1 rule)".to_owned(),
     ]
@@ -249,18 +243,10 @@ fn switch_steps(record: &ReleaseRecord) -> Vec<String> {
 
 /// True when the operator asked for the local systemd execution.
 ///
-/// `DeployArgs` does not carry the flag yet (it lives in `cli.rs`, outside this module); the argv
-/// check is forward-compatible, and `PGCTL_DEPLOY_EXECUTE=1` is the supported switch in this build.
-fn execute_requested<I, S>(argv: I) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    if std::env::var("PGCTL_DEPLOY_EXECUTE").ok().as_deref() == Some("1") {
-        return true;
-    }
-    let flag = std::ffi::OsStr::new("--execute");
-    argv.into_iter().any(|argument| argument.as_ref() == flag)
+/// `--execute` is a real clap flag on [`DeployArgs`]; `PGCTL_DEPLOY_EXECUTE=1` is the
+/// environment equivalent for automation.
+fn execute_requested(flag: bool, env_value: Option<&str>) -> bool {
+    flag || env_value == Some("1")
 }
 
 fn precondition(message: String) -> Report {
@@ -271,11 +257,15 @@ fn precondition(message: String) -> Report {
     }
 }
 
-fn desired_deploy_plan(cli: &Cli, manifest_path: &Path) -> Result<Option<DeployPlan>, String> {
+fn desired_deploy_plan(
+    cli: &Cli,
+    args: &DeployArgs,
+    manifest_path: &Path,
+) -> Result<Option<DeployPlan>, String> {
     if let Some(plan) = DeployPlan::load_next_to_manifest(manifest_path)? {
         return Ok(Some(plan));
     }
-    let Some(path) = cli.config.as_ref() else {
+    let Some(path) = args.file.as_ref().or(cli.config.as_ref()) else {
         return Ok(None);
     };
     let config = load_toml_file(path).map_err(|error| error.to_string())?;
@@ -286,7 +276,10 @@ fn desired_deploy_plan(cli: &Cli, manifest_path: &Path) -> Result<Option<DeployP
 /// `pgctl deploy` (state recording; the local systemd handoff only with `--execute`).
 #[must_use]
 pub fn run_deploy(cli: &Cli, args: &DeployArgs) -> Report {
-    let execute = execute_requested(std::env::args_os());
+    let execute = execute_requested(
+        args.execute,
+        std::env::var("PGCTL_DEPLOY_EXECUTE").ok().as_deref(),
+    );
     run_deploy_with(cli, args, execute)
 }
 
@@ -337,7 +330,7 @@ fn run_deploy_with(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
     };
     let previous_record = state.current.clone();
 
-    let desired = match desired_deploy_plan(cli, &manifest_path) {
+    let desired = match desired_deploy_plan(cli, args, &manifest_path) {
         Ok(plan) => plan,
         Err(error) => return Report::failure(error),
     };
@@ -358,7 +351,7 @@ fn run_deploy_with(cli: &Cli, args: &DeployArgs, execute: bool) -> Report {
     let mut other_changes = Vec::new();
     match (&desired, &previous_record) {
         (None, _) => notes.push(
-            "no deploy-plan.json next to the manifest and no global --config; handoff planning skipped"
+            "no deploy-plan.json next to the manifest and no --file/--config; handoff planning skipped"
                 .to_owned(),
         ),
         (Some(_), None) => {
@@ -868,13 +861,51 @@ mod tests {
         };
         let steps = switch_steps(&record).join("\n");
         assert!(steps.contains("/opt/pg/releases/2-abc"));
-        assert!(steps.contains("pgctl deploy --execute"));
+        assert!(steps.contains("pgctl deploy --config"));
+        assert!(steps.contains("--execute"));
         assert!(steps.contains("migrations are never rolled back"));
     }
 
     #[test]
-    fn execute_is_requested_by_the_forward_compatible_flag() {
-        assert!(execute_requested(["--execute"]));
+    fn execute_is_requested_by_the_flag_or_the_environment() {
+        assert!(execute_requested(true, None));
+        assert!(execute_requested(false, Some("1")));
+        assert!(!execute_requested(false, Some("0")));
+        assert!(!execute_requested(false, None));
+    }
+
+    #[test]
+    fn deploy_accepts_execute_file_and_config_flags() {
+        let parsed = cli(&[
+            "pgctl",
+            "deploy",
+            "--archive",
+            "/tmp/a.tar.zst",
+            "--execute",
+            "--file",
+            "/etc/pgctl/pgctl.toml",
+        ]);
+        let crate::cli::Command::Deploy(args) = &parsed.command else {
+            panic!("deploy command");
+        };
+        assert!(args.execute);
+        assert_eq!(
+            args.file.as_deref(),
+            Some(Path::new("/etc/pgctl/pgctl.toml"))
+        );
+        // The global `--config` is accepted after the subcommand too.
+        let parsed = cli(&[
+            "pgctl",
+            "deploy",
+            "--config",
+            "/etc/pgctl/pgctl.toml",
+            "--archive",
+            "/tmp/a.tar.zst",
+        ]);
+        assert_eq!(
+            parsed.config.as_deref(),
+            Some(Path::new("/etc/pgctl/pgctl.toml"))
+        );
     }
 
     const HANDOFF_CONFIG: &str = r#"

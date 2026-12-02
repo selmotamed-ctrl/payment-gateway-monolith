@@ -65,7 +65,11 @@ export const DataTable = defineComponent(
         const skip = ref(0);
 
         const route = useRoute();
-        const server = computed(() => props.server ?? tableRegistry[String(route.name)] ?? null);
+        const server = computed(() =>
+            props.serverMode === false
+                ? null
+                : (props.server ?? tableRegistry[String(route.name)] ?? null),
+        );
         const isServer = computed(() => server.value !== null);
         const storageKey = computed(() => (server.value ? server.value.storageKey ?? `pg.table.${String(route.name)}` : ""));
         const serverRows = ref<T[]>([]);
@@ -430,6 +434,8 @@ export const DataTable = defineComponent(
             "tableContainerStyle",
             "noElevation",
             "title",
+            "server",
+            "serverMode",
         ] as any[],
     },
 );

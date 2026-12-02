@@ -112,6 +112,149 @@ pub fn resolve_template<'a>(
     Some((body, subject))
 }
 
+/// Operator-edited `notification_templates` row as the delivery path reads it (`E-F17`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorTemplateRow {
+    pub code: String,
+    pub channel: NotificationChannel,
+    pub locale: NotificationLocale,
+    pub subject: Option<String>,
+    pub body: String,
+    pub confidentiality: ConfidentialityClass,
+}
+
+/// Where the delivered template came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateSource {
+    /// The code-owned built-in (`NotificationTemplate`).
+    BuiltIn,
+    /// The operator row from `notification_templates`.
+    Operator,
+}
+
+/// The template the delivery path renders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTemplate {
+    pub code: String,
+    pub subject: Option<String>,
+    pub body: String,
+    pub confidentiality: ConfidentialityClass,
+    pub source: TemplateSource,
+    /// Set when an operator row existed but was refused (the built-in was used instead).
+    pub operator_refusal: Option<TemplateValidationError>,
+}
+
+/// The code-owned built-in for `(code, channel)`, when one exists with text for the locale (EN
+/// fallback).
+#[must_use]
+pub fn builtin_template(
+    code: &str,
+    channel: NotificationChannel,
+    locale: NotificationLocale,
+) -> Option<SelectedTemplate> {
+    let matched = NotificationTemplate::ALL
+        .iter()
+        .copied()
+        .find(|t| t.code() == code && t.channel() == channel)?;
+    let body = matched
+        .body_template(locale)
+        .or_else(|| matched.body_template(NotificationLocale::En))?;
+    let subject = matched
+        .subject_template(locale)
+        .or_else(|| matched.subject_template(NotificationLocale::En));
+    Some(SelectedTemplate {
+        code: code.to_owned(),
+        subject: subject.map(str::to_owned),
+        body: body.to_owned(),
+        confidentiality: matched.confidentiality(),
+        source: TemplateSource::BuiltIn,
+        operator_refusal: None,
+    })
+}
+
+/// True for the authentication templates whose text stays code-owned (one-time codes and
+/// invitation tokens): an operator row never replaces them.
+#[must_use]
+pub fn is_auth_code_owned(code: &str) -> bool {
+    matches!(
+        code,
+        "LOGIN_MFA"
+            | "EMAIL_VERIFICATION"
+            | "PASSWORD_RESET"
+            | "PASSWORD_CHANGED"
+            | "STAFF_INVITATION"
+    )
+}
+
+/// Validate one operator row before delivery: [`validate_template_override`] plus the strict
+/// raw-text AML marker test for every non-`INTERNAL` class (an operator template that names an
+/// AML concept in its prose is refused even without a placeholder).
+pub fn validate_operator_row(row: &OperatorTemplateRow) -> Result<(), TemplateValidationError> {
+    validate_template_override(
+        &row.code,
+        row.subject.as_deref(),
+        &row.body,
+        &BTreeSet::new(),
+        row.confidentiality,
+    )?;
+    if !row.confidentiality.is_internal()
+        && (crate::tipping_off::contains_aml_marker(&row.body)
+            || row
+                .subject
+                .as_deref()
+                .is_some_and(crate::tipping_off::contains_aml_marker))
+    {
+        return Err(TemplateValidationError::TippingOff(
+            TippingOffRefusal::TemplateReferencesAml {
+                code: Some(row.code.clone()),
+                confidentiality: row.confidentiality,
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// Choose the delivered template (`E-F17` template store):
+///
+/// 1. authentication templates are always the code-owned built-in;
+/// 2. otherwise a valid operator row wins;
+/// 3. an operator row refused by validation (empty, tipping-off) falls back to the built-in, and
+///    the refusal is reported in [`SelectedTemplate::operator_refusal`];
+/// 4. with no usable row and no built-in the result is `Err` (refusal) or `Ok(None)` (not found).
+pub fn select_delivery_template(
+    code: &str,
+    channel: NotificationChannel,
+    locale: NotificationLocale,
+    operator_row: Option<&OperatorTemplateRow>,
+) -> Result<Option<SelectedTemplate>, TemplateValidationError> {
+    let builtin = builtin_template(code, channel, locale);
+    if is_auth_code_owned(code) {
+        if let Some(builtin) = builtin {
+            return Ok(Some(builtin));
+        }
+    }
+    let Some(row) = operator_row else {
+        return Ok(builtin);
+    };
+    match validate_operator_row(row) {
+        Ok(()) => Ok(Some(SelectedTemplate {
+            code: row.code.clone(),
+            subject: row.subject.clone(),
+            body: row.body.clone(),
+            confidentiality: row.confidentiality,
+            source: TemplateSource::Operator,
+            operator_refusal: None,
+        })),
+        Err(refusal) => match builtin {
+            Some(mut builtin) => {
+                builtin.operator_refusal = Some(refusal);
+                Ok(Some(builtin))
+            }
+            None => Err(refusal),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +338,79 @@ mod tests {
         )
         .expect("custom row wins");
         assert_eq!(overridden, ("Custom Body", Some("Custom Subject")));
+    }
+
+    fn row(code: &str, body: &str, class: ConfidentialityClass) -> OperatorTemplateRow {
+        OperatorTemplateRow {
+            code: code.to_owned(),
+            channel: NotificationChannel::Email,
+            locale: NotificationLocale::En,
+            subject: Some("Subject".to_owned()),
+            body: body.to_owned(),
+            confidentiality: class,
+        }
+    }
+
+    #[test]
+    fn delivery_selection_prefers_valid_operator_rows_and_falls_back_on_refusal() {
+        // Auth templates stay code-owned.
+        let tampered = row(
+            "LOGIN_MFA",
+            "Tampered {{code}}",
+            ConfidentialityClass::Internal,
+        );
+        let chosen = select_delivery_template(
+            "LOGIN_MFA",
+            NotificationChannel::Email,
+            NotificationLocale::En,
+            Some(&tampered),
+        )
+        .expect("ok")
+        .expect("built-in");
+        assert_eq!(chosen.source, TemplateSource::BuiltIn);
+        assert_ne!(chosen.body, tampered.body);
+
+        // A clean operator row wins for a non-auth code.
+        let clean = row(
+            "PAYMENT_RECEIPT",
+            "Paid {{amount}}",
+            ConfidentialityClass::Merchant,
+        );
+        let chosen = select_delivery_template(
+            "PAYMENT_RECEIPT",
+            NotificationChannel::Email,
+            NotificationLocale::En,
+            Some(&clean),
+        )
+        .expect("ok")
+        .expect("operator");
+        assert_eq!(chosen.source, TemplateSource::Operator);
+
+        // AML prose in a merchant template is refused; no built-in exists, so the refusal stands.
+        let leaky = row(
+            "PAYMENT_RECEIPT",
+            "Held for sanctions review {{amount}}",
+            ConfidentialityClass::Merchant,
+        );
+        assert!(matches!(
+            select_delivery_template(
+                "PAYMENT_RECEIPT",
+                NotificationChannel::Email,
+                NotificationLocale::En,
+                Some(&leaky),
+            ),
+            Err(TemplateValidationError::TippingOff(_))
+        ));
+
+        // No row and no built-in: not found.
+        assert_eq!(
+            select_delivery_template(
+                "UNKNOWN",
+                NotificationChannel::Email,
+                NotificationLocale::En,
+                None
+            ),
+            Ok(None)
+        );
     }
 }

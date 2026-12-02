@@ -1478,6 +1478,27 @@ pub fn merchant_reports<'a>(
                     .push(" || '%')");
             }
         }
+        // Keyset pagination on the default `updated_at, id` order (`cursor` = last row token).
+        let keyset_order = !matches!(sort_key.as_str(), "code" | "category");
+        let cursor = match query.get("cursor") {
+            Some(token) if keyset_order => Some(
+                decode_spec_cursor(token)
+                    .ok_or_else(|| ApiError::new(400, "INVALID_BODY", "Invalid cursor"))?,
+            ),
+            _ => None,
+        };
+        if let Some((ts, id)) = cursor {
+            rows_builder
+                .push(if direction == "ASC" {
+                    " AND (updated_at, id) > ("
+                } else {
+                    " AND (updated_at, id) < ("
+                })
+                .push_bind(ts)
+                .push(", ")
+                .push_bind(id)
+                .push(")");
+        }
         rows_builder.push(" ORDER BY ");
         rows_builder.push(match sort_key.as_str() {
             "code" => "code",
@@ -1486,11 +1507,17 @@ pub fn merchant_reports<'a>(
         });
         rows_builder.push(" ");
         rows_builder.push(direction);
+        rows_builder.push(", id ");
+        rows_builder.push(direction);
         rows_builder
             .push(" LIMIT ")
             .push_bind(i64::try_from(size).unwrap_or(200))
             .push(" OFFSET ")
-            .push_bind(i64::try_from(offset).unwrap_or(0));
+            .push_bind(if cursor.is_some() {
+                0
+            } else {
+                i64::try_from(offset).unwrap_or(0)
+            });
 
         let total: i64 = decode(
             count_builder
@@ -1499,6 +1526,11 @@ pub fn merchant_reports<'a>(
                 .await,
         )?;
         let rows = decode(rows_builder.build().fetch_all(&state.pools.main).await)?;
+        let next_cursor = if keyset_order && rows.len() >= size {
+            rows.last().and_then(encode_spec_cursor)
+        } else {
+            None
+        };
         let rows = rows
             .iter()
             .map(MerchantSpecRow::from_row)
@@ -1571,8 +1603,34 @@ pub fn merchant_reports<'a>(
                 })
             })
             .collect::<Vec<_>>();
-        Ok(json!({ "total": total, "reports": reports }))
+        Ok(json!({ "total": total, "reports": reports, "nextCursor": next_cursor }))
     })
+}
+
+/// Opaque keyset token over `(updated_at, id)`: base64url of `<rfc3339>|<uuid>`.
+fn encode_spec_cursor(row: &PgRow) -> Option<String> {
+    use base64::Engine as _;
+    let ts: DateTime<Utc> = row.try_get("updated_at").ok()?;
+    let id: Uuid = row.try_get("id").ok()?;
+    let raw = format!(
+        "{}|{id}",
+        ts.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    );
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_bytes()))
+}
+
+fn decode_spec_cursor(token: &str) -> Option<(DateTime<Utc>, Uuid)> {
+    use base64::Engine as _;
+    if token.len() > 256 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token.as_bytes())
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let (ts, id) = text.split_once('|')?;
+    let ts = DateTime::parse_from_rfc3339(ts).ok()?.with_timezone(&Utc);
+    Some((ts, Uuid::parse_str(id).ok()?))
 }
 
 pub fn merchant_executions<'a>(

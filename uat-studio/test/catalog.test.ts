@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  ACT_17_EVOLUTION,
   ALL_STEPS,
   DATA_ACTION_BY_ID,
   DATA_LAB_ACTIONS,
+  EVOLUTION_COVERAGE,
   KNOWN_BUGS,
   PORTAL_ROUTE_COVERAGE,
   RUST_DEVIATIONS,
@@ -15,8 +17,8 @@ import {
 } from "../catalog/index.ts";
 
 describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
-  test("contains all 16 sequential Story Acts with non-empty prose and steps", () => {
-    expect(STORY_ACTS.length).toBe(16);
+  test("contains all 17 sequential Story Acts with non-empty prose and steps", () => {
+    expect(STORY_ACTS.length).toBe(17);
     STORY_ACTS.forEach((act, idx) => {
       expect(act.number).toBe(idx + 1);
       expect(act.id).toBe(`act-${String(idx + 1).padStart(2, "0")}`);
@@ -24,6 +26,12 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
       expect(act.storyEpilogue.length).toBeGreaterThan(40);
       expect(act.steps.length).toBeGreaterThanOrEqual(3);
     });
+
+    const evolutionAct = STORY_ACTS[STORY_ACTS.length - 1]!;
+    expect(evolutionAct.id).toBe("act-17");
+    expect(evolutionAct.number).toBe(17);
+    expect(evolutionAct.steps).toHaveLength(ACT_17_EVOLUTION[0]!.steps.length);
+    expect(evolutionAct.steps.every((step) => step.actId === "act-17")).toBe(true);
   });
 
   test("every step has unique ID, rich learning brief, granular checks, and valid dataActionIds", () => {
@@ -53,19 +61,29 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
     }
   });
 
-  test("coverage matrices cover all 33 workers/loops, 26 transcripts/schemas, 25 safeguards, 10 bugs, 13 Rust parity items, and 25 Data Lab actions with valid step references", () => {
+  test("coverage matrices cover all 33 workers/loops, 26 transcripts/schemas, 25 safeguards, 10 bugs, 10 deviation/501 entries, 27 Data Lab actions, 138 portal routes, and 9 Evolution features", () => {
     const summary = getCatalogSummary();
-    expect(summary.totalActs).toBe(16);
+    expect(summary.totalActs).toBe(17);
+    expect(summary.totalSteps).toBe(70);
     expect(summary.totalSteps).toBe(ALL_STEPS.length);
-    expect(summary.totalSteps).toBeGreaterThanOrEqual(60);
-    expect(summary.totalChecks).toBeGreaterThanOrEqual(400);
+    expect(summary.totalChecks).toBe(485);
+    expect(summary.totalWorkers).toBe(33);
+    expect(summary.totalTranscripts).toBe(26);
+    expect(summary.totalSafeguards).toBe(25);
+    expect(summary.totalRoutes).toBe(138);
+    expect(summary.totalKnownBugs).toBe(10);
+    expect(summary.totalRustDeviations).toBe(10);
+    expect(summary.totalDataActions).toBe(27);
+    expect(summary.totalEvolutionFeatures).toBe(9);
+
     expect(WORKER_COVERAGE.length).toBe(33);
     expect(TRANSCRIPT_COVERAGE.length).toBe(26);
     expect(SAFEGUARD_COVERAGE.length).toBe(25);
     expect(KNOWN_BUGS.length).toBe(10);
-    expect(RUST_DEVIATIONS.length).toBe(13);
-    expect(DATA_LAB_ACTIONS.length).toBe(25);
-    expect(PORTAL_ROUTE_COVERAGE.length).toBeGreaterThanOrEqual(120);
+    expect(RUST_DEVIATIONS.length).toBe(10);
+    expect(DATA_LAB_ACTIONS.length).toBe(27);
+    expect(PORTAL_ROUTE_COVERAGE.length).toBe(138);
+    expect(EVOLUTION_COVERAGE.length).toBe(9);
 
     for (const w of WORKER_COVERAGE) {
       expect(w.stepIds.length).toBeGreaterThanOrEqual(1);
@@ -91,5 +109,33 @@ describe("UAT Studio Catalog Integrity (Zero Stones Unturned)", () => {
       expect(r.stepIds.length).toBeGreaterThanOrEqual(1);
       for (const sid of r.stepIds) expect(STEP_BY_ID.has(sid)).toBe(true);
     }
+
+    // Evolution coverage must map to real Act 17 steps and real Data Lab actions.
+    const coveredAct17Steps = new Set<string>();
+    for (const feature of EVOLUTION_COVERAGE) {
+      expect(feature.surfaces.length).toBeGreaterThanOrEqual(1);
+      expect(feature.apis.length).toBeGreaterThanOrEqual(1);
+      expect(feature.stepIds.length).toBeGreaterThanOrEqual(1);
+      for (const sid of feature.stepIds) {
+        const step = STEP_BY_ID.get(sid);
+        expect(step).toBeDefined();
+        expect(step!.actId).toBe("act-17");
+        coveredAct17Steps.add(sid);
+      }
+      expect(feature.dataActionIds.length).toBeGreaterThanOrEqual(1);
+      for (const aid of feature.dataActionIds) {
+        expect(DATA_ACTION_BY_ID.has(aid)).toBe(true);
+      }
+    }
+    for (const step of ACT_17_EVOLUTION[0]!.steps) {
+      expect(coveredAct17Steps.has(step.id)).toBe(true);
+    }
+
+    // Only the intentional SERVER_PDF boundary remains a RUST_501 entry, and no
+    // story step is still marked as a deferred 501.
+    expect(RUST_DEVIATIONS.filter((d) => d.category === "RUST_501").map((d) => d.id)).toEqual([
+      "RUST-501-SERVER-PDF",
+    ]);
+    expect(ALL_STEPS.some((s) => s.rustParity.status === "RUST_501_DEFERRED")).toBe(false);
   });
 });

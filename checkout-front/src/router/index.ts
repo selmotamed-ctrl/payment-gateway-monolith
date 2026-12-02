@@ -9,6 +9,14 @@ const router = createRouter({
             redirect: { name: "NotFound" },
         },
         {
+            // The checkout edge redirects hosted-return traffic here
+            // (`CHECKOUT_FRONT_STATUS_PATH`). Must be declared before `/pay/:linkKey`
+            // so "status" is not parsed as a link key.
+            path: "/pay/status",
+            name: "PayStatus",
+            component: () => import("@/pages/pay/status/index"),
+        },
+        {
             path: "/pay/:linkKey",
             name: "Pay",
             component: () => import("@/pages/pay/[linkKey]/index"),

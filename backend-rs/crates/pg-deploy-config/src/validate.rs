@@ -50,6 +50,8 @@ pub const SECRET_FIELDS: &[&str] = &[
     "communication.google.client_secret",
     "services.core.kms_master_key",
     "services.core.kms_master_key_hex",
+    "services.core.kms_keys_json",
+    "services.core.session_signing_ed25519_seed",
     "object_storage.kek",
     "backup.access_key",
     "backup.secret_key",
@@ -695,6 +697,59 @@ fn check_core_runtime(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
             "IS_TEST_SERVER is refused when the deployment environment is production",
         ));
     }
+    if core.session_signing_v2_enabled
+        && core
+            .session_signing_ed25519_seed
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        problems.push(ConfigProblem::error(
+            codes::SECRET_REFERENCE_INVALID,
+            "services.core.session_signing_ed25519_seed",
+            "SESSION_SIGNING_V2_ENABLED=true requires the Ed25519 seed (secret:<name>)",
+        ));
+    }
+    if let Some(key_id) = core.session_signing_key_id.as_deref() {
+        if !is_key_id(key_id) {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                "services.core.session_signing_key_id",
+                "must be 1-64 characters of letters, digits, '.', '_' or '-'",
+            ));
+        }
+    }
+    if !(1..=366 * 24 * 60 * 60).contains(&core.session_refresh_ttl_seconds) {
+        problems.push(ConfigProblem::error(
+            codes::INVALID_ENV_VALUE,
+            "services.core.session_refresh_ttl_seconds",
+            "must be a positive number of seconds (at most 366 days)",
+        ));
+    }
+    for (key_id, version) in &core.vault_v2_active_versions {
+        if !is_key_id(key_id) || *version == 0 {
+            problems.push(ConfigProblem::error(
+                codes::INVALID_ENV_VALUE,
+                "services.core.vault_v2_active_versions",
+                format!("'{key_id}' must map to a key id with a positive version"),
+            ));
+        }
+    }
+    if core.vault_v2_write_enabled && core.vault_v2_active_versions.is_empty() {
+        problems.push(ConfigProblem::warning(
+            codes::INVALID_ENV_VALUE,
+            "services.core.vault_v2_active_versions",
+            "VAULT_V2_WRITE_ENABLED is on but no active version is configured; writes fail closed until one is set",
+        ));
+    }
+}
+
+/// A Vault/session key identifier (the crypto crates accept the same alphabet).
+fn is_key_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
 fn check_hosts(config: &PgctlConfig, problems: &mut Vec<ConfigProblem>) {
@@ -2591,6 +2646,14 @@ fn check_secret_references(config: &PgctlConfig, problems: &mut Vec<ConfigProble
             "services.core.kms_master_key_hex",
             config.services.core.kms_master_key_hex.as_ref(),
         ),
+        (
+            "services.core.kms_keys_json",
+            config.services.core.kms_keys_json.as_ref(),
+        ),
+        (
+            "services.core.session_signing_ed25519_seed",
+            config.services.core.session_signing_ed25519_seed.as_ref(),
+        ),
         ("object_storage.kek", config.object_storage.kek.as_ref()),
         ("backup.access_key", config.backup.access_key.as_ref()),
         ("backup.secret_key", config.backup.secret_key.as_ref()),
@@ -2675,6 +2738,49 @@ mod tests {
         codes.sort_unstable();
         codes.dedup();
         codes
+    }
+
+    #[test]
+    fn session_signing_v2_requires_the_seed_and_bounds_the_refresh_ttl() {
+        let mut config = base();
+        config.services.core.session_signing_v2_enabled = true;
+        assert!(codes(&config).contains(&codes::SECRET_REFERENCE_INVALID));
+
+        config.services.core.session_signing_ed25519_seed =
+            Some("secret:session_signing_ed25519_seed".to_owned());
+        assert!(!crate::problem::has_errors(&validate(&config)));
+
+        config.services.core.session_refresh_ttl_seconds = 0;
+        assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
+        config.services.core.session_refresh_ttl_seconds = 3_600;
+
+        config.services.core.session_signing_key_id = Some("bad key id".to_owned());
+        assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
+    }
+
+    #[test]
+    fn vault_v2_versions_must_be_positive_keyed_versions() {
+        let mut config = base();
+        config.services.core.vault_v2_write_enabled = true;
+        config
+            .services
+            .core
+            .vault_v2_active_versions
+            .insert("pii-enc".to_owned(), 2);
+        assert!(!crate::problem::has_errors(&validate(&config)));
+
+        config
+            .services
+            .core
+            .vault_v2_active_versions
+            .insert("bad key".to_owned(), 1);
+        assert!(codes(&config).contains(&codes::INVALID_ENV_VALUE));
+
+        let mut empty = base();
+        empty.services.core.vault_v2_write_enabled = true;
+        assert!(validate(&empty).iter().any(|problem| problem.path
+            == "services.core.vault_v2_active_versions"
+            && !problem.is_error()));
     }
 
     #[test]

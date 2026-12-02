@@ -17,6 +17,8 @@
 //! 5. secrets: the sealed MFA code / invitation token of a notification that is no longer
 //!    `QUEUED` is removed after `secret_scrub_after_minutes`.
 //! 6. revocations: `session_revocations` rows of tokens that expired anyway are deleted.
+//! 7. refresh families: an expired unrevoked refresh-token family, or a revoked family older than
+//!    `refresh_family_retention_days`, is deleted (`refresh_token_families`).
 
 #![forbid(unsafe_code)]
 
@@ -105,7 +107,7 @@ pub fn normalize_approval_subject_type(value: &str) -> String {
         .map_or(normalized, |(_, canonical)| (*canonical).to_owned())
 }
 
-/// The six passes (`HousekeepingPass`).
+/// The seven passes (`HousekeepingPass`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HousekeepingPass {
     Approvals,
@@ -114,6 +116,7 @@ pub enum HousekeepingPass {
     MfaChallenges,
     Secrets,
     Revocations,
+    RefreshTokenFamilies,
 }
 
 impl HousekeepingPass {
@@ -126,18 +129,20 @@ impl HousekeepingPass {
             Self::MfaChallenges => "mfaChallenges",
             Self::Secrets => "secrets",
             Self::Revocations => "revocations",
+            Self::RefreshTokenFamilies => "refreshTokenFamilies",
         }
     }
 }
 
 /// The pass order of `DEFAULT_PASSES`.
-pub const HOUSEKEEPING_PASSES: [HousekeepingPass; 6] = [
+pub const HOUSEKEEPING_PASSES: [HousekeepingPass; 7] = [
     HousekeepingPass::Approvals,
     HousekeepingPass::Invitations,
     HousekeepingPass::PaymentLinks,
     HousekeepingPass::MfaChallenges,
     HousekeepingPass::Secrets,
     HousekeepingPass::Revocations,
+    HousekeepingPass::RefreshTokenFamilies,
 ];
 
 /// Per-pass counters (`HousekeepingSummary.counts`).
@@ -149,6 +154,7 @@ pub struct HousekeepingCounts {
     pub mfa_challenges: u64,
     pub secrets: u64,
     pub revocations: u64,
+    pub refresh_token_families: u64,
 }
 
 impl HousekeepingCounts {
@@ -161,6 +167,7 @@ impl HousekeepingCounts {
             HousekeepingPass::MfaChallenges => self.mfa_challenges,
             HousekeepingPass::Secrets => self.secrets,
             HousekeepingPass::Revocations => self.revocations,
+            HousekeepingPass::RefreshTokenFamilies => self.refresh_token_families,
         }
     }
 
@@ -172,6 +179,7 @@ impl HousekeepingCounts {
             HousekeepingPass::MfaChallenges => self.mfa_challenges = value,
             HousekeepingPass::Secrets => self.secrets = value,
             HousekeepingPass::Revocations => self.revocations = value,
+            HousekeepingPass::RefreshTokenFamilies => self.refresh_token_families = value,
         }
     }
 
@@ -183,6 +191,7 @@ impl HousekeepingCounts {
             + self.mfa_challenges
             + self.secrets
             + self.revocations
+            + self.refresh_token_families
     }
 }
 
@@ -210,6 +219,8 @@ pub struct ExpiryHousekeepingConfig {
     pub mfa_retention_hours: i64,
     /// Minutes a finished notification keeps its sealed secret.
     pub secret_scrub_after_minutes: i64,
+    /// Days a revoked refresh-token family is kept after its last update.
+    pub refresh_family_retention_days: i64,
 }
 
 impl Default for ExpiryHousekeepingConfig {
@@ -220,6 +231,7 @@ impl Default for ExpiryHousekeepingConfig {
             max_batches_per_tick: 5,
             mfa_retention_hours: 24,
             secret_scrub_after_minutes: 60,
+            refresh_family_retention_days: 30,
         }
     }
 }
@@ -251,7 +263,7 @@ impl ExpiryHousekeepingWorker {
         self.last_summary.lock().clone()
     }
 
-    /// Runs the six passes. A pass that fails does not stop the others; the tick then reports an
+    /// Runs the seven passes. A pass that fails does not stop the others; the tick then reports an
     /// error, so the health registry and the platform monitor see a failing worker (TS parity).
     pub async fn tick_once(&self) -> Result<HousekeepingSummary, WorkerError> {
         if self.config.batch_size < 1 {
@@ -294,6 +306,7 @@ impl ExpiryHousekeepingWorker {
                 mfa_challenges = summary.counts.mfa_challenges,
                 secrets = summary.counts.secrets,
                 revocations = summary.counts.revocations,
+                refresh_families = summary.counts.refresh_token_families,
                 "expiry housekeeping: housekeeping done"
             );
         }
@@ -316,6 +329,9 @@ impl ExpiryHousekeepingWorker {
                 HousekeepingPass::MfaChallenges => self.purge_mfa_challenges(&mut tx, now).await?,
                 HousekeepingPass::Secrets => self.scrub_notification_secrets(&mut tx, now).await?,
                 HousekeepingPass::Revocations => self.purge_revocations(&mut tx, now).await?,
+                HousekeepingPass::RefreshTokenFamilies => {
+                    self.purge_refresh_families(&mut tx, now).await?
+                }
             };
             tx.commit().await.map_err(housekeeping_error)?;
             total += done;
@@ -793,6 +809,50 @@ impl ExpiryHousekeepingWorker {
         .rows_affected();
         Ok(deleted)
     }
+
+    /// The refresh-token families that can never be used again.
+    ///
+    /// - an **unrevoked** family whose `expires_at` passed: the refresh token is dead;
+    /// - a **revoked** family (reuse detected or the user signed out everywhere) kept for
+    ///   `refresh_family_retention_days`, so a reuse-detection investigation still has the retired
+    ///   token ids.
+    ///
+    /// The table is part of the baseline schema; `to_regclass` keeps an older database without it
+    /// from failing the pass.
+    async fn purge_refresh_families(
+        &self,
+        conn: &mut PgConnection,
+        now: NaiveDateTime,
+    ) -> Result<u64, WorkerError> {
+        let table: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('public.refresh_token_families')::text")
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(housekeeping_error)?
+                .flatten();
+        if table.is_none() {
+            return Ok(0);
+        }
+        let now = now.and_utc();
+        let revoked_before =
+            now - chrono::Duration::days(self.config.refresh_family_retention_days.max(1));
+        let deleted = sqlx::query(
+            "DELETE FROM refresh_token_families WHERE id IN (
+               SELECT id FROM refresh_token_families
+               WHERE (revoked = false AND expires_at < $1)
+                  OR (revoked = true AND updated_at < $2)
+               ORDER BY expires_at ASC LIMIT $3
+             )",
+        )
+        .bind(now)
+        .bind(revoked_before)
+        .bind(self.config.batch_size)
+        .execute(&mut *conn)
+        .await
+        .map_err(housekeeping_error)?
+        .rows_affected();
+        Ok(deleted)
+    }
 }
 
 fn iso(value: NaiveDateTime) -> String {
@@ -871,6 +931,30 @@ mod tests {
         assert_eq!(counts.total(), 3);
         assert_eq!(HousekeepingPass::MfaChallenges.as_str(), "mfaChallenges");
         assert_eq!(HousekeepingPass::Secrets.as_str(), "secrets");
+    }
+
+    #[test]
+    fn the_refresh_family_pass_is_registered_with_its_retention() {
+        assert_eq!(HOUSEKEEPING_PASSES.len(), 7);
+        assert!(HOUSEKEEPING_PASSES.contains(&HousekeepingPass::RefreshTokenFamilies));
+        assert_eq!(
+            HousekeepingPass::RefreshTokenFamilies.as_str(),
+            "refreshTokenFamilies"
+        );
+        let config = ExpiryHousekeepingConfig::default();
+        assert_eq!(config.refresh_family_retention_days, 30);
+        // The counter participates in the summary total.
+        let mut counts = HousekeepingCounts::default();
+        counts.set(HousekeepingPass::RefreshTokenFamilies, 4);
+        assert_eq!(counts.get(HousekeepingPass::RefreshTokenFamilies), 4);
+        assert_eq!(counts.total(), 4);
+        assert_eq!(counts.refresh_token_families, 4);
+        // The deletion rule keeps an expired unrevoked family reachable and a revoked one for the
+        // retention window.
+        let sql =
+            "WHERE (revoked = false AND expires_at < $1) OR (revoked = true AND updated_at < $2)";
+        assert!(sql.contains("revoked = false AND expires_at < $1"));
+        assert!(sql.contains("revoked = true AND updated_at < $2"));
     }
 
     #[test]

@@ -284,6 +284,8 @@ pub async fn post_entry(
         });
     }
     insert_lines(conn, entry.id, &rows).await?;
+    // Same-transaction read-model projection (`E-DB-13`); see `crate::projection`.
+    crate::projection::apply_entry_to_daily_balances(conn, entry.id).await?;
 
     // Step 7: optional transactional outbox row; off by default because the topic has no consumer.
     if options.emit_outbox {

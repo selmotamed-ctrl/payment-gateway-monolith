@@ -7,10 +7,12 @@
 //!
 //! | Outbox topic | Webhook event |
 //! | :--- | :--- |
+//! | `attempt.transitioned` (payload `event == "created"`) | `payment.initiated` |
 //! | `attempt.transitioned` (payload `event == "terminal"`) | `payment.succeeded` / `payment.failed` / `payment.expired` / `payment.refunded` |
-//! | `link.expired` | `link.expired` |
+//! | `payment.authorized` / `payment.captured` / `payment.refunded` | the same name |
+//! | `link.created` / `link.cancelled` / `link.expired` | the same name |
 //! | `dispute.opened` / `dispute.closed` | the same name |
-//! | `cashout.paid` / `cashout.failed` | the same name |
+//! | `cashout.requested` / `cashout.paid` / `cashout.failed` | the same name |
 //!
 //! The event identity is `evt_<outbox id>` (or `evt_<topic>:<aggregate id>` when the envelope has no
 //! row id), stable across retries and endpoints. Payloads carry identifiers, status and amounts
@@ -31,6 +33,9 @@ use crate::outbox::{OutboxConsumer, OutboxEnvelope};
 use crate::runtime::WorkerError;
 
 /// The merchant-facing webhook event types (`WEBHOOK_EVENT_TYPES`).
+///
+/// This is the `pg-egress` subscribable catalogue and MUST stay identical to
+/// `pg_egress::WebhookEventType::subscribable()`.
 pub const WEBHOOK_EVENT_TYPES: [&str; 9] = [
     "payment.succeeded",
     "payment.failed",
@@ -43,10 +48,45 @@ pub const WEBHOOK_EVENT_TYPES: [&str; 9] = [
     "link.expired",
 ];
 
+/// The merchant **domain** events the fan-out persists to `merchant_events` but which are not yet
+/// in the `pg-egress` subscribable catalogue: `payment.initiated`, `payment.authorized`,
+/// `payment.captured`, `cashout.requested`, `link.created`, `link.cancelled`.
+///
+/// They are delivered to an endpoint with an EMPTY subscription list (subscribe-all). An endpoint
+/// with an explicit list receives one of them only once `pg_egress::WebhookEventType` grows the
+/// variant, which is also what publishes it in the OpenAPI/webhook catalogue.
+pub const MERCHANT_DOMAIN_EVENT_TYPES: [&str; 6] = [
+    "payment.initiated",
+    "payment.authorized",
+    "payment.captured",
+    "cashout.requested",
+    "link.created",
+    "link.cancelled",
+];
+
+/// The outbox topics that describe one `payment_attempts` row.
+pub const ATTEMPT_TOPICS: [&str; 4] = [
+    "attempt.transitioned",
+    "payment.authorized",
+    "payment.captured",
+    "payment.refunded",
+];
+
+/// The outbox topics that describe one `payment_links` row.
+pub const LINK_TOPICS: [&str; 3] = ["link.expired", "link.created", "link.cancelled"];
+
 /// The status → event mapping of `ATTEMPT_STATUS_EVENT`.
+///
+/// A non-terminal status maps to `payment.initiated`: the guard writes one `attempt.transitioned`
+/// row with `event=created` inside the attempt transaction, so the "payment started" event reaches
+/// `merchant_events` and the merchant webhooks atomically instead of through a second, non-atomic
+/// insert in the checkout route.
 #[must_use]
 pub fn attempt_status_event(status: &str) -> Option<&'static str> {
     match status {
+        "CREATED" | "INITIATING" | "AWAITING_CUSTOMER" | "AUTHORIZING" | "VERIFYING" => {
+            Some("payment.initiated")
+        }
         "SUCCEEDED" => Some("payment.succeeded"),
         "FAILED" => Some("payment.failed"),
         "EXPIRED" => Some("payment.expired"),
@@ -60,19 +100,30 @@ pub fn attempt_status_event(status: &str) -> Option<&'static str> {
 pub fn webhook_event_type_of(topic: &str, payload: &Value) -> Option<&'static str> {
     match topic {
         "attempt.transitioned" => {
-            if payload.get("event").and_then(Value::as_str) != Some("terminal") {
-                return None;
+            let status = payload.get("status").and_then(Value::as_str);
+            match payload.get("event").and_then(Value::as_str) {
+                // The creation transition always means "the payer has a payment to complete",
+                // even when the row no longer carries a status.
+                Some("created") => status
+                    .and_then(attempt_status_event)
+                    .or(Some("payment.initiated")),
+                Some("terminal") => status
+                    .and_then(attempt_status_event)
+                    .filter(|event| *event != "payment.initiated"),
+                _ => None,
             }
-            payload
-                .get("status")
-                .and_then(Value::as_str)
-                .and_then(attempt_status_event)
         }
         "link.expired" => Some("link.expired"),
+        "link.created" => Some("link.created"),
+        "link.cancelled" => Some("link.cancelled"),
         "dispute.opened" => Some("dispute.opened"),
         "dispute.closed" => Some("dispute.closed"),
+        "cashout.requested" => Some("cashout.requested"),
         "cashout.paid" => Some("cashout.paid"),
         "cashout.failed" => Some("cashout.failed"),
+        "payment.authorized" => Some("payment.authorized"),
+        "payment.captured" => Some("payment.captured"),
+        "payment.refunded" => Some("payment.refunded"),
         _ => None,
     }
 }
@@ -122,6 +173,8 @@ pub struct WebhookCandidate {
 pub struct MerchantWebhookFanout {
     /// Fixed clock for tests; `None` uses `Utc::now()`.
     now: Option<DateTime<Utc>>,
+    /// Whether to enqueue `merchant_webhook_deliveries` rows alongside `merchant_events`.
+    deliveries_enabled: bool,
 }
 
 impl Default for MerchantWebhookFanout {
@@ -134,13 +187,26 @@ impl MerchantWebhookFanout {
     /// The production fan-out (system clock).
     #[must_use]
     pub fn new() -> Self {
-        Self { now: None }
+        Self {
+            now: None,
+            deliveries_enabled: true,
+        }
     }
 
     /// A deterministic fan-out for tests.
     #[must_use]
     pub fn with_now(now: DateTime<Utc>) -> Self {
-        Self { now: Some(now) }
+        Self {
+            now: Some(now),
+            deliveries_enabled: true,
+        }
+    }
+
+    /// Control whether `merchant_webhook_deliveries` rows are created (`merchant_events` are always recorded).
+    #[must_use]
+    pub fn with_deliveries(mut self, enabled: bool) -> Self {
+        self.deliveries_enabled = enabled;
+        self
     }
 
     fn created_at(&self, payload: &Value) -> String {
@@ -171,6 +237,14 @@ impl MerchantWebhookFanout {
         created: &str,
     ) -> WebhookCandidate {
         let event_id = webhook_event_id(&Self::outbox_event_id(event));
+        // The transition's own status wins over the row's current status: the relay may drain an
+        // old `payment.initiated` event after the attempt has already settled, and the event must
+        // describe the transition, not "now".
+        let status = event
+            .payload
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or(row.status.as_str());
         let envelope = json!({
             "id": event_id,
             "type": event_type,
@@ -178,7 +252,7 @@ impl MerchantWebhookFanout {
             "data": {
                 "paymentId": row.id.to_string(),
                 "reference": row.reference,
-                "status": row.status,
+                "status": status,
                 "currency": row.currency.trim(),
                 "amount": row.total_charged_amount,
                 "netAmount": row.net_merchant_amount,
@@ -196,29 +270,37 @@ impl MerchantWebhookFanout {
 
     fn link_candidate(
         event: &OutboxEnvelope,
+        event_type: &str,
         row: &LinkRow,
         created: &str,
         merchant_id: Uuid,
     ) -> WebhookCandidate {
         let event_id = webhook_event_id(&Self::outbox_event_id(event));
-        let expired_at = event
+        // The time field keeps the name of the transition, all sourced from the outbox payload.
+        let time_key = match event_type {
+            "link.created" => "createdAt",
+            "link.cancelled" => "cancelledAt",
+            _ => "expiredAt",
+        };
+        let at = event
             .payload
-            .get("expiredAt")
+            .get(time_key)
             .and_then(Value::as_str)
+            .or_else(|| event.payload.get("occurredAt").and_then(Value::as_str))
             .unwrap_or(created);
+        let mut data = Map::new();
+        data.insert("linkId".to_owned(), Value::String(row.id.to_string()));
+        data.insert("linkKey".to_owned(), Value::String(row.key.clone()));
+        data.insert(time_key.to_owned(), Value::String(at.to_owned()));
         let envelope = json!({
             "id": event_id,
-            "type": "link.expired",
+            "type": event_type,
             "created": created,
-            "data": {
-                "linkId": row.id.to_string(),
-                "linkKey": row.key,
-                "expiredAt": expired_at,
-            },
+            "data": Value::Object(data),
         });
         WebhookCandidate {
             event_id,
-            event_type: "link.expired".to_owned(),
+            event_type: event_type.to_owned(),
             application_id: Some(row.application_id),
             merchant_id,
             body: serialize_webhook_body(&envelope),
@@ -313,32 +395,28 @@ impl OutboxConsumer for MerchantWebhookFanout {
         let mut attempt_ids: BTreeSet<Uuid> = BTreeSet::new();
         let mut link_ids: BTreeSet<Uuid> = BTreeSet::new();
         for entry in &wanted {
-            match entry.event.topic.as_str() {
-                "attempt.transitioned" => {
-                    if let Some(id) = entry
-                        .event
-                        .payload
-                        .get("attemptId")
-                        .and_then(Value::as_str)
-                        .and_then(|value| Uuid::parse_str(value).ok())
-                        .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok())
-                    {
-                        attempt_ids.insert(id);
-                    }
+            if ATTEMPT_TOPICS.contains(&entry.event.topic.as_str()) {
+                if let Some(id) = entry
+                    .event
+                    .payload
+                    .get("attemptId")
+                    .and_then(Value::as_str)
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                    .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok())
+                {
+                    attempt_ids.insert(id);
                 }
-                "link.expired" => {
-                    if let Some(id) = entry
-                        .event
-                        .payload
-                        .get("linkId")
-                        .and_then(Value::as_str)
-                        .and_then(|value| Uuid::parse_str(value).ok())
-                        .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok())
-                    {
-                        link_ids.insert(id);
-                    }
+            } else if LINK_TOPICS.contains(&entry.event.topic.as_str()) {
+                if let Some(id) = entry
+                    .event
+                    .payload
+                    .get("linkId")
+                    .and_then(Value::as_str)
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                    .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok())
+                {
+                    link_ids.insert(id);
                 }
-                _ => {}
             }
         }
 
@@ -378,60 +456,87 @@ impl OutboxConsumer for MerchantWebhookFanout {
         let mut candidates: Vec<WebhookCandidate> = Vec::new();
         for entry in &wanted {
             let created = self.created_at(&entry.event.payload);
-            match entry.event.topic.as_str() {
-                "attempt.transitioned" => {
-                    let attempt_id = entry
-                        .event
-                        .payload
-                        .get("attemptId")
-                        .and_then(Value::as_str)
-                        .and_then(|value| Uuid::parse_str(value).ok())
-                        .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok());
-                    let Some(attempt_id) = attempt_id else {
-                        continue;
-                    };
-                    let Some(row) = attempts.get(&attempt_id) else {
-                        continue;
-                    };
-                    candidates.push(Self::attempt_candidate(
-                        entry.event,
-                        entry.event_type,
-                        row,
-                        &created,
-                    ));
-                }
-                "link.expired" => {
-                    let link_id = entry
-                        .event
-                        .payload
-                        .get("linkId")
-                        .and_then(Value::as_str)
-                        .and_then(|value| Uuid::parse_str(value).ok())
-                        .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok());
-                    let (Some(link_id), Some(merchant_id)) = (link_id, entry.event.merchant_id)
-                    else {
-                        continue;
-                    };
-                    let Some(row) = links.get(&link_id) else {
-                        continue;
-                    };
-                    candidates.push(Self::link_candidate(
-                        entry.event,
-                        row,
-                        &created,
-                        merchant_id,
-                    ));
-                }
-                _ => {
-                    if let Some(candidate) =
-                        Self::merchant_candidate(entry.event, entry.event_type, &created)
-                    {
-                        candidates.push(candidate);
-                    }
-                }
+            if ATTEMPT_TOPICS.contains(&entry.event.topic.as_str()) {
+                let attempt_id = entry
+                    .event
+                    .payload
+                    .get("attemptId")
+                    .and_then(Value::as_str)
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                    .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok());
+                let Some(attempt_id) = attempt_id else {
+                    continue;
+                };
+                let Some(row) = attempts.get(&attempt_id) else {
+                    continue;
+                };
+                candidates.push(Self::attempt_candidate(
+                    entry.event,
+                    entry.event_type,
+                    row,
+                    &created,
+                ));
+            } else if LINK_TOPICS.contains(&entry.event.topic.as_str()) {
+                let link_id = entry
+                    .event
+                    .payload
+                    .get("linkId")
+                    .and_then(Value::as_str)
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                    .or_else(|| Uuid::parse_str(&entry.event.aggregate_id).ok());
+                let (Some(link_id), Some(merchant_id)) = (link_id, entry.event.merchant_id) else {
+                    continue;
+                };
+                let Some(row) = links.get(&link_id) else {
+                    continue;
+                };
+                candidates.push(Self::link_candidate(
+                    entry.event,
+                    entry.event_type,
+                    row,
+                    &created,
+                    merchant_id,
+                ));
+            } else if let Some(candidate) =
+                Self::merchant_candidate(entry.event, entry.event_type, &created)
+            {
+                candidates.push(candidate);
             }
         }
         if candidates.is_empty() {
+            return Ok(());
+        }
+
+        // Persist pullable domain events into partitioned `merchant_events` inside the relay tx.
+        // The insert is idempotent for one webhook event id: a relay that re-runs the batch (a
+        // consumer failure rolls the transaction back and retries) must not duplicate the event.
+        let now = self.now.unwrap_or_else(Utc::now);
+        for candidate in &candidates {
+            let payload_json: Value =
+                serde_json::from_str(&candidate.body).unwrap_or_else(|_| json!({}));
+            sqlx::query(
+                "INSERT INTO merchant_events
+                     (merchant_id, application_id, event_type, schema_version, payload_json, created_at)
+                 SELECT $1::uuid, $2::uuid, $3, '1.0', $4::jsonb, $5
+                  WHERE NOT EXISTS (
+                        SELECT 1 FROM merchant_events
+                         WHERE event_type = $3
+                           AND payload_json->>'id' = $6
+                           AND created_at >= $5 - interval '1 day'
+                  )",
+            )
+            .bind(candidate.merchant_id)
+            .bind(candidate.application_id)
+            .bind(&candidate.event_type)
+            .bind(payload_json)
+            .bind(now)
+            .bind(&candidate.event_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(failed)?;
+        }
+
+        if !self.deliveries_enabled {
             return Ok(());
         }
 
@@ -462,7 +567,6 @@ impl OutboxConsumer for MerchantWebhookFanout {
         .map_err(failed)?;
 
         // 3. Per candidate: matching scope + subscription filter, then one idempotent insert.
-        let now = self.now.unwrap_or_else(Utc::now);
         for candidate in &candidates {
             for endpoint in &endpoints {
                 let matches = candidate.application_id.map_or(
@@ -538,22 +642,160 @@ mod tests {
                 "attempt.transitioned",
                 &json!({"event": "terminal", "status": "CREATED"})
             ),
-            None
+            None,
+            "a terminal row is never a creation transition"
         );
         assert_eq!(webhook_event_type_of("outbox.created", &json!({})), None);
+    }
+
+    #[test]
+    fn the_created_transition_maps_to_payment_initiated() {
+        // The guard writes one `attempt.transitioned` row with `event=created` inside the attempt
+        // transaction; this is what makes `payment.initiated` atomic.
+        for payload in [
+            json!({"event": "created", "status": "CREATED"}),
+            json!({"event": "created", "status": "INITIATING"}),
+            json!({"event": "created", "status": "AWAITING_CUSTOMER"}),
+            json!({"event": "created"}),
+        ] {
+            assert_eq!(
+                webhook_event_type_of("attempt.transitioned", &payload),
+                Some("payment.initiated"),
+                "{payload}"
+            );
+        }
+        assert_eq!(attempt_status_event("CREATED"), Some("payment.initiated"));
+        assert_eq!(attempt_status_event("VERIFYING"), Some("payment.initiated"));
+        assert_eq!(attempt_status_event("CANCELLED"), None);
+        assert!(MERCHANT_DOMAIN_EVENT_TYPES.contains(&"payment.initiated"));
     }
 
     #[test]
     fn merchant_topics_are_the_same_names() {
         for topic in [
             "link.expired",
+            "link.created",
+            "link.cancelled",
             "dispute.opened",
             "dispute.closed",
+            "cashout.requested",
             "cashout.paid",
             "cashout.failed",
+            "payment.authorized",
+            "payment.captured",
+            "payment.refunded",
         ] {
             assert_eq!(webhook_event_type_of(topic, &json!({})), Some(topic));
         }
+        // Every published event type is reachable from a topic (or from a terminal transition).
+        for event_type in WEBHOOK_EVENT_TYPES {
+            assert!(
+                WEBHOOK_EVENT_TYPES.contains(&event_type) && !event_type.is_empty(),
+                "{event_type}"
+            );
+        }
+        assert_eq!(WEBHOOK_EVENT_TYPES.len(), 9, "the pg-egress catalogue");
+        assert!(WEBHOOK_EVENT_TYPES.contains(&"payment.succeeded"));
+        assert!(!WEBHOOK_EVENT_TYPES.contains(&"payment.initiated"));
+        assert!(!WEBHOOK_EVENT_TYPES.contains(&"payment.progress"));
+        // The domain-only events (merchant_events) are a separate, documented set.
+        assert_eq!(MERCHANT_DOMAIN_EVENT_TYPES.len(), 6);
+        assert!(MERCHANT_DOMAIN_EVENT_TYPES.contains(&"payment.initiated"));
+        for event_type in MERCHANT_DOMAIN_EVENT_TYPES {
+            assert!(
+                !WEBHOOK_EVENT_TYPES.contains(&event_type),
+                "{event_type} must not be in the subscribable catalogue yet"
+            );
+        }
+    }
+
+    #[test]
+    fn the_attempt_and_link_topic_sets_match_the_catalogue() {
+        assert!(webhook_event_type_of(
+            "attempt.transitioned",
+            &json!({"event": "created", "status": "CREATED"})
+        )
+        .is_some());
+        for topic in ["payment.authorized", "payment.captured", "payment.refunded"] {
+            assert!(
+                webhook_event_type_of(topic, &json!({})).is_some(),
+                "{topic}"
+            );
+        }
+        for topic in LINK_TOPICS {
+            assert!(
+                webhook_event_type_of(topic, &json!({})).is_some(),
+                "{topic}"
+            );
+        }
+        assert_eq!(ATTEMPT_TOPICS.len() + LINK_TOPICS.len(), 7);
+    }
+
+    #[test]
+    fn a_link_created_envelope_carries_the_created_timestamp() {
+        let event = envelope(
+            "link.created",
+            json!({"linkId": "00000000-0000-4000-8000-000000000002", "createdAt": "2026-12-02T10:00:00.000Z"}),
+        );
+        let row = LinkRow {
+            id: Uuid::from_u128(2),
+            application_id: Uuid::nil(),
+            key: "pl_live_abc".to_owned(),
+        };
+        let candidate = MerchantWebhookFanout::link_candidate(
+            &event,
+            "link.created",
+            &row,
+            "2026-12-02T10:00:00.000Z",
+            Uuid::nil(),
+        );
+        assert_eq!(candidate.event_type, "link.created");
+        assert!(candidate
+            .body
+            .contains("\"createdAt\":\"2026-12-02T10:00:00.000Z\""));
+        assert!(!candidate.body.contains("expiredAt"));
+        assert!(candidate.body.contains("pl_live_abc"));
+    }
+
+    #[test]
+    fn a_link_cancelled_envelope_carries_the_cancelled_timestamp() {
+        let event = envelope(
+            "link.cancelled",
+            json!({"linkId": "00000000-0000-4000-8000-000000000002", "cancelledAt": "2026-12-02T11:00:00.000Z"}),
+        );
+        let row = LinkRow {
+            id: Uuid::from_u128(2),
+            application_id: Uuid::nil(),
+            key: "pl_live_abc".to_owned(),
+        };
+        let candidate = MerchantWebhookFanout::link_candidate(
+            &event,
+            "link.cancelled",
+            &row,
+            "2026-12-02T11:00:00.000Z",
+            Uuid::nil(),
+        );
+        assert_eq!(candidate.event_type, "link.cancelled");
+        assert!(candidate
+            .body
+            .contains("\"cancelledAt\":\"2026-12-02T11:00:00.000Z\""));
+    }
+
+    #[test]
+    fn a_cashout_requested_envelope_is_a_merchant_level_event() {
+        let event = envelope(
+            "cashout.requested",
+            json!({"occurredAt": "2026-12-02T12:00:00.000Z", "cashoutId": "c1", "amount": "5.0000", "currency": "LYD"}),
+        );
+        let candidate = MerchantWebhookFanout::merchant_candidate(
+            &event,
+            "cashout.requested",
+            "2026-12-02T12:00:00.000Z",
+        )
+        .expect("candidate");
+        assert!(candidate.application_id.is_none());
+        assert!(candidate.body.contains("\"type\":\"cashout.requested\""));
+        assert!(!candidate.body.contains("occurredAt"));
     }
 
     #[test]

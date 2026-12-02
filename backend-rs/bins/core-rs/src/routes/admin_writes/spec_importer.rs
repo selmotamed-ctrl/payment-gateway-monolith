@@ -533,15 +533,20 @@ impl MaterializationStore for PgSpecStore<'_> {
     }
 
     async fn create_setting(&mut self, row: &NewSetting) -> Result<(), StoreError> {
+        // Spec v1 has no `otp_resend_max_attempts` field yet (the DB column defaults to 3); the
+        // import writes the same default explicitly so the settings row is complete. Extend
+        // `pg_spec_importer::materializer::NewSetting` when the spec gains the field.
+        const OTP_RESEND_MAX_ATTEMPTS: i32 = 3;
         sqlx::query(
             "INSERT INTO gateway_settings (id, created_at, updated_at, gateway_version_id,
                     amount_scale, amount_precision, amount_rounding, amount_format, reference_format,
                     session_ttl_seconds, otp_ttl_seconds, otp_resend_cooldown_seconds,
-                    max_otp_attempts, supports_status_check, status_check_min_age_seconds,
-                    supports_idempotency_key, supports_cancel, rate_limit_per_second,
-                    concurrency_cap, timeout_ms, max_response_bytes, gateway_timezone)
+                    otp_resend_max_attempts, max_otp_attempts, supports_status_check,
+                    status_check_min_age_seconds, supports_idempotency_key, supports_cancel,
+                    rate_limit_per_second, concurrency_cap, timeout_ms, max_response_bytes,
+                    gateway_timezone)
              VALUES ($1, now(), now(), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                     $15, $16, $17, $18, $19, $20)",
+                     $15, $16, $17, $18, $19, $20, $21)",
         )
         .bind(new_id())
         .bind(row.gateway_version_id)
@@ -553,6 +558,7 @@ impl MaterializationStore for PgSpecStore<'_> {
         .bind(i32::try_from(row.session_ttl_seconds).map_err(store_error)?)
         .bind(i32::try_from(row.otp_ttl_seconds).map_err(store_error)?)
         .bind(i32::try_from(row.otp_resend_cooldown_seconds).map_err(store_error)?)
+        .bind(OTP_RESEND_MAX_ATTEMPTS)
         .bind(i32::try_from(row.max_otp_attempts).map_err(store_error)?)
         .bind(row.supports_status_check)
         .bind(row.status_check_min_age_seconds.map(|value| value as i32))

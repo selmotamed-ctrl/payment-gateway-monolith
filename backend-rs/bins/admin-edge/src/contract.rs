@@ -634,6 +634,17 @@ pub fn to_core_gateway_version_settings(body: &Value) -> EdgeResult<Value> {
         "otpResendCooldownSeconds",
         json!(clamp_number(settings_value.get("otpResendCooldownSeconds"), 0, 3600).unwrap_or(60)),
     );
+    put(
+        &mut result,
+        "otpResendMaxAttempts",
+        json!(clamp_number(
+            body.get("otpResendMaxAttempts")
+                .or_else(|| settings_value.get("otpResendMaxAttempts")),
+            1,
+            20
+        )
+        .unwrap_or(3)),
+    );
     if let Some(timeout) = clamp_number(
         body.get("timeoutMs")
             .or_else(|| settings_value.get("timeoutMs")),
@@ -1412,6 +1423,19 @@ pub fn to_core_user_create(body: &Value) -> EdgeResult<Value> {
     if !authorities.is_empty() {
         put(&mut result, "authoritiesMap", Value::Array(authorities));
     }
+    if let Some(full_name) = s(body, "fullName")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        put(
+            &mut result,
+            "fullName",
+            value_string(clamp(&full_name, 120)),
+        );
+    }
+    if let Some(locale) = pick_enum(body.get("locale"), &["ar", "en"]) {
+        put(&mut result, "locale", value_string(locale.to_owned()));
+    }
     insert_checklist(&mut result, body);
     // Never `phone` or `password`, even from a legacy payload: the invitee sets both.
     Ok(Value::Object(result))
@@ -1433,12 +1457,27 @@ pub fn to_core_user_update(body: &Value) -> EdgeResult<Value> {
     if !authorities.is_empty() {
         put(&mut result, "authoritiesMap", Value::Array(authorities));
     }
+    if let Some(reason) = s(body, "reason")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        put(&mut result, "reason", value_string(clamp(&reason, 500)));
+    }
+    if let Some(version) = js_integer(body.get("baseVersion")).filter(|value| *value >= 1) {
+        put(&mut result, "baseVersion", Value::from(version));
+    }
+    // `fullName`/`locale` are not forwarded on edit: `users` has no profile columns, so core
+    // only records them on the invitation audit row (`to_core_user_create`).
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))
 }
 
 pub fn to_core_user_updates(body: &Value) -> EdgeResult<Vec<Value>> {
-    let base = to_core_user_update(body)?;
+    let mut base = to_core_user_update(body)?;
+    // One `baseVersion` cannot describe many users; the bulk path never forwards it.
+    if let Value::Object(fields) = &mut base {
+        fields.remove("baseVersion");
+    }
     let mut results = Vec::new();
     for user_id in strings(body, "userIds") {
         let mut update = Rec::new();
@@ -1456,7 +1495,19 @@ pub fn to_core_user_updates(body: &Value) -> EdgeResult<Vec<Value>> {
 /* ------------------------------------------------------------------ join requests/kyb */
 
 pub fn to_core_join_request_assign(body: &Value) -> EdgeResult<Value> {
-    Ok(json!({ "reviewerId": s(body, "assigneeUserId").unwrap_or_default() }))
+    let mut result = Rec::new();
+    put(
+        &mut result,
+        "reviewerId",
+        value_string(s(body, "assigneeUserId").unwrap_or_default()),
+    );
+    if let Some(due_at) = s(body, "dueAt").filter(|value| !value.is_empty()) {
+        put(&mut result, "dueAt", value_string(clamp(&due_at, 64)));
+    }
+    if let Some(note) = s(body, "note").filter(|value| !value.is_empty()) {
+        put(&mut result, "note", value_string(clamp(&note, 1000)));
+    }
+    Ok(Value::Object(result))
 }
 
 pub fn to_core_join_request_request_info(body: &Value) -> EdgeResult<Value> {
@@ -1466,7 +1517,12 @@ pub fn to_core_join_request_request_info(body: &Value) -> EdgeResult<Value> {
         .take(50)
         .map(|item| json!({ "field": clamp(&item, 80), "message": message }))
         .collect();
-    Ok(json!({ "items": items }))
+    let mut result = Rec::new();
+    put(&mut result, "items", Value::Array(items));
+    if let Some(due_at) = s(body, "dueAt").filter(|value| !value.is_empty()) {
+        put(&mut result, "dueAt", value_string(clamp(&due_at, 64)));
+    }
+    Ok(Value::Object(result))
 }
 
 pub fn to_core_join_request_decide(body: &Value) -> EdgeResult<Value> {
@@ -1502,6 +1558,17 @@ pub fn to_core_join_request_decide(body: &Value) -> EdgeResult<Value> {
         if matches!(tier.as_str(), "LOW" | "STANDARD" | "HIGH") {
             put(&mut result, "proposedRiskTier", value_string(tier));
         }
+    }
+    insert_checklist(&mut result, body);
+    if let Some(version) = js_integer(body.get("baseVersion")).filter(|value| *value >= 1) {
+        put(&mut result, "baseVersion", Value::from(version));
+    }
+    if let Some(checker) = s(body, "checkerUserId").filter(|value| !value.is_empty()) {
+        put(
+            &mut result,
+            "checkerUserId",
+            value_string(clamp(&checker, 64)),
+        );
     }
     Ok(Value::Object(result))
 }
@@ -1736,6 +1803,16 @@ pub fn to_core_approval_approve(body: &Value) -> EdgeResult<Value> {
             value_string(clamp(&note, 2000)),
         );
     }
+    if let Some(version) = js_integer(body.get("baseVersion")).filter(|value| *value >= 1) {
+        put(&mut result, "baseVersion", Value::from(version));
+    }
+    if let Some(checker) = s(body, "checkerUserId").filter(|value| !value.is_empty()) {
+        put(
+            &mut result,
+            "checkerUserId",
+            value_string(clamp(&checker, 64)),
+        );
+    }
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))
 }
@@ -1747,7 +1824,40 @@ pub fn to_core_approval_reject(body: &Value) -> EdgeResult<Value> {
         "reason",
         value_string(clamp(&s(body, "reason").unwrap_or_default(), 2000)),
     );
+    if let Some(comment) = s(body, "comment").filter(|value| !value.is_empty()) {
+        put(&mut result, "comment", value_string(clamp(&comment, 2000)));
+    }
+    if let Some(outcome) = pick_enum(body.get("outcome"), DISPUTE_OUTCOMES) {
+        put(&mut result, "outcome", value_string(outcome.to_owned()));
+    }
+    if let Some(note) = s(body, "riskAcceptanceNote") {
+        put(
+            &mut result,
+            "riskAcceptanceNote",
+            value_string(clamp(&note, 2000)),
+        );
+    }
+    if let Some(version) = js_integer(body.get("baseVersion")).filter(|value| *value >= 1) {
+        put(&mut result, "baseVersion", Value::from(version));
+    }
+    if let Some(checker) = s(body, "checkerUserId").filter(|value| !value.is_empty()) {
+        put(
+            &mut result,
+            "checkerUserId",
+            value_string(clamp(&checker, 64)),
+        );
+    }
     insert_checklist(&mut result, body);
+    Ok(Value::Object(result))
+}
+
+/// The staff `SETTLEMENT_FETCH` inquiry (`E-F07`). The edge calls it `extraInput`; core's checkout
+/// contract names the partner inputs `input`.
+pub fn to_core_settlement_fetch(body: &Value) -> EdgeResult<Value> {
+    let mut result = Rec::new();
+    if let Some(extra) = body.get("extraInput").filter(|value| is_record(value)) {
+        put(&mut result, "input", extra.clone());
+    }
     Ok(Value::Object(result))
 }
 
@@ -1792,6 +1902,16 @@ pub fn to_core_aml_case_propose(body: &Value) -> EdgeResult<Value> {
     put(&mut result, "action", value_string(core.to_owned()));
     if let Some(notes) = s(body, "notes").or_else(|| s(body, "reason")) {
         put(&mut result, "notes", value_string(clamp(&notes, 2000)));
+    }
+    if let Some(severity) = pick_enum(body.get("severity"), AML_SEVERITIES) {
+        put(&mut result, "severity", value_string(severity.to_owned()));
+    }
+    if let Some(rule) = s(body, "reportingRuleId").filter(|value| !value.is_empty()) {
+        put(
+            &mut result,
+            "reportingRuleId",
+            value_string(clamp(&rule, 64)),
+        );
     }
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))
@@ -2078,6 +2198,34 @@ pub fn to_core_rail_create(body: &Value) -> EdgeResult<Value> {
             put(&mut result, key, value_string(value));
         }
     }
+    if let Some(gateway) = s(body, "gatewayId").filter(|value| !value.is_empty()) {
+        put(
+            &mut result,
+            "gatewayId",
+            value_string(require_canonical(Some(gateway), "gatewayId", 1)?),
+        );
+    }
+    if let Some(active) = b(body, "active") {
+        put(&mut result, "active", Value::Bool(active));
+    }
+    if let Some(fee_bearer) = pick_enum(body.get("feeBearer"), &["PAYER", "MERCHANT", "PLATFORM"]) {
+        put(
+            &mut result,
+            "feeBearer",
+            value_string(fee_bearer.to_owned()),
+        );
+    }
+    if let Some(labels) = body.get("labels").and_then(Value::as_object) {
+        let mut mapped = Rec::new();
+        for (key, value) in labels.iter().take(16) {
+            if let Some(value) = value.as_str() {
+                mapped.insert(clamp(key, 40), value_string(clamp(value, 160)));
+            }
+        }
+        if !mapped.is_empty() {
+            put(&mut result, "labels", Value::Object(mapped));
+        }
+    }
     if let Some(capabilities) = capabilities_record(body.get("capabilities")) {
         if capabilities.as_object().is_some_and(|map| !map.is_empty()) {
             put(&mut result, "capabilities", capabilities);
@@ -2313,12 +2461,31 @@ pub fn to_core_route_create(body: &Value) -> EdgeResult<Value> {
     if let Some(priority) = clamp_number(body.get("priority"), 0, 9999) {
         put(&mut result, "priority", json!(priority));
     }
+    if let Some(environment) =
+        pick_enum(body.get("environment"), &["sandbox", "test", "uat", "live"])
+    {
+        put(
+            &mut result,
+            "environment",
+            value_string(environment.to_owned()),
+        );
+    }
+    if let Some(active) = b(body, "active") {
+        put(&mut result, "active", Value::Bool(active));
+    }
     let cost_model = rec(body, "costModel");
     if !cost_model.is_empty() {
         put(&mut result, "costModel", Value::Object(cost_model));
     }
     if let Some(limit) = s(body, "limitAmount").filter(|value| is_decimal(value)) {
         put(&mut result, "maxAmount", value_string(limit));
+    }
+    if let Some(currency) = s(body, "limitCurrency").filter(|value| value.len() == 3) {
+        put(
+            &mut result,
+            "limitCurrency",
+            value_string(currency.to_uppercase()),
+        );
     }
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))
@@ -2466,7 +2633,7 @@ pub fn to_core_operator_case_resolve(body: &Value) -> EdgeResult<Value> {
 const STATEMENT_SOURCE_TYPES: &[&str] = &["API", "SFTP", "UPLOAD"];
 
 fn parser_config(source: &Value) -> Value {
-    let mut config = Rec::new();
+    let mut config = rec(source, "parserConfig");
     if let Some(file_type) = s(source, "fileType") {
         put(&mut config, "fileType", value_string(file_type));
     }
@@ -2490,13 +2657,37 @@ fn parser_config(source: &Value) -> Value {
             value_string(currency.to_uppercase()),
         );
     }
+    // `format` is the canonical key the source list and preview read. Write both spellings so a
+    // legacy caller that still sends `fileType` is normalised on the way in.
+    let format = s(source, "fileType")
+        .or_else(|| s(source, "format"))
+        .or_else(|| {
+            config
+                .get("format")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|value| !value.is_empty());
+    if let Some(format) = format {
+        put(&mut config, "format", value_string(format.clone()));
+        put(&mut config, "fileType", value_string(format));
+    }
+    // `statement_sources` has no name/code/active columns; they live in `parserConfig` (PATCH
+    // already merges arbitrary parser keys, so both create and edit read the same metadata).
+    if let Some(name) = s(source, "name").filter(|value| !value.is_empty()) {
+        put(&mut config, "name", value_string(clamp(&name, 160)));
+    }
+    if let Some(code) = s(source, "code").filter(|value| !value.is_empty()) {
+        put(&mut config, "code", value_string(clamp(&code, 64)));
+    }
+    if let Some(active) = b(source, "active") {
+        put(&mut config, "active", Value::Bool(active));
+    }
     Value::Object(config)
 }
 
 pub fn to_core_reconciliation_source_create(body: &Value) -> EdgeResult<Value> {
-    let Some(source_type) = pick_enum(body.get("type"), STATEMENT_SOURCE_TYPES) else {
-        return Err(missing_canonical("type"));
-    };
+    let source_type = pick_enum(body.get("type"), STATEMENT_SOURCE_TYPES).unwrap_or("UPLOAD");
     let mut result = Rec::new();
     put(
         &mut result,
@@ -2505,6 +2696,15 @@ pub fn to_core_reconciliation_source_create(body: &Value) -> EdgeResult<Value> {
     );
     put(&mut result, "type", value_string(source_type.to_owned()));
     put(&mut result, "parserConfig", parser_config(body));
+    if let Some(name) = s(body, "name").filter(|value| !value.is_empty()) {
+        put(&mut result, "name", value_string(clamp(&name, 160)));
+    }
+    if let Some(code) = s(body, "code").filter(|value| !value.is_empty()) {
+        put(&mut result, "code", value_string(clamp(&code, 64)));
+    }
+    if let Some(active) = b(body, "active") {
+        put(&mut result, "active", Value::Bool(active));
+    }
     if let Some(cron) = s(body, "scheduleCron").filter(|value| !value.is_empty()) {
         put(&mut result, "scheduleCron", value_string(clamp(&cron, 120)));
     }
@@ -2535,6 +2735,7 @@ pub fn to_core_reconciliation_source_create(body: &Value) -> EdgeResult<Value> {
             value_string(require_canonical(Some(credential), "credentialSetId", 1)?),
         );
     }
+    insert_checklist(&mut result, body);
     Ok(Value::Object(result))
 }
 
@@ -2764,6 +2965,9 @@ pub fn to_core_commission_profile_create(body: &Value) -> EdgeResult<Value> {
     if let Some(value) = s(body, "applicationId").filter(|value| !value.is_empty()) {
         put(&mut result, "applicationId", value_string(value));
     }
+    if let Some(propose) = b(body, "proposeApproval") {
+        put(&mut result, "proposeApproval", Value::Bool(propose));
+    }
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))
 }
@@ -2817,6 +3021,9 @@ pub fn to_core_velocity_rule_create(body: &Value) -> EdgeResult<Value> {
     put(&mut result, "action", value_string(action.to_owned()));
     if let Some(amount) = s(body, "maxAmount").filter(|value| is_decimal(value)) {
         put(&mut result, "maxAmount", value_string(amount));
+    }
+    if let Some(propose) = b(body, "proposeApproval") {
+        put(&mut result, "proposeApproval", Value::Bool(propose));
     }
     insert_checklist(&mut result, body);
     Ok(Value::Object(result))

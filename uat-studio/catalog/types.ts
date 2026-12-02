@@ -6,7 +6,12 @@ export type PortalId =
   | "companion-app"
   | "cli-backend";
 
-export type StackProfile = "TS" | "RUST" | "HYBRID";
+/**
+ * Target environment of a UAT run. Every profile exercises the single Rust/ntex
+ * stack (`core-rs`, the three edges, `fake-rails-rs`, storage/backup daemons);
+ * the TypeScript backend was retired, so there is no TS or hybrid profile.
+ */
+export type StackProfile = "LOCAL" | "STAGING" | "RELEASE";
 
 export type RustParityStatus =
   | "EXACT"
@@ -149,7 +154,7 @@ export interface KnownBugItem {
   area: string;
   severity: "HIGH" | "MEDIUM" | "LOW";
   summary: string;
-  affectsStacks: "BOTH" | "TS_ONLY" | "RUST_ONLY";
+  affectsStacks: "BOTH" | "BACKEND_ONLY" | "FRONTEND_ONLY";
   stepIds: string[];
 }
 
@@ -168,6 +173,17 @@ export interface PortalRouteCoverageItem {
   stepIds: string[];
 }
 
+/** Evolution v2 (Track E) feature → surfaces → covering story steps. */
+export interface EvolutionCoverageItem {
+  id: string;
+  feature: string;
+  surfaces: string[];
+  apis: string[];
+  verification: string;
+  stepIds: string[];
+  dataActionIds: string[];
+}
+
 export interface UatCatalogSummary {
   totalActs: number;
   totalSteps: number;
@@ -179,5 +195,6 @@ export interface UatCatalogSummary {
   totalKnownBugs: number;
   totalRustDeviations: number;
   totalDataActions: number;
+  totalEvolutionFeatures: number;
   estimatedTotalMinutes: number;
 }

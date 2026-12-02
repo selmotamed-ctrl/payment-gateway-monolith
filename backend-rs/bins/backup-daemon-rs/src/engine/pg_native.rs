@@ -2,8 +2,26 @@
 //! `pg_verifybackup`, a signed manifest per backup, chain restore through `pg_combinebackup` and
 //! policy-driven pruning. Port of `deploy/backup-daemon/src/pgNativeEngine.ts`.
 //!
+//! # Storage tiers and `restore_command`
+//!
+//! The artifact repository is tiered (see `crate::artifacts::build_repository`): the encrypted
+//! local repository is tier 1, the S3/MinIO store is tier 2 whenever
+//! `BACKUP_PRIMARY_S3_ENDPOINT` and `BACKUP_PRIMARY_S3_BUCKET` are set, and the off-site
+//! SSH/rclone vault is tier 3. The S3 store roots every key at the bucket path embedded in
+//! `BACKUP_PRIMARY_S3_BUCKET`; the deploy plan forwards
+//! `BACKUP_CORE_S3_PREFIX`/`BACKUP_AUDIT_S3_PREFIX` for WAL-G/Barman, while pg-native keeps its
+//! own `backups/<target>/` and `wal/<target>/` layout and omits those settings.
+//!
+//! PostgreSQL replays the repository with
+//! `restore_command = '<program> wal-fetch <postgres_core|audit_db> %f %p'`, where `<program>` is
+//! `backup-daemon-rs` (the subcommand decrypts the sealed `wal/<target>/<file>.zst.enc` objects).
+//! The standalone `wal-fetch` binary is selected only when `WAL_FETCH_BIN` names it **and**
+//! `WAL_FETCH_TARGET` supplies the plaintext/S3 archive it reads; the two syntaxes are
+//! deliberately not interchangeable.
+//!
 //! Deviations from the TS implementation are in `README.md` (notably: no continuous
-//! `pg_receivewal` supervisor, and the archive is the local repository only).
+//! `pg_receivewal` supervisor, and the archive is the configured repository tiers rather than a
+//! single local directory).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,15 +110,72 @@ pub fn parse_wal_ranges(manifest_json: &str) -> Result<Vec<WalRange>, serde_json
         .collect())
 }
 
+/// Default program that implements the pg-native `wal-fetch` subcommand.
+pub const DEFAULT_WAL_FETCH_BIN: &str = "backup-daemon-rs";
+
 /// `restore_command` that decrypts WAL straight out of the repository. Single quotes doubled for
 /// `postgresql.conf`.
+///
+/// This is the daemon-subcommand form:
+/// `'<program>' wal-fetch <target> %f %p`. Use [`try_build_restore_command`] when the operator may
+/// have selected the standalone helper.
 #[must_use]
 pub fn build_restore_command(
     target: WalTarget,
-    _daemon_binary: &str,
+    daemon_binary: &str,
     wal_fetch_binary: &str,
 ) -> String {
-    let quoted = wal_fetch_binary.replace('\'', "");
+    let program = if wal_fetch_binary.trim().is_empty() {
+        daemon_binary
+    } else {
+        wal_fetch_binary
+    };
+    daemon_restore_command(target, program)
+}
+
+/// Build the `restore_command` for the configured program, failing closed on an unusable pairing.
+///
+/// `backup-daemon-rs` implements `wal-fetch <target> …` and decrypts the sealed repository
+/// objects. The standalone `wal-fetch` binary has a different argument list
+/// (`wal-fetch <archive> …`) and cannot decrypt the pg-native envelope, so it needs an explicit
+/// `WAL_FETCH_TARGET` (a plaintext directory or an `s3://` prefix); without one the restore is
+/// refused instead of producing a command that always fails on the recovery host.
+pub fn try_build_restore_command(
+    target: WalTarget,
+    daemon_binary: &str,
+    wal_fetch_binary: &str,
+    archive: Option<&str>,
+) -> Result<String, String> {
+    let program = if wal_fetch_binary.trim().is_empty() {
+        daemon_binary
+    } else {
+        wal_fetch_binary
+    };
+    let file_name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if file_name != "wal-fetch" {
+        return Ok(daemon_restore_command(target, program));
+    }
+    let Some(archive) = archive.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Err(
+            "WAL_FETCH_BIN points at the standalone wal-fetch helper, which cannot decrypt the \
+             pg-native repository; set WAL_FETCH_TARGET to its plaintext/S3 archive, or point \
+             WAL_FETCH_BIN at backup-daemon-rs and use its `wal-fetch <target>` subcommand"
+                .to_owned(),
+        );
+    };
+    let quoted_program = program.replace('\'', "");
+    // The archive is operator-configurable; drop quotes rather than trying to quote a value that
+    // is already inside a single-quoted postgresql.conf string.
+    let archive = archive.replace('\'', "");
+    let command = format!("'{quoted_program}' '{archive}' %f %p");
+    Ok(command.replace('\'', "''"))
+}
+
+fn daemon_restore_command(target: WalTarget, program: &str) -> String {
+    let quoted = program.replace('\'', "");
     let command = format!("'{quoted}' wal-fetch {} %f %p", target.as_str());
     command.replace('\'', "''")
 }
@@ -1069,10 +1144,17 @@ impl PgNativeEngine {
                 WalTarget::PostgresCore
             };
             let binary =
-                std::env::var("WAL_FETCH_BIN").unwrap_or_else(|_| "backup-daemon-rs".to_owned());
+                std::env::var("WAL_FETCH_BIN").unwrap_or_else(|_| DEFAULT_WAL_FETCH_BIN.to_owned());
+            let archive = std::env::var("WAL_FETCH_TARGET").ok();
+            let restore_command = try_build_restore_command(
+                wal_target,
+                DEFAULT_WAL_FETCH_BIN,
+                &binary,
+                archive.as_deref(),
+            )
+            .map_err(EngineError::Configuration)?;
             let recovery_conf = format!(
-                "restore_command = '{}'\n{}",
-                build_restore_command(wal_target, "", &binary),
+                "restore_command = '{restore_command}'\n{}",
                 if request.latest {
                     String::new()
                 } else {
@@ -1523,5 +1605,50 @@ mod tests {
     fn restore_command_quotes_for_postgresql_conf() {
         let command = build_restore_command(WalTarget::PostgresCore, "/bin/daemon", "wal-fetch");
         assert!(command.contains("wal-fetch postgres_core %f %p"));
+    }
+
+    #[test]
+    fn the_daemon_subcommand_is_the_default_restore_syntax() {
+        let command =
+            try_build_restore_command(WalTarget::AuditDb, DEFAULT_WAL_FETCH_BIN, "", None)
+                .expect("daemon syntax");
+        assert!(
+            command.contains("backup-daemon-rs"),
+            "the daemon binary must be the program: {command}"
+        );
+        assert!(
+            command.contains("wal-fetch audit_db %f %p"),
+            "the pg-native target and subcommand must survive quoting: {command}"
+        );
+        assert!(!command.contains("wal-fetch wal-fetch"), "{command}");
+    }
+
+    #[test]
+    fn the_standalone_helper_needs_an_explicit_archive() {
+        let error = try_build_restore_command(
+            WalTarget::PostgresCore,
+            DEFAULT_WAL_FETCH_BIN,
+            "/opt/pg/bin/wal-fetch",
+            None,
+        )
+        .expect_err("the standalone helper cannot read the sealed repository");
+        assert!(error.contains("WAL_FETCH_TARGET"), "{error}");
+
+        let command = try_build_restore_command(
+            WalTarget::PostgresCore,
+            DEFAULT_WAL_FETCH_BIN,
+            "/opt/pg/bin/wal-fetch",
+            Some("s3://archive-bucket/plain-wal"),
+        )
+        .expect("standalone syntax");
+        assert!(command.contains("/opt/pg/bin/wal-fetch"), "{command}");
+        assert!(
+            command.contains("s3://archive-bucket/plain-wal"),
+            "{command}"
+        );
+        assert!(
+            !command.contains("wal-fetch postgres_core"),
+            "the daemon subcommand must not be appended for the standalone helper: {command}"
+        );
     }
 }

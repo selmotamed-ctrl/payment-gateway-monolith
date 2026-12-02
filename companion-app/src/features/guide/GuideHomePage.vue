@@ -27,7 +27,7 @@ const referenceLinks = computed(() => [
     { to: "/guide/playbook", icon: "help", title: L("guide.playbook"), note: `${guide.value?.playbook.length ?? 0} situations` },
     { to: "/guide/edge-cases", icon: "alert", title: L("guide.edgeCases"), note: `${guide.value?.edgeCases.length ?? 0} cases` },
     { to: "/guide/reference", icon: "note", title: L("guide.faq"), note: `${guide.value?.faq.length ?? 0} answers` },
-    { to: "/guide/tools", icon: "tools", title: L("guide.tools"), note: "5 simulators" },
+    { to: "/guide/tools", icon: "tools", title: L("guide.tools"), note: "6 simulators" },
 ]);
 
 const bookCount = (bookId: string): number => articlesInBook(bookId).length;
